@@ -20,7 +20,7 @@
 //!   entry)` records. Carrying the absolute index makes a crash mid-compaction
 //!   self-healing (below). Raft's truncate-then-append maps to
 //!   [`Wal::truncate`](wal::Wal::truncate) at the entry's recorded offset followed by
-//!   [`Wal::append_batch`](wal::Wal::append_batch); both fsync before returning.
+//!   [`Wal::append`](wal::Wal::append); both fsync before returning.
 //! - **`snapshot`**: one postcard record `{index, term, data}` for the compacted
 //!   prefix (cluster §5), rewritten by the same atomic replace as `term`. Written *before*
 //!   the log prefix it subsumes is dropped, so a crash can leave a snapshot newer
@@ -310,7 +310,7 @@ impl FileRaftWAL {
     fn persist_term(&self, term: u64, voted_for: Option<NodeId>) -> io::Result<()> {
         let record = TermRecord { term, voted_for };
         let bytes = serde_json::to_vec(&record).expect("a TermRecord always serializes");
-        wal::atomic_replace(&self.dir, "term", &TERM.stamp(&bytes))?;
+        wal::atomic_replace(&self.dir.join("term"), &TERM.stamp(&bytes))?;
         // In memory only after the disk write landed, so `load` after a failure
         // still reports the last state this node can actually reconstruct.
         self.lock().state.apply_term_and_vote(term, voted_for);
@@ -327,9 +327,9 @@ impl FileRaftWAL {
             .checked_sub(base)
             .expect("append below the compacted prefix") as usize;
         assert!(
-            from <= inner.log.len(),
+            from <= inner.state.log.len(),
             "append at index {from_index} beyond a log of {} entries (base {base})",
-            inner.log.len()
+            inner.state.log.len()
         );
         // Truncation: drop any conflicting suffix (durable before the new entries
         // land). A no-op when appending at the end.
@@ -342,7 +342,7 @@ impl FileRaftWAL {
             .enumerate()
             .map(|(i, entry)| (base + from as u64 + 1 + i as u64, entry.clone()))
             .collect();
-        inner.log.append_batch(&records)?;
+        inner.log.append(&records)?;
         // In memory only after the disk writes landed, through the one shared fold
         // (`PersistedRaft::apply_append`), so the offset arithmetic cannot drift
         // from the in-memory WAL's.
@@ -363,7 +363,7 @@ impl FileRaftWAL {
             data: data.to_vec(),
         };
         let body = postcard::to_allocvec(&record).expect("a SnapshotBody always serializes");
-        wal::atomic_replace(&self.dir, "snapshot", &SNAPSHOT.stamp(&body))?;
+        wal::atomic_replace(&self.dir.join("snapshot"), &SNAPSHOT.stamp(&body))?;
 
         // Drop the prefix the snapshot subsumes, then rewrite the log to what
         // remains: the shared fold, so a stale/duplicate index discards nothing

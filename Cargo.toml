@@ -33,10 +33,10 @@ actor-runtime = { path = "crates/actor-runtime", version = "0.1.0" }
 # as a dev-dependency without acquiring a layer.
 spec = { path = "crates/spec", version = "0.1.0" }
 
-# The compatibility-boundary vocabulary (compatibility spec §2): one definition of
-# a format revision, the window of revisions a build accepts, the negotiation rule,
-# and the named refusal outside it. Depends on nothing in the tree so it can sit
-# below `wal`, which is itself below its callers.
+# The format-stamp vocabulary (compatibility spec §3): a named format at one
+# version, the stamp that carries it, and the named refusal of anything else.
+# Depends on nothing at all, so it can sit below `wal`, which is itself below its
+# callers.
 compat = { path = "crates/compat", version = "0.1.0" }
 
 # A generic, framed, checksummed write-ahead log: the shared substrate behind the

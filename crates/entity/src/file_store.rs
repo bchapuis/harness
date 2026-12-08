@@ -564,11 +564,11 @@ impl FileEntityStore {
         }
         let id = manifest.next;
         let path = manifest.path.clone();
-        if let Err(err) = manifest.log.append(&ManifestEntry {
+        if let Err(err) = manifest.log.append(&[ManifestEntry {
             shard,
             entity: entity.clone(),
             id,
-        }) {
+        }]) {
             // The id is not consumed and the mapping is not published: an unrecorded
             // assignment must not survive in memory, or this store would use an id its
             // manifest never named and a restart would lose the entity's segment.
@@ -690,7 +690,7 @@ struct StoreBody {
 /// exists to stop (**V1**). The cost rounds to nothing: one file per shard,
 /// rewritten only when the term advances, on a write whose real expense is the
 /// fsync of a block it already occupies.
-pub(crate) const FENCE: wal::Sidecar = wal::Sidecar::new(compat::Stamp::new(
+pub(crate) const FENCE: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
     b"GRFNCE",
     compat::Format::new("entity.store.fence", 1),
 ));
@@ -701,7 +701,7 @@ pub(crate) const FENCE: wal::Sidecar = wal::Sidecar::new(compat::Stamp::new(
 /// [`SEGMENT_RECORDS`] are separate: a fence term (storage §6) and an append bound (storage §8)
 /// mean different things and evolve apart. They share a body and a reader
 /// ([`wal::Sidecar`]), not a version.
-pub(crate) const SEAL: wal::Sidecar = wal::Sidecar::new(compat::Stamp::new(
+pub(crate) const SEAL: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
     b"GRSEAL",
     compat::Format::new("entity.store.seal", 1),
 ));
@@ -745,7 +745,7 @@ fn admit_store_stamp(dir: &Path, codec: &str) -> io::Result<()> {
                 codec: codec.to_string(),
             })
             .expect("the stamp body is plain owned data");
-            wal::atomic_replace(dir, STORE_FILE, &STORE.stamp(&body))
+            wal::atomic_replace(&path, &STORE.stamp(&body))
         }
         Err(err) => Err(err),
     }
@@ -931,7 +931,7 @@ impl EntityStore for FileEntityStore {
             ));
             return BlobAck::Failed;
         }
-        if let Err(err) = wal::atomic_replace(&dir, &name, &bytes) {
+        if let Err(err) = wal::atomic_replace(&dir.join(&name), &bytes) {
             self.fail(format!(
                 "entity store blob persistence failed at {}: {err}; a replica that \
                  cannot persist a blob cannot safely acknowledge it",
@@ -1054,7 +1054,7 @@ impl EntityStore for FileEntityStore {
             records,
             kind,
         };
-        if let Err(err) = inner.log.append(&op) {
+        if let Err(err) = inner.log.append(std::slice::from_ref(&op)) {
             self.fail(format!(
                 "entity store persistence failed at {}: {err}; a replica that cannot \
                  persist a record cannot safely acknowledge it",
@@ -1155,7 +1155,7 @@ impl EntityStore for FileEntityStore {
         // A truncate that is not durable must not be applied in memory either: the
         // rollback exists so a later quorum-less recovery does not fold an uncommitted
         // record (storage §5), and dropping it only in memory would restore it on restart.
-        if let Err(err) = inner.log.append(&SegOp::Truncate { after, term }) {
+        if let Err(err) = inner.log.append(&[SegOp::Truncate { after, term }]) {
             self.fail(format!(
                 "entity store persistence failed at {}: {err}",
                 segment.path.display()
@@ -1414,7 +1414,10 @@ mod tests {
 
     /// A stamped fence or seal, encoded the way this build writes one.
     fn stamped_sidecar(sidecar: &wal::Sidecar, value: u64) -> Vec<u8> {
-        sidecar.encode(value)
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sidecar");
+        sidecar.write(&path, value).expect("write a sidecar");
+        std::fs::read(&path).expect("read it back")
     }
 
     /// **The load-bearing one.** Every representable way of getting a fence file
@@ -1424,15 +1427,17 @@ mod tests {
     #[test]
     fn a_fence_this_build_cannot_read_is_refused_rather_than_read_as_no_fence() {
         let mut future = stamped_sidecar(&FENCE, 7);
-        let head = FENCE.stamp().magic().len();
+        let head = FENCE.0.magic().len();
         future[head..head + 2].copy_from_slice(&9u16.to_le_bytes());
 
         let mut torn = stamped_sidecar(&FENCE, 7);
         let last = torn.len() - 1;
         torn[last] ^= 0xff;
 
+        // A value and a digest with no magic ahead of them. The digest's bytes do
+        // not matter: the refusal comes before any field is read.
         let mut bare = 7u64.to_le_bytes().to_vec();
-        bare.extend_from_slice(&wal::checksum(&7u64.to_le_bytes()).to_le_bytes());
+        bare.extend_from_slice(&[0xab; 8]);
 
         // A good fence with something after it: the body this build writes ends where
         // its fields end, so a decoder that ignores the remainder reads a foreign or
@@ -1473,7 +1478,7 @@ mod tests {
         for (kind, sidecar) in [("fences", &FENCE), ("seals", &SEAL)] {
             let bytes = std::fs::read(dir.path().join(kind).join("0")).expect("read the sidecar");
             sidecar
-                .stamp()
+                .0
                 .unstamp(&bytes)
                 .unwrap_or_else(|err| panic!("{kind} must be written stamped: {err}"));
         }

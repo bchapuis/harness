@@ -714,7 +714,7 @@ mod tests {
         }
     }
 
-    fn hello(version: compat::Version) -> Hello {
+    fn hello(version: u16) -> Hello {
         Hello {
             version,
             node: NodeId::new(2),
@@ -764,7 +764,7 @@ mod tests {
         // A peer from another release. Refused, and the message names both
         // versions so an operator knows which end to move (**V2**).
         let err = shared
-            .accept_hello(&hello(compat::Version(9)), None)
+            .accept_hello(&hello(9), None)
             .expect_err("another version must not associate");
         assert!(
             err.contains("actor.wire") && err.contains("v9") && err.contains("v1"),
@@ -777,7 +777,7 @@ mod tests {
         // An unreadable peer is turned away before its secret is compared, so a
         // version skew is never reported as a security failure.
         let shared = shared("secret");
-        let mut peer = hello(compat::Version(9));
+        let mut peer = hello(9);
         peer.cluster_secret = "wrong".to_string();
         let err = shared
             .accept_hello(&peer, None)

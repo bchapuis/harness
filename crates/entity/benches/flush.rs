@@ -60,7 +60,7 @@ fn one_flush(bencher: Bencher) {
         // the page cache is already holding open.
         seq += 1;
         let name = format!("flush-{seq}");
-        wal::atomic_replace(dir.path(), &name, black_box(&bytes)).expect("durable write");
+        wal::atomic_replace(&dir.path().join(name), black_box(&bytes)).expect("durable write");
     });
 }
 
@@ -91,7 +91,7 @@ fn concurrent_flushes(bencher: Bencher, threads: usize) {
                     let n = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let name = format!("flush-{n}");
                     start.wait();
-                    wal::atomic_replace(dir, &name, black_box(&bytes)).expect("durable write");
+                    wal::atomic_replace(&dir.join(name), black_box(&bytes)).expect("durable write");
                 });
             }
         });

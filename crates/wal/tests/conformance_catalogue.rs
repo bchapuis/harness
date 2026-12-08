@@ -1,35 +1,17 @@
-//! Catalogue drift test: the machine-readable L1-L4 table stays complete, every
-//! test it names still exists, and it agrees with the invariant table in the
-//! crate docs, which state the contract.
+//! Holds the L1-L4 table in the crate docs to the tests that verify it: each row
+//! appears once, and every test a row names exists.
 //!
-//! # Why this one is self-contained
-//!
-//! Its siblings share `actor_simulation::{CatalogueEntry, Verify}`. Nothing
-//! forbids that here (`actor-simulation` does not depend on this crate, so the
-//! dev-dependency would close no cycle), but it would cost more than it gives.
-//! `wal` is a leaf: it depends on `compat` and third-party crates only, and a
-//! dev-dependency on the simulation crate would build the actor runtime and the
-//! cluster stack beneath it to run this crate's tests, for a struct of four
-//! fields. And the shared `Verify` is a vocabulary for pointing at suites and
-//! checkers, while every row here names test functions only. So the shape is
-//! mirrored here in a dozen lines rather than imported.
-//!
-//! # Why this one checks names, not files
-//!
-//! The other catalogues point at test *files*, because their suites are files.
-//! Nearly all of wal's verification is `#[test]` functions inside `src/lib.rs`, so
-//! a file-existence check would assert only that `lib.rs` still exists: true, and
-//! worth nothing. This scans for each named function instead, which is the check
-//! that catches the failure that matters: a renamed test leaving a row pointing at
-//! nothing.
+//! The catalogue is declared here, not imported from `actor-simulation`, so that
+//! this leaf crate's tests do not build the actor stack. It names test functions,
+//! not files, because most of them live in `src/lib.rs`.
 
 use std::path::Path;
 
-/// One row of the L-catalogue: the invariant number, the crate-doc sections
-/// defining it, a one-line property, and the test functions verifying it.
+/// One row: the invariant's number, the crate-doc sections that define it, its
+/// property, and the tests that verify it.
 struct CatalogueEntry {
     invariant: u8,
-    /// Headings of the crate root's `# Contract` section, as written there.
+    /// Headings under the crate docs' `# Contract`.
     defined_in: &'static [&'static str],
     property: &'static str,
     tests: &'static [&'static str],
@@ -39,11 +21,8 @@ const L_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
         defined_in: &["Opening and recovery"],
-        property: "Prefix recovery: open returns exactly the maximal prefix of valid frames; the first incomplete, oversized, checksum-failing, or unparsable frame and everything after it is discarded, and the file is truncated to the valid length before any append",
+        property: "Prefix recovery: open returns the longest prefix of valid frames, drops the first invalid frame and everything after it, and truncates the file there before any append",
         tests: &[
-            "a_torn_tail_is_discarded_and_appends_continue",
-            "a_record_cut_mid_payload_is_discarded",
-            "a_corrupted_checksum_ends_the_valid_prefix",
             "every_truncation_recovers_a_prefix_and_stays_recovered",
             "every_single_byte_corruption_drops_that_record_and_the_rest",
             "a_length_header_claiming_more_than_the_file_holds_is_refused",
@@ -52,7 +31,7 @@ const L_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 2,
         defined_in: &["Writing"],
-        property: "Acknowledged-record durability: a record acknowledged by a returned append/append_batch/rewrite is recovered byte-identically across a reopen, unless a later truncate or rewrite removes it",
+        property: "Durability: a record that a returned append or rewrite wrote survives a reopen byte for byte, until a truncate or rewrite removes it",
         tests: &[
             "records_round_trip_across_a_reopen",
             "truncate_drops_a_conflicting_suffix",
@@ -63,24 +42,23 @@ const L_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 3,
         defined_in: &["Writing", "Whole-file replacement and sidecars"],
-        property: "Atomic whole-file replacement: rewrite and atomic_replace leave, after any crash, either the whole prior file or the whole new file, never a torn intermediate; concurrent atomic_replace calls on one name all succeed, and the file that lands is one caller's whole bytes",
+        property: "Atomic replacement: after a crash, rewrite and atomic_replace leave the whole old file or the whole new one; concurrent atomic_replace calls on one path all succeed, and one caller's bytes land whole",
         tests: &[
             "rewrite_replaces_the_whole_file_and_reopens",
-            "atomic_replace_round_trips_a_sidecar",
+            "atomic_replace_replaces_a_file_whole",
             "concurrent_replaces_of_one_name_all_succeed_and_none_tears",
-            "rewrite_restamps_the_replacement",
             "a_scratch_file_left_by_a_crash_mid_rewrite_leaves_the_prior_log_whole",
         ],
     },
     CatalogueEntry {
         invariant: 4,
         defined_in: &["The record bound"],
-        property: "Write/recovery bound agreement: max_record bounds a frame's payload identically at both ends, so a payload recovery would reject for size cannot be written; the write panics instead of acknowledging a record the next open would silently drop",
+        property: "Bound agreement: a payload that recovery would reject for its size cannot be written",
         tests: &["appending_a_record_past_the_limit_panics_instead_of_losing_it"],
     },
 ];
 
-/// Every source file in this crate that may define a `#[test]`.
+/// The text of every file in this crate that defines a `#[test]`.
 fn crate_sources() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut all = String::new();
@@ -122,8 +100,7 @@ fn every_entry_has_a_section_property_and_a_verification_method() {
     }
 }
 
-/// The gate: every test the catalogue names is still defined somewhere in the
-/// crate. A rename that misses this table fails the build.
+/// A renamed test must not leave a row that names nothing.
 #[test]
 fn every_named_test_exists() {
     let sources = crate_sources();
@@ -139,15 +116,8 @@ fn every_named_test_exists() {
     }
 }
 
-/// The reverse direction, scoped to the exhaustive suite: every crash-point test
-/// is claimed by some invariant.
-///
-/// Only `crash_points.rs` is held to this. `src/lib.rs` legitimately carries tests
-/// that pin no numbered invariant (the header re-stamping rule, the
-/// `max_record`/magic aliasing assert), and requiring an L-number for each
-/// would push those numbers into the contract to satisfy a test, which is
-/// backwards. The crash-point suite has no such cases: it exists solely
-/// to decide L1 and L2.
+/// The reverse, for `crash_points.rs` alone: that suite exists to decide L1 and
+/// L2. `src/lib.rs` also holds tests that pin no numbered invariant.
 #[test]
 fn every_crash_point_test_is_claimed_by_an_invariant() {
     let claimed: Vec<&str> = L_CATALOGUE
@@ -167,7 +137,7 @@ fn every_crash_point_test_is_claimed_by_an_invariant() {
         let Some(name) = rest.split('(').next() else {
             continue;
         };
-        // Helpers (`entries`, `written`, `recover`) take arguments; the tests take none.
+        // A helper takes arguments; a test takes none.
         if !rest.starts_with(&format!("{name}()")) {
             continue;
         }
@@ -179,12 +149,8 @@ fn every_crash_point_test_is_claimed_by_an_invariant() {
     }
 }
 
-/// The table above and the crate docs' invariant table are the same table.
-///
-/// The gates above hold this copy internally consistent and its names real. This
-/// holds it equal to the one in `src/lib.rs`, which is the copy a reader trusts:
-/// each row's number appears there exactly once, and each section it names is a
-/// heading of the crate docs.
+/// The table above equals the one in the crate docs: each row's number appears
+/// there once, and each section a row names is a heading there.
 #[test]
 fn the_crate_docs_and_this_catalogue_agree() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");

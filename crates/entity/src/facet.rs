@@ -169,7 +169,7 @@ pub(crate) fn split_record(bytes: &[u8]) -> Result<(u8, &[u8]), FacetError> {
         // "unrecognized facet tag 129" would send an operator hunting for a
         // missing facet, when the fault is a version skew at the other end.
         return Err(FacetError(format!(
-            "{}: leading byte {lead:#04x} is not a {} envelope (tags are 0..={MAX_TAG:#04x})",
+            "{}: leading byte {lead:#04x} is not a v{} envelope (tags are 0..={MAX_TAG:#04x})",
             RECORD.name(),
             RECORD.version(),
         )));

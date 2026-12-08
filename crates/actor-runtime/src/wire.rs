@@ -18,7 +18,6 @@ use actor_core::NodeId;
 use actor_serialization::Codec;
 use actor_serialization::decode;
 use actor_serialization::encode;
-use compat::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::io::AsyncRead;
@@ -37,7 +36,7 @@ pub const MAX_FRAME_LEN: u32 = 16 * 1024 * 1024;
 /// association on any mismatch (cluster §4, §11) and learns the advertised address.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Hello {
-    pub version: Version,
+    pub version: u16,
     pub node: NodeId,
     pub advertised: SocketAddr,
     pub codec_name: String,
@@ -183,7 +182,7 @@ mod tests {
     #[tokio::test]
     async fn hello_round_trips() {
         let hello = Hello {
-            version: Version(1),
+            version: 1,
             node: NodeId::new(3),
             advertised: "127.0.0.1:9003".parse().unwrap(),
             codec_name: "json".to_string(),
@@ -196,7 +195,7 @@ mod tests {
         assert_eq!(got.advertised, hello.advertised);
         assert_eq!(got.codec_name, "json");
         assert_eq!(got.cluster_secret, "s3cr3t");
-        assert_eq!(got.version, Version(1));
+        assert_eq!(got.version, 1);
     }
 
     #[tokio::test]

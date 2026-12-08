@@ -1,12 +1,10 @@
-//! The format registry in `docs/compatibility-spec.md` and the formats the code
-//! declares are the same set, at the same versions.
+//! The registry in `docs/compatibility-spec.md` and the formats the code declares
+//! are the same set, at the same versions.
 //!
-//! Every format is a `Format::new("<name>", <version>)` somewhere in the
-//! workspace. This scans each crate's `src/` tree for that call, outside comments
-//! and test modules (so a fixture such as `wal.test` is not a claim), and reads the
-//! registry table's first two columns; each side must hold exactly the other. A
-//! source scan rather than an import, because this crate depends on nothing in the
-//! tree and every crate that declares a format depends on it.
+//! The test scans every crate's `src/` for `Format::new("<name>", <version>)`,
+//! outside comments and test modules, and compares what it finds with the
+//! registry table. It scans instead of importing because every crate that
+//! declares a format depends on this one.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -43,8 +41,7 @@ fn declared_in(text: &str, out: &mut BTreeMap<String, u16>, file: &Path) {
     let mut gated = false;
     for line in text.lines() {
         let line = line.trim_start();
-        // The unit tests sit in a trailing `#[cfg(test)] mod`; nothing after it
-        // declares a format the tree ships.
+        // Unit tests sit in a trailing `#[cfg(test)] mod`: stop there.
         if gated && line.starts_with("mod ") {
             break;
         }
