@@ -43,45 +43,46 @@ fn record() -> Record {
     }
 }
 
-fn encode<T: Serialize + Sync>(bencher: Bencher, codec: Codec, value: T, size: usize) {
-    bencher
-        .counter(BytesCount::new(size))
-        .bench(|| codec.encode(black_box(&value)));
+fn encode<T: Serialize + Sync>(bencher: Bencher, codec: Codec, value: T) {
+    bencher.bench(|| codec.encode(black_box(&value)));
 }
 
-fn decode<T: Serialize + DeserializeOwned>(bencher: Bencher, codec: Codec, value: T, size: usize) {
+fn decode<T: Serialize + DeserializeOwned>(bencher: Bencher, codec: Codec, value: T) {
     let encoded = codec.encode(&value).expect("encodes");
-    bencher
-        .counter(BytesCount::new(size))
-        .bench(|| codec.decode::<T>(black_box(&encoded)));
+    bencher.bench(|| codec.decode::<T>(black_box(&encoded)));
+}
+
+/// Counts `N` bytes of input per iteration, so the two codecs' rates compare.
+fn sized<'a, 'b, const N: usize>(bencher: Bencher<'a, 'b>) -> Bencher<'a, 'b> {
+    bencher.counter(BytesCount::new(N))
 }
 
 #[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
 fn vec_encode<const N: usize>(bencher: Bencher, codec: Codec) {
-    encode(bencher, codec, vec![0x5a_u8; N], N);
+    encode(sized::<N>(bencher), codec, vec![0x5a_u8; N]);
 }
 
 #[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
 fn vec_decode<const N: usize>(bencher: Bencher, codec: Codec) {
-    decode(bencher, codec, vec![0x5a_u8; N], N);
+    decode(sized::<N>(bencher), codec, vec![0x5a_u8; N]);
 }
 
 #[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
 fn bytes_encode<const N: usize>(bencher: Bencher, codec: Codec) {
-    encode(bencher, codec, Bytes(vec![0x5a_u8; N]), N);
+    encode(sized::<N>(bencher), codec, Bytes(vec![0x5a_u8; N]));
 }
 
 #[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
 fn bytes_decode<const N: usize>(bencher: Bencher, codec: Codec) {
-    decode(bencher, codec, Bytes(vec![0x5a_u8; N]), N);
+    decode(sized::<N>(bencher), codec, Bytes(vec![0x5a_u8; N]));
 }
 
 #[divan::bench(args = CODECS)]
 fn record_encode(bencher: Bencher, codec: Codec) {
-    encode(bencher, codec, record(), size_of::<Record>());
+    encode(bencher, codec, record());
 }
 
 #[divan::bench(args = CODECS)]
 fn record_decode(bencher: Bencher, codec: Codec) {
-    decode(bencher, codec, record(), size_of::<Record>());
+    decode(bencher, codec, record());
 }
