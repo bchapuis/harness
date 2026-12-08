@@ -285,7 +285,7 @@ fn a_proxy_with_no_instance_fails_fast() {
     let node = net.join(A);
     // A client-only proxy; nobody hosts, so the listing stays empty.
     let proxy = node.singleton_proxy::<Greeter<SimNode>>(NAME);
-    assert!(!proxy.is_active());
+    assert!(proxy.resolve().is_none());
     let (ask, tell) = drive(&sim, Duration::from_secs(1), async move {
         (
             proxy

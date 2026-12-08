@@ -1,13 +1,9 @@
-//! The wire protocol: frames exchanged over an association (spec cluster §9.1).
-//!
-//! This is the vocabulary every subsystem speaks across the network: actor
-//! envelopes and replies, SWIM probes, death-watch, receptionist replication,
-//! and Raft consensus traffic (leader-based mode, spec cluster §5.4.3). It references
-//! domain types (e.g. [`MemberDigest`]); the
-//! [`Transport`](crate::Transport) that carries it does not.
+//! The wire: the frames nodes exchange (cluster §9.1) and the transport that
+//! carries them (cluster §3.1).
+
+use std::future::Future;
 
 use actor_core::ActorId;
-use actor_core::CallError;
 use actor_core::NodeId;
 use actor_core::ReplyResult;
 use actor_core::TerminationReason;
@@ -18,45 +14,237 @@ use crate::membership::MemberDigest;
 use crate::raft::GroupId;
 use crate::raft::RaftMessage;
 
-/// The wire version this build speaks (spec cluster §9.1, compatibility spec §4).
-///
-/// It sits with the protocol rather than with a transport because it describes
-/// the **frames**, not the carrier. Both transports in the tree (the TCP one and
-/// the simulator's in-memory network) announce this same version, so they cannot
-/// drift apart on what a build speaks.
-///
-/// The handshake refuses a peer on any other version, by name. The frame
-/// vocabulary is `postcard`-positional, so any change to it is a new version.
+/// The wire version this build speaks (cluster §4). Frames are encoded by
+/// position, so any change to [`Frame`] is a new version.
 pub const WIRE: compat::Format = compat::Format::new("actor.wire", 1);
 
-/// Serialize [`Frame::Reply`]'s outcome with its success bytes told they are bytes.
+/// A transport failure, which callers see as `CallError::Unreachable`.
+#[derive(Clone, Debug)]
+pub enum TransportError {
+    Unreachable,
+}
+
+/// Carries frames between nodes (cluster §3.1). Inbound frames reach the system
+/// through the channel given to `ClusterSystem::start`.
+pub trait Transport: Clone + Send + Sync + 'static {
+    /// Send one frame to `peer`, at most once.
+    fn send(
+        &self,
+        peer: NodeId,
+        frame: Frame,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send;
+
+    /// Release listeners, connections, and tasks on a graceful stop.
+    fn shutdown(&self) {}
+}
+
+/// Pairs an ask with its reply.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct CallId(pub u64);
+
+/// One receptionist registration, carried in bulk for anti-entropy.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReceptionistEntry {
+    pub key: String,
+    pub origin: NodeId,
+    pub actor: ActorId,
+}
+
+/// One frame of the wire vocabulary (cluster §9.1).
 ///
-/// The other bulk-byte fields on this wire take `#[serde(with = "serde_bytes")]`
-/// directly. This one cannot: [`ReplyResult`] is `Result<Vec<u8>, CallError>`, a type
-/// alias, and there is no field on it to attach an attribute to; the `Vec<u8>` is
-/// inside someone else's generic. Changing the alias would be a public-API change
-/// across the workspace for a serialization concern that belongs to this one frame.
-///
-/// So the representation is written out instead, as two enums: a borrowing one for the
-/// encode (no copy of the reply bytes) and an owning one for the decode. They are two
-/// declarations of one layout, so their variants must keep the same names and order;
-/// the round trip below holds them to it for both codecs in the tree.
+/// Bulk bytes are tagged `serde_bytes`: serde's default sequence path decodes a
+/// mebibyte one `u8` at a time, which was once the whole cost of replicating a
+/// disk block (`benches/frame.rs`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Frame {
+    /// An actor envelope; `correlation` is `Some` for an ask.
+    Envelope {
+        recipient: ActorId,
+        manifest: String,
+        correlation: Option<CallId>,
+        #[serde(with = "serde_bytes")]
+        payload: Vec<u8>,
+    },
+    /// The reply to an ask.
+    Reply {
+        correlation: CallId,
+        #[serde(with = "reply_bytes")]
+        outcome: ReplyResult,
+    },
+    /// A SWIM probe (cluster §6), carrying the sender's incarnation and view.
+    Ping {
+        seq: u64,
+        incarnation: u64,
+        digest: Vec<MemberDigest>,
+    },
+    /// The answer to a `Ping`.
+    Ack {
+        seq: u64,
+        incarnation: u64,
+        digest: Vec<MemberDigest>,
+    },
+    /// A request to probe `target` on the sender's behalf.
+    PingReq {
+        seq: u64,
+        target: NodeId,
+        incarnation: u64,
+        digest: Vec<MemberDigest>,
+    },
+    /// A helper's report that `target` answered, with its incarnation.
+    IndirectAck {
+        seq: u64,
+        target: NodeId,
+        incarnation: u64,
+        digest: Vec<MemberDigest>,
+    },
+    /// `watcher`, on the sender's node, watches `target` on the receiver's.
+    Watch {
+        target: ActorId,
+        watcher: ActorId,
+    },
+    Unwatch {
+        target: ActorId,
+        watcher: ActorId,
+    },
+    /// `target` terminated; delivered to `watcher` alone.
+    Terminated {
+        target: ActorId,
+        watcher: ActorId,
+        reason: TerminationReason,
+    },
+    /// One registration, broadcast when it happens.
+    Receptionist {
+        key: String,
+        origin: NodeId,
+        actor: ActorId,
+    },
+    /// A node's whole registry, for anti-entropy.
+    ReceptionistSync {
+        entries: Vec<ReceptionistEntry>,
+    },
+    /// One message of `group`'s Raft protocol.
+    Raft {
+        group: GroupId,
+        message: RaftMessage,
+    },
+    /// Empty appends from one leader to one follower, one per group, in one
+    /// frame: a node leading `G` groups would otherwise send `G` frames per peer
+    /// per heartbeat.
+    RaftHeartbeats {
+        beats: Vec<RaftBeat>,
+    },
+    RaftHeartbeatReplies {
+        replies: Vec<RaftBeatReply>,
+    },
+    /// A command for `group`'s leader. A `forwarded` one is never forwarded
+    /// again, so a stale leader hint cannot loop it.
+    RaftPropose {
+        group: GroupId,
+        #[serde(with = "serde_bytes")]
+        command: Vec<u8>,
+        forwarded: bool,
+    },
+}
+
+/// One group's empty append inside [`Frame::RaftHeartbeats`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaftBeat {
+    pub group: GroupId,
+    pub term: u64,
+    pub leader: NodeId,
+    pub prev_index: u64,
+    pub prev_term: u64,
+    pub commit: u64,
+}
+
+impl RaftBeat {
+    /// `message` as a beat, if it is an empty append.
+    pub(crate) fn from_empty_append(group: GroupId, message: &RaftMessage) -> Option<RaftBeat> {
+        match *message {
+            RaftMessage::Append {
+                term,
+                leader,
+                prev_index,
+                prev_term,
+                ref entries,
+                commit,
+            } if entries.is_empty() => Some(RaftBeat {
+                group,
+                term,
+                leader,
+                prev_index,
+                prev_term,
+                commit,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_append(self) -> RaftMessage {
+        RaftMessage::Append {
+            term: self.term,
+            leader: self.leader,
+            prev_index: self.prev_index,
+            prev_term: self.prev_term,
+            entries: Vec::new(),
+            commit: self.commit,
+        }
+    }
+}
+
+/// One group's append reply inside [`Frame::RaftHeartbeatReplies`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaftBeatReply {
+    pub group: GroupId,
+    pub term: u64,
+    pub ok: bool,
+    pub match_index: u64,
+}
+
+impl RaftBeatReply {
+    pub(crate) fn from_reply(group: GroupId, message: &RaftMessage) -> Option<RaftBeatReply> {
+        match *message {
+            RaftMessage::AppendReply {
+                term,
+                ok,
+                match_index,
+            } => Some(RaftBeatReply {
+                group,
+                term,
+                ok,
+                match_index,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_reply(self) -> RaftMessage {
+        RaftMessage::AppendReply {
+            term: self.term,
+            ok: self.ok,
+            match_index: self.match_index,
+        }
+    }
+}
+
+/// [`Frame::Reply`]'s outcome with its bytes tagged as bytes. `ReplyResult` is an
+/// alias of `Result`, with no field to attach `serde_bytes` to, so serde's
+/// `Result` layout is written out twice: borrowing to encode, owning to decode.
+/// The two must keep the same variants in the same order.
 mod reply_bytes {
-    use super::CallError;
-    use super::ReplyResult;
+    use actor_core::CallError;
+    use actor_core::ReplyResult;
     use serde::Deserialize;
     use serde::Deserializer;
     use serde::Serialize;
     use serde::Serializer;
 
-    /// The borrowing half, for the encode: no copy of the reply bytes.
     #[derive(Serialize)]
     enum Outcome<'a> {
         Ok(#[serde(with = "serde_bytes")] &'a [u8]),
         Err(&'a CallError),
     }
 
-    /// The owning half, for the decode.
     #[derive(Deserialize)]
     enum OwnedOutcome {
         Ok(#[serde(with = "serde_bytes")] Vec<u8>),
@@ -83,303 +271,31 @@ mod reply_bytes {
     }
 }
 
-/// A correlation id pairing a request with its reply on an association (spec
-/// cluster §9.1).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
-pub struct CallId(pub u64);
-
-impl From<u64> for CallId {
-    fn from(n: u64) -> CallId {
-        CallId(n)
-    }
-}
-
-/// One receptionist registration: an actor registered under `key` by `origin`
-/// (spec §3.7). Carried in bulk by [`Frame::ReceptionistSync`] for anti-entropy.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ReceptionistEntry {
-    pub key: String,
-    pub origin: NodeId,
-    pub actor: ActorId,
-}
-
-/// A frame exchanged over an association (spec cluster §9.1). The message `payload` is
-/// already codec-encoded; under simulation the frame itself travels in-memory,
-/// so only the payload exercises the wire codec (spec §11). In production the
-/// whole frame is codec-encoded onto the wire, hence `Serialize`/`Deserialize`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Frame {
-    /// An actor envelope: `correlation` is `Some` for an `ask`, `None` for a
-    /// one-way `tell`.
-    Envelope {
-        recipient: ActorId,
-        manifest: String,
-        correlation: Option<CallId>,
-        /// Already codec-encoded by the sender, and encoded *again* as part of this
-        /// frame, so bulk bytes cross the wire through two encoders, and both have
-        /// to be told they are bytes. Without the attribute `serde` takes its default
-        /// sequence path and the decoder grows a `Vec` one `u8` at a time: ~16 ms a
-        /// mebibyte, which measured as the whole per-block cost of replicating a disk
-        /// image. `benches/frame.rs` measures this outer layer; annotating it took the
-        /// deduplicated two-node figure from 12.7 ms a block to 1.9.
-        #[serde(with = "serde_bytes")]
-        payload: Vec<u8>,
-    },
-    /// The reply to an `ask`, referencing its correlation id. The outcome is the
-    /// encoded reply bytes, or a transport/system `CallError`.
-    Reply {
-        correlation: CallId,
-        /// The request direction's bytes problem, in the direction that answers:
-        /// a `get_blob` or an entity read returns a mebibyte through here. See
-        /// [`reply_bytes`] for why it needs a module where the others needed an
-        /// attribute.
-        #[serde(with = "reply_bytes")]
-        outcome: ReplyResult,
-    },
-    /// A SWIM failure-detector probe (spec cluster §6). Carries the sender's
-    /// `incarnation` (direct liveness evidence) and a gossip `digest` piggybacked
-    /// to disseminate membership (spec cluster §5.2, §6 #6); `seq` correlates the `Ack`.
-    Ping {
-        seq: u64,
-        incarnation: u64,
-        digest: Vec<MemberDigest>,
-    },
-    /// The reply to a `Ping`, echoing its `seq` and carrying the sender's own
-    /// incarnation and gossip digest (spec cluster §6).
-    Ack {
-        seq: u64,
-        incarnation: u64,
-        digest: Vec<MemberDigest>,
-    },
-    /// A request to indirectly probe `target` on the sender's behalf (spec cluster §6
-    /// #2): the helper pings `target` and, on success, returns an `IndirectAck`
-    /// echoing `seq`. Carries the requester's `incarnation` and a gossip `digest`.
-    PingReq {
-        seq: u64,
-        target: NodeId,
-        incarnation: u64,
-        digest: Vec<MemberDigest>,
-    },
-    /// A helper's relay that `target` answered an indirect probe (spec cluster §6 #2):
-    /// it echoes the requester's `seq` and carries the `target`'s `incarnation`
-    /// (so the requester can clear its suspicion) plus a gossip `digest`.
-    IndirectAck {
-        seq: u64,
-        target: NodeId,
-        incarnation: u64,
-        digest: Vec<MemberDigest>,
-    },
-    /// Register cross-node death watch (spec §10): `watcher` (on the sender's
-    /// node) wants to be notified when `target` (on this frame's destination
-    /// node) terminates.
-    Watch { target: ActorId, watcher: ActorId },
-    /// Cancel a cross-node death watch (spec §10).
-    Unwatch { target: ActorId, watcher: ActorId },
-    /// Notify a remote `watcher` that `target` has terminated (spec §10). Sent
-    /// from the target's node to the watcher's node.
-    Terminated {
-        target: ActorId,
-        watcher: ActorId,
-        reason: TerminationReason,
-    },
-    /// A receptionist registration replicated from `origin` (spec §3.7):
-    /// broadcast on change, when a registration first happens.
-    Receptionist {
-        key: String,
-        origin: NodeId,
-        actor: ActorId,
-    },
-    /// A node's full receptionist registry, pushed periodically to a random peer
-    /// for anti-entropy (spec §3.7): it reconciles registrations a node missed
-    /// (because it joined late or a broadcast was lost) without the registrant
-    /// having to re-broadcast.
-    ReceptionistSync { entries: Vec<ReceptionistEntry> },
-    /// One Raft engine message for `group` (leader-based mode, spec cluster §5.4.3).
-    ///
-    /// The engine's vocabulary is [`RaftMessage`], and this carries it as the engine
-    /// defines it rather than restating each message as a frame of its own: one
-    /// definition of what a vote or an append is, and no translation between two
-    /// spellings of it. The batched heartbeats below are the deliberate exception,
-    /// a compaction of the empty appends this would otherwise send one per group.
-    Raft {
-        group: GroupId,
-        message: RaftMessage,
-    },
-    /// Many groups' heartbeats in one frame, from one leader to one follower
-    /// (spec cluster §5.4.3).
-    ///
-    /// A heartbeat is an empty [`RaftMessage::Append`], and a node that
-    /// leads `G` groups sends one to each of `R-1` followers every heartbeat
-    /// interval. Sent individually that is `G × (R-1)` frames (each its own
-    /// serialization, its own transport send) repeated several times a second, for
-    /// traffic that carries no data at all. Since entity runs one Raft group per
-    /// shard (storage §4.2) and shard count is the elasticity knob (storage §8), `G`
-    /// grows with the cluster, and this becomes the ceiling on how far a node can be
-    /// packed long before storage or CPU does.
-    ///
-    /// Coalescing costs nothing in semantics: each beat is dispatched to its own
-    /// group exactly as a lone `RaftMessage::Append` would be, so every group's state machine
-    /// sees the identical sequence.
-    RaftHeartbeats { beats: Vec<RaftBeat> },
-    /// The replies to a [`RaftHeartbeats`](Frame::RaftHeartbeats), batched the same
-    /// way and for the same reason: one reply per beat would undo half the saving.
-    RaftHeartbeatReplies { replies: Vec<RaftBeatReply> },
-    /// An application command offered to `group`'s leader (spec cluster §5.4.3 item 1):
-    /// a non-leader node sends it to a voter, which forwards it to its leader.
-    /// The command is the opaque app payload (the engine's `EntryPayload::App`
-    /// bytes, for the control group, an encoded `MembershipCommand`).
-    /// `forwarded` stops a stale-leader loop: a forwarded proposal landing on
-    /// a non-leader is dropped, and the proposer's bounded wait reports failure.
-    RaftPropose {
-        group: GroupId,
-        /// Already-encoded app bytes, tagged for the same reason as
-        /// `Envelope::payload`.
-        #[serde(with = "serde_bytes")]
-        command: Vec<u8>,
-        forwarded: bool,
-    },
-}
-
-
-/// One group's heartbeat inside a [`Frame::RaftHeartbeats`]: the fields of an
-/// empty [`RaftMessage::Append`], minus the `entries` that make it empty.
-///
-/// `leader` is carried per beat rather than once per frame because a node can lead
-/// some groups and merely follow others; only the groups it leads produce beats, but
-/// nothing in the wire format should assume the sender leads all of them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RaftBeat {
-    pub group: GroupId,
-    pub term: u64,
-    pub leader: NodeId,
-    pub prev_index: u64,
-    pub prev_term: u64,
-    pub commit: u64,
-}
-
-impl RaftBeat {
-    /// The batching lift (spec cluster §5.4.3): `group`'s **empty** [`RaftMessage::Append`]
-    /// (a pure heartbeat) reduced to its beat; `None` for anything else,
-    /// including an append that carries entries (real replication, never
-    /// batched). Taken on the engine's output before framing, so the batch is
-    /// built from typed messages rather than picked back out of the wire union.
-    /// With [`into_append`](RaftBeat::into_append) and the reply pair this is the
-    /// whole correspondence between the batched and single forms; it lives
-    /// beside the types so a new append field fails compilation here instead of
-    /// drifting past the call sites silently.
-    pub(crate) fn from_empty_append(group: GroupId, message: &RaftMessage) -> Option<RaftBeat> {
-        match message {
-            RaftMessage::Append {
-                term,
-                leader,
-                prev_index,
-                prev_term,
-                entries,
-                commit,
-            } if entries.is_empty() => Some(RaftBeat {
-                group,
-                term: *term,
-                leader: *leader,
-                prev_index: *prev_index,
-                prev_term: *prev_term,
-                commit: *commit,
-            }),
-            _ => None,
-        }
-    }
-
-    /// The beat as the empty append it stands for, so the receiving group handles
-    /// it exactly as a lone one.
-    pub(crate) fn into_append(self) -> RaftMessage {
-        RaftMessage::Append {
-            term: self.term,
-            leader: self.leader,
-            prev_index: self.prev_index,
-            prev_term: self.prev_term,
-            entries: Vec::new(),
-            commit: self.commit,
-        }
-    }
-}
-
-/// One group's reply inside a [`Frame::RaftHeartbeatReplies`]: the fields of a
-/// [`RaftMessage::AppendReply`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RaftBeatReply {
-    pub group: GroupId,
-    pub term: u64,
-    pub ok: bool,
-    pub match_index: u64,
-}
-
-impl RaftBeatReply {
-    /// The reply-side lift: `group`'s [`RaftMessage::AppendReply`] gathered into a
-    /// heartbeat-reply batch; `None` for any other message. See
-    /// [`RaftBeat::from_empty_append`].
-    pub(crate) fn from_reply(group: GroupId, message: &RaftMessage) -> Option<RaftBeatReply> {
-        match message {
-            RaftMessage::AppendReply {
-                term,
-                ok,
-                match_index,
-            } => Some(RaftBeatReply {
-                group,
-                term: *term,
-                ok: *ok,
-                match_index: *match_index,
-            }),
-            _ => None,
-        }
-    }
-
-    /// The reply as the append reply it stands for.
-    pub(crate) fn into_reply(self) -> RaftMessage {
-        RaftMessage::AppendReply {
-            term: self.term,
-            ok: self.ok,
-            match_index: self.match_index,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use actor_core::CallError;
     use actor_serialization::Codec;
 
-    /// Every codec this workspace can be deployed with. postcard reads the variants by
-    /// position and JSON by name, so between them they catch the two halves of
-    /// `reply_bytes` drifting apart either way.
-    const CODECS: [Codec; 2] = [Codec::Postcard, Codec::Json];
-
-    /// The outcome as [`Frame::Reply`] writes it: through [`reply_bytes`].
     #[derive(Serialize, Deserialize)]
     struct Mirrored(#[serde(with = "reply_bytes")] ReplyResult);
 
-    fn outcomes() -> Vec<ReplyResult> {
-        vec![
+    /// Postcard reads variants by position and JSON by name, so between them they
+    /// catch the two halves of `reply_bytes` drifting apart either way.
+    #[test]
+    fn the_reply_module_round_trips() {
+        let outcomes: [ReplyResult; 5] = [
             Ok(Vec::new()),
-            Ok(vec![0]),
             Ok((0..=255u8).collect()),
             Ok(vec![0x5a; 5000]),
             Err(CallError::Unreachable),
             Err(CallError::Timeout),
-        ]
-    }
-
-    /// What the borrowing half writes, the owning half reads back.
-    #[test]
-    fn the_reply_module_round_trips() {
-        for codec in CODECS {
-            for outcome in outcomes() {
+        ];
+        for codec in [Codec::Postcard, Codec::Json] {
+            for outcome in &outcomes {
                 let bytes = codec.encode(&Mirrored(outcome.clone())).expect("encodes");
                 let read: Mirrored = codec.decode(&bytes).expect("decodes");
-                assert_eq!(
-                    read.0,
-                    outcome,
-                    "{}: `reply_bytes` misread its own encoding",
-                    codec.name(),
-                );
+                assert_eq!(&read.0, outcome, "{}", codec.name());
             }
         }
     }

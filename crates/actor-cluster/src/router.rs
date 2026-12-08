@@ -1,29 +1,8 @@
-//! Group routers over receptionist listings (utilities spec §3.1).
-//!
-//! A [`Router`] is a node-local, typed view over a receptionist [`Key`]: every
-//! routing decision draws from the **current in-rotation listing** (core spec
-//! §3.7 req 4) and picks one routee by strategy. It replicates nothing, introduces
-//! no frames, and adds no delivery guarantee beyond the underlying `ask`/`tell`
-//! (core spec §8.1).
-//!
-//! Each decision reads a fresh [`lookup`](actor_core::Receptionist::lookup)
-//! snapshot; the listing is replicated local state, so the read is synchronous
-//! and needs no background pump. The listing's order is deterministic (the
-//! registry is an ordered set), so round-robin is seed-reproducible, and the
-//! random strategy draws from the system's seeded entropy (core spec §11),
-//! never a host RNG.
-//!
-//! Keyed (rendezvous-hashed) routing is the `*_by` family, available regardless
-//! of the keyless [`RouteStrategy`]: the caller supplies the routing key as
-//! bytes, and routees are ranked by their placement weight (utilities spec §4.1)
-//! over the routee's actor tag. The key is an explicit per-call parameter,
-//! because a typed router serves many message types and so cannot express a
-//! stored extractor.
-//!
-//! An empty listing fails fast with [`CallError::DeadLetter`]: the router
-//! never buffers, queues, or retries (core spec §1.1, §8.2). Callers that
-//! want to pre-check use [`Router::is_empty`].
+//! Group routers over a receptionist key (utilities §3.1). Every pick reads the
+//! key's current in-rotation listing; nothing is replicated, buffered, or
+//! retried.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -38,20 +17,16 @@ use actor_core::Message;
 
 use crate::placement;
 
-/// The keyless selection strategies (utilities spec §3.1); keyed selection is the
-/// [`route_by`](Router::route_by) family, available on every router.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteStrategy {
-    /// Cycle through the listing in its deterministic order.
+    /// Cycle through the listing in its order.
     RoundRobin,
-    /// Pick uniformly via the system's seeded entropy (core spec §11).
+    /// Draw from the system's entropy.
     Random,
 }
 
-/// A group router over a receptionist [`Key`] (utilities spec §3.1).
-///
-/// Cloning is cheap and clones share the round-robin cursor, so two handles to
-/// one logical router keep cycling as one.
+/// A router over the actors registered under one key. Clones share the
+/// round-robin cursor.
 pub struct Router<A: Actor> {
     system: A::System,
     key: Key<A>,
@@ -71,105 +46,93 @@ impl<A: Actor> Clone for Router<A> {
 }
 
 impl<A: Actor> Router<A> {
-    /// A router over `key` with the given keyless strategy.
     pub fn new(system: &A::System, key: Key<A>, strategy: RouteStrategy) -> Router<A> {
         Router {
             system: system.clone(),
             key,
             strategy,
-            cursor: Arc::new(AtomicU64::new(0)),
+            cursor: Arc::default(),
         }
     }
 
-    /// The current in-rotation listing (a snapshot; core spec §3.7 req 4 filter
-    /// applies, so drained and down nodes' routees are omitted).
     pub fn routees(&self) -> Vec<ActorRef<A>> {
         self.system.receptionist().lookup(self.key)
     }
 
-    /// Whether the group currently has no routee in rotation. A route now would
-    /// fail with [`CallError::DeadLetter`].
-    pub fn is_empty(&self) -> bool {
-        self.routees().is_empty()
-    }
-
-    /// Pick a routee by the keyless strategy; `None` when the listing is empty.
+    /// The strategy's pick; `None` on an empty listing.
     pub fn route(&self) -> Option<ActorRef<A>> {
         let routees = self.routees();
         if routees.is_empty() {
             return None;
         }
-        let index = match self.strategy {
-            RouteStrategy::RoundRobin => {
-                self.cursor.fetch_add(1, Ordering::Relaxed) as usize % routees.len()
-            }
-            RouteStrategy::Random => self.system.next_random() as usize % routees.len(),
+        let draw = match self.strategy {
+            RouteStrategy::RoundRobin => self.cursor.fetch_add(1, Ordering::Relaxed),
+            RouteStrategy::Random => self.system.next_random(),
         };
+        let index = draw as usize % routees.len();
         routees.into_iter().nth(index)
     }
 
-    /// Pick a routee by rendezvous weight of `route_key` over the routees'
-    /// actor tags (utilities spec §4.1, §3.1): the same key over the same listing
-    /// selects the same routee on every node; ties resolve to the lower
-    /// [`ActorId`](actor_core::ActorId). `None` when the listing is empty.
-    pub fn route_by(&self, route_key: &[u8]) -> Option<ActorRef<A>> {
+    /// The routee whose actor tag weighs most for `key`, ties to the lower id:
+    /// the same on every node with the same listing.
+    pub fn route_by(&self, key: &[u8]) -> Option<ActorRef<A>> {
         self.routees().into_iter().max_by_key(|routee| {
+            let id = routee.id();
             (
-                placement::weight(&placement::actor_tag(routee.id()), route_key),
-                std::cmp::Reverse(routee.id().clone()),
+                placement::weight(&placement::actor_tag(id), key),
+                Reverse(id.clone()),
             )
         })
     }
 
-    /// Request/response to a routee picked by the keyless strategy. An empty
-    /// group fails fast with [`CallError::DeadLetter`].
-    pub async fn ask<M>(&self, msg: M) -> Result<M::Reply, CallError>
+    pub async fn ask<M: Message>(&self, msg: M) -> Result<M::Reply, CallError>
     where
         A: Handler<M>,
-        M: Message,
     {
-        match self.route() {
-            Some(routee) => routee.ask(msg).await,
-            None => Err(CallError::DeadLetter),
-        }
+        ask(self.route(), msg).await
     }
 
-    /// Request/response to the routee owning `route_key`. An empty group fails
-    /// fast with [`CallError::DeadLetter`].
-    pub async fn ask_by<M>(&self, route_key: &[u8], msg: M) -> Result<M::Reply, CallError>
+    pub async fn ask_by<M: Message>(&self, key: &[u8], msg: M) -> Result<M::Reply, CallError>
     where
         A: Handler<M>,
-        M: Message,
     {
-        match self.route_by(route_key) {
-            Some(routee) => routee.ask(msg).await,
-            None => Err(CallError::DeadLetter),
-        }
+        ask(self.route_by(key), msg).await
     }
 
-    /// Fire-and-forget to a routee picked by the keyless strategy. An empty
-    /// group fails fast with [`CallError::DeadLetter`].
-    pub async fn tell<M>(&self, msg: M) -> Result<(), CallError>
+    pub async fn tell<M: Message>(&self, msg: M) -> Result<(), CallError>
     where
         A: Handler<M>,
-        M: Message,
     {
-        match self.route() {
-            Some(routee) => routee.tell(msg).await,
-            None => Err(CallError::DeadLetter),
-        }
+        tell(self.route(), msg).await
     }
 
-    /// Fire-and-forget to the routee owning `route_key`. An empty group fails
-    /// fast with [`CallError::DeadLetter`].
-    pub async fn tell_by<M>(&self, route_key: &[u8], msg: M) -> Result<(), CallError>
+    pub async fn tell_by<M: Message>(&self, key: &[u8], msg: M) -> Result<(), CallError>
     where
         A: Handler<M>,
-        M: Message,
     {
-        match self.route_by(route_key) {
-            Some(routee) => routee.tell(msg).await,
-            None => Err(CallError::DeadLetter),
-        }
+        tell(self.route_by(key), msg).await
+    }
+}
+
+/// Ask `to`, or fail at once with `DeadLetter` when there is no one to ask.
+pub(crate) async fn ask<A, M>(to: Option<ActorRef<A>>, msg: M) -> Result<M::Reply, CallError>
+where
+    A: Actor + Handler<M>,
+    M: Message,
+{
+    match to {
+        Some(actor) => actor.ask(msg).await,
+        None => Err(CallError::DeadLetter),
+    }
+}
+
+pub(crate) async fn tell<A, M>(to: Option<ActorRef<A>>, msg: M) -> Result<(), CallError>
+where
+    A: Actor + Handler<M>,
+    M: Message,
+{
+    match to {
+        Some(actor) => actor.tell(msg).await,
+        None => Err(CallError::DeadLetter),
     }
 }

@@ -24,7 +24,7 @@ A **clustered system** conforms by meeting the actor system's class (actor §1.2
 - **Member:** a node in the cluster's membership. Each member has a **state** on the ladder of §5.1, possibly the reversible **draining** cordon, and a **reachability**: reachable, suspect, or unreachable.
 - **View:** a node's membership view, one entry per member: its node id, state, **incarnation** (a counter that orders reachability claims about the member), and authority stamp.
 - **Authority stamp:** the totally ordered stamp a mode's single logical writer attaches to its decisions: the registry's revision, or the consensus log's commit index.
-- **Control plane** (or **mode**): who holds the authoritative member set, how members learn it, and who may declare a member down. There are four: static, registry-based, leader-based, and gossip-based (§5.4).
+- **Control plane** (or **mode**): who holds the authoritative member set, how members learn it, and who is allowed to declare a member down. There are four: static, registry-based, leader-based, and gossip-based (§5.4).
 - **Down authority:** the role a mode allows to declare a member down. The **downing policy** is the rule it applies to an unreachable member: **conservative** never downs automatically; **timeout** downs a member unreachable for a configured time.
 - **Detector:** the failure detector that maintains each member's reachability (§6).
 - **Consensus group:** an independent Raft instance with its own log, leadership, and terms. **Voters** elect leaders and form quorums; **learners** replicate without voting. The **control group** carries membership in leader-based mode.
@@ -81,7 +81,7 @@ pub trait RegistryClient: Send + Sync + 'static {
 
 ### 3.4 Raft log store
 
-A Raft log store persists one voter's state for one consensus group. A deployment supplies a factory yielding one per group and node, on stable storage (in memory under simulation). A plug point.
+A Raft log store persists one voter's state for one consensus group, on stable storage (in memory under simulation). A deployment supplies a factory yielding one per group and node. A plug point.
 
 ```rust
 pub trait RaftWAL: Send + Sync + 'static {
@@ -124,7 +124,7 @@ Consensus beyond membership, a boundary, live in leader-based mode and inert in 
 
 ### 3.6 Authorization
 
-An authorizer decides, per inbound envelope, whether its peer may deliver that manifest to that recipient. A deployment supplies the policy; a plug point.
+An authorizer decides, per inbound envelope, whether its peer is allowed to deliver that manifest to that recipient. A deployment supplies the policy; a plug point.
 
 ```rust
 pub trait Authorizer: Send + Sync + 'static {
@@ -146,8 +146,6 @@ pub trait Authorizer: Send + Sync + 'static {
 
 ## 5. Membership
 
-States, merge rule, and lifecycle are common to every cluster; the mode decides the member set (§5.4).
-
 ### 5.1 Member states
 
 ```text
@@ -160,7 +158,7 @@ reachability: reachable ⇄ unreachable             (orthogonal to every state a
 
 - **joining:** handshake complete, awaiting an in-cluster admission (leader-based and gossip-based modes).
 - **up:** a full member, hosting and addressing actors.
-- **draining** (registry-based and leader-based modes): a reversible maintenance cordon. The node stays a full member, discovery routes new work away from it (actor §3.7), and resuming returns it to up. Off the ladder, its transitions are ordered by authority stamp, not rank (§5.2).
+- **draining:** a reversible maintenance cordon (registry-based and leader-based modes). The node stays a full member, discovery routes new work away from it (actor §3.7), and resuming returns it to up. Off the ladder, its transitions are ordered by authority stamp, not rank (§5.2).
 - **leaving:** graceful shutdown has begun; the node drains its mailboxes.
 - **down:** declared dead by the mode's down authority, or reached by completing a leave. Terminal: a node that was down MUST NOT rejoin under the same incarnation; it MUST rejoin as a new member with a new node id, discarding any identity its mode persists across ordinary restarts.
 - **removed:** a tombstone, eventually pruned.
@@ -197,7 +195,7 @@ Where a mode has an in-cluster down authority, the downing policy decides unreac
 
 #### 5.4.1 Static
 
-Membership is fixed at deployment: every node reads the full topology from configuration, all members start up, and a topology change is a redeploy. By default no detector runs and no membership traffic flows.
+Membership is fixed at deployment: every node reads the full topology from configuration and starts up, and a topology change is a redeploy. By default no detector runs and no membership traffic flows.
 
 - Node identity MUST be stable across restarts and derivable from configuration.
 - A node that stops answering remains a member: sends to it fail with `Unreachable` or `Timeout`, no termination signal is produced for its actors, and the node-down consequences never run.
@@ -243,7 +241,7 @@ Membership spreads peer to peer through the detector's probes and anti-entropy g
 
 ## 6. Failure detection
 
-Every mode but static runs the detector on each node; static can enable it (§5.4.1). It maintains reachability (§5.1) identically wherever it runs; only its authority over down differs by mode (§5.4).
+Every mode but static runs the detector on each node; static can enable it (§5.4.1). It works the same in every mode; only the authority over down differs (§5.4).
 
 1. **Direct probing.** Every `T_probe`, a node probes one member, chosen through the entropy source, with a `Ping`; a probed node MUST answer with an `Ack` carrying its incarnation.
 2. **Indirect probing.** On a missed `Ack` within `T_rtt`, the probing member SHOULD ask `k` other members to probe the target (`PingReq`); a helper that hears the target's `Ack` MUST relay an `IndirectAck` carrying the target's incarnation.
@@ -272,8 +270,6 @@ A graceful leave (§5.3) reaches the same state and consequences 3 to 6 through 
 **Death watch between nodes:** `Watch` registers a remote watcher's interest and `Unwatch` withdraws it; the target's node sends one `Terminated` per remote watcher, carrying the reason, which the watcher's node MUST deliver only to the watcher it addresses (actor §10). Either frame can be lost, so a node running the detector MUST re-send `Watch` for each remote watch it holds, within bounded logical time (one anti-entropy interval per peer, peers in turn), while the watch is outstanding. The target's node MUST answer a repeated `Watch` idempotently: it registers the watcher once, and once the target is gone it answers with `Terminated` carrying the recorded reason. The watcher's node MUST drop a `Terminated` for a watch it no longer holds.
 
 **Receptionist replication:** a node sends each registration to every other node as `Receptionist` and, each anti-entropy interval, its whole registry as `ReceptionistSync`. Anti-entropy repairs a lost registration; the death-watch repair repairs a lost prune, which rides on a termination signal (actor §3.7).
-
-A node that runs no detector runs no anti-entropy, so neither repair runs there (§1.1).
 
 ## 9. Registries
 

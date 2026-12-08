@@ -1,118 +1,46 @@
-//! Cluster membership and node lifecycle (spec cluster §5, §6).
-//!
-//! Each node keeps a roster of its peers with a [`MemberStatus`] along the
-//! lifecycle `joining → up → leaving → down → removed`, and an orthogonal
-//! [`Reachability`] the SWIM detector drives (spec cluster §5.1).
-//!
-//! Reachability is detected by **direct and indirect probing** and disseminated
-//! by **gossip** with **incarnation refutation** (spec cluster §5.2, §6): a successful
-//! probe clears a suspicion; a suspicion unrefuted for `suspect_timeout` becomes
-//! `Unreachable`. Who may then declare `down` (and who drives the
-//! `joining → up` / `leaving → down` lifecycle) is the **control plane**, one
-//! of four configurable [`MembershipMode`]s (spec cluster §5.4). Stamped authority
-//! decisions (registry revisions, Raft commit indexes) enter through
-//! [`Membership::apply_stamped`] and win the view merge (spec cluster §5.2).
+//! The membership view (cluster §5, §6): each member's state, reachability,
+//! incarnation, and authority stamp, with the merge rule every mode shares. The
+//! mode (cluster §5.4) decides who writes it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-
-use serde::Deserialize;
-use serde::Serialize;
 
 use actor_core::Entropy;
 use actor_core::Event;
 use actor_core::EventSink;
 use actor_core::Instant;
 use actor_core::NodeId;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::raft::RaftConfig;
 use crate::registry::RegistryClient;
 
-/// Severity ordering for reachability, used by gossip merge: a more severe view
-/// wins at equal incarnation (spec cluster §5.2).
-fn severity(r: Reachability) -> u8 {
-    match r {
-        Reachability::Reachable => 0,
-        Reachability::Suspect => 1,
-        Reachability::Unreachable => 2,
-    }
-}
+/// How long a member stays down before it becomes a tombstone, and how long the
+/// tombstone stays before it is pruned: long enough for each to spread.
+const TOMBSTONE_AFTER: Duration = Duration::from_secs(30);
+const PRUNE_AFTER: Duration = Duration::from_secs(30);
 
-fn reachability_event(observer: NodeId, node: NodeId, reachability: Reachability) -> Event {
-    match reachability {
-        Reachability::Reachable => Event::Reachable { observer, node },
-        Reachability::Suspect => Event::Suspected { observer, node },
-        Reachability::Unreachable => Event::Unreachable { observer, node },
-    }
-}
-
-/// The **status-axis** merge order (spec cluster §5.2): whether an incoming
-/// `(stamp, status)` view supersedes the current one. A higher **authority
-/// stamp**: the registry revision (registry-based, spec cluster §5.4.2) or the log
-/// commit index (leader-based, spec cluster §5.4.3); wins; at equal stamp the
-/// more-advanced rank wins (the `joining → … → removed` lattice).
-fn status_supersedes(incoming: (u64, MemberStatus), current: (u64, MemberStatus)) -> bool {
-    incoming.0 > current.0 || (incoming.0 == current.0 && incoming.1.rank() > current.1.rank())
-}
-
-/// The **reachability-axis** merge order (spec cluster §6): whether an incoming
-/// `(incarnation, reachability)` view supersedes the current one. A higher
-/// incarnation wins (a refutation); at equal incarnation the more severe view wins.
-fn reachability_supersedes(incoming: (u64, Reachability), current: (u64, Reachability)) -> bool {
-    incoming.0 > current.0
-        || (incoming.0 == current.0 && severity(incoming.1) > severity(current.1))
-}
-
-/// One node's view of a member, exchanged by gossip (spec cluster §5.2). Serializable so
-/// it can be piggybacked on `Ping`/`Ack` frames over the wire (spec cluster §6).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct MemberDigest {
-    pub node: NodeId,
-    pub status: MemberStatus,
-    pub reachability: Reachability,
-    pub incarnation: u64,
-    /// The **authority stamp** that produced `status` (spec cluster §5.2): the registry
-    /// revision (registry-based, spec cluster §5.4.2) or the Raft commit index
-    /// (leader-based, spec cluster §5.4.3); `0` in static and gossip-based mode. The
-    /// mode's stamps come from a single logical writer, so they totally order its
-    /// decisions (see [`Membership::merge`]).
-    pub stamp: u64,
-}
-
-/// A member's lifecycle status (spec cluster §5.1): `joining → up → leaving → down →
-/// removed`. The lifecycle only moves forward, so gossip merges it monotonically
-/// (the more advanced status wins).
+/// A member's state (cluster §5.1). The declaration order is the wire format.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum MemberStatus {
-    /// Handshake complete, not yet admitted to full participation (spec cluster §5.3).
     Joining,
-    /// Full member; may host and address actors.
     Up,
-    /// **Reversible** maintenance state, available in the modes with an
-    /// authoritative control plane, registry-based and leader-based (spec
-    /// cluster §5.1, §5.4): the node is cordoned (callers route away), but it stays a
-    /// full member and is *not* terminal. A later `resume` returns it to
-    /// [`Up`](MemberStatus::Up). Being reversible it sits off the monotonic
-    /// `joining → … → removed` ladder and shares [`Up`](MemberStatus::Up)'s rank;
-    /// moves in and out of it are ordered by stamp (see [`Membership::merge`]).
+    /// The reversible cordon. It shares up's rank, so the authority stamp alone
+    /// orders moves in and out of it.
     Draining,
-    /// Graceful shutdown initiated; draining (spec cluster §5.3).
     Leaving,
-    /// Declared dead: terminal and irrevocable (spec cluster §5.1).
     Down,
-    /// Tombstone for a long-dead member (spec cluster §5.1): kept briefly so the removal
-    /// disseminates, then pruned from the roster. The node's `NodeId` is never
-    /// reused (cluster §5.1), so a stale gossip can never resurrect it as live.
     Removed,
 }
 
 impl MemberStatus {
-    /// Position in the `joining → up → leaving → down → removed` lifecycle.
-    /// Higher wins on merge, so progress is monotonic (spec cluster §5.1, §5.2).
+    /// The rank on the ladder; the higher wins a merge at equal stamp.
     fn rank(self) -> u8 {
         match self {
             MemberStatus::Joining => 0,
@@ -123,60 +51,36 @@ impl MemberStatus {
         }
     }
 
-    /// Whether this member is no longer a participant: not addressable, not
-    /// probed, not a coordinator candidate.
     fn is_terminal(self) -> bool {
         matches!(self, MemberStatus::Down | MemberStatus::Removed)
     }
 }
 
-/// How long a member stays `Down` before it is tombstoned `Removed` (spec cluster §5.1).
-/// Long enough that the `down` decision has fully disseminated first.
-const TOMBSTONE_AFTER: Duration = Duration::from_secs(30);
-
-/// How long a `Removed` tombstone lingers (so the removal disseminates) before
-/// the entry is pruned from the roster entirely (spec cluster §5.1).
-const PRUNE_AFTER: Duration = Duration::from_secs(30);
-
-/// Reachability as seen by the failure detector (spec cluster §5.1, §6). Orthogonal to
-/// [`MemberStatus`] and reversible until `Down`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+/// The detector's verdict (cluster §6), ordered by severity: at equal
+/// incarnation the more severe claim wins.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub enum Reachability {
     Reachable,
     Suspect,
     Unreachable,
 }
 
-/// How an `unreachable` member becomes `down` (spec cluster §5.4). A policy exists only
-/// in the modes whose authority downs at all: applied by the coordinator
-/// (gossip-based, spec cluster §5.4.4) or committed by the leader (leader-based, spec
-/// cluster §5.4.3). The default is conservative: a partition alone never downs a node
-/// (invariant #16).
+/// How an unreachable member becomes down. Conservative never downs it, so a
+/// partition alone evicts no one (invariant #16).
 #[derive(Clone, Copy, Debug)]
 pub enum DowningPolicy {
-    /// Never auto-down; `unreachable` is left for an operator to resolve.
     Conservative,
-    /// Down a member that has been `unreachable` for this long.
     Timeout(Duration),
 }
 
-/// SWIM detector parameters (spec cluster §6). All MUST be configurable. The detector
-/// is a pure reachability *sensor*: what its confirmations may cause (nothing,
-/// an observation, or a `down`) is the mode's [`DowningPolicy`], not part of
-/// this config.
+/// The detector's parameters (cluster §6).
 #[derive(Clone, Copy, Debug)]
 pub struct SwimConfig {
-    /// `T_probe`: how often to probe a random member.
     pub probe_interval: Duration,
-    /// `T_rtt`: how long to await an `Ack`.
     pub rtt: Duration,
-    /// `T_suspect` **base**: how long a suspicion stands before becoming
-    /// `unreachable` in a small cluster. The effective timeout scales
-    /// logarithmically with cluster size (spec cluster §6); see
-    /// `Membership::effective_suspect_timeout`.
+    /// Scaled by `log2` of the cluster size.
     pub suspect_timeout: Duration,
-    /// `k`: how many peers to enlist for indirect probing when a direct probe is
-    /// missed (spec cluster §6 #2). `0` disables indirect probing.
+    /// Helpers asked to probe indirectly; `0` disables indirect probing.
     pub indirect_count: usize,
 }
 
@@ -191,193 +95,47 @@ impl Default for SwimConfig {
     }
 }
 
-/// The registry-based control plane (spec cluster §5.4.2): the authoritative member set
-/// lives in an external registry the cluster reads but does not operate. Every
-/// member runs a sync loop against [`client`](RegistryMode::client) and applies
-/// the registry's revision-stamped state to its view; the detector is
-/// **observe-only**, only a registry mutation ever declares `down`.
+/// Registry-based mode (cluster §5.4.2). The detector only observes.
 #[derive(Clone)]
 pub struct RegistryMode {
-    /// Detector parameters (observe-only, spec cluster §6).
     pub swim: SwimConfig,
-    /// The registry seam (spec cluster §3.3).
     pub client: Arc<dyn RegistryClient>,
     pub sync_interval: Duration,
 }
 
-/// A membership transition carried as the control group's application command
-/// (spec cluster §5.4.3 item 1): the state machine the control group's replicated log
-/// drives is the member set itself. This is the application payload encoded into
-/// a Raft [`EntryPayload::App`](crate::raft::EntryPayload); the engine's own
-/// `Noop`/`AddVoter`/`RemoveVoter` entries are separate and never reach here.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MembershipCommand {
-    /// Admit a node as a full `up` member (`joining → up`, or a new member).
-    Admit(NodeId),
-    /// Cordon a member for maintenance: the reversible `draining` state.
-    Drain(NodeId),
-    /// Return a drained member to `up`.
-    Resume(NodeId),
-    /// Finalize a graceful leave (`leaving → down`), committed at the departing
-    /// node's request (spec cluster §5.3).
-    Leave(NodeId),
-    /// Declare a member terminally `down`: the detector-fed, policy-gated,
-    /// quorum-committed downing decision (spec cluster §5.4.3 item 4, invariant #22).
-    Down(NodeId),
-}
-
-impl MembershipCommand {
-    /// What committing this transition *means*: the target node and the
-    /// [`MemberStatus`] it moves that node to (spec cluster §5.3).
-    pub fn effect(self) -> (NodeId, MemberStatus) {
-        match self {
-            MembershipCommand::Admit(n) | MembershipCommand::Resume(n) => (n, MemberStatus::Up),
-            MembershipCommand::Drain(n) => (n, MemberStatus::Draining),
-            MembershipCommand::Leave(n) | MembershipCommand::Down(n) => (n, MemberStatus::Down),
-        }
-    }
-
-    /// Encode as the control group's opaque app payload: the [`MEMBERSHIP`] stamp
-    /// ahead of the fixed 9-byte [`body`](MembershipCommand::body). **Canonical**
-    /// (one value encodes to one byte string, since the stamp is a fixed prefix), so
-    /// the engine's byte-equality dedup of a re-proposed command holds.
-    pub fn encode(self) -> Vec<u8> {
-        MEMBERSHIP.stamp(&self.body())
-    }
-
-    /// The payload behind the stamp: a tag and a little-endian node UID, nine
-    /// bytes. The form [`decode`](MembershipCommand::decode) reads, kept separate
-    /// from [`encode`](MembershipCommand::encode) so the stamp is applied in
-    /// exactly one place.
-    fn body(self) -> Vec<u8> {
-        let (tag, node) = match self {
-            MembershipCommand::Admit(n) => (0u8, n),
-            MembershipCommand::Drain(n) => (1, n),
-            MembershipCommand::Resume(n) => (2, n),
-            MembershipCommand::Leave(n) => (3, n),
-            MembershipCommand::Down(n) => (4, n),
-        };
-        let mut bytes = Vec::with_capacity(9);
-        bytes.push(tag);
-        bytes.extend_from_slice(&node.uid().to_le_bytes());
-        bytes
-    }
-
-    /// Decode a committed control-group app payload. `None` on a payload this
-    /// build cannot read: a short or malformed one, or an unknown tag; a
-    /// transition a later build defined and this one has never heard of.
-    ///
-    /// The two are one answer here because the codec has no policy: `None` means
-    /// *unreadable*, and what to do about an unreadable **committed** entry is the
-    /// apply path's decision, not this function's. It stops rather than skipping
-    /// (`ClusterSystem::apply_membership_commits`, spec cluster §5.4.3 item 1).
-    pub fn decode(bytes: &[u8]) -> Option<MembershipCommand> {
-        let tag = *bytes.first()?;
-        let uid = u64::from_le_bytes(bytes.get(1..9)?.try_into().ok()?);
-        let node = NodeId::new(uid);
-        match tag {
-            0 => Some(MembershipCommand::Admit(node)),
-            1 => Some(MembershipCommand::Drain(node)),
-            2 => Some(MembershipCommand::Resume(node)),
-            3 => Some(MembershipCommand::Leave(node)),
-            4 => Some(MembershipCommand::Down(node)),
-            _ => None,
-        }
-    }
-
-    /// What a committed control-group payload means to this build, decided
-    /// **before** any of it is applied (compatibility **V2**).
-    ///
-    /// `Err` carries why the payload is unreadable, in the words an operator has to
-    /// act on. That is the whole of what the stamp adds: without it an unknown tag
-    /// and a short or damaged payload are one answer, and the two have opposite
-    /// fixes; run the node on the build that wrote the entry, or repair a log.
-    pub fn admit(bytes: &[u8]) -> Result<MembershipCommand, String> {
-        let body = MEMBERSHIP.unstamp(bytes).map_err(|err| err.to_string())?;
-        MembershipCommand::decode(body).ok_or_else(|| {
-            format!(
-                "{} bytes, tag {:?}, is not a transition this build can name",
-                body.len(),
-                body.first(),
-            )
-        })
-    }
-}
-
-/// The stamp on a committed [`MembershipCommand`] (compatibility §4,
-/// `actor.membership`).
-///
-/// The payload rides `EntryPayload::App` inside the stamped `actor.raft.log`, whose
-/// version covers the **envelope** and not this, so without a stamp of its own a
-/// build meeting a transition from another build stops on a nine-byte payload
-/// whose tag it does not know: indistinguishable from a truncated or damaged one.
-/// With one it stops naming a version, and the difference is what an operator
-/// reads: a build skew, or corruption.
-///
-/// **The nine bytes are the argument against, and they lose.** A magic and a
-/// version more than double the payload, the widest relative cost of any stamp in
-/// the tree. In absolute terms it is eight bytes on a record written once per join,
-/// drain, resume, leave, or downing (a few thousand over a cluster's life) against
-/// a refusal an operator can act on at the one format whose misread costs a
-/// member set.
-pub(crate) const MEMBERSHIP: compat::Stamp =
-    compat::Stamp::new(b"ACMEMB", compat::Format::new("actor.membership", 1));
-
-/// The leader-based control plane (spec cluster §5.4.3): membership transitions are
-/// entries of a self-hosted replicated log, committed by quorum through an
-/// elected leader. The detector is a sensor feeding the leader, which alone may
-/// commit `down` under [`downing`](LeaderMode::downing).
+/// Leader-based mode (cluster §5.4.3). The control group's leader commits every
+/// transition, downs included.
 #[derive(Clone)]
 pub struct LeaderMode {
-    /// Detector parameters (the leader's downing sensor, spec cluster §6).
     pub swim: SwimConfig,
     pub raft: RaftConfig,
-    /// How the leader escalates a confirmed `unreachable` to a committed `down`
-    /// (spec cluster §5.4.3 item 4). Quorum-gated by construction (invariant #22).
     pub downing: DowningPolicy,
 }
 
-/// The gossip-based control plane (spec cluster §5.4.4): membership propagates
-/// peer-to-peer through SWIM and anti-entropy gossip, and the transitions that
-/// need a single actor are performed by the **coordinator**; a deterministic
-/// role, the reachable member with the lowest `NodeId` that is neither terminal
-/// nor departing, joiners included (see [`Membership::coordinator`]).
+/// Gossip-based mode (cluster §5.4.4). The coordinator admits, finalizes
+/// leaves, and downs.
 #[derive(Clone, Copy)]
 pub struct GossipMode {
-    /// Detector parameters (full SWIM, spec cluster §6).
     pub swim: SwimConfig,
-    /// How the coordinator escalates a confirmed `unreachable` to `down`
-    /// (spec cluster §5.4.4 item 4).
     pub downing: DowningPolicy,
 }
 
-/// Which **control plane** governs membership (spec cluster §5.4), where the
-/// authoritative member set lives, how members learn it, and who may declare a
-/// member dead. One choice at node startup; every node in a cluster MUST run
-/// the same mode. Everything else: the lattice (spec cluster §5.1), the merge rule
-/// (spec cluster §5.2), the lifecycle (spec cluster §5.3), terminal `down`; is shared.
+/// Who holds the member set (cluster §5.4). Every node of a cluster runs the
+/// same one.
 #[derive(Clone)]
 pub enum MembershipMode {
-    /// Fixed roster, no lifecycle transitions ever (spec cluster §5.4.1). By default no
-    /// detector runs and no membership traffic flows; `detector` MAY enable the
-    /// SWIM loop **observe-only** (reachability events on the stream, spec §3.6)
-    /// with still no down authority.
-    Static { detector: Option<SwimConfig> },
-    /// An external registry is the authority (spec cluster §5.4.2).
+    /// A fixed roster; `detector` adds an observe-only detector.
+    Static {
+        detector: Option<SwimConfig>,
+    },
     Registry(RegistryMode),
-    /// A self-hosted Raft log behind an elected leader is the authority
-    /// (spec cluster §5.4.3).
     Leader(LeaderMode),
-    /// No authority: peer-to-peer dissemination with a deterministic
-    /// coordinator (spec cluster §5.4.4).
     Gossip(GossipMode),
 }
 
 impl MembershipMode {
-    /// The SWIM parameters this mode runs the detector with, or `None` when no
-    /// detector loop runs (static mode without the observe-only option,
-    /// spec cluster §5.4.1).
-    pub fn detector(&self) -> Option<SwimConfig> {
+    /// The detector's parameters, or `None` when no detector runs.
+    pub(crate) fn detector(&self) -> Option<SwimConfig> {
         match self {
             MembershipMode::Static { detector } => *detector,
             MembershipMode::Registry(mode) => Some(mode.swim),
@@ -385,111 +143,162 @@ impl MembershipMode {
             MembershipMode::Gossip(mode) => Some(mode.swim),
         }
     }
+}
 
-    /// Whether the lifecycle is coordinator-driven (gossip-based mode, spec
-    /// cluster §5.4.4): the coordinator admits joiners, finalizes leaves, and applies
-    /// the downing policy. In every other mode those transitions enter as
-    /// stamped authority decisions ([`Membership::apply_stamped`]) or not at all.
-    fn coordinator_driven(&self) -> bool {
-        matches!(self, MembershipMode::Gossip(_))
-    }
+/// A transition committed to the control group (cluster §5.4.3 item 1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MembershipCommand {
+    Admit(NodeId),
+    Drain(NodeId),
+    Resume(NodeId),
+    Leave(NodeId),
+    Down(NodeId),
+}
 
-    /// The downing policy [`Membership`] itself applies: the gossip-based
-    /// coordinator's (spec cluster §5.4.4 item 4). Every other mode is
-    /// [`Conservative`](DowningPolicy::Conservative) here: static and
-    /// registry-based have no in-cluster down authority at all (spec cluster §5.4.1,
-    /// §5.4.2 item 4), and the leader-based policy is applied by the Raft
-    /// leader through committed entries, not by the local view.
-    fn local_downing(&self) -> DowningPolicy {
+/// The control group's payload format (compatibility §4). The stamp tells a
+/// transition from another build apart from a damaged entry.
+const MEMBERSHIP: compat::Stamp =
+    compat::Stamp::new(b"ACMEMB", compat::Format::new("actor.membership", 1));
+
+impl MembershipCommand {
+    /// The member it moves, and the state it moves it to.
+    pub(crate) fn effect(self) -> (NodeId, MemberStatus) {
         match self {
-            MembershipMode::Gossip(mode) => mode.downing,
-            _ => DowningPolicy::Conservative,
+            MembershipCommand::Admit(n) | MembershipCommand::Resume(n) => (n, MemberStatus::Up),
+            MembershipCommand::Drain(n) => (n, MemberStatus::Draining),
+            MembershipCommand::Leave(n) | MembershipCommand::Down(n) => (n, MemberStatus::Down),
         }
     }
+
+    /// The stamp, a tag, and the node's id. One value has one encoding, so the
+    /// leader's byte-equality dedup holds.
+    pub(crate) fn encode(self) -> Vec<u8> {
+        let (tag, node) = match self {
+            MembershipCommand::Admit(n) => (0, n),
+            MembershipCommand::Drain(n) => (1, n),
+            MembershipCommand::Resume(n) => (2, n),
+            MembershipCommand::Leave(n) => (3, n),
+            MembershipCommand::Down(n) => (4, n),
+        };
+        let mut body = vec![tag];
+        body.extend_from_slice(&node.uid().to_le_bytes());
+        MEMBERSHIP.stamp(&body)
+    }
+
+    /// Read a committed payload, or say why this build cannot: another version,
+    /// or a transition it has no name for.
+    pub fn admit(bytes: &[u8]) -> Result<MembershipCommand, String> {
+        let body = MEMBERSHIP.unstamp(bytes).map_err(|err| err.to_string())?;
+        MembershipCommand::parse(body).ok_or_else(|| {
+            format!(
+                "{} bytes, tag {:?}, is not a transition this build can name",
+                body.len(),
+                body.first(),
+            )
+        })
+    }
+
+    fn parse(body: &[u8]) -> Option<MembershipCommand> {
+        let uid = u64::from_le_bytes(body.get(1..9)?.try_into().ok()?);
+        let node = NodeId::new(uid);
+        Some(match body[0] {
+            0 => MembershipCommand::Admit(node),
+            1 => MembershipCommand::Drain(node),
+            2 => MembershipCommand::Resume(node),
+            3 => MembershipCommand::Leave(node),
+            4 => MembershipCommand::Down(node),
+            _ => return None,
+        })
+    }
+}
+
+/// One node's view of one member, as gossip carries it (cluster §5.2).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct MemberDigest {
+    pub node: NodeId,
+    pub status: MemberStatus,
+    pub reachability: Reachability,
+    pub incarnation: u64,
+    /// The registry revision or commit index behind `status`; `0` where the mode
+    /// stamps nothing.
+    pub stamp: u64,
 }
 
 struct Member {
     status: MemberStatus,
     reachability: Reachability,
-    /// The incarnation this view is tagged with; a higher incarnation wins, and
-    /// only a higher one (a refutation) can clear a suspicion (spec cluster §5.2, §6).
     incarnation: u64,
-    /// The authority stamp behind `status` (spec cluster §5.2): a registry revision or a
-    /// Raft commit index; `0` where no authority stamps (static/gossip).
     stamp: u64,
-    /// When `reachability` last changed: drives the suspect and downing timers.
+    /// When `reachability` or `status` last changed: the timers run from here.
     changed_at: Instant,
 }
 
-/// A snapshot of the view the coordinator's stability gate compares across
-/// detector ticks (spec cluster §5.4.4 item 3).
-type ViewSnapshot = Vec<(NodeId, MemberStatus, Reachability)>;
+impl Member {
+    fn new(status: MemberStatus, incarnation: u64, now: Instant) -> Member {
+        Member {
+            status,
+            reachability: Reachability::Reachable,
+            incarnation,
+            stamp: 0,
+            changed_at: now,
+        }
+    }
+}
 
-/// One node's view of the cluster (spec cluster §5). Internally synchronized.
+type Roster = BTreeMap<NodeId, Member>;
+
+/// What the coordinator waits on to hold still: each member's state and reachability.
+type View = Vec<(NodeId, MemberStatus, Reachability)>;
+
+/// One node's view of the cluster (cluster §3.2). This node is not in its own
+/// roster: its state, incarnation, and stamp are kept apart.
 pub struct Membership {
     node: NodeId,
-    /// See [`MembershipMode::local_downing`].
+    /// The downing policy this view applies itself: the gossip coordinator's.
+    /// Elsewhere the leader applies it through the log, or nobody does.
     downing: DowningPolicy,
     suspect_timeout: Duration,
-    /// See [`MembershipMode::coordinator_driven`].
     coordinator_driven: bool,
-    /// The coordinator's stability window (spec cluster §5.4.4 item 3): how long the
-    /// view must be unchanged and fully reachable before the coordinator
-    /// performs lifecycle transitions. Derived from the probe interval.
+    /// How long the view must hold still before the coordinator acts.
     stability_window: Duration,
-    /// The last view snapshot and the instant it has been stable since: the
-    /// coordinator's "locally stable" gate (spec cluster §5.4.4 item 3). `None` until
-    /// the first detector tick.
-    stable_view: Mutex<Option<(ViewSnapshot, Instant)>>,
-    members: Mutex<BTreeMap<NodeId, Member>>,
-    /// This node's own lifecycle status, advertised in its gossip digest. A
-    /// founding member starts `Up`; a joiner starts `Joining` and is admitted to
-    /// `Up` by the mode's authority (spec cluster §5.3).
+    stable_view: Mutex<Option<(View, Instant)>>,
+    members: Mutex<Roster>,
     self_status: Mutex<MemberStatus>,
-    /// This node's own incarnation; bumped to refute a suspicion about itself
-    /// (spec cluster §6 #4).
     incarnation: AtomicU64,
-    /// The stamp of the authority decision behind this node's own `self_status`.
-    /// A node only *adopts* status decisions about itself (it is never the
-    /// writer), so this just tracks the highest stamp it has accepted.
     self_stamp: AtomicU64,
-    /// Why this node stopped applying the control group's committed log, or
-    /// `None` while healthy ([`Membership::failure`]). One-way.
+    /// Why this node stopped applying the control group's log. One-way.
     stopped: Mutex<Option<String>>,
     events: Arc<dyn EventSink>,
 }
 
 impl Membership {
-    /// Create an empty roster for `node` under `mode`. `joining` marks this node
-    /// a joiner (starts `Joining`, awaiting admission by the mode's authority,
-    /// spec cluster §5.3); otherwise it is a founding member (`Up`).
+    /// `joining` starts this node joining where admission is an in-cluster
+    /// decision; everywhere else it starts up.
     pub(crate) fn new(
         node: NodeId,
         mode: &MembershipMode,
         events: Arc<dyn EventSink>,
         joining: bool,
     ) -> Membership {
-        // `joining` is meaningful only where admission is an in-cluster decision
-        // (gossip- and leader-based, spec cluster §5.1): static members always start
-        // `Up`, and in registry-based mode admission *is* the registry entry
-        // (spec cluster §5.4.2 item 2); the `Joining` state is unused.
         let joining =
             joining && matches!(mode, MembershipMode::Gossip(_) | MembershipMode::Leader(_));
-        let self_status = if joining {
-            MemberStatus::Joining
-        } else {
-            MemberStatus::Up
-        };
         let swim = mode.detector().unwrap_or_default();
         Membership {
             node,
-            downing: mode.local_downing(),
+            downing: match mode {
+                MembershipMode::Gossip(gossip) => gossip.downing,
+                _ => DowningPolicy::Conservative,
+            },
             suspect_timeout: swim.suspect_timeout,
-            coordinator_driven: mode.coordinator_driven(),
+            coordinator_driven: matches!(mode, MembershipMode::Gossip(_)),
             stability_window: 2 * swim.probe_interval,
             stable_view: Mutex::new(None),
             members: Mutex::new(BTreeMap::new()),
-            self_status: Mutex::new(self_status),
+            self_status: Mutex::new(if joining {
+                MemberStatus::Joining
+            } else {
+                MemberStatus::Up
+            }),
             incarnation: AtomicU64::new(0),
             self_stamp: AtomicU64::new(0),
             stopped: Mutex::new(None),
@@ -497,119 +306,123 @@ impl Membership {
         }
     }
 
-    /// Stop applying the control group's committed log, permanently, and say why
-    /// (spec cluster §5.4.3 item 1).
-    ///
-    /// Called on a committed entry this build cannot decode. The first reason
-    /// wins and nothing clears it: nothing here can establish that the entry
-    /// became readable, and the point of the flag is that an operator reads the
-    /// *cause* rather than whatever happened last.
+    fn roster(&self) -> MutexGuard<'_, Roster> {
+        self.members.lock().expect("members poisoned")
+    }
+
+    fn select(&self, keep: impl Fn(NodeId, &Member) -> bool) -> Vec<NodeId> {
+        self.roster()
+            .iter()
+            .filter(|(node, m)| keep(**node, m))
+            .map(|(node, _)| *node)
+            .collect()
+    }
+
+    fn read<R>(&self, node: NodeId, read: impl Fn(&Member) -> R) -> Option<R> {
+        self.roster().get(&node).map(read)
+    }
+
+    /// Stop applying the control group's log for good. The first reason stays.
     pub(crate) fn stop_applying(&self, why: String) {
         self.stopped
             .lock()
-            .expect("stopped mutex poisoned")
+            .expect("stopped poisoned")
             .get_or_insert(why);
     }
 
-    /// Why this node stopped applying committed membership transitions, or `None`
-    /// while healthy: the operator-facing half of [`stop_applying`](
-    /// Membership::stop_applying), for a deployment's health probe.
-    ///
-    /// A node in this state is **still a member and still gossiping**: gossip
-    /// carries each member's status with the deciding commit index as its stamp,
-    /// so a peer that applied the entry can still deliver the *outcome* here
-    /// (`merge_peer`), even though the log no longer can. What it cannot deliver
-    /// is a transition this build has no concept of (the case that made the node
-    /// stop in the first place), so this is a node to replace, not one that heals.
+    /// Why this node stopped applying committed transitions, if it did. It still
+    /// gossips, so peers can still tell it what the log decided, but not a
+    /// transition it cannot name: it needs replacing.
     pub fn failure(&self) -> Option<String> {
-        self.stopped.lock().expect("stopped mutex poisoned").clone()
+        self.stopped.lock().expect("stopped poisoned").clone()
     }
 
-    /// Whether this node has stopped applying committed membership transitions.
-    /// [`failure`](Membership::failure) carries the reason behind it.
-    pub(crate) fn stopped_applying(&self) -> bool {
-        self.stopped
-            .lock()
-            .expect("stopped mutex poisoned")
-            .is_some()
-    }
-
-    /// This node's own current lifecycle status.
     pub fn self_status(&self) -> MemberStatus {
-        *self.self_status.lock().expect("self status mutex poisoned")
+        *self.self_status.lock().expect("self status poisoned")
     }
 
-    /// Announce that this node is leaving (spec cluster §5.3): it advertises `Leaving` in
-    /// its digest; the mode's authority finalizes it to `Down` and watchers are
-    /// notified. The announcement itself decides nothing (spec cluster §5.3).
+    pub fn self_incarnation(&self) -> u64 {
+        self.incarnation.load(Ordering::Relaxed)
+    }
+
+    /// Announce leaving. The mode's authority finalizes it.
     pub(crate) fn begin_leaving(&self) {
-        let mut s = self.self_status.lock().expect("self status mutex poisoned");
-        if s.rank() < MemberStatus::Leaving.rank() {
-            *s = MemberStatus::Leaving;
+        let mut status = self.self_status.lock().expect("self status poisoned");
+        if status.rank() < MemberStatus::Leaving.rank() {
+            *status = MemberStatus::Leaving;
         }
     }
 
-    /// Add a peer as `Up`/`Reachable` (idempotent, never resurrects a `Down`).
+    /// Add `node` up. Never revives a member already known.
     pub(crate) fn add_member(&self, node: NodeId, now: Instant) {
-        if node == self.node {
-            return;
+        if node != self.node {
+            self.roster()
+                .entry(node)
+                .or_insert_with(|| Member::new(MemberStatus::Up, 0, now));
         }
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .entry(node)
-            .or_insert(Member {
-                status: MemberStatus::Up,
-                reachability: Reachability::Reachable,
-                incarnation: 0,
-                stamp: 0,
-                changed_at: now,
-            });
     }
 
-    /// Whether `node` is terminal: `down` or its `removed` tombstone (spec
-    /// cluster §5.1). Used to fail routing fast and to prune receptionist entries.
+    /// Whether `node` is down or a tombstone.
     pub fn is_down(&self, node: NodeId) -> bool {
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .get(&node)
-            .is_some_and(|m| m.status.is_terminal())
+        self.read(node, |m| m.status.is_terminal()) == Some(true)
     }
 
-    /// Pick a live peer to probe, chosen via `entropy` (spec cluster §6). Suspect and
-    /// unreachable peers are still probed, so recovery is detected; terminal
-    /// (`down`/`removed`) peers are not.
+    /// Every live peer.
+    pub fn members(&self) -> Vec<NodeId> {
+        self.select(|_, m| !m.status.is_terminal())
+    }
+
+    /// The serving set (cluster §3.2): up and not confirmed unreachable, this node
+    /// included, in id order. A suspect stays: suspicion is refutable noise.
+    pub fn serving_members(&self) -> Vec<NodeId> {
+        let mut serving = self.select(|_, m| {
+            m.status == MemberStatus::Up && m.reachability != Reachability::Unreachable
+        });
+        if self.self_status() == MemberStatus::Up {
+            serving.push(self.node);
+            serving.sort_unstable();
+        }
+        serving
+    }
+
+    pub fn reachability(&self, node: NodeId) -> Option<Reachability> {
+        self.read(node, |m| m.reachability)
+    }
+
+    pub fn status(&self, node: NodeId) -> Option<MemberStatus> {
+        self.read(node, |m| m.status)
+    }
+
+    pub fn stamp(&self, node: NodeId) -> Option<u64> {
+        self.read(node, |m| m.stamp)
+    }
+
+    /// Whether discovery hands out `node`'s actors: not down, not draining.
+    pub fn in_rotation(&self, node: NodeId) -> bool {
+        let status = if node == self.node {
+            Some(self.self_status())
+        } else {
+            self.status(node)
+        };
+        status.is_none_or(|s| !s.is_terminal() && s != MemberStatus::Draining)
+    }
+
+    /// A live peer to probe. Suspects are probed too, so a recovery is seen.
     pub(crate) fn pick_probe_target<E: Entropy>(&self, entropy: &E) -> Option<NodeId> {
-        let members = self.members.lock().expect("members mutex poisoned");
-        let candidates: Vec<NodeId> = members
-            .iter()
-            .filter(|(_, m)| !m.status.is_terminal())
-            .map(|(n, _)| *n)
-            .collect();
-        let index = entropy.pick_index(candidates.len())?;
-        Some(candidates[index])
+        let candidates = self.members();
+        Some(candidates[entropy.pick_index(candidates.len())?])
     }
 
-    /// Pick up to `k` distinct reachable peers to relay an indirect probe, none
-    /// of them `exclude` (the probe target): the `k` members of SWIM's indirect
-    /// probing (spec cluster §6 #2). Fewer than `k` if the cluster is small.
+    /// Up to `k` distinct reachable peers other than `target`, to probe it.
     pub(crate) fn pick_helpers<E: Entropy>(
         &self,
         k: usize,
-        exclude: NodeId,
+        target: NodeId,
         entropy: &E,
     ) -> Vec<NodeId> {
-        let members = self.members.lock().expect("members mutex poisoned");
-        let mut candidates: Vec<NodeId> = members
-            .iter()
-            .filter(|(n, m)| {
-                **n != exclude
-                    && !m.status.is_terminal()
-                    && m.reachability == Reachability::Reachable
-            })
-            .map(|(n, _)| *n)
-            .collect();
+        let mut candidates = self.select(|node, m| {
+            node != target && !m.status.is_terminal() && m.reachability == Reachability::Reachable
+        });
         let mut chosen = Vec::new();
         while chosen.len() < k && !candidates.is_empty() {
             match entropy.pick_index(candidates.len()) {
@@ -620,29 +433,20 @@ impl Membership {
         chosen
     }
 
-    /// Direct evidence that `node` is alive at `incarnation` (we exchanged a
-    /// ping/ack with it): mark it reachable, clearing any suspicion, and adopt
-    /// the reported incarnation. Never resurrects a terminal (`down`/`removed`)
-    /// node (invariant #15, spec cluster §5.1).
+    /// We exchanged a probe with `node` at `incarnation`: it is reachable. A node
+    /// never seen before enters joining: liveness is not admission.
     pub(crate) fn mark_alive_direct(&self, node: NodeId, incarnation: u64, now: Instant) {
-        let mut members = self.members.lock().expect("members mutex poisoned");
-        // Direct evidence proves liveness, not admission: a node we have never
-        // heard of enters `Joining` until its digest or the mode's authority
-        // says `Up`.
-        let member = members.entry(node).or_insert(Member {
-            status: MemberStatus::Joining,
-            reachability: Reachability::Reachable,
-            incarnation,
-            stamp: 0,
-            changed_at: now,
-        });
-        if member.status.is_terminal() {
+        let mut roster = self.roster();
+        let m = roster
+            .entry(node)
+            .or_insert_with(|| Member::new(MemberStatus::Joining, incarnation, now));
+        if m.status.is_terminal() {
             return;
         }
-        member.incarnation = member.incarnation.max(incarnation);
-        if member.reachability != Reachability::Reachable {
-            member.reachability = Reachability::Reachable;
-            member.changed_at = now;
+        m.incarnation = m.incarnation.max(incarnation);
+        if m.reachability != Reachability::Reachable {
+            m.reachability = Reachability::Reachable;
+            m.changed_at = now;
             self.events.emit(Event::Reachable {
                 observer: self.node,
                 node,
@@ -650,110 +454,77 @@ impl Membership {
         }
     }
 
-    /// A failed probe: mark a reachable `node` suspect (spec cluster §6). Leaves an
-    /// existing suspicion's timer running.
+    /// A probe failed: suspect `node`, unless already suspected.
     pub(crate) fn mark_suspect(&self, node: NodeId, now: Instant) {
-        let mut members = self.members.lock().expect("members mutex poisoned");
-        if let Some(m) = members.get_mut(&node) {
-            if m.status.is_terminal() {
-                return;
-            }
-            if m.reachability == Reachability::Reachable {
-                m.reachability = Reachability::Suspect;
-                m.changed_at = now;
-                self.events.emit(Event::Suspected {
-                    observer: self.node,
-                    node,
-                });
-            }
+        if let Some(m) = self.roster().get_mut(&node)
+            && !m.status.is_terminal()
+            && m.reachability == Reachability::Reachable
+        {
+            m.reachability = Reachability::Suspect;
+            m.changed_at = now;
+            self.events.emit(Event::Suspected {
+                observer: self.node,
+                node,
+            });
         }
     }
 
-    /// The gossip-based **coordinator** (spec cluster §5.4.4 item 3): a deterministic
-    /// *role*, not an election; it falls to the lowest-`NodeId` member of this
-    /// node's view that is neither terminal nor `Leaving` and is reachable,
-    /// this node included (gossip mode has no `Draining` cordon, spec cluster §5.4).
-    /// `Joining` members are candidates too: that is what lets a fresh cluster
-    /// bootstrap, since with no `Up` member anywhere the lowest-`NodeId` joiner
-    /// takes the role and admits itself (`advance_lifecycle`). Returns `None`
-    /// only if this node has excluded itself by leaving or being down and sees
-    /// no other candidate.
-    fn compute_coordinator(&self, members: &BTreeMap<NodeId, Member>) -> Option<NodeId> {
-        let mut best = None;
-        let ss = self.self_status();
-        if !ss.is_terminal() && ss != MemberStatus::Leaving {
-            best = Some(self.node);
-        }
-        for (node, m) in members.iter() {
-            // The role falls over when the coordinator itself steps aside
-            // (spec cluster §5.3, §5.4.4).
-            if !m.status.is_terminal()
-                && m.status != MemberStatus::Leaving
-                && m.reachability == Reachability::Reachable
-            {
-                best = Some(best.map_or(*node, |b: NodeId| b.min(*node)));
-            }
-        }
-        best
+    /// The gossip coordinator (cluster §5.4.4 item 3): the lowest id that is
+    /// reachable and neither terminal nor leaving, joiners and this node included.
+    pub(crate) fn coordinator(&self) -> Option<NodeId> {
+        self.coordinator_in(&self.roster())
     }
 
-    /// The current coordinator as this node sees it (spec cluster §5.4.4).
-    pub fn coordinator(&self) -> Option<NodeId> {
-        let members = self.members.lock().expect("members mutex poisoned");
-        self.compute_coordinator(&members)
+    fn coordinator_in(&self, roster: &Roster) -> Option<NodeId> {
+        let own = self.self_status();
+        let eligible = |s: MemberStatus| !s.is_terminal() && s != MemberStatus::Leaving;
+        let peers = roster
+            .iter()
+            .filter(|(_, m)| eligible(m.status) && m.reachability == Reachability::Reachable)
+            .map(|(node, _)| *node);
+        eligible(own)
+            .then_some(self.node)
+            .into_iter()
+            .chain(peers)
+            .min()
     }
 
-    /// Fold one status observation `(stamp, status)` into an existing member:
-    /// the **one** implementation of the status axis's merge rule (invariant
-    /// #15, spec cluster §5.1, §5.2), shared by the authority path
-    /// ([`apply_stamped`](Membership::apply_stamped)) and the gossip path
-    /// (`merge_peer`) so the rule cannot drift between them. Terminal
-    /// stickiness first: a terminal member only advances toward `removed`,
-    /// never reverts. Then the authority-stamp rule (`status_supersedes`),
-    /// folding the stamp monotonically even when the status stands. Returns
-    /// the transition event to emit once outside the roster lock, and whether
-    /// this observation newly declared the member `down` (the caller runs the
-    /// cascade, spec cluster §7).
-    fn apply_status(
+    /// Fold `(stamp, status)` into `m` by the merge rule (cluster §5.2): down is
+    /// absorbing, then the higher stamp wins, then the higher rank. Returns the
+    /// event to emit and whether `m` just went down.
+    fn fold_status(
         &self,
         node: NodeId,
-        member: &mut Member,
+        m: &mut Member,
         status: MemberStatus,
         stamp: u64,
         now: Instant,
     ) -> (Option<Event>, bool) {
-        if member.status.is_terminal() {
-            if status.rank() > member.status.rank() {
-                member.status = status;
-                member.changed_at = now;
+        if m.status.is_terminal() {
+            if status.rank() > m.status.rank() {
+                m.status = status;
+                m.changed_at = now;
             }
             return (None, false);
         }
-        if !status_supersedes((stamp, status), (member.stamp, member.status)) {
+        if (stamp, status.rank()) <= (m.stamp, m.status.rank()) {
             return (None, false);
         }
-        member.stamp = member.stamp.max(stamp);
-        if member.status == status {
+        m.stamp = m.stamp.max(stamp);
+        if m.status == status {
             return (None, false);
         }
-        let prev = member.status;
-        member.status = status;
-        member.changed_at = now;
+        let prev = m.status;
+        m.status = status;
+        m.changed_at = now;
         (
-            self.transition_event(node, Some(prev), status),
+            self.transition(node, Some(prev), status),
             status == MemberStatus::Down,
         )
     }
 
-    /// Apply one **stamped authority decision** to the view: a registry entry at
-    /// its revision (spec cluster §5.4.2) or a committed Raft entry at its commit index
-    /// (spec cluster §5.4.3). The single write path for both stamped control planes: the
-    /// decision applies iff it supersedes the current view ([`status_supersedes`])
-    /// and never revives a terminal member, whatever its stamp (invariant #15). A
-    /// decision about *this* node is adopted into `self_status`.
-    ///
-    /// Returns whether `node` was **newly declared `down`**, in which case the
-    /// caller runs the node-down cascade (spec cluster §7).
+    /// Apply an authority's decision: a registry entry at its revision, or a
+    /// committed entry at its index. Returns whether `node` just went down.
     pub(crate) fn apply_stamped(
         &self,
         node: NodeId,
@@ -769,20 +540,11 @@ impl Membership {
             return false;
         }
         let (event, downed) = {
-            let mut members = self.members.lock().expect("members mutex poisoned");
-            // First sight: the decision itself introduces the member; admission
-            // is the entry (spec cluster §5.4.2 item 2) or the committed command. The
-            // default is a stamp-zero `Joining` ghost the observation folds over
-            // immediately, so first sight and re-observation share the one merge
-            // rule (`apply_status`) and the one event mapping behind it.
-            let member = members.entry(node).or_insert(Member {
-                status: MemberStatus::Joining,
-                reachability: Reachability::Reachable,
-                incarnation: 0,
-                stamp: 0,
-                changed_at: now,
-            });
-            self.apply_status(node, member, status, stamp, now)
+            let mut roster = self.roster();
+            let m = roster
+                .entry(node)
+                .or_insert_with(|| Member::new(MemberStatus::Joining, 0, now));
+            self.fold_status(node, m, status, stamp, now)
         };
         if let Some(event) = event {
             self.events.emit(event);
@@ -790,103 +552,89 @@ impl Membership {
         downed
     }
 
-    /// The mapping from a **peer** status transition to the observability event
-    /// this node emits for it (spec §3.6). `prev` is the status we last held for
-    /// the peer, or `None` at first sight: that distinction keeps a
-    /// passively-learned already-`up` peer silent while an observed `joining → up`
-    /// or operator admission announces `MemberUp`, and a `draining → up` announces
-    /// `MemberResumed`. Self-status events are handled separately (a node stays
-    /// quiet about its own `down`).
-    fn transition_event(
+    /// The event announcing a peer's move to `new`. At first sight (`prev` is
+    /// `None`) a peer already up is learned silently.
+    fn transition(
         &self,
         node: NodeId,
         prev: Option<MemberStatus>,
         new: MemberStatus,
     ) -> Option<Event> {
         let observer = self.node;
-        let event = match new {
-            MemberStatus::Joining => Event::MemberJoining { observer, node },
-            MemberStatus::Up => match prev {
-                Some(MemberStatus::Draining) => Event::MemberResumed { observer, node },
-                Some(_) => Event::MemberUp { observer, node },
-                None => return None,
-            },
-            MemberStatus::Draining => Event::MemberDraining { observer, node },
-            MemberStatus::Down => Event::NodeDown { observer, node },
-            MemberStatus::Leaving | MemberStatus::Removed => return None,
-        };
-        Some(event)
+        Some(match (prev, new) {
+            (_, MemberStatus::Joining) => Event::MemberJoining { observer, node },
+            (Some(MemberStatus::Draining), MemberStatus::Up) => {
+                Event::MemberResumed { observer, node }
+            }
+            (Some(_), MemberStatus::Up) => Event::MemberUp { observer, node },
+            (_, MemberStatus::Draining) => Event::MemberDraining { observer, node },
+            (_, MemberStatus::Down) => Event::NodeDown { observer, node },
+            _ => return None,
+        })
     }
 
-    /// `T_suspect` scaled for a cluster of `cluster_size` members (spec cluster §6): the
-    /// factor is `max(1, floor(log2(cluster_size)))`.
-    fn effective_suspect_timeout(&self, cluster_size: usize) -> Duration {
-        let factor = (cluster_size as u32).max(1).ilog2().max(1);
-        self.suspect_timeout * factor
+    /// Set this node's own state. A node announces its own up and drain, never
+    /// its own down: observers do.
+    fn set_self_status(&self, status: MemberStatus) {
+        let mut own = self.self_status.lock().expect("self status poisoned");
+        let prev = std::mem::replace(&mut *own, status);
+        if prev != status
+            && matches!(status, MemberStatus::Up | MemberStatus::Draining)
+            && let Some(event) = self.transition(self.node, Some(prev), status)
+        {
+            self.events.emit(event);
+        }
     }
 
-    /// Advance time-based transitions (spec cluster §6) and, in gossip-based mode when
-    /// this node is the coordinator, the lifecycle transitions it owns
-    /// (spec cluster §5.3, §5.4.4).
-    ///
-    /// Returns the nodes newly declared `down`, so the caller can run the cascade
-    /// (spec cluster §7 step 3). The passes run under one lock, so the roster
-    /// never changes underneath them within a tick.
+    /// One detector tick (cluster §6, §5.4.4): reachability timeouts, the
+    /// coordinator's transitions, and tombstones. Returns the nodes it downed.
     pub(crate) fn tick(&self, now: Instant) -> Vec<NodeId> {
         let mut downed = Vec::new();
-        let mut members = self.members.lock().expect("members mutex poisoned");
-        self.advance_reachability(&mut members, now, &mut downed);
-        let stable = self.view_stable(&members, now);
-        self.advance_lifecycle(&mut members, now, stable, &mut downed);
-        Self::gc_tombstones(&mut members, now);
+        let mut roster = self.roster();
+        self.advance_reachability(&mut roster, now, &mut downed);
+        let stable = self.view_stable(&roster, now);
+        self.advance_lifecycle(&mut roster, now, stable, &mut downed);
+        for m in roster.values_mut() {
+            if m.status == MemberStatus::Down && now.duration_since(m.changed_at) >= TOMBSTONE_AFTER
+            {
+                m.status = MemberStatus::Removed;
+                m.changed_at = now;
+            }
+        }
+        roster.retain(|_, m| {
+            m.status != MemberStatus::Removed || now.duration_since(m.changed_at) < PRUNE_AFTER
+        });
         downed
     }
 
-    /// The coordinator's **stability gate** (spec cluster §5.4.4 item 3): whether the
-    /// view (member set, statuses, reachability, and this node's own status)
-    /// has been unchanged for the [stability window](Self::stability_window).
-    /// Checked once per detector tick, so stability is quantized to the probe
-    /// interval; any observed change restarts the window.
-    fn view_stable(&self, members: &BTreeMap<NodeId, Member>, now: Instant) -> bool {
-        let mut current: ViewSnapshot = members
+    /// Whether the view has held still for the stability window, checked once a
+    /// tick.
+    fn view_stable(&self, roster: &Roster, now: Instant) -> bool {
+        let mut view: View = roster
             .iter()
             .map(|(node, m)| (*node, m.status, m.reachability))
             .collect();
-        current.push((self.node, self.self_status(), Reachability::Reachable));
-        let mut stable = self.stable_view.lock().expect("stable view mutex poisoned");
-        match stable.as_mut() {
-            Some((view, since)) if *view == current => {
+        view.push((self.node, self.self_status(), Reachability::Reachable));
+        let mut stable = self.stable_view.lock().expect("stable view poisoned");
+        match stable.as_ref() {
+            Some((seen, since)) if *seen == view => {
                 now.duration_since(*since) >= self.stability_window
             }
             _ => {
-                *stable = Some((current, now));
+                *stable = Some((view, now));
                 false
             }
         }
     }
 
-    /// Reachability timeouts and reachability-driven downing (spec cluster §6,
-    /// §5.4.4): a suspicion older than the (size-scaled) suspect timeout becomes
-    /// `Unreachable`, and (in gossip-based mode) the coordinator moves an
-    /// `Unreachable` member to `Down` under a `Timeout` policy.
-    ///
-    /// Declaring a member `down` is a cluster decision the coordinator owns
-    /// (spec cluster §5.4.4 item 4), so only the coordinator runs the downing
-    /// transition; other nodes adopt the `down` once it reaches them by gossip
-    /// (`merge`). It is *not* gated on the stable fully-reachable view used for
-    /// promotion: the node being downed is by definition unreachable, so that
-    /// gate could never hold (cluster §5.4.4 item 3 carves out this exception).
-    /// Reachability (`Suspect`→`Unreachable`) is a local detector state, not a
-    /// cluster decision, so it stays per-node.
-    fn advance_reachability(
-        &self,
-        members: &mut BTreeMap<NodeId, Member>,
-        now: Instant,
-        downed: &mut Vec<NodeId>,
-    ) {
-        let is_coordinator = self.compute_coordinator(members) == Some(self.node);
-        let suspect_timeout = self.effective_suspect_timeout(members.len() + 1);
-        for (node, m) in members.iter_mut() {
+    /// A suspicion past the scaled timeout becomes unreachable, and the gossip
+    /// coordinator downs an unreachable member under its policy. Downing waits for
+    /// no stable view: the member being downed is unreachable by definition.
+    fn advance_reachability(&self, roster: &mut Roster, now: Instant, downed: &mut Vec<NodeId>) {
+        let coordinating = self.coordinator_in(roster) == Some(self.node);
+        let size = (roster.len() + 1) as u32;
+        let suspect_timeout = self.suspect_timeout * size.max(1).ilog2().max(1);
+        for (&node, m) in roster.iter_mut() {
             if m.status.is_terminal() {
                 continue;
             }
@@ -897,176 +645,130 @@ impl Membership {
                 m.changed_at = now;
                 self.events.emit(Event::Unreachable {
                     observer: self.node,
-                    node: *node,
+                    node,
                 });
             }
-            if is_coordinator
+            if coordinating
                 && m.reachability == Reachability::Unreachable
                 && let DowningPolicy::Timeout(after) = self.downing
                 && now.duration_since(m.changed_at) >= after
             {
-                let prev = m.status;
-                m.status = MemberStatus::Down;
-                m.changed_at = now;
-                if let Some(event) = self.transition_event(*node, Some(prev), MemberStatus::Down) {
-                    self.events.emit(event);
-                }
-                downed.push(*node);
+                self.advance(node, m, MemberStatus::Down, now, downed);
             }
         }
     }
 
-    /// Coordinator-driven lifecycle transitions (gossip-based mode, spec cluster §5.3,
-    /// §5.4.4 item 3), gated on a **locally stable, fully-reachable view**: the
-    /// coordinator acts only when every live member it can see is reachable
-    /// *and* the view has not changed for the [stability
-    /// window](Self::stability_window), so it never transitions members while
-    /// its own view is in flux or partitioned (avoiding split decisions).
-    ///
-    /// Two nodes that transiently both consider themselves coordinator cannot
-    /// conflict: the lifecycle is monotonic and admission idempotent, so their
-    /// decisions merge through the lattice (`up` monotonic, `down` terminal,
-    /// spec cluster §5.4.4 item 3).
+    /// The gossip coordinator admits joiners and finalizes leaves, but only on a
+    /// stable, fully reachable view. Two transient coordinators cannot conflict:
+    /// their decisions merge on the ladder.
     fn advance_lifecycle(
         &self,
-        members: &mut BTreeMap<NodeId, Member>,
+        roster: &mut Roster,
         now: Instant,
         stable: bool,
         downed: &mut Vec<NodeId>,
     ) {
-        if !self.coordinator_driven {
-            return;
-        }
-        let converged = members
+        let converged = roster
             .values()
             .all(|m| m.status.is_terminal() || m.reachability == Reachability::Reachable);
-        if !(converged && stable && self.compute_coordinator(members) == Some(self.node)) {
+        if !(self.coordinator_driven
+            && converged
+            && stable
+            && self.coordinator_in(roster) == Some(self.node))
+        {
             return;
         }
-        for (node, m) in members.iter_mut() {
-            let new = match m.status {
+        for (&node, m) in roster.iter_mut() {
+            match m.status {
                 MemberStatus::Joining if m.reachability == Reachability::Reachable => {
-                    MemberStatus::Up
+                    self.advance(node, m, MemberStatus::Up, now, downed)
                 }
-                MemberStatus::Leaving => MemberStatus::Down,
-                _ => continue,
-            };
-            let prev = m.status;
-            m.status = new;
-            m.changed_at = now;
-            if let Some(event) = self.transition_event(*node, Some(prev), new) {
-                self.events.emit(event);
-            }
-            if new == MemberStatus::Down {
-                downed.push(*node);
+                MemberStatus::Leaving => self.advance(node, m, MemberStatus::Down, now, downed),
+                _ => {}
             }
         }
-        // The coordinator admits itself, too (bootstrapping a fresh cluster).
+        // Bootstrapping: a lone joiner coordinates, and admits itself.
         if self.self_status() == MemberStatus::Joining {
             self.set_self_status(MemberStatus::Up);
         }
     }
 
-    /// Tombstone GC (spec cluster §5.1): a member `Down` long enough is tombstoned
-    /// `Removed`; a `Removed` tombstone that has lingered long enough is pruned
-    /// from the roster, bounding its growth under churn. A pruned node's id is
-    /// never reused (cluster §5.1), so this never resurrects it.
-    fn gc_tombstones(members: &mut BTreeMap<NodeId, Member>, now: Instant) {
-        for m in members.values_mut() {
-            if m.status == MemberStatus::Down && now.duration_since(m.changed_at) >= TOMBSTONE_AFTER
-            {
-                m.status = MemberStatus::Removed;
-                m.changed_at = now;
-            }
+    fn advance(
+        &self,
+        node: NodeId,
+        m: &mut Member,
+        new: MemberStatus,
+        now: Instant,
+        downed: &mut Vec<NodeId>,
+    ) {
+        let prev = std::mem::replace(&mut m.status, new);
+        m.changed_at = now;
+        if let Some(event) = self.transition(node, Some(prev), new) {
+            self.events.emit(event);
         }
-        members.retain(|_, m| {
-            m.status != MemberStatus::Removed || now.duration_since(m.changed_at) < PRUNE_AFTER
-        });
+        if new == MemberStatus::Down {
+            downed.push(node);
+        }
     }
 
-    /// This node's own incarnation, carried in gossip so peers can clear a stale
-    /// suspicion about us (spec cluster §6 #4).
-    pub fn self_incarnation(&self) -> u64 {
-        self.incarnation.load(Ordering::Relaxed)
-    }
-
-    /// This node's view of the cluster, for gossip (spec cluster §5.2). Includes our own
-    /// `alive` entry at our current incarnation.
+    /// This node's view for gossip, itself included.
     pub(crate) fn digest(&self) -> Vec<MemberDigest> {
-        let members = self.members.lock().expect("members mutex poisoned");
-        let mut out: Vec<MemberDigest> = members
+        let mut digest: Vec<MemberDigest> = self
+            .roster()
             .iter()
-            .map(|(node, m)| MemberDigest {
-                node: *node,
+            .map(|(&node, m)| MemberDigest {
+                node,
                 status: m.status,
                 reachability: m.reachability,
                 incarnation: m.incarnation,
                 stamp: m.stamp,
             })
             .collect();
-        out.push(MemberDigest {
+        digest.push(MemberDigest {
             node: self.node,
             status: self.self_status(),
             reachability: Reachability::Reachable,
-            incarnation: self.incarnation.load(Ordering::Relaxed),
+            incarnation: self.self_incarnation(),
             stamp: self.self_stamp.load(Ordering::Relaxed),
         });
-        out
+        digest
     }
 
-    /// Merge a peer's gossiped view into ours (spec cluster §5.2). Two axes merge
-    /// independently:
-    ///
-    /// - **Status** (the authority/lifecycle axis): the **higher stamp wins**; at
-    ///   equal stamp the **rank lattice** is the tie-break (`joining → up → … →
-    ///   removed`). Static and gossip-based mode issue no stamp (every stamp is
-    ///   `0`), so this reduces to the plain monotonic lattice. Gossiping stamped
-    ///   entries is a safe *accelerant*, never a second authority (spec cluster §5.4.2
-    ///   item 1, cluster §5.4.3 item 3). A terminal member (`down`/`removed`) is sticky:
-    ///   it only advances toward `removed`, never reverts, regardless of stamp
-    ///   (invariant #15).
-    /// - **Reachability** (the detector axis): a higher incarnation wins, else the
-    ///   more severe view; a non-reachable claim about *ourselves* is refuted by
-    ///   bumping our incarnation (spec cluster §6 #4). An authority status *decision*
-    ///   about ourselves (a strictly higher stamp) we instead adopt.
-    ///
-    /// Returns nodes newly declared `down`, for the caller to run the cascade
-    /// (spec cluster §7).
+    /// Merge a peer's view (cluster §5.2): state by the merge rule, reachability
+    /// by incarnation then severity. Returns the nodes it downed.
     pub(crate) fn merge(&self, incoming: Vec<MemberDigest>, now: Instant) -> Vec<NodeId> {
         let mut downed = Vec::new();
-        let mut to_emit: Vec<Event> = Vec::new();
+        let mut events = Vec::new();
         {
-            let mut members = self.members.lock().expect("members mutex poisoned");
+            let mut roster = self.roster();
             for d in incoming {
                 if d.node == self.node {
                     self.merge_self(d);
-                } else if let Some(node) = self.merge_peer(&mut members, d, now, &mut to_emit) {
-                    downed.push(node);
+                } else if self.merge_peer(&mut roster, d, now, &mut events) {
+                    downed.push(d.node);
                 }
             }
         }
-        for event in to_emit {
+        for event in events {
             self.events.emit(event);
         }
         downed
     }
 
-    /// Merge one peer's gossiped entry into the roster: the per-entry body of
-    /// [`merge`](Self::merge) for a node other than ourselves. Returns the node if this merge
-    /// newly declared it `down` (so the caller runs the cascade, spec cluster §7).
+    /// Returns whether the merge downed `d.node`.
     fn merge_peer(
         &self,
-        members: &mut BTreeMap<NodeId, Member>,
+        roster: &mut Roster,
         d: MemberDigest,
         now: Instant,
-        to_emit: &mut Vec<Event>,
-    ) -> Option<NodeId> {
-        let Some(member) = members.get_mut(&d.node) else {
-            // Never resurrect a tombstone we have already pruned or never knew.
+        events: &mut Vec<Event>,
+    ) -> bool {
+        let Some(m) = roster.get_mut(&d.node) else {
+            // A pruned tombstone stays pruned.
             if d.status == MemberStatus::Removed {
-                return None;
+                return false;
             }
-            members.insert(
+            roster.insert(
                 d.node,
                 Member {
                     status: d.status,
@@ -1076,221 +778,70 @@ impl Membership {
                     changed_at: now,
                 },
             );
-            if let Some(event) = self.transition_event(d.node, None, d.status) {
-                to_emit.push(event);
-            }
-            return (d.status == MemberStatus::Down).then_some(d.node);
+            events.extend(self.transition(d.node, None, d.status));
+            return d.status == MemberStatus::Down;
         };
-
-        // The status axis: one shared fold (`apply_status`); terminal
-        // stickiness, then the stamp rule (invariant #15).
-        let (event, newly_down) = self.apply_status(d.node, member, d.status, d.stamp, now);
-        if let Some(event) = event {
-            to_emit.push(event);
-        }
-        let downed = newly_down.then_some(d.node);
-
-        if !member.status.is_terminal()
-            && reachability_supersedes(
-                (d.incarnation, d.reachability),
-                (member.incarnation, member.reachability),
-            )
+        let (event, downed) = self.fold_status(d.node, m, d.status, d.stamp, now);
+        events.extend(event);
+        if !m.status.is_terminal()
+            && (d.incarnation, d.reachability) > (m.incarnation, m.reachability)
         {
-            member.incarnation = member.incarnation.max(d.incarnation);
-            if member.reachability != d.reachability {
-                member.reachability = d.reachability;
-                member.changed_at = now;
-                to_emit.push(reachability_event(self.node, d.node, d.reachability));
+            m.incarnation = m.incarnation.max(d.incarnation);
+            if m.reachability != d.reachability {
+                m.reachability = d.reachability;
+                m.changed_at = now;
+                let (observer, node) = (self.node, d.node);
+                events.push(match d.reachability {
+                    Reachability::Reachable => Event::Reachable { observer, node },
+                    Reachability::Suspect => Event::Suspected { observer, node },
+                    Reachability::Unreachable => Event::Unreachable { observer, node },
+                });
             }
         }
         downed
     }
 
-    /// Merge a digest entry that is about *this* node (spec cluster §5.2, §6 #4).
-    ///
-    /// A strictly higher **stamp** is an authority decision about us: a registry
-    /// entry or a committed log entry naming this node (admission, drain, resume,
-    /// removal), which we adopt. Anything else is the unstamped path: refute a
-    /// stale non-reachable claim by bumping our incarnation, and adopt a forward
-    /// rank transition (e.g. the coordinator admitting us `joining → up`).
+    /// A claim about this node: adopt an authority's decision (a higher stamp),
+    /// refute a suspicion by raising the incarnation (cluster §6 item 4), and
+    /// adopt a move up the ladder.
     fn merge_self(&self, d: MemberDigest) {
         if d.stamp > self.self_stamp.load(Ordering::Relaxed) {
             self.self_stamp.store(d.stamp, Ordering::Relaxed);
             self.set_self_status(d.status);
             return;
         }
-        if d.reachability != Reachability::Reachable || d.status == MemberStatus::Down {
-            let cur = self.incarnation.load(Ordering::Relaxed);
-            if d.incarnation >= cur {
-                self.incarnation.store(d.incarnation + 1, Ordering::Relaxed);
-            }
+        if (d.reachability != Reachability::Reachable || d.status == MemberStatus::Down)
+            && d.incarnation >= self.self_incarnation()
+        {
+            self.incarnation.store(d.incarnation + 1, Ordering::Relaxed);
         }
         if d.status.rank() > self.self_status().rank() {
             self.set_self_status(d.status);
         }
     }
 
-    /// Set this node's own status and announce the transition: the single
-    /// mutator of `self_status`. Callers gate it on a real transition (a higher
-    /// rank, or a higher stamp). A terminal status (removal) is recorded so the
-    /// node can observe it and shut down, but emits no self event: observers
-    /// announce the `down` (spec cluster §7).
-    fn set_self_status(&self, status: MemberStatus) {
-        let mut s = self.self_status.lock().expect("self status mutex poisoned");
-        if *s == status {
-            return;
-        }
-        let prev = *s;
-        *s = status;
-        let event = match status {
-            MemberStatus::Up if prev == MemberStatus::Draining => Some(Event::MemberResumed {
-                observer: self.node,
-                node: self.node,
-            }),
-            MemberStatus::Up => Some(Event::MemberUp {
-                observer: self.node,
-                node: self.node,
-            }),
-            MemberStatus::Draining => Some(Event::MemberDraining {
-                observer: self.node,
-                node: self.node,
-            }),
-            _ => None,
-        };
-        if let Some(event) = event {
-            self.events.emit(event);
-        }
-    }
-
-    /// Every live (non-terminal) peer, for broadcasting cluster-wide state
-    /// (spec §3.7).
-    pub fn members(&self) -> Vec<NodeId> {
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .iter()
-            .filter(|(_, m)| !m.status.is_terminal())
-            .map(|(n, _)| *n)
-            .collect()
-    }
-
-    /// The placement serving set (utilities spec §4.1): every member (including
-    /// this node) that is `Up` and not confirmed `Unreachable`, in `NodeId`
-    /// order. Stricter than the receptionist's listing filter
-    /// ([`in_rotation`](Self::in_rotation), spec §3.7 req 4):
-    /// placement assigns ownership, so it also routes around
-    /// confirmed-unreachable members rather than handing them keys. A merely
-    /// *suspected* member stays in the set: suspicion is refutable noise
-    /// (spec cluster §6), and excluding it would flap ownership on every dropped probe.
-    pub fn serving_members(&self) -> Vec<NodeId> {
-        let mut serving: Vec<NodeId> = self
-            .members
-            .lock()
-            .expect("members mutex poisoned")
-            .iter()
-            .filter(|(_, m)| {
-                m.status == MemberStatus::Up && m.reachability != Reachability::Unreachable
-            })
-            .map(|(n, _)| *n)
-            .collect();
-        if self.self_status() == MemberStatus::Up {
-            serving.push(self.node);
-            serving.sort_unstable();
-        }
-        serving
-    }
-
-    /// The current reachability of `node`, if known (for tests/inspection).
-    pub fn reachability(&self, node: NodeId) -> Option<Reachability> {
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .get(&node)
-            .map(|m| m.reachability)
-    }
-
-    /// The current lifecycle status of `node`, if known (for tests/inspection).
-    pub fn status(&self, node: NodeId) -> Option<MemberStatus> {
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .get(&node)
-            .map(|m| m.status)
-    }
-
-    /// Whether `node` is in rotation for service discovery (spec cluster §5.4, actor §3.7
-    /// requirement 4): neither terminal nor drained for maintenance. A drained
-    /// node keeps its registrations and still answers direct calls; it is just
-    /// not handed out to new callers. This node never sits in its own roster, so
-    /// its own status is read from `self_status`: a drained node omits its own
-    /// actors from its own listings like every other node does.
-    pub fn in_rotation(&self, node: NodeId) -> bool {
-        let status = if node == self.node {
-            Some(self.self_status())
-        } else {
-            self.status(node)
-        };
-        status.is_none_or(|status| !status.is_terminal() && status != MemberStatus::Draining)
-    }
-
-    /// The members the Raft leader should propose for admission (leader-based
-    /// mode, spec cluster §5.3): currently `Joining` and reachable. Read-only: the
-    /// transition itself is a committed log entry applied via
-    /// [`apply_stamped`](Self::apply_stamped).
+    /// Joiners the Raft leader should admit.
     pub(crate) fn admission_candidates(&self) -> Vec<NodeId> {
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .iter()
-            .filter(|(_, m)| {
-                m.status == MemberStatus::Joining && m.reachability == Reachability::Reachable
-            })
-            .map(|(n, _)| *n)
-            .collect()
+        self.select(|_, m| {
+            m.status == MemberStatus::Joining && m.reachability == Reachability::Reachable
+        })
     }
 
-    /// The members announcing a graceful leave (spec cluster §5.3), for the Raft leader
-    /// to finalize by committed entry at the departing node's request.
     pub(crate) fn leaving_members(&self) -> Vec<NodeId> {
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .iter()
-            .filter(|(_, m)| m.status == MemberStatus::Leaving)
-            .map(|(n, _)| *n)
-            .collect()
+        self.select(|_, m| m.status == MemberStatus::Leaving)
     }
 
-    /// The members `policy` would down: confirmed `unreachable` longer than the
-    /// policy allows (leader-based mode, spec cluster §5.4.3 item 4). Read-only: the
-    /// leader proposes each as a log entry, so downing stays quorum-gated
-    /// (invariant #22); this never mutates the view.
+    /// The members `policy` would down. The Raft leader proposes each, so downing
+    /// stays quorum-gated (invariant #22).
     pub(crate) fn downing_candidates(&self, policy: DowningPolicy, now: Instant) -> Vec<NodeId> {
         let DowningPolicy::Timeout(after) = policy else {
             return Vec::new();
         };
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .iter()
-            .filter(|(_, m)| {
-                !m.status.is_terminal()
-                    && m.reachability == Reachability::Unreachable
-                    && now.duration_since(m.changed_at) >= after
-            })
-            .map(|(n, _)| *n)
-            .collect()
-    }
-
-    /// The authority stamp behind `node`'s status, if known (for
-    /// tests/inspection, spec cluster §5.2): the registry revision or the Raft commit
-    /// index that produced it; `0` where no authority has stamped it.
-    pub fn stamp(&self, node: NodeId) -> Option<u64> {
-        self.members
-            .lock()
-            .expect("members mutex poisoned")
-            .get(&node)
-            .map(|m| m.stamp)
+        self.select(|_, m| {
+            !m.status.is_terminal()
+                && m.reachability == Reachability::Unreachable
+                && now.duration_since(m.changed_at) >= after
+        })
     }
 }
 
@@ -1298,171 +849,77 @@ impl Membership {
 mod tests {
     use super::*;
 
-    const A: NodeId = NodeId::new(1);
     const B: NodeId = NodeId::new(2);
 
-    /// A roster for `A` under the mode that has no control-plane authority, which
-    /// is enough for everything below: the log is not what these exercise.
-    fn roster() -> Membership {
-        Membership::new(
-            A,
+    const ALL: [MembershipCommand; 5] = [
+        MembershipCommand::Admit(B),
+        MembershipCommand::Drain(B),
+        MembershipCommand::Resume(B),
+        MembershipCommand::Leave(B),
+        MembershipCommand::Down(B),
+    ];
+
+    fn body(tag: u8) -> Vec<u8> {
+        let mut body = vec![tag];
+        body.extend_from_slice(&B.uid().to_le_bytes());
+        body
+    }
+
+    #[test]
+    fn a_transition_is_written_stamped_and_reads_back() {
+        for command in ALL {
+            let bytes = command.encode();
+            assert!(bytes.starts_with(MEMBERSHIP.magic()));
+            assert_eq!(MembershipCommand::admit(&bytes), Ok(command));
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_short_body_does_not_parse() {
+        assert_eq!(MembershipCommand::parse(&body(5)), None);
+        assert_eq!(MembershipCommand::parse(&[0, 1, 2]), None);
+    }
+
+    #[test]
+    fn a_refusal_names_what_is_wrong() {
+        let bare = MembershipCommand::admit(&body(4)).expect_err("an unstamped body");
+        assert!(bare.contains("actor.membership"), "{bare}");
+
+        let mut later = MEMBERSHIP.magic().to_vec();
+        later.extend_from_slice(&2u16.to_le_bytes());
+        later.extend_from_slice(&body(4));
+        let skew = MembershipCommand::admit(&later).expect_err("version 2");
+        assert!(skew.contains("v2") && skew.contains("v1"), "{skew}");
+
+        let unnamed = MembershipCommand::admit(&MEMBERSHIP.stamp(&body(5))).expect_err("tag 5");
+        assert!(
+            unnamed.contains("tag") && !unnamed.contains("actor.membership"),
+            "{unnamed}"
+        );
+    }
+
+    /// A stopped node keeps its first reason, and still adopts an outcome a peer
+    /// gossips: the repair that makes stopping cheap.
+    #[test]
+    fn a_stopped_view_keeps_its_reason_and_still_merges() {
+        let view = Membership::new(
+            NodeId::new(1),
             &MembershipMode::Static { detector: None },
             Arc::new(()),
             false,
-        )
-    }
-
-    #[test]
-    fn a_transition_this_build_knows_round_trips() {
-        for command in [
-            MembershipCommand::Admit(B),
-            MembershipCommand::Drain(B),
-            MembershipCommand::Resume(B),
-            MembershipCommand::Leave(B),
-            MembershipCommand::Down(B),
-        ] {
-            assert_eq!(
-                MembershipCommand::admit(&command.encode()),
-                Ok(command),
-                "a command this build encodes did not decode back",
-            );
-        }
-    }
-
-    #[test]
-    fn a_transition_from_a_later_build_is_not_decodable() {
-        // The shape that stops a node: a sixth transition, defined by a build this
-        // one has never seen. The tag space is what carries it, so a tag past the
-        // five defined here is the whole of the test.
-        let mut from_a_later_build = vec![5u8];
-        from_a_later_build.extend_from_slice(&B.uid().to_le_bytes());
-        assert_eq!(
-            MembershipCommand::decode(&from_a_later_build),
-            None,
-            "an unknown transition decoded as one of this build's five",
         );
-        assert_eq!(
-            MembershipCommand::decode(&[0u8, 1, 2]),
-            None,
-            "a payload too short to hold a node id decoded anyway",
-        );
-    }
+        view.stop_applying("the cause".into());
+        view.stop_applying("a later symptom".into());
+        assert_eq!(view.failure().as_deref(), Some("the cause"));
 
-    /// The writer emits the stamped form, and this build reads back what it
-    /// writes. Both halves matter: a writer that stopped stamping would leave every
-    /// new transition unreadable, and a stamp the reader did not accept would stop
-    /// the node's control plane on its own output.
-    #[test]
-    fn a_transition_is_written_stamped() {
-        for command in [
-            MembershipCommand::Admit(B),
-            MembershipCommand::Drain(B),
-            MembershipCommand::Resume(B),
-            MembershipCommand::Leave(B),
-            MembershipCommand::Down(B),
-        ] {
-            let bytes = command.encode();
-            assert!(
-                bytes.starts_with(MEMBERSHIP.magic()),
-                "transitions must go on the wire stamped, or the stamp names nothing",
-            );
-            assert_eq!(
-                MembershipCommand::admit(&bytes),
-                Ok(command),
-                "the writer's own form did not survive a round trip through `admit`",
-            );
-        }
-    }
-
-    #[test]
-    fn an_unstamped_transition_is_refused_rather_than_decoded() {
-        // A bare body decodes to a transition this build knows, and reading it
-        // anyway is the misparse the stamp exists to stop.
-        let bare = MembershipCommand::Down(B).body();
-        let why = MembershipCommand::admit(&bare).expect_err("a bare payload admitted");
-        assert!(
-            why.contains("actor.membership"),
-            "the refusal must name the format: {why}",
-        );
-    }
-
-    #[test]
-    fn a_stamped_transition_from_another_version_is_refused_by_name() {
-        // The whole point of the stamp: a payload this build cannot read stops it
-        // on a *version*, not on a tag it cannot name, which reads exactly like a
-        // truncated entry. Note the body is a transition this build knows, so only
-        // the version can be doing the refusing.
-        let mut future = MEMBERSHIP.magic().to_vec();
-        future.extend_from_slice(&2u16.to_le_bytes());
-        future.extend_from_slice(&MembershipCommand::Down(B).body());
-        let why = MembershipCommand::admit(&future).expect_err("version 2 admitted");
-        assert!(
-            why.contains("actor.membership") && why.contains("v2") && why.contains("v1"),
-            "the refusal names neither the format nor the versions: {why}",
-        );
-    }
-
-    #[test]
-    fn an_unreadable_transition_says_what_it_found() {
-        // The other refusal, and it must not read like the one above: a tag this
-        // build cannot name, under this build's own stamp, is a *transition* it
-        // cannot name, not a version skew.
-        let mut body = vec![5u8];
-        body.extend_from_slice(&B.uid().to_le_bytes());
-        let why = MembershipCommand::admit(&MEMBERSHIP.stamp(&body)).expect_err("tag 5 admitted");
-        assert!(
-            why.contains("tag") && !why.contains("actor.membership"),
-            "an unnameable transition was reported as a version skew: {why}",
-        );
-    }
-
-    #[test]
-    fn a_stopped_roster_reports_the_first_reason_and_keeps_it() {
-        let membership = roster();
-        assert!(!membership.stopped_applying(), "a fresh roster is applying");
-        assert_eq!(membership.failure(), None);
-
-        membership.stop_applying("the cause".into());
-        membership.stop_applying("a later symptom".into());
-
-        assert!(membership.stopped_applying());
-        assert_eq!(
-            membership.failure().as_deref(),
-            Some("the cause"),
-            "the flag is not one-way: a later reason overwrote the cause",
-        );
-    }
-
-    #[test]
-    fn a_stopped_roster_still_adopts_a_peers_gossiped_outcome() {
-        // The repair path the refusal deliberately leaves running (cluster §5.4.3 item 1).
-        // A node that stopped applying the log can still be *told* what the log
-        // decided, because every transition it knows also travels in gossip
-        // stamped with the commit index that decided it. This is what bounds the
-        // damage of stopping.
-        let membership = roster();
-        membership.stop_applying("stopped at entry 9".into());
-
-        let downed = membership.merge(
-            vec![MemberDigest {
-                node: B,
-                status: MemberStatus::Down,
-                reachability: Reachability::Reachable,
-                incarnation: 0,
-                stamp: 9,
-            }],
-            Instant::ZERO,
-        );
-
-        assert_eq!(
-            membership.status(B),
-            Some(MemberStatus::Down),
-            "a stopped roster ignored a peer's stamped outcome",
-        );
-        assert_eq!(
-            downed,
-            vec![B],
-            "the node-down cascade did not run for a gossiped downing",
-        );
+        let gossip = MemberDigest {
+            node: B,
+            status: MemberStatus::Down,
+            reachability: Reachability::Reachable,
+            incarnation: 0,
+            stamp: 9,
+        };
+        assert_eq!(view.merge(vec![gossip], Instant::ZERO), vec![B]);
+        assert_eq!(view.status(B), Some(MemberStatus::Down));
     }
 }

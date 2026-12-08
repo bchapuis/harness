@@ -178,7 +178,7 @@ fn an_empty_group_fails_fast_with_dead_letter() {
     let node = net.join(A);
     let (ask, tell, keyed) = sim.block_on(async move {
         let router = Router::new(&node, ABSENT, RouteStrategy::RoundRobin);
-        assert!(router.is_empty());
+        assert!(router.routees().is_empty());
         (
             router.ask(greet()).await,
             router.tell(greet()).await,
