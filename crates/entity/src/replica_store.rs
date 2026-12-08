@@ -660,8 +660,7 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actor_serialization::JsonCodec;
-    use actor_serialization::PostcardCodec;
+    use actor_serialization::Codec;
 
     /// The shape `StoreRecord` had when its field was a list of `ByteBuf`s: the
     /// encoding `byte_strings` must reproduce byte for byte.
@@ -693,18 +692,15 @@ mod tests {
             records: msg.records.iter().cloned().map(ByteBuf::from).collect(),
             kind: msg.kind,
         };
-        for codec in [
-            &JsonCodec as &dyn actor_serialization::Codec,
-            &PostcardCodec,
-        ] {
-            let bytes = actor_serialization::encode(codec, &msg).unwrap();
+        for codec in [Codec::Json, Codec::Postcard] {
+            let bytes = codec.encode(&msg).unwrap();
             assert_eq!(
                 bytes,
-                actor_serialization::encode(codec, &mirror).unwrap(),
+                codec.encode(&mirror).unwrap(),
                 "{}: the record list changed its encoding",
                 codec.name(),
             );
-            let back: StoreRecord = actor_serialization::decode(codec, &bytes).unwrap();
+            let back: StoreRecord = codec.decode(&bytes).unwrap();
             assert_eq!(back.records, msg.records, "{}", codec.name());
         }
     }

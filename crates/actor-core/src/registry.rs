@@ -18,19 +18,19 @@ use crate::reply::ReplyHandle;
 /// Decodes one message type and enqueues it on `mailbox`. On failure it
 /// answers `reply` with the error it returns.
 pub type DispatchFn<A> = fn(
-    codec: &dyn Codec,
+    codec: Codec,
     payload: &[u8],
     reply: ReplyHandle,
     mailbox: &Mailbox<A>,
 ) -> Result<(), CallError>;
 
 fn dispatch<A: Handler<M>, M: Message>(
-    codec: &dyn Codec,
+    codec: Codec,
     payload: &[u8],
     reply: ReplyHandle,
     mailbox: &Mailbox<A>,
 ) -> Result<(), CallError> {
-    match actor_serialization::decode::<M>(codec, payload) {
+    match codec.decode::<M>(payload) {
         Ok(msg) => mailbox.enqueue_remote(msg, reply),
         Err(err) => {
             let err = CallError::from(err);

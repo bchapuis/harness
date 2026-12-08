@@ -346,15 +346,11 @@ impl RaftBeatReply {
 mod tests {
     use super::*;
     use actor_serialization::Codec;
-    use actor_serialization::JsonCodec;
-    use actor_serialization::PostcardCodec;
-    use actor_serialization::decode;
-    use actor_serialization::encode;
 
     /// Every codec this workspace can be deployed with. postcard reads the variants by
     /// position and JSON by name, so between them they catch the two halves of
     /// `reply_bytes` drifting apart either way.
-    const CODECS: &[(&str, &dyn Codec)] = &[("postcard", &PostcardCodec), ("json", &JsonCodec)];
+    const CODECS: [Codec; 2] = [Codec::Postcard, Codec::Json];
 
     /// The outcome as [`Frame::Reply`] writes it: through [`reply_bytes`].
     #[derive(Serialize, Deserialize)]
@@ -374,13 +370,15 @@ mod tests {
     /// What the borrowing half writes, the owning half reads back.
     #[test]
     fn the_reply_module_round_trips() {
-        for (name, codec) in CODECS {
+        for codec in CODECS {
             for outcome in outcomes() {
-                let bytes = encode(*codec, &Mirrored(outcome.clone())).expect("encodes");
-                let read: Mirrored = decode(*codec, &bytes).expect("decodes");
+                let bytes = codec.encode(&Mirrored(outcome.clone())).expect("encodes");
+                let read: Mirrored = codec.decode(&bytes).expect("decodes");
                 assert_eq!(
-                    read.0, outcome,
-                    "{name}: `reply_bytes` misread its own encoding",
+                    read.0,
+                    outcome,
+                    "{}: `reply_bytes` misread its own encoding",
+                    codec.name(),
                 );
             }
         }

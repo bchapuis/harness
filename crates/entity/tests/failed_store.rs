@@ -16,7 +16,6 @@ use std::time::Duration;
 use actor_core::EventSink;
 use actor_core::LocalSystemBuilder;
 use actor_serialization::Codec;
-use actor_serialization::JsonCodec;
 use actor_simulation::Recorder;
 use actor_simulation::Simulation;
 use entity::Entity;
@@ -48,7 +47,7 @@ fn a_failed_store_is_unavailable_not_empty() {
     // The store is opened by hand rather than through `FileEntityStore::factory`, so
     // the test keeps a handle to poison it after the system has used it.
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(FileEntityStore::open(dir.path(), JsonCodec.name()).expect("open"));
+    let store = Arc::new(FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open"));
     let shared: Arc<dyn EntityStore> = store.clone();
     let counters = system.entities::<CounterEntity>(EntityConfig {
         idle_after: Duration::from_millis(10),

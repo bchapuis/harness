@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 ## 1. Scope
 
-An actor system hosts **actors**, isolated units of state that exchange typed **messages**. A local and a remote send are the same operation (§5), failures are explicit outcomes and no request is dropped without an error (§8), and the system, its codec, its host environment, and its event stream are seams (§3) that a deployment or a simulator supplies.
+An actor system hosts **actors**, isolated units of state that exchange typed **messages**. A local and a remote send are the same operation (§5), failures are explicit outcomes and no request is dropped without an error (§8), and the system, its host environment, and its event stream are seams (§3) that a deployment or a simulator supplies.
 
 It builds on no other specification. The [cluster](cluster-spec.md) builds a multi-node actor system on it; the [cluster utilities](cluster-utilities-spec.md) use its receptionist and event stream; the entity, workflow, and agent layers use the actor system (§3.3), determinism (§11), and the event stream (§3.6).
 
@@ -17,7 +17,7 @@ It builds on no other specification. The [cluster](cluster-spec.md) builds a mul
 
 ### 1.2 Conformance
 
-An **actor system** conforms by meeting §3.2, §3.3, §3.6, §3.7, and §4 to §11; a **codec**, §3.4; a **host environment**, §3.5; an **actor**, what §3.1 asks of it. A system or layer that claims the **deterministic profile** also meets §11.2.
+An **actor system** conforms by meeting §3.2 to §3.4, §3.6, §3.7, and §4 to §11; a **host environment**, §3.5; an **actor**, what §3.1 asks of it. A system or layer that claims the **deterministic profile** also meets §11.2.
 
 The invariants (§13) hold under message loss, duplication, delay, and reordering, partitions, and crashes.
 
@@ -110,7 +110,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     fn resolve_local<A: Actor<System = Self>>(&self, id: &ActorId) -> Option<Mailbox<A>>;
     fn is_local(&self, id: &ActorId) -> bool;
     fn in_rotation(&self, node: NodeId) -> bool;
-    fn codec(&self) -> Arc<dyn Codec>;
+    fn codec(&self) -> Codec;
     async fn remote_ask(&self, recipient: &ActorId, manifest: Manifest, payload: Vec<u8>, within: Duration) -> Result<Vec<u8>, CallError>;
     async fn remote_tell(&self, recipient: &ActorId, manifest: Manifest, payload: Vec<u8>) -> Result<(), CallError>;
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery);
@@ -130,15 +130,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
 
 ### 3.4 Codec
 
-The **codec** encodes every value that crosses a node boundary. A system holds exactly one, chosen by its deployment. A plug point.
-
-```rust
-pub trait Codec: Send + Sync + 'static {
-    fn name(&self) -> &'static str;
-    fn encode_erased(&self, value: &dyn erased_serde::Serialize) -> Result<Vec<u8>, CodecError>;
-    fn with_deserializer(&self, bytes: &[u8], f: &mut dyn FnMut(&mut dyn erased_serde::Deserializer));
-}
-```
+The **codec** turns every value that crosses a node boundary into bytes and back, and has a name. A system holds exactly one, chosen by its deployment. A boundary.
 
 1. Every message and reply type MUST be serializable, which the message and handler definitions check before run time.
 2. Both ends of an association MUST use the same codec; nodes compare codec names when they associate (cluster §4).

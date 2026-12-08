@@ -22,9 +22,6 @@ use actor_core::Message;
 use actor_core::NodeId;
 use actor_core::ReplyHandle;
 use actor_serialization::Codec;
-use actor_serialization::JsonCodec;
-use actor_serialization::decode;
-use actor_serialization::encode;
 use actor_simulation::SimClock;
 use actor_simulation::SimEntropy;
 use actor_simulation::SimNetwork;
@@ -154,24 +151,22 @@ fn message_round_trips_through_the_dispatch_registry() {
         let mut registry = HandlerRegistry::<WireGreeter>::default();
         WireGreeter::register(&mut registry);
 
-        let codec: Arc<dyn Codec> = Arc::new(JsonCodec);
-        let payload = encode(
-            &*codec,
-            &WireGreet {
+        let codec = Codec::Json;
+        let payload = codec
+            .encode(&WireGreet {
                 name: "world".into(),
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
 
         // Inbound path: look up the manifest, decode, enqueue, route the reply.
         let dispatch = registry
             .dispatch(WireGreet::MANIFEST.as_str())
             .expect("Greet is registered");
-        let (handle, reply_rx) = ReplyHandle::channel(Arc::clone(&codec));
-        dispatch(&*codec, &payload, handle, &mailbox).unwrap();
+        let (handle, reply_rx) = ReplyHandle::channel(codec);
+        dispatch(codec, &payload, handle, &mailbox).unwrap();
 
         let bytes = reply_rx.await.unwrap().unwrap();
-        decode::<String>(&*codec, &bytes).unwrap()
+        codec.decode::<String>(&bytes).unwrap()
     });
 
     assert_eq!(reply, "Hello, world!");
@@ -200,10 +195,10 @@ fn malformed_payload_is_a_serialization_error() {
         let mut registry = HandlerRegistry::<WireGreeter>::default();
         WireGreeter::register(&mut registry);
 
-        let codec: Arc<dyn Codec> = Arc::new(JsonCodec);
+        let codec = Codec::Json;
         let dispatch = registry.dispatch(WireGreet::MANIFEST.as_str()).unwrap();
-        let (handle, _rx) = ReplyHandle::channel(Arc::clone(&codec));
-        dispatch(&*codec, b"not valid json", handle, &mailbox)
+        let (handle, _rx) = ReplyHandle::channel(codec);
+        dispatch(codec, b"not valid json", handle, &mailbox)
     });
 
     assert!(matches!(

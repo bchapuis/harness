@@ -38,9 +38,6 @@ use actor_core::CallError;
 use actor_core::NodeId;
 use actor_core::Path;
 use actor_serialization::Codec;
-use actor_serialization::PostcardCodec;
-use actor_serialization::decode;
-use actor_serialization::encode;
 use divan::Bencher;
 use divan::black_box;
 use divan::counter::BytesCount;
@@ -55,7 +52,7 @@ fn main() {
 /// Postcard, because that is what a deployment carrying blobs runs
 /// (`machine-standalone`). JSON has no byte form at all, so it cannot show this
 /// difference in bytes and shows a much smaller one in time; `codec.rs` covers it.
-const CODEC: &dyn Codec = &PostcardCodec;
+const CODEC: Codec = Codec::Postcard;
 
 fn envelope(payload: Vec<u8>) -> Frame {
     Frame::Envelope {
@@ -76,14 +73,14 @@ fn reply(payload: Vec<u8>) -> Frame {
 fn encode_frame(bencher: Bencher, frame: Frame, bytes: usize) {
     bencher
         .counter(BytesCount::new(bytes))
-        .bench_local(|| black_box(encode(CODEC, black_box(&frame)).expect("encodes")));
+        .bench_local(|| black_box(CODEC.encode(black_box(&frame)).expect("encodes")));
 }
 
 fn decode_frame(bencher: Bencher, frame: Frame, bytes: usize) {
-    let wire = encode(CODEC, &frame).expect("encodes");
+    let wire = CODEC.encode(&frame).expect("encodes");
     bencher
         .counter(BytesCount::new(bytes))
-        .bench_local(|| black_box(decode::<Frame>(CODEC, black_box(&wire)).expect("decodes")));
+        .bench_local(|| black_box(CODEC.decode::<Frame>(black_box(&wire)).expect("decodes")));
 }
 
 /// The request direction, on the leader.
@@ -124,5 +121,5 @@ fn reply_err_encode(bencher: Bencher) {
         correlation: CallId(1),
         outcome: Err(CallError::Unreachable),
     };
-    bencher.bench_local(|| black_box(encode(CODEC, black_box(&frame)).expect("encodes")));
+    bencher.bench_local(|| black_box(CODEC.encode(black_box(&frame)).expect("encodes")));
 }

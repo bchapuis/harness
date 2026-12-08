@@ -15,12 +15,10 @@ use actor_core::ActorSystem;
 use actor_core::CallError;
 use actor_core::Clock;
 use actor_core::Codec;
-use actor_core::CodecError;
 use actor_core::Ctx;
 use actor_core::Event;
 use actor_core::Handler;
 use actor_core::HandlerRegistry;
-use actor_core::JsonCodec;
 use actor_core::LocalSystemBuilder;
 use actor_core::Manifest;
 use actor_core::Message;
@@ -39,9 +37,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use support::Counter;
 use support::Get;
-use support::Inc;
 use support::Slow;
 use support::Work;
 
@@ -429,55 +425,61 @@ fn actorref_in_a_reply_rebinds_on_decode() {
 
 // --- §5 #9: a local send performs no encode or decode -----------------------
 
-/// The system codec with every call counted: a local `ask` or `tell` must leave
-/// both counters at zero (invariant #9). Delegates to JSON so a call that did
-/// reach it would still succeed, and the assertion is on the count alone.
-#[derive(Default)]
-struct CountingCodec {
-    encodes: AtomicUsize,
-    decodes: AtomicUsize,
+/// How many times a [`Spy`] was encoded or decoded.
+static CODED: AtomicUsize = AtomicUsize::new(0);
+
+/// A message, and its own reply, that counts each encode and decode of itself.
+struct Spy;
+
+impl Serialize for Spy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        CODED.fetch_add(1, Ordering::SeqCst);
+        serializer.serialize_unit()
+    }
 }
 
-impl Codec for CountingCodec {
-    fn name(&self) -> &'static str {
-        "counting"
+impl<'de> Deserialize<'de> for Spy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Spy, D::Error> {
+        CODED.fetch_add(1, Ordering::SeqCst);
+        <()>::deserialize(deserializer).map(|()| Spy)
     }
-    fn encode_erased(&self, value: &dyn erased_serde::Serialize) -> Result<Vec<u8>, CodecError> {
-        self.encodes.fetch_add(1, Ordering::SeqCst);
-        JsonCodec.encode_erased(value)
+}
+
+impl Message for Spy {
+    type Reply = Spy;
+    const MANIFEST: Manifest = Manifest::new("conf.Spy");
+}
+
+struct Mirror;
+impl Actor for Mirror {
+    type System = SimSystem;
+    fn register(r: &mut HandlerRegistry<Self>) {
+        r.accept::<Spy>();
     }
-    fn with_deserializer(
-        &self,
-        bytes: &[u8],
-        f: &mut dyn FnMut(&mut dyn erased_serde::Deserializer),
-    ) {
-        self.decodes.fetch_add(1, Ordering::SeqCst);
-        JsonCodec.with_deserializer(bytes, f)
+}
+impl Handler<Spy> for Mirror {
+    async fn handle(&mut self, msg: Spy, _ctx: &Ctx<Self>) -> Spy {
+        msg
     }
 }
 
 #[test]
 fn local_ask_and_tell_touch_no_codec() {
-    let sim = Simulation::new(11);
-    let codec = Arc::new(CountingCodec::default());
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .codec(codec.clone())
-        .build();
-    let count = sim.block_on(async move {
-        let counter = system.spawn(Counter::<SimSystem>::new());
-        counter.tell(Inc).await.unwrap();
-        counter.tell(Inc).await.unwrap();
-        counter.ask(Get).await
+    let (sim, system) = support::local(11);
+    sim.block_on(async move {
+        let mirror = system.spawn(Mirror);
+        mirror.tell(Spy).await.unwrap();
+        mirror.ask(Spy).await.unwrap();
     });
-    assert_eq!(count, Ok(2), "the local path serves the same result");
     assert_eq!(
-        (
-            codec.encodes.load(Ordering::SeqCst),
-            codec.decodes.load(Ordering::SeqCst)
-        ),
-        (0, 0),
+        CODED.load(Ordering::SeqCst),
+        0,
         "a local ask/tell never encodes or decodes (spec §5, invariant #9)"
     );
+    // The spy does count: the same message through the codec moves it.
+    let bytes = Codec::Json.encode(&Spy).unwrap();
+    Codec::Json.decode::<Spy>(&bytes).unwrap();
+    assert_eq!(CODED.load(Ordering::SeqCst), 2);
 }
 
 // =============================================================================

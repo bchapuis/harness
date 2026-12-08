@@ -26,7 +26,6 @@ use actor_cluster::SwimConfig;
 use actor_core::Codec;
 use actor_core::Event;
 use actor_core::EventSink;
-use actor_core::JsonCodec;
 use actor_core::NodeId;
 use actor_runtime::Encryption;
 use actor_runtime::FileRaftWAL;
@@ -182,7 +181,7 @@ pub async fn run(opts: NodeOptions, api_key: String) -> Result<(), String> {
     // §3.2). The store refuses to open under a codec other than the one that wrote
     // it, so a stamp taken from a *different* value than the message layer's would
     // be worse than none: it would enforce agreement with the wrong thing.
-    let codec: Arc<dyn Codec> = Arc::new(JsonCodec);
+    let codec = Codec::Json;
     let raft_dir = opts.data.join("raft");
     let system: TcpCluster = actor_runtime::join(JoinOptions {
         node: opts.id,
@@ -193,7 +192,7 @@ pub async fn run(opts: NodeOptions, api_key: String) -> Result<(), String> {
         advertise_host: None,
         port_base: opts.port_base,
         secret: opts.secret.clone(),
-        codec: Arc::clone(&codec),
+        codec,
         events: Arc::new(StderrEvents { node }),
         // Plaintext, guarded by the cluster secret. Fine on loopback or a
         // trusted cluster network; a deployment crossing untrusted links

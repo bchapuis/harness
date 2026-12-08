@@ -15,7 +15,7 @@
 
 mod support;
 
-use actor_serialization::JsonCodec;
+use actor_serialization::Codec;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -493,7 +493,7 @@ fn a_corrupt_blob_is_detected_and_never_returned() {
     let dir = tempfile::tempdir().unwrap();
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
     let blobs = system.entities::<BlobEntity<SimSystem>>(EntityConfig {
-        entity_store: Some(FileEntityStore::factory(dir.path(), &JsonCodec)),
+        entity_store: Some(FileEntityStore::factory(dir.path(), Codec::Json)),
         ..EntityConfig::default()
     });
 
@@ -526,7 +526,7 @@ fn a_tampered_replica_copy_falls_through_to_a_good_one() {
     let sim = Simulation::new(1);
     let dir = tempfile::tempdir().unwrap();
     let cfg = EntityConfig {
-        entity_store: Some(FileEntityStore::factory(dir.path(), &JsonCodec)),
+        entity_store: Some(FileEntityStore::factory(dir.path(), Codec::Json)),
         ..config()
     };
     let (_net, _systems, hosts) = cluster_cfg(&sim, cfg);
@@ -569,7 +569,7 @@ fn a_tampered_local_copy_is_healed_in_place_from_a_peer() {
     let sim = Simulation::new(1);
     let dir = tempfile::tempdir().unwrap();
     let cfg = EntityConfig {
-        entity_store: Some(FileEntityStore::factory(dir.path(), &JsonCodec)),
+        entity_store: Some(FileEntityStore::factory(dir.path(), Codec::Json)),
         ..config()
     };
     let (_net, _systems, hosts) = cluster_cfg(&sim, cfg);

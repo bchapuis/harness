@@ -40,7 +40,6 @@
 //! sweep.
 
 use actor_serialization::Codec;
-use actor_serialization::JsonCodec;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -218,7 +217,7 @@ fn put_file(bencher: Bencher) {
     let dir = tempfile::tempdir().expect("scratch dir");
     put_cold(
         bencher,
-        FileEntityStore::open(dir.path(), JsonCodec.name()).expect("open the store"),
+        FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open the store"),
     );
 }
 
@@ -234,7 +233,7 @@ fn put_file(bencher: Bencher) {
 #[divan::bench]
 fn put_file_present(bencher: Bencher) {
     let dir = tempfile::tempdir().expect("scratch dir");
-    let store = FileEntityStore::open(dir.path(), JsonCodec.name()).expect("open the store");
+    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open the store");
     let entity = name();
     let bytes = block(0);
     let id = BlobId::of(&bytes);
@@ -471,7 +470,7 @@ fn import_file(bencher: Bencher, mib: usize) {
     import(
         bencher,
         mib,
-        Some(FileEntityStore::factory(dir.path(), &JsonCodec)),
+        Some(FileEntityStore::factory(dir.path(), Codec::Json)),
     );
     drop(dir);
 }

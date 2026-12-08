@@ -1,7 +1,5 @@
 //! The reply side of one inbound ask (spec §7).
 
-use std::sync::Arc;
-
 use actor_serialization::Codec;
 use actor_serialization::SerializationRequirement;
 use futures::channel::oneshot;
@@ -14,14 +12,14 @@ pub type ReplyResult = Result<Vec<u8>, CallError>;
 /// Answers one inbound ask, exactly once: [`send`](ReplyHandle::send) and
 /// [`fail`](ReplyHandle::fail) both consume the handle. Neither waits.
 pub struct ReplyHandle {
-    codec: Arc<dyn Codec>,
+    codec: Codec,
     tx: oneshot::Sender<ReplyResult>,
 }
 
 impl ReplyHandle {
     /// A handle, and the receiver of its one outcome. A tell drops the
     /// receiver.
-    pub fn channel(codec: Arc<dyn Codec>) -> (ReplyHandle, oneshot::Receiver<ReplyResult>) {
+    pub fn channel(codec: Codec) -> (ReplyHandle, oneshot::Receiver<ReplyResult>) {
         let (tx, rx) = oneshot::channel();
         (ReplyHandle { codec, tx }, rx)
     }
@@ -32,7 +30,7 @@ impl ReplyHandle {
         if self.tx.is_canceled() {
             return;
         }
-        let encoded = actor_serialization::encode(&*self.codec, &reply).map_err(CallError::from);
+        let encoded = self.codec.encode(&reply).map_err(CallError::from);
         let _ = self.tx.send(encoded);
     }
 

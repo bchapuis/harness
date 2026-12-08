@@ -38,7 +38,7 @@ mod system;
 
 pub use actor::{Actor, BoxError, Handler, StopReason, Terminated, TerminationReason};
 // Re-exported so a deployment choosing a codec needs no other dependency.
-pub use actor_serialization::{Codec, CodecError, JsonCodec, PostcardCodec};
+pub use actor_serialization::{Codec, CodecError};
 pub use context::Ctx;
 pub use error::CallError;
 pub use event::{AppEvent, Event, EventSink, SupervisionDecision};

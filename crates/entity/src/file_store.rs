@@ -378,7 +378,7 @@ impl FileEntityStore {
     /// take a bare index, which names a different consensus group under each type
     /// (storage §4.2). Separate roots make that mismatch unrepresentable instead of leaving it
     /// to every caller to remember.
-    pub fn factory(root: impl Into<PathBuf>, codec: &dyn Codec) -> EntityStoreFactory {
+    pub fn factory(root: impl Into<PathBuf>, codec: Codec) -> EntityStoreFactory {
         let root = root.into();
         // The codec by name, taken from the value the deployment configured its
         // system with rather than from a string beside it: the stamp is only worth
@@ -1302,7 +1302,6 @@ impl EntityStore for FileEntityStore {
 mod tests {
     use super::*;
     use crate::store::MemoryEntityStore;
-    use actor_serialization::JsonCodec;
     use std::fs::OpenOptions;
     use std::io::Write;
 
@@ -1893,7 +1892,7 @@ mod tests {
     #[test]
     fn two_entity_types_do_not_share_a_shards_fence() {
         let root = tempfile::tempdir().unwrap();
-        let factory = FileEntityStore::factory(root.path().to_path_buf(), &JsonCodec);
+        let factory = FileEntityStore::factory(root.path().to_path_buf(), Codec::Json);
         let node = NodeId::new(1);
         let busy = factory("busy.Type", node);
         let quiet = factory("quiet.Type", node);
@@ -1928,7 +1927,7 @@ mod tests {
     #[test]
     fn one_store_per_entity_type_and_node() {
         let root = tempfile::tempdir().unwrap();
-        let factory = FileEntityStore::factory(root.path().to_path_buf(), &JsonCodec);
+        let factory = FileEntityStore::factory(root.path().to_path_buf(), Codec::Json);
         let first = factory("a.Type", NodeId::new(1));
         let second = factory("a.Type", NodeId::new(1));
         assert!(

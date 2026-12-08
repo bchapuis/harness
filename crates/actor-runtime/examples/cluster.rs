@@ -25,7 +25,7 @@ use actor_runtime::Encryption;
 use actor_runtime::JoinOptions;
 use actor_runtime::TcpCluster;
 use actor_runtime::TlsConfig;
-use actor_serialization::JsonCodec;
+use actor_serialization::Codec;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
@@ -85,7 +85,7 @@ async fn node(id: u64, tls: TlsConfig) -> Result<TcpCluster, String> {
         advertise_host: None,
         port_base: 7000,
         secret: "example".to_string(),
-        codec: Arc::new(JsonCodec),
+        codec: Codec::Json,
         events: Arc::new(()),
         encryption: Encryption::MutualTls(tls),
         // The Raft state stays in memory here. A deployment sets

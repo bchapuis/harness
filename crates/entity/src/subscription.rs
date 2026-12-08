@@ -176,7 +176,7 @@ impl<G: Entity> Handler<RecordBatch> for RecordSink<G> {
             if tag != crate::facet::EVENT_TAG {
                 continue;
             }
-            match actor_serialization::decode::<G::Event>(&*codec, payload) {
+            match codec.decode::<G::Event>(payload) {
                 Ok(event) => records.push((*seq, event)),
                 // A record that will not decode: drop the whole batch. The
                 // subscriber sees a gap and backfills by `load` (§7.3): the

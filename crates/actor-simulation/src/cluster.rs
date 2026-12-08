@@ -14,7 +14,6 @@ use actor_cluster::ClusterConfig;
 use actor_cluster::ClusterSystem;
 use actor_cluster::Frame;
 use actor_core::Codec;
-use actor_core::JsonCodec;
 use actor_core::NodeId;
 
 use crate::SimNetwork;
@@ -46,7 +45,7 @@ impl SimNetwork {
         let (spawner, domain) = self.spawner.with_fresh_domain();
         let (tx, rx) = async_channel::unbounded();
         let transport = self.transport(node);
-        let codec: Arc<dyn Codec> = Arc::new(JsonCodec);
+        let codec = Codec::Json;
         let config = ClusterConfig {
             codec,
             mailbox_capacity: self.mailbox_capacity,

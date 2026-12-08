@@ -17,7 +17,6 @@
 //! number, and how much work that costs decides part of a session's time-to-first-token.
 
 use actor_serialization::Codec;
-use actor_serialization::JsonCodec;
 use divan::Bencher;
 use divan::black_box;
 use divan::counter::ItemsCount;
@@ -98,7 +97,7 @@ fn file(bencher: Bencher, records: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
     commit(
         bencher,
-        FileEntityStore::open(dir.path(), JsonCodec.name()).expect("open the store"),
+        FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open the store"),
         records,
     );
 }

@@ -30,7 +30,6 @@ use actor_core::Codec;
 use actor_core::Event;
 use actor_core::EventSink;
 use actor_core::NodeId;
-use actor_core::PostcardCodec;
 use actor_runtime::Encryption;
 use actor_runtime::FileRaftWAL;
 use actor_runtime::JoinOptions;
@@ -189,7 +188,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     // the frame field carrying it. Under JSON that pair costs ~10.7 MiB and over
     // a second of CPU per copy, so a block's replication misses the quorum
     // timeout on an unremarkable host and provisioning fails as `Unavailable`.
-    let codec: Arc<dyn Codec> = Arc::new(PostcardCodec);
+    let codec = Codec::Postcard;
     let raft_dir = opts.data.join("raft");
     let system: TcpCluster = actor_runtime::join(JoinOptions {
         node: opts.id,
@@ -200,7 +199,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         advertise_host: None,
         port_base: opts.port_base,
         secret: opts.secret.clone(),
-        codec: Arc::clone(&codec),
+        codec,
         events: Arc::new(StderrEvents { node }),
         // Plaintext, guarded by the cluster secret: fine on loopback or a
         // trusted cluster network. Note what this is *not* protecting: the SSH

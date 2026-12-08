@@ -9,7 +9,7 @@
 
 mod support;
 
-use actor_serialization::JsonCodec;
+use actor_serialization::Codec;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::time::Duration;
@@ -300,7 +300,7 @@ fn repair_re_replicates_a_chunk_a_partitioned_replica_missed() {
     let cfg = EntityConfig {
         idle_after: Duration::from_secs(1), // hibernate when idle, to force a re-activation
         snapshot_every: 1,                  // checkpoint (and put chunks) on every commit
-        entity_store: Some(FileEntityStore::factory(dir.path(), &JsonCodec)),
+        entity_store: Some(FileEntityStore::factory(dir.path(), Codec::Json)),
         ..config(scratch.path())
     };
     let (net, systems, hosts) = cluster(&sim, cfg);

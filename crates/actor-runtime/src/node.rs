@@ -56,7 +56,7 @@ pub struct JoinOptions {
     pub secret: String,
     /// The one codec for the transport, the messages, and any store stamped
     /// with its name (storage §3.2).
-    pub codec: Arc<dyn Codec>,
+    pub codec: Codec,
     pub events: Arc<dyn EventSink>,
     pub encryption: Encryption,
     /// The membership mode, built from the voter roster `join` computed. A
@@ -107,7 +107,7 @@ pub async fn join(opts: JoinOptions) -> Result<TcpCluster, String> {
             node,
             advertised,
             peers,
-            codec: Arc::clone(&opts.codec),
+            codec: opts.codec,
             cluster_secret: opts.secret,
             allowlist: Some(admitted.clone()),
             encryption: opts.encryption,

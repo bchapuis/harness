@@ -341,7 +341,7 @@ impl<G: Entity> Host<G> {
                 // activation's are gone (**F3**).
                 self.activation.facets.adopt_state_chunks(composite.state.chunks());
                 let state = composite.state.load(env.blobs()).await.map_err(boxed)?;
-                self.state = actor_serialization::decode(&*codec, &state).map_err(boxed)?;
+                self.state = codec.decode(&state).map_err(boxed)?;
                 let forms = G::Facets::restore(&composite.facets, &env)
                     .await
                     .map_err(boxed)?;
@@ -400,8 +400,7 @@ impl<G: Entity> Host<G> {
                 // of its facets.
                 let (tag, payload) = split_record(&bytes).map_err(boxed)?;
                 if tag == EVENT_TAG {
-                    let event: G::Event =
-                        actor_serialization::decode(&*codec, payload).map_err(boxed)?;
+                    let event: G::Event = codec.decode(payload).map_err(boxed)?;
                     G::apply(&mut self.state, &event);
                 } else {
                     self.activation.facets.fold_replay(tag, payload).map_err(boxed)?;
@@ -554,7 +553,7 @@ impl<G: Entity> Host<G> {
         let mut encoded = Vec::with_capacity(events.len());
         let mut failed = None;
         for event in &events {
-            match actor_serialization::encode(&*codec, event) {
+            match codec.encode(event) {
                 Ok(bytes) => encoded.push(tag_record(EVENT_TAG, &bytes)),
                 Err(e) => {
                     failed = Some(e.to_string());
@@ -740,7 +739,7 @@ impl<G: Entity> Host<G> {
             return;
         }
         let codec = ctx.system().codec();
-        let Ok(state) = actor_serialization::encode(&*codec, &self.state) else {
+        let Ok(state) = codec.encode(&self.state) else {
             return;
         };
         let env = self.facet_env(ctx);

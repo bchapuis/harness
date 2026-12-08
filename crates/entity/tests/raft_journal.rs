@@ -15,7 +15,7 @@
 
 mod support;
 
-use actor_serialization::JsonCodec;
+use actor_serialization::Codec;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -250,7 +250,7 @@ fn committed_writes_survive_a_full_cluster_cold_restart_with_a_file_store() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sim = Simulation::new(7);
     let net = leader_net(&sim);
-    let factory = FileEntityStore::factory(dir.path(), &JsonCodec);
+    let factory = FileEntityStore::factory(dir.path(), Codec::Json);
     let mut systems = [net.join(A), net.join(B), net.join(C)];
     sim.run_for(Duration::from_secs(2));
     let hosts: Vec<Entities<Account>> = systems
@@ -270,7 +270,7 @@ fn committed_writes_survive_a_full_cluster_cold_restart_with_a_file_store() {
         systems[idx] = net.restart(node);
     }
     sim.run_for(Duration::from_secs(3));
-    let factory = FileEntityStore::factory(dir.path(), &JsonCodec);
+    let factory = FileEntityStore::factory(dir.path(), Codec::Json);
     let hosts: Vec<Entities<Account>> = systems
         .iter()
         .map(|s| s.entities::<Account>(config(factory.clone(), 0)))

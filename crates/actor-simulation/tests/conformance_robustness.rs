@@ -5,8 +5,6 @@
 
 mod support;
 
-use std::sync::Arc;
-
 use actor_cluster::CallId;
 use actor_cluster::Frame;
 use actor_core::Actor;
@@ -17,9 +15,6 @@ use actor_core::Message;
 use actor_core::NodeId;
 use actor_core::ReplyHandle;
 use actor_serialization::Codec;
-use actor_serialization::JsonCodec;
-use actor_serialization::decode;
-use actor_serialization::encode;
 use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
 use support::Greet;
@@ -36,23 +31,21 @@ fn decode_failure_is_serialization_and_the_actor_keeps_serving() {
         let mut registry = HandlerRegistry::<Greeter<SimSystem>>::default();
         Greeter::<SimSystem>::register(&mut registry);
         let dispatch = registry.dispatch(Greet::MANIFEST.as_str()).unwrap();
-        let codec: Arc<dyn Codec> = Arc::new(JsonCodec);
+        let codec = Codec::Json;
 
         // Garbage bytes for a registered manifest must be rejected, not panic.
-        let (reply, _rx) = ReplyHandle::channel(Arc::clone(&codec));
-        let garbage = dispatch(&*codec, b"not json at all", reply, &mailbox);
+        let (reply, _rx) = ReplyHandle::channel(codec);
+        let garbage = dispatch(codec, b"not json at all", reply, &mailbox);
 
         // The actor still serves a well-formed message afterwards.
-        let payload = encode(
-            &*codec,
-            &Greet {
+        let payload = codec
+            .encode(&Greet {
                 name: "world".into(),
-            },
-        )
-        .unwrap();
-        let (reply, rx) = ReplyHandle::channel(Arc::clone(&codec));
-        dispatch(&*codec, &payload, reply, &mailbox).unwrap();
-        let good = decode::<String>(&*codec, &rx.await.unwrap().unwrap()).unwrap();
+            })
+            .unwrap();
+        let (reply, rx) = ReplyHandle::channel(codec);
+        dispatch(codec, &payload, reply, &mailbox).unwrap();
+        let good = codec.decode::<String>(&rx.await.unwrap().unwrap()).unwrap();
 
         (garbage, good)
     });

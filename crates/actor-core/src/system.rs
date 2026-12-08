@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor_serialization::Codec;
-use actor_serialization::JsonCodec;
 
 use crate::actor::Actor;
 use crate::error::CallError;
@@ -97,7 +96,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     }
 
     /// The one codec of this system (spec §3.4).
-    fn codec(&self) -> Arc<dyn Codec>;
+    fn codec(&self) -> Codec;
 
     /// Sends an encoded ask to an actor on another node and awaits the
     /// encoded reply, for at most `within`. [`ActorRef`] emits the ask's
@@ -156,7 +155,7 @@ struct Inner<C, E, S> {
     clock: C,
     entropy: E,
     spawner: S,
-    codec: Arc<dyn Codec>,
+    codec: Codec,
     events: Arc<dyn EventSink>,
     host: LocalHost,
     receptionist: Arc<ReceptionistState>,
@@ -178,7 +177,7 @@ pub struct LocalSystemBuilder<C, E, S> {
     spawner: S,
     node: NodeId,
     mailbox_capacity: usize,
-    codec: Arc<dyn Codec>,
+    codec: Codec,
     events: Arc<dyn EventSink>,
 }
 
@@ -190,7 +189,7 @@ impl<C: Clock, E: Entropy, S: Spawner> LocalSystemBuilder<C, E, S> {
             spawner,
             node: NodeId::new(0),
             mailbox_capacity: 64,
-            codec: Arc::new(JsonCodec),
+            codec: Codec::Json,
             events: Arc::new(()),
         }
     }
@@ -209,7 +208,7 @@ impl<C: Clock, E: Entropy, S: Spawner> LocalSystemBuilder<C, E, S> {
         self
     }
 
-    pub fn codec(mut self, codec: Arc<dyn Codec>) -> Self {
+    pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self
     }
@@ -272,8 +271,8 @@ impl<C: Clock, E: Entropy, S: Spawner> ActorSystem for LocalSystem<C, E, S> {
         self.inner.host.is_local(id)
     }
 
-    fn codec(&self) -> Arc<dyn Codec> {
-        Arc::clone(&self.inner.codec)
+    fn codec(&self) -> Codec {
+        self.inner.codec
     }
 
     async fn remote_ask(

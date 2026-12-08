@@ -1,25 +1,10 @@
-//! What the wire codec costs, and what the default costs against the alternative.
+//! What each codec costs on bulk bytes and on an ordinary record.
 //!
-//! [`JsonCodec`] is what a system gets unless it chooses otherwise, and its doc comment
-//! carries a specific warning: JSON has no byte-string form, so a `Vec<u8>` goes out as an
-//! array of decimal numbers, and a 1 MiB value is said to cost ~10.7 MiB on the wire and
-//! over a second of CPU per copy. These benchmarks measure that claim, on the two shapes
-//! that behave differently:
-//!
-//! - `bytes` is a `Vec<u8>`: the shape the warning is about, and the shape an entity's
-//!   journaled event or a blob actually is.
-//! - `record` is an ordinary struct of strings and numbers, where the two formats are
-//!   much closer and JSON's readability is worth something.
-//!
-//! Both codecs are driven through `encode`/`decode`, i.e. through the `&dyn Codec` seam a
-//! real send uses, so the dynamic dispatch is in the measurement rather than optimized
-//! away by monomorphizing to a concrete codec.
+//! Bulk bytes come in two shapes with the same wire bytes: `Vec<u8>` goes
+//! through `serde`'s element-at-a-time sequence path, and `Bytes` tells the
+//! codec it holds bytes.
 
 use actor_serialization::Codec;
-use actor_serialization::JsonCodec;
-use actor_serialization::PostcardCodec;
-use actor_serialization::decode;
-use actor_serialization::encode;
 use divan::Bencher;
 use divan::black_box;
 use divan::counter::BytesCount;
@@ -34,9 +19,12 @@ fn main() {
     divan::main();
 }
 
-/// A message of ordinary scalar fields: the shape where JSON is competitive and its
-/// readability is a real benefit.
-#[derive(Serialize, Deserialize, Clone)]
+const CODECS: [Codec; 2] = [Codec::Json, Codec::Postcard];
+
+#[derive(Serialize, Deserialize)]
+struct Bytes(#[serde(with = "serde_bytes")] Vec<u8>);
+
+#[derive(Serialize, Deserialize)]
 struct Record {
     session: String,
     turn: u64,
@@ -55,117 +43,45 @@ fn record() -> Record {
     }
 }
 
-/// Encode `value` through `codec`, counting `bytes` of *input* so two codecs' figures
-/// are directly comparable. `bytes` of 0 leaves the throughput counter off, for values
-/// too small for a rate to mean anything.
-fn encode_bench<T: Serialize + Sync>(bencher: Bencher, codec: &dyn Codec, value: &T, bytes: usize) {
-    let bencher = match bytes {
-        0 => bencher,
-        n => bencher.counter(BytesCount::new(n)),
-    };
-    bencher.bench(|| encode(black_box(codec), black_box(value)));
+fn encode<T: Serialize + Sync>(bencher: Bencher, codec: Codec, value: T, size: usize) {
+    bencher
+        .counter(BytesCount::new(size))
+        .bench(|| codec.encode(black_box(&value)));
 }
 
-/// Decode what `codec` made of `value`, measuring the reverse direction.
-fn decode_bench<T: Serialize + DeserializeOwned + Sync>(
-    bencher: Bencher,
-    codec: &dyn Codec,
-    value: &T,
-) {
-    let encoded = encode(codec, value).expect("encodes");
-    bencher.bench(|| decode::<T>(black_box(codec), black_box(&encoded)));
+fn decode<T: Serialize + DeserializeOwned>(bencher: Bencher, codec: Codec, value: T, size: usize) {
+    let encoded = codec.encode(&value).expect("encodes");
+    bencher
+        .counter(BytesCount::new(size))
+        .bench(|| codec.decode::<T>(black_box(&encoded)));
 }
 
-/// A payload that tells the codec it is bytes, rather than letting `serde` infer a
-/// sequence that happens to hold them.
-///
-/// The distinction is one `#[`serde`(with)]` and it changes which `serde` call the codec
-/// sees: `serialize_bytes` and `deserialize_bytes` instead of the default sequence
-/// path's element-at-a-time loop. It changes nothing on the wire: under postcard a byte
-/// string and a `Vec<u8>` are the same varint length and the same payload, and under
-/// JSON `serde_json` has no byte form so it emits the identical number array. The
-/// `*_fast` figures below are a free comparison, not a format trade.
-#[derive(Serialize, Deserialize)]
-struct Bytes(#[serde(with = "serde_bytes")] Vec<u8>);
-
-/// Encoding a `Vec<u8>` through postcard, which has a byte-string form.
-#[divan::bench(consts = [1024, 65_536, 1_048_576])]
-fn bytes_postcard<const N: usize>(bencher: Bencher) {
-    encode_bench(bencher, &PostcardCodec, &vec![0x5a_u8; N], N);
+#[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
+fn vec_encode<const N: usize>(bencher: Bencher, codec: Codec) {
+    encode(bencher, codec, vec![0x5a_u8; N], N);
 }
 
-/// The same encode with the codec told these are bytes: the paired figure.
-#[divan::bench(consts = [1024, 65_536, 1_048_576])]
-fn bytes_postcard_fast<const N: usize>(bencher: Bencher) {
-    encode_bench(bencher, &PostcardCodec, &Bytes(vec![0x5a_u8; N]), N);
+#[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
+fn vec_decode<const N: usize>(bencher: Bencher, codec: Codec) {
+    decode(bencher, codec, vec![0x5a_u8; N], N);
 }
 
-/// The same payload through JSON: the case the `JsonCodec` warning is about, where every
-/// byte becomes a decimal number in an array.
-#[divan::bench(consts = [1024, 65_536, 1_048_576])]
-fn bytes_json<const N: usize>(bencher: Bencher) {
-    encode_bench(bencher, &JsonCodec, &vec![0x5a_u8; N], N);
+#[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
+fn bytes_encode<const N: usize>(bencher: Bencher, codec: Codec) {
+    encode(bencher, codec, Bytes(vec![0x5a_u8; N]), N);
 }
 
-/// Decoding a `Vec<u8>` through postcard: the other half of a round trip.
-///
-/// A replicated blob pays both directions: the leader encodes the payload into each
-/// peer's message and the peer decodes it before its store ever sees it, so a quorum put
-/// costs one encode and one decode per replica before any device is touched. A blob is a
-/// mebibyte, the largest single thing the codec is asked to do, and a peer round trip
-/// carrying one measured ~33 ms on loopback with the peer's disk work deduplicated away
-/// entirely (`scripts/bench-machine-cost.sh`). Encode plus decode accounts for nearly all
-/// of that, at each of the two layers a blob is encoded by.
-#[divan::bench(consts = [1024, 65_536, 1_048_576])]
-fn bytes_postcard_decode<const N: usize>(bencher: Bencher) {
-    decode_bench(bencher, &PostcardCodec, &vec![0x5a_u8; N]);
+#[divan::bench(args = CODECS, consts = [1024, 65_536, 1_048_576])]
+fn bytes_decode<const N: usize>(bencher: Bencher, codec: Codec) {
+    decode(bencher, codec, Bytes(vec![0x5a_u8; N]), N);
 }
 
-/// The same decode with the codec told these are bytes. This is the half that was
-/// worth the most: the default path grows the vector as it goes, one `u8` at a time,
-/// where a byte string reads a length and copies once.
-#[divan::bench(consts = [1024, 65_536, 1_048_576])]
-fn bytes_postcard_decode_fast<const N: usize>(bencher: Bencher) {
-    decode_bench(bencher, &PostcardCodec, &Bytes(vec![0x5a_u8; N]));
+#[divan::bench(args = CODECS)]
+fn record_encode(bencher: Bencher, codec: Codec) {
+    encode(bencher, codec, record(), size_of::<Record>());
 }
 
-/// JSON's encode with the codec told these are bytes.
-///
-/// The prediction is that it cannot matter: `serde_json` has no byte form, so
-/// `serialize_bytes` emits the same array of decimal numbers, and the bytes on the wire
-/// are identical. It is ~2.5x faster anyway (139 MB/s to 343 MB/s at a mebibyte): what
-/// changes is not the output but the path to it, `collect_seq` over a `&[u8]` against
-/// the generic sequence loop `serde` uses for `Vec<u8>`.
-#[divan::bench(consts = [1024, 65_536, 1_048_576])]
-fn bytes_json_fast<const N: usize>(bencher: Bencher) {
-    encode_bench(bencher, &JsonCodec, &Bytes(vec![0x5a_u8; N]), N);
-}
-
-// The wire-size half of the `JsonCodec` warning is asserted in the crate's own tests
-// (`json_inflates_a_byte_vector_by_roughly_the_documented_multiple`), not here: `cargo
-// test` does not run bench targets, so a test living in this file would compile in CI and
-// never execute. Benchmarks measure; tests assert.
-
-/// A scalar-field message through postcard: the common small-message case.
-#[divan::bench]
-fn record_postcard(bencher: Bencher) {
-    encode_bench(bencher, &PostcardCodec, &record(), 0);
-}
-
-/// The same message through JSON.
-#[divan::bench]
-fn record_json(bencher: Bencher) {
-    encode_bench(bencher, &JsonCodec, &record(), 0);
-}
-
-/// Decoding a scalar-field message, postcard.
-#[divan::bench]
-fn record_postcard_decode(bencher: Bencher) {
-    decode_bench(bencher, &PostcardCodec, &record());
-}
-
-/// Decoding a scalar-field message, JSON.
-#[divan::bench]
-fn record_json_decode(bencher: Bencher) {
-    decode_bench(bencher, &JsonCodec, &record());
+#[divan::bench(args = CODECS)]
+fn record_decode(bencher: Bencher, codec: Codec) {
+    decode(bencher, codec, record(), size_of::<Record>());
 }

@@ -30,8 +30,6 @@ use actor_cluster::TransportError;
 use actor_cluster::WIRE;
 use actor_core::NodeId;
 use actor_serialization::Codec;
-use actor_serialization::decode;
-use actor_serialization::encode;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::io::AsyncRead;
@@ -75,7 +73,7 @@ pub struct TcpConfig {
     /// The addresses known at start: enough to reach the cluster once.
     pub peers: BTreeMap<NodeId, SocketAddr>,
     /// Both ends must name the same codec (spec §3.4).
-    pub codec: Arc<dyn Codec>,
+    pub codec: Codec,
     /// A peer that presents another secret is refused (cluster §11).
     pub cluster_secret: String,
     /// When set, the only nodes that may associate (cluster §11).
@@ -313,11 +311,7 @@ impl Shared {
         if let Some(first) = self.admit(peer, &queue) {
             return Ok(first);
         }
-        self.spawn(write_messages(
-            stream,
-            messages,
-            Arc::clone(&self.config.codec),
-        ));
+        self.spawn(write_messages(stream, messages, self.config.codec));
         Ok(queue)
     }
 }
@@ -386,7 +380,7 @@ async fn read_messages(tcp: TcpStream, shared: Arc<Shared>) {
         return;
     };
     while let Ok(bytes) = read(&mut stream).await {
-        match decode(shared.config.codec.as_ref(), &bytes) {
+        match shared.config.codec.decode(&bytes) {
             Ok(Wire::Frame(frame)) => {
                 if shared.inbound.send((peer, frame)).await.is_err() {
                     return;
@@ -406,11 +400,11 @@ async fn read_messages(tcp: TcpStream, shared: Arc<Shared>) {
 /// The peer never writes here after its hello, so any read ends the connection:
 /// that is how a close is seen before the next write. Returning closes the
 /// queue.
-async fn write_messages(stream: Stream, mut messages: mpsc::Receiver<Wire>, codec: Arc<dyn Codec>) {
+async fn write_messages(stream: Stream, mut messages: mpsc::Receiver<Wire>, codec: Codec) {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let write_all = async {
         while let Some(message) = messages.recv().await {
-            let Ok(bytes) = encode(codec.as_ref(), &message) else {
+            let Ok(bytes) = codec.encode(&message) else {
                 return;
             };
             if write(&mut writer, &bytes).await.is_err() {
@@ -497,7 +491,7 @@ mod tests {
             node: ME,
             advertised: addr(7401),
             peers: BTreeMap::from([(ME, addr(9999)), (B, addr(7402))]),
-            codec: Arc::new(actor_serialization::JsonCodec),
+            codec: actor_serialization::Codec::Json,
             cluster_secret: "secret".to_string(),
             allowlist: None,
             encryption: Encryption::PlaintextTrusted,

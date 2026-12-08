@@ -125,23 +125,20 @@ impl std::fmt::Display for ActorId {
 
 #[cfg(test)]
 mod tests {
-    use actor_serialization::JsonCodec;
-    use actor_serialization::PostcardCodec;
-    use actor_serialization::decode;
-    use actor_serialization::encode;
+    use actor_serialization::Codec;
 
     use super::*;
 
     #[test]
     fn an_actor_id_round_trips_through_both_codecs() {
         let id = ActorId::new(NodeId::new(7), Path::new("/user/greeter"), 3);
-        let bytes = encode(&PostcardCodec, &id).expect("encodes");
+        let bytes = Codec::Postcard.encode(&id).expect("encodes");
         assert_eq!(
-            decode::<ActorId>(&PostcardCodec, &bytes).expect("decodes"),
+            Codec::Postcard.decode::<ActorId>(&bytes).expect("decodes"),
             id
         );
-        let bytes = encode(&JsonCodec, &id).expect("encodes");
-        assert_eq!(decode::<ActorId>(&JsonCodec, &bytes).expect("decodes"), id);
+        let bytes = Codec::Json.encode(&id).expect("encodes");
+        assert_eq!(Codec::Json.decode::<ActorId>(&bytes).expect("decodes"), id);
     }
 
     #[test]

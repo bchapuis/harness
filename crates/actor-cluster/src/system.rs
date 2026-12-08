@@ -83,7 +83,7 @@ pub trait Authorizer: Send + Sync + 'static {
 /// Configuration for a [`ClusterSystem`] node.
 pub struct ClusterConfig {
     /// The wire codec (spec §3.4).
-    pub codec: Arc<dyn Codec>,
+    pub codec: Codec,
     /// Per-actor bounded mailbox capacity (spec §6).
     pub mailbox_capacity: usize,
     /// Observability sink (spec §3.6).
@@ -117,7 +117,7 @@ pub struct ClusterConfig {
 impl Default for ClusterConfig {
     fn default() -> Self {
         ClusterConfig {
-            codec: Arc::new(actor_core::JsonCodec),
+            codec: Codec::Json,
             mailbox_capacity: 64,
             events: Arc::new(()),
             membership: MembershipMode::Static { detector: None },
@@ -137,7 +137,7 @@ struct Inner<C, E, S, T> {
     entropy: E,
     spawner: S,
     transport: T,
-    codec: Arc<dyn Codec>,
+    codec: Codec,
     host: LocalHost,
     membership: Membership,
     /// The configured control plane (spec cluster §5.4), kept so the operator API can
@@ -748,8 +748,8 @@ where
         self.inner.membership.in_rotation(node)
     }
 
-    fn codec(&self) -> Arc<dyn Codec> {
-        Arc::clone(&self.inner.codec)
+    fn codec(&self) -> Codec {
+        self.inner.codec
     }
 
     async fn remote_ask(

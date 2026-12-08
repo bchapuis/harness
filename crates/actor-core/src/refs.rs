@@ -155,15 +155,13 @@ impl<A: Actor> ActorRef<A> {
         A: Handler<M>,
     {
         let codec = self.system.codec();
-        let payload = actor_serialization::encode(&*codec, &msg)?;
+        let payload = codec.encode(&msg)?;
         let reply = self
             .system
             .remote_ask(&self.id, M::MANIFEST, payload, within)
             .await?;
         // A reference inside the reply binds to this system.
-        with_decoding_system(&self.system, || {
-            Ok(actor_serialization::decode(&*codec, &reply)?)
-        })
+        with_decoding_system(&self.system, || Ok(codec.decode(&reply)?))
     }
 
     /// Sends `msg` one-way, awaiting space in a full local mailbox. Fails only
@@ -177,7 +175,7 @@ impl<A: Actor> ActorRef<A> {
             Target::Local(mailbox) => mailbox.tell(msg).await,
             Target::DeadLetter => Err(CallError::DeadLetter),
             Target::Remote => {
-                let payload = actor_serialization::encode(&*self.system.codec(), &msg)?;
+                let payload = self.system.codec().encode(&msg)?;
                 self.system
                     .remote_tell(&self.id, M::MANIFEST, payload)
                     .await

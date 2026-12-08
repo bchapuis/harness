@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor_cluster::MembershipMode;
+use actor_core::Codec;
 use actor_core::Event;
 use actor_core::EventSink;
-use actor_core::JsonCodec;
 use actor_core::NodeId;
 use actor_runtime::Encryption;
 use actor_runtime::JoinOptions;
@@ -172,7 +172,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         advertise_host,
         port_base,
         secret,
-        codec: Arc::new(JsonCodec),
+        codec: Codec::Json,
         events: Arc::new(GatewayEvents { node }),
         // The gateway joins inside the cluster's trust boundary (see
         // `docs/edge-spec.md`); the same plaintext caveat applies.

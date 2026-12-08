@@ -534,7 +534,8 @@ impl<G: Entity> EntityRef<G> {
                     // here, before advancing the cursor past the remainder.
                     return Ok(EventHistory { base, events });
                 }
-                let event = actor_serialization::decode::<G::Event>(&*codec, &payload)
+                let event = codec
+                    .decode::<G::Event>(&payload)
                     .map_err(|e| EntityError::Unavailable(e.to_string()))?;
                 events.push((seq, event));
             }

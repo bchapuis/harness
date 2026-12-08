@@ -132,7 +132,7 @@ impl<S: EntitySystem> EntityNode<S> {
         data: &std::path::Path,
     ) -> (EntityNode<S>, crate::store::EntityStoreFactory) {
         let store =
-            crate::file_store::FileEntityStore::factory(data.join("entities"), &*system.codec());
+            crate::file_store::FileEntityStore::factory(data.join("entities"), system.codec());
         let node = EntityNode::new(system)
             .blocking_io(Arc::new(crate::blocking::ThreadPoolIo::sized_for_host()))
             .metrics(Arc::new(crate::metrics::AtomicEntityMetrics::new()));

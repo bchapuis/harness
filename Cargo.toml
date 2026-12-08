@@ -107,7 +107,6 @@ serde_json = "1"
 # entity's opaque record bytes stay byte-for-byte instead of bloating to a JSON
 # number array. The framing/checksum around each record is still our own.
 postcard = { version = "1", features = ["use-std"] }
-erased-serde = "0.4"
 futures = "0.3"
 async-channel = "2"
 # Content-addressed blob ids (entity spec §7.10): BLAKE3 hashes faster than
@@ -196,8 +195,8 @@ debug = "line-tables-only"
 # The workspace shipped without a release profile, so release builds, and the
 # benchmarks that inherit from it, ran at cargo's defaults: sixteen codegen
 # units and no cross-unit inlining. The hot paths here are small functions called
-# across crate boundaries (`checksum`, `Mailbox::enqueue`, the codec's erased
-# entry points), which is exactly what those defaults leave on the table.
+# across crate boundaries (`checksum`, `Mailbox::enqueue`, the codec's entry
+# points), which is exactly what those defaults leave on the table.
 [profile.release]
 lto = "thin"
 codegen-units = 1

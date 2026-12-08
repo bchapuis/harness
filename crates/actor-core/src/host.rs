@@ -92,7 +92,7 @@ trait AnyActor: Any + Send + Sync {
     /// byte is decoded.
     fn deliver(
         &self,
-        codec: &dyn Codec,
+        codec: Codec,
         manifest: &str,
         payload: &[u8],
         reply: ReplyHandle,
@@ -104,7 +104,7 @@ trait AnyActor: Any + Send + Sync {
 impl<A: Actor> AnyActor for ActorEntry<A> {
     fn deliver(
         &self,
-        codec: &dyn Codec,
+        codec: Codec,
         manifest: &str,
         payload: &[u8],
         reply: ReplyHandle,
@@ -263,7 +263,7 @@ impl LocalHost {
         let entry = self.actors().get(recipient).cloned();
         let refused = match entry {
             Some(entry) => with_decoding_system(system, || {
-                entry.deliver(&*system.codec(), manifest, payload, reply)
+                entry.deliver(system.codec(), manifest, payload, reply)
             }),
             None => {
                 reply.fail(CallError::DeadLetter);

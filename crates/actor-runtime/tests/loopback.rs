@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use actor_cluster::ClusterConfig;
@@ -46,8 +45,7 @@ use actor_runtime::TcpTransport;
 use actor_runtime::TlsConfig;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
-use actor_serialization::JsonCodec;
-use actor_serialization::PostcardCodec;
+use actor_serialization::Codec;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
@@ -80,7 +78,7 @@ fn config(node: NodeId, peers: &BTreeMap<NodeId, SocketAddr>) -> TcpConfig {
         node,
         advertised: peers[&node],
         peers: peers.clone(),
-        codec: Arc::new(JsonCodec),
+        codec: Codec::Json,
         cluster_secret: SECRET.to_string(),
         allowlist: None,
         encryption: Encryption::PlaintextTrusted,
@@ -88,7 +86,7 @@ fn config(node: NodeId, peers: &BTreeMap<NodeId, SocketAddr>) -> TcpConfig {
 }
 
 fn start(config: TcpConfig, listener: TcpListener, membership: MembershipMode) -> TcpCluster {
-    let (node, codec) = (config.node, Arc::clone(&config.codec));
+    let (node, codec) = (config.node, config.codec);
     let (transport, inbound) = TcpTransport::start(config, listener);
     let config = ClusterConfig {
         codec,
@@ -401,7 +399,7 @@ async fn a_wrong_cluster_secret_is_rejected() {
 
 #[tokio::test]
 async fn a_codec_disagreement_is_rejected_at_the_handshake() {
-    assert_refused(|_| {}, |b| b.codec = Arc::new(PostcardCodec)).await;
+    assert_refused(|_| {}, |b| b.codec = Codec::Postcard).await;
 }
 
 #[tokio::test]

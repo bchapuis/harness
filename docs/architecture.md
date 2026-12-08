@@ -73,7 +73,7 @@ A **plug point** is a trait a deployment or consumer implements or chooses; a **
 | `Actor`, `Handler` | `actor-core` | every actor | the actor systems | plug point | actor §3.1 |
 | `ActorSystem` | `actor-core` | `LocalSystem`, `ClusterSystem`, the simulator's nodes | every layer above | plug point | actor §3.3 |
 | `Clock`, `Entropy`, `Spawner` | `actor-core` | `actor-runtime` (production), `actor-simulation` (simulation) | every layer above | plug point | actor §3.5 |
-| `Codec` | `actor-serialization` | JSON and postcard codecs | an actor system, chosen per system | plug point | actor §3.4 |
+| `Codec` | `actor-serialization` | `actor-serialization`, as JSON or postcard | an actor system, chosen per system | boundary | actor §3.4 |
 | `Transport` | `actor-cluster` | TCP (`actor-runtime`), simulated (`actor-simulation`) | `ClusterSystem` | plug point | cluster §3.1 |
 | `RegistryClient` | `actor-cluster` | an external registry's client | registry-based membership | plug point | cluster §3.3 |
 | `RaftWAL` | `actor-cluster` | in-memory, file-backed (`actor-runtime`) | consensus groups | plug point | cluster §3.4 |

@@ -1,6 +1,6 @@
 [package]
 name = "actor-serialization"
-description = "Serialization bound and wire codecs for the actor framework (spec §5)."
+description = "The wire bound and the wire codec of the actor framework (spec §3.4)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,6 @@ workspace = true
 serde.workspace = true
 serde_json.workspace = true
 postcard.workspace = true
-erased-serde.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
