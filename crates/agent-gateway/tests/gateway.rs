@@ -108,7 +108,7 @@ fn host_kinds() -> Kinds {
 /// Stand up one LocalSystem hosting the entities, then build the gateway as a client
 /// over the same system.
 async fn gateway() -> Arc<agent_gateway::Gateway<Sys>> {
-    let system = LocalSystem::new(TokioClock::new(), OsEntropy::new(), TokioSpawner::current());
+    let system = LocalSystem::new(TokioClock, OsEntropy, TokioSpawner::current());
     // Host the Agent kinds and the tenancy Directory on this system.
     let _hosted = Harness::cluster(
         system.clone(),

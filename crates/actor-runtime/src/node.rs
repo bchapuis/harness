@@ -1,0 +1,244 @@
+//! One node of a deployment, from start to stop: [`join`],
+//! [`wait_for_cluster`], [`shutdown_signal`], and [`depart`].
+//!
+//! A deployment numbers its voters `1..=voters` and gives every process the
+//! same port base: node `i` listens on `port_base + i - 1`. [`join`] derives the
+//! dial map, the allowlist, and the Raft roster from that one plan, so the
+//! three cannot disagree.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::net::ToSocketAddrs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use actor_cluster::ClusterConfig;
+use actor_cluster::ClusterSystem;
+use actor_cluster::MembershipMode;
+use actor_core::ActorSystem;
+use actor_core::EventSink;
+use actor_core::NodeId;
+use actor_serialization::Codec;
+use tokio::net::TcpListener;
+
+use crate::Encryption;
+use crate::OsEntropy;
+use crate::TcpCluster;
+use crate::TcpConfig;
+use crate::TcpTransport;
+use crate::TokioClock;
+use crate::TokioSpawner;
+
+/// The most [`depart`] waits for the handoff, well inside the 120 s the
+/// service units allow a stop (`deploy/systemd`).
+const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What a deployment chooses when a process joins a cluster.
+pub struct JoinOptions {
+    /// This process's id: a voter inside `1..=voters`, a non-voting client
+    /// outside it.
+    pub node: u64,
+    /// The voters are `1..=voters`, on every node alike.
+    pub voters: u64,
+    /// The host each voter is dialed at. Loopback when absent.
+    pub peer_hosts: BTreeMap<u64, String>,
+    /// The clients this node admits, by id and host. A client whose host does
+    /// not resolve yet is admitted anyway, since it dials in.
+    pub clients: BTreeMap<u64, String>,
+    /// The interface to listen on: `0.0.0.0` in a container.
+    pub bind_host: String,
+    /// The host peers dial this node at, when it is not the default: a voter's
+    /// `peer_hosts` entry, a client's `bind_host`.
+    pub advertise_host: Option<String>,
+    pub port_base: u16,
+    /// The cluster secret (cluster §11).
+    pub secret: String,
+    /// The one codec for the transport, the messages, and any store stamped
+    /// with its name (storage §3.2).
+    pub codec: Arc<dyn Codec>,
+    pub events: Arc<dyn EventSink>,
+    pub encryption: Encryption,
+    /// The membership mode, built from the voter roster `join` computed. A
+    /// voter passes the roster to its `RaftConfig`.
+    #[allow(clippy::type_complexity)]
+    pub membership: Box<dyn FnOnce(&[NodeId]) -> MembershipMode>,
+}
+
+/// Start this process's node: listen, start the transport and the cluster
+/// system over it, and add every admitted peer to the membership view.
+pub async fn join(opts: JoinOptions) -> Result<TcpCluster, String> {
+    let voters = 1..=opts.voters;
+    if let Some(id) = opts.clients.keys().find(|id| voters.contains(id)) {
+        return Err(format!(
+            "client id {id} is inside the voter roster 1..={}",
+            opts.voters
+        ));
+    }
+    let addr = |host: &str, id: u64| node_addr(host, opts.port_base, id);
+    let node = NodeId::new(opts.node);
+    let roster: Vec<NodeId> = voters.clone().map(NodeId::new).collect();
+
+    let mut peers = BTreeMap::new();
+    for id in voters {
+        let host = opts.peer_hosts.get(&id).map_or("127.0.0.1", String::as_str);
+        peers.insert(NodeId::new(id), addr(host, id)?);
+    }
+    let mut admitted: BTreeSet<NodeId> = roster.iter().copied().collect();
+    for (id, host) in &opts.clients {
+        admitted.insert(NodeId::new(*id));
+        match addr(host, *id) {
+            Ok(addr) => drop(peers.insert(NodeId::new(*id), addr)),
+            Err(err) => eprintln!("[{node}] client {id} admitted, though {err}: it dials in"),
+        }
+    }
+    let advertised = match &opts.advertise_host {
+        Some(host) => addr(host, opts.node)?,
+        None if roster.contains(&node) => peers[&node],
+        None => addr(&opts.bind_host, opts.node)?,
+    };
+
+    let bind = addr(&opts.bind_host, opts.node)?;
+    let listener = TcpListener::bind(bind)
+        .await
+        .map_err(|err| format!("bind transport {bind}: {err}"))?;
+    let (transport, inbound) = TcpTransport::start(
+        TcpConfig {
+            node,
+            advertised,
+            peers,
+            codec: Arc::clone(&opts.codec),
+            cluster_secret: opts.secret,
+            allowlist: Some(admitted.clone()),
+            encryption: opts.encryption,
+        },
+        listener,
+    );
+    let system: TcpCluster = ClusterSystem::start(
+        node,
+        TokioClock,
+        OsEntropy,
+        TokioSpawner::current(),
+        transport,
+        inbound,
+        ClusterConfig {
+            codec: opts.codec,
+            events: opts.events,
+            membership: (opts.membership)(&roster),
+            ..ClusterConfig::default()
+        },
+    );
+    // A client is a member of the view, never of the Raft roster.
+    for peer in admitted {
+        if peer != node {
+            system.add_member(peer);
+        }
+    }
+    Ok(system)
+}
+
+/// Node `id`'s transport address: `host`, a literal or a name to resolve, at
+/// port `port_base + id - 1`. Ids come from an operator's flags, so one with
+/// no port is an error.
+fn node_addr(host: &str, port_base: u16, id: u64) -> Result<SocketAddr, String> {
+    let port = id
+        .checked_sub(1)
+        .and_then(|offset| u16::try_from(offset).ok())
+        .and_then(|offset| port_base.checked_add(offset))
+        .ok_or_else(|| format!("node id {id} has no port above base {port_base}"))?;
+    (host, port)
+        .to_socket_addrs()
+        .map_err(|err| format!("{host}:{port} does not resolve: {err}"))?
+        .next()
+        .ok_or_else(|| format!("{host}:{port} does not resolve"))
+}
+
+/// Wait until the cluster can serve: `expected - 1` peers are in the
+/// membership view and the control group has a leader. Past `budget` it
+/// reports what is missing and returns anyway, because the layers above
+/// absorb a command issued too early.
+pub async fn wait_for_cluster(system: &TcpCluster, expected: usize, budget: Duration) {
+    const POLL: Duration = Duration::from_millis(100);
+    let node = system.node();
+    let peers = expected.saturating_sub(1);
+    // Counted polls on the system's clock, never a read of the host's.
+    let polls = (budget.as_millis() / POLL.as_millis()).max(1) as u32;
+    for poll in 0..polls {
+        if system.membership().members().len() >= peers && system.leader().is_some() {
+            let waited = (POLL * poll).as_secs_f64();
+            eprintln!("[{node}] cluster ready (leader elected) after {waited:.1}s");
+            return;
+        }
+        system.sleep(POLL).await;
+    }
+    eprintln!(
+        "[{node}] warning: cluster not ready after {:.0}s; serving anyway. \
+         Members {}/{peers}, leader {:?}",
+        budget.as_secs_f64(),
+        system.membership().members().len(),
+        system.leader(),
+    );
+}
+
+/// Resolve on SIGTERM or SIGINT. Without a handler SIGTERM kills the process
+/// before it can depart. Off Unix, only ctrl-c.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::SignalKind;
+        use tokio::signal::unix::signal;
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => drop(terminate.recv().await),
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
+}
+
+/// Leave the cluster: run `handoff`, announce the leave, give gossip two probe
+/// intervals to carry it, and release the transport.
+///
+/// `handoff` hands this node's shard leaderships to other replicas and
+/// resolves to how many it kept. It runs first, while the node is still a full
+/// member, and is cut off after 30 seconds.
+pub async fn depart(system: &TcpCluster, handoff: impl Future<Output = usize>) {
+    let node = system.node();
+    eprintln!("[{node}] stop signal received; handing off shard leadership");
+    match tokio::time::timeout(HANDOFF_TIMEOUT, handoff).await {
+        Ok(0) => eprintln!("[{node}] handed off every led shard; leaving the cluster"),
+        Ok(kept) => eprintln!(
+            "[{node}] {kept} shard(s) kept their leader (no caught-up replica); leaving the cluster"
+        ),
+        Err(_) => eprintln!(
+            "[{node}] handoff still running after {HANDOFF_TIMEOUT:?}; leaving the cluster"
+        ),
+    }
+    system.leave();
+    tokio::time::sleep(2 * system.probe_interval()).await;
+    system.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::node_addr;
+
+    #[test]
+    fn node_one_listens_on_the_base_and_each_next_id_one_port_higher() {
+        for (id, port) in [(1, 7401), (2, 7402), (9, 7409)] {
+            let addr = node_addr("127.0.0.1", 7401, id).expect("an address");
+            assert_eq!(addr.to_string(), format!("127.0.0.1:{port}"));
+        }
+    }
+
+    #[test]
+    fn an_id_with_no_port_is_an_error() {
+        for (base, id) in [(7401, 0), (7401, 1 << 20), (u16::MAX, 2)] {
+            assert!(node_addr("127.0.0.1", base, id).is_err());
+        }
+    }
+}

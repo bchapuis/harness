@@ -33,7 +33,7 @@ A **clustered system** conforms by meeting the actor system's class (actor §1.2
 
 ### 3.1 Transport
 
-A transport carries frames between nodes: a network transport in a deployment, a virtual one in a simulator. A plug point.
+A transport carries frames between nodes: over a network in a deployment, virtually in a simulator. A plug point.
 
 ```rust
 pub trait Transport: Clone + Send + Sync + 'static {
@@ -94,7 +94,7 @@ pub trait RaftWAL: Send + Sync + 'static {
 ```
 
 - `WalAck::Persisted` MUST mean the write is on stable storage when the call returns: after any later crash, `load` returns a state that includes it. A voter announces what a write records (a vote, an append, a snapshot) only after `Persisted`.
-- A write that did not reach stable storage MUST answer `WalAck::Failed`, never `Persisted`, and MUST NOT panic. After one `Failed` the store MUST refuse every later write, and `poisoned` MUST report the reason from then on.
+- A write that did not reach stable storage MUST answer `WalAck::Failed` and MUST NOT panic. After one `Failed` the store MUST refuse every later write, and `poisoned` MUST report the reason from then on.
 - `load` MUST return the fold of every write acknowledged `Persisted`. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes.
 - The factory MUST be stable per group and node, returning the same durable state on every call, so a restarted voter reloads the term it voted in.
 - Its at-rest formats are `actor.raft.log`, `actor.raft.term`, and `actor.raft.snapshot` (compatibility §4).
@@ -301,7 +301,7 @@ The actor catalogue (actor §13) holds these rows, defined in this specification
 ## 11. Security considerations
 
 1. **Transport security.** Associations SHOULD support mutual TLS, and node identity SHOULD bind to a verified certificate.
-2. **Authentication.** The handshake SHOULD authenticate the peer and MAY enforce an allowlist of node identities. A **cluster secret** checked in the handshake prevents accidental association across clusters; it travels in the handshake, so on an unencrypted association anyone who sees one handshake can join. It guards against accident, not an on-path adversary.
+2. **Authentication.** The handshake SHOULD authenticate the peer and MAY enforce an allowlist of node identities. A **cluster secret** checked in the handshake guards against accidental association across clusters, not an on-path adversary: on an unencrypted association anyone who sees one handshake can join.
 3. **Encryption is a stated choice.** A deployment's configuration MUST make a plaintext association an explicit choice, never the result of omitting TLS material. Plaintext suits loopback, tests, and a network the operator controls end to end.
 4. **Authorization.** A system can gate delivery per peer, recipient, and manifest through an authorizer (§3.6).
 5. **Hostile frames.** Version refusal precedes authentication, and a malformed or oversized frame tears down its association, not the node (§4).

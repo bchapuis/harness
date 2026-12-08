@@ -1,68 +1,41 @@
-//! Durable Raft state on the local filesystem (spec cluster §5.4.3 item 2, cluster §5).
+//! A voter's Raft state on the local filesystem: the [`RaftWAL`] of spec
+//! cluster §3.4.
 //!
-//! [`FileRaftWAL`] is the production [`RaftWAL`]: a voter's term, vote, log, and
-//! state-machine snapshot survive a process restart, so a restarted voter can never
-//! grant a second vote in a term it already voted in (election safety, invariant
-//! #22) and comes back over its compacted log rather than a blank one. Each write
-//! path carries the durability technique that fits it:
+//! One directory holds one group's state on one node, in three files:
 //!
-//! - **`term`**: one JSON record `{term, voted_for}`, rewritten on every
-//!   [`save_term_and_vote`](RaftWAL::save_term_and_vote) by atomic replace
-//!   ([`wal::atomic_replace`]). A torn write is impossible: a reader sees either the
-//!   old record or the new one. It stays JSON so that its parse failure is the
-//!   corruption check protecting election safety. The stamp ahead of it
-//!   (`actor.raft.term`, compatibility §4) answers a different question (that
-//!   the bytes are this format at all), so a build skew is refused *by name*
-//!   rather than reported as the corruption this JSON body exists to detect. The
-//!   two have opposite fixes: run the matching build, versus re-seed the node and
-//!   lose its vote history.
-//! - **`log`**: a framed, checksummed append-only [`wal::Wal`] of `(absolute index,
-//!   entry)` records. Carrying the absolute index makes a crash mid-compaction
-//!   self-healing (below). Raft's truncate-then-append maps to
-//!   [`Wal::truncate`](wal::Wal::truncate) at the entry's recorded offset followed by
-//!   [`Wal::append`](wal::Wal::append); both fsync before returning.
-//! - **`snapshot`**: one postcard record `{index, term, data}` for the compacted
-//!   prefix (cluster §5), rewritten by the same atomic replace as `term`. Written *before*
-//!   the log prefix it subsumes is dropped, so a crash can leave a snapshot newer
-//!   than the log but never the reverse. Stamped as `actor.raft.snapshot`
-//!   (compatibility §4). This is the format where a *missing* stamp would be most
-//!   dangerous: a bare `postcard` body has no first byte a reader can reject, so a
-//!   wrong-format file decodes to a plausible index and `open` then discards the
-//!   log prefix below it.
+//! - `term`: the stamped JSON record `{term, voted_for}`, replaced atomically.
+//! - `log`: a [`wal::Wal`] of `(index, entry)` records, the entries above the
+//!   snapshot.
+//! - `snapshot`: the stamped `postcard` record `{index, term, data}`, replaced
+//!   atomically.
 //!
-//! **Recovery.** At [`open`](FileRaftWAL::open), the snapshot is loaded, then the log
-//! is recovered by [`Wal::open`](wal::Wal::open) (which discards a torn tail). Records
-//! whose absolute index is `≤` the snapshot index are discarded too, the self-heal
-//! for a crash between persisting a snapshot and rewriting the log. A corrupt
-//! `term` or `snapshot` file is a hard error: silently resetting either could violate
-//! safety, so only the operator may resolve it.
+//! Every write is on disk when it returns. A snapshot is written before the log
+//! drops the entries it covers, so a crash between the two leaves a log that
+//! reaches below the snapshot, and opening drops those records.
 //!
-//! **Failure policy.** A voter whose state cannot be made durable cannot safely
-//! continue: it might announce un-persisted state, vote twice in a term, or
-//! acknowledge an entry it cannot replay. An I/O error after open therefore **poisons**
-//! this WAL: the reason is recorded and logged once, every later write answers
-//! [`WalAck::Failed`] without touching the disk, and the engine steps the node out of
-//! consensus for good (it stops voting, leading, and acknowledging appends).
+//! Opening refuses a `term` or `snapshot` file it cannot read, because a guessed
+//! term can vote twice. The two refusals have opposite remedies and say so: a
+//! file from another build is a version skew (compatibility V2), and the state
+//! is kept; a damaged file is corruption, and the state is restored or
+//! discarded. The stamp is checked before the body is decoded, since any bytes
+//! decode as some `postcard` snapshot.
 //!
-//! It does *not* panic. An unwind here does not reliably stop a voter: a panic inside
-//! an actor is caught by supervision and becomes a restart, and one inside a spawned
-//! consensus loop kills that task alone. Either leaves the node up, gossiping, and
-//! counted in quorums with nothing durable behind it, which is the exact failure this
-//! policy exists to prevent. Poisoning stops the voter *and* leaves it answering, so
-//! peers elect around it at once and [`poisoned`](RaftWAL::poisoned) tells an operator
-//! which node to replace.
+//! The first failed write poisons the store: every later write answers
+//! [`WalAck::Failed`] without touching the disk, because a log that resumed
+//! after a gap would look whole. A write never panics. A panic is caught as an
+//! actor fault or ends one task, and either leaves the node voting with
+//! nothing durable behind it.
 //!
-//! **Single writer.** A storage directory must belong to one process at a time.
-//! Not enforced (advisory locking needs a newer toolchain than the workspace
-//! MSRV); the [`factory`](FileRaftWAL::factory) layout gives each node its own
-//! subdirectory.
+//! A directory belongs to one process at a time. Nothing enforces it.
 
+use std::fmt::Display;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 
 use actor_cluster::GroupId;
 use actor_cluster::PersistedRaft;
@@ -74,353 +47,136 @@ use serde::Deserialize;
 use serde::Serialize;
 use wal::Wal;
 
-/// Upper bound on one framed record's payload, as a sanity check while
-/// scanning: a length above this is treated as corruption, not an allocation.
+/// The longest log record read back. A longer length is corruption.
 const MAX_RECORD: u32 = 1 << 20;
 
-/// The schema version of this log's `(index, RaftEntry)` records, stamped into the
-/// log's header (compatibility spec §4). A node that cannot read its own log cannot
-/// rejoin without losing committed state.
-const LOG_RECORDS: compat::Format = compat::Format::new("actor.raft.log", 1);
-
-/// The stamp on the `term` file (compatibility spec §4, `actor.raft.term`).
-///
-/// `\x89RFTERM\n` follows `wal::MAGIC`'s convention. The body behind it is JSON,
-/// which always begins `{`, and no JSON value may begin `0x89`, so a stamped file
-/// and a bare body can never be taken for one another.
+// The three formats of compatibility §4.
+const LOG: compat::Format = compat::Format::new("actor.raft.log", 1);
 const TERM: compat::Stamp =
     compat::Stamp::new(b"\x89RFTERM\n", compat::Format::new("actor.raft.term", 1));
-
-/// The `term` file's content (spec cluster §5.4.3 item 2): the current term and the
-/// vote cast in it, always written together; they are one atomic decision.
-#[derive(Serialize, Deserialize)]
-struct TermRecord {
-    term: u64,
-    voted_for: Option<NodeId>,
-}
-
-/// The stamp on the `snapshot` file (compatibility spec §4, `actor.raft.snapshot`).
-///
-/// The stamp matters most here. A `postcard` body begins with a varint, so *every*
-/// byte is a possible first byte of one: read as a bare [`SnapshotBody`],
-/// `\x89RFSNAP\n` decodes to `index = 10505`, `term = 70`, and a payload length
-/// of 83, and `postcard::from_bytes` ignores trailing bytes. Without the magic
-/// being checked first, a wrong-format file with 83 bytes of state or more decodes
-/// *successfully* to a wrong index, after which [`FileRaftWAL::open`] drops every
-/// log record at or below it. Committed entries, gone silently.
-/// `a_stamped_snapshot_misparses_under_a_bare_decoder` pins the hazard.
 const SNAPSHOT: compat::Stamp = compat::Stamp::new(
     b"\x89RFSNAP\n",
     compat::Format::new("actor.raft.snapshot", 1),
 );
 
-/// The `snapshot` file's content behind the stamp (spec cluster §5): the compacted
-/// prefix's last index and term, and the application snapshot taken at it.
+/// The term and the vote cast in it: one decision, so one record.
+#[derive(Default, Serialize, Deserialize)]
+struct TermRecord {
+    term: u64,
+    voted_for: Option<NodeId>,
+}
+
 #[derive(Serialize, Deserialize)]
-struct SnapshotBody {
+struct SnapshotRecord {
     index: u64,
     term: u64,
     data: Vec<u8>,
 }
 
-struct Inner {
-    /// The framed log of `(absolute index, entry)` records: the retained suffix
-    /// above `snapshot_index`. Owns the file handle and the per-record offsets.
-    log: Wal<(u64, RaftEntry)>,
-    /// The in-memory mirror of the durable state; every write updates it after
-    /// the disk write succeeds, and [`RaftWAL::load`] clones it.
-    state: PersistedRaft,
-}
-
-/// The production [`RaftWAL`]: a voter's Raft state on the local
-/// filesystem, durable before every method returns (see the module docs for
-/// the layout, recovery, and failure policy).
+/// The file-backed [`RaftWAL`].
 pub struct FileRaftWAL {
     dir: PathBuf,
     inner: Mutex<Inner>,
-    /// Why this WAL stopped accepting writes, or `None` while healthy.
-    ///
-    /// **One-way, and store-wide.** One-way because nothing here can establish that
-    /// the volume recovered, and a Raft log that resumed writing after a gap would be
-    /// worse than one that stopped: the entries written either side of the gap would
-    /// look contiguous. Store-wide because the failures it catches (a full or
-    /// read-only filesystem, a device that has stopped acknowledging) are properties
-    /// of the volume, not of the record that happened to hit them.
-    poison: Mutex<Option<String>>,
+}
+
+struct Inner {
+    log: Wal<(u64, RaftEntry)>,
+    /// What the disk holds, updated after each write lands.
+    state: PersistedRaft,
+    /// Why writes stopped, once one failed.
+    poison: Option<String>,
 }
 
 impl FileRaftWAL {
-    /// Open (creating if needed) the storage directory: load the term and snapshot,
-    /// recover the log's valid prefix (discarding a torn tail and any records the
-    /// snapshot subsumes), and load the persisted state.
-    ///
-    /// # Errors
-    ///
-    /// Any filesystem error, and (deliberately) a corrupt `term` or `snapshot`
-    /// file: guessing either could violate a safety property (a wrong term risks a
-    /// double vote), so only the operator may resolve it.
-    pub fn open(dir: impl Into<PathBuf>) -> io::Result<FileRaftWAL> {
-        let dir = dir.into();
-        fs::create_dir_all(&dir)?;
-
-        let term_path = dir.join("term");
-        let (term, voted_for) = match fs::read(&term_path) {
-            Ok(bytes) => {
-                // The stamp is admitted before the body is decoded (**V2**): a file
-                // from another build is refused as a skew and never reaches the
-                // JSON decoder, whose failure means corruption.
-                let body = TERM
-                    .unstamp(&bytes)
-                    .map_err(|err| skew_error("raft term file", &term_path, err))?;
-                let record: TermRecord = serde_json::from_slice(body).map_err(|err| {
-                    corrupt_error(
-                        "raft term file",
-                        &term_path,
-                        "a term (a wrong one risks a double vote)",
-                        err,
-                    )
-                })?;
-                (record.term, record.voted_for)
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (0, None),
-            Err(err) => return Err(err),
-        };
-
-        let snapshot_path = dir.join("snapshot");
-        let (snapshot_index, snapshot_term, snapshot) = match fs::read(&snapshot_path) {
-            // As with the term file: the stamp is admitted first, so a file from
-            // another build is a named skew (**V2**) rather than bytes fed to a
-            // decoder that would read them as a plausible index (see `SNAPSHOT`).
-            Ok(bytes) => {
-                let body = SNAPSHOT
-                    .unstamp(&bytes)
-                    .map_err(|err| skew_error("raft snapshot file", &snapshot_path, err))?;
-                let record: SnapshotBody = postcard::from_bytes(body).map_err(|err| {
-                    corrupt_error(
-                        "raft snapshot file",
-                        &snapshot_path,
-                        "a compacted prefix",
-                        err,
-                    )
-                })?;
-                (record.index, record.term, Some(record.data))
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (0, 0, None),
-            Err(err) => return Err(err),
-        };
-
-        // The log: the shared WAL recovers the valid prefix and truncates a torn tail.
-        let (mut log, records) =
-            Wal::<(u64, RaftEntry)>::open(dir.join("log"), MAX_RECORD, &LOG_RECORDS)?;
-
-        // Discard records the snapshot subsumes (absolute index `≤ snapshot_index`):
-        // the self-heal for a crash between persisting a snapshot and rewriting the
-        // log. The retained suffix begins at `snapshot_index + 1`.
-        let dropped = records
-            .iter()
-            .take_while(|(index, _)| *index <= snapshot_index)
-            .count();
-        let retained: Vec<(u64, RaftEntry)> = records[dropped..].to_vec();
-        assert_contiguous(&retained, snapshot_index, &dir);
-
-        if dropped > 0 {
-            // A stale prefix (or any torn tail past it): rewrite to the retained
-            // suffix, normalizing the file and reclaiming the prefix's space.
-            log.rewrite(&retained)?;
-        }
-        // No directory fsync here: every file in `dir` is written through a WAL
-        // primitive (`Wal::open` for `log`, `atomic_replace` for `term`/`snapshot`)
-        // that makes its own entry durable, and this layout creates no subdirectory.
-
-        Ok(FileRaftWAL {
-            dir,
-            poison: Mutex::new(None),
-            inner: Mutex::new(Inner {
-                log,
-                state: PersistedRaft {
-                    term,
-                    voted_for,
-                    log: retained.into_iter().map(|(_, entry)| entry).collect(),
-                    snapshot_index,
-                    snapshot_term,
-                    snapshot,
-                },
-            }),
-        })
-    }
-
-    /// A [`RaftConfig::storage`] factory rooted at `data_dir`: each
-    /// `(group, node)`'s state lives in its own `data_dir/<group>/<node>/`
-    /// subdirectory, so a node's several Raft groups never share a log. Panics if
-    /// a directory cannot be opened: a voter without durable storage must not
-    /// start (spec cluster §5.4.3 item 2).
-    ///
-    /// [`RaftConfig::storage`]: actor_cluster::RaftConfig
+    /// A `RaftConfig::storage` factory that keeps each group's state for each
+    /// node in `data_dir/<group>/<node>/`. It panics when a directory does not
+    /// open, because a voter must not start without its state (cluster §5.4.3).
     pub fn factory(
         data_dir: PathBuf,
     ) -> Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWAL> + Send + Sync> {
         Arc::new(move |group, node| {
             let dir = data_dir.join(group.to_string()).join(node.to_string());
-            let storage = FileRaftWAL::open(&dir).unwrap_or_else(|err| {
-                panic!("cannot open raft storage at {}: {err}", dir.display())
-            });
-            Arc::new(storage)
+            match FileRaftWAL::open(&dir) {
+                Ok(wal) => Arc::new(wal),
+                Err(err) => panic!("cannot open raft storage in {}: {err}", dir.display()),
+            }
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().expect("raft storage mutex poisoned")
-    }
+    fn open(dir: &Path) -> io::Result<FileRaftWAL> {
+        fs::create_dir_all(dir)?;
+        let term: TermRecord = read_stamped(&dir.join("term"), &TERM, |body| {
+            serde_json::from_slice(body)
+        })?
+        .unwrap_or_default();
+        let snapshot: Option<SnapshotRecord> =
+            read_stamped(&dir.join("snapshot"), &SNAPSHOT, |body| {
+                postcard::from_bytes(body)
+            })?;
+        let (snapshot_index, snapshot_term) =
+            snapshot.as_ref().map_or((0, 0), |s| (s.index, s.term));
 
-    /// Poison this WAL and report the failure to the engine, which steps the node out
-    /// of consensus (see [`RaftWAL`]'s failure policy). The first reason is kept: it
-    /// is the one that describes the volume, and everything after it is a consequence.
-    ///
-    /// Logged to stderr as well as recorded, because a node that has stopped voting
-    /// looks from the outside like a node that is merely slow, and the difference is
-    /// the whole operational question.
-    fn fail(&self, why: String) -> WalAck {
-        let mut poison = self.poison.lock().expect("raft storage poison mutex");
-        if poison.is_none() {
-            eprintln!("[raft] {why}");
-            *poison = Some(why);
+        // `Wal::open` has already cut a torn tail.
+        let (mut log, mut records) = Wal::open(dir.join("log"), MAX_RECORD, &LOG)?;
+        let covered = records
+            .iter()
+            .take_while(|(index, _)| *index <= snapshot_index)
+            .count();
+        records.drain(..covered);
+        let contiguous = records
+            .iter()
+            .zip(snapshot_index + 1..)
+            .all(|((index, _), expected)| *index == expected);
+        if !contiguous {
+            return Err(invalid(format!(
+                "the raft log in {} is corrupt: its indices have a gap",
+                dir.display()
+            )));
         }
-        WalAck::Failed
+        if covered > 0 {
+            log.rewrite(&records)?;
+        }
+
+        Ok(FileRaftWAL {
+            dir: dir.to_path_buf(),
+            inner: Mutex::new(Inner {
+                log,
+                state: PersistedRaft {
+                    term: term.term,
+                    voted_for: term.voted_for,
+                    log: records.into_iter().map(|(_, entry)| entry).collect(),
+                    snapshot_index,
+                    snapshot_term,
+                    snapshot: snapshot.map(|s| s.data),
+                },
+                poison: None,
+            }),
+        })
     }
 
-    /// The one write path every [`RaftWAL`] method shares: refuse if poisoned,
-    /// run the fallible body, and poison this WAL on its first error; `what`
-    /// names the state that could not be made durable.
-    fn write(&self, what: &str, body: impl FnOnce() -> io::Result<()>) -> WalAck {
-        if self.poisoned().is_some() {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().expect("the raft storage mutex")
+    }
+
+    /// Run one write. Its failure poisons the store, and a poisoned store runs
+    /// none.
+    fn write(&self, what: &str, write: impl FnOnce(&mut Inner) -> io::Result<()>) -> WalAck {
+        let mut inner = self.lock();
+        if inner.poison.is_some() {
             return WalAck::Failed;
         }
-        if let Err(err) = body() {
-            return self.fail(format!(
-                "raft {what} persistence failed at {}: {err}; a voter that cannot \
-                 make its state durable cannot safely continue",
-                self.dir.display()
-            ));
-        }
-        WalAck::Persisted
-    }
-
-    /// The fallible body of [`RaftWAL::save_term_and_vote`]: atomic
-    /// replace of the `term` file.
-    fn persist_term(&self, term: u64, voted_for: Option<NodeId>) -> io::Result<()> {
-        let record = TermRecord { term, voted_for };
-        let bytes = serde_json::to_vec(&record).expect("a TermRecord always serializes");
-        wal::atomic_replace(&self.dir.join("term"), &TERM.stamp(&bytes))?;
-        // In memory only after the disk write landed, so `load` after a failure
-        // still reports the last state this node can actually reconstruct.
-        self.lock().state.apply_term_and_vote(term, voted_for);
-        Ok(())
-    }
-
-    /// The fallible body of [`RaftWAL::append`]: truncate the log at `from_index`'s
-    /// recorded position, then append the framed records. `from_index` is absolute;
-    /// the retained log begins at `snapshot_index + 1`.
-    fn persist_append(&self, from_index: u64, entries: &[RaftEntry]) -> io::Result<()> {
-        let mut inner = self.lock();
-        let base = inner.state.snapshot_index;
-        let from = from_index
-            .checked_sub(base)
-            .expect("append below the compacted prefix") as usize;
-        assert!(
-            from <= inner.state.log.len(),
-            "append at index {from_index} beyond a log of {} entries (base {base})",
-            inner.state.log.len()
-        );
-        // Truncation: drop any conflicting suffix (durable before the new entries
-        // land). A no-op when appending at the end.
-        inner.log.truncate(from)?;
-
-        // Entry at local position `from + i` has absolute index
-        // `base + (from + i) + 1` (the log is 1-based above the snapshot).
-        let records: Vec<(u64, RaftEntry)> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| (base + from as u64 + 1 + i as u64, entry.clone()))
-            .collect();
-        inner.log.append(&records)?;
-        // In memory only after the disk writes landed, through the one shared fold
-        // (`PersistedRaft::apply_append`), so the offset arithmetic cannot drift
-        // from the in-memory WAL's.
-        inner.state.apply_append(from_index, entries);
-        Ok(())
-    }
-
-    /// The fallible body of [`RaftWAL::save_snapshot`]: persist the snapshot file
-    /// (durable *before* the prefix is dropped), then rewrite the log to the
-    /// retained suffix.
-    fn persist_snapshot(&self, index: u64, term: u64, data: &[u8]) -> io::Result<()> {
-        let mut inner = self.lock();
-        // Persist the snapshot first: a crash here leaves a snapshot newer than the
-        // log, which `open` self-heals; the reverse would lose the prefix.
-        let record = SnapshotBody {
-            index,
-            term,
-            data: data.to_vec(),
+        let Err(err) = write(&mut inner) else {
+            return WalAck::Persisted;
         };
-        let body = postcard::to_allocvec(&record).expect("a SnapshotBody always serializes");
-        wal::atomic_replace(&self.dir.join("snapshot"), &SNAPSHOT.stamp(&body))?;
-
-        // Drop the prefix the snapshot subsumes, then rewrite the log to what
-        // remains: the shared fold, so a stale/duplicate index discards nothing
-        // here exactly as it discards nothing in the in-memory WAL.
-        inner.state.apply_snapshot(index, term, data);
-
-        let retained: Vec<(u64, RaftEntry)> = inner
-            .state
-            .log
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| (index + i as u64 + 1, entry.clone()))
-            .collect();
-        inner.log.rewrite(&retained)?;
-        Ok(())
-    }
-}
-
-/// A version-skew refusal (**V2**): the file is not this build's format, or not
-/// its version. Deliberately worded as a skew and never as corruption: the remedy
-/// is the matching build, and the state must be kept.
-fn skew_error(what: &str, path: &Path, err: impl std::fmt::Display) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!(
-            "{what} {} was written by a different build ({err}); this is a version \
-             skew, not corruption: run this node on a build that accepts it, and \
-             keep the node's state",
-            path.display()
-        ),
-    )
-}
-
-/// A corruption refusal: bytes this build should read and cannot. `guess`
-/// names what the WAL refuses to guess (and, where it matters, why guessing
-/// would be unsafe); the remedy is restore-or-remove.
-fn corrupt_error(what: &str, path: &Path, guess: &str, err: impl std::fmt::Display) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!(
-            "corrupt {what} {} ({err}); refusing to guess {guess}; restore or \
-             remove the node's state and rejoin it as a new member",
-            path.display()
-        ),
-    )
-}
-
-/// A retained log suffix must be contiguous from `snapshot_index + 1`; anything else
-/// is corruption the recovery rule above does not cover, so fail loudly.
-fn assert_contiguous(retained: &[(u64, RaftEntry)], snapshot_index: u64, dir: &Path) {
-    for (offset, (index, _)) in retained.iter().enumerate() {
-        let expected = snapshot_index + 1 + offset as u64;
-        assert!(
-            *index == expected,
-            "non-contiguous raft log at {}: expected index {expected}, found {index}",
-            dir.display()
+        let why = format!(
+            "raft {what} write failed in {}: {err}; this voter has stopped voting",
+            self.dir.display()
         );
+        // Said once, because a voter that stopped looks from outside like a
+        // slow one.
+        eprintln!("[raft] {why}");
+        inner.poison = Some(why);
+        WalAck::Failed
     }
 }
 
@@ -430,23 +186,83 @@ impl RaftWAL for FileRaftWAL {
     }
 
     fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck {
-        self.write("term", || self.persist_term(term, voted_for))
+        self.write("term", |inner| {
+            let body = serde_json::to_vec(&TermRecord { term, voted_for }).map_err(invalid)?;
+            wal::atomic_replace(&self.dir.join("term"), &TERM.stamp(&body))?;
+            inner.state.apply_term_and_vote(term, voted_for);
+            Ok(())
+        })
     }
 
     fn append(&self, from_index: u64, entries: &[RaftEntry]) -> WalAck {
-        self.write("log", || self.persist_append(from_index, entries))
-    }
-
-    fn poisoned(&self) -> Option<String> {
-        self.poison
-            .lock()
-            .expect("raft storage poison mutex")
-            .clone()
+        self.write("log", |inner| {
+            // Entry `i` is record `i - snapshot_index - 1` of the file, so
+            // `from_index` entries is this many records to keep.
+            let keep = from_index
+                .checked_sub(inner.state.snapshot_index)
+                .map(|keep| keep as usize)
+                .filter(|keep| *keep <= inner.state.log.len())
+                .ok_or_else(|| invalid(format!("no entry {from_index} to append after")))?;
+            inner.log.truncate(keep)?;
+            let records: Vec<(u64, RaftEntry)> =
+                (from_index + 1..).zip(entries.iter().cloned()).collect();
+            inner.log.append(&records)?;
+            inner.state.apply_append(from_index, entries);
+            Ok(())
+        })
     }
 
     fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> WalAck {
-        self.write("snapshot", || self.persist_snapshot(index, term, data))
+        self.write("snapshot", |inner| {
+            let record = SnapshotRecord {
+                index,
+                term,
+                data: data.to_vec(),
+            };
+            let body = postcard::to_allocvec(&record).map_err(invalid)?;
+            // The snapshot first: `open` repairs a crash before the log is cut.
+            wal::atomic_replace(&self.dir.join("snapshot"), &SNAPSHOT.stamp(&body))?;
+            inner.state.apply_snapshot(index, term, data);
+            let kept: Vec<(u64, RaftEntry)> =
+                (index + 1..).zip(inner.state.log.iter().cloned()).collect();
+            inner.log.rewrite(&kept)
+        })
     }
+
+    fn poisoned(&self) -> Option<String> {
+        self.lock().poison.clone()
+    }
+}
+
+/// Read the stamped file at `path`, or `None` when there is none.
+fn read_stamped<T, E: Display>(
+    path: &Path,
+    stamp: &compat::Stamp,
+    decode: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> io::Result<Option<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let body = stamp.unstamp(&bytes).map_err(|err| {
+        invalid(format!(
+            "{} was written by another build ({err}): run a build that reads it, and keep \
+             the node's state",
+            path.display()
+        ))
+    })?;
+    decode(body).map(Some).map_err(|err| {
+        invalid(format!(
+            "{} is corrupt ({err}): restore it, or remove the node's state and rejoin the \
+             node as a new member",
+            path.display()
+        ))
+    })
+}
+
+fn invalid(why: impl Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why.to_string())
 }
 
 #[cfg(test)]
@@ -454,446 +270,153 @@ mod tests {
     use super::*;
     use actor_cluster::EntryPayload;
     use actor_cluster::InMemoryRaftWAL;
-    use std::fs::OpenOptions;
-    use std::io::Write;
 
-    fn entry(term: u64, payload: EntryPayload) -> RaftEntry {
-        RaftEntry { term, payload }
-    }
-
-    /// A distinct opaque app payload (`tag` + node UID). The engine treats `App`
-    /// bytes opaquely, so any distinct, comparable value will do.
-    fn app(tag: u8, uid: u64) -> EntryPayload {
-        let mut bytes = vec![tag];
-        bytes.extend_from_slice(&uid.to_le_bytes());
-        EntryPayload::App(bytes)
-    }
-
-    fn node(uid: u64) -> NodeId {
-        NodeId::new(uid)
-    }
-
-    #[test]
-    fn state_round_trips_across_a_reopen() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileRaftWAL::open(dir.path()).unwrap();
-        assert!(storage.save_term_and_vote(3, Some(node(2))).persisted());
-        assert!(
-            storage
-                .append(0, &[entry(1, EntryPayload::Noop), entry(3, app(0, 4))])
-                .persisted()
-        );
-        drop(storage);
-
-        let reopened = FileRaftWAL::open(dir.path()).unwrap();
-        let state = reopened.load();
-        assert_eq!(state.term, 3);
-        assert_eq!(state.voted_for, Some(node(2)));
-        assert_eq!(
-            state.log,
-            vec![entry(1, EntryPayload::Noop), entry(3, app(0, 4)),],
-        );
-    }
-
-    #[test]
-    fn a_fresh_directory_loads_the_default_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileRaftWAL::open(dir.path().join("sub")).unwrap();
-        assert_eq!(storage.load(), PersistedRaft::default());
-    }
-
-    #[test]
-    fn truncate_then_append_replaces_the_conflicting_suffix() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileRaftWAL::open(dir.path()).unwrap();
-        assert!(
-            storage
-                .append(
-                    0,
-                    &[
-                        entry(1, EntryPayload::Noop),
-                        entry(1, app(0, 4)),
-                        entry(1, app(1, 4)),
-                    ],
-                )
-                .persisted()
-        );
-        // Raft conflict resolution: overwrite from index 1 with a higher term.
-        assert!(
-            storage
-                .append(1, &[entry(2, EntryPayload::Noop), entry(2, app(4, 4))])
-                .persisted()
-        );
-        drop(storage);
-
-        let reopened = FileRaftWAL::open(dir.path()).unwrap();
-        assert_eq!(
-            reopened.load().log,
-            vec![
-                entry(1, EntryPayload::Noop),
-                entry(2, EntryPayload::Noop),
-                entry(2, app(4, 4)),
-            ],
-        );
-    }
-
-    #[test]
-    fn a_snapshot_compacts_the_prefix_and_reloads() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileRaftWAL::open(dir.path()).unwrap();
-        assert!(
-            storage
-                .append(
-                    0,
-                    &[
-                        entry(1, EntryPayload::Noop), // index 1
-                        entry(1, app(1, 9)),          // index 2
-                        entry(2, app(2, 9)),          // index 3
-                        entry(2, app(3, 9)),          // index 4
-                    ],
-                )
-                .persisted()
-        );
-        // Compact through index 2: indices 1..=2 are subsumed by the snapshot.
-        assert!(storage.save_snapshot(2, 1, b"state@2").persisted());
-        // A fresh append lands contiguously at absolute index 5.
-        assert!(storage.append(4, &[entry(3, app(5, 9))]).persisted());
-        drop(storage);
-
-        let reopened = FileRaftWAL::open(dir.path()).unwrap();
-        let state = reopened.load();
-        assert_eq!(state.snapshot_index, 2);
-        assert_eq!(state.snapshot_term, 1);
-        assert_eq!(state.snapshot.as_deref(), Some(&b"state@2"[..]));
-        // Only the retained suffix (indices 3, 4, 5) survives in the log.
-        assert_eq!(
-            state.log,
-            vec![
-                entry(2, app(2, 9)),
-                entry(2, app(3, 9)),
-                entry(3, app(5, 9))
-            ],
-        );
-    }
-
-    #[test]
-    fn a_torn_tail_is_discarded_and_appends_continue() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileRaftWAL::open(dir.path()).unwrap();
-        assert!(
-            storage
-                .append(0, &[entry(1, EntryPayload::Noop), entry(1, app(3, 9))])
-                .persisted()
-        );
-        drop(storage);
-
-        // A torn write: garbage lands after the valid records (a record whose
-        // write never completed).
-        let log_path = dir.path().join("log");
-        let mut file = OpenOptions::new().append(true).open(&log_path).unwrap();
-        file.write_all(&[0x12, 0x34, 0x56]).unwrap();
-        drop(file);
-
-        let reopened = FileRaftWAL::open(dir.path()).unwrap();
-        assert_eq!(
-            reopened.load().log,
-            vec![entry(1, EntryPayload::Noop), entry(1, app(3, 9))],
-            "the torn tail is not part of the log",
-        );
-        // The recovery truncated the garbage; appends land cleanly after it.
-        assert!(
-            reopened
-                .append(2, &[entry(2, EntryPayload::Noop)])
-                .persisted()
-        );
-        drop(reopened);
-        let again = FileRaftWAL::open(dir.path()).unwrap();
-        assert_eq!(again.load().log.len(), 3);
-    }
-
-    #[test]
-    fn a_record_cut_mid_payload_is_discarded() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileRaftWAL::open(dir.path()).unwrap();
-        assert!(
-            storage
-                .append(
-                    0,
-                    &[entry(1, EntryPayload::Noop), entry(1, EntryPayload::Noop)],
-                )
-                .persisted()
-        );
-        drop(storage);
-
-        // Cut the file mid-record, as a crash during a write would.
-        let log_path = dir.path().join("log");
-        let len = fs::metadata(&log_path).unwrap().len();
-        let file = OpenOptions::new().write(true).open(&log_path).unwrap();
-        file.set_len(len - 3).unwrap();
-        drop(file);
-
-        let reopened = FileRaftWAL::open(dir.path()).unwrap();
-        assert_eq!(
-            reopened.load().log,
-            vec![entry(1, EntryPayload::Noop)],
-            "the half-written record is dropped; the valid prefix survives",
-        );
-    }
-
-    #[test]
-    fn a_corrupted_checksum_ends_the_valid_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = FileRaftWAL::open(dir.path()).unwrap();
-        assert!(
-            storage
-                .append(
-                    0,
-                    &[entry(1, EntryPayload::Noop), entry(1, EntryPayload::Noop)],
-                )
-                .persisted()
-        );
-        drop(storage);
-
-        // Flip a byte inside the second record's payload. Frames follow the file
-        // header (`wal::HEADER_LEN` bytes) and each is `[u32 len][payload][u64 checksum]`, so the
-        // second frame starts just past the first.
-        let log_path = dir.path().join("log");
-        let mut bytes = fs::read(&log_path).unwrap();
-        let first = wal::HEADER_LEN;
-        let len0 = u32::from_le_bytes(bytes[first..first + 4].try_into().unwrap()) as usize;
-        let second_start = first + 4 + len0 + 8;
-        bytes[second_start + 5] ^= 0xff;
-        fs::write(&log_path, &bytes).unwrap();
-
-        let reopened = FileRaftWAL::open(dir.path()).unwrap();
-        assert_eq!(
-            reopened.load().log.len(),
-            1,
-            "the corrupt record and after are dropped"
-        );
-    }
-
-    /// Drive the same operation sequence through `FileRaftWAL`, reopening from
-    /// disk before every step, and through `InMemoryRaftWAL`; `load()` must agree
-    /// at every step. Covers the offset index, truncation, snapshot compaction,
-    /// and reopen logic across interleavings.
-    #[test]
-    fn file_storage_matches_in_memory_storage_across_reopens() {
-        enum Op {
-            Save(u64, Option<u64>),
-            Append(u64, Vec<RaftEntry>),
-            Snapshot(u64, u64, Vec<u8>),
+    fn entry(term: u64, tag: u8) -> RaftEntry {
+        RaftEntry {
+            term,
+            payload: EntryPayload::App(vec![tag]),
         }
-        let ops = vec![
-            Op::Save(1, Some(1)),
-            Op::Append(0, vec![entry(1, EntryPayload::Noop)]),
-            Op::Append(1, vec![entry(1, app(0, 4))]),
-            Op::Save(2, None),
-            Op::Save(2, Some(3)),
-            // Conflict: overwrite index 1 onward at the new term.
-            Op::Append(1, vec![entry(2, EntryPayload::Noop), entry(2, app(1, 4))]),
-            Op::Append(3, vec![entry(2, app(2, 4))]),
-            // Compact through index 2, then keep appending past the new base.
-            Op::Snapshot(2, 2, b"snap@2".to_vec()),
-            Op::Append(3, vec![entry(2, app(7, 4))]),
-            Op::Append(4, vec![entry(3, app(8, 4))]),
-            // A second compaction over the now-shorter log.
-            Op::Snapshot(4, 3, b"snap@4".to_vec()),
-            Op::Save(4, Some(2)),
-            Op::Append(
-                4,
-                vec![
-                    entry(4, EntryPayload::AddVoter(node(5))),
-                    entry(4, app(4, 4)),
-                ],
-            ),
+    }
+
+    fn open(dir: &Path) -> FileRaftWAL {
+        FileRaftWAL::open(dir).expect("the store opens")
+    }
+
+    /// The contract in one run: whatever is written, and with a reopen before
+    /// every write, the file store loads what the in-memory store loads.
+    #[test]
+    fn the_file_store_loads_what_the_in_memory_store_loads_across_reopens() {
+        let vote = |term, node| move |wal: &dyn RaftWAL| wal.save_term_and_vote(term, node);
+        let append =
+            |from, entries: Vec<RaftEntry>| move |wal: &dyn RaftWAL| wal.append(from, &entries);
+        let snapshot = |index, term, data: &'static [u8]| {
+            move |wal: &dyn RaftWAL| wal.save_snapshot(index, term, data)
+        };
+        let noop = RaftEntry {
+            term: 1,
+            payload: EntryPayload::Noop,
+        };
+        let add_voter = RaftEntry {
+            term: 4,
+            payload: EntryPayload::AddVoter(NodeId::new(5)),
+        };
+        type Write = Box<dyn Fn(&dyn RaftWAL) -> WalAck>;
+        let writes: Vec<Write> = vec![
+            Box::new(vote(1, Some(NodeId::new(1)))),
+            Box::new(append(0, vec![noop])),
+            Box::new(append(1, vec![entry(1, 0)])),
+            Box::new(vote(2, None)),
+            Box::new(vote(2, Some(NodeId::new(3)))),
+            // A conflict: entries 2 and 3 replace entry 2.
+            Box::new(append(1, vec![entry(2, 1), entry(2, 2)])),
+            Box::new(append(3, vec![entry(2, 3)])),
+            // Compact through entry 2, and append above the new base.
+            Box::new(snapshot(2, 2, b"state at 2")),
+            Box::new(append(3, vec![entry(2, 4)])),
+            Box::new(append(4, vec![entry(3, 5)])),
+            Box::new(snapshot(4, 3, b"state at 4")),
+            Box::new(vote(4, Some(NodeId::new(2)))),
+            Box::new(append(4, vec![add_voter, entry(4, 6)])),
         ];
 
         let dir = tempfile::tempdir().unwrap();
-        let mirror = InMemoryRaftWAL::new();
-        for (step, op) in ops.iter().enumerate() {
-            // A fresh open every step: the state must come back from disk.
-            let file = FileRaftWAL::open(dir.path()).unwrap();
-            assert_eq!(file.load(), mirror.load(), "diverged before step {step}");
-            match op {
-                Op::Save(term, voted_for) => {
-                    let vote = voted_for.map(node);
-                    assert!(file.save_term_and_vote(*term, vote).persisted());
-                    assert!(mirror.save_term_and_vote(*term, vote).persisted());
-                }
-                Op::Append(from, entries) => {
-                    assert!(file.append(*from, entries).persisted());
-                    assert!(mirror.append(*from, entries).persisted());
-                }
-                Op::Snapshot(index, term, data) => {
-                    assert!(file.save_snapshot(*index, *term, data).persisted());
-                    assert!(mirror.save_snapshot(*index, *term, data).persisted());
-                }
-            }
-            assert_eq!(file.load(), mirror.load(), "diverged after step {step}");
+        let memory = InMemoryRaftWAL::new();
+        for (step, write) in writes.iter().enumerate() {
+            let file = open(dir.path());
+            assert_eq!(file.load(), memory.load(), "before write {step}");
+            assert!(write(&file).persisted() && write(&memory).persisted());
+            assert_eq!(file.load(), memory.load(), "after write {step}");
         }
-        let final_state = FileRaftWAL::open(dir.path()).unwrap();
-        assert_eq!(final_state.load(), mirror.load(), "diverged at the end");
-    }
-
-    // --- The stamped files (compatibility spec §4) ----------------------------
-
-    /// A stamped `term` file, encoded the way this build reads one. Written here
-    /// rather than taken from `persist_term` so the bytes cannot move with the
-    /// writer; that the writer agrees is asserted separately, by
-    /// `a_term_is_written_stamped`.
-    fn stamped_term(term: u64, voted_for: Option<NodeId>) -> Vec<u8> {
-        let body =
-            serde_json::to_vec(&TermRecord { term, voted_for }).expect("encode a term record");
-        TERM.stamp(&body)
-    }
-
-    /// A `term` file without the stamp is refused as a skew, not read as a term:
-    /// the JSON body would decode, and that is exactly the misparse the stamp
-    /// exists to stop.
-    #[test]
-    fn an_unstamped_term_file_is_refused_as_a_skew() {
-        let dir = tempfile::tempdir().unwrap();
-        let bare = serde_json::to_vec(&TermRecord {
-            term: 4,
-            voted_for: Some(node(2)),
-        })
-        .expect("encode a bare record");
-        std::fs::write(dir.path().join("term"), bare).expect("stage a bare record");
-
-        let Err(err) = FileRaftWAL::open(dir.path()) else {
-            panic!("a bare term file must not load");
-        };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        let message = err.to_string();
-        assert!(
-            message.contains("actor.raft.term") && !message.contains("remove the"),
-            "the refusal must name the format and not read as corruption: {message}",
-        );
-    }
-
-    /// A version skew and a corrupt file must not read alike: corruption says
-    /// restore or remove the node's state, throwing away its vote history, and a
-    /// skew says roll the binary back and *keep* it. An operator who follows the
-    /// wrong one destroys recoverable state.
-    #[test]
-    fn a_term_from_another_revision_is_refused_as_a_revision_not_as_corruption() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut bytes = stamped_term(7, Some(node(3)));
-        let head = TERM.magic().len();
-        bytes[head..head + 2].copy_from_slice(&9u16.to_le_bytes());
-        std::fs::write(dir.path().join("term"), &bytes).expect("stage a future revision");
-
-        let Err(err) = FileRaftWAL::open(dir.path()) else {
-            panic!("a revision this build does not accept must not open");
-        };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        let message = err.to_string();
-        assert!(
-            message.contains("actor.raft.term") && message.contains("v9"),
-            "the refusal must name the format and what it found: {message}",
-        );
-        assert!(
-            !message.contains("remove the"),
-            "a version skew must not carry the corruption advice, which discards \
-             the node's vote history: {message}",
-        );
+        assert_eq!(open(dir.path()).load(), memory.load());
     }
 
     #[test]
-    fn a_term_is_written_stamped() {
+    fn a_log_left_reaching_below_its_snapshot_is_cut_on_open() {
         let dir = tempfile::tempdir().unwrap();
-        let wal = FileRaftWAL::open(dir.path()).expect("open");
-        assert_eq!(wal.save_term_and_vote(5, Some(node(1))), WalAck::Persisted);
+        let wal = open(dir.path());
+        let entries = [entry(1, 1), entry(1, 2), entry(2, 3)];
+        assert!(wal.append(0, &entries).persisted());
         drop(wal);
-
-        let bytes = std::fs::read(dir.path().join("term")).expect("read the term file");
-        let body = TERM.unstamp(&bytes).expect("the term file must be stamped");
-        assert!(
-            body.starts_with(b"{"),
-            "and the body must still be the JSON whose parse failure is the \
-             corruption check protecting election safety",
-        );
-
-        // And what it wrote, it reads back.
-        let state = FileRaftWAL::open(dir.path()).expect("reopen").load();
-        assert_eq!(state.term, 5);
-        assert_eq!(state.voted_for, Some(node(1)));
-    }
-
-    /// A stamped `snapshot` file, encoded the way this build reads one. Written
-    /// here rather than taken from `persist_snapshot` so the bytes cannot move
-    /// with the writer (see `stamped_term`). That the writer agrees is asserted
-    /// separately, by `a_snapshot_is_written_stamped`.
-    fn stamped_snapshot(index: u64, term: u64, data: Vec<u8>) -> Vec<u8> {
-        let body = postcard::to_allocvec(&SnapshotBody { index, term, data })
-            .expect("encode a snapshot body");
-        SNAPSHOT.stamp(&body)
-    }
-
-    #[test]
-    fn a_snapshot_from_another_revision_is_refused_as_a_revision_not_as_corruption() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut bytes = stamped_snapshot(4, 2, vec![7; 90]);
-        let head = SNAPSHOT.magic().len();
-        bytes[head..head + 2].copy_from_slice(&9u16.to_le_bytes());
-        std::fs::write(dir.path().join("snapshot"), &bytes).expect("stage a future revision");
-
-        let Err(err) = FileRaftWAL::open(dir.path()) else {
-            panic!("a revision this build does not accept must not open");
+        // The crash: a snapshot at entry 2 landed, and the log was never cut.
+        let record = SnapshotRecord {
+            index: 2,
+            term: 1,
+            data: b"state".to_vec(),
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        let message = err.to_string();
-        assert!(
-            message.contains("actor.raft.snapshot") && message.contains("v9"),
-            "the refusal must name the format and what it found: {message}",
-        );
-        assert!(
-            !message.contains("remove the"),
-            "a version skew must not carry the corruption advice: {message}",
-        );
-    }
+        let body = postcard::to_allocvec(&record).unwrap();
+        fs::write(dir.path().join("snapshot"), SNAPSHOT.stamp(&body)).unwrap();
 
-    /// Why the stamp is checked *before* the body is decoded, demonstrated rather
-    /// than asserted.
-    ///
-    /// A stamped snapshot handed straight to the body decoder does not fail: it
-    /// *succeeds*, at a fabricated index, because the magic's own bytes are a
-    /// valid `postcard` prefix and `from_bytes` ignores whatever trails. A build
-    /// reading that would then drop every log record at or below index 10505:
-    /// committed entries destroyed with no diagnostic. The payload is deliberately
-    /// longer than 83 bytes, which is what the magic's bytes decode as a length.
-    #[test]
-    fn a_stamped_snapshot_misparses_under_a_bare_decoder() {
-        let bytes = stamped_snapshot(4, 2, (0u8..=199).collect());
-        let misread: SnapshotBody = postcard::from_bytes(&bytes)
-            .expect("a bare decoder accepts these bytes: that is the hazard");
-
-        assert_eq!(
-            misread.index, 10505,
-            "the magic's leading bytes decode as this index, and `open` would \
-             discard every log record at or below it",
-        );
-        assert_ne!(misread.index, 4, "and it is not the index that was written");
-    }
-
-    #[test]
-    fn a_snapshot_is_written_stamped() {
-        let dir = tempfile::tempdir().unwrap();
-        let wal = FileRaftWAL::open(dir.path()).expect("open");
-        assert!(wal.append(0, &[entry(1, app(1, 9))]).persisted());
-        assert!(wal.save_snapshot(1, 1, b"state@1").persisted());
+        let wal = open(dir.path());
+        let state = wal.load();
+        assert_eq!((state.snapshot_index, state.snapshot_term), (2, 1));
+        assert_eq!(state.log, vec![entry(2, 3)]);
+        assert!(wal.append(3, &[entry(2, 4)]).persisted());
         drop(wal);
+        assert_eq!(open(dir.path()).load().log, vec![entry(2, 3), entry(2, 4)]);
+    }
 
-        let bytes = std::fs::read(dir.path().join("snapshot")).expect("read the snapshot file");
-        SNAPSHOT
-            .unstamp(&bytes)
-            .expect("the snapshot must be stamped");
+    #[test]
+    fn a_failed_write_poisons_the_store_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let wal = open(&state);
+        assert!(wal.save_term_and_vote(1, None).persisted());
+        assert_eq!(wal.poisoned(), None);
 
-        // And what it wrote, it reads back.
-        let state = FileRaftWAL::open(dir.path()).expect("reopen").load();
-        assert_eq!(state.snapshot_index, 1);
-        assert_eq!(state.snapshot_term, 1);
-        assert_eq!(state.snapshot.as_deref(), Some(&b"state@1"[..]));
+        // The volume goes away under the store.
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(wal.save_term_and_vote(2, None), WalAck::Failed);
+        assert!(wal.poisoned().is_some());
+        assert_eq!(wal.load().term, 1);
+
+        // It comes back, too late.
+        fs::create_dir_all(&state).unwrap();
+        assert_eq!(wal.save_term_and_vote(2, None), WalAck::Failed);
+        assert_eq!(wal.append(0, &[entry(1, 1)]), WalAck::Failed);
+    }
+
+    #[test]
+    fn an_append_the_log_does_not_reach_fails_without_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal = open(dir.path());
+        assert_eq!(wal.append(3, &[entry(1, 1)]), WalAck::Failed);
+        assert!(wal.poisoned().is_some());
+    }
+
+    /// The two refusals must not read alike: following the corruption remedy
+    /// on a version skew throws away a vote history that was fine.
+    #[test]
+    fn another_builds_file_is_a_skew_to_keep_and_a_damaged_one_is_corruption() {
+        let refusal = |file: &str, bytes: Vec<u8>| {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(file), bytes).unwrap();
+            let err = FileRaftWAL::open(dir.path()).err().expect("refused");
+            err.to_string()
+        };
+        let is_skew = |refusal: &str, format: &str| {
+            assert!(
+                refusal.contains(format) && !refusal.contains("remove"),
+                "{refusal}"
+            );
+        };
+
+        for (file, stamp) in [("term", TERM), ("snapshot", SNAPSHOT)] {
+            let mut bytes = stamp.stamp(b"");
+            let version = stamp.magic().len();
+            bytes[version..version + 2].copy_from_slice(&9u16.to_le_bytes());
+            let refusal = refusal(file, bytes);
+            is_skew(&refusal, stamp.format().name());
+            assert!(refusal.contains("v9"), "{refusal}");
+        }
+
+        // An unstamped term would decode, which is why the stamp comes first.
+        let bare = serde_json::to_vec(&TermRecord::default()).unwrap();
+        is_skew(&refusal("term", bare), "actor.raft.term");
+
+        let damaged = refusal("term", TERM.stamp(b"not a term"));
+        assert!(
+            damaged.contains("corrupt") && damaged.contains("remove"),
+            "{damaged}"
+        );
     }
 }

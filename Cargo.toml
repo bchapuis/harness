@@ -122,7 +122,6 @@ rand_chacha = "0.3"
 # gateway, standalone, the tui, the sandbox tiers, and the machine's runtime
 # binding. Kept out of the runtime-agnostic core/cluster crates.
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "sync"] }
-getrandom = "0.2"
 # Mutual-TLS TCP transport (`actor-runtime`), plus the TLS client side of
 # `agent-standalone`'s HttpPost seam and `agent-tui`'s gateway connection.
 #

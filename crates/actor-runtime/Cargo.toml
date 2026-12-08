@@ -1,6 +1,6 @@
 [package]
 name = "actor-runtime"
-description = "Production runtime: a tokio-backed Clock/Spawner, OS-seeded Entropy, and a mutual-TLS TCP transport (spec §4.6, §7, §15)."
+description = "The actor framework on a real machine: tokio time and tasks, OS-seeded randomness, a TCP transport with mutual TLS, and a file-backed Raft store."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,23 +18,16 @@ actor-serialization.workspace = true
 compat.workspace = true
 wal.workspace = true
 async-channel.workspace = true
-futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 postcard.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 rand.workspace = true
-rand_chacha.workspace = true
-getrandom.workspace = true
-rustls.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]
-serde = { workspace = true }
-erased-serde.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 divan.workspace = true
 
 [[bench]]

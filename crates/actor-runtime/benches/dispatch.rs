@@ -1,22 +1,11 @@
-//! What one local message costs.
+//! What one local message costs through the seam a deployed node runs.
 //!
-//! The agent loop is built from actor sends (a run step journals, dispatches tools, and
-//! collects outcomes by telling and asking), so the per-message floor here is the floor
-//! under everything above it. The benchmark lives in this crate rather than in
-//! `actor-core` because the numbers only mean something through the seam a deployed node
-//! runs: `TokioClock`, `OsEntropy`, `TokioSpawner`.
+//! - `tell` and `ask` measure the whole path, `ActorRef` down to the handler.
+//! - `resolve` sweeps the live-actor count: every send looks its target up by actor id.
+//! - `spawn` covers actor creation.
 //!
-//! Three costs are separated:
-//!
-//! - `tell` / `ask` measure the whole path, `ActorRef` down to the handler.
-//! - `resolve` isolates what `ActorRef` adds over an already-resolved mailbox (the
-//!   registry lookup every send repeats), and sweeps the live-actor count, because that
-//!   lookup walks a map keyed by actor id.
-//! - `spawn` covers actor creation, which the agent runtime pays per delegation.
-//!
-//! Allocation counts are reported beside the timings and are the steadier of the two: a
-//! send is short enough that scheduler noise moves the median more than a removed
-//! allocation does, while the allocation count moves only when the code does.
+//! Read the allocation counts first: a send is short enough that scheduler noise moves
+//! the median more than a removed allocation does.
 
 use std::hint::black_box;
 
@@ -45,8 +34,7 @@ fn main() {
     divan::main();
 }
 
-/// The smallest actor that still exercises the whole path: it holds state, so the
-/// handler is a real `&mut self` borrow, and it replies, so `ask` has something to carry.
+/// The smallest actor that exercises the whole path: it holds state and it replies.
 struct Counter {
     count: u64,
 }
@@ -55,7 +43,6 @@ impl Actor for Counter {
     type System = Sys;
 }
 
-/// A fire-and-forget message: the `tell` path, where the reply is dropped.
 #[derive(Serialize, Deserialize)]
 struct Bump;
 
@@ -70,7 +57,6 @@ impl Handler<Bump> for Counter {
     }
 }
 
-/// A request/response message: the `ask` path, which adds a reply channel.
 #[derive(Serialize, Deserialize)]
 struct Read;
 
@@ -87,18 +73,13 @@ impl Handler<Read> for Counter {
 
 type Sys = LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
 
-/// A system on a current-thread runtime. Single-threaded on purpose: it keeps the
-/// measurement to the send path rather than to where a work-stealing scheduler placed two
-/// tasks, which on a benchmark this short is most of the variance.
+/// A system on a current-thread runtime: a work-stealing scheduler's placement of two
+/// tasks would be most of the variance.
 fn system(runtime: &tokio::runtime::Runtime) -> Sys {
     let _guard = runtime.enter();
-    LocalSystemBuilder::new(
-        TokioClock::new(),
-        OsEntropy::new(),
-        TokioSpawner::new(runtime.handle().clone()),
-    )
-    .node(NodeId::new(0))
-    .build()
+    LocalSystemBuilder::new(TokioClock, OsEntropy, TokioSpawner::current())
+        .node(NodeId::new(0))
+        .build()
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -108,53 +89,37 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("a current-thread runtime")
 }
 
-/// Run every already-spawned task up to its first await.
-///
-/// `spawn` only queues the actor's task; on a current-thread runtime it does not start
-/// until something drives the runtime. Without this, a benchmark that spawns during setup
-/// pays for those startups inside its first measured iteration: at ten thousand actors,
-/// one sample came out eighty thousand allocations heavier than its neighbours.
+/// Start the actor's task. `spawn` only queues it, so without this the first measured
+/// iteration pays for every startup.
 fn settle(rt: &tokio::runtime::Runtime, actor: &ActorRef<Counter>) {
     rt.block_on(async { actor.ask(Read).await })
         .expect("the target actor is alive");
 }
 
-/// How many messages one `tell` iteration sends.
-///
-/// A `tell` returns once the message is queued, so a single one measures the sender's
-/// half and leaves the handler to run whenever the executor next gets the thread: a
-/// one-message loop swung between two and eight allocations depending on where the
-/// mailbox's bounded queue stood. Sending a batch and draining it with one `ask` puts
-/// both halves inside the iteration. The batch stays under the default mailbox capacity
-/// of 64 so the send never blocks on a full queue.
+/// How many messages one `tell` iteration sends. A `tell` returns once the message is
+/// queued, so a batch drained by one `ask` puts the handler's half inside the iteration.
+/// Under the default mailbox capacity of 64, so no send waits on a full queue.
 const BATCH: usize = 32;
 
-/// The full per-message cost: enqueue, dispatch, and handler, amortized over a batch.
-///
-/// Read the per-item counters rather than the iteration time: the trailing `ask` that
-/// drains the batch is one round trip spread across `BATCH` messages.
+/// Enqueue, dispatch and handler, amortized over a batch. Read the per-item counters:
+/// the trailing `ask` is one round trip spread across `BATCH` messages.
 #[divan::bench]
 fn tell(bencher: Bencher) {
     let rt = runtime();
     let sys = system(&rt);
     let actor = sys.spawn(Counter { count: 0 });
     settle(&rt, &actor);
-    bencher
-        .counter(ItemsCount::new(BATCH))
-        .bench_local(|| {
-            rt.block_on(async {
-                for _ in 0..BATCH {
-                    black_box(&actor).tell(Bump).await.expect("alive");
-                }
-                actor.ask(Read).await.expect("alive")
-            })
-        });
+    bencher.counter(ItemsCount::new(BATCH)).bench_local(|| {
+        rt.block_on(async {
+            for _ in 0..BATCH {
+                black_box(&actor).tell(Bump).await.expect("alive");
+            }
+            actor.ask(Read).await.expect("alive")
+        })
+    });
 }
 
-/// One request/response round trip: enqueue, run the handler, carry the reply back.
-///
-/// The delta against a `tell` is the reply channel and the two extra events an ask emits
-/// to bracket itself.
+/// One round trip: enqueue, run the handler, carry the reply back.
 #[divan::bench]
 fn ask(bencher: Bencher) {
     let rt = runtime();
@@ -164,20 +129,12 @@ fn ask(bencher: Bencher) {
     bencher.bench_local(|| rt.block_on(async { black_box(&actor).ask(Read).await }));
 }
 
-/// The same round trip as `ask`, swept over how many actors share the node.
-///
-/// Named for what the sweep measures, not for an isolated operation: the body is `ask`'s,
-/// and the question is whether the number moves as the host's registry fills. Every send
-/// looks its target up in a map keyed by actor id, so a rising line means that lookup is
-/// worth attacking and a flat one means it is not. The value at any single point is just
-/// `ask`.
+/// The round trip of `ask`, swept over how many actors share the node: a rising line
+/// means the lookup by actor id is worth attacking.
 #[divan::bench(args = [100, 10_000])]
 fn resolve(bencher: Bencher, live: usize) {
     let rt = runtime();
     let sys = system(&rt);
-    // Fill the registry, then measure against one target among them. The other refs are
-    // held to the end: dropping an `ActorRef` does not retire the actor, but a vector
-    // falling out of scope early would read as if it did.
     let others: Vec<ActorRef<Counter>> = (0..live.saturating_sub(1))
         .map(|_| sys.spawn(Counter { count: 0 }))
         .collect();
@@ -189,15 +146,8 @@ fn resolve(bencher: Bencher, live: usize) {
     bencher.bench_local(|| rt.block_on(async { black_box(&actor).ask(Read).await }));
 }
 
-/// Actor creation: id assignment, the mailbox channel, the registry insert, and the task
-/// launch. The agent runtime pays this per delegation, so it is on the loop's path, not
-/// only at startup.
-///
-/// Each iteration gets a fresh system, built in `with_inputs` so its construction is
-/// outside the measurement. Spawning into one shared system would insert into a registry
-/// that grows for the whole run and is never swept: the id map's lookup cost climbs with
-/// it, so the benchmark would measure a moving target and retain a mailbox and a queued
-/// task per iteration. That growth is `resolve`'s subject.
+/// Actor creation: the id, the mailbox, the registry insert and the task launch. Each
+/// iteration gets a fresh system, so the registry does not grow under the measurement.
 #[divan::bench]
 fn spawn(bencher: Bencher) {
     let rt = runtime();

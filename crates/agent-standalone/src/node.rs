@@ -225,8 +225,8 @@ pub async fn run(opts: NodeOptions, api_key: String) -> Result<(), String> {
     let model: Arc<dyn Model> = Arc::new(AnthropicModel::new(
         http,
         api_key,
-        TokioClock::new(),
-        Arc::new(OsEntropy::new()),
+        TokioClock,
+        Arc::new(OsEntropy),
     ));
     // One durable node under --data (storage §3.2, entity §3.4): the store the session kinds
     // and the tenancy directory share, the I/O pool, and the metrics registry.

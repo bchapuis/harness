@@ -107,12 +107,7 @@ fn host_cache_lookup(bencher: Bencher, threads: usize) {
         .build()
         .expect("runtime");
     let _guard = runtime.enter();
-    let system = LocalSystemBuilder::new(
-        TokioClock::new(),
-        OsEntropy::new(),
-        TokioSpawner::new(runtime.handle().clone()),
-    )
-    .build();
+    let system = LocalSystemBuilder::new(TokioClock, OsEntropy, TokioSpawner::current()).build();
     let entities: Entities<Cached> = system.entities(EntityConfig {
         shards: 1,
         replication_factor: 1,
