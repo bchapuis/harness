@@ -279,7 +279,7 @@ impl TlsAuthority {
     /// by it.
     pub fn generate() -> TlsAuthority {
         // The process-wide crypto provider must be installed before building any
-        // rustls config; harmless if another test already did it.
+        // `rustls` config; harmless if another test already did it.
         let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
 
         let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();

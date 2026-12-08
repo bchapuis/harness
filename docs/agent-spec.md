@@ -29,8 +29,8 @@ An agent runtime runs compound AI sessions (loops of model calls, tool calls, an
 - **Session:** a durable agent conversation: an entity whose type is its kind's name and whose key is its application-chosen **session id** (entity §5.1). Its **activation** (entity §5.2) holds the fold and the in-flight run.
 - **Record:** one entry of a session's journal (entity §2), of a kind registered in §11.2, stamped with the writing leader's clock reading. Only the session writes its records.
 - **Kind:** a named agent definition: a system prompt, model parameters (a model identifier and a per-call output ceiling), a tool registry, a sandbox profile (§3.3), a default budget, a **delegation allowlist** (the kinds its sessions can delegate to), and its entity type's configuration, all covered by its **kind digest** (§6.1).
-- **Tool registry:** a kind's tool declarations, each a name, description, input schema, tier, orphan policy (reexecute or interrupt, workflow §5.3), and optional timeout.
-- **Turn:** one submitted input (a prompt, or a parent's delegation) with a caller-chosen **turn id**, its idempotency key, and an optional budget. A session's **turn queue** holds its accepted, unstarted turns in acceptance order.
+- **Tool registry:** a kind's tool declarations, each a name, description, input schema, tier, orphan policy (`Reexecute` or `Interrupt`, workflow §5.3), and optional timeout.
+- **Turn:** one submitted input (a prompt, or a parent's delegation) with a caller-chosen **turn id**, its idempotency key, and an optional budget. A session's **turn queue** holds its accepted turns that have not started, in acceptance order.
 - **Run:** the loop of model and tool calls a turn triggers, named by the turn id. A **step** is one model call plus the resolution of every call it requested.
 - **Call:** one tool invocation a model response requests: a **call id** unique within its run, a tool name, and a JSON input. Its **outcome** is a JSON value or a `ToolError` (§3.3).
 - **Transcript:** what the model reads, derived from records: started turns, responses, call outcomes, and workspace resets (§3.1).
@@ -129,7 +129,7 @@ The runtime:
 - MUST open the sandbox lazily, at the activation's first sandboxed call, over the workspace rehydration has already materialized.
 - MUST hold at most one live sandbox per activation and release it on every deactivation (hibernation, migration, forced step-down; A7). A sandbox never migrates.
 - MUST pass each call's declared tier, and only declared, cap-checked tiers (§5.5).
-- MAY issue a step's calls concurrently on one sandbox (sandbox §3.1).
+- Can issue a step's calls concurrently on one sandbox (sandbox §3.1).
 - MUST bound each call's outcome by its declared timeout, else a runtime default (§5.3).
 - MUST, when an open fails, resolve every call needing the sandbox as `ToolError::Sandbox` and retry the open at the next sandboxed call; an open failure never fails the run.
 - MUST, on `ToolError::EnvironmentLost`, release the sandbox and journal `WorkspaceReset` before the next model call (§5.4).
@@ -149,7 +149,7 @@ A boundary between the runtime and its callers: applications, the HTTP edge (edg
 
 - A session reference addresses one session through its entity reference (entity §3.2). Opening one MUST return the unknown-kind error as a value for a kind the node neither hosts nor routes.
 - Prompt submits with a reply-to (§7.2). A lapsed deadline MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §8.2); the run continues.
-- Prompt MUST NOT transparently retry a failed submit (actor §1.1), but MAY re-submit the same turn id when its reply-to stops before delivering an outcome.
+- Prompt MUST NOT transparently retry a failed submit (actor §1.1); when its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
 - Outcome yields none while the turn is queued or running or was never accepted. It commits nothing, activates the session, and answers even after compaction removed the turn's `RunEnded`.
 
 ## 4. Sessions and runs
@@ -160,7 +160,7 @@ A session is one durable thing, its journal, and two disposable ones, its activa
 
 ### 4.2 The run loop
 
-Runs serialize through the turn queue: each accepted turn is journaled at once (`TurnSubmitted`). When no run is live, the session commits `TurnStarted` for the queue's head; that record alone begins the run and puts the turn's content in the transcript. At most one run is live per session, and an acked turn survives crash, hibernation, and migration.
+Runs serialize through the turn queue: each accepted turn is journaled at once (`TurnSubmitted`). When no run is live, the session commits `TurnStarted` for the queue's head; that record alone begins the run and puts the turn's content in the transcript. At most one run is live per session, and an acknowledged turn survives crash, hibernation, and migration.
 
 Each step of a run:
 
@@ -178,7 +178,7 @@ The activation MUST NOT await the model, a tool, or an append inside a command: 
 
 The entity's output gate (entity §6, E5) holds each effect until its record commits. A step's records commit in this order:
 
-- `TurnSubmitted` before the submit's ack, and `TurnStarted` before the run's first model call;
+- `TurnSubmitted` before the submit's acknowledgement, and `TurnStarted` before the run's first model call;
 - a `ModelResponse` before any call it requested executes (a model call needs no intent record);
 - `TierAcquired` before the first call at a tier not yet held;
 - a `ChildRun` before its child submit;
@@ -211,13 +211,13 @@ Every call's id is journaled with its intent; outcomes, orphan resolution, and c
 The sandbox runs over the session's workspace (§3.3; facets §5.1).
 
 - After every sandboxed call, success or failure, the runtime MUST capture the workspace, and the call's file delta MUST commit atomically with its `ToolOutcome` (entity E19). A delegation captures nothing, nor does a call that reported `ToolError::EnvironmentLost`.
-- A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta unpersisted; a later capture persists every change since the last committed one.
-- The timeout bounds the outcome, not the effect: a call MAY still be writing when its `ToolError::Timeout` is journaled, so that capture can be torn. The journal stays consistent with what the directory held, and a later capture records what the straggler finished.
+- A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted; a later capture persists every change since the last committed one.
+- The timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled, so that capture can be torn. The journal stays consistent with what the directory held, and a later capture records what the straggler finished.
 - A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.4).
 
 ### 5.4 Crash, loss, and resume
 
-A call journaled without an outcome when an activation begins is orphaned (workflow §5.3). An orphan whose policy is reexecute MUST be re-executed, in a fresh sandbox if need be; one whose policy is interrupt MUST resolve as `ToolError::Interrupted`. The fence guards the transcript, not the world (workflow §4.3): a re-execution can overlap a deposed leader's still-running original while that call lasts. A re-executed `delegate` attaches to the child turn it derived before (§8.1).
+A call journaled without an outcome when an activation begins is orphaned (workflow §5.3). An orphan whose policy is `Reexecute` MUST be re-executed, in a fresh sandbox if need be; one whose policy is `Interrupt` MUST resolve as `ToolError::Interrupted`. The fence guards the transcript, not the world (workflow §4.3): a re-execution can overlap a deposed leader's still-running original while that call lasts. A re-executed `delegate` attaches to the child turn it derived before (§8.1).
 
 The sandbox is not session state: the fold never reads it, and the runtime never reconstructs a lost environment (processes, containers, trees outside the capture, held tiers). Only the workspace's durable subtree (what the facet captures into the journal) and what tools persist themselves outlive it. The runtime MUST NOT leave the model asserting an environment that is gone:
 
@@ -259,18 +259,18 @@ A session's cluster life is the entity's lifecycle (entity §8); the runtime add
 
 The session activates on its shard leader at the first message, exactly once per node (E6; entity §5). Routing, including retries at a hinted leader, is the entity's (entity §5.4); the turn id makes a retried submit safe (§7.2).
 
-- After an idle interval the leader MAY hibernate a session (entity §8), releasing the sandbox (A7).
+- After an idle interval a session can be hibernated (entity §8), which releases the sandbox (A7).
 - The leader MUST NOT hibernate a session whose run is live, whose turn queue is non-empty, or whose sandbox open is in flight (workflow §8, §7).
 
 ### 7.2 Submission and idempotency
 
 A caller submits a turn with `Submit` (§11.1).
 
-- The session MUST ack a new turn (`Started`) only once its `TurnSubmitted` commits (entity §6).
+- The session MUST acknowledge a new turn (`Started`) only once its `TurnSubmitted` commits (entity §6).
 - The submit's kind MUST equal the addressed entity's type; the first accepted submit creates the session. The reply-to is transient routing, never journaled and outside the equality check.
 - `RunCompleted` MUST reach each registered reply-to only after `RunEnded` commits, at most once (workflow §9); the record, not the notification, is the source of truth. After a resume, callers re-register by re-contacting the session.
 
-Nothing a caller holds bounds the run: budgets bound tokens and steps, not wall time, and a run MAY outlive any caller, who recovers the outcome by re-submitting the turn id or reading the journal (§10.2). The runtime never re-issues an ambiguous failure (entity §1.1); the turn id makes the caller's re-submission safe:
+Nothing a caller holds bounds the run: budgets bound tokens and steps, not wall time, and a run can outlive any caller, who recovers the outcome by re-submitting the turn id or reading the journal (§10.2). The runtime never re-issues an ambiguous failure (entity §1.1); the turn id makes the caller's re-submission safe:
 
 - A submit whose turn id is already journaled MUST NOT start a second run (A6): a queued or live turn registers the new reply-to (`Attached`); an ended one answers `Ended` and at once tells the recorded outcome to the new reply-to, if any, in a `RunCompleted`, without registering it (workflow §9). No `Submit` reply carries an outcome. Deduplication reads only committed records, so it is exact across a resume.
 - A re-submission racing the run's `RunEnded` is either registered on the live run or told the outcome, never neither or both (entity §6).
@@ -293,7 +293,7 @@ The built-in `delegate` takes a child kind from the parent kind's delegation all
 2. submits the child turn with the carved budget, the parent's lineage, and a reply-to, from the parent's node through its route for the child's kind, then awaits the child's `RunCompleted`, re-submitting periodically, for at most a deployment-chosen floor plus a deployment-chosen allowance per carved step. Past that wait, or after a bounded run of consecutive failures to reach the child, the call resolves as `ToolError::Delegation` and cancels nothing: the child runs on, bounded by its budget;
 3. takes the child's run outcome as the call's outcome; a child's run error or rejection is a `ToolError::Delegation`.
 
-The child is a full session, with its own entity, journal, budget, and shard. A delegation's orphan policy is reexecute: a resumed parent re-submits the journaled child turn, which the child treats as an attach (§7.2), so the outcome arrives whether the child is running or done.
+The child is a full session, with its own entity, journal, budget, and shard. A delegation's orphan policy is `Reexecute`: a resumed parent re-submits the journaled child turn, which the child treats as an attach (§7.2), so the outcome arrives whether the child is running or done.
 
 ### 8.2 Tree shape and failure
 
@@ -314,8 +314,8 @@ The child is a full session, with its own entity, journal, budget, and shard. A 
 
 1. A `Cancel` names its run by turn id and takes effect at the next command boundary (entity §6). Naming an ended or unknown run MUST be a no-op, so a delayed cancel never ends a later run. Naming a still-queued turn MUST journal its `RunEnded` with `RunError::Cancelled` directly: the turn leaves the queue, its reply-tos are notified, and no run begins.
 2. Cancelling the live run journals its `RunEnded` with `RunError::Cancelled`, notifies every registered reply-to, discards the run's later outcomes (§4.2), answers each call lacking an outcome with `ToolError::Interrupted` in the transcript (derived from that record, journaling nothing more), and owes a cancel to each child whose `ChildRun` lacks an outcome. Owed cancels derive from the journal alone, so a crash after the terminal commit loses none; each joins the desired set (§4.5) and is re-sent under the workflow's backoff (workflow §4.4) until the child acknowledges.
-3. A child acknowledges a cancel only after its own commit; the parent then journals `CancelDelivered`, clearing that owed cancel. At the backoff cap an owed cancel rests and the parent MAY hibernate (workflow §7); the next message re-drives it. Once faults cease and a message reaches the session, propagation completes within bounded logical time (A4); under faults that never heal, the child's budget bounds the child.
-4. In-flight effects of a cancelled run are not undone and MAY complete.
+3. A child acknowledges a cancel only after its own commit; the parent then journals `CancelDelivered`, clearing that owed cancel. At the backoff cap an owed cancel rests and no longer holds off the parent's hibernation (workflow §7); the next message re-drives it. Once faults cease and a message reaches the session, propagation completes within bounded logical time (A4); under faults that never heal, the child's budget bounds the child.
+4. In-flight effects of a cancelled run are not undone and can complete.
 
 ## 10. Observability
 
@@ -329,7 +329,7 @@ Tail is a replication-free read of the leader's journal (entity §7.2). Follow y
 
 - A read MUST NOT write, activate a hibernated session, or refresh an active one's idle clock.
 - A page's sequence numbers are journal slots, with the workspace facet's records in the gaps (facets §5.1). Records below the compaction base are subsumed by the snapshot and not served.
-- Reads are read-your-leader (entity §7.1): a deposed leader not yet fenced MAY serve a stale page, though writes never fork.
+- Reads are read-your-leader (entity §7.1): a deposed leader not yet fenced can serve a stale page, though writes never fork.
 
 ### 10.3 Tree correlation
 
@@ -387,7 +387,7 @@ Only what is specific to the agent: the fence (E1) and the write-ahead obligatio
 | A4 | **Cancellation.** After a cancel is journaled, the run and, once faults cease, every descendant run end `Cancelled` within bounded logical time, issuing no further model calls. | §9.2 | (none) |
 | A5 | **Single autonomous activation.** A node never runs two concurrent activations of one session; on a converged cluster at most one is live; an addressed session activates within bounded logical time of a message reaching its shard leader. | §7.1, §7.3 | E6, storage §6 |
 | A6 | **Idempotent submission.** A re-submitted turn id never starts a second run: it registers the caller's reply-to, or delivers the recorded outcome if the run ended, under any duplication or retry. | §7.2 | E1 (one commit) |
-| A7 | **Effect containment.** An activation binds at most one live sandbox and releases it on deactivation; every sandboxed call executes in its issuing activation's sandbox, never another session's; sandbox loss surfaces in the journal (`ToolError` outcomes, `WorkspaceReset`), never as silent corruption. | §3.3, §5.4 | entity §5.2 (colocation) |
+| A7 | **Effect containment.** An activation binds at most one live sandbox and releases it on deactivation; every sandboxed call executes in its issuing activation's sandbox, never another session's; sandbox loss surfaces in the journal (`ToolError` outcomes, `WorkspaceReset`), never as silent corruption. | §3.3, §5.4 | entity §5.2 (where an entity lives) |
 
 The sandbox's tier invariants are their own catalogue (sandbox §7).
 

@@ -5,7 +5,7 @@
 //!
 //! One body, run against **both** mechanisms, because that is the claim the
 //! binding makes: a machine's durability does not depend on how its guest is
-//! held. Each mechanism skips (eprintln + return) when its prerequisites are
+//! held. Each mechanism skips (`eprintln!` + return) when its prerequisites are
 //! absent, so any host stays green:
 //!
 //! - the microVM mechanism needs Linux, `/dev/kvm`, and `vmlinux` + `firecracker`
@@ -21,7 +21,7 @@
 //!
 //! Under the container mechanism the disk image is bind-mounted from the test's
 //! temporary directory, which the container engine must be able to share: under
-//! colima only `$HOME` and `/tmp/colima` are shared by default, so point
+//! `colima` only `$HOME` and `/tmp/colima` are shared by default, so point
 //! `TMPDIR` somewhere under `$HOME` if a boot fails with a mount error.
 
 #![cfg(feature = "host")]

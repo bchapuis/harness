@@ -1,7 +1,7 @@
 //! Whether the node's shared locks show under many-core concurrency.
 //!
 //! Two structures in this crate take one mutex on a path every entity on the node goes
-//! through, and both stay unsharded until a number says otherwise. This file produces
+//! through, and both stay that way until a number says otherwise. This file produces
 //! the numbers.
 //!
 //! 1. **[`HostCache`]'s handle map.** One `Mutex<Generations<..>>` per entity type,

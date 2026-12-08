@@ -21,7 +21,7 @@ use super::MachineState;
 // --- Workspace file commands (machine §4) --------------------------------------
 
 /// Cap on one file command's bytes, both directions: a [`WsWrite`]'s record
-/// and a [`WsRead`]'s reply must stay bounded (the ws facet's records carry
+/// and a [`WsRead`]'s reply must stay bounded (the `ws` facet's records carry
 /// bytes inline, facets §5.1).
 pub const MAX_WS_FILE: usize = 1024 * 1024;
 

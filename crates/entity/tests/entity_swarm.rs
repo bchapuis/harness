@@ -367,7 +367,7 @@ fn entity_swarm_is_reproducible() {
 
 // --- The account as a linearizable object under faults (E2/E14) ---------------
 //
-// `CommitMonotonic` is a claim about the *journal*: seqs advance, nothing
+// `CommitMonotonic` is a claim about the *journal*: `Seq`s advance, nothing
 // lands twice on a slot. It caught the stale-head bug in `corpus.txt` only
 // indirectly: the real fault was an acknowledged deposit no later read could
 // see, and monotonicity happened to notice the slot collision underneath. A
@@ -402,7 +402,7 @@ fn entity_swarm_is_reproducible() {
 /// Its **read** is a writing command, for the other half of the same reason. A
 /// query commits nothing and is served from the activation, and §7 is
 /// explicit that this is "read-your-leader (relaxed), not linearizable under
-/// partition": a deposed-but-unfenced leader MAY serve a stale value, and a
+/// partition": a deposed-but-unfenced leader can serve a stale value, and a
 /// quorum-less recovery may even seed that state with an uncommitted record.
 /// Linearizable reads are a deferred upgrade (status §5), and the spec names the
 /// interim construction in the same paragraph: "a caller that needs a
@@ -876,7 +876,7 @@ impl Workload for SubscriptionWorkload {
             }
 
             // Drain the stream, reconciling by seq (§7.3): each batch must begin
-            // exactly after the last seq seen, and seqs strictly increase.
+            // exactly after the last seq seen, and `Seq`s strictly increase.
             let mut deltas = Vec::new();
             let mut last = 0u64;
             while (deltas.len() as u64) < writes {

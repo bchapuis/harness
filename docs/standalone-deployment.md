@@ -73,7 +73,7 @@ agent-standalone node --id 3 --data ./agent-data/node3 --client 100=127.0.0.1 --
 
 On one host the nodes find each other on loopback (the default). `--client 100=127.0.0.1` admits the gateway (node id 100, outside the `1..=3` voter roster) as a non-voting member, so it can join and route through the receptionist gossip.
 
-Any image works; it decides what `shell` finds on its `PATH`. `python:3.12-slim` carries python3, bash, and coreutils, enough for real work; `alpine:3.20` is leaner (sh + awk only) for file and text tasks. Without docker (or `/dev/kvm` for firecracker), run `--sandbox durable`: an entity-backed durable workspace with the typed file tools, no shell, and no container runtime.
+Any image works; it decides what `shell` finds on its `PATH`. `python:3.12-slim` carries python3, bash, and the standard Unix tools, enough for real work; `alpine:3.20` is leaner (sh + awk only) for file and text tasks. Without docker (or `/dev/kvm` for firecracker), run `--sandbox durable`: an entity-backed durable workspace with the typed file tools, no shell, and no container runtime.
 
 Each node logs its bootstrap and then the cluster's life on stderr:
 
@@ -137,7 +137,7 @@ Drop the `Accept: text/event-stream` header to block and get the final outcome a
 | `POST /v1/{kind}/{session}/cancel?turn=`        | cancel a run (idempotent) |
 | `GET  /v1/sessions?kind=`                       | this tenant's sessions |
 | `GET  /healthz`                                 | liveness; 200 while the process runs, no auth |
-| `GET  /readyz`                                  | readiness; 200, and 503 from the moment a shutdown signal starts the drain, so a load balancer deregisters the replica before axum finishes the in-flight requests |
+| `GET  /readyz`                                  | readiness; 200, and 503 from the moment a shutdown signal starts the drain, so a load balancer deregisters the replica before the server finishes the in-flight requests |
 
 Re-issuing the **same** `turn` id is the resume primitive: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6).
 

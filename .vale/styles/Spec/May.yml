@@ -1,0 +1,6 @@
+extends: existence
+message: "'%s' reads as either a permission or a possibility: write MAY for the first, 'can' or 'might' for the second."
+level: warning
+ignorecase: false
+tokens:
+  - may

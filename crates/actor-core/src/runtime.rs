@@ -106,7 +106,7 @@ pub trait Clock: Clone + Send + Sync + 'static {
     }
 }
 
-/// The single source of randomness (spec §11.1). Seedable in simulation; the
+/// The single source of randomness (spec §11.1). Seeded in simulation; the
 /// only randomness anywhere in the system. Uses interior mutability so a shared
 /// `&self` can advance the stream.
 pub trait Entropy: Send + Sync + 'static {

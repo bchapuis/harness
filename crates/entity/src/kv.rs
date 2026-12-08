@@ -1,7 +1,7 @@
 //! The KV facet (spec facets §5.2): an ordered map of small values on the entity.
 //!
 //! The smallest **logical facet** (facets §4): its records are `Put`/`Delete`
-//! operations under the kv tag, folded into an ordered map; its
+//! operations under the `kv` tag, folded into an ordered map; its
 //! composite-snapshot contribution is the encoded map; its blob roots are the
 //! ids of **spilled** values. An entity declares it with `type Facets = (Kv, …)`
 //! and reaches it through [`EntityCtx::kv`](crate::EntityCtx::kv).
@@ -65,7 +65,7 @@ enum KvValue {
     Spilled { id: BlobId, len: u64 },
 }
 
-/// One kv record (spec facets §5.2): the unit of durable change under the kv tag.
+/// One `kv` record (spec facets §5.2): the unit of durable change under the `kv` tag.
 #[derive(Serialize, Deserialize)]
 enum KvOp {
     Put { key: String, value: KvValue },
@@ -141,7 +141,7 @@ impl Facet for Kv {
     }
 }
 
-/// The handler-facing kv accessor (spec facets §5.2), obtained from
+/// The handler-facing `kv` accessor (spec facets §5.2), obtained from
 /// [`EntityCtx::kv`](crate::EntityCtx::kv). Reads see committed-plus-staged;
 /// writes stage into the current command's atomic batch (facets §4).
 pub struct KvHandle<'a, G: Entity, I>

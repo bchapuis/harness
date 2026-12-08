@@ -165,7 +165,7 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     /// shard's replicas by read-repair (highest-term record per slot, written back
     /// under the leader's own term, storage §6), so a fresh leader never folds onto a stale
     /// head and subsequent `load`s read locally. Short of a quorum within
-    /// `recover_timeout` it adopts the merged view without write-back, which MAY be
+    /// `recover_timeout` it adopts the merged view without write-back, which can be
     /// stale but cannot fork a write (storage §6). On the `Local` tier it reads locally. Rehydration derives `head` from this, never from memory.
     fn head(
         &self,
@@ -212,7 +212,7 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     // recovery, the migration and split passes, and the simulation seed.
 
     /// Store an immutable blob for one entity, durable on a write quorum of its
-    /// replicas (one local copy on `Local`). Idempotent and dedup'd by content.
+    /// replicas (one local copy on `Local`). Idempotent and deduplicated by content.
     fn put_blob(
         &self,
         entity: &EntityName,
@@ -260,7 +260,7 @@ pub type LoadSnapshotFuture =
 /// `Arc<dyn DynEntityJournal>` and **select the durability tier at construction**
 /// without threading a `J` type parameter through `Host`/`Gateway`/`EntityRef`/
 /// `Entities` (which would leak `J` into the user-facing `EntityCtx` and handler
-/// signatures). The blanket impl below clones the journal and the entity name into
+/// signatures). The blanket `impl` below clones the journal and the entity name into
 /// each boxed future, so the returned future is `'static` and the caller borrows
 /// nothing.
 pub trait DynEntityJournal: Send + Sync + 'static {

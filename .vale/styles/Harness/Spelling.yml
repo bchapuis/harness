@@ -1,0 +1,9 @@
+# Vale's own spelling rule, with two kinds of token left alone: a possessive,
+# because the dictionary rejects one on any word it files as a verb ("the
+# append's"), and a snake_case identifier a comment names without backticks.
+extends: spelling
+message: "Did you really mean '%s'?"
+level: error
+filters:
+  - "[A-Za-z]+'s"
+  - '[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+'

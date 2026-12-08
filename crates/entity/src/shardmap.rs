@@ -232,7 +232,7 @@ enum ShardMapCommand {
 ///
 /// The payload rides `EntryPayload::App` inside the stamped `actor.raft.log`,
 /// whose version covers the **envelope** and not this, so without a stamp of its
-/// own a build meeting a command from another build stops on a serde error:
+/// own a build meeting a command from another build stops on a `serde` error:
 /// indistinguishable from a damaged log. With one it stops naming a version, and
 /// the difference is what an operator reads: a build skew, or corruption.
 pub(crate) const SHARDMAP: compat::Stamp =
@@ -1216,7 +1216,7 @@ async fn apply_loop<R: RaftConsensus>(apply: ShardApply<R>, commits: Receiver<Co
 /// only its own `upgrade` (one `Arc`, or a tuple for the loops that need both
 /// `inner` and `handles`) and its per-tick body. The leadership gate stays in the
 /// body: it varies loop to loop (whole-tick, per-shard-group, or per-term), and two
-/// loops run their proposer phase ungated. A `tick` that returns early skips just
+/// loops run their proposer phase with no gate. A `tick` that returns early skips just
 /// that tick.
 ///
 /// `map` is the same `Inner` every `upgrade` reaches, taken separately because `D`
@@ -1334,7 +1334,7 @@ async fn allocator_loop<R: RaftConsensus>(
                 // Propose the founding allocation, or (when the desired set has
                 // drifted from the committed one) start a migration toward it
                 // (storage §7). Never re-propose while a migration is already in flight:
-                // retargeting mid-migration would flip `current` to a set the driver
+                // changing the target mid-migration would flip `current` to a set the driver
                 // never caught up (the `Migrated` guard relies on this). Nor while a
                 // split is in flight: migration and split are mutually exclusive
                 // per shard (the `SplitStarted` validation enforces the converse).
@@ -1856,7 +1856,7 @@ const SPLIT_TRIGGER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The size-based split trigger (spec storage §8): for each shard this node **leads**,
 /// if its local durable footprint exceeds `target_bytes` and the shard is idle
-/// (no migration or split in flight) with a splittable range, request a split.
+/// (no migration or split in flight) with a range that can split, request a split.
 /// The request rides the same [`request_split`](ShardMapSource::request_split)
 /// queue the admin/test seam uses, so the `split_loop` proposer and its
 /// committed-state validation are the single arbiter: this loop only supplies
@@ -1878,7 +1878,7 @@ async fn split_trigger_loop<R: RaftConsensus>(
         &inner,
         || inner.upgrade(),
         move |inner| async move {
-            // The idle, splittable shards this node's allocation knows about.
+            // The idle shards able to split that this node's allocation knows about.
             let candidates: Vec<u32> = {
                 let guard = inner.lock().expect("shard map mutex poisoned");
                 guard

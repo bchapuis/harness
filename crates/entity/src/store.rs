@@ -136,7 +136,7 @@ pub struct ReadReply {
     pub snapshot: Option<(Seq, Term, Vec<u8>)>,
 }
 
-/// The committed head over a `base` and the seqs of the occupied slots above
+/// The committed head over a `base` and the `Seq`s of the occupied slots above
 /// it: `base` plus the leading gap-free run. A committed prefix is gap-free
 /// (quorum intersection, storage §6), so a gap marks an uncommitted tail and correctly
 /// ends the run. The one definition of the fold, shared by the store's live
@@ -312,7 +312,7 @@ pub trait EntityStore: Send + Sync + 'static {
     ///
     /// Separate from [`read`](EntityStore::read), which clones every occupied slot's
     /// bytes only for a caller after the head to discard them all and keep one integer.
-    /// An entity with a long uncompacted tail paid that on every activation, growing
+    /// An entity with a long tail not yet compacted paid that on every activation, growing
     /// with its history.
     ///
     /// The default answers through `read` and is always correct; a store that can reach
@@ -709,7 +709,7 @@ impl EntityRecords {
                 *slot = None;
             }
         }
-        // Drop any all-empty tail so the sparse vector does not grow unboundedly.
+        // Drop any all-empty tail so the sparse vector does not grow without bound.
         while self.slots.last().is_some_and(Option::is_none) {
             self.slots.pop();
         }
@@ -1770,7 +1770,7 @@ mod tests {
             b"snap@3".to_vec(),
             WriteKind::Append,
         );
-        // A recovery write-back from base 1 re-offers seqs 2..=4; seqs 2,3 are already
+        // A recovery write-back from base 1 re-offers `Seq`s 2..=4; `Seq`s 2,3 are already
         // subsumed by the snapshot, so only seq 4 is stored, no gap, no regression.
         let _ = store.store_record(
             0,

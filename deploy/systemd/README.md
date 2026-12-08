@@ -102,7 +102,7 @@ systemctl restart agent-node   # then wait for the node to rejoin before the nex
 journalctl -u agent-node -f
 ```
 
-Shortening `TimeoutStopSec` below the worst handoff means systemd SIGKILLs the node mid-handoff: the work is wasted and the failover happens the slow way anyway.
+Shortening `TimeoutStopSec` below the worst handoff means systemd sends the node `SIGKILL` mid-handoff: the work is wasted and the failover happens the slow way anyway.
 
 ## Replacing a node
 

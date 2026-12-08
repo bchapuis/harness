@@ -8,7 +8,7 @@
 //! representable escape, and the symlink/TOCTOU class survives filtering.
 //!
 //! The tools are pure functions of the call and the filesystem: no ambient
-//! clock or entropy reaches an output (no mtimes, and `list_dir` is
+//! clock or entropy reaches an output (no `mtime`s, and `list_dir` is
 //! name-sorted), so they run unmodified under the deterministic simulator
 //! (core spec §11).
 

@@ -206,7 +206,7 @@ pub fn brisk_idle() -> entity::EntityConfig {
     entity::EntityConfig {
         idle_after: Duration::from_secs(1),
         // The agent's workspace facet materializes a real directory per entity
-        // (facets §5.1); a fresh tempdir per kind map keeps parallel tests
+        // (facets §5.1); a fresh `tempdir` per kind map keeps parallel tests
         // from sharing scratch paths. Kept (not dropped) so it outlives the
         // config; the OS reaps the temp tree.
         data_dir: Some(

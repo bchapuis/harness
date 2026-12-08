@@ -99,7 +99,7 @@ pub fn node_addr(host: &str, port_base: u16, id: u64) -> Result<SocketAddr, Stri
 /// these configs. [`mutual`](TlsConfig::mutual) assembles them from the raw
 /// material; producing that material (CA, certs, keys) is the caller's job,
 /// and the fields stay public as the escape hatch for a deployment that needs
-/// a different rustls assembly.
+/// a different `rustls` assembly.
 #[derive(Clone)]
 pub struct TlsConfig {
     /// Wraps inbound (accepted) connections; configured to demand client auth.

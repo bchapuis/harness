@@ -2,7 +2,7 @@
 //!
 //! The first **physical facet** (facets §4): the handler runs ordinary SQL through
 //! [`EntityCtx::sql`](crate::EntityCtx::sql) against a local database file (the
-//! Durable Objects storage model, DO §2.3, §4.2), and durability comes from
+//! Durable Objects storage model), and durability comes from
 //! shipping each committed transaction's **WAL frames** as a tagged record in
 //! the command's atomic batch. Replication is physical, never re-execution, so
 //! nondeterministic SQL (`random()`, `datetime('now')`, autoincrement) is fine
@@ -706,7 +706,7 @@ where
 /// The connection authorizer's decision (spec facets §5.3). When `restrict` is clear
 /// the facet's own trusted machinery is running: allow everything. When set, a
 /// handler/tool statement is running: deny the operations that would breach the
-/// unsandboxed execution model or the facet's transaction ownership; `ATTACH`
+/// execution model (it has no sandbox) or the facet's transaction ownership; `ATTACH`
 /// and `DETACH` (arbitrary file open/create), any `PRAGMA` (journal mode,
 /// checkpointing, and the rest the facet fixes), and explicit transaction or
 /// savepoint control (the facet owns one implicit transaction per command).

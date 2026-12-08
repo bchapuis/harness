@@ -5,7 +5,7 @@
 //! records or of a settled outcome's) by rehydration, by a backoff elapsing, or
 //! by an explicit tick; and it exits when the desired set has come to rest and
 //! nothing is in flight, which is **quiescence** (§7): the entity has become an
-//! ordinary waiting entity again and MAY hibernate.
+//! ordinary waiting entity again and can hibernate.
 //!
 //! Everything the cycle holds is ephemeral activation state, rebuilt from
 //! nothing on every activation and never journaled (§4.3): journaling a claim
@@ -147,7 +147,7 @@ impl<D: Workflow> Engine<D> {
         self.tick_only(ctx);
     }
 
-    /// Whether this activation is **quiescent** and MAY hibernate (§7, W7):
+    /// Whether this activation is **quiescent** and can hibernate (§7, W7):
     /// nothing in flight and every member of the desired set at rest; the set
     /// empty, or its remaining members backed off to the cap.
     ///

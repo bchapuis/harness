@@ -1,0 +1,9 @@
+extends: existence
+message: "'%s': write an RFC 2119 keyword in capitals where it binds a role, and pick another word where it does not."
+level: error
+ignorecase: false
+tokens:
+  - must
+  - shall
+  - should
+  - SHALL

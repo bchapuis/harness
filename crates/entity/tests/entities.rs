@@ -553,7 +553,7 @@ fn tell_commits_fire_and_forget() {
         acct.tell(Deposit { cents: 300 })
             .await
             .expect("tell enqueues");
-        // The follow-up `ask` reaches the same host behind the telled deposit
+        // The follow-up `ask` reaches the same host behind the deposit sent by `tell`
         // (FIFO mailbox), so it observes the committed effect.
         acct.ask(ReadBalance).await.unwrap()
     });
@@ -756,7 +756,7 @@ fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
 /// The guard's half of **E4**: given a snapshot seq the head does not cover (a
 /// state the identity above makes unreachable) the host takes the journal's
 /// authority (**E3**) and never folds a state no committed prefix supports.
-/// With an untruncated journal that means replaying whole from `ZERO`; here the
+/// With a journal never truncated that means replaying whole from `ZERO`; here the
 /// real snapshot's compaction has already drained the prefix, so no committed
 /// prefix exists to replay: the base guard (storage §9) fails the activation loudly
 /// rather than fold the 2 surviving records of 10 and serve the wrong count.

@@ -1,7 +1,7 @@
 //! `agent-standalone`: a runnable deployment of the agent runtime.
 //!
 //! One subcommand, `node`, boots one cluster node (silo): the production runtime
-//! (tokio, TCP), its own file journal replicated to peers, the Anthropic model,
+//! (`tokio`, TCP), its own file journal replicated to peers, the Anthropic model,
 //! and a workspace sandbox. A node hosts entities and votes in Raft; it has no
 //! client-facing listener. The public edge is the separate `agent-gateway`
 //! binary.

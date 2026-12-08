@@ -97,7 +97,7 @@ fn every_unprefixed_fallback_names_a_registered_document() {
     for doc in DOCUMENTS {
         let fallbacks = match doc.unprefixed {
             Unprefixed::Own => continue,
-            Unprefixed::OwnThen(ids) | Unprefixed::Other(ids) => ids,
+            Unprefixed::Other(ids) => ids,
         };
         assert!(!fallbacks.is_empty(), "{}'s fallback list is empty", doc.id);
         for target in fallbacks {

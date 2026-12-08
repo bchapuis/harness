@@ -33,7 +33,7 @@
 //!
 //! Together they pin the extent from both sides without a rule about what any one
 //! sentence intended. The second is also what makes a catalogue nothing cites at
-//! all fail rather than pass vacuously: `docs/README.md` rendered the wal
+//! all fail rather than pass vacuously: `docs/README.md` rendered the `wal`
 //! catalogue's column as a bare dash while `wal §7` held L1–L4 and
 //! `crates/wal/tests/conformance_catalogue.rs` compared them, and the extent went
 //! unstated by the entire set.

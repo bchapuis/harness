@@ -2,7 +2,7 @@
 //! failover half of durable alarms.
 //!
 //! Covers the mechanisms that compose it: the [`AlarmIndex`] entity's
-//! register/clear/query behaviour, a host **registering** its pending deadline in
+//! register/clear/query behavior, a host **registering** its pending deadline in
 //! the index as it arms (`EntityNode::alarm_index`), the per-type **driver**
 //! re-activating an indexed entity that is no longer resident (what a new leader
 //! does after a failover, exercised here on the `Local` tier by letting an entity

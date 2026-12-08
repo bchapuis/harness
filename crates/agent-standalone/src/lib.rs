@@ -1,5 +1,5 @@
 //! `agent-standalone` as a library: one node (silo) of the standalone agent
-//! deployment, the production runtime (tokio, TCP, a file journal replicated to
+//! deployment, the production runtime (`tokio`, TCP, a file journal replicated to
 //! peers) wired to the agent runtime. The `main.rs` binary is a thin argument
 //! parser over [`node`].
 //!

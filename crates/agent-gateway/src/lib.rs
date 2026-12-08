@@ -65,7 +65,7 @@ pub struct Limits {
     /// Ceiling on a prompt's `within_secs`: a client cannot park a run (and the
     /// resources behind it) indefinitely. A larger request is clamped to this.
     pub max_within_secs: u64,
-    /// Max request-body bytes (the prompt JSON). Enforced as an axum
+    /// Max request-body bytes (the prompt JSON). Enforced as an `axum`
     /// `DefaultBodyLimit` layer.
     pub max_body_bytes: usize,
 }

@@ -8,7 +8,7 @@ principle. Bare **§N** citations throughout refer to that specification; the la
 it ([docs/README.md](docs/README.md)) were written against the same defaults.
 
 Project conventions are part of "obvious code": edition 2024, `unsafe_code = "forbid"`,
-`clippy::all = "warn"`, and no framework macros of its own (serde derives only, §1).
+`clippy::all = "warn"`, and no framework macros of its own (`serde` derives only, §1).
 
 ## Manage complexity
 
@@ -195,7 +195,7 @@ slower storage has to re-earn its complexity against the numbers rather than aga
 habit. The local fast path is design, not micro-optimization: a local send enqueues by
 value and skips serialization entirely (§5), yet its observable result is identical to
 the remote path. The framework ships no macros of its own (§1), resisting the
-derive-everything trend except where an *optional* derive lowers boilerplate.
+derive-everything trend.
 
 ## Checklist
 
@@ -224,7 +224,7 @@ derive-everything trend except where an *optional* derive lowers boilerplate.
 - **Conjoined methods**: two pieces understood only together.
 - **Comment repeats code**: adds nothing.
 - **Vague or hard-to-pick name**: often a design smell.
-- **Nonobvious code**: understanding needs inference or distant reading.
+- **Non-obvious code**: understanding needs inference or distant reading.
 
 ---
 *Examples are original paraphrases for design guidance, not quotations.*

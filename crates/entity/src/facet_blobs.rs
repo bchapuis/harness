@@ -15,7 +15,7 @@ use crate::facet::FacetError;
 /// The blob ids a facet's activation must keep alive (**F3**): the restored
 /// manifest's plus every later checkpoint's or capture's. The union is kept
 /// (never pruned mid-activation), so a failed `save_snapshot` can never leave the
-/// *current* durable manifest's blobs sweepable; the next activation restores
+/// *current* durable manifest's blobs open to the sweep; the next activation restores
 /// from the durable manifest and resets the set. Plain data: each facet guards
 /// it with its own lock.
 #[derive(Default)]

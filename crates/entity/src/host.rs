@@ -698,7 +698,7 @@ impl<G: Entity> Host<G> {
     /// be trusted, so every physical facet materialization is discarded (**E20**,
     /// facets §5.3); the next activation rebuilds from the composite snapshot plus
     /// committed records. Runs `on_deactivate`, which is safe even when the journal
-    /// is unwritable (the [`EntityCtx`] exposes no `persist`). Unlike idle
+    /// cannot be written (the [`EntityCtx`] exposes no `persist`). Unlike idle
     /// hibernation (§8) it takes **no snapshot**.
     async fn forced_step_down(&mut self, ctx: &Ctx<Host<G>>) {
         self.activation.facets.discard();
@@ -734,7 +734,7 @@ impl<G: Entity> Host<G> {
     /// ([`StatePayload`]), which is what keeps a snapshot proportional to what
     /// changed rather than to what the entity has accumulated. Its chunks are rooted
     /// the moment they are durable and before the record naming them is written, so
-    /// no ordering leaves a live manifest pointing at sweepable bytes (**F3**).
+    /// no ordering leaves a live manifest pointing at bytes the sweep may take (**F3**).
     async fn snapshot_now(&mut self, ctx: &Ctx<Host<G>>) {
         if self.head <= self.last_snapshot {
             return;
@@ -1035,7 +1035,7 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
             self.hibernate(ctx).await;
         } else {
             // The idle tick doubles as the registration retry (never the command
-            // path): a no-op when the deadline is acked, in flight, or unindexed.
+            // path): a no-op when the deadline is acked, in flight, or not indexed.
             self.sync_alarm_index(ctx);
             self.schedule_idle_check(ctx);
         }

@@ -11,7 +11,7 @@
 //! - the `--config-file` **document** ([`config_json`]): one PUT-free start,
 //!   no API client on the boot path;
 //! - the **process lifecycle** ([`MicroVm`]): spawn with `kill_on_drop` (a
-//!   dropped handle can never leak a running VM), a pid file plus a
+//!   dropped handle can never leak a running VM), a PID file plus a
 //!   `/proc`-cmdline guard so the *one* leak `kill_on_drop` cannot cover (a
 //!   killed harness process) is swept by the next launch, the boot console
 //!   captured to a file for diagnosis, and a readiness poll that fails fast
@@ -91,7 +91,7 @@ pub struct NetIf {
 }
 
 /// Everything one boot needs. The consumer owns policy (which kernel, which
-/// drives, which boot args); this crate owns the mechanics.
+/// drives, which boot arguments); this crate owns the mechanics.
 #[derive(Clone, Debug)]
 pub struct VmConfig {
     /// The `firecracker` executable.
@@ -103,7 +103,7 @@ pub struct VmConfig {
     pub drives: Vec<Drive>,
     pub vcpus: u32,
     pub mem_mib: u32,
-    /// Enable the vsock device, its host-side unix socket at
+    /// Enable the vsock device, its host-side Unix socket at
     /// `control/v.sock` (guest CID 3, the Firecracker convention).
     pub vsock: bool,
     /// Optional network interface (none for the sandbox: its guests have no
@@ -139,13 +139,13 @@ impl VmConfig {
     }
 }
 
-/// The name of the vsock unix socket under the control directory.
+/// The name of the vsock Unix socket under the control directory.
 const VSOCK_SOCK: &str = "v.sock";
 /// The name of the Firecracker API socket under the control directory.
 const API_SOCK: &str = "api.sock";
 
 /// Where one VM's control directory lives: `<temp>/<prefix>-<key>`, under the
-/// OS temp directory because unix socket paths have a ~100-byte limit. The
+/// OS temp directory because Unix socket paths have a ~100-byte limit. The
 /// name is stable per VM (`key` is the consumer's digest of its identity) so
 /// a fresh launch finds (and sweeps) the previous activation's debris, and
 /// distinct across VMs so two on one node never contend.
@@ -164,7 +164,7 @@ fn vsock_socket(control: &Path) -> PathBuf {
 /// activation's contents and (re)create it empty.
 ///
 /// The sweep kills a previous process death's orphan VMM *before* deleting
-/// the directory: the pid file inside is what identifies the orphan, so
+/// the directory: the PID file inside is what identifies the orphan, so
 /// deleting first would leak it.
 pub async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, MicroVmError> {
     let dir = control_path(prefix, key);
@@ -225,9 +225,9 @@ pub struct MicroVm {
 impl MicroVm {
     /// Spawn Firecracker against `control` (an existing directory the caller
     /// prepared: drive files in place, stale contents cleared as it sees
-    /// fit). Sweeps a previous *process death's* orphan VM first (the pid
-    /// file + `/proc` cmdline guard), writes `config.json`, captures the boot
-    /// console to `console.log`, and records the pid for the next sweep. The
+    /// fit). Sweeps a previous *process death's* orphan VM first (the PID
+    /// file + `/proc` `cmdline` guard), writes `config.json`, captures the boot
+    /// console to `console.log`, and records the PID for the next sweep. The
     /// returned VM is booting; gate use on [`wait_ready`](MicroVm::wait_ready).
     pub async fn launch(config: &VmConfig, control: &Path) -> Result<MicroVm, MicroVmError> {
         let fail = |e: String| MicroVmError(format!("launch: {e}"));
@@ -260,7 +260,7 @@ impl MicroVm {
         })
     }
 
-    /// The host-side vsock unix socket ([`VmConfig::vsock`]).
+    /// The host-side vsock Unix socket ([`VmConfig::vsock`]).
     pub fn vsock_path(&self) -> PathBuf {
         vsock_socket(&self.control)
     }
@@ -386,9 +386,9 @@ fn console_tail(control: &Path) -> Option<String> {
 }
 
 /// Kill a previous *process death's* orphan VM (`kill_on_drop` covers every
-/// in-process path; only a killed host process leaks). The pid file names
+/// in-process path; only a killed host process leaks). The PID file names
 /// the candidate; the `/proc` command line naming this control directory is
-/// the pid-reuse guard: a recycled pid belongs to someone else and is left
+/// the PID-reuse guard: a recycled PID belongs to someone else and is left
 /// alone.
 #[cfg(target_os = "linux")]
 fn kill_stale_vm(control: &Path) {

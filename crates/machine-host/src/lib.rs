@@ -44,7 +44,7 @@
 //! it, and the one consumer that needs it holds that type directly.
 //!
 //! Mechanism. [`microvm`] boots Firecracker from one config document, spawns
-//! it with `kill_on_drop`, sweeps a dead process's orphans by pid file, and
+//! it with `kill_on_drop`, sweeps a dead process's orphans by PID file, and
 //! pauses through the API socket. [`container`] runs a privileged runner image
 //! that loop-mounts the guest's disk and chroots into it, freezes with
 //! `docker pause` after a `sync`, and relays [`MachineGuest::connect`] through
@@ -235,7 +235,7 @@ pub trait MachineGuest: Send + Sync + 'static {
     fn alive(&self) -> BoxFuture<'_, bool>;
 
     /// A byte stream to the listener numbered `port` inside the guest: a vsock
-    /// port under [`microvm`], the unix socket at `/run/guest/<port>.sock` under
+    /// port under [`microvm`], the Unix socket at `/run/guest/<port>.sock` under
     /// [`container`]. Both ends perform the Firecracker muxer's
     /// `CONNECT <port>` handshake, so one guest agent serves either mechanism
     /// unchanged and the caller speaks only its own framed protocol

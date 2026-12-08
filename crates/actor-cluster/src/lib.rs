@@ -34,7 +34,7 @@
 //! A node runs one receive loop over the transport's inbound channel
 //! (`system`): it gates envelopes through the authorizer, hands them to the
 //! local host, relays replies, answers probes, and applies death-watch,
-//! receptionist, and Raft frames. Outbound asks wait on a correlator keyed by
+//! receptionist, and Raft frames. Outbound asks wait on a `Correlator` keyed by
 //! call id, so the node-down cascade can complete every pending call to a
 //! downed node at once. A SWIM detector loop (`system`, with the view and its
 //! merge rules in `membership`) probes one member per interval, directly and

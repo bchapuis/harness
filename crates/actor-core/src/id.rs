@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-/// A cluster node identity (spec §3.2): a bare uid. It carries no network
+/// A cluster node identity (spec §3.2): a bare UID. It carries no network
 /// endpoint: the transport's address book maps a node to where it is reached,
 /// so the same id routes over TCP in production and over the in-memory network
 /// under simulation.
@@ -14,7 +14,7 @@ use serde::Serialize;
 pub struct NodeId(u64);
 
 impl NodeId {
-    /// Construct a node id from its uid.
+    /// Construct a node id from its UID.
     pub const fn new(uid: u64) -> NodeId {
         NodeId(uid)
     }
@@ -63,7 +63,7 @@ impl Path {
 }
 
 // Written out rather than derived so the wire form is a plain string without enabling serde's `rc` feature, which would add
-// `Arc`/`Rc` impls across every crate in the tree for the sake of this one field.
+// `Arc`/`Rc` `impl`s across every crate in the tree for the sake of this one field.
 //
 // Deserializing shares nothing between ids: two that arrive with equal paths get separate
 // allocations.

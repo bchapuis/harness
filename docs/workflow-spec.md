@@ -75,7 +75,7 @@ An effect that produces no value returns an effect error (`EffectError`):
 
 | Error | Minted by | Meaning |
 |---|---|---|
-| `Timeout` | the consumer | A bound the consumer's `perform` set on itself elapsed. The effect's actions MAY still land; only the outcome is bounded. |
+| `Timeout` | the consumer | A bound the consumer's `perform` set on itself elapsed. The effect's actions can still land; only the outcome is bounded. |
 | `Interrupted` | the engine | An orphan declaring `Interrupt` was resolved on resume (§5.3); whether it ran is unknown. |
 | `Lost` | the consumer | The environment the effect needed is gone. Carries a reason. |
 | `Failed` | the consumer, or the engine for a panic (§5.2) | The effect ran and failed. Carries a reason. |
@@ -140,7 +140,7 @@ A tick the consumer requests also **wakes every at-rest key**, clearing its back
 The settled record is the durable fact, and every launch is speculative:
 
 - **Within one activation, an effect is launched at most once per claim** (W3): a tick triggered by an unrelated commit does not relaunch an effect in flight.
-- **Across activations, an effect MAY be launched more than once.** A crash between a launch and its settled record leaves the desired set unchanged, so the next activation launches the effect again. Two nodes transiently leading the entity's shard produce one journal (storage §6, E1) but MAY both launch the same effect.
+- **Across activations, an effect can be launched more than once.** A crash between a launch and its settled record leaves the desired set unchanged, so the next activation launches the effect again. Two nodes transiently leading the entity's shard produce one journal (storage §6, E1) but can both launch the same effect.
 
 ### 4.4 Backoff
 
@@ -166,7 +166,7 @@ An effect's intent is journaled before it launches and its outcome after (§6), 
 
 ### 5.4 Stragglers
 
-An outcome MAY arrive after its key has left the desired set, such as an earlier activation's launch reaching its successor. The engine MUST discard a straggler without handing it to the consumer's settle and without writing a record (W5). The test is the desired set itself: a key is in the set exactly while its outcome is not journaled, and the input gate admits no second outcome while the first's append is in flight (entity §6), so with unique keys (§4.1) the test is exact.
+An outcome can arrive after its key has left the desired set, such as an earlier activation's launch reaching its successor. The engine MUST discard a straggler without handing it to the consumer's settle and without writing a record (W5). The test is the desired set itself: a key is in the set exactly while its outcome is not journaled, and the input gate admits no second outcome while the first's append is in flight (entity §6), so with unique keys (§4.1) the test is exact.
 
 ## 6. Durability is the entity's
 

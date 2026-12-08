@@ -31,7 +31,7 @@
 //! checksummed, append-only log plus term and snapshot files, fsyncing before
 //! it acknowledges, and poisons itself on the first failed write (`storage`).
 //!
-//! tokio and rustls live here and only here, so the core and cluster crates stay
+//! `tokio` and `rustls` live here and only here, so the core and cluster crates stay
 //! free of any specific async runtime.
 //!
 //! # Example
@@ -137,7 +137,7 @@ pub use transport::TcpTransport;
 pub use transport::TlsConfig;
 pub use transport::node_addr;
 
-/// A cluster node wired to the production runtime: tokio time and scheduling,
+/// A cluster node wired to the production runtime: `tokio` time and scheduling,
 /// OS-seeded entropy, and the TCP transport. The production counterpart of
 /// `actor_simulation::SimNode`.
 pub type TcpCluster =

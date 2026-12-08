@@ -102,7 +102,7 @@
 //! match accounts.entity("account/42").ask(Withdraw { cents: 500 }).await {
 //!     Ok(Ok(balance)) => println!("balance now {balance}"),
 //!     Ok(Err(Overdraft)) => { /* the application's own outcome */ }
-//!     Err(EntityError::Unavailable(_)) => { /* no quorum: the write MAY still land */ }
+//!     Err(EntityError::Unavailable(_)) => { /* no quorum: the write can still land */ }
 //!     Err(other) => eprintln!("{other}"),
 //! }
 //!

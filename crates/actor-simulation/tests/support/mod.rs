@@ -327,7 +327,7 @@ pub fn drive<T: Send + 'static>(
 // The framework's delivery guarantee is at-most-once *at the caller* (spec
 // §8.1): a frame the wire duplicates is handled twice by the recipient, and the
 // caller resolves against whichever reply survives. For a `Cas` the two
-// handlings answer differently (the first flips the value and returns `true`,
+// handler runs answer differently (the first flips the value and returns `true`,
 // the second finds it already flipped and returns `false`), so a caller whose
 // first reply was dropped learns that its successful `Cas` failed. The spec
 // names the remedy in the same section: higher guarantees are out of scope for
@@ -446,7 +446,7 @@ impl<S: ActorSystem> Handler<Cas> for RegisterActorIn<S> {
 
 /// One client's traffic: `ops` operations against the shared register, each
 /// recorded into the shared history. Values are drawn from a small domain so
-/// reads, writes, and CASes actually interact (CASes sometimes match).
+/// reads, writes, and `Cas` operations actually interact (a `Cas` sometimes matches).
 pub async fn client<R>(
     reg: R,
     history: History<Register>,

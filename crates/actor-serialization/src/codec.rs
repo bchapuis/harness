@@ -63,7 +63,7 @@ pub fn decode<T: DeserializeOwned>(codec: &dyn Codec, bytes: &[u8]) -> Result<T,
 }
 
 /// A JSON codec (human-readable, convenient for tests and debugging). The wire
-/// format is real serde, so every cross-node hop exercises true encoding
+/// format is real `serde`, so every cross-node hop exercises true encoding
 /// (spec §11).
 ///
 /// It is the wrong default for a deployment that moves **bulk bytes**. JSON has

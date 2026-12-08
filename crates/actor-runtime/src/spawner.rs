@@ -1,4 +1,4 @@
-//! The production [`Spawner`]: tasks run on a tokio runtime (spec §11.1).
+//! The production [`Spawner`]: tasks run on a `tokio` runtime (spec §11.1).
 //!
 //! Holds a [`tokio::runtime::Handle`] rather than the runtime itself, so the
 //! spawner clones freely while the runtime is owned elsewhere (typically by
@@ -8,7 +8,7 @@ use actor_core::BoxFuture;
 use actor_core::Spawner;
 use tokio::runtime::Handle;
 
-/// A [`Spawner`] that launches tasks onto a tokio runtime.
+/// A [`Spawner`] that launches tasks onto a `tokio` runtime.
 #[derive(Clone)]
 pub struct TokioSpawner {
     handle: Handle,
@@ -20,7 +20,7 @@ impl TokioSpawner {
         TokioSpawner { handle }
     }
 
-    /// Bind to the runtime this constructor is called from. Panics if no tokio
+    /// Bind to the runtime this constructor is called from. Panics if no `tokio`
     /// runtime is running on the current thread.
     pub fn current() -> TokioSpawner {
         TokioSpawner {

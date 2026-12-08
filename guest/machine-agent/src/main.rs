@@ -2,7 +2,7 @@
 //! inside the microVM, serving the wire protocol in [`machine_proto`]; the
 //! same crate the front door compiles, so the two ends cannot drift.
 //!
-//! Unlike agent-sandbox's `fc-agent`, this is **not** pid 1: it is an
+//! Unlike agent-sandbox's `fc-agent`, this is **not** PID 1: it is an
 //! ordinary service the *user's own rootfs* ships (machine §2.1), started by
 //! the rootfs's init. So it mounts nothing and assumes a booted system. It
 //! listens on vsock port 62 and serves each connection (one SSH channel) on
@@ -14,7 +14,7 @@
 //! only their own front-door access; the machine keeps running and capturing,
 //! and recovery is restore-from-checkpoint (machine §8).
 //!
-//! `--uds <path>` listens on a unix socket and speaks the `CONNECT 62\n` →
+//! `--uds <path>` listens on a Unix socket and speaks the `CONNECT 62\n` →
 //! `OK <port>\n` muxer handshake Firecracker performs host-side, so the relay
 //! is exercised over an identical byte stream in tests without a VM.
 
@@ -94,7 +94,7 @@ fn serve_vsock(_workspace: PathBuf) -> ! {
     std::process::exit(1);
 }
 
-/// Test listener: a unix socket, with the muxer's line handshake faked so the
+/// Test listener: a Unix socket, with the muxer's line handshake faked so the
 /// relay speaks identical bytes (module docs).
 fn serve_uds(path: &str, workspace: PathBuf) -> ! {
     let _ = std::fs::remove_file(path);
@@ -139,7 +139,7 @@ fn handshake(stream: &mut (impl Read + Write)) -> std::io::Result<()> {
 }
 
 /// Serve one channel: read the header, dispatch by kind. `stream` is cloned so
-/// a reader thread and the main writer share the fd.
+/// a reader thread and the main writer share the descriptor.
 fn serve(
     stream: impl Read + Write + AsRawFd + Send + 'static,
     workspace: &std::path::Path,
@@ -305,7 +305,7 @@ fn serve_piped<S: Read + Write + AsRawFd + Send + 'static>(
     Ok(())
 }
 
-/// Serve a `Pty` channel: `forkpty` a login shell, relay the master fd both
+/// Serve a `Pty` channel: `forkpty` a login shell, relay the master descriptor both
 /// ways, apply window changes, and send the exit status. A terminal merges
 /// stdout and stderr, so no `Stderr` frames are produced.
 #[cfg(target_os = "linux")]
@@ -330,7 +330,7 @@ fn serve_pty<S: Read + Write + AsRawFd + Send + 'static>(
 
     // master → host Data, and then the exit status: the shell's death is what
     // ends the channel, never the host falling quiet. The master reads EIO
-    // once the last slave fd closes, which *is* the shell exiting, so the pump
+    // once the last slave descriptor closes, which *is* the shell exiting, so the pump
     // returning is the signal; see `serve_piped` for why waiting on the host
     // instead would deadlock the pair.
     let out_master = Arc::clone(&master);
@@ -343,7 +343,7 @@ fn serve_pty<S: Read + Write + AsRawFd + Send + 'static>(
         end_reads(conn);
     });
 
-    // host frames → master / winsize / signal.
+    // host frames → master / `winsize` / signal.
     let mut reader = reader;
     let mut master_write = unsafe { std::fs::File::from_raw_fd(dup_fd(master.as_raw_fd())) };
     while let Ok(body) = recv_frame(&mut reader, MAX_FRAME) {
@@ -397,7 +397,7 @@ fn pump<R: Read, W: Write>(src: &mut R, writer: &SharedWriter<W>, frame: fn(Vec<
 }
 
 /// A second handle onto the connection for the reader thread. On Linux a
-/// socket fd is dup'd; the two halves read and write the same connection.
+/// socket descriptor is duplicated; the two halves read and write the same connection.
 fn split_reader<S: AsRawFd>(stream: &S) -> std::fs::File {
     unsafe { std::fs::File::from_raw_fd(dup_fd(stream.as_raw_fd())) }
 }
@@ -409,7 +409,7 @@ fn dup_fd(fd: RawFd) -> RawFd {
 /// Wake the channel's host-facing reader once the exit status is written, so
 /// the serving thread unwinds instead of blocking in `recv_frame` for input
 /// that will never come. `shutdown` acts on the connection rather than on one
-/// descriptor, so the dup'd read half returns EOF even though the write half
+/// descriptor, so the duplicated read half returns EOF even though the write half
 /// stays open long enough for the status frame to land.
 ///
 /// Best-effort by design: a stream that is not a socket refuses this and the
@@ -459,8 +459,8 @@ fn set_winsize(fd: RawFd, cols: u16, rows: u16) {
     }
 }
 
-/// `forkpty` a login shell (or `argv`), returning the master fd and child
-/// pid. The child sets `$TERM` and execs; the parent keeps the master.
+/// `forkpty` a login shell (or `argv`), returning the master descriptor and child
+/// PID. The child sets `$TERM` and execs; the parent keeps the master.
 #[cfg(target_os = "linux")]
 unsafe fn fork_pty(
     cols: u16,
@@ -534,12 +534,12 @@ mod tests {
 
     use super::*;
 
-    /// Spawn the uds listener against a private workspace; return the socket
+    /// Spawn the Unix socket listener against a private workspace; return the socket
     /// path. The listener thread runs for the test process's lifetime.
     fn spawn_agent(workspace: &std::path::Path) -> PathBuf {
         let dir = tempfile::tempdir().expect("sock dir");
         let sock = dir.path().join("agent.sock");
-        // Leak the tempdir so the socket path outlives this function.
+        // Leak the `tempdir` so the socket path outlives this function.
         std::mem::forget(dir);
         let path = sock.to_str().expect("utf8 path").to_string();
         let ws = workspace.to_path_buf();

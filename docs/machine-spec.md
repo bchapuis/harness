@@ -218,7 +218,7 @@ A front door sits inside the cluster's trust boundary, as the HTTP edge does (ed
 
 - **Authentication:** the door MUST authenticate by public key only, verifying possession itself, MUST NOT bridge a session for a key its authority does not authorize (§3.4), and MUST present the machine's host key, the same across hibernation, migration, and failover.
 - **Leadership:** a door whose node does not lead the machine MUST refuse during authentication, journaling and booting nothing, and SHOULD say so distinctly: a key refusal is a public-key failure, a leadership refusal a disconnect carrying the reason.
-- **Attribution:** the principal an attachment journals MUST derive from the authenticating key (its fingerprint); a client-asserted name MAY sit beside it.
+- **Attribution:** the principal an attachment journals MUST derive from the authenticating key (its fingerprint); a client-asserted name can sit beside it.
 - **Attachments:** the door MUST journal the attachment before bridging any channel, SHOULD journal its end when the connection closes, and MUST open channels only to its own machine's guest. `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the guest if none runs, and start the capture cadence (§6.2); `machine.Detach` is idempotent.
 - **Holder liveness:** the machine MUST death-watch the front-door member of every live attachment (actor §10) and journal `Detached` with reason `FrontDoorLost` for one that terminates without detaching, so an attachment pins the activation only while its holder lives.
 - **Host-key material** MUST stay inside the cluster's trust boundary, never reaching the guest; only `machine.DoorPolicy` returns it.
@@ -231,7 +231,7 @@ Another ingress protocol MAY replace SSH where its door meets this section's aut
 The guest's standing outbound path is governed by its journaled egress policy and realized by the provider at boot (§3.1).
 
 - **Policy-bound:** the provider MUST give the guest no outbound path beyond what the journaled policy grants. An owner or operator MAY narrow it.
-- **Attributable:** the provider MUST be able to attribute egress flows to their machine, joinable with the attachment journal.
+- **Attributable:** the provider MUST be able to attribute egress flows to their machine, in a form that can be joined with the attachment journal.
 - **Isolated:** whatever the policy grants, the path MUST NOT reach another machine's guest, an agent-sandbox environment, the host's services, or the cluster's control-plane and node-internal addresses, link-local and metadata endpoints included.
 - A policy change MUST apply no later than the machine's next boot; a provider MAY apply it sooner.
 - A node that cannot realize egress, whatever the cause, MUST boot the machine with no network device rather than fail the boot.
@@ -271,8 +271,8 @@ While attached, the activation MUST commit a fenced append at least once per lea
 - **Deactivation:** every end of an activation MUST stop the guest.
 - **Crash and failover:** the new leader recovers the committed head from a write quorum (storage §6, E14) and boots the last captured image on the next attach; later writes are lost and the connection dropped, but the disk never forks or corrupts (storage §11, E11).
 - **The deposed side:** a deposed activation MUST stop its guest and sever its attachments within the lease interval (§6.3, M5); until then its guest can run beside the new leader's, unable to commit, and its image is discarded (E20).
-- **Routing:** each connection resolves the current leader; a leadership change severs it rather than rehoming it, and the client reconnects to the new leader's door.
-- **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (sandbox §6). A reconnect after a crash MAY see the disk rewound to the last capture (M3), never a mixture of histories (M1).
+- **Routing:** each connection resolves the current leader; a leadership change severs it rather than moving it, and the client reconnects to the new leader's door.
+- **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (sandbox §6). A reconnect after a crash can see the disk rewound to the last capture (M3), never a mixture of histories (M1).
 
 ## 8. Registries
 
@@ -315,7 +315,7 @@ These add to E1–E21 and F1–F4.
 
 | # | Invariant | Defined in |
 |---|---|---|
-| **M1** | **Single disk, never forked.** Only the shard leader appends disk state, term-fenced (E1), each capture one atomic record (E19), so the rootfs never forks or mixes histories. | §6, §7; storage §6, facets §5.4 |
+| **M1** | **Single disk, never forked.** Only the shard leader appends disk state, term-fenced (E1), each capture one atomic record (E19), so the root filesystem never forks or mixes histories. | §6, §7; storage §6, facets §5.4 |
 | **M2** | **Lossless across idle hibernation.** An idle machine re-activates with the disk as of the final capture, run when the last attachment goes (E12, E14). A cooperative handoff runs no capture, so it is lossless only for a machine already captured. | §6, §7 |
 | **M3** | **Bounded crash window.** On node loss mid-session the disk rewinds to the last committed capture, never a fork or a torn image (E19, F4, E11); the window is the capture cadence. | §6, §7 |
 | **M4** | **Authenticated, attributable, isolated ingress.** A session is bridged only for a key the current journaled policy authorizes; every attachment and detachment is journaled with a principal derived from that key; a session reaches only its own machine's guest. | §5.1 |

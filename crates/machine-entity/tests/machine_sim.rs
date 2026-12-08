@@ -322,7 +322,7 @@ fn workspace_files_survive_boot_capture_and_hibernation() {
 
         // Checkpoint intervals pass: the cadence pulls the guest's workspace
         // writes (the fake guest dirties `guest.log`) and stages them with
-        // the disk manifest; the ws capture counter advances.
+        // the disk manifest; the `ws` capture counter advances.
         sys.sleep(Duration::from_millis(350)).await;
         let status = entity.ask(Status).await.expect("status");
         assert!(

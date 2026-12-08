@@ -1,0 +1,16 @@
+extends: substitution
+message: "Use '%s' instead of '%s': one spelling per word, the one the code uses."
+level: error
+ignorecase: true
+swap:
+  behaviour: behavior
+  behaviours: behaviors
+  acknowledgment: acknowledgement
+  acknowledgments: acknowledgements
+  canceled: cancelled
+  canceling: cancelling
+  labeled: labelled
+  catalog: catalogue
+  catalogs: catalogues
+  cataloged: catalogued
+  retriable: retryable

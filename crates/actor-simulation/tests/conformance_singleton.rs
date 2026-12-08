@@ -197,7 +197,7 @@ fn draining_the_anchor_hands_off_gracefully() {
 
 #[test]
 fn a_partition_may_dual_activate_but_heals_to_exactly_one() {
-    // §3.3 item 3, honesty: divergence MAY run two instances; convergence MUST
+    // §3.3 item 3, honesty: divergence can run two instances; convergence MUST
     // stop the surplus. Conservative downing, so the partition alone downs
     // nobody and both sides survive to be reconciled.
     let sim = Simulation::new(61);

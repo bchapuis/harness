@@ -228,7 +228,7 @@ impl FileRaftWAL {
             // suffix, normalizing the file and reclaiming the prefix's space.
             log.rewrite(&retained)?;
         }
-        // No directory fsync here: every file in `dir` is written through a wal
+        // No directory fsync here: every file in `dir` is written through a WAL
         // primitive (`Wal::open` for `log`, `atomic_replace` for `term`/`snapshot`)
         // that makes its own entry durable, and this layout creates no subdirectory.
 
@@ -461,7 +461,7 @@ mod tests {
         RaftEntry { term, payload }
     }
 
-    /// A distinct opaque app payload (`tag` + node uid). The engine treats `App`
+    /// A distinct opaque app payload (`tag` + node UID). The engine treats `App`
     /// bytes opaquely, so any distinct, comparable value will do.
     fn app(tag: u8, uid: u64) -> EntryPayload {
         let mut bytes = vec![tag];

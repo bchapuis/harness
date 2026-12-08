@@ -31,9 +31,9 @@ pub struct EntityConfig {
     pub shard_target_bytes: u64,
     /// Hibernate an entity after this idle interval (§8).
     ///
-    /// The mechanism comes from Durable Objects (DO §5); the *number* does not. DO
-    /// evicts after ten seconds because it multiplexes tenants onto shared hosts and
-    /// prices resident memory. On a dedicated node, eviction reclaims kilobytes
+    /// The mechanism comes from Durable Objects; the *number* does not. That
+    /// platform evicts after ten seconds because it multiplexes tenants onto shared
+    /// hosts and prices resident memory. On a dedicated node, eviction reclaims kilobytes
     /// against a machine sized in the hundreds of gigabytes, and costs a quorum
     /// head-recovery round trip on the next touch, plus a snapshot on the way out if
     /// enough has accumulated (storage §9). Memory is abundant here and the round trip is
@@ -93,7 +93,7 @@ pub struct EntityConfig {
     /// numbers it is derived from. Set it well above the p99.9 commit latency you
     /// actually observe, never against a median (hw §3.7). The cost of setting it too
     /// low is not a slow write but a *false* one: every timeout is ambiguous (the
-    /// append MAY still commit later, storage §5), so it steps the activation down and
+    /// append can still commit later, storage §5), so it steps the activation down and
     /// forces a full rehydration, turning transient slowness into activation churn.
     pub quorum_timeout: Duration,
     /// How long a recovery read quorum waits before falling back to local state

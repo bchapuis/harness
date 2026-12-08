@@ -79,7 +79,7 @@ pub enum SandboxMode {
     Firecracker {
         /// The firecracker executable.
         binary: String,
-        /// The vmlinux kernel: a node-local VMM asset, not digest-covered;
+        /// The `vmlinux` kernel: a node-local VMM asset, not digest-covered;
         /// only the rootfs travels in the profile as `image`.
         kernel: String,
         /// The base rootfs (ext4, containing `/sbin/fc-agent`); digest-covered

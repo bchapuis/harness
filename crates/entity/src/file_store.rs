@@ -103,7 +103,7 @@
 //! an advisory `flock` on `LOCK` held for the store's lifetime, so a second
 //! [`open`](FileEntityStore::open) of the same directory fails by name instead of
 //! quietly interleaving appends into the first's segments. Within a process the
-//! [`factory`](FileEntityStore::factory) caches per node, so repeated hostings share
+//! [`factory`](FileEntityStore::factory) caches per node, so repeated uses share
 //! one instance and never contend for it. Each entity's mutations serialize on its own
 //! segment lock, so different entities persist concurrently; the shared fence sits
 //! behind its own short leaf lock.
@@ -175,7 +175,7 @@ const MAX_RECORD: u32 = 1 << 30;
 const DEFAULT_SEGMENT_CAPACITY: usize = 65536;
 
 /// A [`factory`](FileEntityStore::factory)'s open stores, keyed by the pair that names
-/// one store: the hosted entity type and the node. Two hostings of the same pair share
+/// one store: the hosted entity type and the node. Two uses of the same pair share
 /// an instance (the directory admits one writer); two types never do (storage §4.2).
 type StoreCache = Mutex<HashMap<(String, NodeId), Arc<FileEntityStore>>>;
 
@@ -367,7 +367,7 @@ impl FileEntityStore {
 
     /// An [`EntityStoreFactory`] rooted at `root`: each hosted entity type's records live
     /// in its own `root/<entity_type>/<node>/` directory. Caches per `(entity_type,
-    /// node)` so repeated hostings in one process share a single instance (single
+    /// node)` so repeated uses in one process share a single instance (single
     /// writer); a restart constructs a fresh factory and reopens from disk. Panics if a
     /// store cannot be opened: a replica without durable storage must not start (spec
     /// storage §3.2).
@@ -449,7 +449,7 @@ impl FileEntityStore {
     ///
     /// Every loaded segment holds an **open file descriptor** (a `Wal` owns its
     /// `File`), and a hibernating entity (§8) does not touch the store, so without
-    /// eviction a node accumulates one fd per distinct entity it has *ever* served: a
+    /// eviction a node accumulates one descriptor per distinct entity it has *ever* served: a
     /// hard ceiling at the process's descriptor limit, reached at an entity count far
     /// below anything else here is sized for, and with no back pressure before it.
     ///
@@ -624,8 +624,8 @@ impl FileEntityStore {
 /// Take the store directory's single-writer lock, held until the returned handle is
 /// dropped (the lock lives on the open file description, not the path).
 ///
-/// An advisory `flock` rather than a pid file, because the kernel drops it when the
-/// holder's process ends: a node that crashed mid-write must be openable by its
+/// An advisory `flock` rather than a PID file, because the kernel drops it when the
+/// holder's process ends: a node that crashed mid-write must not lock out its
 /// replacement. Being advisory, it stops another *`FileEntityStore`*, not a stray `rm`.
 #[cfg(unix)]
 fn acquire_lock(dir: &Path) -> io::Result<Option<fs::File>> {
@@ -2174,10 +2174,10 @@ mod tests {
         }
     }
 
-    /// The descriptor bound: serving unboundedly many distinct entities must not leave
-    /// unboundedly many segments (and so file descriptors) open.
+    /// The descriptor bound: serving any number of distinct entities must not leave
+    /// that many segments (and so file descriptors) open.
     ///
-    /// Without eviction a long-lived node holds one open fd per entity it has ever
+    /// Without eviction a long-lived node holds one open descriptor per entity it has ever
     /// touched: hibernation stops the entity's host, which never touches the store.
     #[test]
     fn the_loaded_segment_set_stays_bounded_across_many_entities() {
@@ -2239,7 +2239,7 @@ mod tests {
         );
         drop(live);
         drop(same);
-        // Once released it becomes evictable like any other, so holding one entry
+        // Once released it can be evicted like any other, so holding one entry
         // does not defeat the bound.
         for i in 50..120 {
             let entity = name(&format!("other-{i}"));

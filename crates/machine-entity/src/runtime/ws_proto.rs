@@ -136,7 +136,7 @@ mod tests {
     }
 
     /// A fake guest agent on a std thread: the muxer handshake, one header,
-    /// then the ws grammar of [`machine_proto`].
+    /// then the `ws` grammar of [`machine_proto`].
     fn spawn_fake(
         behavior: fn(&mut std::os::unix::net::UnixStream, &ChannelKind),
     ) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -174,7 +174,7 @@ mod tests {
         machine_proto::send_frame(stream, &frame.encode()).expect("send frame");
     }
 
-    /// The wire cap, the codec budget, and the ws facet's durable-tree cap
+    /// The wire cap, the codec budget, and the `ws` facet's durable-tree cap
     /// agree only by convention across crates; a drift would make a
     /// facet-legal workspace fail at the sync boundary, and the capture path
     /// degrades silently. This is the one crate that sees all three.
@@ -188,7 +188,7 @@ mod tests {
     async fn push_streams_chunks_and_reads_the_status() {
         let (_dir, sock) = spawn_fake(|stream, kind| {
             assert_eq!(*kind, ChannelKind::WsPush);
-            // Drain Data to Eof, then answer 0.
+            // Drain `Data` to `Eof`, then answer 0.
             let mut got = Vec::new();
             loop {
                 let body = machine_proto::recv_frame(stream, MAX_FRAME).expect("frame");

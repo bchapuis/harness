@@ -18,7 +18,7 @@
 //! exactly what the host appended (facets §4), so the always-on subscribe path
 //! imposes no `Clone` bound on an entity's `Event`. The sink ([`RecordSink`]) is
 //! the entity's **event projection**: it decodes facet-0 records to the typed
-//! `Event` and skips other facets' records, whose seqs appear as gaps the
+//! `Event` and skips other facets' records, whose `Seq`s appear as gaps the
 //! subscriber's seq-reconciliation already absorbs. The wire types stay inside
 //! the crate, so the facet envelope never reaches a caller.
 
@@ -56,7 +56,7 @@ const FOLLOW_PAGE: usize = 256;
 /// backfill is the liveness net that detects the move and re-subscribes (§7.3).
 const FOLLOW_RESYNC: Duration = Duration::from_secs(2);
 
-/// One pushed batch on the wire (spec §7.3): the seqs just committed, as opaque
+/// One pushed batch on the wire (spec §7.3): the `Seq`s just committed, as opaque
 /// tagged record bytes, beginning after `from`. The bytes are the records as
 /// the journal stores them (facets §4); [`RecordSink`] decodes the event-tagged
 /// ones and skips the rest.

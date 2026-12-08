@@ -128,14 +128,14 @@ pub trait Entity: Sized + Send + 'static {
     }
 
     /// Called once before the activation deactivates: idle eviction, handoff, or
-    /// a forced step-down (§8). Safe even when the journal is unwritable, because
+    /// a forced step-down (§8). Safe even when the journal cannot be written, because
     /// it cannot persist ([`EntityCtx`] exposes no `persist`); use it to release
     /// non-durable per-activation resources.
     fn on_deactivate(&mut self, _ctx: &EntityCtx<Self>) -> impl Future<Output = ()> + Send {
         async {}
     }
 
-    /// Whether the activation MAY idle-hibernate now (§8). Consulted only on idle
+    /// Whether the activation can idle-hibernate now (§8). Consulted only on idle
     /// eviction; a forced step-down (leadership move, quorum loss) is involuntary
     /// and ignores it. The default always permits hibernation. An entity with
     /// **autonomous** work that is not yet journaled (agent §7.1) overrides this
@@ -241,7 +241,7 @@ pub(crate) fn committed_prefix(
 /// real slots, the gateway's non-activating read (§7). A record that will not
 /// split is corruption: an error, never silently skipped.
 /// Consumes the page and strips each event's one-byte envelope in place, so
-/// the serial gateway pays a memmove per event, never a second allocation.
+/// the serial gateway pays a `memmove` per event, never a second allocation.
 pub(crate) fn events_in_page(
     page: Vec<(Seq, Vec<u8>)>,
 ) -> Result<Vec<(Seq, Vec<u8>)>, EntityJournalError> {
@@ -343,7 +343,7 @@ impl<G: Entity> EntityCtx<G> {
     }
 }
 
-/// Register `RunTyped<M>` on the host (spec §5.5): a free fn (no captured state)
+/// Register `RunTyped<M>` on the host (spec §5.5): a free function (no captured state)
 /// so it can be stored as a plain `fn` pointer in [`EntityRegistry`].
 fn register_run_typed<G, M>(registry: &mut HandlerRegistry<Host<G>>)
 where

@@ -9,7 +9,7 @@
 //! preserved across the restart (the entity analogue of the Raft WAL, storage §3.2). These
 //! tests inject a per-node store that outlives `net.restart`, commit, cold-restart
 //! the whole cluster, and assert each entity recovers its committed state from a
-//! quorum of the reloaded stores (**E14**). The healthy-path quorum behaviours
+//! quorum of the reloaded stores (**E14**). The healthy-path quorum behaviors
 //! (append visible on every replica, follower fenced, quorum loss → `Unavailable`)
 //! live in `tests/clustered_entities.rs` and `tests/partition_safety.rs`.
 

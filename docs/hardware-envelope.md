@@ -4,7 +4,7 @@
 
 ## 1. The machine
 
-**A rented dedicated server in a European datacenter**: bare metal, not a shared tenant slot or a hyperscaler VM.
+**A rented dedicated server in a European datacenter**: bare metal, not a shared tenant slot or a cloud VM.
 
 - **CPU.** AMD EPYC/Ryzen or Ampere Altra ARM: tens to low hundreds of physical cores. Cores are plentiful; the interconnect between them is scarce.
 - **Memory.** 128–256 GB DDR5, ECC: comparable to a node's whole durable footprint, not just its working set.
@@ -88,7 +88,7 @@ The decisions this envelope settled (no group commit, `sync_all` over `sync_data
 
 **A bound is not an optimization.** Bounded mailboxes, in-flight chunk limits, segment and cache capacities, maximum record and image sizes: each exists so an unlucky input cannot consume the machine. 128 GB changes what the number should be, never whether there is one.
 
-**The simulator does not run on this hardware.** Deterministic simulation (actor §11) runs production code on one logical thread over virtual time, so anything justified by real concurrency or real device behaviour stays behind a seam it can replace; that is why store I/O is a `BlockingIo` seam defaulting to inline.
+**The simulator does not run on this hardware.** Deterministic simulation (actor §11) runs production code on one logical thread over virtual time, so anything justified by real concurrency or real device behavior stays behind a seam it can replace; that is why store I/O is a `BlockingIo` seam defaulting to inline.
 
 **hw §3.8 is not an excuse.** "The model takes a second anyway" justifies the simpler design over the faster one, never one that is both slower *and* more complex. It says nothing about throughput: a node serving many sessions is bounded by aggregate work, not one session's patience.
 

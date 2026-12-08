@@ -5,8 +5,8 @@
 //! face of the docker suite in `native.rs`.
 //!
 //! Tests that boot a VM need Linux, `/dev/kvm`, and the assets
-//! `guest/fc-rootfs/build.sh` produces (vmlinux, rootfs.ext4, firecracker);
-//! they skip (eprintln + return) where any is missing, so macOS and KVM-less
+//! `guest/fc-rootfs/build.sh` produces (`vmlinux`, rootfs.ext4, firecracker);
+//! they skip (`eprintln!` + return) where any is missing, so macOS and KVM-less
 //! machines stay green. With `E2E_REQUIRE` set, a missing prerequisite
 //! panics instead: the CI job that exists to run this suite must not read a
 //! broken environment as a pass. Point `AGENT_FC_ASSETS` at an assets

@@ -1,0 +1,11 @@
+extends: existence
+message: "'%s' introduces a rationale: state the property the reason protects."
+level: suggestion
+ignorecase: true
+tokens:
+  - because
+  - so that
+  - in order to
+  - this is why
+  - which is why
+  - the reason (?:is|for|why)

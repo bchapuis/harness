@@ -5,7 +5,7 @@
 //!
 //! - **Policy-bound.** The machine's journaled [`EgressPolicy`] grants egress;
 //!   nothing is ambient. `Open` is the fresh machine's default.
-//! - **Attributable.** A per-machine tap device (named by the entity hash) NATs
+//! - **Attributable.** A per-machine tap device (named by the entity hash) routes by NAT
 //!   through the node, and per-chain counters attribute flows to the machine,
 //!   joining the attachment journal to answer *who was attached while this
 //!   machine reached what*.
@@ -205,7 +205,7 @@ pub(crate) fn guest_net(machine: &EntityName, pool_base: Ipv4Addr, index: u32) -
 /// The `ip=` kernel argument that brings the guest's `eth0` up before init via
 /// Linux IP autoconfiguration (`CONFIG_IP_PNP`), so the base image needs no
 /// DHCP client: `ip=<guest>::<gateway>:<netmask>::eth0:off`. Appended to the
-/// boot args when a machine boots with a NIC.
+/// boot arguments when a machine boots with a NIC.
 pub(crate) fn guest_ip_boot_arg(net: &GuestNet) -> String {
     format!("ip={}::{}:255.255.255.252::eth0:off", net.guest, net.host)
 }

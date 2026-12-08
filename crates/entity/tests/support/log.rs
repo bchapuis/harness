@@ -1,4 +1,4 @@
-//! An appendable log entity and the reference subscription reconciler.
+//! An append-only log entity and the reference subscription reconciler.
 //!
 //! Shared because two suites drive the same object and the same reconciliation
 //! rule: `subscription_faults.rs` scripts individual §10 fault cases against it,
@@ -32,7 +32,7 @@ use serde::Serialize;
 /// journal: the liveness net that detects a silent leader move.
 pub const RESYNC: Duration = Duration::from_millis(400);
 
-// --- An entity whose records are an appendable log, readable by seq -------------
+// --- An entity whose records are an append-only log, readable by seq ------------
 
 #[derive(Default)]
 pub struct LogEntity;

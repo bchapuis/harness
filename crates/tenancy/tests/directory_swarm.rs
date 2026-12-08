@@ -10,7 +10,7 @@
 //!
 //! The directory is an ordinary entity, so the guarantees it inherits are
 //! entity's: a `Record` that *acknowledges* is committed and survives failover
-//! (E14), the journal's seqs advance and never land twice on a slot (E3/E5), and
+//! (E14), the journal's `Seq`s advance and never land twice on a slot (E3/E5), and
 //! an entity is activated at most once per live node (E6). Those are what this
 //! sweep asserts, plus the actor safety core.
 //!

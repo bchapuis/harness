@@ -6,7 +6,7 @@
 //! against [`MachineAuthority::authorizes`] (M4). The attachment it journals
 //! names the authenticating key, not the client's word ([`principal`]). Two
 //! refusals stay distinguishable to the client: a key the policy does not
-//! authorize is an ordinary publickey failure, while a refusal by
+//! authorize is an ordinary `publickey` failure, while a refusal by
 //! [`MachineAuthority::attach`] (this node does not lead the machine, the
 //! machine is unreachable) also disconnects with the authority's reason, so
 //! an authorized user is told where to go rather than "permission denied".
@@ -73,7 +73,7 @@ where
     let attachment: Arc<std::sync::Mutex<Option<u64>>> = Arc::new(std::sync::Mutex::new(None));
     // The session handle exists only once `run_stream` returns, after the
     // handler has moved into the session, so it reaches the handler through a
-    // oneshot the handler awaits only when it has a refusal to deliver.
+    // `oneshot` the handler awaits only when it has a refusal to deliver.
     let (session_tx, session_rx) = oneshot::channel();
     let handler = FrontDoorHandler {
         machine: machine.clone(),
@@ -154,7 +154,7 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
             })?;
         let (mut reader, mut writer) = tokio::io::split(stream);
 
-        // host→guest: drain the frame queue to the backend. The mpsc receiver
+        // host→guest: drain the frame queue to the backend. The `mpsc` receiver
         // is the sole writer, so the write half needs no lock.
         let (tx, mut rx) = mpsc::channel::<Frame>(256);
         tokio::spawn(async move {
@@ -243,7 +243,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         user: &str,
         public_key: &PublicKey,
     ) -> Result<Auth, Self::Error> {
-        // Possession is proven by russh (the signature); the front door
+        // Possession is proven by `russh` (the signature); the front door
         // checks *membership* against the machine's journaled set (M4). No
         // key material enters the guest.
         if !self.authority.authorizes(&self.machine, public_key).await {
@@ -317,7 +317,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         // Accepted unfiltered: the key holder already has arbitrary exec on
-        // this machine, so an env variable grants nothing it lacks.
+        // this machine, so an environment variable grants nothing it lacks.
         self.env
             .push((variable_name.to_string(), variable_value.to_string()));
         let _ = session.channel_success(channel);

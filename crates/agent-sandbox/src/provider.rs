@@ -81,7 +81,7 @@ impl TierStats {
 }
 
 /// The tiered sandbox provider (sandbox spec §5): `Workspace` by capability
-/// handle, `Compute` by hermetic wasmtime guests, `Native` by an OCI
+/// handle, `Compute` by hermetic `wasmtime` guests, `Native` by an OCI
 /// container or a Firecracker microVM, and nothing else. The crate docs hold
 /// the offered set.
 pub struct TieredSandboxes {
@@ -157,8 +157,8 @@ impl TieredSandboxes {
     }
 
     /// Run the native tier through this container CLI binary (feature
-    /// `native`), usually `docker`. Podman's docker-compatible CLI and colima
-    /// answer to the same vocabulary. Naming one is what configures the
+    /// `native`), usually `docker`; any CLI that takes the same commands
+    /// works. Naming one is what configures the
     /// container realization: a provider that names neither a CLI here nor a
     /// Firecracker profile has no native realization, so it declares no
     /// `shell` and fails every `Native` call.
@@ -528,7 +528,7 @@ pub(crate) fn capped(bytes: &[u8]) -> String {
 /// the environment itself is gone, whatever the call reported.
 /// `EnvironmentLost` engages the agent runtime's reset protocol (drop the binding,
 /// journal `WorkspaceReset`). The loss outranks even an `Ok`: the open handle
-/// keeps a deleted directory's fd alive, so a call can "succeed" against it
+/// keeps a deleted directory's descriptor alive, so a call can "succeed" against it
 /// (an empty listing, a tar sync of nothing) while its effects have no
 /// durable home; an ambient stat of the path, not a handle read, is the
 /// only witness of the deletion.
@@ -624,8 +624,8 @@ impl Sandbox for TieredSandbox {
     fn release(&self) -> BoxFuture<'static, ()> {
         // Tear down every provisioned tier's environment (S5): the compute
         // engine drops here; the native container is removed (a no-op
-        // touching no tokio API when none was ever provisioned, so this
-        // future stays pollable outside a tokio runtime for workspace-only
+        // touching no `tokio` API when none was ever provisioned, so this
+        // future can still be polled outside a `tokio` runtime for workspace-only
         // sessions). The workspace directory is NOT removed: the caller owns
         // it, and its durable content survives the activation.
         #[cfg(feature = "compute")]

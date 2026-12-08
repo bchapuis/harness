@@ -12,7 +12,7 @@
 //!    ratchet quietly stops holding for that regression.
 //!
 //! This test scans the workspace's test sources for the two ways a sweep gets a
-//! name (a `Workload`/`ClusterWorkload` impl, and `scenario_sweep`'s literal),
+//! name (a `Workload`/`ClusterWorkload` `impl`, and `scenario_sweep`'s literal),
 //! and checks both properties. It is the same shape as the catalogue drift gate:
 //! a cheap source-level assertion standing in for a check the compiler cannot
 //! make across binary boundaries.
@@ -103,9 +103,9 @@ fn literals_in_block(src: &str, from: usize) -> Vec<String> {
 /// Sweep names defined in a source file, each with the line it appears on.
 ///
 /// Two shapes carry a name: a `name()` method inside a `Workload` or
-/// `ClusterWorkload` impl, and the first argument of `scenario_sweep`. Invariant
-/// impls also have `name()`, but those are violation labels rather than corpus
-/// keys, so only workload impls count.
+/// `ClusterWorkload` `impl`, and the first argument of `scenario_sweep`. Invariant
+/// `impl`s also have `name()`, but those are violation labels rather than corpus
+/// keys, so only workload `impl`s count.
 fn names_in(src: &str) -> Vec<(String, usize)> {
     let line_of = |byte: usize| src[..byte].matches('\n').count() + 1;
     let mut found = Vec::new();
@@ -114,7 +114,7 @@ fn names_in(src: &str) -> Vec<(String, usize)> {
         let mut at = 0;
         while let Some(hit) = src[at..].find(marker) {
             let start = at + hit;
-            // `name()` is the first method in these impls by convention; bound
+            // `name()` is the first method in these `impl`s by convention; bound
             // the search so a later impl's name is never attributed here.
             let window_end = (start + 800).min(src.len());
             if let Some(name_at) = src[start..window_end].find("fn name(") {

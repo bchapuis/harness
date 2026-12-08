@@ -31,7 +31,7 @@ pub enum EntityError {
     ///
     /// The outcome is **ambiguous**: a replica minority may already hold the
     /// record, and a later activation's quorum recovery can find it on a
-    /// majority and adopt it, so a command that reported `Unavailable` MAY
+    /// majority and adopt it, so a command that reported `Unavailable` can
     /// still become visible, at its own `Seq` slot, some time afterwards
     /// (storage §5, §3.1, §11). That is why the runtime never auto-retries it (§5.4)
     /// and why writes that must not double-apply carry the caller's own

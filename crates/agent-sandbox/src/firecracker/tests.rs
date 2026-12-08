@@ -1,5 +1,5 @@
 //! Protocol and sync tests that run without KVM, docker, or firecracker:
-//! a fake guest serves the module's wire protocol over a plain unix socket
+//! a fake guest serves the module's wire protocol over a plain Unix socket
 //! (including the muxer's `CONNECT` handshake, so the host-side client code
 //! path is byte-identical to production), and executes `/bin/sh` against a
 //! private "guest workspace" directory. Only the VMM lifecycle itself needs

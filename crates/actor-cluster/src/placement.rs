@@ -56,7 +56,7 @@ pub fn weight(tag: &[u8], key: &[u8]) -> u64 {
     mix64(fnv1a64(&[tag, key]))
 }
 
-/// The normative placement tag of a node (utilities spec §4.1): its uid as 8
+/// The normative placement tag of a node (utilities spec §4.1): its UID as 8
 /// little-endian bytes.
 pub fn node_tag(node: NodeId) -> [u8; 8] {
     node.uid().to_le_bytes()

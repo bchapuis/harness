@@ -20,7 +20,7 @@
 //!
 //! **Guarantee honesty (utilities spec §4.2 item 3):** at most one activation per
 //! *converged* view. While views diverge (a partition, detector lag) two
-//! nodes MAY each believe they are anchor and both run an instance; once views
+//! nodes can each believe they are anchor and both run an instance; once views
 //! converge the surplus manager stops its instance. The singleton is *not* a
 //! mutual-exclusion primitive; callers needing exclusivity must fence. Calls
 //! through a proxy during a handoff gap fail fast (`DeadLetter`, or

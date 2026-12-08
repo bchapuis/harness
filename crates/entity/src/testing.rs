@@ -140,7 +140,7 @@ impl Invariant for ActivationSingletonPerNode {
 /// The deterministic stand-in for a store that never acknowledges (an index whose
 /// registrations always fail, a replica permanently fenced) where a real store
 /// would need a fault injector to reach the same state. `StaticEntityStore::fenced()`
-/// is the common case: writes refused at an unreachably high term.
+/// is the common case: writes refused at a term too high to reach.
 pub struct StaticEntityStore {
     refusal: crate::store::StoreAck,
 }
@@ -151,7 +151,7 @@ impl StaticEntityStore {
         StaticEntityStore { refusal }
     }
 
-    /// A store fenced at an unreachably high term, so nothing hosted on it can
+    /// A store fenced at a term too high to reach, so nothing hosted on it can
     /// commit while reads still succeed: activation works and the failure surfaces
     /// where it does in production, at the commit.
     pub fn fenced() -> StaticEntityStore {

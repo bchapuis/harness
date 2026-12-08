@@ -15,7 +15,7 @@
 //!   reconciled balance is *exactly* the sum of acknowledged writes: the minority
 //!   attempts left no trace (`split_brain_partition_neither_forks_nor_loses`).
 //! - **E14 (no loss).** Every write the majority acknowledged survives the heal.
-//! - **§7 (relaxed reads).** The minority leader MAY serve a stale read but MUST
+//! - **§7 (relaxed reads).** The minority leader can serve a stale read but MUST
 //!   NOT commit: the documented read/write asymmetry, pinned as an executable
 //!   contract (`minority_leader_serves_stale_reads_but_never_commits`).
 //! - **Linearizability across partition+heal.** Concurrent clients on both sides,
@@ -289,7 +289,7 @@ fn split_brain_partition_neither_forks_nor_loses() {
 #[test]
 fn minority_leader_serves_stale_reads_but_never_commits() {
     // §7 is explicit that reads are read-your-leader (relaxed), not linearizable:
-    // an isolated minority leader, lacking a check-quorum lease today, MAY serve a
+    // an isolated minority leader, lacking a check-quorum lease today, can serve a
     // stale read until its activation stops, but it can commit NOTHING. This test
     // pins both halves as an executable contract, so the day a leader lease lands
     // (status §5) the read assertion is the regression that must flip.

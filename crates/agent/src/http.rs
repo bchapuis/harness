@@ -5,7 +5,7 @@
 //!
 //! An adapter crate owns its **protocol** ([`Protocol`]) and nothing else. The
 //! plumbing that is not protocol lives here, once: a deployment implements
-//! [`HttpPost`] over its HTTP stack of choice (hyper, reqwest, raw rustls) and
+//! [`HttpPost`] over its HTTP stack of choice (hyper, `reqwest`, raw `rustls`) and
 //! the same value serves every adapter; [`ProtocolModel`] holds the socket, the
 //! key, the seams, and the retry policy for all of them. Backoff and jitter
 //! draw from the injected [`Clock`] and [`Entropy`] (§3.1), never the

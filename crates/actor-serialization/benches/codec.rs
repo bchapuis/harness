@@ -76,10 +76,10 @@ fn decode_bench<T: Serialize + DeserializeOwned + Sync>(
     bencher.bench(|| decode::<T>(black_box(codec), black_box(&encoded)));
 }
 
-/// A payload that tells the codec it is bytes, rather than letting serde infer a
+/// A payload that tells the codec it is bytes, rather than letting `serde` infer a
 /// sequence that happens to hold them.
 ///
-/// The distinction is one `#[serde(with)]` and it changes which serde call the codec
+/// The distinction is one `#[`serde`(with)]` and it changes which `serde` call the codec
 /// sees: `serialize_bytes` and `deserialize_bytes` instead of the default sequence
 /// path's element-at-a-time loop. It changes nothing on the wire: under postcard a byte
 /// string and a `Vec<u8>` are the same varint length and the same payload, and under
@@ -135,7 +135,7 @@ fn bytes_postcard_decode_fast<const N: usize>(bencher: Bencher) {
 /// `serialize_bytes` emits the same array of decimal numbers, and the bytes on the wire
 /// are identical. It is ~2.5x faster anyway (139 MB/s to 343 MB/s at a mebibyte): what
 /// changes is not the output but the path to it, `collect_seq` over a `&[u8]` against
-/// the generic sequence loop serde uses for `Vec<u8>`.
+/// the generic sequence loop `serde` uses for `Vec<u8>`.
 #[divan::bench(consts = [1024, 65_536, 1_048_576])]
 fn bytes_json_fast<const N: usize>(bencher: Bencher) {
     encode_bench(bencher, &JsonCodec, &Bytes(vec![0x5a_u8; N]), N);

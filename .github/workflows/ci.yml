@@ -76,6 +76,37 @@ jobs:
       - name: Rustdoc (warnings are errors)
         run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps --document-private-items
 
+  # The prose gate: Vale over every Markdown file and every Rust comment, with
+  # the rules and the vocabulary in .vale.ini and .vale/styles. Only an error
+  # fails the job; warnings print as advice. The styles are committed, and
+  # `vale sync` fetches only the Rust grammar, from the same release as the
+  # binary. The version is pinned here and checked against the release's
+  # published digest.
+  prose:
+    name: prose (vale)
+    runs-on: ubuntu-latest
+    env:
+      VALE_VERSION: 3.29.0
+      VALE_SHA256: 00356ae1bacd1160aa415664f3ed0d34ce9ef5319c61d31123a97366ea1a2f64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install vale
+        run: |
+          curl -sSfL -o vale.tar.gz \
+            "https://github.com/vale-cli/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
+          echo "${VALE_SHA256}  vale.tar.gz" | sha256sum --check
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf vale.tar.gz -C "$HOME/.local/bin" vale
+          rm vale.tar.gz
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the Rust grammar
+        run: vale sync
+
+      - name: Vale (errors fail)
+        run: vale .
+
   # The guest-backed suites (sandbox spec §3.5, machine spec §2.1): boot real
   # guests. The microVM mechanism needs /dev/kvm: available on GitHub's
   # x86_64 Linux runners once the udev rule below widens the device's

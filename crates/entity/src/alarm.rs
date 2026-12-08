@@ -4,7 +4,7 @@
 //! the durable-step [`steps`](crate::steps) API.
 //!
 //! **Storage is a logical facet (facets §4).** An entity holds at most one pending
-//! alarm: the Durable Objects model (DO §5). Its due time is durable in the
+//! alarm: the Durable Objects model. Its due time is durable in the
 //! entity's own journal under the alarm tag, folded into a single `Option<Instant>`;
 //! that folded form is the **source of truth** for whether and when the entity
 //! fires. A handler arms or cancels it through [`EntityCtx::alarm`](crate::EntityCtx::alarm),
@@ -183,7 +183,7 @@ where
     }
 
     /// Arm the alarm to fire at `at`. A deadline already past fires on the next
-    /// runtime tick. Supersedes any pending alarm (one alarm per entity, DO §5).
+    /// runtime tick. Supersedes any pending alarm (one alarm per entity, facets §5.5).
     pub fn set_at(&self, at: Instant) {
         self.cell
             .with_stage::<Alarm, I, _>(|stage| stage.op = Some(AlarmOp::Set(at.as_nanos())));

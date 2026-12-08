@@ -2,7 +2,7 @@
 //!
 //! The workflow analogue of the core, entity, and agent catalogue: one table
 //! linking each invariant to the code that verifies it, guarded by the drift test
-//! in `conformance_catalogue.rs`. `invariant: n` reads as "Wn".
+//! in `conformance_catalogue.rs`. `invariant: n` reads as `Wn`.
 //!
 //! `SimTest` pointers name files under this crate's `tests/` directory. The
 //! `Checker` entries name `workflow-cycle`, the one continuous checker this crate

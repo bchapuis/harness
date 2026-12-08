@@ -1,0 +1,8 @@
+extends: existence
+message: "'%s': write the contraction out."
+level: warning
+ignorecase: true
+tokens:
+  - "[a-z]+n't"
+  - "(?:it|that|there|here|what|who|let)'s"
+  - "[a-z]+'(?:re|ve|ll)"

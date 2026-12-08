@@ -1,0 +1,16 @@
+extends: existence
+message: "'%s' hedges or intensifies: cut it, or say how much."
+level: suggestion
+ignorecase: true
+tokens:
+  - very
+  - really
+  - quite
+  - somewhat
+  - simply
+  - basically
+  - essentially
+  - obviously
+  - clearly
+  - of course
+  - arguably

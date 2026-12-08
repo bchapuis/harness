@@ -30,7 +30,7 @@ use crate::session::Entry;
 pub struct ModelParams {
     /// The provider-side model identifier.
     pub model: String,
-    /// The per-call output ceiling. A kind's value is the unclamped ceiling;
+    /// The per-call output ceiling. A kind's value is the ceiling before clamping;
     /// in a [`ModelRequest`] it is already clamped to the run's remaining
     /// budget (§9.1 item 2).
     pub max_tokens: u64,

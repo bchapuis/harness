@@ -69,7 +69,7 @@ struct Slot {
 /// is pure (no clock, no I/O), so live commit and replay agree (**E2**).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change {
-    /// The entity's alarm is pending for this deadline (ns), as of this journal head.
+    /// The entity's alarm is pending for this deadline (nanoseconds), as of this journal head.
     Set(EntityName, u64, u64),
     /// The entity has no pending alarm (cleared at this journal head).
     Cleared(EntityName),

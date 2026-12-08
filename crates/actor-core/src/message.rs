@@ -4,7 +4,7 @@ use actor_serialization::SerializationRequirement;
 
 /// The stable wire identity of a message type, and its dispatch key (spec §7).
 ///
-/// Author-controlled and stable across recompiles and renames. An explicit
+/// Author-controlled and stable across recompilation and renames. An explicit
 /// string such as `"myapp.Greet"` is RECOMMENDED; a breaking shape change should
 /// become a new message type with a new manifest, not a silent redefinition.
 ///

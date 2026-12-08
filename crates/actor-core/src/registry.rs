@@ -82,7 +82,7 @@ impl<A: Actor> HandlerRegistry<A> {
     /// value its own node synthesizes from a `Terminated` frame (spec §10), so
     /// listing it here would let any peer inject a termination into the
     /// watcher from raw bytes (spec §14). The request is ignored rather than
-    /// refused so a registration derived from every `Handler<M>` impl stays
+    /// refused so a registration derived from every `Handler<M>` `impl` stays
     /// valid (spec §7).
     pub fn accept<M>(&mut self)
     where

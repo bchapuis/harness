@@ -1,10 +1,9 @@
 //! The markdown the specifications are written in, read one way for every gate.
 //!
 //! Each gate needs a little of it: where a section starts and how deep its heading
-//! sits, which lines a code fence holds, what number a list item carries, what a
-//! `§` names, and an excerpt to quote when something fails. Two gates reading a
-//! heading differently would disagree about where a section ends, so the reading
-//! lives here once.
+//! sits, which lines a code fence holds, what a `§` names, and an excerpt to
+//! quote when something fails. Two gates reading a heading differently would
+//! disagree about where a section ends, so the reading lives here once.
 
 /// Where a line sits relative to fenced code blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,16 +96,6 @@ pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
     number
         .starts_with(|c: char| c.is_ascii_digit())
         .then_some((depth, number))
-}
-
-/// `3. **Storage colocated with compute…**` → `(3, "**Storage…")`: a top-level
-/// ordered item's number and the text after it. Indented items belong to a
-/// nested list and are not top-level.
-pub(crate) fn list_item(line: &str) -> Option<(u32, &str)> {
-    let end = line
-        .find(|c: char| !c.is_ascii_digit())
-        .filter(|&e| e > 0 && line[e..].starts_with(". "))?;
-    Some((line[..end].parse().ok()?, &line[end + 2..]))
 }
 
 /// The dotted number opening `text`, as a `§` or a heading writes it: `7.12.`

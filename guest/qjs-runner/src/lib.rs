@@ -13,7 +13,7 @@
 //! itself reads no clock and no entropy beyond `harness.seed()`.
 //!
 //! Note: this crate is built only by `build.sh` against the wasm toolchain;
-//! the main `cargo` workspace never compiles it. The rquickjs API calls below
+//! the main `cargo` workspace never compiles it. The `rquickjs` API calls below
 //! are pinned to the version in Cargo.toml and may need a touch-up on a major
 //! upgrade: the imports-allowlist and S2 tests in `agent-sandbox` are the
 //! backstop.

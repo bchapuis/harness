@@ -26,7 +26,7 @@ A **clustered system** conforms by meeting the actor system's class (actor §1.2
 - **Authority stamp:** the totally ordered stamp a mode's single logical writer attaches to its decisions: the registry's revision, or the consensus log's commit index.
 - **Control plane** (or **mode**): who holds the authoritative member set, how members learn it, and who may declare a member down. There are four: static, registry-based, leader-based, and gossip-based (§5.4).
 - **Down authority:** the role a mode allows to declare a member down. The **downing policy** is the rule it applies to an unreachable member: **conservative** never downs automatically; **timeout** downs a member unreachable for a configured time.
-- **Detector:** the SWIM-style failure detector that maintains each member's reachability (§6).
+- **Detector:** the failure detector that maintains each member's reachability (§6).
 - **Consensus group:** an independent Raft instance with its own log, leadership, and terms. **Voters** elect leaders and form quorums; **learners** replicate without voting. The **control group** carries membership in leader-based mode.
 
 ## 3. Seams
@@ -207,7 +207,7 @@ Membership is fixed at deployment: every node reads the full topology from confi
 
 The member set lives in an external registry (a platform API, a database, a coordination service) the cluster reads but does not operate. An operator or platform mutates it; every member syncs its state into the local view, through the registry client only (§3.3).
 
-1. **Revisions.** The registry MUST expose a monotonic revision that totally orders its states; each applied entry carries it as its authority stamp (§5.2), so members converge whatever their sync order. Members MAY also gossip stamped entries, as an accelerant, never a second authority.
+1. **Revisions.** The registry MUST expose a monotonic revision that totally orders its states; each applied entry carries it as its authority stamp (§5.2), so members converge whatever their sync order. A stamped entry a member learns from a peer merges by its stamp (§5.2), never as a second authority.
 2. **Join:** a node is admitted by appearing in the registry (registered by the platform or by itself); members mark it up at that revision. Joining is unused.
 3. **Leave:** whoever registered the node removes its entry, and the removal's revision finalizes down and runs the node-down consequences (§7).
 4. **Down:** only a registry mutation declares down. A node that stops answering becomes unreachable, reversibly, and stays a member until its entry is removed.
@@ -224,8 +224,8 @@ The member set is a replicated log: an elected leader serializes every change an
 2. **Voters.** A configured subset of members are voters; only they elect leaders and form quorums. The founding voter set MUST be identical on every node. Voters MUST persist their Raft state (§3.4) and MUST keep stable identities across restarts. Voter-set changes are committed configuration entries. A voter declared down MUST be removed from the voter set by a committed change.
 
    **Failed persistence:** a voter whose store reports a failed write (§3.4) MUST stop voting, permanently: it steps down, grants no vote, starts no election, acknowledges no append, and MUST NOT resume on a later success. It SHOULD stay reachable and refuse explicitly, SHOULD expose its condition, and SHOULD NOT be expressed as a panic unless the panic halts the whole node.
-3. **Dissemination.** Voters learn state from log replication. Non-voting members MAY replicate the log as learners or receive committed state by gossip stamped with the commit index; by the merge rule both converge.
-4. **Downing.** The detector feeds the leader: on a confirmed unreachable, the leader MAY commit down under the downing policy. Downing is thus quorum-gated, and a minority partition never evicts the majority. Consensus heartbeats are internal to the group, not member reachability.
+3. **Dissemination.** Voters learn state from log replication. Non-voting members receive committed state by gossip stamped with the commit index; by the merge rule they converge.
+4. **Downing.** The detector feeds the leader: on a confirmed unreachable, the leader MUST commit down when the downing policy calls for it, and MUST NOT otherwise. Downing is thus quorum-gated, and a minority partition never evicts the majority. Consensus heartbeats are internal to the group, not member reachability.
 5. **Quorum loss** pauses the control plane only; members keep exchanging actor traffic on the last committed view.
 6. **Beyond membership.** Further groups serve other control-plane decisions through §3.5. This specification defines only the membership entries.
 7. **Transport.** Consensus traffic rides the ordinary associations, in the consensus frames of §9.1.
@@ -243,13 +243,13 @@ Membership spreads peer to peer through the detector's probes and anti-entropy g
 
 ## 6. Failure detection
 
-Every mode but static runs the detector on each node; static MAY enable it (§5.4.1). It maintains reachability (§5.1) identically wherever it runs; only its authority over down differs by mode (§5.4).
+Every mode but static runs the detector on each node; static can enable it (§5.4.1). It maintains reachability (§5.1) identically wherever it runs; only its authority over down differs by mode (§5.4).
 
 1. **Direct probing.** Every `T_probe`, a node probes one member, chosen through the entropy source, with a `Ping`; a probed node MUST answer with an `Ack` carrying its incarnation.
-2. **Indirect probing.** On a missed `Ack` within `T_rtt`, the prober SHOULD ask `k` other members to probe the target (`PingReq`); a helper that hears the target's `Ack` MUST relay an `IndirectAck` carrying the target's incarnation.
-3. **Suspicion.** Only when the direct and the indirect probes both fail does the prober mark the target suspect, at its incarnation.
+2. **Indirect probing.** On a missed `Ack` within `T_rtt`, the probing member SHOULD ask `k` other members to probe the target (`PingReq`); a helper that hears the target's `Ack` MUST relay an `IndirectAck` carrying the target's incarnation.
+3. **Suspicion.** Only when the direct and the indirect probes both fail does the probing member mark the target suspect, at its incarnation.
 4. **Refutation.** A node that sees itself suspected MUST increment its incarnation and disseminate the override, clearing the suspicion cluster-wide.
-5. **Confirmation.** A suspicion unrefuted for `T_suspect` becomes unreachable; the mode's down authority then MAY move the member to down.
+5. **Confirmation.** A suspicion not refuted within `T_suspect` becomes unreachable; the mode's down authority then moves the member to down as its downing policy directs (§5.4).
 6. **Piggybacking.** Membership and suspicion updates SHOULD ride on the probes.
 
 `T_probe`, `T_rtt`, `k`, and `T_suspect` MUST be configurable; `T_suspect` SHOULD grow with cluster size.
@@ -303,5 +303,5 @@ The actor catalogue (actor §13) holds these rows, defined in this specification
 1. **Transport security.** Associations SHOULD support mutual TLS, and node identity SHOULD bind to a verified certificate.
 2. **Authentication.** The handshake SHOULD authenticate the peer and MAY enforce an allowlist of node identities. A **cluster secret** checked in the handshake prevents accidental association across clusters; it travels in the handshake, so on an unencrypted association anyone who sees one handshake can join. It guards against accident, not an on-path adversary.
 3. **Encryption is a stated choice.** A deployment's configuration MUST make a plaintext association an explicit choice, never the result of omitting TLS material. Plaintext suits loopback, tests, and a network the operator controls end to end.
-4. **Authorization.** A system MAY gate delivery per peer, recipient, and manifest through an authorizer (§3.6).
+4. **Authorization.** A system can gate delivery per peer, recipient, and manifest through an authorizer (§3.6).
 5. **Hostile frames.** Version refusal precedes authentication, and a malformed or oversized frame tears down its association, not the node (§4).

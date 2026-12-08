@@ -23,7 +23,7 @@
 //! which is `Some(index)` to the host plus the driver loop.
 //!
 //! **What is asserted is the relationship, not a rate.** Frame loss makes any
-//! given `ask` failable in both arms, so "the alarm arm committed less often" is
+//! given `ask` liable to fail in both arms, so "the alarm arm committed less often" is
 //! not a defect and a threshold on it would be a flake. The defect described was
 //! categorical, so that is what this checks: the alarm arm commits nothing while
 //! the plain arm commits.

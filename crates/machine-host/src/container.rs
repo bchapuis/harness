@@ -18,7 +18,7 @@
 //!   half is `guest/machine-docker/init.sh`; `--privileged` is what `losetup`
 //!   and `mount` cost, and the reason this mechanism is a development one.
 //!
-//! Reaching an agent inside differs from vsock: a unix socket the guest creates
+//! Reaching an agent inside differs from vsock: a Unix socket the guest creates
 //! is not one the host can dial (on macOS the container sits inside a VM of its
 //! own), so [`MachineGuest::connect`] relays through `docker exec` and `socat`, then
 //! speaks the same muxer handshake Firecracker performs host-side. One agent
@@ -85,8 +85,8 @@ pub struct ContainerHost {
 }
 
 impl ContainerHost {
-    /// `cli` is the container CLI (`docker`; podman's compatible CLI and colima
-    /// answer to the same vocabulary). `prefix` names this consumer's containers.
+    /// `cli` is the container CLI (`docker`, or any CLI that takes the same
+    /// commands). `prefix` names this consumer's containers.
     pub fn new(cli: impl Into<String>, prefix: impl Into<String>) -> ContainerHost {
         ContainerHost {
             cli: cli.into(),
@@ -735,7 +735,7 @@ mod tests {
         assert!(joined.ends_with("--entrypoint sleep img 9"), "{joined}");
     }
 
-    /// Sizing floors: a spec must never ask docker for zero cpus or a memory
+    /// Sizing floors: a spec must never ask docker for zero CPUs or a memory
     /// limit below what it accepts.
     #[test]
     fn sizing_has_floors() {

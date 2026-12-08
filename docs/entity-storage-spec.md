@@ -129,7 +129,7 @@ The store's side:
 
 - **Durable on return:** a call's effect has happened when it returns, and a store MUST acknowledge a write (`Stored`) only once it is durable.
 - **The fence:** a store stamps each record with its write's term and MUST refuse any record or snapshot write, except a `Transfer`, stamped below its fence for the shard (`Fenced`, carrying the fence).
-- **Recovery reads fence:** `prepare` MUST record its promise not to accept a lower term before returning the replica's slots and snapshot, and answers `Fenced` if its fence is higher. `read` does not fence and MAY include records not yet stable, which a caller MUST NOT count toward a quorum.
+- **Recovery reads fence:** `prepare` MUST record its promise not to accept a lower term before returning the replica's slots and snapshot, and answers `Fenced` if its fence is higher. `read` does not fence and can include records not yet stable, which a caller MUST NOT count toward a quorum.
 - **Write kinds:** an `Append` MUST be refused as `Stale` when `after` is below the base or a target slot holds anything but a re-delivery of the same append (same term and bytes). A `Repair` fills slots by highest term and never reports `Stale`. A caller MUST NOT use a `Transfer` outside a split or merge transfer (§8). No kind overwrites a slot holding an equal or higher term.
 - **Term-bounded rollback:** `truncate` MUST drop only records past `after` whose term is at most `term` (§5).
 - **The append bound:** `seal_range` MUST durably and monotonically refuse every `Append` whose name hash is at or above the bound, at any term (`Sealed`), while admitting repairs and transfers. `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge.
@@ -157,16 +157,16 @@ A boundary between a shard's leader (the sender) and each replica's store (the r
 | `entity.ListBlobs` | `blob_ids` | the blob ids |
 
 - Both ends MUST use these manifests. A replica MUST answer each message by running the named call and replying with its outcome, so it acknowledges exactly what its store made durable.
-- A message with no reply counts as no acknowledgement and as possibly applied: a timed-out message MAY still land.
+- A message with no reply counts as no acknowledgement and as possibly applied: a timed-out message can still land.
 - The leader's own replica, reached locally, counts toward a quorum like any other.
-- A leader MAY act on a quorum before every reply arrives, but MUST still await each message it sent to its reply or failure (actor §8.1).
+- A leader can act on a quorum before every reply arrives (§5), but MUST still await each message it sent to its reply or failure (actor §8.1).
 
 ### 3.4 Blocking I/O
 
 A plug point deciding where a node's blocking store writes run, one provider for every type the node hosts (entity §3.2). Its one operation, `submit`, takes a job (one store call) and returns `true` if the job will run, `false` only if it never will.
 
 - **Off the consensus path:** a store write that blocks on a device MUST NOT run on a task that drives the node's consensus heartbeats or quorum waits. A deployment whose store writes to a device SHOULD supply a provider that runs jobs on threads of its own.
-- **Writes are submitted:** every store write (record and snapshot writes, `prepare`, rollbacks, seals, range and shard removals, blob puts and reclamation) MUST be submitted to the provider, and its caller MUST await the result before proceeding. Reads MAY run on the calling task.
+- **Writes are submitted:** every store write (record and snapshot writes, `prepare`, rollbacks, seals, range and shard removals, blob puts and reclamation) MUST be submitted to the provider, and its caller MUST await the result before proceeding. Reads run on the calling task.
 - **Where, not when:** the provider decides only where a job runs: it orders no jobs and leaves the order of fence check, apply, and acknowledgement inside a store call unchanged.
 - Under the deterministic profile (actor §11) the provider runs each job on the calling task.
 
@@ -194,7 +194,7 @@ No entity write or activation writes to any consensus group (**E9**), and activa
 
 The leader, its shard's single writer (§6.1), assigns each record the next sequence number with no agreement round. On the quorum tier the journal sends the batch to the replica set and reports it committed once a write quorum has stored it (joint during a migration, §7). An entity's records are totally ordered among themselves and unordered against other entities': entities sharing a shard share its leader and replicas, not a serialization point, and append concurrently, each on its own quorum.
 
-**Idempotent by position:** an unavailable append (§3.1), such as one not acknowledged within the quorum deadline (§11), MAY still commit later, at its own sequence numbers. It never applies twice: the host neither retries an append nor folds anything but a contiguous commit (entity §6), and recovery (§6.2) finds each record at its one sequence number. A record's sequence number is its identity; no de-duplication token exists.
+**Idempotent by position:** an unavailable append (§3.1), such as one not acknowledged within the quorum deadline (§11), can still commit later, at its own sequence numbers. It never applies twice: the host neither retries an append nor folds anything but a contiguous commit (entity §6), and recovery (§6.2) finds each record at its one sequence number. A record's sequence number is its identity; no de-duplication token exists.
 
 **The rollback is term-bounded:** on any append outcome but committed, the leader MUST roll back its own replica's copy of the batch, and MUST drop only records written at or below the appending term: records a newer term wrote above the same head survive (**E14**).
 
@@ -214,8 +214,8 @@ Leadership is a quorum fact, never a clock reading: a leader that pauses and wak
 
 Before a leader serves an entity under its term, it MUST recover the entity's head through the journal's head operation (§3.1):
 
-- **A head recovered under a confirmed quorum MUST contain every record any earlier term reported committed, at its original sequence number and bytes** (**E14**), and MUST be durable on a write quorum under the recovering term before the first append. Where replicas disagree at a position, the higher term wins: a partitioned replica MAY hold a stale-term record at a position a higher term later took.
-- **Short of a confirmed quorum** within the recovery deadline (§11), the leader MAY adopt the merged view of the replies it has, without write-back. That view MAY be stale and MUST NOT be able to commit a write: every append still needs a write quorum, and an up-to-date replica refuses an append onto a position it holds differently or below its base (§3.2).
+- **A head recovered under a confirmed quorum MUST contain every record any earlier term reported committed, at its original sequence number and bytes** (**E14**), and MUST be durable on a write quorum under the recovering term before the first append. Where replicas disagree at a position, the higher term wins: a partitioned replica can hold a stale-term record at a position a higher term later took.
+- **Short of a confirmed quorum** within the recovery deadline (§11), the leader adopts the merged view of the replies it has, without write-back. That view can be stale and MUST NOT be able to commit a write: every append still needs a write quorum, and an up-to-date replica refuses an append onto a position it holds differently or below its base (§3.2).
 - Recovery MUST fail as unavailable while the shard is electing, when a store has fenced the node behind a higher term, when the local store has failed (§11), and when a confirmed recovery's write-back reaches no quorum.
 - A split or merge transfer (§8) and a migration catch-up (§7) MUST use a confirmed quorum, never the fallback.
 
@@ -261,7 +261,7 @@ A split or merge is requested through the entity API (entity §3.2); a deploymen
 
 ### 9.1 Snapshots and rehydration
 
-After a commit the host MAY save a snapshot at the head, on the deployment's snapshot trigger. Only the shard's leader saves snapshots, one trigger governs every snapshot, the idle one included (entity §8), and on the quorum tier a snapshot goes to every replica.
+After a commit the host saves a snapshot at the head when the deployment's snapshot trigger calls for one. Only the shard's leader saves snapshots, one trigger governs every snapshot, the idle one included (entity §8), and on the quorum tier a snapshot goes to every replica.
 
 **Rehydration:** before reading an entity's head a leader MUST pass the recovery barrier (§6.2), then reads the snapshot the barrier selected and replays the later records, up to the recovered head, through the entity's fold (entity §4.1) and the facets' folds (facets §4.1). The head comes only from journal and snapshot returns (**E3**), so an entity evicted on idle re-activates with identical state (**E12**).
 
@@ -269,7 +269,7 @@ After a commit the host MAY save a snapshot at the head, on the deployment's sna
 
 ### 9.2 Compaction
 
-Storing a snapshot MAY drop the records it subsumes and advance the entity's base. Every load page MUST report the base, and every event read carries it to its caller (entity §7.2). A snapshot is taken only at a committed head, and a replica MUST drop a prefix only if it holds a snapshot covering it, so any recovery quorum finds every committed record or a snapshot subsuming it (**E14**). A replica MAY therefore compact before the snapshot is durable on a quorum. Each entity compacts independently.
+Storing a snapshot can drop the records it subsumes and advance the entity's base. Every load page MUST report the base, and every event read carries it to its caller (entity §7.2). A snapshot is taken only at a committed head, and a replica MUST drop a prefix only if it holds a snapshot covering it, so any recovery quorum finds every committed record or a snapshot subsuming it (**E14**). A replica can therefore compact before the snapshot is durable on a quorum. Each entity compacts independently.
 
 ---
 
@@ -294,7 +294,7 @@ A failure's blast radius is the shard.
 
 **Quorum loss is unavailability, not a fork** (**E11**). A shard that cannot reach a quorum commits nothing: an append is unavailable and the activation steps down (entity §6). A minority cannot commit (§6.1), so the shard never forks, and only its entities are affected. Reads stay read-your-leader (entity §7.1).
 
-**Deadlines:** a deployment chooses a **quorum deadline**, bounding an append, a snapshot, a blob put, and every other replica-protocol message outside recovery, and a **recovery deadline**, bounding a recovery's fenced reads and its write-back. A quorum-deadline expiry on a write is ambiguous: the write MAY still commit (§5). A recovery-deadline expiry leaves no caller's write in doubt: a replica that has not replied counts toward no quorum, so the recovery adopts the fallback view or fails as unavailable as §6.2 prescribes, and a write-back that lands late re-writes only records the recovered view already held.
+**Deadlines:** a deployment chooses a **quorum deadline**, bounding an append, a snapshot, a blob put, and every other replica-protocol message outside recovery, and a **recovery deadline**, bounding a recovery's fenced reads and its write-back. A quorum-deadline expiry on a write is ambiguous: the write can still commit (§5). A recovery-deadline expiry leaves no caller's write in doubt: a replica that has not replied counts toward no quorum, so the recovery adopts the fallback view or fails as unavailable as §6.2 prescribes, and a write-back that lands late re-writes only records the recovered view already held.
 
 ---
 

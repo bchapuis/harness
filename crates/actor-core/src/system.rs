@@ -37,7 +37,7 @@ use crate::runtime::Entropy;
 use crate::runtime::Instant;
 use crate::runtime::Spawner;
 
-/// The runtime an actor runs on (spec §3.3). A cloneable handle: cloning shares
+/// The runtime an actor runs on (spec §3.3). A `Clone` handle: cloning shares
 /// the same underlying system.
 ///
 /// One trait with two faces (spec §3.3). A layer above calls the consumer face:

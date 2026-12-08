@@ -210,7 +210,7 @@ pub fn checksum(bytes: &[u8]) -> u64 {
 
 /// Make a directory entry durable (a freshly created or renamed file). File *data* is
 /// covered by the file's own `sync_all`; the directory entry needs its own fsync on
-/// unix for the creation/rename to survive a crash. Elsewhere (Windows) directories
+/// Unix for the creation/rename to survive a crash. Elsewhere (Windows) directories
 /// cannot be opened for sync and the rename itself is the durability point.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -238,7 +238,7 @@ static REPLACE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// fails with `ENOENT`. Callers that treat an I/O error as unrecoverable (the entity
 /// store poisons itself) turn that into a node that has stopped accepting writes.
 ///
-/// The pid is in the name because uniqueness has to hold across processes too: two
+/// The PID is in the name because uniqueness has to hold across processes too: two
 /// nodes sharing a data directory is a misconfiguration, but it should not be one that
 /// silently tears a file.
 ///
@@ -727,7 +727,7 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     /// Frame `records` into one buffer, append them, and fsync once: the batch append
     /// (its latency is one fsync, not one per record). A no-op for an empty slice.
     ///
-    /// The fsync is `sync_all`, not `sync_data`. On Linux the two are fsync and fdatasync
+    /// The fsync is `sync_all`, not `sync_data`. On Linux the two are fsync and `fdatasync`
     /// and the latter is the tighter fit, but they do not mean the same thing everywhere:
     /// on macOS only `sync_all` is `F_FULLFSYNC`, which flushes the drive's own write
     /// cache. Taking the cheaper one would make "durable before the call returns" weaker

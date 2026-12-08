@@ -331,7 +331,7 @@ mod tests {
         out
     }
 
-    /// Serve one canned response on a fresh loopback port and return its base url.
+    /// Serve one canned response on a fresh loopback port and return its base URL.
     async fn serve(response: Vec<u8>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");

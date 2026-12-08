@@ -2,7 +2,7 @@
 //! function of it (workflow spec §4.1, W1).
 //!
 //! This is the agent runtime's [`Workflow::pending`](workflow::Workflow::pending),
-//! and [`Agent`](crate::agent::Agent)'s impl is one call to [`desired`]. Every
+//! and [`Agent`](crate::agent::Agent)'s `impl` is one call to [`desired`]. Every
 //! effect it returns is **complete**: a launch takes the description as it
 //! stands and adds only the seams (the model, the sandbox handle, the child
 //! directory), because [`perform`](workflow::Workflow::perform) is handed no
@@ -12,8 +12,8 @@
 //! and a malformed input are decidable from the kind and the journal, so they
 //! are *work* whose performance is synthesizing an outcome (§5.2). A delegation
 //! whose `ChildRun` is not yet journaled, by contrast, is **omitted**:
-//! `child.is_none()` is fold state too, and a set that offered an unlaunchable
-//! member would ask the engine to honor a gate it cannot see. The record comes
+//! `child.is_none()` is fold state too, and a set that offered a member it cannot
+//! launch would ask the engine to honor a gate it cannot see. The record comes
 //! first and the effect appears behind it (§8.1).
 //!
 //! What stays outside is the activation's environment (a held tier, a bound
@@ -178,7 +178,7 @@ pub fn desired(
     // The lineage root a delegation carries (§8.1). `SessionCreated` is journaled
     // with the very first turn, so a live run always has one; a delegation
     // without it is unreachable rather than defaulted, and drops out of the set
-    // the way any unlaunchable member does.
+    // the way any member that cannot launch does.
     let root = state.created.as_ref().map(|c| c.root.clone());
     set.extend(live.pending.iter().filter_map(|(call, pending)| {
         // Each member carries its recovery policy (workflow §4.1, agent §5.4):

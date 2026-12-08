@@ -174,7 +174,7 @@ impl Message for PutBlob {
 
 /// Fetch one blob's bytes from a replica, or `None` if it does not hold it:
 /// [`EntityStore::get_blob`](crate::store::EntityStore::get_blob) on a peer. The
-/// caller verifies the bytes against the id (B1), so a misdelivery is detectable.
+/// caller verifies the bytes against the id (B1), so a wrong delivery is detectable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetBlob {
     pub shard: u32,

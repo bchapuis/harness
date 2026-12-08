@@ -9,7 +9,7 @@
 //!   Gated on the `sql` feature, like both suites that use it.
 //! - [`exercised`]: coverage accounting for hibernation and process restarts,
 //!   shared by every `*_swarm.rs` with a hibernating variant.
-//! - [`log`]: the appendable `LogEntity` and the reference subscription
+//! - [`log`]: the append-only `LogEntity` and the reference subscription
 //!   reconciler, shared by `subscription_faults.rs` (scripted §10 cases) and
 //!   `subscription_swarm.rs` (the same object under the nemesis).
 //! - [`timer`]: the alarm-bearing `Timer`, generic over the hosting system, so

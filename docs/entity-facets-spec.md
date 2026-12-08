@@ -94,7 +94,7 @@ Between a consumer and the host.
 
 A logical facet's fold is pure (**F1**, generalizing **E2**) and runs only after the batch commits (**E1**); a physical facet's deltas apply byte-deterministically (**F1**).
 
-**The physical discipline:** a physical facet's local form MAY run ahead of committed state only until the decision's outcome (for the disk facet, the one declared departure, until the next capture, §5.4). On any outcome but a commit the host MUST discard it before the entity serves again, and the next activation rebuilds it from the composite snapshot plus committed records (**E20**).
+**The physical discipline:** a physical facet's local form can run ahead of committed state, only until the decision's outcome (for the disk facet, the one declared departure, until the next capture, §5.4). On any outcome but a commit the host MUST discard it before the entity serves again, and the next activation rebuilds it from the composite snapshot plus committed records (**E20**).
 
 ### 4.3 Staging
 
@@ -133,7 +133,7 @@ Consumers: the agent's sandbox (agent §5.3) and the machine's guest (machine §
 
 ### 5.2 KV (logical)
 
-An ordered map from string keys to byte values; keys order bytewise.
+An ordered map from string keys to byte values; keys are ordered by their bytes.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -216,7 +216,7 @@ Durable memoization for the step, sleep, and retry pattern. A **step** is one ex
 The root set is empty. The **launch guard**, never journaled, records the steps this activation has launched: it claims a step (true only the first time), tests a claim, tests that no claim is held, and forgets every claim.
 
 - **Step ids.** A step id is the consumer's stable call-site ordinal: a step MUST get the same id on every re-drive and replay.
-- **The memo is write-once.** Because the launch guard is per activation, a re-activation MAY re-launch a step whose result has not committed. The first committed result MUST win; every later completion of that step commits nothing.
+- **The memo is write-once.** Because the launch guard is per activation, a re-activation can re-launch a step whose result has not committed. The first committed result MUST win; every later completion of that step commits nothing.
 - **Sleep and retry.** A sleep is a step whose effect is an alarm (§5.5); a retry re-launches after an alarm-backed backoff.
 - **No double memo.** An entity whose step results are already its events MUST NOT memoize them again; it uses only the launch guard. The workflow layer generalizes launching, guarding, and recovering orphaned effects above the entity (workflow §4.3).
 

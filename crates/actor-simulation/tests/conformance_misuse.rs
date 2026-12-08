@@ -1,5 +1,5 @@
 //! Conformance: API-misuse semantics. Spec-defined or sensible behavior when an
-//! actor author uses the API wrongly: double watch, redundant unwatch, repeated
+//! actor author uses the API wrongly: double watch, redundant `unwatch`, repeated
 //! stop, and a zero-capacity mailbox.
 
 mod support;
@@ -73,7 +73,7 @@ fn watching_twice_still_yields_one_terminated() {
     assert_eq!(*log.lock().unwrap(), vec![-1]);
 }
 
-// --- §10: unwatch of a target never watched is a harmless no-op --------------
+// --- §10: `unwatch` of a target never watched is a harmless no-op ------------
 
 #[derive(Serialize, Deserialize)]
 struct Ping;

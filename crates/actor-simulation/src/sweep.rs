@@ -15,7 +15,7 @@
 //! Sizing is a cost class, not a wall clock: reading the host clock to decide
 //! how much to run would make the seeds that executed depend on the machine that
 //! ran them (spec §11), and `clippy.toml` bans the call in this crate. Seeds
-//! stay independent under all three sizings, so a narrow run is a smaller sample
+//! stay independent under all three sizes, so a narrow run is a smaller sample
 //! of the same corpus rather than a different one.
 //!
 //! Per-seed cost spans about four orders of magnitude across these workloads, so

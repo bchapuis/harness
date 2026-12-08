@@ -93,7 +93,7 @@ impl EntityHandler<Noop> for Ledger {
 
 /// Run the full authorizer denial matrix on a handler statement (spec facets §5.3)
 /// (every file-write, pragma, and transaction-control verb) then write again.
-/// Replies with the misbehaviors (a verb that ran, or failed for a reason other
+/// Replies with what misbehaved (a verb that ran, or failed for a reason other
 /// than authorization); empty means every verb was denied *by the authorizer*
 /// and the transaction stayed usable afterwards.
 #[derive(Clone, Serialize, Deserialize)]

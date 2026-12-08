@@ -1700,7 +1700,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
     /// state regardless of sync order (spec cluster §5.2).
     ///
     /// - A snapshot whose global revision is **lower** than the last applied one is
-    ///   a stale read and is skipped: application is monotonic, so a laggy or
+    ///   a stale read and is skipped: application is monotonic, so a lagging or
     ///   replayed read can never revert a drain or resurrect a pruned tombstone.
     /// - A member **absent** from the snapshot that a previous sync knew is
     ///   deregistered: it moves `down` at the snapshot's revision and the node-down

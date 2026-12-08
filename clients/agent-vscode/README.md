@@ -16,9 +16,9 @@ those semantics onto VS Code's chat model.
 
 | File | Role |
 | --- | --- |
-| `src/gatewayClient.ts` | HTTP/SSE client (`fetch` + `AbortController`, no deps) |
+| `src/gatewayClient.ts` | HTTP/SSE client (`fetch` + `AbortController`, no dependencies) |
 | `src/sse.ts` | Streaming SSE frame parser (port of `client.rs`'s `parse_frame`) |
-| `src/types.ts` | TS mirrors of the gateway's serde types |
+| `src/types.ts` | TS mirrors of the gateway's `serde` types |
 | `src/mapping.ts` | Records / outcomes → neutral render parts (pure, unit-tested) |
 | `src/sessionProvider.ts` | `ChatSessionItemProvider`: lists sessions |
 | `src/contentProvider.ts` | `ChatSessionContentProvider`: history + live request handler |

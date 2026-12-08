@@ -123,7 +123,7 @@ pub(crate) const READ_PAGE: usize = 1024;
 ///
 /// `limit` bounds the **records scanned** (clamped to [`READ_PAGE`]), which
 /// upper-bounds the events returned: facet records (facets §4) among the scanned
-/// page are skipped, not surfaced. The events come back as their undecoded
+/// page are skipped, not surfaced. The events come back as their raw
 /// payload bytes at the journal's real slots; the caller decodes with its own
 /// codec ([`EntityRef::events`](crate::EntityRef::events)), so the serial gateway
 /// pays one bounded local read and no decode.

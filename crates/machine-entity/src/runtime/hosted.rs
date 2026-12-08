@@ -13,7 +13,7 @@
 //!   captures *is* the machine's persistence model, and a non-committed outcome
 //!   discards it (E20).
 //! - **The guest boots its own init** (machine §3.3): the agent is an ordinary
-//!   service the rootfs ships, not pid 1. Under the container mechanism there is
+//!   service the rootfs ships, not PID 1. Under the container mechanism there is
 //!   no init at all and the agent is the container's only process: that grade's
 //!   one visible departure.
 //! - **Readiness is the guest agent answering a channel** on

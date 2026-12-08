@@ -613,7 +613,7 @@ impl<S: HarnessSystem> Agent<S> {
             )]
         } else {
             // A re-sent cancel is a documented resume trigger (§7.3): if this
-            // session still owes propagations (a crash lost the earlier send),
+            // session still owes cancels downstream (a crash lost the earlier send),
             // drive them now.
             if !state.cancels_owed.is_empty() {
                 self.engine.tick(self, state, ctx);

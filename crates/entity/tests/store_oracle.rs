@@ -202,7 +202,7 @@ fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
 }
 
 /// Apply one operation to both stores and require identical returns. `where_` names
-/// the seed and step so a failure is replayable.
+/// the seed and step so a failure can be replayed.
 fn apply(
     file: &FileEntityStore,
     mem: &MemoryEntityStore,

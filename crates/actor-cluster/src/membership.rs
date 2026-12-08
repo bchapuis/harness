@@ -245,7 +245,7 @@ impl MembershipCommand {
         MEMBERSHIP.stamp(&self.body())
     }
 
-    /// The payload behind the stamp: a tag and a little-endian node uid, nine
+    /// The payload behind the stamp: a tag and a little-endian node UID, nine
     /// bytes. The form [`decode`](MembershipCommand::decode) reads, kept separate
     /// from [`encode`](MembershipCommand::encode) so the stamp is applied in
     /// exactly one place.
@@ -843,7 +843,7 @@ impl Membership {
     }
 
     /// The coordinator's **stability gate** (spec cluster §5.4.4 item 3): whether the
-    /// view (member set, statuses, reachabilities, and this node's own status)
+    /// view (member set, statuses, reachability, and this node's own status)
     /// has been unchanged for the [stability window](Self::stability_window).
     /// Checked once per detector tick, so stability is quantized to the probe
     /// interval; any observed change restarts the window.

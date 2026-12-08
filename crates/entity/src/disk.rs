@@ -503,7 +503,7 @@ where
         // the image, which may be `MAX_IMAGE_BYTES`) while a `Quorum` deployment
         // overlaps the rounds instead of paying one end to end per block. Every
         // put precedes staging (plan, then stage, facets §4): a failed put stages
-        // nothing, and blobs orphaned by a failed commit are unrooted and swept by
+        // nothing, and blobs orphaned by a failed commit have no root and are swept by
         // the host's unioned GC.
         //
         // The copy itself runs on the node's blocking-I/O pool, a wave at a time, for

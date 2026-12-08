@@ -141,7 +141,7 @@ fn compacting(snapshot_every: u64) -> entity::EntityConfig {
     entity::EntityConfig {
         snapshot_every,
         // The workspace facet materializes a real directory per entity; a fresh
-        // tempdir keeps parallel tests from sharing scratch paths (see
+        // `tempdir` keeps parallel tests from sharing scratch paths (see
         // `support::brisk_idle`).
         data_dir: Some(
             tempfile::tempdir()

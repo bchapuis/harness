@@ -2,7 +2,7 @@
 //!
 //! The specs address each other by section: `entity §7.12`, `actor §18.5`, a bare
 //! `§9` inside the document that owns it. There are two thousand-odd such
-//! citations across fourteen documents. A renumbered section is the ordinary way
+//! citations across nineteen documents. A renumbered section is the ordinary way
 //! they break: the edit is local, the citations are not, and prose fails
 //! silently. The specs are layered precisely so that each cites the ones beneath
 //! it, which makes the citation the load-bearing part of the layering rather than
@@ -16,16 +16,12 @@
 //!
 //! # What a document offers
 //!
-//! Three addressing schemes are in use, and [`anchors`] indexes all three:
+//! Two addressing schemes are in use, and [`anchors`] indexes both:
 //!
 //! 1. **Numbered headings**: `## 7. Durability and replication`, `### 7.12 The
 //!    facet model`. A heading also makes each of its ancestors addressable, so
 //!    `§7.12` implies `§7` whether or not anything writes `## 7.` alone.
-//! 2. **Numbered list items under a leaf section**: `DO §2.3` is the third item of
-//!    `## 2. Key properties`, which carries no sub-headings. Indexed *only* for
-//!    sections with no sub-heading, so a spec's real subsections are never shadowed
-//!    by a list that happens to sit above them.
-//! 3. **Bold inline labels**: the hardware envelope defines `hw §3.1` as a bolded
+//! 2. **Bold inline labels**: the hardware envelope defines `hw §3.1` as a bolded
 //!    run opening a paragraph inside `## 3.`, not as a heading of its own.
 //!
 //! Code fences are skipped when indexing anchors and *scanned* when collecting
@@ -227,9 +223,6 @@ impl Registry {
     fn targets(&self, doc: &Document, cite: &Citation) -> Vec<&'static str> {
         let own: Vec<&'static str> = match doc.spec.unprefixed {
             Unprefixed::Own => vec![doc.spec.id],
-            Unprefixed::OwnThen(others) => std::iter::once(doc.spec.id)
-                .chain(others.iter().copied())
-                .collect(),
             Unprefixed::Other(others) => others.to_vec(),
         };
         let mut targets = match cite.target {
@@ -287,47 +280,19 @@ impl Registry {
 
 /// Every section number `text` makes addressable.
 ///
-/// See the module docs for the three schemes. Content inside fenced code blocks
+/// See the module docs for the two schemes. Content inside fenced code blocks
 /// is skipped: a `## 3.` in a shell transcript is a comment, not a section.
 pub fn anchors(text: &str) -> BTreeSet<String> {
-    let headings: Vec<(usize, String)> = markdown::lines(text)
-        .filter(|line| !line.fenced())
-        .filter_map(|line| Some((line.index, markdown::heading(line.text)?.1.to_string())))
-        .collect();
-
     let mut out = BTreeSet::new();
-    for (_, number) in &headings {
-        // A heading makes its ancestors addressable too: `§7.12` implies `§7`.
-        let mut parts: Vec<&str> = number.split('.').collect();
-        while !parts.is_empty() {
-            out.insert(parts.join("."));
-            parts.pop();
-        }
-    }
-
-    // A section with no sub-heading of its own may address its numbered list items
-    // instead (`DO §2.3`). Restricting this to leaves keeps a list that merely
-    // *precedes* a spec's real subsections from inventing numbers beside them.
-    let is_leaf = |n: &str| {
-        !headings
-            .iter()
-            .any(|(_, o)| o.len() > n.len() && o.starts_with(n) && o.as_bytes()[n.len()] == b'.')
-    };
-    let mut current: Option<&str> = None;
-    for line in markdown::lines(text) {
-        if let Some((_, number)) = headings.iter().find(|(h, _)| *h == line.index) {
-            current = is_leaf(number).then_some(number.as_str());
-            continue;
-        }
-        if line.fenced() {
-            continue;
-        }
-        if let Some(section) = current
-            && let Some((item, _)) = markdown::list_item(line.text)
-        {
-            out.insert(format!("{section}.{item}"));
-        }
-        if let Some(label) = bold_label_number(line.text) {
+    for line in markdown::lines(text).filter(|line| !line.fenced()) {
+        if let Some((_, number)) = markdown::heading(line.text) {
+            // A heading makes its ancestors addressable too: `§7.12` implies `§7`.
+            let mut parts: Vec<&str> = number.split('.').collect();
+            while !parts.is_empty() {
+                out.insert(parts.join("."));
+                parts.pop();
+            }
+        } else if let Some(label) = bold_label_number(line.text) {
             out.insert(label);
         }
     }
@@ -625,26 +590,12 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_sections_list_items_are_addressable() {
+    fn a_list_item_addresses_nothing() {
         let a = anchors("## 2. Key properties\n\n1. **One.**\n2. **Two.**\n3. **Three.**\n");
-        assert!(a.contains("2.3"), "DO §2.3 addresses the third item");
-    }
-
-    #[test]
-    fn list_items_do_not_shadow_a_sections_real_subsections() {
-        let text = "## 7. Durability\n\n1. first\n2. second\n\n### 7.1 Shards\n";
-        let a = anchors(text);
-        assert!(a.contains("7.1"), "the real subsection");
         assert!(
-            !a.contains("7.2"),
-            "a list above the subsections must not invent §7.2: got {a:?}",
+            !a.contains("2.3"),
+            "only a heading or a bold label is an anchor: got {a:?}"
         );
-    }
-
-    #[test]
-    fn a_fenced_list_addresses_nothing() {
-        let text = "## 6. The gates\n\n```\n1. decide\n2. append\n```\n";
-        assert!(!anchors(text).contains("6.2"), "a code block is not a list");
     }
 
     #[test]

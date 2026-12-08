@@ -1,0 +1,29 @@
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: warning
+ignorecase: true
+swap:
+  in order to: to
+  due to the fact that: because
+  owing to the fact that: because
+  in the event that: if
+  at this point in time: now
+  at the present time: now
+  for the purpose of: to
+  with regard to: about
+  a number of: several|some
+  the majority of: most
+  prior to: before
+  subsequent to: after
+  is able to: can
+  are able to: can
+  has the ability to: can
+  utilize: use
+  utilizes: uses
+  utilizing: using
+  utilization: use
+  leverages: uses
+  leveraging: using
+  it is possible to: can
+  make use of: use
+  makes use of: uses

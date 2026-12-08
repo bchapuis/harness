@@ -185,7 +185,7 @@ struct TypeMetrics {
     commit_latency: [Histogram; 3],
     rehydrate_latency: Histogram,
     replayed: AtomicU64,
-    /// Signed, but held unsigned: activations only ever exceed deactivations, since a
+    /// Signed, but held unsigned: the difference is never negative, since a
     /// deactivation follows an activation of the same entity (§8).
     active: AtomicU64,
 }
@@ -417,7 +417,7 @@ mod tests {
         //
         // The barrier and the repetition are what make this a test rather than a coin
         // flip. Without the barrier the first thread spawned installs the entry before
-        // the others start and the miss path never races. Even barriered, a single
+        // the others start and the miss path never races. Even behind the barrier, a single
         // round catches a deliberately broken `entry` only a few percent of the time;
         // against that broken version 64 rounds caught it in five runs out of six and
         // 512 in every run, while correct code passes every round in a quarter of a

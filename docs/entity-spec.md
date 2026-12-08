@@ -18,7 +18,7 @@ At most one live activation of a name exists in the cluster, receiving every mes
 - **Cross-entity transactions.** Each entity is its own consistency boundary.
 - **Exactly-once side effects.** Delivery is at-most-once, with no re-issue after an ambiguous outcome (§3.2, actor §8.1); idempotency is the caller's.
 - **Write availability under quorum loss.** A shard short of a quorum pauses writes rather than forking (storage §11).
-- **Required code generation.** The hand-written entity type (§3.1) is normative; a derive MAY supply a default registration (actor §7).
+- **Required code generation.** The hand-written entity type (§3.1) is normative.
 
 ### 1.2 Conformance classes
 
@@ -81,7 +81,7 @@ The author's side:
 - `handle` is a command's decision. It MUST NOT mutate state and MUST NOT perform durable I/O; a read-only command returns no events.
 - `register` accepts each command the type takes from the network, through `EntityRegistry::accept` (§5.5).
 - `State` and `Event` meet the actor wire bound (`SerializationRequirement`, actor §3.4); the default `State` is the state at the empty head; `Facets` declares the facet set (facets §3.2).
-- `on_activate`, the activation hook, runs once after rehydration and before the first command; an error aborts the activation. `on_deactivate`, the deactivation hook, runs once on every deactivation path, even with the journal unwritable, and cannot persist. `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
+- `on_activate`, the activation hook, runs once after rehydration and before the first command; an error aborts the activation. `on_deactivate`, the deactivation hook, runs once on every deactivation path, even when the journal cannot be written, and cannot persist. `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
 - `on_alarm` is the alarm decision and `on_peer_terminated` the peer-termination decision (§4.3).
 
 The runtime's side: it hands each decision an `EntityCtx` carrying the entity's name, its blob area (`EntityCtx::blobs`, storage §10), a self-reference (`EntityCtx::this`), the system, death watch (`EntityCtx::watch`, §4.3), and one accessor per declared facet (facets §3.2). The context offers no way to persist or mutate state.
@@ -102,7 +102,7 @@ A boundary between a caller and the entity runtime. A reference carries the enti
 The runtime's side:
 
 - An ask or tell of a command the type does not accept does not compile (**E10**). The three reads serve every type.
-- The runtime MAY re-issue a command once, under the caller's original deadline, only when the first attempt provably did not run: a dead letter from a stopped host (actor §8.2), or a host's not-leader error (§6). The re-issue re-resolves the host through the redirect of §5.4, and its outcome is final. It MUST NOT re-issue after an ambiguous outcome: an unreachable or timed-out call (actor §8.2), or an unavailable error.
+- The runtime MUST re-issue a command once, under the caller's original deadline, when and only when the first attempt provably did not run: a dead letter from a stopped host (actor §8.2), or a host's not-leader error (§6). The re-issue re-resolves the host through the redirect of §5.4, and its outcome is final. It MUST NOT re-issue after an ambiguous outcome: an unreachable or timed-out call (actor §8.2), or an unavailable error.
 
 The caller's side: an application failure arrives in the command's reply (§4.2), never as an entity error.
 
@@ -112,7 +112,7 @@ The caller's side: an application failure arrives in the command's reply (§4.2)
 |---|---|
 | Call error | A transport or system failure reaching the activation (actor §8.2), an unregistered manifest included. |
 | Not leader | Leadership moved; the command did not commit. Its hint names the node believed to lead. A reference absorbs a gateway's not-leader by the redirect of §5.4 and a host's by its one re-issue, so a caller sees one only when the redirect outlasts the call's deadline or the re-issued command meets another. |
-| Unavailable | No quorum, or a timed-out commit: ambiguous, the write MAY become visible later at its own sequence number. On an event read, a failed local read, safe to re-ask. |
+| Unavailable | No quorum, or a timed-out commit: ambiguous, the write can become visible later at its own sequence number. On an event read, a failed local read, safe to re-ask. |
 
 ### 3.3 The entity system: `EntitySystem`
 
@@ -180,9 +180,9 @@ Each node hosting a type runs one gateway for it, registered in the receptionist
 ### 5.4 Routing a call
 
 1. **Name to shard:** by the committed partition (storage §7).
-2. **Shard to host:** a reference MAY cache the hosts it has reached. On a miss it asks a gateway, this node's first, which gets or activates the host and returns its handle.
+2. **Shard to host:** a reference can cache the hosts it has reached. On a miss it asks a gateway, this node's first, which gets or activates the host and returns its handle.
 3. **Command to host:** never through the gateway; by value into a local host's mailbox (actor §5), or as one envelope with the command's manifest and payload to a remote one (§5.5).
-4. **Stale leader:** a gateway whose node does not lead the shard answers an activation or event-read request not-leader with a hint. Neither request commits anything, so the reference re-asks until the call's deadline lapses (an implementation MAY also cap the attempts): it follows the hint, backs off while the shard elects, re-discovers a gateway when its target is unreachable, and on lapse surfaces not-leader with the last hint. A host that answers a command not-leader (§6) gets it re-issued at most once, re-resolved by this redirect (§3.2).
+4. **Stale leader:** a gateway whose node does not lead the shard answers an activation or event-read request not-leader with a hint. Neither request commits anything, so the reference re-asks until the call's deadline lapses or its bound on attempts is spent: it follows the hint, backs off while the shard elects, re-discovers a gateway when its target is unreachable, and then surfaces not-leader with the last hint. A host that answers a command not-leader (§6) gets it re-issued at most once, re-resolved by this redirect (§3.2).
 
 Local and remote calls yield observably identical replies and ordering (**E13**): the redirect waits out a transient miss. A node's routing state MUST stay bounded however many names it addresses. Steady-state routing contacts no control plane and no gateway: a node replicating none of the shard holds no copy of its map, and a stale cached host shows as a not-leader error, a dead letter, or an unreachable call.
 
@@ -211,7 +211,7 @@ For each command and each callerless decision (§4.3), the host runs these steps
 4. **Append:** append the batch to the journal after the known head (storage §3.1).
 5. **Committed:** if the head did not advance by exactly the batch's length, end the activation and answer unavailable. Otherwise fold the batch into the state and facet forms, advance the head, emit `Committed`, deliver to subscribers (§7.3), snapshot if the trigger is crossed (storage §9.1), and release the reply.
 6. **Not leader:** end the activation and answer not-leader with the hint; the batch did not commit.
-7. **Unavailable:** end the activation and answer unavailable; the batch MAY commit later.
+7. **Unavailable:** end the activation and answer unavailable; the batch can commit later.
 
 Three ordering rules are normative (**E1**, **E5**):
 
@@ -231,7 +231,7 @@ Facets add no barrier: their records join the one batch (**E19**).
 
 ### 7.1 Reads from the activation
 
-A command that emits nothing commits nothing (§6): the node that believes it leads the shard answers it from the activation, with no consensus, no wait on replication, and no reconfirmation of its leadership. Such reads are read-your-leader: a deposed leader on the minority side MAY serve stale reads until its activation stops, while writes never fork (storage §6.1). A caller needing a linearizable read issues a trivial writing command, which rides the output gate.
+A command that emits nothing commits nothing (§6): the node that believes it leads the shard answers it from the activation, with no consensus, no wait on replication, and no reconfirmation of its leadership. Such reads are read-your-leader: a deposed leader on the minority side can serve stale reads until its activation stops, while writes never fork (storage §6.1). A caller needing a linearizable read issues a trivial writing command, which rides the output gate.
 
 ### 7.2 The event read
 
@@ -264,7 +264,7 @@ An activation runs through rehydration (storage §9.1), the activation hook, ser
 
 - **Activation:** starts when the first message for the name reaches its shard leader's gateway, and takes no consensus round, only one quorum head recovery on the quorum tier (**E8**).
 - **Migration:** follows shard leadership (storage §6.3); in-memory state is never carried across.
-- **Hibernation:** once the type's idle window (a per-type duration) passes with no command, the host MAY, if the hibernation veto permits, run the deactivation hook, snapshot, and stop. The idle snapshot MUST use the write path's trigger and MUST NOT be unconditional (storage §9.1). A veto, or a pending alarm the alarm index does not yet hold (facets §5.5), reschedules the check. The next command or subscription re-activates the entity with identical state (**E12**). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
+- **Hibernation:** once the type's idle window (a per-type duration) passes with no command, an entity can be hibernated, if the hibernation veto permits: the host runs the deactivation hook, snapshots, and stops. The idle snapshot MUST use the write path's trigger and MUST NOT be unconditional (storage §9.1). A veto, or a pending alarm the alarm index does not yet hold (facets §5.5), reschedules the check. The next command or subscription re-activates the entity with identical state (**E12**). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
 - **Forced step-down:** when leadership moves or the shard goes unavailable, the activation runs the deactivation hook, takes no snapshot, emits `Deactivated`, and stops.
 - **Eviction races:** a command reaching a stopped cached host gets a dead letter, proof it never ran: the reference re-resolves and re-issues once (§3.2), and a second dead letter surfaces.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.

@@ -36,7 +36,7 @@ pub const MAX_FRAME: usize = 1024 * 1024;
 
 /// Cap on one workspace tar stream, either direction, accumulated across its
 /// [`Frame::Data`] chunks (machine §6). Pinned to the workspace codec's
-/// budget (`machine_host::ws_sync::MAX_TAR`) and the ws facet's durable-tree cap
+/// budget (`machine_host::ws_sync::MAX_TAR`) and the `ws` facet's durable-tree cap
 /// (`entity::facet::MAX_TREE_BYTES`) by a test in the `machine-entity` crate, the one
 /// consumer that sees all three.
 pub const MAX_TAR: usize = 64 * 1024 * 1024;
@@ -161,7 +161,7 @@ impl Frame {
         out
     }
 
-    /// The payload of a `Data` frame body, borrowed and undecoded, or `None` for
+    /// The payload of a `Data` frame body, borrowed and not decoded, or `None` for
     /// any other frame, so a bulk reader appends straight to its sink.
     pub fn data_payload(body: &[u8]) -> Option<&[u8]> {
         match body.split_first() {

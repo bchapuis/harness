@@ -17,7 +17,7 @@ use actor_simulation::Simulation;
 use serde::Deserialize;
 use serde::Serialize;
 
-// --- Define the actor (plain struct + trait impl, no macros) ---
+// --- Define the actor (plain struct + trait `impl`, no macros) ---
 struct Greeter {
     greeting: String,
 }
@@ -35,7 +35,7 @@ impl Actor for Greeter {
     }
 }
 
-// --- Define a message (serde derive only; wire identity is a hand-written const) ---
+// --- Define a message (`serde` derive only; wire identity is a hand-written `const`) ---
 #[derive(Serialize, Deserialize)]
 struct Greet {
     name: String,

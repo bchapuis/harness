@@ -1,6 +1,6 @@
 //! Tenancy: an ownership-index entity layered on entity.
 //!
-//! The entity layer is deliberately **tenant-blind** (entity spec; `research/durable-objects.md`):
+//! The entity layer is deliberately **tenant-blind** (entity spec):
 //! its storage core knows only opaque entity names. Multi-tenancy is assembled *above*
 //! it: a naming convention (the principal id rides in an entity's key), a capability
 //! boundary at each consumer's authenticating edge, and an application-level
@@ -38,7 +38,7 @@
 //!   decided at each consumer's authenticating edge, where the principal is actually
 //!   known, never here. An `EntityRef<Directory>` is an in-cluster capability among
 //!   trusted peers, not a tenant-safe token.
-//! - **Not a deleter of what it indexes.** The directory *forgets* names; it cannot
+//! - **Does not delete what it indexes.** The directory *forgets* names; it cannot
 //!   reach into another entity. Tearing a principal's entities down is driven by the
 //!   consumer: [`List`] the names, then tell each entity to retire, then [`Clear`].
 //!

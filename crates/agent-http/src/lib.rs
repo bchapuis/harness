@@ -1,7 +1,7 @@
 //! The hand-rolled HTTP/1.1 client substrate shared by the tree's deployment
 //! binaries: the TUI's gateway client and the standalone node's model-seam
 //! socket. Deliberately minimal (no `reqwest`/`hyper`): one connection per
-//! request with `connection: close`, TLS from rustls with webpki trust
+//! request with `connection: close`, TLS from `rustls` with `webpki` trust
 //! anchors, and one opening. [`Origin::exchange`] connects, sends, and parses
 //! the response head, handing back an incremental [`Reader`] that serves both
 //! shapes of call: read the whole reply (unary), or pull a live chunked stream
@@ -24,7 +24,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 /// Any byte stream the client talks HTTP over: a bare `TcpStream` or a
-/// rustls `TlsStream` on top of one.
+/// `rustls` `TlsStream` on top of one.
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 

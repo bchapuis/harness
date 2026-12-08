@@ -49,7 +49,7 @@ const SLOW: Duration = Duration::from_secs(20);
 
 #[test]
 fn a_crash_between_launch_and_settle_relaunches_a_reexecute_effect_once() {
-    // W6 for `Reexecute`, and W3's admission: across activations an effect MAY run
+    // W6 for `Reexecute`, and W3's admission: across activations an effect can run
     // twice, and the settled record (not the launch) is the durable fact.
     //
     // The restarted leader may win its shard back: either way the activation

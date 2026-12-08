@@ -73,10 +73,6 @@ pub enum Unprefixed {
     /// The document numbers its own sections and a bare `§N` means its own §N.
     /// The ordinary case: every layered spec that cites outward with a prefix.
     Own,
-    /// The document numbers its own sections and also cites others without a
-    /// prefix. Its own sections are tried first, then the named documents in
-    /// order.
-    OwnThen(&'static [&'static str]),
     /// The document numbers nothing of its own; every bare `§N` belongs to one of
     /// the named documents.
     Other(&'static [&'static str]),
@@ -96,10 +92,9 @@ pub struct DocSpec {
     pub aliases: &'static [&'static str],
     /// How this document's own unprefixed citations resolve.
     pub unprefixed: Unprefixed,
-    /// Whether [`identifiers`] holds its backticked names to the tree. Off for the
-    /// research notes, which describe other systems (`storage.setAlarm()` is
-    /// correct there and absent here by nature), and for `docs/README.md`, which
-    /// describes this crate, whose own names the index leaves out.
+    /// Whether [`identifiers`] holds its backticked names to the tree. Off for
+    /// `docs/README.md`, which describes this crate, whose own names the index
+    /// leaves out.
     pub scanned: bool,
 }
 
@@ -259,22 +254,6 @@ pub const DOCUMENTS: &[DocSpec] = &[
         aliases: &["design-principles"],
         unprefixed: Unprefixed::Other(&["actor"]),
         scanned: true,
-    },
-    // A background note on Durable Objects that maps them onto this tree, so it
-    // cites the actor spec's control-plane modes without a prefix.
-    DocSpec {
-        id: "DO",
-        path: "research/durable-objects.md",
-        aliases: &["DO"],
-        unprefixed: Unprefixed::OwnThen(&["actor"]),
-        scanned: false,
-    },
-    DocSpec {
-        id: "durable-sqlite",
-        path: "research/durable-sqlite-and-filesystem.md",
-        aliases: &["durable-sqlite-and-filesystem"],
-        unprefixed: Unprefixed::OwnThen(&["entity"]),
-        scanned: false,
     },
 ];
 

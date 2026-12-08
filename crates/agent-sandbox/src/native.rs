@@ -34,7 +34,7 @@
 //!   lazily under the acquisition this activation already journaled. A vanished
 //!   *workspace* escalates to `EnvironmentLost` in the provider, as for every
 //!   tier.
-//! - **Native calls need a tokio runtime** (`tokio::process`). The
+//! - **Native calls need a `tokio` runtime** (`tokio::process`). The
 //!   workspace and compute tiers remain runtime-agnostic.
 
 use std::path::PathBuf;
@@ -108,12 +108,12 @@ pub(crate) struct NativeTier {
     /// session id from contending for one name.
     key: GuestKey,
     /// The provisioned container. tokio's mutex, deliberately: provisioning
-    /// awaits across the lock, and tokio mutexes cannot poison.
+    /// awaits across the lock, and `tokio` mutexes cannot poison.
     container: tokio::sync::Mutex<Option<Arc<ContainerGuest>>>,
     /// Whether provisioning was ever attempted. Lets `release` return before
     /// constructing any `tokio::process::Command` when no Native call ever
     /// ran, so workspace-only callers can poll the release future outside a
-    /// tokio runtime; set *before* the first docker invocation so a dropped
+    /// `tokio` runtime; set *before* the first docker invocation so a dropped
     /// provision still gets its release-time sweep.
     attempted: AtomicBool,
     stats: TierStats,
@@ -189,11 +189,11 @@ impl NativeTier {
             .workdir("/workspace")
             .pids_limit(PIDS_LIMIT)
             // `--entrypoint sleep` rather than trusting the image's CMD;
-            // 2147483647 seconds rather than `infinity`, which busybox rejects.
+            // 2147483647 seconds rather than `infinity`, which `busybox` rejects.
             .entrypoint("sleep", ["2147483647".to_string()]);
         // Without `--user`, files the container creates in the mount are
         // root-owned on Linux and release()'s host-side removal fails (S5).
-        // The uid usually has no passwd entry in the image: acceptable for
+        // The UID usually has no `passwd` entry in the image: acceptable for
         // `shell`. (Docker Desktop on macOS maps ownership regardless.)
         #[cfg(unix)]
         {

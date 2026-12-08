@@ -1,7 +1,7 @@
 //! The deployment's [`HttpPost`] seam (`agent::http`'s one required
 //! operation), served by the shared [`agent_http`] substrate: one
-//! connection per request with `connection: close`, TLS from rustls with
-//! webpki trust anchors.
+//! connection per request with `connection: close`, TLS from `rustls` with
+//! `webpki` trust anchors.
 //!
 //! Retries, backoff, and the error taxonomy live above this seam in
 //! `agent::http`; everything here maps onto `HttpError` and is retried as

@@ -2,7 +2,7 @@
 //!
 //! [`SwimConfig`] and [`RaftConfig`] default to production cadences (seconds of
 //! probe interval, a one-second election timeout) chosen for a real network where
-//! a false suspicion costs a rehost. A simulated run wants the opposite trade: the
+//! a false suspicion costs a re-host. A simulated run wants the opposite trade: the
 //! scenarios are failovers and partitions, virtual time only advances when the
 //! clock is asked to, and a test that waits three seconds of virtual time for a
 //! suspicion to mature spends its budget on the detector rather than on the

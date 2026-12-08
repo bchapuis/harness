@@ -1,0 +1,15 @@
+extends: capitalization
+message: "'%s': write headings in sentence case."
+level: warning
+scope:
+  - heading.h2
+  - heading.h3
+  - heading.h4
+match: $sentence
+vocab: false
+prefix: '(?:\d+\.)*\d+\.? '
+exceptions:
+  - Durable Object
+  - F5
+  - Secrets
+  - SQLite

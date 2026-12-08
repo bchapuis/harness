@@ -1,7 +1,7 @@
 //! End-to-end facet tests on the `Local` tier (spec facets §4, §5.2): tagged
 //! records interleaving with events in one atomic batch, read-your-staged-writes
 //! within a command, the composite snapshot, the hibernation round-trip, the
-//! transparent kv spill, and the host-unioned blob sweep.
+//! transparent `kv` spill, and the host-unioned blob sweep.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,7 +54,7 @@ impl Entity for Prefs {
     }
 }
 
-/// Stage `key = value` in the kv facet AND emit a facet-0 event, then read the
+/// Stage `key = value` in the `kv` facet AND emit a facet-0 event, then read the
 /// staged value back within the same handler (read-your-staged-writes, facets §4).
 /// Replies with the echoed value and the post-command write count: one command,
 /// two facets, one atomic batch (E19).
@@ -140,7 +140,7 @@ impl EntityHandler<Keys> for Prefs {
     }
 }
 
-/// The facet-0 write count: proves events folded beside the kv records.
+/// The facet-0 write count: proves events folded beside the `kv` records.
 #[derive(Clone, Serialize, Deserialize)]
 struct Writes;
 impl Message for Writes {
@@ -198,7 +198,7 @@ impl EntityHandler<SweepNow> for Prefs {
     }
 }
 
-// --- An entity composing BOTH facets: events + kv + ws, one boundary (facets §4) ----
+// --- An entity composing BOTH facets: events + `kv` + `ws`, one boundary (facets §4) ----
 
 #[derive(Default)]
 struct Project;
@@ -218,7 +218,7 @@ impl Entity for Project {
 }
 
 /// One command, three facets, one atomic batch (E19): write the document into
-/// the workspace directory and capture it, point `last` at it in the kv facet,
+/// the workspace directory and capture it, point `last` at it in the `kv` facet,
 /// and count the save as a facet-0 event; one entity, one consistency
 /// boundary (facets §5.1).
 #[derive(Clone, Serialize, Deserialize)]
@@ -341,7 +341,7 @@ fn kv_ws_and_events_compose_in_one_entity() {
         );
     });
 
-    // Hibernate: the composite snapshot carries state + kv + ws together.
+    // Hibernate: the composite snapshot carries state + `kv` + `ws` together.
     sim.run();
     assert!(
         recorder.events().iter().any(|e| matches!(
@@ -384,7 +384,7 @@ fn kv_and_events_commit_together_and_survive_hibernation() {
     let big = vec![7u8; INLINE_MAX + 1]; // spills to the blob area (facets §5.2)
     let big_for_task = big.clone();
     sim.block_on(async move {
-        // Each Set is one atomic batch: one kv record + one event (E19), with
+        // Each Set is one atomic batch: one `kv` record + one event (E19), with
         // read-your-staged-writes inside the handler (facets §4).
         let (echoed, writes) = entity
             .ask(Set {
@@ -413,7 +413,7 @@ fn kv_and_events_commit_together_and_survive_hibernation() {
     });
 
     // Drive past the idle window: the entity snapshots the COMPOSITE (state +
-    // kv contribution) and hibernates.
+    // `kv` contribution) and hibernates.
     sim.run();
     assert!(
         recorder.events().iter().any(|e| matches!(
@@ -423,7 +423,7 @@ fn kv_and_events_commit_together_and_survive_hibernation() {
         "the idle entity must hibernate",
     );
 
-    // A fresh ref reactivates: state AND the kv map rehydrate together (E12).
+    // A fresh ref reactivates: state AND the `kv` map rehydrate together (E12).
     let reread = prefs.entity("prefs/0");
     let big_id = BlobId::of(&big);
     sim.block_on(async move {

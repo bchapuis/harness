@@ -232,7 +232,7 @@ impl EventSink for GatewayEvents {
 
 /// Resolve once a shutdown signal (SIGTERM or SIGINT) arrives, then flip the
 /// gateway to *not ready* and pause briefly so a load balancer deregisters the
-/// pod (via `/readyz`) before axum drains the in-flight requests. In-flight
+/// pod (via `/readyz`) before `axum` drains the in-flight requests. In-flight
 /// prompts are durable in the journal, so dropping their background tasks is
 /// safe: a client reconnects and folds the session back out of the journal.
 async fn shutdown_signal<S: HarnessSystem>(gateway: Arc<Gateway<S>>) {

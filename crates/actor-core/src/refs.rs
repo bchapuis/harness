@@ -25,7 +25,7 @@ use crate::system::ActorSystem;
 /// request carries an effective deadline (spec §8.2).
 const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A serializable, cloneable, typed handle to an actor (spec §3.2).
+/// A serializable, `Clone`, typed handle to an actor (spec §3.2).
 pub struct ActorRef<A: Actor> {
     id: ActorId,
     system: A::System,

@@ -40,7 +40,7 @@
 //!
 //! ## The wire protocol (v1), mirrored by `guest/fc-agent`
 //!
-//! The host connects to Firecracker's host-side vsock unix socket and speaks
+//! The host connects to Firecracker's host-side vsock Unix socket and speaks
 //! the muxer's line handshake: `CONNECT 52\n` → `OK <port>\n`. After the
 //! handshake, every message is a frame: a `u32` little-endian length, then
 //! that many bytes; JSON unless stated. One connection serves any number of
@@ -63,7 +63,7 @@
 //! Conduct shared with the docker fallback (see `native.rs`): timeouts bound
 //! the outcome, not the effect (a dropped call future kills the host-side
 //! client; the guest process runs on until release), and native calls need a
-//! tokio runtime.
+//! `tokio` runtime.
 //!
 //! # Known gap: a concurrent workspace write is erased
 //!
@@ -182,7 +182,7 @@ impl FirecrackerConfig {
 }
 
 /// Kernel boot arguments: the agent as init with the rootfs on `/dev/vda`.
-/// Not a knob: the tier only works with the agent as pid 1, so exposing this
+/// Not a knob: the tier only works with the agent as PID 1, so exposing this
 /// would let a deployment boot a VM that never answers a ping. `quiet`: the
 /// serial console is an emulated device, so kernel chatter measurably slows
 /// the boot; panics still print.
@@ -222,7 +222,7 @@ pub(crate) struct FirecrackerTier {
     /// time; the sync pair must not interleave between concurrent calls.
     vm: tokio::sync::Mutex<Option<MicroVm>>,
     /// Whether provisioning was ever attempted, letting `release` return
-    /// before touching any tokio API when no Native call ever ran.
+    /// before touching any `tokio` API when no Native call ever ran.
     attempted: AtomicBool,
     stats: TierStats,
 }

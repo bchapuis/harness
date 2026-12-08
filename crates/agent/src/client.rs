@@ -83,7 +83,7 @@ fn leak_entity_type(kind_id: &KindId) -> &'static str {
 /// The system a harness runs on: exactly an [`EntitySystem`] (the agent is an
 /// entity, §4.1; its events ride [`ActorSystem::emit`]). The name is the
 /// harness's own vocabulary for the requirement, so a consumer writes
-/// `S: HarnessSystem` without naming the storage layer; the blanket impl makes
+/// `S: HarnessSystem` without naming the storage layer; the blanket `impl` makes
 /// every entity-hosting system one.
 ///
 /// [`ActorSystem::emit`]: actor_core::ActorSystem::emit
@@ -363,7 +363,7 @@ impl<S: HarnessSystem, R> HarnessBuilder<S, R> {
         builder
     }
 
-    /// Retag to the `HasRoutes` type-state, carrying the accumulated builder.
+    /// Move to the `HasRoutes` type-state, carrying the accumulated builder.
     fn into_has_routes(self) -> HarnessBuilder<S, HasRoutes> {
         HarnessBuilder {
             system: self.system,

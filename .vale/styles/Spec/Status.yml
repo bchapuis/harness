@@ -1,0 +1,26 @@
+extends: existence
+message: "'%s' reports status or history: a spec states the contract, and docs/status.md holds what is unfinished."
+level: error
+ignorecase: true
+tokens:
+  - at present
+  - presently
+  - for now
+  - for the moment
+  - as of (?:now|today|this writing)
+  - not yet (?:implemented|supported|enforced|wired|available|done)
+  - previously
+  - formerly
+  - originally
+  - historically
+  - legacy
+  - deprecated
+  - in (?:the|a) future
+  - future work
+  - upcoming
+  - workaround
+  - TODO
+  - FIXME
+  - TBD
+  - unimplemented
+  - not implemented

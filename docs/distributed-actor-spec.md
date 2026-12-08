@@ -83,7 +83,7 @@ A reference offers four sends, each typed by the messages its target accepts:
 - A reference MAY travel inside a message or a reply. Only its actor id travels, and the receiving system MUST rebind it so it is usable there.
 - An actor id MUST be unique within a cluster for its lifetime and MUST let any node classify its target as local or remote from the id alone (§5). It MUST carry the incarnation of the process that issued it, so that after a restart under the same node id an old id fails as `DeadLetter` instead of reaching the actor now at its path. Within one incarnation a node MUST NOT reuse a path. A deployment that restarts a node in place MUST give the new process an incarnation no predecessor used.
 
-Handlers and lifecycle hooks receive a **handler context**, which grants capabilities without exposing state: the actor's id and reference, its system, spawning a child (from a value, or from a factory, which makes it restartable, §9), watching and unwatching an actor by reference or id (§10), and stopping after the current message.
+Handlers and lifecycle hooks receive a **handler context**, which grants capabilities without exposing state: the actor's id and reference, its system, spawning a child (from a value, or from a factory, which makes it restartable, §9), watching an actor by reference or id and ending the watch (§10), and stopping after the current message.
 
 ### 3.3 The actor system
 
@@ -230,9 +230,9 @@ Resolving an actor id yields a reference with no network round trip. Sends throu
 
 ## 7. Dispatch
 
-**Manifests:** a manifest MUST stay stable across recompiles and renames; an explicit string such as `"myapp.Greet"` is RECOMMENDED. A breaking change to a message's shape SHOULD become a new message type with a new manifest.
+**Manifests:** a manifest MUST stay stable across recompilation and renames; an explicit string such as `"myapp.Greet"` is RECOMMENDED. A breaking change to a message's shape SHOULD become a new message type with a new manifest.
 
-**Registration:** every actor of a type MUST have its type's complete list of accepted messages (§3.1) before any message can reach it, with no setup step at run time. A local send never consults it. A generated listing MAY exist; a system MUST work with hand-written ones, and a hand-written manifest MUST override a generated one.
+**Registration:** every actor of a type MUST have its type's complete list of accepted messages (§3.1) before any message can reach it, with no setup step at run time. A local send never consults it. A system MUST work with hand-written listings.
 
 **Allowlist:** only registered message types are ever built from network bytes; an envelope's manifest is untrusted until it matches a registration, and one not registered for the recipient's actor type MUST be refused as `Unhandled`. The reserved manifest `actor.Terminated` (§12.1) MUST NOT be registrable, so no peer can inject a termination signal.
 
@@ -247,7 +247,7 @@ Resolving an actor id yields a reference with no network round trip. Sends throu
 ### 8.1 Delivery
 
 - **At most once** per call attempt: a system MUST NOT retransmit a delivered message on its own.
-- **No silent loss.** Every ask MUST end in a reply or a call error. A pending ask whose target's node is declared down MUST complete with `Unreachable`; the system MAY do so earlier, once it judges the node unreachable; otherwise its deadline bounds it.
+- **No silent loss.** Every ask MUST end in a reply or a call error. A pending ask whose target's node is declared down MUST complete with `Unreachable`; otherwise its deadline bounds it.
 - Every ask MUST carry an effective deadline, explicit or the system's default (§3.2).
 - **Ordering** (§6): no order holds between messages sent before an association was lost and messages sent over its replacement; a sender that needs it re-synchronizes with an ask round trip.
 
@@ -275,7 +275,7 @@ An actor chooses a strategy: stop, resume, restart, or a **decider**, a plug poi
 - Every actor but a root has a parent, its spawner; escalating fails the parent, which applies its own strategy.
 - The executor catches faults: a panic MUST become a supervision decision and MUST NOT crash the node.
 - The default directive MUST be stop.
-- Restart MUST construct a fresh actor keeping the actor id and mailbox: the failed actor's `stopped` runs with reason failed, then the fresh one's `started`. Only a factory-spawned actor can be re-created; for one spawned from a value, restart MAY degrade to stop. Exceeding the maximum restarts within the window MUST escalate to stop.
+- Restart MUST construct a fresh actor keeping the actor id and mailbox: the failed actor's `stopped` runs with reason failed, then the fresh one's `started`. Only a factory-spawned actor can be re-created; for one spawned from a value, restart MUST degrade to stop. Exceeding the maximum restarts within the window MUST escalate to stop.
 - Resume drops the failed message and keeps the actor; for a failed `started` it MUST degrade to stop.
 - Backoff between restarts MUST be supported (exponential with jitter is RECOMMENDED), its delay and jitter drawn from the host environment (§3.5).
 - The event stream MUST report the effective decision, after degradation and the restart window (§3.6).

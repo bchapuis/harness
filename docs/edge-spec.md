@@ -54,7 +54,7 @@ pub trait TokenVerifier: Send + Sync {
 
 - A verifier runs at the edge, never inside an entity; it MAY be stateful and impure.
 - A verifier MUST return only well-formed principal ids (§4.3).
-- The edge MAY replace its verifier while serving (a token rotation) without dropping connections.
+- Replacing the verifier while serving (a token rotation) MUST NOT drop connections.
 
 ### 3.3 The tenancy directory
 
@@ -91,11 +91,11 @@ A request names its principal by a bearer token (§5.2), and the edge alone deci
 
 Isolation comes from key prefixing, not from the directory. For a request authenticated as principal `P` naming client session id `s`, the edge MUST address the session `(kind, P/s)`. The front end never supplies the prefix, so it can name only entities in its own namespace.
 
-- A principal id MUST be non-empty and consist of ASCII alphanumerics, `_`, `-`, and `.` only.
+- A principal id MUST be non-empty and consist of ASCII letters and digits, `_`, `-`, and `.` only.
 - A client session id MUST be non-empty and free of `/`, or the request fails with `400`. A scoped key therefore splits at its first `/` into exactly the principal id and the client session id.
 - The edge MUST validate the session id and resolve the kind before any side effect: a malformed or unknown request records nothing in the directory.
 
-### 4.4 Children are unaddressable
+### 4.4 Children cannot be addressed
 
 A child session is reached only by the agent that derived it, never by a front end. A derived child session id MUST differ from every root key an edge can admit, and does: every derived id begins with a decimal length and a `:` (agent §8.1), so its first `/`-separated segment is no principal id (§4.3). No front end can therefore name a child, and no listing returns one. Child ids are also distinct across tenants, since the parent's scoped key is a framed component of the derivation.
 
@@ -116,7 +116,7 @@ A stream carries committed records as Server-Sent Events (§5.3).
 ### 4.7 The ownership index
 
 - Before submitting a prompt, the edge MUST record the root session in its principal's directory, as the entity name of kind and scoped session key, labelled with the client session id. The record is best-effort: a failure does not fail the prompt, and the next prompt records the session again. Only root sessions are recorded.
-- A listing MUST read the principal's own directory (list by type, for the requested kind) and return each entry's client session id, dropping any entry that does not unscope under the principal.
+- A listing MUST read the principal's own directory (list by type, for the requested kind) and return each entry's client session id, dropping any entry whose key is not a scoped key of the principal (§4.3).
 - Reads (read records, follow) and cancel are not gated on the directory (§4.3).
 
 ### 4.8 Error model
@@ -188,7 +188,7 @@ The directory's entity type is `tenancy.Directory`. Its commands (§3.3):
 ## 6. Security considerations
 
 - **Trust boundary:** holding session references and the cluster secret, the edge sits inside the cluster's trust boundary; untrusted callers reach it only over HTTP.
-- **Identity and isolation:** the edge alone decides identity (§4.2), key prefixing isolates principals (§4.3), children are unaddressable (§4.4), and the directory is no authorization boundary (§3.3).
+- **Identity and isolation:** the edge alone decides identity (§4.2), key prefixing isolates principals (§4.3), children cannot be addressed (§4.4), and the directory is no authorization boundary (§3.3).
 - **Tokens:** the edge MUST NOT log tokens, and MUST refuse to serve on a non-loopback bind with a development verifier (one taking the token itself as the principal id). A deployment SHOULD supply tokens by file or secret store, not on a command line.
 - **Transport:** public TLS terminates in front of the edge (an ingress or a load balancer), since a bearer token is readable over plaintext. The cluster transport is plaintext on a trusted network, guarded by the cluster secret; a deployment whose transport crosses untrusted links MUST provision mutual TLS on it.
 - **Exhaustion:** the wait ceiling and the body bound (§4.5) cap what one request holds; a tenant's total spend is not bounded (§1.1).

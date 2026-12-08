@@ -1,5 +1,5 @@
 //! The vsock transport (sandbox spec §5, mirrored by the guest agents):
-//! Firecracker's host-side unix socket, the muxer's `CONNECT <port>\n` →
+//! Firecracker's host-side Unix socket, the muxer's `CONNECT <port>\n` →
 //! `OK <port>\n` line handshake, then `u32` little-endian length-prefixed
 //! frames. Every receive is capped **before** it sizes anything: a frame
 //! header's claim never becomes a host allocation (the sandbox §5.2 stance).

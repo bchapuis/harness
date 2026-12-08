@@ -55,7 +55,7 @@
 //!
 //! A consumer implements [`Workflow`] beside its [`Entity`], holds an [`Engine`] in
 //! its behavior, and forwards to it. There is deliberately no blanket
-//! `EntityHandler` impl, so the two commands are two small handlers:
+//! `EntityHandler` `impl`, so the two commands are two small handlers:
 //!
 //! ```ignore
 //! impl Entity for Fanout {
@@ -174,7 +174,7 @@ pub enum OnOrphan {
 /// timeout takes it from the [`Clock`](actor_core::Clock) on [`Perform`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectError {
-    /// A bound the consumer's `perform` set on itself elapsed. Its effects MAY
+    /// A bound the consumer's `perform` set on itself elapsed. Its effects can
     /// still land; only the *outcome* is bounded.
     Timeout,
     /// An orphaned effect declaring [`OnOrphan::Interrupt`] was resolved on
@@ -252,7 +252,7 @@ impl<S> Perform<S> {
 /// not compile, the posture entity takes for its own calls (E10). What the
 /// compiler cannot check is that those handlers forward to [`Engine::advance`] and
 /// [`Engine::settled`]; that is the consumer's obligation (§3.1). There is
-/// deliberately no blanket impl supplying them: the orphan rule forbids one, and
+/// deliberately no blanket `impl` supplying them: the orphan rule forbids one, and
 /// entity's stance is that the hand-written form is normative.
 pub trait Workflow:
     Entity + entity::EntityHandler<Tick> + entity::EntityHandler<Settled<Self>>

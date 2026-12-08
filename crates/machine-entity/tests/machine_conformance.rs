@@ -181,7 +181,7 @@ impl ClusterWorkload for Narrative {
             //    shard whose leader must be settled for the provision commit to
             //    land, so re-issue until Status confirms it (the Provision
             //    handler rejects a second provision, so re-issue only while
-            //    unprovisioned). The attach retries the same way, since an
+            //    not provisioned). The attach retries the same way, since an
             //    attach before the provision lands answers `NotProvisioned`
             //    and opens no session, which would leave M3 and M5 nothing to
             //    exercise.

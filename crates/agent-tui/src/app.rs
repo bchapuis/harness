@@ -376,7 +376,7 @@ impl App {
         self.cursor = 0;
     }
 
-    /// Handle Esc on the prompt line: abandon a half-typed session name, cancel
+    /// Handle `Esc` on the prompt line: abandon a half-typed session name, cancel
     /// a running turn, or clear the line.
     pub fn escape(&mut self) {
         if self.input_mode == InputMode::NewSession {
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn a_restart_cannot_reuse_a_prior_runs_turn_id() {
         // Same counter, different process nonce: the ids never collide, so a
-        // fresh prompt after a restart is never dedup'd against the journal.
+        // fresh prompt after a restart is never deduplicated against the journal.
         let (mut first, mut second) = (app(1), app(2));
         first.turn_counter += 1;
         second.turn_counter += 1;

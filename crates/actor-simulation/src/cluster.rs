@@ -248,7 +248,7 @@ impl SimNetwork {
     ///
     /// This clears *blocks* only: seeded loss, duplication, and latency keep
     /// running, because the nemesis heals between rounds and a heal that retired
-    /// fault injection would leave the rest of the run unfaulted.
+    /// fault injection would leave the rest of the run without faults.
     /// [`quiesce`](SimNetwork::quiesce) is the other half.
     pub fn heal(&self) {
         self.inner

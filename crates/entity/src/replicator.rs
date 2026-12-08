@@ -551,8 +551,8 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 
     /// Recover an entity's head by read-repair over a read quorum (spec storage §6,
-    /// **E14**): the rehydration barrier. Fence-read that quorum (a Paxos prepare
-    /// that bars a deposed leader from committing after we read),
+    /// **E14**): the rehydration barrier. Fence-read that quorum (a read that bars
+    /// a deposed leader from committing after it),
     /// take the highest-term record per slot, write the recovered tail back under our
     /// own term so the adopted head is itself quorum-durable, and leave the records
     /// and snapshot in the local store so subsequent `load`/`load_snapshot` read
@@ -1220,12 +1220,12 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     pub(crate) async fn seal_shard(&self, from: u64) -> Result<(), EntityJournalError> {
         let sets = self.sets();
         // Durable before this node counts itself toward the barrier: the bound is a
-        // promise, and a majority that included an unpersisted one could be forgotten
+        // promise, and a majority that included one not persisted could be forgotten
         // by a restart, letting a stale leader assemble a quorum for the moved range
         // afterward (**E15**).
         self.local.seal_range(self.shard, from).await;
         // Return as soon as a majority has sealed, never block on a dead replica
-        // for the full timeout. A split's dest inherits the parent's replicas, so
+        // for the full timeout. A split's destination inherits the parent's replicas, so
         // one may be down; the seal barrier is a majority, not unanimity (E15). A
         // peer's ask resolving is its durable acknowledgement.
         let pending: FuturesUnordered<_> = self
@@ -1411,11 +1411,11 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// Copy a moved entity's blob area to the reachable destination replicas'
     /// `dest`-keyed areas (storage §8, E17/E18): the shared copy behind
     /// [`copy_blob_area`](Self::copy_blob_area), best-effort per destination node; an unreachable
-    /// dest replica (a split's child inherits the parent's replicas, which may
+    /// destination replica (a split's child inherits the parent's replicas, which may
     /// include a crashed one) is skipped rather than stalling the split; its
     /// copies heal via recovery-on-access when it returns. The committed
     /// records and snapshot already reached a majority
-    /// (`transfer_to_majority`), and blobs reach every reachable dest,
+    /// (`transfer_to_majority`), and blobs reach every reachable destination,
     /// including this leader's own `dest`-keyed copy, so the child leader can
     /// always serve.
     async fn transfer_blobs(
@@ -1520,7 +1520,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                                 "blob copy to target failed".into(),
                             ));
                         }
-                        // Lost the dest replica mid-copy: skip; the rest of
+                        // Lost the destination replica mid-copy: skip; the rest of
                         // its blobs heal on access. Records/snapshot durability
                         // is unaffected (they committed on a majority).
                         OnUnreachable::Skip => break,

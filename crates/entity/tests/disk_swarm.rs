@@ -418,7 +418,7 @@ fn disk_hibernation_actually_deactivates_and_restores_from_a_snapshot() {
     // because seed 0 happened to cover, and any change that shifted the schedule
     // could turn it red without breaking anything. One did: pipelining the disk
     // facet's block puts made captures finish sooner, which shortened the run
-    // and took hibernations with it.
+    // and left fewer chances to hibernate.
     //
     // So state it on a sweep sized by `coverage_seeds`, which never narrows, the
     // same treatment `restarted` gets in

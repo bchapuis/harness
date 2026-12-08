@@ -5,7 +5,7 @@ needs at runtime, into `out/` (gitignored):
 
 | Asset | What | Source |
 |---|---|---|
-| `fc-agent` | the guest agent (`guest/fc-agent`), static musl, **built and tested** in `rust:alpine` | this repo |
+| `fc-agent` | the guest agent (`guest/fc-agent`), statically linked, **built and tested** in `rust:alpine` | this repo |
 | `rootfs.ext4` | alpine + `/sbin/fc-agent`, assembled with `mkfs.ext4 -d` (no root, no loop mounts) | `alpine` image |
 | `vmlinux` | an uncompressed, vsock-enabled kernel | the `firecracker-ci` S3 bucket |
 | `firecracker` | the VMM | GitHub releases |
@@ -23,7 +23,7 @@ virtualization needs M3+). The split is deliberate:
   additionally boots real microVMs through `tests/firecracker.rs`, reading
   the assets from `out/` (override with `AGENT_FC_ASSETS=<dir>`).
 
-Knobs, all env: `ARCH` (`x86_64`/`aarch64`, defaults to the docker engine's),
+Knobs, all environment variables: `ARCH` (`x86_64`/`aarch64`, defaults to the docker engine's),
 `ALPINE`, `FC_VERSION`, `CI_VERSION`, `KERNEL`; see the script header.
 Cross-arch builds work through docker's `--platform` emulation.
 

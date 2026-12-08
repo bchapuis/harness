@@ -70,7 +70,7 @@ const FORWARD_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Floor on the records one [`EntityRef::events`] page scans, whatever few
 /// events the caller still wants: the wire `limit` bounds records *scanned*
-/// (facet records among them are skipped, facets §4), so an unfloored want of one
+/// (facet records among them are skipped, facets §4), so without a floor a want of one
 /// or two events would cross a dense facet run one record per round trip and
 /// exhaust the read's one deadline. Events scanned past the caller's `limit`
 /// are dropped client-side, so the floor never overshoots the API contract.

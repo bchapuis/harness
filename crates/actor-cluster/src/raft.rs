@@ -587,7 +587,7 @@ const FIRST_ELECTION_SLOTS: u32 = 10;
 /// The stagger is derived from `(group, node)` rather than from node id alone, so
 /// different groups put different nodes first and leadership spreads across the cluster
 /// instead of piling onto the lowest id. It draws **no entropy**: the simulation seeds
-/// every random choice and a draw here would shift that stream, changing the behaviour
+/// every random choice and a draw here would shift that stream, changing the behavior
 /// of every recorded seed (spec §11). Being deterministic, it is also the same on
 /// every node, so all of them agree on the order without exchanging anything.
 ///
@@ -605,7 +605,7 @@ fn first_election_delay(
     if !pristine {
         return election_timeout;
     }
-    // A splitmix64 round: enough to decorrelate adjacent ids and group numbers, and
+    // A splitmix64 round: enough to spread adjacent ids and group numbers apart, and
     // cheap and stable across builds (no `Hasher`, whose output is not contracted).
     // The finalizer is placement's; only the stream increment is added here.
     let mix = |x: u64| crate::placement::mix64(x.wrapping_add(0x9e37_79b9_7f4a_7c15));

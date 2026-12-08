@@ -91,9 +91,6 @@ fn main() -> ExitCode {
         };
         let bare: Vec<&'static str> = match doc.unprefixed {
             Unprefixed::Own => vec![doc.id],
-            Unprefixed::OwnThen(others) => std::iter::once(doc.id)
-                .chain(others.iter().copied())
-                .collect(),
             Unprefixed::Other(others) => others.to_vec(),
         };
         let default = bare.first().copied();

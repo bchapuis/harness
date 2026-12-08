@@ -1,4 +1,4 @@
-//! The `Compute` tier (sandbox spec §5.2): hermetic wasmtime guests over the
+//! The `Compute` tier (sandbox spec §5.2): hermetic `wasmtime` guests over the
 //! workspace.
 //!
 //! **Hermeticity by construction.** The linker defines the `harness` host
@@ -40,9 +40,9 @@
 //!   - `ws_write(path_ptr, path_len, src_ptr, src_len) -> i64`: writes the
 //!     file (creating parents), returns `src_len`, or -1.
 //! - imports, module `wasi_snapshot_preview1` (for wasi-libc-linked guests
-//!   like the QuickJS runner): `random_get` (seeded xorshift),
+//!   like the QuickJS runner): `random_get` (a seeded generator),
 //!   `clock_time_get` (frozen epoch plus a per-call monotonic step),
-//!   `fd_write` (accepted and discarded), empty environ, and benign errno
+//!   `fd_write` (accepted and discarded), empty environ, and benign `errno`
 //!   stubs; each deterministic, never the OS.
 //!
 //! Filesystem failures return -1 to the guest rather than trapping: a guest
@@ -182,7 +182,7 @@ impl ComputeTier {
         config.cranelift_nan_canonicalization(true);
         config.relaxed_simd_deterministic(true);
         // Threads and parallel compilation need no disabling: this crate
-        // compiles wasmtime without the `threads` and `parallel-compilation`
+        // compiles `wasmtime` without the `threads` and `parallel-compilation`
         // features, so neither capability exists to switch off.
         let engine =
             Engine::new(&config).map_err(|e| ToolError::Sandbox(format!("compute engine: {e}")))?;
@@ -234,7 +234,7 @@ impl ComputeTier {
         }
     }
 
-    /// A module's bytes: registered names first (unshadowable), then the
+    /// A module's bytes: registered names first (nothing shadows them), then the
     /// workspace path through the capability handle (S1: the guest's code,
     /// like its data, is workspace-confined).
     fn resolve(&self, dir: &Arc<Dir>, path: &str) -> Result<Arc<[u8]>, ToolError> {
@@ -501,7 +501,7 @@ fn host_linker(engine: &Engine) -> Result<Linker<HostState>, ToolError> {
 /// this surface, so a wasi-libc upgrade that wants more fails there.
 fn wasi_stubs(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     const WASI: &str = "wasi_snapshot_preview1";
-    // errno values from the WASI spec.
+    // `errno` values from the WASI spec.
     const SUCCESS: i32 = 0;
     const BADF: i32 = 8;
 
@@ -555,9 +555,9 @@ fn wasi_stubs(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
          nwritten: i32|
          -> wasmtime::Result<i32> {
             // Accept and discard: the runner captures console output itself;
-            // this only keeps libc's stdio from failing. The iovs count is
+            // this only keeps libc's stdio from failing. The `iovs` count is
             // capped first: host loops run outside the fuel meter, and no
-            // libc writev carries more than a handful of entries.
+            // `libc` `writev` carries more than a handful of entries.
             if !(0..=1024).contains(&iovs_len) {
                 return Err(wasmtime::Error::msg(format!(
                     "fd_write: iovs count {iovs_len} is outside 0..=1024"
@@ -676,7 +676,7 @@ fn guest_path(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtim
 }
 
 /// A `Sandbox` error tagged with the failing compute step and the full
-/// wasmtime cause chain (`{e:#}`).
+/// `wasmtime` cause chain (`{e:#}`).
 fn sandbox_err(step: &'static str) -> impl Fn(wasmtime::Error) -> ToolError {
     move |e| ToolError::Sandbox(format!("compute: {step}: {e:#}"))
 }

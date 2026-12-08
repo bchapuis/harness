@@ -34,8 +34,8 @@ WASI_SDK_PATH=/path/to/wasi-sdk ./build.sh
 
 Needs `rustup target add wasm32-wasip1`, a
 [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases) (clang + wasm
-sysroot, for rquickjs's quickjs-ng C compilation), and libclang (for
-rquickjs's bindgen, since no pregenerated bindings ship for wasm32-wasip1).
+sysroot, for rquickjs's quickjs-ng C compilation), and `libclang` (for
+`rquickjs`'s `bindgen`, since no prebuilt bindings ship for wasm32-wasip1).
 The script copies the result over the committed `qjs.wasm`.
 
 After building, `cargo test -p agent-sandbox --features quickjs` runs the
@@ -43,13 +43,13 @@ real-artifact suite: the imports allowlist (hermeticity guard), the S2
 determinism differential (same seed reproduces the `Math.random` stream and
 workspace effects, a different seed diverges), the frozen clock, and the
 workspace/console/exception/fuel cases. Real JavaScript runs inside the
-wasmtime sandbox throughout; there is no other JS runtime in the loop.
+`wasmtime` sandbox throughout; there is no other JS runtime in the loop.
 
 ## Provenance
 
 The committed `qjs.wasm` was built from:
 
-- rquickjs: `0.9.0` (quickjs-ng)
+- `rquickjs`: `0.9.0` (quickjs-ng)
 - WASI SDK: `33.0`
 - rustc: `1.95.0` (target `wasm32-wasip1`)
 - `qjs.wasm` size: `696176` bytes

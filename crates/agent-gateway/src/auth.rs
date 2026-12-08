@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 
 /// The tenant identity a request acts as.
 ///
-/// The charset is deliberately narrow: ASCII alphanumerics plus `_`, `-`, `.`,
+/// The charset is deliberately narrow: ASCII letters and digits plus `_`, `-`, `.`,
 /// and excludes `/`, so a principal can prefix a session key as
 /// `"{principal}/{session}"` ([`scoped_session`]) and the prefix splits back
 /// unambiguously. That namespacing is what isolates one tenant's entities.
@@ -210,7 +210,7 @@ mod tests {
         // each component netstring-framed (agent spec §8.1).
         let child = "10:alice/demo/3:t-1/5:tu_42";
         let alice = PrincipalId::parse("alice").unwrap();
-        // Not under alice, though her name appears inside it.
+        // Not under `alice`, though her name appears inside it.
         assert_eq!(unscope_session(&alice, child), None);
         // And no principal can be parsed from its leading segment, because the
         // netstring length prefix carries a `:`.

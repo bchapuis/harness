@@ -1,0 +1,6 @@
+extends: existence
+message: "'%s': use a straight quote."
+level: error
+nonword: true
+tokens:
+  - '[“”‘’]'

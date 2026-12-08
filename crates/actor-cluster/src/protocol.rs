@@ -117,7 +117,7 @@ pub enum Frame {
         correlation: Option<CallId>,
         /// Already codec-encoded by the sender, and encoded *again* as part of this
         /// frame, so bulk bytes cross the wire through two encoders, and both have
-        /// to be told they are bytes. Without the attribute serde takes its default
+        /// to be told they are bytes. Without the attribute `serde` takes its default
         /// sequence path and the decoder grows a `Vec` one `u8` at a time: ~16 ms a
         /// mebibyte, which measured as the whole per-block cost of replicating a disk
         /// image. `benches/frame.rs` measures this outer layer; annotating it took the
@@ -264,7 +264,7 @@ impl RaftBeat {
     /// batched). Taken on the engine's output before framing, so the batch is
     /// built from typed messages rather than picked back out of the wire union.
     /// With [`into_append`](RaftBeat::into_append) and the reply pair this is the
-    /// whole correspondence between the batched and unbatched forms; it lives
+    /// whole correspondence between the batched and single forms; it lives
     /// beside the types so a new append field fails compilation here instead of
     /// drifting past the call sites silently.
     pub(crate) fn from_empty_append(group: GroupId, message: &RaftMessage) -> Option<RaftBeat> {

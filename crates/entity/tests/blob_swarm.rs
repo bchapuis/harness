@@ -353,7 +353,7 @@ impl ClusterWorkload for BlobSwarm {
                 tasks.push(async move {
                     // What this client has successfully put: `(key, id, bytes)`,
                     // so a later get can verify the bytes it gets back are the
-                    // exact bytes it stored under that id (catches misrouting too).
+                    // exact bytes it stored under that id (catches wrong routing too).
                     let mut mine: Vec<(String, BlobId, Vec<u8>)> = Vec::new();
                     for op in 0..ops {
                         // A small key space so several entities share each shard.

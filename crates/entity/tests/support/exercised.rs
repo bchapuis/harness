@@ -13,7 +13,7 @@
 //! to each run through `invariants()`, and the test asserts on the totals after
 //! the sweep.
 //!
-//! A total asserted on a narrowable sweep must hold at **any** width, because
+//! A total asserted on a sweep that can narrow must hold at **any** width, because
 //! those sweeps narrow locally (`sweep_seeds` to 8, `slow_seeds` to 1) and a
 //! coverage claim that only came true on a wide run would be a claim about the
 //! run rather than the workload. Most hibernating workloads earn that by

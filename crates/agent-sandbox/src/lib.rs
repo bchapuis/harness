@@ -15,7 +15,7 @@
 //!   behind a cap-std [`Dir`](cap_std::fs::Dir) capability handle; a path
 //!   outside the workspace is *unrepresentable*, never merely rejected
 //!   (sandbox spec §5.1, S1). Declared by [`workspace_tools`](crate::workspace::workspace_tools).
-//! - **`Compute`** (feature `compute`): hermetic wasmtime guests over the
+//! - **`Compute`** (feature `compute`): hermetic `wasmtime` guests over the
 //!   same workspace handle, no ambient clock, entropy, network, or OS
 //!   identity; every capability enters through a host function this crate
 //!   chose to expose, and outputs are a function of the call, the workspace,
@@ -35,7 +35,7 @@
 //!   §5's development fallback, not the microVM grade. Configured per
 //!   provider by [`TieredSandboxes::with_container_cli`]; a provider that
 //!   names neither a container CLI nor a Firecracker profile has no `Native`
-//!   tier, and declares no `shell`. Native calls require a tokio runtime
+//!   tier, and declares no `shell`. Native calls require a `tokio` runtime
 //!   (`tokio::process`); the other tiers stay runtime-agnostic.
 //! - **`Native`, microVM grade** (feature `firecracker`): the same tier
 //!   behind a Firecracker VM instead; §5's reference choice. Configured

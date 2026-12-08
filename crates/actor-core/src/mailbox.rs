@@ -6,7 +6,7 @@
 //! the matching `Handler<M>` to completion. The local fast path enqueues the
 //! envelope **by value, with no serialization** (spec §5); the remote path
 //! builds the same envelope after deserializing, routing the reply through a
-//! `ReplyHandle` instead of a oneshot.
+//! `ReplyHandle` instead of a `oneshot`.
 //!
 //! Because every actor has exactly one mailbox feeding one serial executor,
 //! `&mut self` in a handler is never aliased (spec §3.1, §6).
@@ -68,7 +68,7 @@ pub(crate) struct Envelope<A: Actor> {
 }
 
 impl<A: Actor> Envelope<A> {
-    /// A local envelope: no reply handle, the caller awaits its own oneshot.
+    /// A local envelope: no reply handle, the caller awaits its own `oneshot`.
     fn local(manifest: Manifest, run: Runner<A>) -> Envelope<A> {
         Envelope {
             manifest,

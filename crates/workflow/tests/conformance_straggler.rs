@@ -1,6 +1,6 @@
 //! Straggler rejection end to end (workflow spec §5.4, §4.1): W5.
 //!
-//! An outcome MAY arrive after its key has left the desired set: a timeout
+//! An outcome can arrive after its key has left the desired set: a timeout
 //! racing the real result, a retracted effect completing anyway, an effect of a
 //! previous activation reaching a leader that has since re-derived the world.
 //! The workflow discards such a `Settled` without calling `settle`, and writes no

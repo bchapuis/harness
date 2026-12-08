@@ -381,7 +381,7 @@ fn write_source(path: &std::path::Path, mib: usize) {
 /// A generation byte per block is enough: the id is BLAKE3 of the whole block, so a
 /// single differing byte makes all `mib` of them cold puts. Re-importing the same
 /// file instead would measure the dedup hit path and report a create as far cheaper
-/// than the first one is. It is also cheap enough to sit in untimed setup: `mib`
+/// than the first one is. It is also cheap enough to sit in setup outside the timing: `mib`
 /// one-byte writes, not `mib` MiB of them.
 fn refresh_source(path: &std::path::Path, mib: usize, stamp: u8) {
     use std::io::Seek;

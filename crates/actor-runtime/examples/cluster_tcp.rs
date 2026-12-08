@@ -1,6 +1,6 @@
 //! A real TCP cluster on the production runtime (spec §11.1, cluster §4, §11).
 //!
-//! Brings up three nodes on loopback, wired with the tokio seam
+//! Brings up three nodes on loopback, wired with the `tokio` seam
 //! ([`TokioClock`]/[`OsEntropy`]/[`TokioSpawner`]) and a mutual-TLS
 //! [`TcpTransport`], with SWIM failure detection enabled. A greeter registered
 //! on one node is asked from another over the encrypted wire; a

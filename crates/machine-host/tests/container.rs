@@ -3,7 +3,7 @@
 //! `GuestError::Gone` (the container is gone; re-provision) versus a command
 //! that merely failed (an outcome to report).
 //!
-//! Probes for docker first and skips (eprintln + return) when it is absent, so a
+//! Probes for docker first and skips (`eprintln!` + return) when it is absent, so a
 //! machine without it stays green: the convention of
 //! `agent-sandbox/tests/native.rs`. The pinned image is pulled on the first run
 //! (`docker pull alpine:3.20` to pre-warm). A test that panics mid-flight can

@@ -52,7 +52,7 @@ The determinism contract itself (§11): run each seed twice and demand byte-iden
 
 ## Where things live
 
-Invariant and coverage sweeps live in files named `*swarm.rs`, reproducibility sweeps in `*swarm.rs` or `*determinism.rs`, and scenarios everywhere else; a test in `actor-simulation` enforces it. A scenario failure names a sequence you can read, a sweep failure a seed you must replay, and the default nextest profile skips sweep binaries by that name, so the name is load-bearing. A crate pairs each invariant sweep with a reproducibility sweep over the same workload.
+Invariant and coverage sweeps live in files named `*swarm.rs`, reproducibility sweeps in `*swarm.rs` or `*determinism.rs`, and scenarios everywhere else; a test in `actor-simulation` enforces it. A scenario failure names a sequence you can read, a sweep failure a seed you must replay, and the default profile in `.config/nextest.toml` skips sweep binaries by that name, so the name is load-bearing. A crate pairs each invariant sweep with a reproducibility sweep over the same workload.
 
 ## Seeds: sizing, runs, and the corpus
 
@@ -76,7 +76,7 @@ An invariant lives with the contract it is a claim about: the framework's in `ac
 
 ## Invariants to assert
 
-Assert the catalogues; do not re-derive them: the actor core (§13, #1–#22), the cluster utilities (U1–U2), the wal log (L1–L4, catalogued in its crate docs), the entity (E1–E21, plus the facet contract F1–F4), the workflow (W1–W7), the agent (A1–A7), the sandbox (S1–S5), and the machine (M1–M6). Format compatibility (V1–V3) has no Rust copy; each format's tests hold its stamp to it. Per component, write codec roundtrips, duplicate-tolerance tests for retriable operations, reference-model tests for stateful actors, sweeps under faults, node-crash tests of the cascade (cluster §7), compile-fail tests, reproducibility checks, and coverage assertions.
+Assert the catalogues; do not re-derive them: the actor core (§13, #1–#22), the cluster utilities (U1–U2), the write-ahead log (L1–L4, catalogued in its crate docs), the entity (E1–E21, plus the facet contract F1–F4), the workflow (W1–W7), the agent (A1–A7), the sandbox (S1–S5), and the machine (M1–M6). Format compatibility (V1–V3) has no Rust copy; each format's tests hold its stamp to it. Per component, write codec roundtrips, duplicate-tolerance tests for retryable operations, reference-model tests for stateful actors, sweeps under faults, node-crash tests of the cascade (cluster §7), compile-fail tests, reproducibility checks, and coverage assertions.
 
 ## Where the sweeps do not yet reach
 

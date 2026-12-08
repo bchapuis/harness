@@ -1,11 +1,11 @@
-//! The guest half of agent-sandbox's Firecracker `Native` tier: pid 1 in
+//! The guest half of agent-sandbox's Firecracker `Native` tier: PID 1 in
 //! the microVM, serving the wire protocol documented in
 //! `crates/agent-sandbox/src/firecracker.rs` (the host side; the two files
 //! must agree byte for byte on the protocol).
 //!
 //! As init it mounts `/proc`, `/dev`, and `/tmp`, then listens on vsock port
 //! 52. Each connection serves sequential framed requests: `ping`, `push`
-//! (replace `/workspace` with a tar stream), `exec` (`/bin/sh -c`, cwd
+//! (replace `/workspace` with a tar stream), `exec` (`/bin/sh -c`, working directory
 //! `/workspace`), `pull` (tar `/workspace` back). An op the agent cannot
 //! honor answers `{"error":…}` over the working transport; transport
 //! failures just drop the connection: the host treats those as single-tier
@@ -18,7 +18,7 @@
 //! a blanket archive would `open` whatever it finds, and opening a fifo a
 //! guest command left behind blocks forever.
 //!
-//! `--uds <path>` listens on a unix socket instead and *also* speaks the
+//! `--uds <path>` listens on a Unix socket instead and *also* speaks the
 //! `CONNECT`/`OK` line handshake Firecracker's muxer would perform, so the
 //! host-side client exercises an identical byte stream in tests without a
 //! VM. `--workspace <dir>` overrides `/workspace` for the same reason.
@@ -33,12 +33,12 @@ use std::sync::RwLock;
 use serde_json::json;
 use serde_json::Value;
 
-/// Coordinates `exec` with zombie reaping. As pid 1 the agent inherits every
+/// Coordinates `exec` with zombie reaping. As PID 1 the agent inherits every
 /// orphan, but a bare `waitpid(-1)` from one thread could steal the exit
 /// status `Command::output` is waiting on in another. `exec` holds the read
 /// side across spawn-to-wait; the reaper runs only when it can take the
 /// write side without blocking: a stuck command starves reaping (zombies
-/// accumulate, bounded by the guest's own pid space), never the other way.
+/// accumulate, bounded by the guest's own PID space), never the other way.
 static EXEC_GATE: RwLock<()> = RwLock::new(());
 
 /// The protocol constants, mirrored from the host module.
@@ -100,7 +100,7 @@ fn mount(source: &str, target: &str, fstype: &str) {
 #[cfg(not(target_os = "linux"))]
 fn mount(_source: &str, _target: &str, _fstype: &str) {}
 
-/// Orphans reparent to pid 1 and zombify on exit; reap them between
+/// Orphans are adopted by PID 1 and become zombies on exit; reap them between
 /// requests. (`Command::output` waits for its own child, so blanket
 /// `SIGCHLD` ignoring would break it: explicit reaping instead, and only
 /// when no `exec` is mid-wait; see [`EXEC_GATE`].)
@@ -142,7 +142,7 @@ fn serve_vsock(workspace: &Path) -> ! {
             if conn < 0 {
                 continue;
             }
-            // A socket fd reads and writes like any fd; File is the wrapper
+            // A socket descriptor reads and writes like any descriptor; File is the wrapper
             // that closes it on drop. One thread per connection (module
             // docs): a wedged command wedges only its own connection.
             let stream = std::fs::File::from_raw_fd(conn);
@@ -160,7 +160,7 @@ fn serve_vsock(_workspace: &Path) -> ! {
     std::process::exit(1);
 }
 
-/// Test listener: a unix socket, with the muxer's line handshake faked so
+/// Test listener: a Unix socket, with the muxer's line handshake faked so
 /// the host client speaks identical bytes (module docs).
 fn serve_uds(path: &str, workspace: &Path) -> ! {
     let _ = std::fs::remove_file(path);

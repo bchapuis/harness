@@ -57,7 +57,7 @@ impl Verify {
     /// The text this entry carries, whatever it names.
     ///
     /// Every variant wraps one string: a checker's name, a comma-separated file
-    /// list, a trybuild path, a sentence explaining a compile-time guarantee or a
+    /// list, a `trybuild` path, a sentence explaining a compile-time guarantee or a
     /// deferral. The spec↔catalogue comparison
     /// ([`spec::catalogue`](https://docs.rs/spec)) takes them all and
     /// picks out the suite names itself, so a caller need not sort by variant to
@@ -144,7 +144,7 @@ pub fn core_catalogue() -> &'static [CatalogueEntry] {
 /// The cluster-utilities invariant catalogue (utilities spec §6): U1, U2, …,
 /// numbered apart from the core #1–#22 because the utilities are specified in
 /// their own document (`cluster-utilities-spec.md`). `invariant: n` here reads
-/// as "Un". Guarded by the same `conformance_catalogue` drift test as the core
+/// as `Un`. Guarded by the same `conformance_catalogue` drift test as the core
 /// table.
 pub fn utilities_catalogue() -> &'static [CatalogueEntry] {
     UTILITIES_CATALOGUE
@@ -163,7 +163,8 @@ const CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 2,
         // cluster §5.4 is where `down` is declared, and the MUST is stated against `down`;
-        // cluster §6's confirmed `unreachable` only MAY complete the ask early (§13 #2).
+        // cluster §6's confirmed `unreachable` completes nothing, and the ask's deadline
+        // bounds it (§8.1).
         spec: "§8.1, cluster §5.4",
         property: "An ask to a downed node completes with Unreachable, never hangs",
         verify: &[Verify::SimTest(

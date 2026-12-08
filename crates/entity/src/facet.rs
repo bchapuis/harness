@@ -526,9 +526,9 @@ pub trait Facet: sealed::Sealed + Send + Sync + 'static {
 
     /// Stage the consumption of a fired alarm (spec facets §5.5): before invoking
     /// `on_alarm`, the host stages a cancel so a fired alarm clears atomically
-    /// unless the handler re-arms it (last write wins in the shared stage, the DO
-    /// consume-on-fire semantic). Only the [`Alarm`] facet acts;
-    /// every other facet keeps the no-op default.
+    /// unless the handler re-arms it (last write wins in the shared stage: a
+    /// Durable Object's alarm is consumed on fire the same way). Only the
+    /// [`Alarm`] facet acts; every other facet keeps the no-op default.
     fn stage_clear_alarm(_stage: &mut Self::Stage) {}
 }
 
@@ -773,7 +773,7 @@ pub struct Here(());
 pub struct There<I>(PhantomData<I>);
 
 /// A compile-time containment proof: the facet set holds `F` at position `I`
-/// (spec facets §4). The index parameter exists only so the per-position impls do
+/// (spec facets §4). The index parameter exists only so the per-position `impl`s do
 /// not overlap; call sites leave it to inference: `ctx.kv()` compiles exactly
 /// when the entity's set contains [`Kv`] once (the E10 discipline).
 pub trait HasFacet<F: Facet, I>: FacetSet {

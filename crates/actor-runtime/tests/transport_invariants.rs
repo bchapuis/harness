@@ -1,6 +1,6 @@
 //! Invariants of the **production** transport under real concurrency (spec §6,
 //! cluster §4, §5, actor §10). The deterministic simulator proves these about the protocol;
-//! these tests run the same properties over the real `TcpTransport` + tokio seam
+//! these tests run the same properties over the real `TcpTransport` + `tokio` seam
 //! on loopback sockets, where races, hangs, and leaks the simulator can't see
 //! would surface. They use a multi-thread runtime and generous timeouts; they are
 //! not seed-reproducible, so they poll until converged rather than assuming
@@ -282,7 +282,7 @@ async fn a_stopped_node_releases_its_port_and_is_seen_unreachable() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_peer_is_dropped_at_the_handshake_timeout() {
-    // A peer that connects but never sends its Hello (slowloris) must be cut off
+    // A peer that connects but never sends its Hello must be cut off
     // at the configured handshake timeout, not tie up the accept task forever.
     let (la, addr_a) = support::bind_local().await;
     let node_a = NodeId::new(1);

@@ -5,7 +5,7 @@
 //! cluster runs the real routing, dispatch, codec, and failure detection with
 //! only the wire in-memory. It also injects faults under seed control (spec
 //! §13): a blocked directed pair drops frames, which the SWIM detector then
-//! observes as unreachability.
+//! observes as an unreachable peer.
 //!
 //! This module is the **wire**: routing, seeded loss/duplication/latency, and
 //! per-pair FIFO. Bringing nodes up and down, and the vocabulary that blocks

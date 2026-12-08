@@ -50,7 +50,7 @@ live off the chunked SSE body, so the transcript renders as the agent works.
 
 The HTTP client is hand-rolled rather than `reqwest`, the same choice the
 standalone deployment's model seam makes, but it reads the response as a live
-stream for SSE instead of to EOF. An `https://` base reuses rustls with webpki
+stream for SSE instead of to EOF. An `https://` base reuses `rustls` with `webpki`
 trust anchors; a plain `http://` base, the loopback demo, skips TLS.
 
 ## Run

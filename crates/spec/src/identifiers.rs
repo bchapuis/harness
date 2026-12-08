@@ -12,8 +12,8 @@
 //!
 //! `cargo rustdoc --output-format json` would resolve names properly (with
 //! types, paths, and visibility), but it needs nightly, and `rust-toolchain.toml`
-//! pins a stable release on purpose (the trybuild snapshots are byte-compared
-//! against one rustc). So the index is a scan, in the manner the wal catalogue's
+//! pins a stable release on purpose (the `trybuild` snapshots are byte-compared
+//! against one rustc). So the index is a scan, in the manner the `wal` catalogue's
 //! `every_named_test_exists` already uses: it knows a name exists somewhere, not
 //! where it lives or what it is. That is enough for the failure being guarded
 //! (a name that no longer exists at all), and no more.
@@ -73,7 +73,7 @@ use crate::markdown::Fence;
 pub enum Why {
     /// Owned by `std`, a dependency, or another system entirely.
     Elsewhere,
-    /// Not a Rust identifier: a table column, a SQL keyword, an env var.
+    /// Not a Rust identifier: a table column, a SQL keyword, an environment variable.
     NotAnIdentifier,
     /// The specification names it to say the tree does not have it.
     DeclaredAbsent,

@@ -191,7 +191,7 @@ impl Event {
     pub fn as_app<E: AppEvent>(&self) -> Option<&E> {
         match self {
             // Dispatch through the inner `dyn AppEvent` explicitly: the blanket
-            // impl also covers the box itself, so `event.as_any()` would return
+            // `impl` also covers the box itself, so `event.as_any()` would return
             // the box, never the event.
             Event::App(event) => (**event).as_any().downcast_ref::<E>(),
             _ => None,
@@ -200,7 +200,7 @@ impl Event {
 }
 
 /// An application-defined event (spec §3.6): anything `Debug + Clone +
-/// PartialEq + Send + Sync` qualifies via the blanket impl; applications never
+/// PartialEq + Send + Sync` qualifies via the blanket `impl`; applications never
 /// implement this by hand. Those bounds are what let [`Event`] stay `Clone` and
 /// `Eq` for the reproducibility recorder's comparison (spec §11 #1).
 pub trait AppEvent: std::fmt::Debug + Send + Sync + 'static {
@@ -229,9 +229,9 @@ where
     }
 }
 
-// Both impls dispatch through the inner `dyn AppEvent` explicitly. Calling
+// Both `impl`s dispatch through the inner `dyn AppEvent` explicitly. Calling
 // `self.clone_app()` / `self.eq_app(..)` on the box receiver would resolve
-// to the blanket impl on `Box<dyn AppEvent>` itself (these very impls make
+// to the blanket `impl` on `Box<dyn AppEvent>` itself (these very `impl`s make
 // the box satisfy its bounds) turning clone into infinite recursion and eq
 // into a constant `false`.
 impl Clone for Box<dyn AppEvent> {

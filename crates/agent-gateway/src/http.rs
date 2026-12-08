@@ -257,7 +257,7 @@ async fn cancel<S: HarnessSystem>(
 
 /// List the tenant's sessions of a kind, from its directory. The entries' keys
 /// are principal-scoped; strip the prefix back off so the client sees the session
-/// ids it supplied (an entry that does not unscope is not this principal's and is
+/// ids it supplied (an entry without the prefix is not this principal's and is
 /// dropped).
 async fn list_sessions<S: HarnessSystem>(
     State(gw): State<Arc<Gateway<S>>>,

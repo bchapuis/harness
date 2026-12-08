@@ -1,10 +1,10 @@
-//! Gateway integration: drive the axum router (via `oneshot`, no socket) against
+//! Gateway integration: drive the `axum` router (via `oneshot`, no socket) against
 //! an in-process `LocalSystem` that both *hosts* the Agent + Directory entities and
 //! serves as the gateway's own cluster-client system. This is the single-node
 //! analogue of the production split (nodes host; the gateway is a client over the
 //! same transport): it proves the gateway terminates tenant auth, scopes each
 //! session under its principal, drives a prompt to the entity **directly** (no
-//! control protocol), and isolates tenants; alice never sees bob's sessions.
+//! control protocol), and isolates tenants; one tenant never sees another's sessions.
 
 use std::sync::Arc;
 use std::time::Duration;

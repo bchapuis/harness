@@ -5,7 +5,7 @@
 //! §5.5) supplies the one timer machine §6 needs; the workspace facet (facets
 //! §5.1) is the machine's `/workspace` volume; a host-side directory the
 //! guest sees as a tmpfs, pushed at boot and pulled at every capture
-//! quiescent point, so the ws delta and the disk manifest commit in **one
+//! quiescent point, so the `ws` delta and the disk manifest commit in **one
 //! atomic batch** (E19). Facet-0 state is metadata only (machine §4): keys,
 //! host key, egress policy, sizing, intervals, and the live attachment set,
 //! never image or workspace bytes.
@@ -169,7 +169,7 @@ pub struct MachineState {
     /// the image itself).
     pub captures: u64,
     /// Committed workspace captures that staged a delta (observability; the
-    /// ws facet holds the files themselves).
+    /// `ws` facet holds the files themselves).
     pub ws_captures: u64,
     /// Quiescent points whose workspace pull failed (observability): a
     /// climbing counter with flat `ws_captures` reads as a broken guest
@@ -233,7 +233,7 @@ pub enum MachineEvent {
         tree_bytes: u64,
     },
     /// A workspace pull (or its staging) failed at a quiescent point, so the
-    /// disk capture proceeded without a ws delta: machine §6's blessed
+    /// disk capture proceeded without a `ws` delta: machine §6's blessed
     /// degrade, journaled so "who lost workspace cadence, and since when" is
     /// answerable from the journal alone (M4).
     WsCaptureSkipped {
@@ -368,11 +368,11 @@ impl<S: EntitySystem> Machine<S> {
     /// can still answer: before pause or kill (machine §6).
     ///
     /// Degrades gracefully (machine §6): a failed pull, or a
-    /// [`entity::facet::WsError::TooLarge`], skips ws staging this cadence;
+    /// [`entity::facet::WsError::TooLarge`], skips `ws` staging this cadence;
     /// journaled as [`MachineEvent::WsCaptureSkipped`], and the disk capture
-    /// proceeds; the ws delta waits for the next quiescent point.
+    /// proceeds; the `ws` delta waits for the next quiescent point.
     ///
-    /// Cost: a pull rewrites every workspace file (fresh mtimes), so the
+    /// Cost: a pull rewrites every workspace file (fresh `mtime`s), so the
     /// capture's stat-prune never applies on this path; each checkpoint
     /// re-hashes the full pulled tree, accepted at the facet's 64 MiB cap.
     async fn pull_and_capture_ws(
@@ -432,7 +432,7 @@ impl<S: EntitySystem> Machine<S> {
                     // Never capture a running guest's image (facets §5.4).
                     // Treat the guest as lost; the image keeps its writes and
                     // stays dirty until the next capture, the M3 window. The
-                    // staged ws delta still commits: it is real pulled bytes.
+                    // staged `ws` delta still commits: it is real pulled bytes.
                     self.kill_vm().await;
                     return (events, false);
                 }
@@ -619,7 +619,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
         if !checkpoint_due || idle {
             return vec![];
         }
-        // Pause-and-resume around the capture; the ws delta is as-of-pull,
+        // Pause-and-resume around the capture; the `ws` delta is as-of-pull,
         // the disk as-of-pause, the skew bounded by the pull duration
         // (machine §6). The guest stays dirty: it keeps running.
         let (events, _committed) = self.run_capture(ctx, now, Quiesce::Pause).await;
@@ -920,7 +920,7 @@ impl<S: EntitySystem> EntityHandler<SetEgress> for Machine<S> {
 /// What the front door must know *before* it can serve a connection (machine
 /// §5.1), read in one command because SSH needs both at the same moment: the
 /// host key is presented at KEX, and the authorized-key set decides the
-/// publickey method that immediately follows; both before any `Attach`.
+/// `publickey` method that immediately follows; both before any `Attach`.
 ///
 /// The reply carries the machine's private host-key material: a front door is
 /// a cluster member inside the trust boundary (machine §5.1), and no key

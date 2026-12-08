@@ -30,9 +30,10 @@ impl std::fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
-/// A pluggable transport (spec cluster §3.1; associations, cluster §4). Cloneable so the system can hand copies to
-/// the per-reply forwarding tasks. Inbound frames are delivered out of band into
-/// the system's receive loop (the constructor wires the inbound channel).
+/// A pluggable transport (spec cluster §3.1; associations, cluster §4). It is
+/// `Clone` so the system can hand copies to the per-reply forwarding tasks.
+/// Inbound frames are delivered out of band into the system's receive loop (the
+/// constructor wires the inbound channel).
 pub trait Transport: Clone + Send + Sync + 'static {
     /// Send one frame to `peer` over its association. At-most-once (spec §8.1):
     /// the transport never transparently retransmits.

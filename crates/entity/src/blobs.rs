@@ -5,7 +5,7 @@
 //! *same* shard replica set through the *same* [`ReplicaStore`](crate::replica_store)
 //! actor, but with the term, order, and read-repair removed: content addressing
 //! needs none of them. It is the colocated, zero-latency storage a Durable Object
-//! keeps on the machine where it runs (DO §2.3): an entity stores its bulk bytes
+//! keeps on the machine where it runs: an entity stores its bulk bytes
 //! here and references them by [`BlobId`] from the small foldable state in its
 //! journal.
 //!
@@ -228,7 +228,7 @@ impl EntityBlobs {
         self
     }
 
-    /// Store `bytes` and return their content id. Idempotent and dedup'd: storing
+    /// Store `bytes` and return their content id. Idempotent and deduplicated: storing
     /// content already present re-acknowledges and writes nothing new (the id is a
     /// pure function of the bytes). On the `Quorum` tier the bytes are durable on a
     /// write quorum of the entity's replicas before this returns, always including

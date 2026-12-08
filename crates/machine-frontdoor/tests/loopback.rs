@@ -1,4 +1,4 @@
-//! The front door end to end over a loopback: an in-process russh client
+//! The front door end to end over a loopback: an in-process `russh` client
 //! authenticates against a fake [`MachineAuthority`], and an exec channel
 //! bridges to a fake guest agent through an in-memory [`ChannelBackend`]
 //! (machine §5.1). Proves M4's auth decision (an authorized key attaches, an
@@ -204,7 +204,7 @@ impl russh::client::Handler for Client {
     }
 }
 
-/// Connect over `client_side` and attempt publickey authentication as `user`
+/// Connect over `client_side` and attempt `publickey` authentication as `user`
 /// with `key`. Returns the client handle (for a caller that goes on to open a
 /// channel), whether authentication succeeded, the host key the server
 /// presented, and the slot a server-sent disconnect reason lands in.
@@ -429,7 +429,7 @@ async fn the_journaled_principal_derives_from_the_authenticating_key() {
 /// An authorized key refused for a reason the authority gives (this node does
 /// not lead the machine) is told that reason, as the SSH disconnect message,
 /// and nothing is journaled. A key the policy does not authorize gets the plain
-/// publickey failure and no reason, so the two refusals stay distinct.
+/// `publickey` failure and no reason, so the two refusals stay distinct.
 #[tokio::test]
 async fn an_attach_refusal_reaches_the_client_as_the_disconnect_reason() {
     let reason = "machine/dev-box: led by node 2; reconnect to that node's door";

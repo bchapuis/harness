@@ -223,7 +223,7 @@ fn a_node_under_maintenance_keeps_its_membership() {
 #[test]
 fn the_detector_never_downs_a_node_in_registry_mode() {
     // Spec cluster §5.4.2 item 4 and invariant #16, unconditionally: the registry mode
-    // carries no downing policy at all; there is nothing to even misconfigure.
+    // carries no downing policy at all; there is nothing to even configure wrongly.
     // A partitioned node only ever becomes `unreachable`; downing is the
     // registry's alone.
     let sim = Simulation::new(4);

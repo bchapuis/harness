@@ -312,7 +312,7 @@ fn import_capture_and_hibernation_round_trip_byte_identically() {
                 .expect("read"),
             b"end".to_vec(),
         );
-        // An undirtied base byte survives too (offset 42 → base pattern).
+        // A base byte never dirtied survives too (offset 42 → base pattern).
         assert_eq!(
             reread
                 .ask(ReadBack { offset: 42, len: 1 })

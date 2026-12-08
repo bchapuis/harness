@@ -85,8 +85,8 @@ const EXCLUDED: &[&str] = &[
     "build",
 ];
 
-/// Only trust the (mtime, len) prune cache for files at least this much older
-/// than the scan: a write landing within the same mtime granule as a prior
+/// Only trust the (`mtime`, length) prune cache for files at least this much older
+/// than the scan: a write landing within the same `mtime` granule as a prior
 /// capture would otherwise be invisible. Younger files are re-hashed.
 const STAT_TRUST_AGE: Duration = Duration::from_secs(2);
 
@@ -166,7 +166,7 @@ struct WsEntry {
     /// The last checkpoint's chunk ids, if the file is unchanged since: lets the
     /// next snapshot skip re-reading and re-putting it. `None` = dirty.
     chunks: Option<Vec<BlobId>>,
-    /// LOCAL-ONLY (mtime, len) prune cache: lets capture skip hashing files the
+    /// LOCAL-ONLY (`mtime`, length) prune cache: lets capture skip hashing files the
     /// disk says are untouched. Never journaled, never restored (`None` after
     /// restore/replay means one re-hash on the next capture).
     stat: Option<(SystemTime, u64)>,
@@ -535,7 +535,7 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
         return Err(WsError::RootLost);
     }
     // Wall clock, not `Clock::now` (actor §11 exception): the prune compares
-    // against file *mtimes*, which are real-filesystem wall-clock facts the
+    // against file *`mtime`s*, which are real-filesystem wall-clock facts the
     // sim clock cannot be compared to. Local-only, never journaled.
     #[allow(clippy::disallowed_methods)]
     let scan_start = SystemTime::now();
@@ -553,7 +553,7 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
     for (path, (disk, len, mtime)) in &found {
         if let (Some(entry), Some(mtime)) = (index.get(path), mtime) {
             // Prune: the disk says the file is untouched since the entry's
-            // capture, and the mtime is old enough that a same-granule write
+            // capture, and the `mtime` is old enough that a same-granule write
             // cannot hide behind it.
             let trusted = scan_start
                 .duration_since(*mtime)

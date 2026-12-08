@@ -57,7 +57,7 @@
 //! pool there would make a run's outcome depend on OS scheduling, breaking the
 //! seed-reproducibility the whole test strategy rests on (actor §11). [`InlineIo`]
 //! is therefore the default and runs the job on the calling thread, reproducing
-//! today's behaviour exactly; a deployment opts into [`ThreadPoolIo`].
+//! today's behavior exactly; a deployment opts into [`ThreadPoolIo`].
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

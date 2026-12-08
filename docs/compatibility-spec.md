@@ -56,7 +56,7 @@ Each owner stamps at the coarsest grain that still identifies everything it writ
 
 - **Content-addressed blobs**, named by the BLAKE3 hash of their bytes and re-hashed on every read: the name is the stamp.
 - **Node-local materializations** (facet scratch files, the disk facet's raw image), rebuilt per activation.
-- **Process control files** (a microVM's configuration, pid, and console files), owned by one process.
+- **Process control files** (a microVM's configuration, PID, and console files), owned by one process.
 
 ## 4. The registry
 

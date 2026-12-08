@@ -116,7 +116,7 @@ impl ClusterWorkload for SubscriptionSwarm {
 
     fn rehost(&self) -> Option<Rehost> {
         // Process death moves a shard's leader mid-stream, the first case listed
-        // in the module doc; the re-hosted successor keeps the shard servable afterwards.
+        // in the module doc; the re-hosted successor keeps the shard serving afterwards.
         Some(Arc::new(|node: &SimNode| {
             node.entities::<LogEntity>(config());
         }))

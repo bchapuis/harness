@@ -16,7 +16,7 @@ const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Resolve on SIGTERM or SIGINT: a unit's stop signal, and ctrl-c at a
 /// terminal. Without a SIGTERM handler the default disposition kills the
-/// process outright, and no graceful stop runs. Off unix only ctrl-c is wired.
+/// process outright, and no graceful stop runs. Off Unix only ctrl-c is wired.
 pub async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;

@@ -90,7 +90,7 @@ pub struct NodeOptions {
     pub machine: Option<MachineKind>,
     /// The firecracker executable, for `--machine firecracker`.
     pub fc_binary: String,
-    /// The vmlinux kernel, for `--machine firecracker`.
+    /// The `vmlinux` kernel, for `--machine firecracker`.
     pub fc_kernel: String,
     /// The container CLI, for `--machine docker`. Podman's compatible CLI works
     /// too.

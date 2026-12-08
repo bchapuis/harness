@@ -96,7 +96,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
 
     let client = GatewayClient::new(&url, token)?;
 
-    // A per-process nonce for turn ids (see `App::turn_id`). The pid changes across
+    // A per-process nonce for turn ids (see `App::turn_id`). The PID changes across
     // restarts and needs no wall clock, which actor §11 forbids reading here.
     let nonce = u64::from(std::process::id());
 

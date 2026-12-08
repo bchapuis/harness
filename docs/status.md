@@ -36,7 +36,7 @@ This page records where the implementation in this tree stands against the speci
 ## 6. Entity storage
 
 - **History below the base:** compaction drops an entity's records at or below its snapshot, facet 0's events included, so every event read carries a base (storage §9.2) and history below it is gone. Compacting only facet records would keep facet 0's events whole and remove the base from the read API, but recovery, transfer, migration, and the store's compaction rewrite would then all have to carry that history.
-- **Range-verified blob reads:** a ranged blob get fetches and verifies the whole blob, then slices it (storage §10). A byte range is not verified on its own against the blob's BLAKE3 tree (Bao), so a ranged read costs a whole-blob transfer.
+- **Range-verified blob reads:** a ranged blob get fetches and verifies the whole blob, then slices it (storage §10). A byte range is not verified on its own against the blob's BLAKE3 tree, so a ranged read costs a whole-blob transfer.
 - **No cold blob tier:** an entity's blobs live only on its shard's replicas (storage §10). No external content-addressed object store serves as their durable home with the replicas reduced to read-through caches; the journal's blob operations (storage §3.1) are where one would plug in, with the records and the fence still quorum-replicated.
 
 ## 7. Entity facets

@@ -29,7 +29,7 @@ event: records   …the transcript, one committed record at a time…
 event: outcome    {"Ok":{"content":"…Their sum is 55.","tokens":1843}}
 ```
 
-The script printed each node's pid. Kill the one hosting the session, then
+The script printed each node's PID. Kill the one hosting the session, then
 re-issue the **same** prompt (same `turn` id): within seconds the survivors
 detect the death, placement routes around it, the new owner recovers the
 journal's head from a quorum of its replicas, folds the session back out of it,

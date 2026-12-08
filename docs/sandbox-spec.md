@@ -72,7 +72,7 @@ At every tier, an effect outlives its sandbox only if it lands in the workspace 
 
 A tier cap is a set of tiers, and a tool's tier is within it only as a member: a greater member does not cover it. So a cap of {`Native`} excludes a tool declaring `Workspace`, and a cap MAY hold `Native` without `Network`. Kind registration enforces the cap (agent §6.1).
 
-Where the chain orders two tiers, a provider MUST give an environment at the greater tier the lesser tier's grants, but not its withholdings (a network environment reaches its allowlisted hosts, which compute withholds).
+Where the chain orders two tiers, a provider MUST give an environment at the greater tier the lesser tier's grants, but not what it withholds (a network environment reaches its allowlisted hosts, which compute withholds).
 
 ### 4.3 Acquisition
 
@@ -143,7 +143,7 @@ A refused acquisition is no runtime fault: kind registration enforces the cap (�
 ## 8. Security considerations
 
 - **Threat model:** a model writes guest code from inputs prompt injection can steer, so running it is hostile-code execution, and the paths a workspace tool receives are equally untrusted.
-- **Attack surface:** escape from the workspace by path (S1); host resources a guest makes the host spend (§5.2); ungranted or unattributable egress (S3); the host kernel beneath a native environment (§5.4); working state passing between sessions through pooled environments (§4.3).
+- **Attack surface:** escape from the workspace by path (S1); host resources a guest makes the host spend (§5.2); egress that is not granted or not attributable (S3); the host kernel beneath a native environment (§5.4); working state passing between sessions through pooled environments (§4.3).
 - **Loss:** a loss absorbed rather than reported leaves the journal asserting a workspace or a grant that is gone (§6).
 - **Exposure is journaled:** a tier above `Workspace` runs only for a declared tool, within the kind's cap, after a journaled acquisition (§4.3); running the kernel-exposing tiers rarely narrows exposure but does not replace confinement (§5.4).
 - Who can cause sandboxed calls, by addressing a session, is the edge's concern (edge §4.2, §4.3).

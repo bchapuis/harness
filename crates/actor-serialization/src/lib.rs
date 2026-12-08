@@ -44,7 +44,7 @@ use serde::de::DeserializeOwned;
 ///
 /// It is a parameter of the system, enforced at compile time by the
 /// [`Message`](../actor_core/trait.Message.html) and `Handler` bounds. The
-/// blanket impl means any type that is `Serialize + DeserializeOwned + Send +
+/// blanket `impl` means any type that is `Serialize + DeserializeOwned + Send +
 /// 'static` qualifies automatically; user code never implements this by hand.
 pub trait SerializationRequirement: Serialize + DeserializeOwned + Send + 'static {}
 

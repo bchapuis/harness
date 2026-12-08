@@ -13,10 +13,10 @@
 //! **not** survive the unpack, deliberately: entry paths that are absolute or
 //! carry `..`, symlinks whose target is an absolute path (they would name a
 //! path outside the workspace), hard links, device or fifo nodes, and the
-//! suid/sgid/sticky bits (a guest must not mint a suid host file; modes are
+//! `suid`/sgid/sticky bits (a guest must not mint a `suid` host file; modes are
 //! masked to `0o777` in both directions). Regular files, directories,
 //! relative symlinks, and the executable bit round-trip. The pack walk is
-//! deterministic (sorted entries, zero mtimes) and budgeted against
+//! deterministic (sorted entries, zero `mtime`s) and budgeted against
 //! [`MAX_TAR`] *before* bytes accumulate (headers and all), so a workspace
 //! beyond the cap fails the pack rather than sizing an unmetered host
 //! allocation (the sandbox spec §5.2 stance).
@@ -34,7 +34,7 @@ pub const MAX_TAR: usize = 64 * 1024 * 1024;
 /// would pack half a gigabyte of headers against a zero-byte budget.
 const TAR_ENTRY_OVERHEAD: usize = 1024;
 
-/// Pack the workspace. Deterministic walk (sorted entries, zero mtimes);
+/// Pack the workspace. Deterministic walk (sorted entries, zero `mtime`s);
 /// budgeted against [`MAX_TAR`] *before* bytes accumulate: headers and all.
 pub fn tar_workspace(dir: &Dir) -> Result<Vec<u8>, std::io::Error> {
     let mut builder = tar::Builder::new(Vec::new());
@@ -86,7 +86,7 @@ fn append_dir(
             charge(budget, meta.len() as usize)?;
             let mut header = tar::Header::new_gnu();
             header.set_entry_type(tar::EntryType::Regular);
-            // rwx bits only: suid/sgid/sticky are not workspace semantics in
+            // `rwx` bits only: suid/sgid/sticky are not workspace semantics in
             // either direction.
             #[cfg(unix)]
             header.set_mode(cap_std::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
@@ -221,7 +221,7 @@ fn untar_workspace(dir: &Dir, bytes: &[u8]) -> Result<(), std::io::Error> {
                 }
                 let mut file = dir.create(&path)?;
                 std::io::copy(&mut entry, &mut file)?;
-                // rwx bits only: a guest must not mint a suid host file.
+                // `rwx` bits only: a guest must not mint a `suid` host file.
                 #[cfg(unix)]
                 if let Ok(mode) = entry.header().mode() {
                     let _ = dir.set_permissions(
@@ -261,7 +261,7 @@ mod tests {
         Dir::open_ambient_dir(dir.path(), ambient_authority()).expect("open tempdir")
     }
 
-    /// Same tree, two packs: byte-identical (sorted walk, zero mtimes).
+    /// Same tree, two packs: byte-identical (sorted walk, zero `mtime`s).
     #[test]
     fn pack_is_deterministic() {
         let tmp = tempfile::tempdir().expect("tempdir");

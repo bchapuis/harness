@@ -311,7 +311,7 @@ pub enum Entry {
     WorkspaceReset,
 }
 
-/// Serde adapter for an `Arc<Vec<Entry>>`: encode the inner slice, rebuild a
+/// `serde` adapter for an `Arc<Vec<Entry>>`: encode the inner slice, rebuild a
 /// fresh `Arc` on decode. Lets the transcript be `Arc`-shared without enabling
 /// serde's workspace-wide `rc` feature. A `SessionState` holds no second
 /// reference to its transcript `Arc`, so there is no cross-`Arc` sharing for a
@@ -617,7 +617,7 @@ impl SessionState {
                     // boundary, §4.2). Each such call is answered `Interrupted`
                     // in the transcript, so the next turn presents no call the
                     // model requested without its result (§3.1, §9.2), and its
-                    // recorded children become owed propagations: the durable
+                    // recorded children become owed cancels: the durable
                     // debt `advance` drains.
                     if outcome == &Err(RunError::Cancelled) {
                         self.interrupt_unanswered(&live.pending);
