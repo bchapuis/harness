@@ -1,18 +1,8 @@
-//! The dispatch registry (spec §7).
+//! The dispatch registry: which messages an actor type accepts from the
+//! network (spec §7).
 //!
-//! An actor lists the messages it accepts over the network in
-//! [`Actor::register`]. Each `r.accept::<M>()` captures
-//! the monomorphized **dispatch entry** for `(Self, M)`: a plain `fn` pointer
-//! that, given the system codec and a payload, decodes `M` and enqueues
-//! `Handler::<M>::handle` on the resolved actor's mailbox, routing the reply
-//! through a [`ReplyHandle`].
-//!
-//! The registry maps `manifest → dispatch entry` and is the **deserialization
-//! allowlist** (spec §3.4, §14): only listed message types are ever built from
-//! network bytes. A purely local actor overrides nothing: its default
-//! registration is empty and its messages flow by value (spec §5).
-
-use std::collections::BTreeMap;
+//! The registry is the deserialization allowlist. Only a listed message type
+//! is ever built from network bytes, and a local send never consults it.
 
 use actor_serialization::Codec;
 
@@ -25,9 +15,8 @@ use crate::message::Manifest;
 use crate::message::Message;
 use crate::reply::ReplyHandle;
 
-/// A monomorphized dispatch entry for one `(actor type, message type)`: decode a
-/// payload and enqueue the handler on `mailbox`, routing the reply through
-/// `reply`. A plain `fn` pointer, no codegen, no captured state (spec §7).
+/// Decodes one message type and enqueues it on `mailbox`. On failure it
+/// answers `reply` with the error it returns.
 pub type DispatchFn<A> = fn(
     codec: &dyn Codec,
     payload: &[u8],
@@ -35,72 +24,57 @@ pub type DispatchFn<A> = fn(
     mailbox: &Mailbox<A>,
 ) -> Result<(), CallError>;
 
-/// The dispatch entry for `(A, M)`. Decodes `M` from `payload` with `codec`
-/// (rejecting bad input as `CallError::Serialization`), then enqueues it. Every
-/// failure path resolves `reply` before returning, so the caller sees the
-/// rejection as its own error (spec §8.2) rather than a cancelled channel.
-fn dispatch_entry<A, M>(
+fn dispatch<A: Handler<M>, M: Message>(
     codec: &dyn Codec,
     payload: &[u8],
     reply: ReplyHandle,
     mailbox: &Mailbox<A>,
-) -> Result<(), CallError>
-where
-    A: Handler<M>,
-    M: Message,
-{
-    let msg: M = match actor_serialization::decode(codec, payload) {
-        Ok(msg) => msg,
+) -> Result<(), CallError> {
+    match actor_serialization::decode::<M>(codec, payload) {
+        Ok(msg) => mailbox.enqueue_remote(msg, reply),
         Err(err) => {
             let err = CallError::from(err);
             reply.fail(err.clone());
-            return Err(err);
+            Err(err)
         }
-    };
-    mailbox.enqueue_remote::<M>(msg, reply)
+    }
 }
 
-/// Maps a manifest to its dispatch entry for one actor type (spec §7). The
-/// typed builder behind [`Actor::register`].
+/// The messages one actor type accepts from the network, filled in by
+/// [`Actor::register`].
 pub struct HandlerRegistry<A: Actor> {
-    entries: BTreeMap<Manifest, DispatchFn<A>>,
+    // A list, searched in order: an actor accepts a handful of messages.
+    entries: Vec<(Manifest, DispatchFn<A>)>,
 }
 
 impl<A: Actor> Default for HandlerRegistry<A> {
     fn default() -> Self {
         HandlerRegistry {
-            entries: BTreeMap::new(),
+            entries: Vec::new(),
         }
     }
 }
 
 impl<A: Actor> HandlerRegistry<A> {
-    /// Accept message type `M` over the network, capturing its dispatch entry
-    /// for `(A, M)` (spec §7).
+    /// Accepts `M` from the network.
     ///
-    /// [`Terminated`] is never accepted: a watcher receives it only as the
-    /// value its own node synthesizes from a `Terminated` frame (spec §10), so
-    /// listing it here would let any peer inject a termination into the
-    /// watcher from raw bytes (spec §14). The request is ignored rather than
-    /// refused so a registration derived from every `Handler<M>` `impl` stays
-    /// valid (spec §7).
-    pub fn accept<M>(&mut self)
+    /// [`Terminated`] is ignored, not accepted: a watcher's own node makes
+    /// each signal, so no peer can inject one from raw bytes (spec §7).
+    pub fn accept<M: Message>(&mut self)
     where
         A: Handler<M>,
-        M: Message,
     {
-        if M::MANIFEST == Terminated::MANIFEST {
-            return;
+        if M::MANIFEST != Terminated::MANIFEST {
+            self.entries.push((M::MANIFEST, dispatch::<A, M>));
         }
-        self.entries.insert(M::MANIFEST, dispatch_entry::<A, M>);
     }
 
-    /// The dispatch entry for a *claimed* manifest, or `None` if `(A, manifest)`
-    /// is not registered: the receive loop turns `None` into
-    /// `CallError::Unhandled`. Takes `&str`, not [`Manifest`]: the claim is
-    /// untrusted wire text, and this lookup is where it either matches a
-    /// declared identity or is refused (spec §3.4, §14).
+    /// The entry for a manifest claimed on the wire, or `None` when this actor
+    /// type does not accept it.
     pub fn dispatch(&self, manifest: &str) -> Option<DispatchFn<A>> {
-        self.entries.get(manifest).copied()
+        self.entries
+            .iter()
+            .find(|(accepted, _)| accepted.as_str() == manifest)
+            .map(|(_, entry)| *entry)
     }
 }

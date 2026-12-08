@@ -32,7 +32,6 @@
 //! caches like `target/`) live in the same directory but are never captured,
 //! journaled, or restored: a rebuild on a new node regenerates them.
 
-use actor_core::join_all_results;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
@@ -61,6 +60,7 @@ use crate::facet::sealed::Sealed;
 use crate::facet_blobs::RootSet;
 use crate::facet_blobs::get_concat;
 use crate::facet_blobs::io_facet_err;
+use crate::facet_blobs::join_all_results;
 use crate::facet_blobs::put_chunked;
 
 /// Cap on the durable subtree, matching the sandbox tar bound: eager capture and

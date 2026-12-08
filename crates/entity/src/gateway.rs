@@ -358,7 +358,7 @@ impl<G: Entity> Gateway<G> {
             )
         });
         // Prune the table when the host stops: idle hibernation or fault (§8).
-        ctx.watch(&host);
+        ctx.watch(host.id());
         self.table
             .insert(name, (shard.index, host.clone(), committed));
         host

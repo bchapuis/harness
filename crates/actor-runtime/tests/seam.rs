@@ -33,7 +33,7 @@ async fn timeout_fires_on_a_stalled_future() {
     let outcome = clock
         .timeout(Duration::from_millis(20), std::future::pending::<()>())
         .await;
-    assert!(outcome.is_err());
+    assert!(outcome.is_none());
 }
 
 #[test]

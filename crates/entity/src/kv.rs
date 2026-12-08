@@ -23,7 +23,6 @@
 //! Native rather than sugar over SQL (facets §5.2): no C dependency, the form lives in
 //! memory, and it runs unchanged under deterministic simulation (§10).
 
-use actor_core::join_all_results;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -44,6 +43,7 @@ use crate::facet::HasFacet;
 use crate::facet::decode_payload;
 use crate::facet::encode_payload;
 use crate::facet::sealed::Sealed;
+use crate::facet_blobs::join_all_results;
 
 /// Values at or below this many bytes are stored inline in the map; larger
 /// values spill to the entity's blob area (spec facets §5.2). The bound keeps the

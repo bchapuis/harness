@@ -283,7 +283,7 @@ impl<G: Entity> Host<G> {
     fn register_watches(&self, ctx: &Ctx<Host<G>>) {
         let targets = std::mem::take(&mut *self.activation.watches.lock().expect("watch queue lock"));
         for target in targets {
-            ctx.watch_id(target);
+            ctx.watch(&target);
         }
     }
 

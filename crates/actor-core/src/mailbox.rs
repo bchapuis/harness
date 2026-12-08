@@ -1,15 +1,8 @@
-//! The mailbox and its erased envelopes (spec §6).
+//! The mailbox: the one bounded queue feeding an actor's executor (spec §6).
 //!
-//! This is the layer **above** the [`ActorSystem`](crate::ActorSystem)
-//! transport boundary where local and remote sends converge. A message becomes
-//! an erased *envelope*: a closure that, given `&mut A` and its [`Ctx`], runs
-//! the matching `Handler<M>` to completion. The local fast path enqueues the
-//! envelope **by value, with no serialization** (spec §5); the remote path
-//! builds the same envelope after deserializing, routing the reply through a
-//! `ReplyHandle` instead of a `oneshot`.
-//!
-//! Because every actor has exactly one mailbox feeding one serial executor,
-//! `&mut self` in a handler is never aliased (spec §3.1, §6).
+//! Local and remote sends meet here. Each becomes an [`Envelope`], a closure
+//! that runs the matching handler. A local send moves its message into the
+//! closure with no serialization (spec §5); a remote one is decoded first.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,52 +26,42 @@ use crate::reply::ReplyHandle;
 use crate::runtime::BoxFuture;
 use crate::runtime::Clock;
 
-/// A lending closure that runs one message: given the actor, its context, and
-/// the envelope's reply handle (`None` on the local path), it returns the
-/// future that drives the handler.
-type Runner<A> =
+/// Runs one message's handler on its actor. The last argument is the
+/// envelope's reply handle.
+type Run<A> =
     Box<dyn for<'a> FnOnce(&'a mut A, &'a Ctx<A>, Option<ReplyHandle>) -> BoxFuture<'a, ()> + Send>;
 
-/// The fire-and-forget runner shared by [`Mailbox::tell`], [`Mailbox::try_tell`],
-/// and the death-watch signal: drives the handler to completion and discards the
-/// reply.
-fn tell_runner<A, M>(msg: M) -> Runner<A>
-where
-    A: Actor + Handler<M>,
-    M: Message,
-{
-    Box::new(move |actor, ctx, _reply| {
-        Box::pin(async move {
-            let _ = actor.handle(msg, ctx).await;
-        })
-    })
-}
-
-/// One unit of work queued on a mailbox: the message's manifest (for the
-/// `Dispatch` event) plus the runner that executes it. The **local, by-value**
-/// envelope (spec §6): a live closure, not serialized bytes.
+/// One queued message.
 pub(crate) struct Envelope<A: Actor> {
+    /// For the event stream.
     pub(crate) manifest: Manifest,
-    pub(crate) run: Runner<A>,
-    /// The reply side of an inbound remote `ask`, carried beside the runner
-    /// rather than captured inside it: a rejected enqueue hands the envelope
-    /// back, and the handle must still be reachable to fail it with the reason
-    /// (spec §7: exactly one resolution per `ask`).
+    pub(crate) run: Run<A>,
+    /// The reply side of an inbound remote ask. It rides beside `run`, not
+    /// inside it, so a refused enqueue can still answer it with the reason.
     pub(crate) reply: Option<ReplyHandle>,
 }
 
 impl<A: Actor> Envelope<A> {
-    /// A local envelope: no reply handle, the caller awaits its own `oneshot`.
-    fn local(manifest: Manifest, run: Runner<A>) -> Envelope<A> {
+    /// An envelope that handles `msg`, then gives the handler's reply and the
+    /// envelope's reply handle to `then`.
+    fn new<M: Message>(
+        msg: M,
+        reply: Option<ReplyHandle>,
+        then: impl FnOnce(M::Reply, Option<ReplyHandle>) + Send + 'static,
+    ) -> Envelope<A>
+    where
+        A: Handler<M>,
+    {
         Envelope {
-            manifest,
-            run,
-            reply: None,
+            manifest: M::MANIFEST,
+            run: Box::new(move |actor, ctx, reply| {
+                Box::pin(async move { then(actor.handle(msg, ctx).await, reply) })
+            }),
+            reply,
         }
     }
 
-    /// Resolve a rejected envelope's reply with `error`, and hand the error
-    /// back for the caller's own result.
+    /// Answers a refused envelope's ask, if it has one, with `error`.
     fn refuse(self, error: CallError) -> CallError {
         if let Some(reply) = self.reply {
             reply.fail(error.clone());
@@ -87,12 +70,11 @@ impl<A: Actor> Envelope<A> {
     }
 }
 
-/// The consuming end of a mailbox, owned by the actor's executor.
+/// The executor's end of a mailbox.
 pub(crate) type Inbox<A> = Receiver<Envelope<A>>;
 
-/// The bounded queue feeding an actor's serial executor (spec §6). Cloning
-/// yields another producer handle to the same queue; cheap (an `Arc` inside the
-/// channel sender).
+/// A sender's end of an actor's mailbox. Outside this crate it is only proof
+/// that a live local actor holds an id.
 pub struct Mailbox<A: Actor> {
     id: ActorId,
     sender: Sender<Envelope<A>>,
@@ -110,7 +92,6 @@ impl<A: Actor> Clone for Mailbox<A> {
 }
 
 impl<A: Actor> Mailbox<A> {
-    /// Create a mailbox and its paired inbox with a bounded capacity.
     pub(crate) fn channel(
         id: ActorId,
         capacity: usize,
@@ -120,85 +101,92 @@ impl<A: Actor> Mailbox<A> {
         (Mailbox { id, sender, events }, inbox)
     }
 
-    /// Request/response: enqueue `msg` by value and await its typed reply (spec
-    /// §7), failing with [`CallError::Timeout`] once `within` of `clock`'s
-    /// time has elapsed (spec §8.2). No serialization occurs on this path.
-    /// Emits no `AskIssued`/`AskOutcome`: [`ActorRef::ask`](crate::ActorRef::ask)
-    /// brackets the call.
-    pub async fn ask<M, C>(
+    /// Enqueues `msg` and awaits its reply, for at most `within` on `clock`.
+    pub(crate) async fn ask<M: Message>(
         &self,
         msg: M,
-        clock: &C,
+        clock: &impl Clock,
         within: Duration,
     ) -> Result<M::Reply, CallError>
     where
         A: Handler<M>,
-        M: Message,
-        C: Clock,
     {
-        let (reply_tx, reply_rx) = oneshot::channel::<M::Reply>();
-        let run: Runner<A> = Box::new(move |actor, ctx, _reply| {
-            Box::pin(async move {
-                let reply = actor.handle(msg, ctx).await;
-                let _ = reply_tx.send(reply);
-            })
+        let (tx, rx) = oneshot::channel();
+        let envelope = Envelope::new(msg, None, move |reply, _| {
+            let _ = tx.send(reply);
         });
+        // The deadline covers the wait for mailbox space as well as the reply.
         let call = async {
-            match self.enqueue(Envelope::local(M::MANIFEST, run)).await {
-                // Sender dropped without replying ⇒ the actor died mid-handling.
-                Ok(()) => reply_rx.await.map_err(|_| CallError::DeadLetter),
-                Err(err) => Err(err),
-            }
+            self.enqueue(envelope).await?;
+            // A dropped sender means the actor ended before it replied.
+            rx.await.map_err(|_| CallError::DeadLetter)
         };
-        // The deadline covers the whole call, waiting for mailbox space as much
-        // as the reply, so a timed-out ask still resolves and its caller's
-        // bracket closes (invariant #1). A handler still running when it elapses
-        // finishes on its own; its reply has no taker.
-        match clock.timeout(within, call).await {
-            Ok(result) => result,
-            Err(_elapsed) => Err(CallError::Timeout),
+        clock
+            .timeout(within, call)
+            .await
+            .unwrap_or(Err(CallError::Timeout))
+    }
+
+    /// Enqueues `msg`, awaiting space in a full mailbox.
+    pub(crate) async fn tell<M: Message>(&self, msg: M) -> Result<(), CallError>
+    where
+        A: Handler<M>,
+    {
+        self.enqueue(Envelope::new(msg, None, |_, _| ())).await
+    }
+
+    /// Enqueues `msg`, failing a full mailbox with `MailboxFull`.
+    pub(crate) fn try_tell<M: Message>(&self, msg: M) -> Result<(), CallError>
+    where
+        A: Handler<M>,
+    {
+        self.try_enqueue(Envelope::new(msg, None, |_, _| ()))
+    }
+
+    /// Enqueues a decoded inbound message whose reply goes to `reply`. It
+    /// never waits, so a full mailbox cannot stall the node's receive loop,
+    /// and a refusal answers `reply` with the error returned.
+    pub(crate) fn enqueue_remote<M: Message>(
+        &self,
+        msg: M,
+        reply: ReplyHandle,
+    ) -> Result<(), CallError>
+    where
+        A: Handler<M>,
+    {
+        self.try_enqueue(Envelope::new(msg, Some(reply), |outcome, reply| {
+            if let Some(reply) = reply {
+                reply.send(outcome);
+            }
+        }))
+    }
+
+    /// Enqueues a termination signal (spec §10). It awaits space and is never
+    /// dropped. Only a closed mailbox ends the wait: the watcher is gone.
+    pub(crate) async fn enqueue_signal(&self, signal: Terminated)
+    where
+        A: Handler<Terminated>,
+    {
+        let delivered = Event::TerminatedDelivered {
+            target: signal.id.clone(),
+            watcher: self.id.clone(),
+            reason: signal.reason,
+        };
+        if self.tell(signal).await.is_ok() {
+            self.events.emit(delivered);
         }
     }
 
-    /// Fire-and-forget with backpressure: awaits mailbox space (spec §6).
-    pub async fn tell<M>(&self, msg: M) -> Result<(), CallError>
-    where
-        A: Handler<M>,
-        M: Message,
-    {
-        self.enqueue(Envelope::local(M::MANIFEST, tell_runner(msg)))
-            .await
-    }
-
-    /// Non-blocking fire-and-forget: [`CallError::MailboxFull`] when full,
-    /// rather than awaiting (spec §6).
-    pub fn try_tell<M>(&self, msg: M) -> Result<(), CallError>
-    where
-        A: Handler<M>,
-        M: Message,
-    {
-        self.try_enqueue(Envelope::local(M::MANIFEST, tell_runner(msg)))
-    }
-
-    /// Awaiting enqueue (spec §6 default backpressure): blocks until the mailbox
-    /// has room, failing only on a closed mailbox. Shared by `ask`, `tell`, and
-    /// the death-watch signal.
     async fn enqueue(&self, envelope: Envelope<A>) -> Result<(), CallError> {
         let manifest = envelope.manifest;
         self.sender
             .send(envelope)
             .await
-            .map_err(|rejected| rejected.0.refuse(CallError::DeadLetter))?;
+            .map_err(|closed| closed.0.refuse(CallError::DeadLetter))?;
         self.emit_enqueue(manifest);
         Ok(())
     }
 
-    /// Non-blocking enqueue: returns [`CallError::MailboxFull`] when the queue is
-    /// full rather than awaiting. Shared by `try_tell` (local best-effort) and
-    /// `enqueue_remote` (the receive loop, which must not stall on backpressure).
-    /// A rejected envelope's reply handle, if any, is resolved with the same
-    /// error the caller gets, so a remote asker sees `MailboxFull` rather than
-    /// a cancelled channel.
     fn try_enqueue(&self, envelope: Envelope<A>) -> Result<(), CallError> {
         let manifest = envelope.manifest;
         match self.sender.try_send(envelope) {
@@ -206,82 +194,15 @@ impl<A: Actor> Mailbox<A> {
                 self.emit_enqueue(manifest);
                 Ok(())
             }
-            Err(TrySendError::Full(rejected)) => Err(rejected.refuse(CallError::MailboxFull)),
-            Err(TrySendError::Closed(rejected)) => Err(rejected.refuse(CallError::DeadLetter)),
+            Err(TrySendError::Full(refused)) => Err(refused.refuse(CallError::MailboxFull)),
+            Err(TrySendError::Closed(refused)) => Err(refused.refuse(CallError::DeadLetter)),
         }
     }
 
-    /// Record that an envelope reached the queue (spec §3.6). Both enqueue paths
-    /// emit exactly one `Enqueue` here on success, so the event has a single
-    /// origin.
     fn emit_enqueue(&self, manifest: Manifest) {
         self.events.emit(Event::Enqueue {
             actor: self.id.clone(),
             manifest,
         });
-    }
-
-    /// Enqueue an already-decoded inbound remote message, routing its reply
-    /// through `reply` (spec §7 inbound path). Non-blocking: returns
-    /// [`CallError::MailboxFull`] under backpressure rather than stalling the
-    /// receive loop. Used by the dispatch registry (see [`crate::registry`]).
-    ///
-    /// On a rejected enqueue the `reply` is resolved with the corresponding
-    /// `CallError` so the caller never hangs.
-    pub(crate) fn enqueue_remote<M>(&self, msg: M, reply: ReplyHandle) -> Result<(), CallError>
-    where
-        A: Handler<M>,
-        M: Message,
-    {
-        // The executor hands the envelope's reply handle to the runner, so the
-        // handle rides beside the closure where a rejected enqueue can reach it.
-        let run: Runner<A> = Box::new(move |actor, ctx, reply| {
-            Box::pin(async move {
-                let outcome = actor.handle(msg, ctx).await;
-                if let Some(reply) = reply {
-                    reply.send(outcome);
-                }
-            })
-        });
-        self.try_enqueue(Envelope {
-            manifest: M::MANIFEST,
-            run,
-            reply: Some(reply),
-        })
-    }
-
-    /// Enqueue a [`Terminated`] death-watch signal (spec §10). It rides the same
-    /// mailbox as any message, so it is observed in the actor's serial order
-    /// (invariant #13).
-    ///
-    /// A `Terminated` MUST reach its watcher exactly once for *any* cause
-    /// (invariant #11), so this applies the §6 default backpressure policy: it
-    /// **awaits** until the mailbox has room rather than dropping the signal.
-    /// Only a *closed* mailbox lets it give up: the watcher itself is already
-    /// gone, so there is no one left to notify.
-    pub(crate) async fn enqueue_signal(&self, signal: Terminated)
-    where
-        A: Handler<Terminated>,
-    {
-        let manifest = Terminated::MANIFEST;
-        // Capture the signal's facts before it moves into the handler closure,
-        // to mark the delivery on the event stream once it lands.
-        let target = signal.id.clone();
-        let reason = signal.reason;
-        if self
-            .enqueue(Envelope::local(manifest, tell_runner(signal)))
-            .await
-            .is_ok()
-        {
-            // The watcher's mailbox is the one and only point a `Terminated` is
-            // actually *delivered* (spec §10, §3.6), so the event is emitted here:
-            // a forward to another node is not a delivery, and a watch-after-death
-            // delivery is still counted.
-            self.events.emit(Event::TerminatedDelivered {
-                target,
-                watcher: self.id.clone(),
-                reason,
-            });
-        }
     }
 }

@@ -154,7 +154,7 @@ struct CountWatcher {
 impl Actor for CountWatcher {
     type System = TcpCluster;
     async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), actor_core::BoxError> {
-        ctx.watch(&self.target);
+        ctx.watch(self.target.id());
         Ok(())
     }
     fn register(_r: &mut HandlerRegistry<Self>) {}

@@ -1,11 +1,4 @@
-//! Reply handling (spec §7).
-//!
-//! A [`ReplyHandle`] carries the correlation and return channel for one inbound
-//! `ask`. `deliver` MUST resolve exactly one of [`send`](ReplyHandle::send) or
-//! [`fail`](ReplyHandle::fail). Because application errors live inside
-//! `M::Reply` (spec §3.1), `send` carries both successful and
-//! application-failed outcomes; `fail` is reserved for transport or system
-//! failures the handler never produced.
+//! The reply side of one inbound ask (spec §7).
 
 use std::sync::Arc;
 
@@ -15,32 +8,27 @@ use futures::channel::oneshot;
 
 use crate::error::CallError;
 
-/// The encoded outcome routed back to a remote caller: serialized reply bytes,
-/// or a transport/system [`CallError`].
+/// What goes back to a remote caller: the encoded reply, or a call error.
 pub type ReplyResult = Result<Vec<u8>, CallError>;
 
-/// The reply side of one inbound request (spec §7). Serializes the handler's
-/// reply with the system codec and routes it back to the caller.
+/// Answers one inbound ask, exactly once: [`send`](ReplyHandle::send) and
+/// [`fail`](ReplyHandle::fail) both consume the handle. Neither waits.
 pub struct ReplyHandle {
     codec: Arc<dyn Codec>,
     tx: oneshot::Sender<ReplyResult>,
 }
 
 impl ReplyHandle {
-    /// Create a handle and the receiver that observes its single outcome. The
-    /// cluster receive loop forwards the received bytes over the transport; a
-    /// loopback test can await the receiver directly.
+    /// A handle, and the receiver of its one outcome. A tell drops the
+    /// receiver.
     pub fn channel(codec: Arc<dyn Codec>) -> (ReplyHandle, oneshot::Receiver<ReplyResult>) {
         let (tx, rx) = oneshot::channel();
         (ReplyHandle { codec, tx }, rx)
     }
 
-    /// Serialize `reply` and return it to the caller (spec §7). Carries both
-    /// successful and application-failed outcomes (the latter as values inside
-    /// `R`). Non-blocking: the return channel never applies backpressure. A
-    /// receiver already gone (a one-way `tell`, or an `ask` that stopped
-    /// waiting) reads nothing, so the reply is not encoded at all.
-    pub fn send<R: SerializationRequirement>(self, reply: R) {
+    /// Answers with the handler's reply, which carries application failures
+    /// too. Encodes nothing when nobody is waiting.
+    pub(crate) fn send<R: SerializationRequirement>(self, reply: R) {
         if self.tx.is_canceled() {
             return;
         }
@@ -48,11 +36,8 @@ impl ReplyHandle {
         let _ = self.tx.send(encoded);
     }
 
-    /// Fail the call with a transport/system error (spec §7). Distinct from an
-    /// application error, which travels inside the reply via [`send`].
-    ///
-    /// [`send`]: ReplyHandle::send
-    pub fn fail(self, failure: CallError) {
+    /// Answers with a failure the handler never produced.
+    pub(crate) fn fail(self, failure: CallError) {
         let _ = self.tx.send(Err(failure));
     }
 }

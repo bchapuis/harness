@@ -264,7 +264,7 @@ pub struct Watcher {
 impl Actor for Watcher {
     type System = SimNode;
     async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
-        ctx.watch(&self.target);
+        ctx.watch(self.target.id());
         Ok(())
     }
 }

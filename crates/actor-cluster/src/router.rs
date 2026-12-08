@@ -34,7 +34,6 @@ use actor_core::ActorSystem;
 use actor_core::CallError;
 use actor_core::Handler;
 use actor_core::Key;
-use actor_core::Listing;
 use actor_core::Message;
 
 use crate::placement;
@@ -84,7 +83,7 @@ impl<A: Actor> Router<A> {
 
     /// The current in-rotation listing (a snapshot; core spec §3.7 req 4 filter
     /// applies, so drained and down nodes' routees are omitted).
-    pub fn routees(&self) -> Listing<A> {
+    pub fn routees(&self) -> Vec<ActorRef<A>> {
         self.system.receptionist().lookup(self.key)
     }
 
@@ -96,7 +95,7 @@ impl<A: Actor> Router<A> {
 
     /// Pick a routee by the keyless strategy; `None` when the listing is empty.
     pub fn route(&self) -> Option<ActorRef<A>> {
-        let routees = self.routees().into_vec();
+        let routees = self.routees();
         if routees.is_empty() {
             return None;
         }
@@ -114,7 +113,7 @@ impl<A: Actor> Router<A> {
     /// selects the same routee on every node; ties resolve to the lower
     /// [`ActorId`](actor_core::ActorId). `None` when the listing is empty.
     pub fn route_by(&self, route_key: &[u8]) -> Option<ActorRef<A>> {
-        self.routees().into_vec().into_iter().max_by_key(|routee| {
+        self.routees().into_iter().max_by_key(|routee| {
             (
                 placement::weight(&placement::actor_tag(routee.id()), route_key),
                 std::cmp::Reverse(routee.id().clone()),

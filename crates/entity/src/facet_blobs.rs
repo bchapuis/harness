@@ -53,6 +53,23 @@ impl RootSet {
 /// working and OOM on large ones.
 const IN_FLIGHT_CHUNKS: usize = 16;
 
+/// Await every future, then report the first error.
+///
+/// `try_join_all` returns when one future fails and drops the rest. A dropped
+/// future that had issued an `ask` abandons it, so the call never reaches a reply
+/// or a definite error (core spec §8.1, §13 #1).
+pub(crate) async fn join_all_results<F, T, E>(
+    futures: impl IntoIterator<Item = F>,
+) -> Result<Vec<T>, E>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    futures::future::join_all(futures)
+        .await
+        .into_iter()
+        .collect()
+}
+
 /// Await every future in `work` with at most [`IN_FLIGHT_CHUNKS`] outstanding,
 /// returning their values **in the original order**.
 ///

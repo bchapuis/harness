@@ -109,7 +109,7 @@ pub struct ClusterConfig {
     /// (spec §3.2). It must differ from the value any predecessor process used
     /// under this `NodeId`, or a peer's ref from before a restart resolves against
     /// whatever actor now holds that path; see
-    /// [`LocalHost::with_incarnation`](actor_core::host::LocalHost::with_incarnation).
+    /// [`LocalHost::new`](actor_core::host::LocalHost::new).
     /// A deployment that never restarts a node in place can leave it `0`.
     pub incarnation: u64,
 }
@@ -235,7 +235,7 @@ where
     ) -> ClusterSystem<C, E, S, T> {
         let mode = config.membership.clone();
         let swim = mode.detector().unwrap_or_default();
-        let host = LocalHost::with_incarnation(
+        let host = LocalHost::new(
             node,
             Arc::clone(&config.events),
             config.mailbox_capacity,
@@ -273,7 +273,7 @@ where
                 events: config.events,
                 calls: Correlator::new(),
                 pings: Correlator::new(),
-                receptionist: Arc::new(ReceptionistState::new()),
+                receptionist: Arc::default(),
                 commit_sinks: Mutex::new(BTreeMap::new()),
                 shutdown: std::sync::atomic::AtomicBool::new(false),
                 authorizer: config.authorizer,
@@ -609,7 +609,7 @@ where
             let _ = self.inner.transport.send(to, frame).await;
         }
         let acked = match self.inner.clock.timeout(self.inner.swim.rtt, rx).await {
-            Ok(Ok(incarnation)) => Some(incarnation),
+            Some(Ok(incarnation)) => Some(incarnation),
             _ => None,
         };
         self.inner.pings.take(seq);
@@ -788,12 +788,12 @@ where
         // Mandatory deadline (spec §8.2); the cascade resolves the waiter with
         // `Unreachable` if the node is downed first (spec §8.1, invariant #2).
         match self.inner.clock.timeout(within, rx).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(_canceled)) => {
+            Some(Ok(outcome)) => outcome,
+            Some(Err(_canceled)) => {
                 self.pending_remove(call);
                 Err(CallError::Unreachable)
             }
-            Err(_elapsed) => {
+            None => {
                 self.pending_remove(call);
                 Err(CallError::Timeout)
             }
@@ -1379,8 +1379,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
     /// registration (spec cluster §7 step 5).
     fn handle_receptionist(&self, key: String, origin: NodeId, actor: ActorId) {
         if !self.inner.membership.is_down(actor.node()) {
-            self.receptionist()
-                .apply_remote_registration(&key, origin, actor);
+            self.receptionist().record(&key, origin, actor);
         }
     }
 
@@ -1391,7 +1390,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
         let receptionist = self.receptionist();
         for entry in entries {
             if !self.inner.membership.is_down(entry.actor.node()) {
-                receptionist.apply_remote_registration(&entry.key, entry.origin, entry.actor);
+                receptionist.record(&entry.key, entry.origin, entry.actor);
             }
         }
     }

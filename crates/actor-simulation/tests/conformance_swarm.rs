@@ -233,9 +233,13 @@ struct Flaky;
 impl Actor for Flaky {
     type System = SimSystem;
 
-    fn supervision() -> actor_core::Supervision {
+    fn supervise(_fault: actor_core::Fault) -> actor_core::SupervisionDirective {
         // A generous window so injected faults restart rather than escalate.
-        actor_core::Supervision::restart(1000, Duration::from_secs(3600), actor_core::Backoff::None)
+        actor_core::SupervisionDirective::Restart {
+            max: 1000,
+            within: Duration::from_secs(3600),
+            backoff: actor_core::Backoff::None,
+        }
     }
 }
 
@@ -499,7 +503,7 @@ struct WatchProbe {
 impl Actor for WatchProbe {
     type System = SimNode;
     async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
-        ctx.watch(&self.target);
+        ctx.watch(self.target.id());
         Ok(())
     }
 }

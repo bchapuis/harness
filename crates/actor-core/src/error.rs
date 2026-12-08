@@ -1,30 +1,25 @@
-//! The error model (spec §8).
-//!
-//! [`CallError`] covers **transport and system** failures only: the failure to
-//! *complete* a call. Application failures a handler deliberately produces live
-//! inside `M::Reply` (spec §3.1), never here. The variants are exhaustive (no
-//! `#[non_exhaustive]`): callers MUST handle every kind of partial failure
-//! explicitly at each cross-actor boundary (spec §8.2).
+//! Call errors (spec §8.2).
 
 use serde::Deserialize;
 use serde::Serialize;
 
-/// A transport- or system-level failure to complete a call (spec §8.2).
+/// A failure to complete a call. The set is closed, so callers match it
+/// exhaustively. What a handler decides travels in its reply instead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallError {
-    /// The call's deadline was exceeded.
+    /// The call exceeded its deadline.
     Timeout,
-    /// The recipient node is down or the association was lost.
+    /// The target's node is down, or the association to it was lost.
     Unreachable,
-    /// No live actor exists for the id.
+    /// No live actor holds the id.
     DeadLetter,
-    /// The recipient actor has no handler / no registration for this message.
+    /// The target's actor type does not accept the manifest.
     Unhandled,
-    /// The mailbox was full and the send was rejected (backpressure, spec §6).
+    /// The target's mailbox is full.
     MailboxFull,
     /// Encoding or decoding failed.
     Serialization(String),
-    /// Any other system-level failure.
+    /// Any other failure of the system.
     System(String),
 }
 
@@ -44,34 +39,8 @@ impl std::fmt::Display for CallError {
 
 impl std::error::Error for CallError {}
 
-/// How a codec failure surfaces on a call (spec §8.2): its message, under
-/// `Serialization`. The one definition every encode/decode site leans on
-/// through `?`, so the mapping cannot drift between them.
 impl From<actor_serialization::CodecError> for CallError {
     fn from(e: actor_serialization::CodecError) -> Self {
         CallError::Serialization(e.to_string())
     }
-}
-
-/// Await **every** future, then report the first error: the non-abandoning
-/// counterpart to `futures::future::try_join_all`.
-///
-/// `try_join_all` returns the moment one future fails and **drops** the rest.
-/// That is fine for pure computation and wrong for anything that has issued an
-/// [`ask`](crate::ActorRef::ask): dropping the future abandons the call, which
-/// then never reaches a reply or a definite [`CallError`], exactly what
-/// no-silent-loss forbids (spec §8.1, §13 #1).
-///
-/// ```ignore
-/// // not `try_join_all`: a failing chunk would drop its siblings' asks
-/// let ids = join_all_results(chunks.into_iter().map(|c| store.put(c))).await?;
-/// ```
-pub async fn join_all_results<F, T, E>(futures: impl IntoIterator<Item = F>) -> Result<Vec<T>, E>
-where
-    F: std::future::Future<Output = Result<T, E>>,
-{
-    futures::future::join_all(futures)
-        .await
-        .into_iter()
-        .collect()
 }

@@ -72,7 +72,7 @@ impl<S: ActorSystem> Watcher<S> {
 impl<S: ActorSystem> Actor for Watcher<S> {
     type System = S;
     async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), actor_core::BoxError> {
-        ctx.watch(&self.target);
+        ctx.watch(self.target.id());
         Ok(())
     }
     fn register(r: &mut HandlerRegistry<Self>) {
@@ -89,7 +89,7 @@ impl<S: ActorSystem> Handler<Note> for Watcher<S> {
 
 impl<S: ActorSystem> Handler<DoUnwatch> for Watcher<S> {
     async fn handle(&mut self, _msg: DoUnwatch, ctx: &Ctx<Self>) {
-        ctx.unwatch(&self.target);
+        ctx.unwatch(self.target.id());
     }
 }
 
@@ -245,7 +245,7 @@ impl Actor for WatchWatcher {
     type System = Sys;
 
     async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
-        ctx.watch(&self.target);
+        ctx.watch(self.target.id());
         Ok(())
     }
 }

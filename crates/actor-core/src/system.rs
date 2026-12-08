@@ -1,12 +1,5 @@
-//! The `ActorSystem` contract and the single-node `LocalSystem` (spec §3.3).
-//!
-//! [`ActorSystem`] is the runtime an actor runs on. Beyond spawning and local
-//! resolution it carries the **transport boundary** (spec §3.3): locality
-//! classification, the system codec, and the byte-level `remote_ask`/
-//! `remote_tell` the typed [`ActorRef`] layer encodes onto. [`LocalSystem`] is
-//! the single-node implementation: its remote methods are unreachable because
-//! it has no peers; the cluster runtime (`actor-cluster`) provides a networked
-//! implementation over the same trait.
+//! The `ActorSystem` trait, and `LocalSystem`, its single-node implementation
+//! (spec §3.3).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -37,46 +30,20 @@ use crate::runtime::Entropy;
 use crate::runtime::Instant;
 use crate::runtime::Spawner;
 
-/// The runtime an actor runs on (spec §3.3). A `Clone` handle: cloning shares
-/// the same underlying system.
+/// The runtime an actor runs on (spec §3.3). A clone is another handle to the
+/// same system.
 ///
-/// One trait with two faces (spec §3.3). A layer above calls the consumer face:
-/// `spawn`/`spawn_with`/`resolve`, `node`, `receptionist`, `clock`/`now`/`sleep`,
-/// `launch`, `emit`, and `next_random`, taking its identity, time, randomness,
-/// scheduling, and observability from the system so one seed reproduces it under
-/// simulation. An implementation supplies the rest: `spawn_factory`,
-/// `resolve_local`, `is_local`, `in_rotation`, `codec`, `remote_ask`/`remote_tell`,
-/// `watch`/`unwatch`, `receptionist_state`, and `replicate_registration`. The
-/// provided methods define the first face in terms of the second.
+/// The provided methods are what a layer above calls. It takes its identity,
+/// time, randomness, tasks, and events from them and never from the host
+/// (spec §11.1). The required methods are what an implementation supplies.
 pub trait ActorSystem: Clone + Send + Sync + 'static {
-    /// Spawn an actor from `factory`, parented to `parent` (`None` for a root):
-    /// the one spawn seam an implementation supplies (spec §3.3, §4). The
-    /// factory yields the initial instance and any restart re-creations, and
-    /// `None` once exhausted (spec §9). Callers use the four provided forms
-    /// ([`spawn`], [`spawn_with`], [`Ctx::spawn`], [`Ctx::spawn_with`]), which
-    /// are defined in terms of this.
-    ///
-    /// [`spawn`]: ActorSystem::spawn
-    /// [`spawn_with`]: ActorSystem::spawn_with
-    /// [`Ctx::spawn`]: crate::Ctx::spawn
-    /// [`Ctx::spawn_with`]: crate::Ctx::spawn_with
-    fn spawn_factory<A: Actor<System = Self>>(
-        &self,
-        factory: ActorFactory<A>,
-        parent: Option<ActorId>,
-    ) -> ActorRef<A>;
-
-    /// Spawn a root actor and return a handle to it (spec §3.3, §4). The
-    /// actor is value-spawned: it cannot be re-created, so a `Restart`
-    /// directive degrades to `Stop` (spec §9); use
-    /// [`spawn_with`](ActorSystem::spawn_with) for a restartable actor.
+    /// Spawns a root actor from a value. It cannot be restarted.
     fn spawn<A: Actor<System = Self>>(&self, actor: A) -> ActorRef<A> {
         self.spawn_factory(once(actor), None)
     }
 
-    /// Spawn a root actor from a `factory` so a `Restart` directive can
-    /// re-create it (spec §9), unlike the value-based
-    /// [`spawn`](ActorSystem::spawn).
+    /// Spawns a root actor that supervision can restart by calling `factory`
+    /// again.
     fn spawn_with<A, F>(&self, factory: F) -> ActorRef<A>
     where
         A: Actor<System = Self>,
@@ -85,41 +52,56 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
         self.spawn_factory(always(factory), None)
     }
 
-    /// Resolve `id` to its local mailbox if a live local actor of type `A` owns
-    /// it (spec §5). `None` for a remote or resigned id; performs no network
-    /// round-trip and never blocks.
-    fn resolve_local<A: Actor<System = Self>>(&self, id: &ActorId) -> Option<Mailbox<A>>;
-
-    /// Build a typed handle to `id` on this system (spec §5). The handle works
-    /// whether the target is local or remote; locality is decided on each send.
+    /// A reference to the actor with `id`, wherever it is. This never fails
+    /// and contacts no node: a send finds out whether the actor is there.
     fn resolve<A: Actor<System = Self>>(&self, id: ActorId) -> ActorRef<A> {
-        ActorRef::from_parts(id, self.clone())
+        ActorRef::new(id, self.clone())
     }
 
-    /// Classify `id` as owned by this node, from the id alone (spec §5).
+    fn receptionist(&self) -> Receptionist<Self> {
+        Receptionist {
+            system: self.clone(),
+            state: self.receptionist_state(),
+        }
+    }
+
+    fn now(&self) -> Instant {
+        self.clock().now()
+    }
+
+    /// A sleep that owns its clock, so it can be launched as a task.
+    fn sleep(&self, dur: Duration) -> BoxFuture<'static, ()> {
+        let clock = self.clock().clone();
+        Box::pin(async move { clock.sleep(dur).await })
+    }
+
+    /// Spawns an actor made by `factory` under `parent`, following the
+    /// lifecycle of spec §4. `spawn`, `spawn_with`, and their
+    /// [`Ctx`](crate::Ctx) twins all come here.
+    fn spawn_factory<A: Actor<System = Self>>(
+        &self,
+        factory: ActorFactory<A>,
+        parent: Option<ActorId>,
+    ) -> ActorRef<A>;
+
+    /// The mailbox of the live local actor of type `A` that holds `id`.
+    fn resolve_local<A: Actor<System = Self>>(&self, id: &ActorId) -> Option<Mailbox<A>>;
+
+    /// Whether `id` names an actor of this node, judged from the id alone.
     fn is_local(&self, id: &ActorId) -> bool;
 
-    /// Whether `node` is in rotation for service discovery: the receptionist
-    /// listing filter (spec cluster §5.4, actor §3.7 requirement 4). The default is `true` (a
-    /// system without membership treats every node as available); a clustered
-    /// system returns `false` for a node an operator has drained for maintenance,
-    /// or one that is down. It gates which actors a receptionist
-    /// [`lookup`](crate::Receptionist::lookup) hands back, not whether a node is
-    /// reachable: a drained node still answers direct calls. Looser than a
-    /// cluster's placement serving set, which also leaves out joining and
-    /// confirmed-unreachable nodes.
+    /// Whether `node` takes new work. A receptionist lists no actor on a node
+    /// that does not, though the node still answers a direct send.
     fn in_rotation(&self, _node: NodeId) -> bool {
         true
     }
 
-    /// The system codec, fixed per system (spec §3.4). The `ActorRef` layer uses
-    /// it to (de)serialize messages and replies that cross the wire.
+    /// The one codec of this system (spec §3.4).
     fn codec(&self) -> Arc<dyn Codec>;
 
-    /// Send an already-encoded request to a remote actor and await its encoded
-    /// reply (spec §3.3, transport boundary). The typed caller,
-    /// [`ActorRef::ask`], brackets the call with [`Event::AskIssued`] and
-    /// [`Event::AskOutcome`], so an implementation emits neither.
+    /// Sends an encoded ask to an actor on another node and awaits the
+    /// encoded reply, for at most `within`. [`ActorRef`] emits the ask's
+    /// events.
     fn remote_ask(
         &self,
         recipient: &ActorId,
@@ -128,7 +110,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
         within: Duration,
     ) -> impl Future<Output = Result<Vec<u8>, CallError>> + Send;
 
-    /// Send an already-encoded one-way message to a remote actor (spec §3.3).
+    /// Sends an encoded tell to an actor on another node.
     fn remote_tell(
         &self,
         recipient: &ActorId,
@@ -136,70 +118,38 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
         payload: Vec<u8>,
     ) -> impl Future<Output = Result<(), CallError>> + Send;
 
-    /// Register `watcher`'s death watch of `target`, delivering via `deliver`
-    /// (spec §10). An already-terminated target is reported immediately
-    /// (invariant #12).
+    /// Registers `watcher`'s watch of `target` (spec §10). `deliver` runs at
+    /// once for a target already gone, and never blocks the caller.
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery);
 
-    /// Cancel `watcher`'s death watch of `target` (spec §10).
+    /// Ends `watcher`'s watch of `target`.
     fn unwatch(&self, target: &ActorId, watcher: &ActorId);
 
-    /// This node's identity.
     fn node(&self) -> NodeId;
 
-    /// A draw from the system's seeded [`Entropy`] (§11.1), the
-    /// single source of randomness in the run: it never reaches for a host RNG, so
-    /// a simulated run stays reproducible. Used for supervision backoff jitter
-    /// (§9) and by actors needing deterministic randomness.
+    /// The next draw from the system's entropy.
     fn next_random(&self) -> u64;
 
-    /// The system's [`Clock`] (§11.1): the single source of time. Layered
-    /// runtimes read and schedule time through this (never a host clock), so
-    /// one seed reproduces their timing under simulation.
     type Clock: Clock;
 
-    /// The system clock.
     fn clock(&self) -> &Self::Clock;
 
-    /// The current logical time: [`clock`](ActorSystem::clock)`().now()`.
-    fn now(&self) -> Instant {
-        self.clock().now()
-    }
-
-    /// A future that completes after `dur` of logical time, detachable: unlike
-    /// [`Clock::sleep`], whose future borrows the clock, this one clones the
-    /// clock handle so the future is `'static` and can be
-    /// [`launch`](ActorSystem::launch)ed as a background task.
-    fn sleep(&self, dur: Duration) -> BoxFuture<'static, ()> {
-        let clock = self.clock().clone();
-        Box::pin(async move { clock.sleep(dur).await })
-    }
-
-    /// Launch a detached background task on the system's executor (§11.1): the
-    /// same [`Spawner`] that runs the mailboxes, so layered
-    /// runtimes' loops are scheduled (and, under simulation, interleaved
-    /// deterministically) like everything else.
+    /// Starts a background task on the system's spawner.
     fn launch(&self, task: BoxFuture<'static, ()>);
 
-    /// Emit onto the observability stream (spec §3.6). Layered runtimes
-    /// extending the [`Event`] enum through [`Event::App`] emit into the same
-    /// ordered stream the checkers and the reproducibility recorder read.
+    /// Emits onto the system's event stream.
     fn emit(&self, event: Event);
 
-    /// The shared receptionist registry backing [`receptionist`](Self::receptionist).
+    /// The registrations behind [`receptionist`](Self::receptionist).
     fn receptionist_state(&self) -> Arc<ReceptionistState>;
 
-    /// Replicate a registration to the rest of the cluster (spec §3.7). The
-    /// default does nothing: a single-node system has no peers.
+    /// Carries a registration to every other node (spec §3.7).
     fn replicate_registration(&self, _key: &str, _origin: NodeId, _id: ActorId) {}
+}
 
-    /// The receptionist for service discovery (spec §3.7).
-    fn receptionist(&self) -> Receptionist<Self>
-    where
-        Self: Sized,
-    {
-        Receptionist::new(self.clone(), self.receptionist_state())
-    }
+/// A single-node actor system. Every remote send is `Unreachable`.
+pub struct LocalSystem<C, E, S> {
+    inner: Arc<Inner<C, E, S>>,
 }
 
 struct Inner<C, E, S> {
@@ -207,15 +157,9 @@ struct Inner<C, E, S> {
     entropy: E,
     spawner: S,
     codec: Arc<dyn Codec>,
+    events: Arc<dyn EventSink>,
     host: LocalHost,
     receptionist: Arc<ReceptionistState>,
-    events: Arc<dyn EventSink>,
-}
-
-/// A single-node actor system (spec §3.3). Generic over the runtime seam so the
-/// same code runs in production and under deterministic simulation.
-pub struct LocalSystem<C, E, S> {
-    inner: Arc<Inner<C, E, S>>,
 }
 
 impl<C, E, S> Clone for LocalSystem<C, E, S> {
@@ -226,7 +170,8 @@ impl<C, E, S> Clone for LocalSystem<C, E, S> {
     }
 }
 
-/// Builder for a [`LocalSystem`] (node id, mailbox capacity, codec, events).
+/// Configures a [`LocalSystem`]. The defaults are node 0, mailboxes of 64
+/// messages, the JSON codec, and no event sink.
 pub struct LocalSystemBuilder<C, E, S> {
     clock: C,
     entropy: E,
@@ -238,8 +183,6 @@ pub struct LocalSystemBuilder<C, E, S> {
 }
 
 impl<C: Clock, E: Entropy, S: Spawner> LocalSystemBuilder<C, E, S> {
-    /// Start a builder with the given runtime seam and defaults (node 0, mailbox
-    /// capacity 64, JSON codec, no-op observability).
     pub fn new(clock: C, entropy: E, spawner: S) -> LocalSystemBuilder<C, E, S> {
         LocalSystemBuilder {
             clock,
@@ -252,55 +195,61 @@ impl<C: Clock, E: Entropy, S: Spawner> LocalSystemBuilder<C, E, S> {
         }
     }
 
-    /// Set this node's identity.
     pub fn node(mut self, node: NodeId) -> Self {
         self.node = node;
         self
     }
 
-    /// Set the bounded mailbox capacity for every actor (spec §6).
+    /// # Panics
+    ///
+    /// If `capacity` is zero.
     pub fn mailbox_capacity(mut self, capacity: usize) -> Self {
         assert!(capacity > 0, "mailbox capacity must be positive");
         self.mailbox_capacity = capacity;
         self
     }
 
-    /// Set the wire codec (spec §3.4).
     pub fn codec(mut self, codec: Arc<dyn Codec>) -> Self {
         self.codec = codec;
         self
     }
 
-    /// Route observability events to `events` (spec §3.6).
     pub fn events(mut self, events: Arc<dyn EventSink>) -> Self {
         self.events = events;
         self
     }
 
-    /// Build the system.
     pub fn build(self) -> LocalSystem<C, E, S> {
-        let host = LocalHost::new(self.node, Arc::clone(&self.events), self.mailbox_capacity);
+        // Incarnation 0: no reference to a single node's actors outlives its
+        // process.
+        let host = LocalHost::new(
+            self.node,
+            Arc::clone(&self.events),
+            self.mailbox_capacity,
+            0,
+        );
         LocalSystem {
             inner: Arc::new(Inner {
                 clock: self.clock,
                 entropy: self.entropy,
                 spawner: self.spawner,
                 codec: self.codec,
-                host,
-                receptionist: Arc::new(ReceptionistState::new()),
                 events: self.events,
+                host,
+                receptionist: Arc::default(),
             }),
         }
     }
 }
 
 impl<C: Clock, E: Entropy, S: Spawner> LocalSystem<C, E, S> {
-    /// Build a system with default configuration.
+    /// A system with the builder's defaults.
     pub fn new(clock: C, entropy: E, spawner: S) -> LocalSystem<C, E, S> {
         LocalSystemBuilder::new(clock, entropy, spawner).build()
     }
 
-    /// The system entropy source.
+    /// The entropy source itself, for what [`ActorSystem::next_random`] does
+    /// not cover.
     pub fn entropy(&self) -> &E {
         &self.inner.entropy
     }
@@ -327,7 +276,6 @@ impl<C: Clock, E: Entropy, S: Spawner> ActorSystem for LocalSystem<C, E, S> {
         Arc::clone(&self.inner.codec)
     }
 
-    // A single-node system has no peers: any non-local target is unreachable.
     async fn remote_ask(
         &self,
         _recipient: &ActorId,
@@ -348,12 +296,8 @@ impl<C: Clock, E: Entropy, S: Spawner> ActorSystem for LocalSystem<C, E, S> {
     }
 
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery) {
-        // The host judges an already-terminated target (invariant #12). Launch
-        // the immediate delivery it hands back rather than running it inline: a
-        // watcher calling `watch` from its own handler must not deadlock
-        // against its own mailbox.
-        if let Some(immediate) = self.inner.host.watch(target, watcher, deliver) {
-            self.inner.spawner.launch(immediate);
+        if let Some(gone) = self.inner.host.watch(target, watcher, deliver) {
+            self.inner.spawner.launch(gone);
         }
     }
 

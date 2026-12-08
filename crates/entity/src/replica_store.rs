@@ -534,7 +534,6 @@ impl<S: ActorSystem> ActorReplicaTransport<S> {
         self.system
             .receptionist()
             .lookup(replica_store_key::<S>(self.entity_type))
-            .into_vec()
             .into_iter()
             .find(|store| store.id().node() == node)
     }

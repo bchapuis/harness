@@ -19,7 +19,7 @@ It builds on no other specification. The [cluster](cluster-spec.md) builds a mul
 
 An **actor system** conforms by meeting §3.2, §3.3, §3.6, §3.7, and §4 to §11; a **codec**, §3.4; a **host environment**, §3.5; an **actor**, what §3.1 asks of it. A system or layer that claims the **deterministic profile** also meets §11.2.
 
-The invariants (§13) hold under message loss, duplication, delay, and reordering, partitions, and crashes. Four properties hold by construction: an actor's state is reachable only through its own handlers (§3.1), every message and reply is serializable (§3.4), the messages an actor accepts from the network are listed explicitly (§7), and nodes associate only through an authenticated, version-checked handshake (cluster §4).
+The invariants (§13) hold under message loss, duplication, delay, and reordering, partitions, and crashes.
 
 ## 2. Model
 
@@ -48,7 +48,7 @@ pub trait Actor: Sized + Send + 'static {
     async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError>;
     async fn stopped(self, reason: StopReason);
     fn register(registry: &mut HandlerRegistry<Self>);
-    fn supervision() -> Supervision;
+    fn supervise(fault: Fault) -> SupervisionDirective;
 }
 
 pub trait Message: SerializationRequirement {
@@ -61,9 +61,9 @@ pub trait Handler<M: Message>: Actor {
 }
 ```
 
-- `started` runs once, before the first message, and an error stops the actor as failed; `stopped` runs once when the actor stops, for any reason. By default `started` succeeds and `stopped` does nothing.
+- `started` runs once, before the first message, and an error is a fault (§9); `stopped` runs once when the actor stops, for any reason. By default `started` succeeds and `stopped` does nothing.
 - `register` lists the message types the actor accepts from the network (§7); by default none, so the actor is local-only.
-- `supervision` chooses the strategy of §9; by default the actor stops on any fault.
+- `supervise` chooses the directive of §9 for a fault; by default stop.
 - `MANIFEST` MUST be stable and unique among the message types one actor accepts (§7), local-only actors included.
 - An actor accepts exactly the message types it has a handler for: a typed send of any other type MUST be rejected before run time, and an envelope is held to the registration (§7).
 - **Isolation:** an actor's state is owned by its executor. No operation returns access to it; only the actor's reference is held outside it.
@@ -83,7 +83,7 @@ A reference offers four sends, each typed by the messages its target accepts:
 - A reference MAY travel inside a message or a reply. Only its actor id travels, and the receiving system MUST rebind it so it is usable there.
 - An actor id MUST be unique within a cluster for its lifetime and MUST let any node classify its target as local or remote from the id alone (§5). It MUST carry the incarnation of the process that issued it, so that after a restart under the same node id an old id fails as `DeadLetter` instead of reaching the actor now at its path. Within one incarnation a node MUST NOT reuse a path. A deployment that restarts a node in place MUST give the new process an incarnation no predecessor used.
 
-Handlers and lifecycle hooks receive a **handler context**, which grants capabilities without exposing state: the actor's id and reference, its system, spawning a child (from a value, or from a factory, which makes it restartable, §9), watching an actor by reference or id and ending the watch (§10), and stopping after the current message.
+Handlers and lifecycle hooks receive a **handler context**, which grants capabilities without exposing state: the actor's id and reference, its system, spawning a child (from a value, or from a factory, which makes it restartable, §9), watching an actor by id and ending the watch (§10), and stopping after the current message.
 
 ### 3.3 The actor system
 
@@ -153,7 +153,7 @@ The **host environment** is a clock, an entropy source, and a task spawner, thre
 pub trait Clock: Clone + Send + Sync + 'static {
     fn now(&self) -> Instant;
     async fn sleep(&self, dur: Duration);
-    async fn timeout<F: Future + Send>(&self, within: Duration, f: F) -> Result<F::Output, Elapsed>;
+    async fn timeout<F: Future + Send>(&self, within: Duration, f: F) -> Option<F::Output>;
 }
 
 pub trait Entropy: Send + Sync + 'static {
@@ -165,7 +165,7 @@ pub trait Spawner: Send + Sync + 'static {
 }
 ```
 
-`Instant` is logical, so a virtual clock can produce it; `timeout` yields `Elapsed` when `within` passes first on this clock. What MUST come from these seams is §11.1.
+`Instant` is logical, so a virtual clock can produce it; `timeout` yields `None` when `within` passes first on this clock. What MUST come from these seams is §11.1.
 
 ### 3.6 Event stream
 
@@ -212,8 +212,8 @@ For each actor, the system MUST observe exactly this order:
 5. **Resign:** on stop or failure, `stopped` runs and the id and every resource are released.
 
 - Assign and ready each happen exactly once, assign before any message can be delivered. Resign happens exactly once, even when the spawn fails between assign and ready, in which case it follows assign directly.
-- Between assign and ready the id is reserved but not deliverable: the system MUST buffer messages to it, or dead-letter them, and never process them.
-- Spawning returns the reference at step 2; messages sent before step 3 queue. A supervised re-creation (§9) emits `Restarted`, not a second `ActorReady`.
+- Spawning returns the reference at step 2. Until step 3 the system MUST buffer messages to the id, or dead-letter them, and MUST NOT process them.
+- A supervised re-creation (§9) emits `Restarted`, not a second `ActorReady`.
 
 ## 5. Resolution and location transparency
 
@@ -270,7 +270,7 @@ A call error is one of a closed set, which callers handle exhaustively:
 
 ## 9. Supervision
 
-An actor chooses a strategy: stop, resume, restart, or a **decider**, a plug point mapping each fault (a failed `started`, a handler panic, a child's escalation) to a directive (stop; restart, with a maximum count, a window, and a backoff; escalate; resume). The executor applies it.
+An actor maps each fault (a failed `started`, a handler panic, a child's escalation) to a directive (stop; restart, with a maximum count, a window, and a backoff; escalate; resume), and the executor applies it.
 
 - Every actor but a root has a parent, its spawner; escalating fails the parent, which applies its own strategy.
 - The executor catches faults: a panic MUST become a supervision decision and MUST NOT crash the node.

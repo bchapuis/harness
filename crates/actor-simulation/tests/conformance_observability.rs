@@ -1,9 +1,6 @@
 //! Conformance: observability event stream (spec §3.6): supervision decisions and
-//! `Terminated` deliveries are emitted as structured events, and
-//! `Actor::register` runs at most once per actor type (spec §7).
+//! `Terminated` deliveries are emitted as structured events.
 
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor_core::Actor;
@@ -14,12 +11,12 @@ use actor_core::BoxError;
 use actor_core::Clock;
 use actor_core::Ctx;
 use actor_core::Event;
+use actor_core::Fault;
 use actor_core::Handler;
-use actor_core::HandlerRegistry;
 use actor_core::Manifest;
 use actor_core::Message;
-use actor_core::Supervision;
 use actor_core::SupervisionDecision;
+use actor_core::SupervisionDirective;
 use actor_core::Terminated;
 use actor_core::TerminationReason;
 use actor_simulation::SimSystem;
@@ -42,37 +39,17 @@ impl Message for Stop {
     const MANIFEST: Manifest = Manifest::new("obs.Stop");
 }
 
-// --- §7: register runs at most once per actor type -------------------------
-
-static REGISTER_CALLS: AtomicU32 = AtomicU32::new(0);
-
-struct Counted;
-impl Actor for Counted {
-    type System = SimSystem;
-    fn register(_r: &mut HandlerRegistry<Self>) {
-        REGISTER_CALLS.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-#[test]
-fn register_runs_at_most_once_per_type() {
-    let (sim, system) = support::local(40);
-    sim.block_on(async move {
-        // Three spawns of the same type share one cached dispatch table.
-        let _a = system.spawn(Counted);
-        let _b = system.spawn(Counted);
-        let _c = system.spawn(Counted);
-    });
-    assert_eq!(REGISTER_CALLS.load(Ordering::SeqCst), 1);
-}
-
 // --- §9 / §3.6: supervision decisions are emitted --------------------------
 
 struct Restartable;
 impl Actor for Restartable {
     type System = SimSystem;
-    fn supervision() -> Supervision {
-        Supervision::restart(5, Duration::from_secs(10), Backoff::None)
+    fn supervise(_fault: Fault) -> SupervisionDirective {
+        SupervisionDirective::Restart {
+            max: 5,
+            within: Duration::from_secs(10),
+            backoff: Backoff::None,
+        }
     }
 }
 impl Handler<Boom> for Restartable {
@@ -148,7 +125,7 @@ struct Watcher {
 impl Actor for Watcher {
     type System = SimSystem;
     async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
-        ctx.watch(&self.target);
+        ctx.watch(self.target.id());
         Ok(())
     }
 }

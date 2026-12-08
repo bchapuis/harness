@@ -1,25 +1,20 @@
-//! Actor and node identity (spec §3.2).
-//!
-//! An [`ActorId`] is the cluster-unique, serializable name the system assigns:
-//! `{ node, path, incarnation }`.
+//! Node and actor identity (spec §3.2).
+
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde::Serialize;
 
-/// A cluster node identity (spec §3.2): a bare UID. It carries no network
-/// endpoint: the transport's address book maps a node to where it is reached,
-/// so the same id routes over TCP in production and over the in-memory network
-/// under simulation.
+/// A node's identity: a bare number. Where the node is reached is the
+/// transport's concern.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct NodeId(u64);
 
 impl NodeId {
-    /// Construct a node id from its UID.
     pub const fn new(uid: u64) -> NodeId {
         NodeId(uid)
     }
 
-    /// The node's unique identifier.
     pub const fn uid(&self) -> u64 {
         self.0
     }
@@ -31,54 +26,37 @@ impl std::fmt::Display for NodeId {
     }
 }
 
-/// A hierarchical actor name, e.g. `/user/greeter` (spec §3.2).
+/// An actor's name on its node, such as `/user/greeter`.
 ///
-/// The string is refcounted because [`ActorId`] is cloned several times per message
-/// (once to resolve the target's mailbox, then once per event the send emits) and the
-/// path is the only part of an id that is not `Copy`; sharing it makes those clones an
-/// atomic increment.
-///
-/// `Arc<str>` and not `Arc<String>`: one pointer to one allocation, no second
-/// indirection. Every derived trait below forwards to `str`, so ordering and hashing
-/// are what a `String` gave, which matters because ids are `BTreeMap` keys in the host
-/// registry and the map's iteration order is observable in the event stream.
+/// Refcounted because an [`ActorId`] is cloned several times per message and
+/// the path is its only part that is not `Copy`. Ordering and hashing are the
+/// string's: ids key ordered maps whose iteration order reaches the event
+/// stream.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct Path(std::sync::Arc<str>);
+pub struct Path(Arc<str>);
 
 impl Path {
-    /// Wrap a path string. Callers supply already-normalized paths such as
-    /// `"/user/greeter"`.
-    ///
-    /// Takes anything that becomes an `Arc<str>` rather than anything that becomes a
-    /// `String`: the latter would allocate twice for a `&'static str` caller. An owned
-    /// `String` still converts, so no caller has to change.
-    pub fn new(path: impl Into<std::sync::Arc<str>>) -> Path {
+    pub fn new(path: impl Into<Arc<str>>) -> Path {
         Path(path.into())
     }
 
-    /// The path as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-// Written out rather than derived so the wire form is a plain string without enabling serde's `rc` feature, which would add
-// `Arc`/`Rc` `impl`s across every crate in the tree for the sake of this one field.
-//
-// Deserializing shares nothing between ids: two that arrive with equal paths get separate
-// allocations.
+// Written by hand so the wire form is a plain string without serde's `rc`
+// feature, which would make `Arc` and `Rc` serializable in every crate.
 impl Serialize for Path {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0)
     }
 }
 
+// A visitor, so a format that lends a `&str` allocates the path once. Every
+// remote envelope decodes an `ActorId`, and going through `String` would
+// allocate twice.
 impl<'de> Deserialize<'de> for Path {
-    // A visitor rather than `String::deserialize(..).map(Path::new)`: every remote envelope
-    // carries an `ActorId`, so this is the one per-message path that builds a `Path`, and
-    // going through `String` would allocate it only to copy it into the `Arc` and free it.
-    // Formats that hand over a borrowed `&str` (postcard and serde_json both do) reach
-    // `visit_str` and allocate once.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
         struct PathVisitor;
 
@@ -90,10 +68,6 @@ impl<'de> Deserialize<'de> for Path {
             }
 
             fn visit_str<E: serde::de::Error>(self, path: &str) -> Result<Path, E> {
-                Ok(Path::new(path))
-            }
-
-            fn visit_string<E: serde::de::Error>(self, path: String) -> Result<Path, E> {
                 Ok(Path::new(path))
             }
         }
@@ -108,15 +82,12 @@ impl std::fmt::Display for Path {
     }
 }
 
-/// A cluster-unique actor identity (spec §3.2).
+/// An actor's cluster-wide identity (spec §3.2).
 ///
-/// Two actors are equal iff their `ActorId`s are equal; `Hash`/`Eq` on an
-/// `ActorRef` derive from this. The `node` makes locality classifiable without
-/// contacting another node (spec §5); the `path` comes from a counter the
-/// host never reuses, so a fresh actor never collides with a resigned one; the
-/// `incarnation` is the owning **process** incarnation, so an id issued before a
-/// process restart never resolves against the actor that now holds the same
-/// path (see `LocalHost::with_incarnation`).
+/// The `node` classifies the actor as local or remote with no round trip
+/// (spec §5). The `path` comes from a counter its node never reuses. The
+/// `incarnation` is that of the process that issued the id, so an id from
+/// before a restart never reaches the actor now at the same path.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct ActorId {
     node: NodeId,
@@ -125,7 +96,6 @@ pub struct ActorId {
 }
 
 impl ActorId {
-    /// Construct an id from its parts.
     pub fn new(node: NodeId, path: Path, incarnation: u64) -> ActorId {
         ActorId {
             node,
@@ -134,17 +104,14 @@ impl ActorId {
         }
     }
 
-    /// The node that owns this actor: the locality key (spec §3.2, §5).
     pub fn node(&self) -> NodeId {
         self.node
     }
 
-    /// This actor's hierarchical path, e.g. `/user/greeter` (spec §3.2).
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// The incarnation (spec §3.2).
     pub fn incarnation(&self) -> u64 {
         self.incarnation
     }
@@ -158,27 +125,28 @@ impl std::fmt::Display for ActorId {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use actor_serialization::Codec;
+    use actor_serialization::JsonCodec;
     use actor_serialization::PostcardCodec;
+    use actor_serialization::decode;
     use actor_serialization::encode;
 
+    use super::*;
+
     #[test]
-    fn an_actor_id_round_trips_through_its_wire_form() {
+    fn an_actor_id_round_trips_through_both_codecs() {
         let id = ActorId::new(NodeId::new(7), Path::new("/user/greeter"), 3);
-        let bytes = encode(&PostcardCodec as &dyn Codec, &id).expect("encodes");
-        let back: ActorId =
-            actor_serialization::decode(&PostcardCodec as &dyn Codec, &bytes).expect("decodes");
-        assert_eq!(back, id);
+        let bytes = encode(&PostcardCodec, &id).expect("encodes");
+        assert_eq!(
+            decode::<ActorId>(&PostcardCodec, &bytes).expect("decodes"),
+            id
+        );
+        let bytes = encode(&JsonCodec, &id).expect("encodes");
+        assert_eq!(decode::<ActorId>(&JsonCodec, &bytes).expect("decodes"), id);
     }
 
     #[test]
-    fn cloning_a_path_shares_its_bytes_rather_than_copying_them() {
-        // The property the refcount buys, stated where it can regress: two clones of one
-        // path point at one allocation. A `Path` rebuilt from the same text does not;
-        // sharing comes from cloning, which is what the message path does.
+    fn cloning_a_path_shares_its_bytes() {
         let path = Path::new("/user/greeter");
-        let clone = path.clone();
-        assert_eq!(path.as_str().as_ptr(), clone.as_str().as_ptr());
+        assert_eq!(path.as_str().as_ptr(), path.clone().as_str().as_ptr());
     }
 }

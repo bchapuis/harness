@@ -140,7 +140,7 @@ impl ClusterWorkload for RemoteRegisterWorkload {
                 tasks.push(async move {
                     // Re-discover from this client's own node.
                     let listing = node.receptionist().lookup(REG);
-                    if let Some(reg) = listing.iter().next() {
+                    if let Some(reg) = listing.first() {
                         let reg = RemoteReg(reg.clone());
                         client(reg, history, entropy, ops, c as u64).await;
                     }

@@ -29,7 +29,7 @@ use crate::transport::SimNode;
 /// boundary a checker that accumulates per-actor state (the lifecycle invariant,
 /// #6) reads the successor's first actor as a second assignment of the
 /// predecessor's. Routing needs no such marker: a host stamps its **process
-/// incarnation** onto every id it assigns (`LocalHost::with_incarnation`), so a
+/// incarnation** onto every id it assigns (`LocalHost::new`), so a
 /// stale ref cannot resolve to whatever now holds that path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeRestarted {
@@ -56,7 +56,7 @@ impl SimNetwork {
             authorizer: self.authorizer.clone(),
             // The scheduler domain is already one-per-incarnation and monotonic,
             // so it is exactly the stamp actor ids need to stop colliding across
-            // a restart (`LocalHost::with_incarnation`).
+            // a restart (`LocalHost::new`).
             incarnation: domain,
         };
         let system = ClusterSystem::start(

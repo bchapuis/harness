@@ -179,7 +179,7 @@ fn timeout_elapses_on_slow_future() {
             )
             .await
     });
-    assert!(res.is_err(), "slow future should elapse");
+    assert!(res.is_none(), "slow future should elapse");
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn timeout_passes_through_fast_future() {
             })
             .await
     });
-    assert_eq!(res, Ok(7));
+    assert_eq!(res, Some(7));
 }
 
 // === Event-stream reproducibility over the real system (spec §11 #1) =======

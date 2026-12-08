@@ -636,7 +636,6 @@ impl<G: Entity> EntityRef<G> {
         self.system
             .receptionist()
             .lookup(gateway_key::<G>(self.entity_type))
-            .into_vec()
     }
 
     /// The gateway registered on `node`, if discovered in the receptionist (§5.3).
@@ -900,7 +899,6 @@ pub trait EntityExt: EntitySystem {
         let gateway = self
             .receptionist()
             .lookup(gateway_key::<G>(entity_type))
-            .into_vec()
             .into_iter()
             .next()?;
         Some(Entities {

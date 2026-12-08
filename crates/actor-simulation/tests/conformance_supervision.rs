@@ -28,7 +28,6 @@ use actor_core::HandlerRegistry;
 use actor_core::Instant;
 use actor_core::Manifest;
 use actor_core::Message;
-use actor_core::Supervision;
 use actor_core::SupervisionDecision;
 use actor_core::SupervisionDirective;
 use actor_simulation::SimClock;
@@ -57,15 +56,15 @@ impl Actor for Backed {
         self.starts.lock().unwrap().push(self.clock.now());
         Ok(())
     }
-    fn supervision() -> Supervision {
-        Supervision::restart(
-            5,
-            Duration::from_secs(3600),
-            Backoff::Exponential {
+    fn supervise(_fault: Fault) -> SupervisionDirective {
+        SupervisionDirective::Restart {
+            max: 5,
+            within: Duration::from_secs(3600),
+            backoff: Backoff::Exponential {
                 base: Duration::from_millis(100),
                 max: Duration::from_secs(1),
             },
-        )
+        }
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Boom>();
@@ -114,11 +113,11 @@ struct DeciderActor {
 }
 impl Actor for DeciderActor {
     type System = SimSystem;
-    fn supervision() -> Supervision {
-        Supervision::with(|fault| match fault {
+    fn supervise(fault: Fault) -> SupervisionDirective {
+        match fault {
             Fault::Message => SupervisionDirective::Resume,
             _ => SupervisionDirective::Stop,
-        })
+        }
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Boom>();
@@ -158,8 +157,12 @@ impl Actor for NeverStarts {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         Err("nope".into())
     }
-    fn supervision() -> Supervision {
-        Supervision::restart(2, Duration::from_secs(3600), Backoff::None)
+    fn supervise(_fault: Fault) -> SupervisionDirective {
+        SupervisionDirective::Restart {
+            max: 2,
+            within: Duration::from_secs(3600),
+            backoff: Backoff::None,
+        }
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Ping>();
@@ -200,8 +203,8 @@ impl Actor for ResumesAfterFailedStart {
     async fn started(&mut self, _ctx: &Ctx<Self>) -> Result<(), BoxError> {
         Err("nope".into())
     }
-    fn supervision() -> Supervision {
-        Supervision::resume()
+    fn supervise(_fault: Fault) -> SupervisionDirective {
+        SupervisionDirective::Resume
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Ping>();
@@ -305,8 +308,12 @@ fn a_panic_in_started_unwinds_into_a_supervision_decision() {
 struct RestartByValue;
 impl Actor for RestartByValue {
     type System = SimSystem;
-    fn supervision() -> Supervision {
-        Supervision::restart(5, Duration::from_secs(3600), Backoff::None)
+    fn supervise(_fault: Fault) -> SupervisionDirective {
+        SupervisionDirective::Restart {
+            max: 5,
+            within: Duration::from_secs(3600),
+            backoff: Backoff::None,
+        }
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Boom>();
@@ -359,8 +366,8 @@ fn a_by_value_restart_degrades_to_stop_and_reports_stop() {
 struct Child;
 impl Actor for Child {
     type System = SimSystem;
-    fn supervision() -> Supervision {
-        Supervision::with(|_| SupervisionDirective::Escalate)
+    fn supervise(_fault: Fault) -> SupervisionDirective {
+        SupervisionDirective::Escalate
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Boom>();
@@ -388,9 +395,9 @@ impl Message for SpawnKid {
 struct Parent;
 impl Actor for Parent {
     type System = SimSystem;
-    fn supervision() -> Supervision {
+    fn supervise(_fault: Fault) -> SupervisionDirective {
         // Resume on a child's escalation: the parent absorbs it and lives on.
-        Supervision::resume()
+        SupervisionDirective::Resume
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<SpawnKid>();
@@ -451,11 +458,12 @@ mod merged_supervision {
     use actor_core::BoxError;
     use actor_core::CallError;
     use actor_core::Ctx;
+    use actor_core::Fault;
     use actor_core::Handler;
     use actor_core::LocalSystem;
     use actor_core::Manifest;
     use actor_core::Message;
-    use actor_core::Supervision;
+    use actor_core::SupervisionDirective;
     use actor_simulation::SimClock;
     use actor_simulation::SimEntropy;
     use actor_simulation::SimSpawner;
@@ -492,8 +500,12 @@ mod merged_supervision {
             Ok(())
         }
 
-        fn supervision() -> Supervision {
-            Supervision::restart(5, Duration::from_secs(10), Backoff::None)
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Restart {
+                max: 5,
+                within: Duration::from_secs(10),
+                backoff: Backoff::None,
+            }
         }
     }
 
@@ -565,8 +577,12 @@ mod merged_supervision {
             self.starts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn supervision() -> Supervision {
-            Supervision::restart(2, Duration::from_secs(10), Backoff::None)
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Restart {
+                max: 2,
+                within: Duration::from_secs(10),
+                backoff: Backoff::None,
+            }
         }
     }
     impl Handler<Boom> for Bounded {
@@ -665,8 +681,8 @@ mod merged_supervision {
     }
     impl Actor for Accumulator {
         type System = Sys;
-        fn supervision() -> Supervision {
-            Supervision::resume()
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Resume
         }
     }
 
@@ -743,15 +759,15 @@ mod merged_supervision {
             self.starts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn supervision() -> Supervision {
-            Supervision::restart(
-                5,
-                Duration::from_secs(10),
-                Backoff::Exponential {
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Restart {
+                max: 5,
+                within: Duration::from_secs(10),
+                backoff: Backoff::Exponential {
                     base: Duration::from_millis(50),
                     max: Duration::from_secs(1),
                 },
-            )
+            }
         }
     }
     impl Handler<Boom> for Backed {
@@ -786,11 +802,12 @@ mod merged_escalation {
     use actor_core::Backoff;
     use actor_core::Clock;
     use actor_core::Ctx;
+    use actor_core::Fault;
     use actor_core::Handler;
     use actor_core::LocalSystem;
     use actor_core::Manifest;
     use actor_core::Message;
-    use actor_core::Supervision;
+    use actor_core::SupervisionDirective;
     use actor_simulation::SimClock;
     use actor_simulation::SimEntropy;
     use actor_simulation::SimSpawner;
@@ -835,8 +852,8 @@ mod merged_escalation {
     struct Child;
     impl Actor for Child {
         type System = Sys;
-        fn supervision() -> Supervision {
-            Supervision::with(|_| actor_core::SupervisionDirective::Escalate)
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Escalate
         }
     }
     impl Handler<Boom> for Child {
@@ -889,8 +906,12 @@ mod merged_escalation {
             self.starts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn supervision() -> Supervision {
-            Supervision::restart(5, Duration::from_secs(10), Backoff::None)
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Restart {
+                max: 5,
+                within: Duration::from_secs(10),
+                backoff: Backoff::None,
+            }
         }
     }
     impl Handler<SpawnChild> for RestartParent {
@@ -930,8 +951,8 @@ mod merged_escalation {
     struct EscalatingParent;
     impl Actor for EscalatingParent {
         type System = Sys;
-        fn supervision() -> Supervision {
-            Supervision::with(|_| actor_core::SupervisionDirective::Escalate)
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Escalate
         }
     }
     impl Handler<SpawnChild> for EscalatingParent {

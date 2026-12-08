@@ -1,20 +1,9 @@
-//! The receptionist: service discovery (spec §3.7).
+//! The receptionist: finding a service's reference by key (spec §3.7).
 //!
-//! Actors are addressed by [`ActorRef`], but a node needs a way to obtain the
-//! initial handle for a remote service without hardcoding its [`ActorId`]. The
-//! receptionist is a cluster-replicated registry: register an actor under a
-//! typed [`Key`], and any node can [`lookup`](Receptionist::lookup) or
-//! [`subscribe`](Receptionist::subscribe) to the current [`Listing`].
-//!
-//! Registrations are an OR-set keyed by the registering node, so concurrent
-//! registrations merge. **Pruning rides on death watch** (spec §10, §3.7): the
-//! receptionist watches each registered actor, so when one stops, or its node
-//! is declared `down` (spec cluster §7 step 5), its registration is removed and
-//! subscribers see a fresh listing.
-//!
-//! Only [`ActorId`]s travel and are stored; a typed [`ActorRef`] is
-//! reconstructed at the lookup site (where the actor type is known) via
-//! [`ActorSystem::resolve`], so this needs no `ActorRef` wire format.
+//! Each node holds the registrations it knows, as a set per key tagged with
+//! the registering node, so concurrent registrations merge. The receptionist
+//! watches every registered actor (spec §10): when one terminates, or its
+//! node is declared down, its registrations go and subscribers hear of it.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -22,11 +11,11 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use async_channel::Sender;
 use futures::Stream;
 use futures::StreamExt;
 
 use crate::actor::Actor;
-use crate::actor::Terminated;
 use crate::host::WatchDelivery;
 use crate::id::ActorId;
 use crate::id::NodeId;
@@ -34,25 +23,18 @@ use crate::id::Path;
 use crate::refs::ActorRef;
 use crate::system::ActorSystem;
 
-/// A typed registry key (spec §3.7). The actor type makes `lookup`/`subscribe`
-/// return correctly typed `ActorRef`s.
+/// A registry key, typed by the actors registered under it.
 pub struct Key<A> {
     id: &'static str,
-    _marker: PhantomData<fn() -> A>,
+    _actor: PhantomData<fn() -> A>,
 }
 
 impl<A> Key<A> {
-    /// Define a key from a stable string identity.
     pub const fn new(id: &'static str) -> Key<A> {
         Key {
             id,
-            _marker: PhantomData,
+            _actor: PhantomData,
         }
-    }
-
-    /// The key's string identity.
-    pub const fn id(&self) -> &'static str {
-        self.id
     }
 }
 
@@ -61,212 +43,133 @@ impl<A> Clone for Key<A> {
         *self
     }
 }
+
 impl<A> Copy for Key<A> {}
 
-/// A snapshot of the actors registered under a key (spec §3.7).
-pub struct Listing<A: Actor> {
-    refs: Vec<ActorRef<A>>,
+/// One key's registrations, each tagged with its registering node, and the
+/// subscribers to them.
+#[derive(Default)]
+struct Entry {
+    registered: BTreeSet<(NodeId, ActorId)>,
+    subscribers: Vec<Sender<Vec<ActorId>>>,
 }
 
-impl<A: Actor> Listing<A> {
-    /// The first registered actor, if any.
-    pub fn first(&self) -> Option<&ActorRef<A>> {
-        self.refs.first()
+impl Entry {
+    fn ids(&self) -> Vec<ActorId> {
+        self.registered.iter().map(|(_, id)| id.clone()).collect()
     }
 
-    /// Iterate the registered actors.
-    pub fn iter(&self) -> impl Iterator<Item = &ActorRef<A>> {
-        self.refs.iter()
-    }
-
-    /// Whether the listing is empty.
-    pub fn is_empty(&self) -> bool {
-        self.refs.is_empty()
-    }
-
-    /// How many actors are registered.
-    pub fn len(&self) -> usize {
-        self.refs.len()
-    }
-
-    /// Consume the listing into its handles.
-    pub fn into_vec(self) -> Vec<ActorRef<A>> {
-        self.refs
+    /// Sends the current ids to every subscriber, forgetting those gone.
+    fn notify(&mut self) {
+        let ids = self.ids();
+        self.subscribers
+            .retain(|subscriber| subscriber.try_send(ids.clone()).is_ok());
     }
 }
 
-/// The node-local registry data shared between the receptionist handle, the
-/// receive loop (remote registrations), and the death-watch pruning closures.
+/// A node's registrations. A system holds one and hands it to its
+/// [`Receptionist`]s.
 #[derive(Default)]
 pub struct ReceptionistState {
-    /// key → set of (registering node, actor id). The node component is the
-    /// OR-set tag; storing the actor id type-agnostically lets one registry
-    /// hold every key.
-    registry: Mutex<BTreeMap<String, BTreeSet<(NodeId, ActorId)>>>,
-    subscribers: Mutex<BTreeMap<String, Vec<async_channel::Sender<Vec<ActorId>>>>>,
+    keys: Mutex<BTreeMap<String, Entry>>,
 }
 
 impl ReceptionistState {
-    /// A fresh, empty registry.
-    pub fn new() -> ReceptionistState {
-        ReceptionistState::default()
+    fn keys(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Entry>> {
+        self.keys.lock().expect("receptionist mutex poisoned")
     }
 
-    /// Add `(origin, id)` under `key`; returns whether the set changed.
-    fn add(&self, key: &str, origin: NodeId, id: ActorId) -> bool {
-        self.registry
-            .lock()
-            .expect("registry mutex poisoned")
-            .entry(key.to_string())
-            .or_default()
-            .insert((origin, id))
-    }
-
-    /// Remove `id` from every key (an actor terminated), notifying the
-    /// subscribers of each affected key.
-    fn remove_actor(&self, id: &ActorId) {
-        let affected: Vec<String> = {
-            let mut registry = self.registry.lock().expect("registry mutex poisoned");
-            let mut affected = Vec::new();
-            for (key, set) in registry.iter_mut() {
-                let before = set.len();
-                set.retain(|(_, actor)| actor != id);
-                if set.len() != before {
-                    affected.push(key.clone());
-                }
-            }
-            affected
-        };
-        for key in affected {
-            self.notify(&key);
-        }
-    }
-
-    /// Every `(key, origin, actor)` entry in the registry, in deterministic
-    /// order: the full local view, advertised to a peer for anti-entropy
-    /// reconciliation (spec §3.7).
+    /// Every `(key, registering node, actor)` this node knows, in order: what
+    /// a node sends a peer to reconcile lost registrations.
     pub fn digest(&self) -> Vec<(String, NodeId, ActorId)> {
-        let registry = self.registry.lock().expect("registry mutex poisoned");
-        let mut entries = Vec::new();
-        for (key, set) in registry.iter() {
-            for (origin, id) in set {
-                entries.push((key.clone(), *origin, id.clone()));
+        self.keys()
+            .iter()
+            .flat_map(|(key, entry)| {
+                entry
+                    .registered
+                    .iter()
+                    .map(|(origin, id)| (key.clone(), *origin, id.clone()))
+            })
+            .collect()
+    }
+
+    /// Drops a terminated actor's registrations under every key.
+    fn remove(&self, id: &ActorId) {
+        for entry in self.keys().values_mut() {
+            let before = entry.registered.len();
+            entry.registered.retain(|(_, actor)| actor != id);
+            if entry.registered.len() != before {
+                entry.notify();
             }
         }
-        entries
-    }
-
-    /// The actor ids registered under `key`, in deterministic order.
-    fn snapshot(&self, key: &str) -> Vec<ActorId> {
-        self.registry
-            .lock()
-            .expect("registry mutex poisoned")
-            .get(key)
-            .map(|set| set.iter().map(|(_, id)| id.clone()).collect())
-            .unwrap_or_default()
-    }
-
-    /// Push the current snapshot of `key` to all its subscribers, dropping any
-    /// whose receiver is gone.
-    fn notify(&self, key: &str) {
-        let snapshot = self.snapshot(key);
-        let mut subscribers = self.subscribers.lock().expect("subscribers mutex poisoned");
-        if let Some(senders) = subscribers.get_mut(key) {
-            senders.retain(|tx| tx.try_send(snapshot.clone()).is_ok());
-        }
-    }
-
-    /// Subscribe to `key`, delivering the current snapshot immediately (spec §3.7
-    /// requirement 5) and then on every change.
-    fn subscribe(&self, key: &str) -> async_channel::Receiver<Vec<ActorId>> {
-        let (tx, rx) = async_channel::unbounded();
-        let _ = tx.try_send(self.snapshot(key));
-        self.subscribers
-            .lock()
-            .expect("subscribers mutex poisoned")
-            .entry(key.to_string())
-            .or_default()
-            .push(tx);
-        rx
     }
 }
 
-/// The synthetic identity the receptionist uses when watching registered actors.
-fn receptionist_id(node: NodeId) -> ActorId {
-    ActorId::new(node, Path::new("/system/receptionist"), 0)
-}
-
-/// A handle to a node's receptionist (spec §3.7). Obtained from the system.
+/// A node's receptionist, obtained from [`ActorSystem::receptionist`].
 pub struct Receptionist<S: ActorSystem> {
-    system: S,
-    state: Arc<ReceptionistState>,
+    pub(crate) system: S,
+    pub(crate) state: Arc<ReceptionistState>,
 }
 
 impl<S: ActorSystem> Receptionist<S> {
-    pub(crate) fn new(system: S, state: Arc<ReceptionistState>) -> Receptionist<S> {
-        Receptionist { system, state }
-    }
-
-    /// Register `who` under `key` (spec §3.7), replicating to the cluster and
-    /// arranging for pruning when `who` terminates.
+    /// Registers `who` under `key`, on every node.
     pub fn register<A: Actor<System = S>>(&self, key: Key<A>, who: &ActorRef<A>) {
         let node = self.system.node();
-        self.record(key.id(), node, who.id().clone());
+        self.record(key.id, node, who.id().clone());
         self.system
-            .replicate_registration(key.id(), node, who.id().clone());
+            .replicate_registration(key.id, node, who.id().clone());
     }
 
-    /// The current listing for `key` (spec §3.7). Actors on a node out of
-    /// rotation, drained for maintenance or down (spec cluster §5.4), stay registered but
-    /// are omitted here, so a caller never discovers a cordoned node and a later
-    /// `resume` restores them.
-    pub fn lookup<A: Actor<System = S>>(&self, key: Key<A>) -> Listing<A> {
-        listing(&self.system, self.state.snapshot(key.id()))
+    /// Records a registration on this node only: what a system does with one
+    /// a peer sent. Recording it again changes nothing.
+    pub fn record(&self, key: &str, origin: NodeId, id: ActorId) {
+        {
+            let mut keys = self.state.keys();
+            let entry = keys.entry(key.to_string()).or_default();
+            if !entry.registered.insert((origin, id.clone())) {
+                return;
+            }
+            entry.notify();
+        }
+        let state = Arc::clone(&self.state);
+        let prune: WatchDelivery = Arc::new(move |terminated| {
+            let state = Arc::clone(&state);
+            Box::pin(async move { state.remove(&terminated.id) })
+        });
+        // A watcher that is no actor: one name per node, so a system keeps
+        // one watch per registered actor however many keys it is under.
+        let node = self.system.node();
+        let watcher = ActorId::new(node, Path::new("/system/receptionist"), 0);
+        self.system.watch(id, watcher, prune);
     }
 
-    /// Subscribe to `key` (spec §3.7): the stream yields the current listing
-    /// first, then a fresh listing on every change.
+    /// The actors registered under `key`, read from this node's state. Those
+    /// on a node out of rotation are left out, and return when it does.
+    pub fn lookup<A: Actor<System = S>>(&self, key: Key<A>) -> Vec<ActorRef<A>> {
+        let ids = self.state.keys().get(key.id).map(Entry::ids);
+        listing::<A>(&self.system, ids.unwrap_or_default())
+    }
+
+    /// The listing for `key` now, then again on every change.
     pub fn subscribe<A: Actor<System = S>>(
         &self,
         key: Key<A>,
-    ) -> impl Stream<Item = Listing<A>> + Send + use<A, S> {
-        let system = self.system.clone();
-        self.state
-            .subscribe(key.id())
-            .map(move |ids| listing(&system, ids))
-    }
-
-    /// Apply a registration received from a peer (spec §3.7): record it without
-    /// re-broadcasting.
-    pub fn apply_remote_registration(&self, key: &str, origin: NodeId, id: ActorId) {
-        self.record(key, origin, id);
-    }
-
-    /// Record a registration locally: add it, watch the actor so it is pruned on
-    /// termination (spec §10, §3.7), and notify subscribers.
-    fn record(&self, key: &str, origin: NodeId, id: ActorId) {
-        if self.state.add(key, origin, id.clone()) {
-            let state = Arc::clone(&self.state);
-            let deliver: WatchDelivery = Arc::new(move |signal: Terminated| {
-                let state = Arc::clone(&state);
-                Box::pin(async move { state.remove_actor(&signal.id) })
-            });
-            self.system
-                .watch(id, receptionist_id(self.system.node()), deliver);
-            self.state.notify(key);
+    ) -> impl Stream<Item = Vec<ActorRef<A>>> + Send + use<A, S> {
+        let (tx, rx) = async_channel::unbounded();
+        {
+            let mut keys = self.state.keys();
+            let entry = keys.entry(key.id.to_string()).or_default();
+            let _ = tx.try_send(entry.ids());
+            entry.subscribers.push(tx);
         }
+        let system = self.system.clone();
+        rx.map(move |ids| listing::<A>(&system, ids))
     }
 }
 
-/// Build the listing for a set of registered ids: the one place the rule that
-/// lists only nodes in rotation lives (spec cluster §5.4, actor §3.7 requirement 4), shared by
-/// `lookup` and `subscribe`.
-fn listing<A: Actor<System = S>, S: ActorSystem>(system: &S, ids: Vec<ActorId>) -> Listing<A> {
-    Listing {
-        refs: ids
-            .into_iter()
-            .filter(|id| system.in_rotation(id.node()))
-            .map(|id| system.resolve::<A>(id))
-            .collect(),
-    }
+fn listing<A: Actor>(system: &A::System, ids: Vec<ActorId>) -> Vec<ActorRef<A>> {
+    ids.into_iter()
+        .filter(|id| system.in_rotation(id.node()))
+        .map(|id| system.resolve(id))
+        .collect()
 }
