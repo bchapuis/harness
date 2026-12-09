@@ -4,45 +4,29 @@ The key words **MUST**, **MUST NOT**, and **MAY** carry the meanings defined in 
 
 ## 1. Scope
 
-A **workflow** is an entity that drives itself: its activation derives the work its committed state calls for, launches it, folds each outcome back into records, and stops when nothing is left. One desired set, a pure function of committed state, is the launch list (§4.2), the orphan set (§5.3), and the straggler test (§5.4).
-
-It builds on the entity runtime (entity §4, §6, §8) and adds no journal, fence, or resume protocol. Effects run on the actor system's host environment (actor §11.1). The agent runtime builds on it (agent §4.5).
+A **workflow** is an entity that drives itself: each activation launches the work its committed state calls for, folds each outcome back into records, and stops when nothing is left. It builds on the entity runtime (entity §4, §6, §8) and adds no journal, fence, or resume protocol. The agent runtime builds on it (agent §4.5).
 
 ### 1.1 Non-goals
 
-- **No model, tool, or transcript** (agent §1).
-- **No memoization.** An entity that wants it declares the steps facet (facets §5.6).
-- **No submission or cancellation protocol.** Both are folds over the consumer's records.
-- **No exactly-once effects** (§4.3).
-- **No scheduling** beyond the per-key backoff (§4.4).
+Models, tools, and transcripts (agent §1); memoization (facets §5.6); a submission or cancellation protocol, both being folds over the consumer's records; exactly-once effects (§4.3); and scheduling beyond the per-key backoff (§4.4).
 
 ### 1.2 Conformance
 
-- A **workflow engine** conforms by meeting the engine's side of §3.2, §4 to §7, §10, and §11.
-- A **workflow entity** conforms by meeting §3.1, the consumer's side of §3.2, §3.3, and §4.1; and §8 if it holds an activation-scoped resource, §9 if callers await its outcomes.
+- A **workflow engine** meets the engine's side of §3.2, §4 to §7, §10, and §11.
+- A **workflow entity** meets §3.1, the consumer's side of §3.2, §3.3, and §4.1; and §8 if it holds an activation-scoped resource, §9 if callers await its outcomes.
 
 ## 2. Model
 
-- **Consumer:** the implementor of the workflow plug point (§3.1) for one entity type. A **workflow entity** is an entity of that type.
-- **Engine:** the role that runs the cycle inside each activation of a workflow entity (§3.2). Everything it holds is activation state, never journaled.
-- **Effect:** one unit of work outside the entity, described by the consumer and opaque to the engine.
-- **Key:** an effect's identity within its entity (§4.1).
-- **Desired set:** the **pending effects** (each a key, its effect, and its orphan policy) the entity's committed state calls for (§4.1).
-- **Outcome:** a value of the consumer's outcome type, or an effect error (§3.1).
-- **Settle:** the consumer's decision folding one outcome into records, its **settled record**: the durable fact that the effect ran. A settle deciding no records is an **empty settle**.
-- **Tick:** one pass of the cycle (§4.2).
-- **Claim:** an activation's note that it launched a key, or resolved it as an orphan without a launch. A claimed key is **in flight** until its outcome is settled or discarded.
-- **Backoff:** the delay a key earns from consecutive empty settles (§4.4). A key is **at rest** when its backoff has reached the cap.
-- **Quiescent:** nothing in flight and every member of the desired set at rest (§7).
-- **Orphan:** an effect whose intent has committed and whose outcome has not when an activation begins (§5.3). Its **orphan policy** (§3.1) says what the engine does with it.
-- **Straggler:** an outcome whose key is absent from the desired set when the outcome is handled (§5.4).
-- **Activation-scoped resource:** an external resource a consumer holds for the life of one activation (§8).
+- **Consumer:** the implementor of `Workflow` (§3.1); its entities are **workflow entities**. The **engine** runs the cycle in each activation (§3.2), and its state is never journaled.
+- **Effect:** a unit of work outside the entity, opaque to the engine and named within its entity by its **key**. The **desired set** holds the effects committed state calls for (§4.1).
+- **Settle:** the consumer's decision folding one **outcome** into records, its **settled record**. An **empty settle** decides none.
+- **Claim:** an activation's note that it launched a key or resolved it as an orphan (§5.3). The key is **in flight** until its outcome is settled or discarded, and **at rest** once its backoff reaches the cap (§4.4).
 
 ## 3. Seams
 
 ### 3.1 `Workflow`: what the consumer supplies
 
-A plug point: the consumer implements `Workflow` for its entity type beside the entity plug point (entity §3.1), and the engine calls it.
+A plug point the consumer implements beside the entity plug point (entity §3.1).
 
 ```rust
 pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> {
@@ -58,11 +42,10 @@ pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> 
         -> Vec<Self::Event>;
 }
 ```
-
-- `pending` computes the desired set. Each `Pending` carries a `key`, the consumer's `effect`, and an `on_orphan` policy.
-- `perform` runs one effect outside the activation; it is the only place a workflow entity performs I/O. `Perform` carries the entity's name and the actor system (actor §11.1).
-- `settle` folds one outcome into records, as an ordinary entity decision (entity §4.2).
-- `Tick` and `Settled` are the commands the engine sends its own entity (§11.1), which the consumer's handlers forward to it (§3.2).
+- `pending` computes the desired set, each `Pending` carrying a `key`, an `effect`, and an `on_orphan` policy.
+- `perform` runs one effect outside the activation, the entity's only I/O. `Perform` carries the entity's name and the actor system (actor §11.1).
+- `settle` is an entity decision (entity §4.2).
+- `Tick` and `Settled` are the engine's commands to its own entity (§11.1).
 
 Each pending effect declares one of two orphan policies (`OnOrphan`); neither is a default.
 
@@ -89,7 +72,7 @@ The consumer:
 
 ### 3.2 The engine: what the consumer forwards
 
-A boundary inside one workflow entity, with one implementation: five operations that the consumer's entity hooks and handlers invoke. Advance, Accept an outcome, and Request a tick each classify the orphan set first (§5.3).
+A boundary inside one workflow entity: five operations the consumer's hooks and handlers invoke.
 
 | Operation | Invoked from | Takes | Does |
 |---|---|---|---|
@@ -101,7 +84,7 @@ A boundary inside one workflow entity, with one implementation: five operations 
 
 The consumer MUST invoke each operation from every place the table names, subject to its pre-tick gate (§3.3), and MUST return what Accept an outcome yields from its `workflow.Settled` handler. Its hibernation check answers Quiescence conjoined with any condition of its own: it MAY narrow the answer and MUST NOT widen it (§7). It MUST NOT admit `workflow.Tick` or `workflow.Settled` from the network (entity §5.5).
 
-The engine journals nothing of its own; every outcome reaches the journal through the consumer's settle. The engine meets the deterministic profile (actor §11), backoff delays and jitter included.
+The engine meets the deterministic profile (actor §11), backoff delays and jitter included.
 
 ### 3.3 The pre-tick gate
 
@@ -111,100 +94,72 @@ A consumer whose launches depend on activation state no fold expresses MUST reso
 
 ### 4.1 A pure function of committed state
 
-The desired set MUST be a pure, deterministic function of committed state: computing it performs no I/O and reads no clock, entropy, or activation state (claims, backoff, activation-scoped resources). The engine computes it after every commit and at each activation's first tick, and the two MUST agree, like the fold (entity §4.1, E2).
-
-A key is derived from committed state, never from an in-memory counter, and the engine never journals it. **A key MUST be unique over the entity's whole journal**, not only within one desired set: a key that leaves the set and later re-enters it breaks straggler rejection (§5.4).
+The desired set MUST be a pure, deterministic function of committed state: computing it performs no I/O and reads no clock, entropy, or activation state. The engine computes it after every commit and at each activation's first tick, and the two MUST agree (entity §4.1, E2). A key is derived from committed state and MUST be unique over the entity's whole journal, not only within one desired set (§5.4).
 
 ### 4.2 The cycle
 
-A tick MUST run:
+A **tick**, one pass of the cycle, MUST run after every commit of records, once after rehydration, when a key's backoff elapses and again without delay when it reaches the cap (§4.4), and when the consumer requests one (§3.2). A requested tick also wakes every at-rest key, clearing its backoff.
 
-1. after **every** commit of records, a command's or a settled outcome's;
-2. once after **rehydration**, queued by Activate;
-3. when a key's **backoff elapses** (§4.4), and once more, without delay, when a key **reaches the cap**;
-4. when the consumer **requests** one (§3.2).
-
-Each tick:
-
-1. computes the desired set over the **committed** state;
-2. releases every claim and backoff count whose key is absent from the desired set;
-3. claims and launches every member this activation has not claimed and whose backoff has elapsed;
-4. marks the activation quiescent if it is (§7).
-
-The engine MUST NOT await a launch: each outcome returns later as a `workflow.Settled` command (§5.1).
-
-A tick the consumer requests also **wakes every at-rest key**, clearing its backoff; the engine's own ticks leave at-rest keys at rest.
+Each tick computes the desired set over committed state, releases the claim and backoff count of every key absent from it, claims and launches every member this activation has not claimed and whose backoff has elapsed, and marks the activation quiescent if it is (§7). The engine MUST NOT await a launch; its outcome returns later (§5.1).
 
 ### 4.3 Launch-once per activation
 
-The settled record is the durable fact, and every launch is speculative:
-
-- **Within one activation, an effect is launched at most once per claim** (W3).
-- **Across activations, an effect can be launched more than once.** A crash between a launch and its settled record leaves the desired set unchanged, so the next activation launches the effect again. Two nodes transiently leading the entity's shard produce one journal (storage §6, E1) but can both launch the same effect.
+Within one activation, an effect is launched at most once per claim (W3). Across activations, including two nodes transiently leading the entity's shard (storage §6), an effect can be launched more than once; the settled record is the durable fact.
 
 ### 4.4 Backoff
 
-An empty settle leaves its key in the desired set. **A key whose settle was empty MUST NOT be relaunched before a positive delay that does not shrink across consecutive empty settles, and after a bounded number of consecutive empty settles the key is at rest** until a tick the consumer requests wakes it (§4.2). A settle whose records commit clears its key's count, and every count starts at zero in a new activation. The engine imposes no attempt bound.
+A key whose settle was empty MUST NOT be relaunched before a positive delay that does not shrink across consecutive empty settles, and after a bounded number of consecutive empty settles the key is at rest until a tick the consumer requests wakes it (§4.2). A committed settle clears its key's count, and every count starts at zero in a new activation. The engine imposes no attempt bound.
 
 ## 5. Outcomes
 
 ### 5.1 Settling
 
-An outcome returns to the activation as a `workflow.Settled` command carrying the key and the outcome, a tell (actor §3.2) from the entity to itself with no reply, ordered like any other command (entity §6). The engine applies the straggler test (§5.4), then hands the outcome to the consumer's settle. The outcome is durable once the settle's records commit, and that commit re-enters the cycle (§4.2).
+An outcome returns as a `workflow.Settled` command, a tell (actor §3.2) from the entity to itself ordered like any other command (entity §6). The engine applies the straggler test (§5.4), then the consumer's settle. The outcome is durable once the settle's records commit.
 
 ### 5.2 Effect failure is a value
 
-An effect that fails does not fail the entity: it settles as an effect error (§3.1). The engine mints `Failed` for an effect that panics after its launch; a panic in the call to `perform` itself, before the launch, is a panic of the handler that launched it.
+A failed effect settles as an effect error (§3.1), not an entity failure. The engine mints `Failed` for an effect that panics after its launch; a panic in the call to `perform` itself is a panic of the launching handler.
 
 ### 5.3 Orphans and resume
 
-An effect's intent is journaled before it launches and its outcome after (§6), so a crash or migration between the two orphans it. Hibernation never orphans an effect (§7).
+A crash or migration between an effect's launch and its settled record **orphans** it; hibernation never does (§7).
 
-**The orphan set is the desired set over the committed state an activation first sees**: the engine classifies it once per activation, in whichever of Advance, Accept an outcome, and Request a tick (§3.2) the activation invokes first. A handler classifies from the state it was given, before its own records, so work its own records create is not orphaned; work committed earlier by a handler that requests no tick is. The engine MUST resolve every member of the orphan set exactly once, by its declared policy (§3.1). An `Interrupt` resolution reaches the consumer's settle as an ordinary `workflow.Settled` command, and its key stays claimed until then.
+The **orphan set** is the desired set over the committed state an activation first sees, classified once, by whichever of Advance, Accept an outcome, and Request a tick (§3.2) runs first, from the state that handler was given: work its own records create is not orphaned, and work committed earlier by a handler that requests no tick is. The engine MUST resolve every member of the orphan set exactly once, by its declared policy (§3.1). An `Interrupt` resolution reaches the consumer's settle as an ordinary `workflow.Settled` command, and its key stays claimed until then.
 
 ### 5.4 Stragglers
 
-An outcome can arrive after its key has left the desired set, such as an earlier activation's launch reaching its successor. The engine MUST discard a straggler without handing it to the consumer's settle and without writing a record (W5). The test is presence in the desired set; with unique keys (§4.1) it is exact.
+An outcome can arrive after its key has left the desired set: a **straggler**. The engine MUST discard a straggler without handing it to the consumer's settle and without writing a record (W5).
 
 ## 6. Durability is the entity's
 
-The workflow's write-ahead barrier is the entity's output gate (entity §6, E5). **An effect is launched only after the records that placed it in the desired set have committed** (W4).
-
-**Durability failure pauses; it does not fail.** An append that cannot reach a quorum steps the activation down (storage §11), and the work stays in the desired set for the next activation. The engine invents no outcome it cannot record.
+An effect is launched only after the records that placed it in the desired set have committed, by the entity's output gate (entity §6, E5) (W4). An append that cannot reach a quorum steps the activation down (storage §11), and the work stays in the desired set for the next activation; the engine invents no outcome.
 
 ## 7. Quiescence and hibernation
 
-**An activation is quiescent when nothing is in flight and every member of its desired set is at rest**: the set is empty, or every remaining member is backed off to the cap. The engine's Quiescence operation (§3.2) MUST answer yes exactly when the activation is quiescent; an activation whose first tick has not run is not quiescent.
+An activation is **quiescent** when nothing is in flight and every member of its desired set is at rest, and not before its first tick. The engine's Quiescence operation (§3.2) MUST answer yes exactly when the activation is quiescent. The next activation, which a message brings, derives the same set and drives it (W1).
 
-A key at rest stays in the fold: the next activation, which a message brings, derives the same set and drives it (W1).
-
-A forced step-down ignores the hibernation check (entity §8). At every deactivation the engine abandons its in-flight launches; nothing is owed. An abandoned launch's outcome that reaches a later activation is handled like any other (§5.1, §5.4).
+At every deactivation the engine abandons its in-flight launches; a later activation handles their outcomes like any other (§5.4).
 
 ## 8. Activation-scoped resources
 
-A consumer holding an activation-scoped resource:
+An **activation-scoped resource** is an external resource a consumer holds for one activation; the desired set never reads it (§4.1). A consumer holding one:
 
 - MUST veto hibernation while the resource is opening (§7);
 - MUST settle, not relaunch, the effects that needed a resource whose open failed, with the failure's reason, in the same pass that closes the failed resource;
 - MUST release the resource on every deactivation path, from its deactivation hook (entity §3.1).
 
-The desired set never reads the resource (§4.1).
-
 ## 9. Awaiting a durable outcome
 
-A consumer whose callers await work that outlives their request acknowledges the request, registers the caller's notification address as a **subscriber**, and notifies it when the outcome commits; no reply carries the outcome (actor §7). Such a consumer MUST:
+A consumer whose callers await work that outlives their request acknowledges the request and notifies the caller's address, its **subscriber**, when the outcome commits (actor §7). Such a consumer MUST:
 
 1. keep its subscribers in activation state, never journaled;
 2. notify a subscriber only after the record carrying the outcome commits;
-3. send each notification as a tell (actor §3.2): at-most-once and not the source of truth, so a caller recovers a lost one by re-contacting the entity, never by a transparent retry;
+3. send each notification as a tell (actor §3.2); a caller recovers a lost one by re-contacting the entity, never by a transparent retry;
 4. answer a caller that arrives after the outcome committed at once from the fold, without registering it.
 
 ## 10. Events
 
-The engine emits the workflow events of §11.2 on the actor event stream as application events (actor §3.6), beside the entity's own (entity §11). They carry no effect or outcome content.
-
-- The engine MUST emit `Settled` for every outcome it hands to the consumer's settle, whether or not the settle decided records.
-- When the settle decided records, the engine MUST NOT emit its `Settled` before those records commit; a settle whose append fails emits none.
+The engine emits the events of §11.2 as application events (actor §3.6), with no effect or outcome content. It MUST emit `Settled` for every outcome it hands to the consumer's settle and, when the settle decided records, MUST NOT emit it before they commit; a settle whose append fails emits none.
 
 ## 11. Registries
 
@@ -231,18 +186,14 @@ In every kind, `entity` is the entity's name, `node` the node hosting the activa
 
 | # | Invariant | Defined in | Entity basis |
 |---|---|---|---|
-| W1 | **Desired-set purity.** Two activations that fold the same journal prefix compute the same desired set, and no activation state (claims, backoff, activation-scoped resources) is reachable from it. | §4.1 | E2, E3 |
-| W2 | **Launch coverage.** Once faults cease and an activation is live, every member of the desired set is in flight, settled, or waiting out its backoff; a member at the cap is at rest, and is re-driven when a caller next reaches the entity. | §4.2, §4.4, §7 | (none) |
-| W3 | **Launch-once per claim.** An activation launches each key at most once per claim; a later tick never relaunches an effect in flight. Across activations re-launch is permitted, and the settled record is the durable fact. | §4.3 | E6 |
+| W1 | **Desired-set purity.** Activations folding the same journal prefix compute the same desired set, and no activation state reaches it. | §4.1 | E2, E3 |
+| W2 | **Launch coverage.** Once faults cease, every member of a live activation's desired set is in flight, settled, or backing off; a member at the cap rests until a caller next reaches the entity. | §4.2, §4.4, §7 | (none) |
+| W3 | **Launch-once per claim.** An activation launches each key at most once per claim; across activations re-launch is permitted. | §4.3 | E6 |
 | W4 | **Intent before effect.** An effect is launched only after the records that placed it in the desired set have committed. | §6 | E5 (output gate) |
-| W5 | **Straggler rejection.** An outcome whose key is absent from the current desired set is discarded, never settled, and writes no record; exact because keys are unique over the journal. | §5.4, §4.1 | E1 |
-| W6 | **Orphan resolution.** After rehydration, every member of the orphan set is relaunched or settled `Interrupted` per its declared policy; none is dropped, and none is resolved twice. | §5.3 | E14 |
-| W7 | **Quiescence.** An activation permits hibernation exactly when nothing is in flight and every member of its desired set is at rest; an entity hibernated while quiescent re-derives the same set on activation and drives it. | §7, §4.4 | E6, entity §8 |
+| W5 | **Straggler rejection.** An outcome whose key is absent from the desired set is discarded, never settled, and writes no record. | §5.4, §4.1 | E1 |
+| W6 | **Orphan resolution.** After rehydration, every orphan is relaunched or settled `Interrupted` per its policy, exactly once. | §5.3 | E14 |
+| W7 | **Quiescence.** An activation permits hibernation exactly when it is quiescent; its entity re-derives the same set on activation and drives it. | §7, §4.4 | E6, entity §8 |
 
 ## 13. Security considerations
 
-A workflow entity inherits the entity runtime's trust model (entity §13) and adds three properties:
-
-- No peer can inject an outcome or drive an activation (§3.2).
-- An effect reaches nothing of its entity's state, journal, or facets (§3.1), and workflow events carry no effect or outcome content (§10).
-- An effect with externally visible actions can run more than once across activations (§4.3), and its orphan policy (§5.3) is the consumer's only control over that.
+A workflow entity inherits the entity trust model (entity §13). No peer can inject an outcome or drive an activation (§3.2). An effect reaches nothing of its entity's state, journal, or facets (§3.1), and events carry no effect or outcome content (§10). An effect with external actions can run more than once (§4.3); its orphan policy is the consumer's only control over that.

@@ -8,14 +8,12 @@ A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.
 
 ## 1. Scope
 
-A **facet** is a durable storage feature of one entity, defined entirely over the storage primitives, records and blobs (storage §5, §10). Facets share the entity's one journal, one atomic commit per decision, and one composite snapshot, and change nothing at or below the journal seam (storage §3.1). Besides facet 0, the event fold (entity §4.1), six exist: workspace (§5.1), KV (§5.2), SQL (§5.3), disk (§5.4), alarm (§5.5), and steps (§5.6).
-
-Facets build on the per-command protocol (entity §6) and entity storage (storage §5, §9, §10); the agent runtime (agent §5.3), the persistent machine (machine §4, §6), and the workflow layer (workflow §4.3) consume them.
+A **facet** is a durable storage feature of one entity, built from records and blobs (storage §5, §10), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (storage §3.1). **Facet 0** is the event fold (entity §4.1); six more exist (§5).
 
 ### 1.1 Non-goals
 
-- **Durability machinery of a facet's own.** A facet MUST NOT add a replication path, fence, recovery protocol, or compaction; those are the substrate's (storage §5, §6, §9).
-- **Application features as facets.** A feature expressible over records, blobs, and the existing facets is an application, not a facet.
+- **Durability machinery of a facet's own.** A facet MUST NOT add a replication path, fence, recovery protocol, or compaction (storage §5, §6, §9).
+- **Application features as facets.**
 
 ### 1.2 Conformance
 
@@ -27,17 +25,11 @@ Facets build on the per-command protocol (entity §6) and entity storage (storag
 
 ## 2. Model
 
-- **Records, blobs, contribution:** a facet is defined by its **records**, the ordered mutations it journals; its **blobs**, bulk bytes it references by content id (storage §10); and its **contribution**, its part of the composite snapshot.
-- **Facet 0:** the entity's event fold; its records are the entity's events and its form is the entity's state.
-- **Tag:** the byte that identifies a facet in the record envelope (storage §12) and keys its contribution (§6.1).
-- **Form:** a facet's committed state as the host holds it: a logical facet's folded value, or a physical facet's local materialization (a database file, a directory, a block image).
-- **Stage:** a facet's per-decision buffer: the operations a logical accessor staged, or the delta a physical facet captured.
-- **Logical and physical facets:** a logical facet's records are semantic operations folded into an in-memory form (KV, alarm, steps); a physical facet's records are captured deltas applied on replay, and its local form changes during the decision (workspace, SQL, disk).
-- **Capture:** turning a physical facet's local changes into a delta record in the current decision's batch.
-- **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the entity's record order, written as one snapshot (storage §9).
-- **Root set:** the ids of every blob a facet's form can reference.
-- **Accessor:** the operations one facet offers a consumer's decision.
-- **Decision:** a command's handler or a callerless decision (entity §4.2, §4.3).
+- **Records, contribution, root set:** a facet's journaled mutations; its part of the composite snapshot; the ids of every blob its form can reference.
+- **Tag:** a facet's byte in the record envelope (storage §12).
+- **Form, stage:** a facet's committed state as the host holds it; its per-decision buffer.
+- **Logical and physical facets:** a logical facet folds operations into an in-memory form; a physical facet's form is local state the decision changes directly, and a **capture** records its delta.
+- **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the record order, as one snapshot (storage §9).
 
 ---
 
@@ -45,7 +37,7 @@ Facets build on the per-command protocol (entity §6) and entity storage (storag
 
 ### 3.1 The facet seam
 
-Between the host, which invokes, and a facet, which answers; the six facets of §5 are its only implementations.
+Between the host and a facet; the facets of §5 are its only implementations.
 
 | Operation | The host invokes it | The facet |
 |---|---|---|
@@ -63,24 +55,13 @@ Between the host, which invokes, and a facet, which answers; the six facets of �
 
 Begin, seal, fold, restore, rehydrate, and snapshot can fail with a facet error.
 
-The facet's side:
+The facet's side: its tag is nonzero, stable, and never reused (storage §12), and it MUST meet **F1** to **F4** (§7).
 
-- Its tag is nonzero, stable, and never reused (storage §12).
-- It MUST meet **F1** to **F4** (§7).
-
-The host's side:
-
-- A failed begin, seal, or live fold is an outcome other than a commit, and the activation ends (entity §6).
-- A failed restore, replayed fold, or rehydrate aborts the activation.
-- It refuses a facet set whose tags are not distinct.
-- It gives restore, rehydrate, and snapshot the entity's blob area (storage §10) and a scratch location unique to the node and the entity, for rebuildable caches only.
+The host's side: a failed begin, seal, or live fold ends the activation (entity §6), and a failed restore, replayed fold, or rehydrate aborts it. Restore, rehydrate, and snapshot get the blob area (storage §10) and a private scratch location for rebuildable caches only.
 
 ### 3.2 Declaration and accessors
 
-Between a consumer and the host.
-
-- A consumer declares its **facet set**: none, or up to four distinct facets, which fixes the tags replay recognizes for the type (§4.1).
-- Every decision's context (entity §3.1) offers one accessor per declared facet, with its §5 operations and the rules of §4.3. Using an undeclared facet's accessor is refused at build time (**E10** applied to storage).
+Between a consumer and the host. A consumer declares up to four distinct facets, which fixes the tags replay recognizes (§4.1); each decision's context (entity §3.1) offers their §5 operations, and an undeclared facet is refused at build time (**E10**).
 
 ---
 
@@ -88,27 +69,25 @@ Between a consumer and the host.
 
 ### 4.1 One batch, one order
 
-**Every facet MUST turn a decision's writes into records in that decision's single batch, and MUST leave committed state unchanged on any outcome but a commit.** That batch holds the decision's events and facet records, interleaved in the entity's one record order, and commits everywhere or nowhere (**E19**). Replay dispatches each record by tag; a tag no declared facet claims MUST abort the activation, never be skipped (**E19**). Event reads and subscriptions deliver only facet 0's records (entity §7.2).
+**Every facet MUST turn a decision's writes into records in that decision's single batch, and MUST leave committed state unchanged on any outcome but a commit.** The batch commits everywhere or nowhere (**E19**). On replay, a record whose tag no declared facet claims MUST abort the activation. Event reads and subscriptions deliver only facet 0's records (entity §7).
 
 ### 4.2 Logical and physical facets
 
-A logical facet's fold is pure (**F1**, generalizing **E2**) and runs only after the batch commits (**E1**); a physical facet's deltas apply byte-deterministically (**F1**).
-
-**The physical discipline:** a physical facet's local form can run ahead of committed state, only until the decision's outcome (for the disk facet, the one declared departure, until the next capture, §5.4). On any outcome but a commit the host MUST discard it before the entity serves again, and the next activation rebuilds it from the composite snapshot plus committed records (**E20**).
+A logical facet folds only after the batch commits (**E1**). A physical facet's form can run ahead of committed state only until the decision's outcome (the disk facet's, until the next capture, §5.4); on any outcome but a commit the host MUST discard it before the entity serves again (**E20**).
 
 ### 4.3 Staging
 
-- **Decision-scoped.** A facet write outside a decision (in the activation or deactivation hook, entity §3.1) MUST fail loudly, never be dropped or deferred: the SQL and disk accessors return an error, and the others raise a fault that ends the hook.
-- **Plan, then stage.** Staged operations commit even when the reply is an application error (entity §3.2), so an accessor MUST do its fallible work (blob puts, scans) first and stage only on success.
-- **Read your staged writes.** A logical accessor reads committed state plus what the current decision staged; outside a decision it reads committed state.
+- A facet write outside a decision (in a hook, entity §3.1) MUST fail: the SQL and disk accessors return an error, the others raise a fault that ends the hook.
+- An accessor MUST stage only after its fallible work succeeds: staged operations commit even under an application-error reply (entity §4.2).
+- A logical accessor reads committed state plus the current decision's staged writes.
 
 ### 4.4 The composite snapshot and capture
 
-The composite snapshot is written through the journal (storage §3.1, §9.1) in the `entity.snapshot` format (storage §12), and **E4** applies to the whole; a facet declared after the last snapshot restores empty. A snapshot MUST be the committed image: a physical form's uncaptured writes MUST NOT enter it. **A capture MUST yield a delta that, replayed onto the last committed form, reproduces exactly the form it read at a point no writer was mutating.**
+The composite snapshot is written through the journal (storage §3.1, §9.1) in the `entity.snapshot` format (storage §12); **E4** applies to the whole. A snapshot MUST be the committed image: a physical form's uncaptured writes MUST NOT enter it. **A capture MUST yield a delta that, replayed onto the last committed form, reproduces exactly the form it read at a point no writer was mutating.**
 
 ### 4.5 Blob roots and sweep safety
 
-Every facet reports its root set (**F3**) and MUST NOT sweep the blob area. The entity's one sweep is the blob area's (storage §10), invoked by the consumer with its own roots; the host MUST add every facet's root set, facet 0's included (storage §12). A sweep MUST also keep every blob the activation has put since its current or latest decision began, and a put MUST NOT start while a sweep that has read its retained set runs. A later sweep reclaims blobs orphaned by a failed commit.
+A facet MUST NOT sweep the blob area. The consumer invokes its one sweep (storage §10) with its own roots, and the host MUST add every facet's root set, facet 0's included. A sweep MUST also keep every blob the activation has put since its current or latest decision began, and a put MUST NOT start while a sweep that has read its retained set runs.
 
 ---
 
@@ -116,24 +95,20 @@ Every facet reports its root set (**F3**) and MUST NOT sweep the blob area. The 
 
 ### 5.1 Workspace (physical)
 
-A node-local directory that a shell, a container, or a microVM works in directly. Its **durable tree** is its regular files whose path is valid UTF-8 and has no component named `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, or `build`; directories are implied by their files, and empty directories, symbolic links, and special files are not kept. The durable tree is bounded at 64 MiB (2^26 bytes).
+A node-local directory whose **durable tree**, the regular files with a valid UTF-8 path and no component named `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, or `build`, is bounded at 64 MiB (2^26 bytes).
 
 | Operation | Takes | Yields |
 |---|---|---|
 | directory | | the directory's path, valid once rehydration has materialized it |
 | capture | | the count of files written and removed and the durable tree's size, or an error: not materialized, directory lost, tree over the bound, or a local I/O failure |
 
-- **Capture.** A decision captures after its side effects land, staging one record per changed file, with its whole content, and one record naming the deleted paths (**E19**); an unchanged tree stages nothing. Replay writes the recorded bytes and removes the recorded paths, never re-executing what produced them (**F1**).
-- **Over the bound.** A capture over the bound stages nothing and reports it; the next capture compares against the last committed tree, so no change is lost.
-- **A lost directory.** A capture that finds the directory gone reports it and stages nothing, never the deletion of every file. A decision that begins without the directory fails, and the next activation rebuilds it (§4.2).
-- **Snapshot.** The contribution names the blobs holding each durable file's content; they are the root set (**F3**). A snapshot that finds a durable file differing from its committed content MUST fail rather than include it.
-- **Replay stays inside the directory.** A record path that is empty or has an empty, `.`, or `..` component MUST abort the activation.
-
-Consumers: the agent's sandbox (agent §5.3) and the machine's guest (machine §4).
+- A capture stages one record per changed file, with its content, and one naming the deleted paths (**E19**); replay applies them (**F1**). A capture of an unchanged tree, over the bound, or of a lost directory stages nothing.
+- The contribution and root set are the blobs of each durable file's content (**F3**). A snapshot that finds a durable file differing from its committed content MUST fail.
+- A record path that is empty or has an empty, `.`, or `..` component MUST abort the activation.
 
 ### 5.2 KV (logical)
 
-An ordered map from string keys to byte values; keys are ordered by their bytes.
+A map from string keys to byte values, ordered by key bytes.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -143,12 +118,11 @@ An ordered map from string keys to byte values; keys are ordered by their bytes.
 | keys | prefix | the keys with that prefix, in key order |
 | list | prefix | the key and value pairs with that prefix, in key order |
 
-- Records are puts and deletes, folded into the map, last write wins (**F1**); the contribution is the encoded map (**F2**).
-- A value above the host's inline size is put in the blob area, durable, before the map names it (§4.3), and every read verifies it (**E17**); such values' ids are the root set (**F3**).
+Puts and deletes fold last-write-wins (**F1**) into the contribution (**F2**). A large value lives in the blob area, verified on read (**E17**), and its id is a root (**F3**).
 
 ### 5.3 SQL (physical)
 
-A private database per entity, speaking the SQLite dialect. A value is null, a 64-bit integer, a 64-bit float, text, or a blob.
+A private database in the SQLite dialect; every operation returns failure as an error value.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -157,18 +131,15 @@ A private database per entity, speaking the SQLite dialect. A value is null, a 6
 | query one | statement, parameters | the one row, or an error if the query yields any other number |
 | select | statement, parameters | the column names and the rows |
 
-Every operation returns failure to the decision as an error value.
-
-- **One decision, one transaction, one record.** A decision's statements run in one implicit transaction that never spans decisions. At its local commit the host MUST capture exactly the database pages it wrote, in order, as one record (**E19**); a transaction that writes nothing yields none, and a decision that runs no statement opens no transaction.
-- **Replay never re-executes.** Replay applies the recorded pages (**F1**), so a statement MAY be nondeterministic.
-- **Discipline.** The database changes at the transaction's local commit, before the append (§4.2, **E20**).
-- **Snapshot.** The contribution names the blobs holding the database image at *S*; they are the root set (**F3**). Restore fetches them, verified (**E17**), and materializes the database.
-- **Statements stay inside the decision and the database.** The host MUST refuse with an error a statement outside a decision, and one that controls a transaction or savepoint, attaches or detaches a database, or sets a pragma. A consumer sets up its schema with idempotent statements inside a writing decision.
-- **Bounds.** A query yielding more than 10,000 rows MUST fail with an error, never return a truncated result. A transaction's pages ride one record, so a consumer SHOULD split a bulk load across decisions.
+- A decision's statements run in one implicit transaction. At its local commit, before the append (**E20**), the host MUST capture exactly the pages it wrote, in order, as one record (**E19**).
+- Replay applies the recorded pages (**F1**), so a statement MAY be nondeterministic.
+- The contribution and root set are the blobs of the database image at *S* (**F3**), verified on restore (**E17**).
+- The host MUST refuse with an error a statement that controls a transaction or savepoint, attaches or detaches a database, or sets a pragma.
+- A query yielding more than 10,000 rows MUST fail with an error, never truncate. A consumer SHOULD split a bulk load across decisions.
 
 ### 5.4 Disk (physical)
 
-A fixed-size **block image**, a file a guest mounts as its root filesystem. Block bytes never ride a record: a capture puts each changed block in the blob area, then stages exactly one **manifest**, holding an image size and, for each block it covers, the block's index and blob id (**E19**), so a capture commits whole or not at all.
+A fixed-size **block image** a guest mounts as its root filesystem. A capture or import puts its blocks in the entity's blob area, then stages exactly one **manifest**: an image size and each covered block's index and blob id (**E19**).
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -178,16 +149,15 @@ A fixed-size **block image**, a file a guest mounts as its root filesystem. Bloc
 | import | a source image | the count of blocks and bytes staged, or an error |
 | capture | | as import |
 
-- **Import.** An import replaces the image wholesale and stages one manifest covering every block, each put into this entity's own blob area. An import larger than 16 GiB (2^34 bytes) MUST be refused.
-- **Capture rides a decision.** A decision stages at most one capture or import, and the host captures only when a decision asks. The consumer MUST drive every capture through an explicit command, MUST capture only while the guest is not writing (§4.4), and its hibernation veto (entity §3.1) MUST refuse eviction while the image holds uncaptured writes. A capture MUST obtain exactly the blocks changed since the last committed capture or import; an unchanged image stages nothing.
-- **Off the consensus worker.** A capture or import MUST NOT run on the worker that drives the node's consensus; it runs through the node's blocking-I/O seam (storage §3.4).
-- **The declared departure.** Before the next capture, the guest's uncaptured writes are observable to the guest and to whoever is attached; entity-level observables (records, replies, event reads) expose only committed state (**E20**). Bounding the wider exposure is the consumer's (machine §6).
-- **Snapshot.** The contribution is a manifest covering the committed image (§4.4), naming only blobs already put, so a checkpoint puts nothing; a region no manifest covers restores as zeros. The root set is the blocks the restored manifest and every later one name (**F3**). Replay collects the later manifests; rehydrate fetches their blocks, verified (**E17**), and applies them in record order (**F1**).
-- **Bounded.** A replayed or restored manifest that names an image above 16 GiB, or a block outside its image, MUST abort the activation.
+- An import replaces the whole image. An import larger than 16 GiB (2^34 bytes) MUST be refused, and a replayed or restored manifest naming a larger image, or a block outside its image, MUST abort the activation.
+- A decision stages at most one capture or import. The consumer MUST drive every capture through an explicit command, MUST capture only while the guest is not writing (§4.4), and its hibernation veto MUST refuse eviction while the image holds uncaptured writes. A capture MUST obtain exactly the blocks changed since the last committed capture or import.
+- A capture or import MUST NOT run on the worker that drives the node's consensus (storage §3.4).
+- Uncaptured writes are visible to the guest and whoever is attached, never to entity-level observers (**E20**); bounding that exposure is the consumer's (machine §6).
+- The contribution is a manifest of the committed image; an uncovered region restores as zeros. The root set is the blocks it and every later manifest name (**F3**), applied verified (**E17**) in record order (**F1**).
 
 ### 5.5 Alarm (logical)
 
-At most one pending instant per entity, its **deadline**, which when due runs the **alarm decision**, the entity's callerless decision (entity §4.3).
+At most one pending **deadline** per entity, which runs the **alarm decision** (entity §4.3) when due.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -196,15 +166,14 @@ At most one pending instant per entity, its **deadline**, which when due runs th
 | set after | a duration | stages a deadline that long after the system's current time |
 | clear | | stages the deadline's removal |
 
-- Set and clear records fold into one optional deadline, last write wins. The root set is empty.
-- **Firing goes through the barrier.** The host arms a timer from each deadline the facet yields (§3.1) and, when due, runs the alarm decision through the per-command protocol (entity §6); a past deadline is due at once. A superseded timer's late delivery MUST be a no-op.
-- **Consume on fire** (**E21**). The fired deadline's clear joins the alarm decision's batch, clearing atomically with its effects unless the decision sets a new deadline; a failed commit leaves it pending to fire again.
-- **Liveness.** An **alarm index** (`entity.AlarmIndex`, §6.2) holds the pending deadlines of one hosted type's entities in one shard; an index serves exactly the hosted types that declare the alarm facet. On a node configured with an alarm index, a committed deadline MUST run the alarm decision once due, on the shard's current leader, whether or not the entity is resident. Without an index an alarm fires only while its entity is resident, so a failover delays it to the next access.
-- **A pending alarm vetoes hibernation.** An entity with a pending deadline MUST stay resident until its shard's alarm index has acknowledged it. The host registers each deadline change with a request the index answers only after committing it (entity §6); registration never delays a decision, and a failed one is retried. The folded deadline, not the index, decides whether and when the alarm decision runs, so a stale entry costs at most a wake that fires nothing.
+- Set and clear fold last-write-wins; the root set is empty.
+- A due deadline, at once if past, runs the alarm decision through entity §6, whose batch clears it unless the decision sets a new one; a failed commit leaves it pending (**E21**). A superseded timer's late delivery MUST be a no-op.
+- An **alarm index** (`entity.AlarmIndex`) holds the pending deadlines of one shard's entities, for each hosted type declaring the alarm facet. On a node with an alarm index, a committed deadline MUST run the alarm decision once due, on the shard's current leader, resident or not; without one, an alarm fires only while its entity is resident.
+- An entity with a pending deadline MUST stay resident until its shard's alarm index has acknowledged it. Registration never delays a decision, and the folded deadline, not the index, decides when the alarm decision runs.
 
 ### 5.6 Steps (logical)
 
-Durable memoization for the step, sleep, and retry pattern. A **step** is one external effect whose result the consumer journals, named by its **step id**. The facet's form, the **memo**, maps step ids to result bytes, so a later drive, re-activation, or failover resolves a completed step from it. A step's effect returns its result to the entity as a step-completion command (`entity.StepDone`).
+A **step** is an external effect, named by a **step id**, whose result returns as a step-completion command (`entity.StepDone`) into the **memo**.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -213,12 +182,11 @@ Durable memoization for the step, sleep, and retry pattern. A **step** is one ex
 | record | step id, result | stages the result |
 | complete | a step-completion command | stages its result unless the step has completed |
 
-The root set is empty. The **launch guard**, never journaled, records the steps this activation has launched: it claims a step (true only the first time), tests a claim, tests that no claim is held, and forgets every claim.
+The root set is empty. A **launch guard**, never journaled, records the steps this activation launched: claim a step (true only the first time), test a claim, test for none, and forget all.
 
-- **Step ids.** A step id is the consumer's stable call-site ordinal: a step MUST get the same id on every re-drive and replay.
-- **The memo is write-once.** Because the launch guard is per activation, a re-activation can re-launch a step whose result has not committed. The first committed result MUST win; every later completion of that step commits nothing.
-- **Sleep and retry.** A sleep is a step whose effect is an alarm (§5.5); a retry re-launches after an alarm-backed backoff.
-- **No double memo.** An entity whose step results are already its events MUST NOT memoize them again; it uses only the launch guard. The workflow layer generalizes launching, guarding, and recovering orphaned effects above the entity (workflow §4.3).
+- A step MUST get the same id on every re-drive and replay.
+- A re-activation can re-launch a step whose result has not committed. The first committed result MUST win; a later completion commits nothing.
+- An entity whose step results are already its events MUST NOT memoize them again; it uses only the launch guard.
 
 ---
 
@@ -236,7 +204,7 @@ The root set is empty. The **launch guard**, never journaled, records the steps 
 | 5 | steps | logical | §5.6 |
 | 6 | disk | physical | §5.4 |
 
-Every tag lies in the envelope range storage §12 gives the host's own facets; the range for facets defined elsewhere is unallocated.
+Every tag lies in the envelope range storage §12 gives the built-in facets.
 
 ### 6.2 Manifests and entity types
 
@@ -257,7 +225,7 @@ This document defines the catalogue rows **E19** (§4.1, §4.4), **E20** (§4.2,
 | | Obligation |
 |---|---|
 | **F1** | **Deterministic interpretation.** A logical fold is pure and deterministic; a physical delta's application is byte-deterministic. |
-| **F2** | **Snapshot equivalence.** Restoring the contribution at *S* and replaying the records in (*S*, head] yields the form the full history yields. |
+| **F2** | **Snapshot equivalence.** Restoring the contribution at *S* and replaying (*S*, head] yields the form the full history yields. |
 | **F3** | **Complete roots.** The root set covers every blob the restored form can reference. |
 | **F4** | **Discard safety** (physical only). Discarding the form at any moment and rehydrating reproduces it identically. |
 
@@ -265,9 +233,4 @@ This document defines the catalogue rows **E19** (§4.1, §4.4), **E20** (§4.2,
 
 ## 8. Security considerations
 
-- **Trust.** The host, its facets, and the consumer's code run in one trusted process. A facet reads only records and contributions the host wrote under the entity's fence (storage §6), and every blob read is verified (**E17**).
-- **Local materializations.** A physical facet's local form lives in a scratch location unique to the node and the entity (§3.1).
-- **Hostile or corrupt records.** Replay stays inside the workspace directory (§5.1) and the disk image bound (§5.4).
-- **Statements from less trusted sources.** A SQL statement cannot leave its database or control its transaction, and its result is bounded (§5.3).
-- **The disk departure.** Whoever is attached to a guest sees its uncaptured writes (§5.4).
-- Transport security, the deserialization allowlist, and authorization are entity §13's.
+The host, its facets, and the consumer's code share one trusted process; a facet reads only what the host wrote under the entity's fence (storage §6), and blob reads are verified (**E17**). Replay stays inside the workspace directory and the disk bound (§5.1, §5.4), and a SQL statement inside its database (§5.3). Transport security, the deserialization allowlist, and authorization are entity §13's.
