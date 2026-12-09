@@ -2,7 +2,7 @@
 //!
 //! Each node holds the registrations it knows, as a set per key tagged with
 //! the registering node, so concurrent registrations merge. The receptionist
-//! watches every registered actor (spec §10): when one terminates, or its
+//! watches every registered actor (spec §9): when one terminates, or its
 //! node is declared down, its registrations go and subscribers hear of it.
 
 use std::collections::BTreeMap;

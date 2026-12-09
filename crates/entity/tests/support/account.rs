@@ -24,7 +24,7 @@ pub enum Ledger {
     Withdrew(u64),
 }
 
-/// An application error: it lives inside `M::Reply`, never in `EntityError` (§4.2).
+/// An application error: it lives inside `M::Reply`, never in `EntityError` (§4).
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Overdraft;
 

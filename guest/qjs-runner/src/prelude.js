@@ -1,5 +1,5 @@
 // The deterministic JavaScript environment the runner installs before a
-// user script (sandbox spec §3.2 S2). Single source of truth: lib.rs embeds
+// user script (sandbox spec §5.2, S2). Single source of truth: lib.rs embeds
 // it with include_str!, and tests/prelude_determinism.mjs runs it through a
 // real engine. Every nondeterministic source a stock engine offers is
 // replaced by a function of the host seed.

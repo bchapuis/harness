@@ -1,4 +1,4 @@
-//! Conformance: swarm testing (spec §11; docs/simulation-testing.md); single-node and cluster
+//! Conformance: swarm testing (spec §10; docs/simulation-testing.md); single-node and cluster
 //! workloads swept across seeds under fault injection, with continuous invariant
 //! checking and fault-coverage assertions.
 
@@ -36,7 +36,7 @@ use actor_simulation::sweep_seeds;
 use serde::Deserialize;
 use serde::Serialize;
 
-// === Single-node swarm (spec §11; docs/simulation-testing.md) ====================================
+// === Single-node swarm (spec §10; docs/simulation-testing.md) ====================================
 
 // --- Actors used by the workloads ---------------------------------------------
 
@@ -174,7 +174,7 @@ fn concurrent_load_stays_serial_across_seeds() {
 
 #[test]
 fn a_single_seed_replays_identically() {
-    // Reproduction (spec §11): the same seed yields the same outcome.
+    // Reproduction (spec §10): the same seed yields the same outcome.
     let workload = AskStorm {
         actors: 3,
         asks_per_actor: 5,
@@ -288,7 +288,7 @@ fn flaky_service_survives_injected_faults_across_seeds() {
     }
 }
 
-// === Cluster swarm (spec §11; docs/simulation-testing.md) ========================================
+// === Cluster swarm (spec §10; docs/simulation-testing.md) ========================================
 
 struct Greeter;
 
@@ -459,7 +459,7 @@ fn discover_and_call_holds_across_seeds_in_static_mode() {
     }
 }
 
-// --- Death-watch under the nemesis (spec §10, cluster §7; invariant #11) ------------
+// --- Death-watch under the nemesis (spec §9, cluster §5.5; invariant #11) ------------
 
 // A remotely-addressable actor that stops or fails on demand.
 struct Target;
@@ -509,7 +509,7 @@ const TARGETS: Key<Target> = Key::new("watch-targets");
 /// Node 0 watches every other node's target, then drives those targets to stop
 /// or fail while the nemesis independently crashes and partitions nodes. Three
 /// causes of `Terminated` then race per target: a graceful stop frame, a fault,
-/// and a synthesized `NodeDown` (spec cluster §7 step 4). This drives the death-watch
+/// and a synthesized `NodeDown` (spec cluster §5.5). This drives the death-watch
 /// paths (local delivery, cross-node frame forwarding, and node-down synthesis)
 /// across the whole fault space, where the standing safety invariants
 /// (no-silent-loss, serial, lifecycle, down-terminal) must still hold.
@@ -631,7 +631,7 @@ fn watch_under_chaos_never_double_delivers_a_terminated() {
     // Each watcher here watches its target exactly once, so it must observe at
     // most one `Terminated`: even as graceful-stop, fault, and node-down causes
     // race across the fault space. (This is *not* the general invariant: watching
-    // the same target twice legitimately yields two signals, spec §10. It is a
+    // the same target twice legitimately yields two signals, spec §9. It is a
     // workload-specific guard against `TerminatedDelivered` being emitted more
     // than once per real delivery, e.g. once where a node forwards the signal to
     // a remote watcher and again where it actually lands.)
@@ -667,7 +667,7 @@ fn watch_under_chaos_never_double_delivers_a_terminated() {
     );
 }
 
-// --- Restart churn (spec cluster §5.4.3 item 2, §13) ---------------------------------
+// --- Restart churn (spec cluster §5.4.3 item 2, §12) ---------------------------------
 
 /// Leader-mode traffic while voters restart every round: each restarted voter
 /// reloads its persisted term, vote, and log through the per-node storage seam.
@@ -734,7 +734,7 @@ fn restart_churn_upholds_election_safety_across_seeds() {
     }
 }
 
-// --- Cluster singleton under the nemesis (utilities spec §4.2, invariant U2) ----
+// --- Cluster singleton under the nemesis (utilities spec §5, invariant U2) ----
 
 /// A singleton instance that greets and stops on its handoff message.
 struct Highlander;
@@ -751,7 +751,7 @@ impl Handler<Greet> for Highlander {
     }
 }
 
-/// The singleton's handoff message (utilities spec §4.2 item 2).
+/// The singleton's handoff message (utilities spec §5 item 2).
 #[derive(Clone, Serialize, Deserialize)]
 struct Halt;
 impl Message for Halt {
@@ -773,7 +773,7 @@ const SINGLETON: &str = "swarm-highlander";
 ///
 /// "Live" is judged by the *actor's* lifecycle, not the manager's report. A
 /// manager emits `SingletonStopped` when it observes the termination, on its
-/// next tick (utilities spec §5), so an instance that stops in the last tick of
+/// next tick (utilities spec §6), so an instance that stops in the last tick of
 /// a run is gone while its `Stopped` is still one tick away. `ResignId` is
 /// emitted synchronously as the identity is released (core spec §4 step 5),
 /// which is the ground truth the count wants. Taking either event as the end of

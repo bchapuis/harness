@@ -1,6 +1,6 @@
 //! The single-node `Local` journal (spec storage §3.2): one store whose local
 //! write is the commit. It never answers `NotLeader`, and answers `Unavailable`
-//! only once its store has failed (storage §11).
+//! only once its store has failed (storage §10).
 
 use crate::blobs::BlobId;
 use crate::blocking::NodeStore;
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(run(j.load_snapshot(&b)), Ok(None));
     }
 
-    /// A failed store refuses reads rather than serving an empty entity (storage §11).
+    /// A failed store refuses reads rather than serving an empty entity (storage §10).
     #[test]
     fn a_failed_store_makes_every_read_unavailable() {
         use crate::file_store::FileEntityStore;

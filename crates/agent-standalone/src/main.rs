@@ -5,7 +5,7 @@
 //! or SIGINT. Its model is the Anthropic Messages API and its sandbox the mode
 //! `--sandbox` names. It has no client-facing listener: the public edge is
 //! `agent-gateway`, a cluster client the node admits with `--client`
-//! (edge §4.1). `docs/standalone-deployment.md` is the walkthrough.
+//! (edge §4). `docs/standalone-deployment.md` is the walkthrough.
 
 mod http;
 
@@ -273,7 +273,7 @@ async fn node(args: &[String]) -> Result<(), String> {
          No client-facing listener on this node."
     );
     actor_runtime::shutdown_signal().await;
-    // Hand off every shard this node leads before leaving (storage §6.3).
+    // Hand off every shard this node leads before leaving (storage §5.2).
     actor_runtime::depart(&system, entity_node.hand_off_leadership()).await;
     Ok(())
 }
@@ -338,7 +338,7 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfil
         .register(KindId::new("worker"), worker)
 }
 
-/// The node's events on stderr: every agent event (agent §10.1) and every
+/// The node's events on stderr: every agent event (agent §9.4) and every
 /// membership transition. The rest of the event stream is dispatch noise.
 struct StderrEvents(NodeId);
 

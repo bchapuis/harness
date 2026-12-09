@@ -1,4 +1,4 @@
-//! Budgets and delegation (agent spec §8, §9.1; A3), audited against the
+//! Budgets and delegation (agent spec §7, §8.1; A3), audited against the
 //! journals, where spend is defined.
 
 mod support;
@@ -25,7 +25,7 @@ use support::*;
 const LONG: Duration = Duration::from_secs(100_000);
 
 /// The default tuning without the token floor, which would end a run on a
-/// test-sized budget before the limit under test does (§9.1 item 2).
+/// test-sized budget before the limit under test does (§8.1 item 2).
 fn floorless() -> HarnessConfig {
     HarnessConfig {
         budget_floor: 0,
@@ -34,7 +34,7 @@ fn floorless() -> HarnessConfig {
 }
 
 /// A journal's spend in tokens and steps: its model usage plus the budgets it
-/// carved for children (§9.1).
+/// carved for children (§8.1).
 fn spend(records: &[RecordBody]) -> (u64, u32) {
     records
         .iter()
@@ -45,7 +45,7 @@ fn spend(records: &[RecordBody]) -> (u64, u32) {
         })
 }
 
-/// A3, §9.1 item 2: a model that asks for a tool at every step, 130 tokens a
+/// A3, §8.1 item 2: a model that asks for a tool at every step, 130 tokens a
 /// call, is stopped by the step limit, or by the token limit before the call
 /// that would follow it.
 #[test]
@@ -89,7 +89,7 @@ fn run_tree(
         let session = harness
             .session(KindId::new("parent"), SessionId::new("root"))
             .unwrap();
-        // §8.2: whatever the child does, the parent's run completes.
+        // §7: whatever the child does, the parent's run completes.
         let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "parent-answer");
         let parent = journal(&session).await;
@@ -99,7 +99,7 @@ fn run_tree(
     })
 }
 
-/// §8.1, §9.1 item 3, §10.3: the delegation is journaled with its carve, the
+/// §7, §8.1 item 3, §7: the delegation is journaled with its carve, the
 /// child is a session of its own that records its lineage and takes the carve
 /// as its budget, and each level's spend plus carve-outs stays in budget (A3).
 #[test]
@@ -136,7 +136,7 @@ fn a_delegation_is_a_session_of_its_own_under_a_carved_budget() {
     assert!(within(&child, carved));
 }
 
-/// §8.2: a child's run error is the delegation's outcome, for the parent's
+/// §7: a child's run error is the delegation's outcome, for the parent's
 /// model to read.
 #[test]
 fn a_failing_child_is_a_tool_outcome_for_the_parent() {
@@ -151,7 +151,7 @@ fn a_failing_child_is_a_tool_outcome_for_the_parent() {
 
 /// One parent run delegating to a child whose every model call takes
 /// `child_takes`, the parent waiting `floor + per_step × carved steps` for
-/// each (§8.1 step 2). Returns the delegations' outcomes, and how many actors
+/// each (§7 step 2). Returns the delegations' outcomes, and how many actors
 /// are alive once the run has settled, while a child that outlasted its wait
 /// is still inside its call.
 fn delegate_to_a_slow_child(
@@ -177,7 +177,7 @@ fn delegate_to_a_slow_child(
             .session(KindId::new("parent"), SessionId::new("root"))
             .unwrap();
         let run = session.prompt_within(turn("t-1", "go"), LONG).await;
-        // §8.2: a delegation that gives up does not fail the parent's run.
+        // §7: a delegation that gives up does not fail the parent's run.
         assert_eq!(run.unwrap().unwrap().text(), "parent-answer");
         let outcomes = outcomes(&journal(&session).await);
         clock.sleep(SETTLE).await;
@@ -192,7 +192,7 @@ fn carve(steps: u32) -> Value {
     json!({ "kind": "child", "prompt": "sub-task", "budget": { "tokens": 500, "steps": steps } })
 }
 
-/// §8.1 step 2: the wait is a function of the carve. Against a child that
+/// §7 step 2: the wait is a function of the carve. Against a child that
 /// takes 700 s, a 3-step carve waits 60 + 3 × 300 s and collects the answer; a
 /// 1-step carve waits 60 + 300 s and resolves as a failure.
 #[test]
@@ -208,7 +208,7 @@ fn the_wait_for_a_child_scales_with_its_carved_steps() {
     );
 }
 
-/// §7.2, §8.1: while it waits, the parent re-submits the child turn every
+/// §4.3, §7: while it waits, the parent re-submits the child turn every
 /// 30 s, each time with a fresh reply-to. Giving up after 2 lapses or after 8
 /// must leave the same actors alive, or each lapse leaks a mailbox subscribed
 /// to the stalled child.

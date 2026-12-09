@@ -120,7 +120,7 @@ fn down_from_a_leave_is_terminal_and_does_not_resurrect() {
 #[test]
 fn the_coordinator_defers_admission_until_the_cluster_converges() {
     // The coordinator admits a joiner only once its view is stable and fully
-    // reachable (spec cluster §5.4.4 item 3):
+    // reachable (spec cluster §5.4.4):
     // while a partition leaves a member unreachable, admission is deferred; after
     // the heal, the joiner is admitted.
     let (sim, net) = support::cluster(40, Some(brisk_swim()));

@@ -1,5 +1,5 @@
 //! Record subscriptions under scripted faults on the clustered `Quorum` journal
-//! (entity §7.3, invariant **E16**, §10). The `support::log` collector, the
+//! (entity §7.2, invariant **E16**, §1.2). The `support::log` collector, the
 //! reference reconciler, must reconstruct the committed sequence exactly
 //! through a buffer overflow and a shard-leader crash mid-stream.
 
@@ -141,7 +141,7 @@ fn subscription_reconstructs_a_burst_that_overflows_the_buffer() {
     assert_eq!(out, (0..400).collect::<Vec<_>>(), "E16 despite drops");
 }
 
-/// §7.3: a host that drops its sink set by hibernating (§8) closes the stream
+/// §7.2: a host that drops its sink set by hibernating (§8) closes the stream
 /// on the subscriber's node, across the wire, rather than leaving it silent.
 #[test]
 fn hibernation_closes_the_subscribers_stream() {

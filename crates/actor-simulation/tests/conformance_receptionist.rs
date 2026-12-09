@@ -262,7 +262,7 @@ fn lookup_discovers_a_remote_service_and_calls_it() {
 
 #[test]
 fn registration_is_pruned_when_its_node_goes_down() {
-    // Cascade step 5 (spec cluster §7, actor §3.7 rule 3): when B is declared down, A's
+    // Cascade step 5 (spec cluster §5.5, actor §3.7 rule 3): when B is declared down, A's
     // listing for the key it published loses that registration.
     let sim = Simulation::new(2);
     let net = SimNetwork::new(&sim).with_gossip(

@@ -16,7 +16,7 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
         verify: &[
             Verify::CompileTime(
                 "the cap-std Dir is the only filesystem capability a tier holds; the crate uses \
-                 the workspace's path to open it, to stat it for loss (sandbox §6.2), and as the \
+                 the workspace's path to open it, to stat it for loss (sandbox §6), and as the \
                  host side of the native tier's mount and restore",
             ),
             Verify::SimTest(
@@ -39,7 +39,7 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 3,
-        spec: "sandbox §5.3, §4.3",
+        spec: "sandbox §5.3, §4.2",
         property: "Granted egress only: a Network environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; per-session attributable",
         verify: &[Verify::Deferred(
             "this provider offers no Network tier and refuses at open a profile that grants \
@@ -50,13 +50,13 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
     // journal, so the agent's suite holds it.
     CatalogueEntry {
         invariant: 4,
-        spec: "sandbox §4.3, §6; agent §5.5, §4.3",
+        spec: "sandbox §4.2, §6; agent §5.4, §4.2",
         property: "Journaled, monotone, capped acquisition: a TierAcquired record precedes the first effect at its tier within the activation; the held set only grows within an activation, never crosses an activation boundary, and never leaves the kind's cap",
         verify: &[Verify::SimTest("agent/tests/conformance_sandbox.rs")],
     },
     CatalogueEntry {
         invariant: 5,
-        spec: "sandbox §4.3; agent §3.3",
+        spec: "sandbox §4.2; agent §3.3",
         property: "Per-tier release: release tears down every provisioned tier's environment and is idempotent; deactivation releases all held tiers (the per-tier face of agent A7)",
         verify: &[Verify::SimTest(
             "workspace.rs, agent-sandbox/src/compute/tests.rs, native.rs, firecracker.rs",

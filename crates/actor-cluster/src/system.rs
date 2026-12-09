@@ -1,6 +1,6 @@
 //! `ClusterSystem`: the local actor host (`LocalHost`) plus the network. It
 //! carries envelopes and replies over a [`Transport`], runs the SWIM detector
-//! (cluster §6) and the node-down cascade (cluster §7), runs the membership mode
+//! (cluster §6) and the node-down cascade (cluster §5.5), runs the membership mode
 //! (cluster §5.4), and keeps the receptionist and remote watches converged by
 //! anti-entropy.
 
@@ -527,7 +527,7 @@ where
     }
 
     /// The placement owner of `key` among this node's serving members
-    /// (utilities §4.1), so converged nodes agree.
+    /// (utilities §4), so converged nodes agree.
     pub fn place(&self, key: &[u8]) -> Option<NodeId> {
         crate::placement::owner(&self.inner.membership.serving_members(), key)
     }
@@ -562,7 +562,7 @@ where
         acked.and_then(Result::ok)
     }
 
-    /// The node-down cascade (cluster §7): fail every ask to `node`
+    /// The node-down cascade (cluster §5.5): fail every ask to `node`
     /// `Unreachable`, and tell local watchers of its actors.
     async fn node_down_cascade(&self, node: NodeId) {
         let failed: Vec<_> = {
@@ -1135,7 +1135,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
     }
 
     /// Record a peer's registration, unless its actor lives on a node already
-    /// down: a broadcast racing the down must not resurrect it (cluster §7 step 5).
+    /// down: a broadcast racing the down must not resurrect it (cluster §5.5).
     fn record_registration(&self, registration: Registration) {
         if !self.inner.membership.is_down(registration.actor().node()) {
             self.receptionist().record(registration);

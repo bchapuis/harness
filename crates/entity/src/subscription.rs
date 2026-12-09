@@ -1,4 +1,4 @@
-//! Record subscriptions and the follower (spec §7.3).
+//! Record subscriptions and the follower (spec §7.2).
 //!
 //! The host pushes each committed batch to a sink, best effort and off the write
 //! path. Delivery may drop, duplicate, or reorder, so a subscriber reconciles by

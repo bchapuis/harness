@@ -5,7 +5,7 @@
 //! inside it, so `..`, an absolute path, and an out-pointing symlink name
 //! nothing (S1). No path is sanitized here, on purpose: filtering leaves the
 //! escape representable. No output carries a clock or an iteration order, so
-//! each tool is a function of the call and the files (actor §11).
+//! each tool is a function of the call and the files (actor §10).
 
 use std::path::Path;
 
@@ -21,7 +21,7 @@ use serde_json::json;
 const READ_CAP: usize = 256 * 1024;
 
 /// The tier's declarations. Every tool is idempotent, so an orphaned call is
-/// re-executed (agent §5.4).
+/// re-executed (agent §5.3).
 pub(crate) fn tools() -> Vec<ToolDecl> {
     let decl = |name: &str, description: &str, input_schema: Value| ToolDecl {
         name: name.to_string(),

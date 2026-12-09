@@ -1,4 +1,4 @@
-//! Record subscriptions under the cluster fault swarm (entity §7.3, §10,
+//! Record subscriptions under the cluster fault swarm (entity §7.2, §1.2,
 //! invariant **E16**): the sink's seq-reconciled sequence equals what `load`
 //! returns, checked against the journal at the end of every seed.
 //!
@@ -181,7 +181,7 @@ impl ClusterWorkload for SubscriptionSwarm {
             );
 
             // The sink stopped on a deadline, so it may trail the head, but what
-            // it reconstructed must be an exact prefix (§7.3, E16).
+            // it reconstructed must be an exact prefix (§7.2, E16).
             assert!(
                 reconstructed.len() <= committed.len(),
                 "the sink reconstructed {} records but only {} ever committed: \

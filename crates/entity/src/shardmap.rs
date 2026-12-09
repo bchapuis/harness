@@ -1,9 +1,9 @@
-//! The shard map: which nodes replicate each shard (spec storage §7).
+//! The shard map: which nodes replicate each shard (spec storage §6).
 //!
 //! A per-node view of membership would diverge with join order, so on the
 //! `Quorum` tier the map is a per-type Raft group whose committed log is the
 //! allocation, and every node applies the same entries. The shard leaders'
-//! driver loops commit migrations, splits, and merges (storage §8) through the
+//! driver loops commit migrations, splits, and merges (storage §7) through the
 //! same log.
 
 use std::collections::BTreeMap;
@@ -52,7 +52,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The period of every driver loop but the size trigger.
 const ALLOCATE_INTERVAL: Duration = Duration::from_millis(100);
 
-/// A node's view of the shard map (spec storage §7).
+/// A node's view of the shard map (spec storage §6).
 pub trait ShardMapSource: Send + Sync + 'static {
     /// The shard's replica set, or `None` until its allocation commits.
     fn replicas(&self, shard: u32) -> Option<Vec<NodeId>>;
@@ -67,7 +67,7 @@ pub trait ShardMapSource: Send + Sync + 'static {
     /// The committed shard indices, in order.
     fn shard_indices(&self) -> Vec<u32>;
 
-    /// Queue a split of `shard` (storage §8), with the contract of
+    /// Queue a split of `shard` (storage §7), with the contract of
     /// [`Entities::split_shard`](crate::Entities::split_shard). A no-op without
     /// a Raft map.
     fn request_split(&self, _shard: u32) {}
@@ -102,7 +102,7 @@ fn shard_group_id(entity_type: &'static str, index: u32) -> GroupId {
     group_id_for(ShardId { entity_type, index })
 }
 
-/// A command in the map group's log (spec storage §7, §8). Its encoding is
+/// A command in the map group's log (spec storage §6, §7). Its encoding is
 /// part of the committed log: do not change it.
 #[derive(Serialize, Deserialize)]
 enum ShardMapCommand {
@@ -123,7 +123,7 @@ enum ShardMapCommand {
         boundary: u64,
     },
     /// The moved entities are durable under `child`: routing flips now, and
-    /// not before (storage §8).
+    /// not before (storage §7).
     SplitCommitted { parent: u32 },
     /// The adjacent `right` will fold into `left`. Freezes `right`.
     MergeStarted { left: u32, right: u32 },
@@ -281,7 +281,7 @@ impl Inner {
     }
 }
 
-/// Puts shard events (§11) on the system's stream; the loops know only `R`.
+/// Puts shard events (§9) on the system's stream; the loops know only `R`.
 type EmitEvent = Arc<dyn Fn(EntityEvent) + Send + Sync>;
 
 /// The replicators of the shards this node hosts, typed, for the drivers.
@@ -419,7 +419,7 @@ const HANDOFF_ROUND_WAIT: Duration = Duration::from_millis(50);
 
 /// Hand each shard this node leads to another replica, one at a time so the
 /// departing node does not flood its peers with elections. Returns how many it
-/// still leads at the end (spec storage §4.1, §6.3).
+/// still leads at the end (spec storage §4, §5.2).
 async fn hand_off_all<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
@@ -494,7 +494,7 @@ impl ShardMapSource for RaftShardMap {
     }
 }
 
-/// The node-local effect of each committed map command (spec storage §7, §8).
+/// The node-local effect of each committed map command (spec storage §6, §7).
 ///
 /// Every method runs on [`apply_loop`]'s one task, in commit order, and awaits
 /// its store writes, so the store sees each command complete before the next.
@@ -514,7 +514,7 @@ struct ShardApply<R: RaftConsensus> {
 
 impl<R: RaftConsensus> ShardApply<R> {
     /// Start a shard's leader-election group over `voters`. Nothing is ever
-    /// written to it (storage §4.2), so its committed stream is dropped.
+    /// written to it (storage §4), so its committed stream is dropped.
     fn elect(&self, shard_group: GroupId, voters: Vec<NodeId>) {
         drop(self.consensus.open_group(shard_group, voters));
     }
@@ -559,7 +559,7 @@ impl<R: RaftConsensus> ShardApply<R> {
         };
         let current = {
             let mut alloc = lock(&allocation);
-            // A repeat, or a busy shard (one operation at a time, storage §8):
+            // A repeat, or a busy shard (one operation at a time, storage §7):
             // the allocator proposes again once it is idle.
             if !alloc.idle() || alloc.current == replicas {
                 return;
@@ -659,7 +659,7 @@ impl<R: RaftConsensus> ShardApply<R> {
             self.local.remove_range(parent, plan.boundary).await;
         }
         // The child's group is created only now, so no child term existed
-        // while the entities moved (storage §8).
+        // while the entities moved (storage §7).
         if current.contains(&self.self_node) {
             let child_group = shard_group_id(self.entity_type, plan.child);
             self.elect(child_group, current.clone());
@@ -733,7 +733,7 @@ impl<R: RaftConsensus> ShardApply<R> {
                 self.local.seal_range(left, bound).await;
             }
         }
-        // `right`'s group holds no data (storage §4.1), so each node retires it
+        // `right`'s group holds no data (storage §4), so each node retires it
         // as it applies this, with no consensus inside the group (**E7**).
         let had_right = lock(&self.inner).journals.remove(&right).is_some();
         if had_right {
@@ -763,7 +763,7 @@ async fn apply_loop<R: RaftConsensus + ActorSystem>(
             Err(why) => {
                 // Stop for good (compatibility **V2**). A frozen prefix is a node
                 // merely behind, which every path tolerates, and the peers' seals,
-                // not this map, fence a moved range (storage §8). Panicking would
+                // not this map, fence a moved range (storage §7). Panicking would
                 // kill this task and leave the node leading shards, so it hands
                 // them off instead. It stays in the map group: the entries are
                 // durable, and a build that reads them will apply them.
@@ -830,7 +830,7 @@ async fn driver_loop<R, D, Fut>(
 
 /// On the map leader, propose an `Assign` for each shard whose committed set
 /// differs from its rendezvous choice over the current voters (spec storage
-/// §7, §8), so shards follow membership changes.
+/// §6, §7), so shards follow membership changes.
 async fn allocator_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
@@ -921,7 +921,7 @@ async fn allocator_loop<R: RaftConsensus + ActorSystem>(
 }
 
 /// Move the membership of each group this node leads toward its intent
-/// (spec storage §7, §8): the map group toward the cluster's voters, and each
+/// (spec storage §6, §7): the map group toward the cluster's voters, and each
 /// shard group toward its allocation, current and target together while a
 /// migration runs.
 async fn reconcile_loop<R: RaftConsensus + ActorSystem>(
@@ -960,7 +960,7 @@ async fn reconcile_loop<R: RaftConsensus + ActorSystem>(
 }
 
 /// On a migrating shard's leader, catch every entity up on the target set,
-/// then propose `Migrated` (spec storage §7). Every step is idempotent, so a
+/// then propose `Migrated` (spec storage §6). Every step is idempotent, so a
 /// failure or a new leader simply drives it again.
 async fn migrate_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
@@ -1014,7 +1014,7 @@ async fn migrate_loop<R: RaftConsensus + ActorSystem>(
     .await;
 }
 
-/// One split or merge pass (spec storage §8): seal from `seal_from` on a
+/// One split or merge pass (spec storage §7): seal from `seal_from` on a
 /// majority, so no append to the moving range reaches a quorum (**E15**), then
 /// transfer each entity `moves` keeps to `dest`. `false` means try again.
 async fn transfer_pass<R: RaftConsensus>(
@@ -1043,7 +1043,7 @@ async fn transfer_pass<R: RaftConsensus>(
     true
 }
 
-/// Propose and drive splits (spec storage §8).
+/// Propose and drive splits (spec storage §7).
 ///
 /// Any node turns its queued requests into `SplitStarted` proposals at the
 /// range midpoint, keeping each request until the plan commits, since a
@@ -1137,7 +1137,7 @@ async fn split_loop<R: RaftConsensus + ActorSystem>(
     .await;
 }
 
-/// Propose and drive merges (spec storage §8), the mirror of [`split_loop`].
+/// Propose and drive merges (spec storage §7), the mirror of [`split_loop`].
 /// The right shard's leader drives, since its term fences right's deposed
 /// leaders.
 async fn merge_loop<R: RaftConsensus + ActorSystem>(
@@ -1226,7 +1226,7 @@ async fn merge_loop<R: RaftConsensus + ActorSystem>(
 const SPLIT_TRIGGER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// On each idle shard this node leads, request a split once its local
-/// footprint passes `threshold_bytes` (spec storage §8).
+/// footprint passes `threshold_bytes` (spec storage §7).
 async fn split_trigger_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
@@ -1261,7 +1261,7 @@ async fn split_trigger_loop<R: RaftConsensus + ActorSystem>(
     .await;
 }
 
-/// Emit `LeaderChanged` once per shard and term this node wins (spec §11).
+/// Emit `LeaderChanged` once per shard and term this node wins (spec §9).
 async fn leader_watch_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,

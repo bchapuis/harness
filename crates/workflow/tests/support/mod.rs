@@ -124,7 +124,7 @@ pub struct FanoutState {
     pub requested: Vec<Task>,
     pub done: BTreeMap<TaskId, Answer>,
     pub finished: bool,
-    /// Keys whose settle journals nothing, for the empty-settle path (§4.4).
+    /// Keys whose settle journals nothing, for the empty-settle path (§4.3).
     pub silent: BTreeSet<TaskId>,
 }
 
@@ -139,7 +139,7 @@ pub enum FanoutRecord {
         answer: Answer,
     },
     Finished,
-    /// Takes a key out of the desired set with its effect in flight (§5.4).
+    /// Takes a key out of the desired set with its effect in flight (§5).
     Retracted {
         task: TaskId,
     },
@@ -290,7 +290,7 @@ impl<S: EntitySystem> EntityHandler<Settled<Fanout<S>>> for Fanout<S> {
     }
 }
 
-/// Journal tasks; they launch from the tick after the commit (§6).
+/// Journal tasks; they launch from the tick after the commit (§4.2).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
     pub tasks: Vec<Task>,
@@ -457,7 +457,7 @@ pub fn hibernated(events: &[Event]) -> bool {
 }
 
 /// Hold `workflow-cycle` over a recorded clustered stream. A deposed leader
-/// with claims open is legal there (§7), hence the failover checker.
+/// with claims open is legal there (§6), hence the failover checker.
 pub fn assert_grammar(events: Vec<Event>) {
     let checker = Checker::new(vec![Box::new(WorkflowCycle::under_failover())]);
     for event in events {

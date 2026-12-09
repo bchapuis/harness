@@ -1,5 +1,5 @@
 //! The entity-native content-addressed blob store under the cluster fault swarm
-//! (storage §10; V&V checklist #2, #4, #7, #8), with faults on the unfenced
+//! (storage §9; V&V checklist #2, #4, #7, #8), with faults on the unfenced
 //! blob RPCs.
 //!
 //! Address integrity (E17) and pure content ids (E18) are asserted in the
@@ -85,7 +85,7 @@ impl Entity for BlobEntity {
     }
 }
 
-/// The bytes reach a write quorum before the id is journaled (storage §10).
+/// The bytes reach a write quorum before the id is journaled (storage §9).
 #[derive(Clone, Serialize, Deserialize)]
 struct Put(Vec<u8>);
 impl Message for Put {
@@ -253,7 +253,7 @@ impl ClusterWorkload for BlobSwarm {
     }
 
     /// The entity layer hosts its shard map on the leader-based control plane
-    /// (storage §7).
+    /// (storage §6).
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
     }

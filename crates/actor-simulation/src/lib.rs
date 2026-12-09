@@ -1,6 +1,6 @@
 //! Deterministic simulation: the real actor system and cluster, run in one
 //! process over virtual time, a virtual network, and one seeded random stream,
-//! so a seed replays a whole multi-node run, faults included (actor spec §11).
+//! so a seed replays a whole multi-node run, faults included (actor spec §10).
 //!
 //! A [`Simulation`] backs the host seams; a [`SimNetwork`] carries frames
 //! between real cluster nodes and injects faults. A [`Workload`] or

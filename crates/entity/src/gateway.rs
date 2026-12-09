@@ -1,4 +1,4 @@
-//! The per-type gateway: routing and the activation table (spec §5.3, §5.4).
+//! The per-type gateway: routing and the activation table (spec §5.1, §5.2).
 //!
 //! Get-or-activate runs on this serial actor, so a node activates a name at
 //! most once with no lock (**E6**). Routing is single-shot: a gateway that
@@ -46,13 +46,13 @@ use crate::shardmap::resolve_shard;
 use crate::system::ShardId;
 use crate::system::Tier;
 
-/// The receptionist key of a type's gateways (spec §5.3). Keyed by the runtime
+/// The receptionist key of a type's gateways (spec §5.1). Keyed by the runtime
 /// type name, so one Rust entity hosted under two names gets two keys.
 pub(crate) fn gateway_key<G: Entity>(entity_type: &'static str) -> Key<Gateway<G>> {
     Key::new(entity_type)
 }
 
-/// Get-or-activate a name's host on its shard leader (spec §5.4). The caller
+/// Get-or-activate a name's host on its shard leader (spec §5.2). The caller
 /// then sends commands straight to the host, off the serial gateway.
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -119,7 +119,7 @@ pub(crate) enum ReadReply {
 
 /// One [`ReadEvents`] page. `cursor` is the last record scanned, event or not,
 /// so a page of only facet records still advances. `base` is the compaction
-/// base (storage §9): compaction does not wait for readers, so a pager can
+/// base (storage §8): compaction does not wait for readers, so a pager can
 /// find its cursor overtaken.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct EventPage {
@@ -146,7 +146,7 @@ impl Message for Recovered {
     const MANIFEST: Manifest = Manifest::new("entity.GatewayRecovered");
 }
 
-/// The node-local gateway for entity type `G` (spec §5.3).
+/// The node-local gateway for entity type `G` (spec §5.1).
 pub(crate) struct Gateway<G: Entity> {
     /// Resident names: the shard index they activated under, so a split or
     /// merge cannot hand back a stale host, and their committed head (§7).
@@ -261,7 +261,7 @@ impl<G: Entity> Gateway<G> {
         resolve_shard(self.shard_map.as_ref(), self.entity_type, key, self.shards)
     }
 
-    /// The shard's journal if this node leads it, else `NotLeader(hint)` (§5.4).
+    /// The shard's journal if this node leads it, else `NotLeader(hint)` (§5.2).
     fn leading_journal(
         &self,
         shard: ShardId,
@@ -293,7 +293,7 @@ impl<G: Entity> Gateway<G> {
         ctx.system().launch(Box::pin(async move {
             let head = journal.head(&name).await.ok();
             // An unchanged term proves no other leader appended meanwhile
-            // (storage §6).
+            // (storage §5).
             let head = head.filter(|_| journal.term() == Some(term));
             let _ = gateway
                 .tell(Recovered {
@@ -307,11 +307,11 @@ impl<G: Entity> Gateway<G> {
         }));
     }
 
-    /// The node to redirect a caller to (§5.4): the believed leader if the
+    /// The node to redirect a caller to (§5.2): the believed leader if the
     /// committed map still lists it, else another replica, else this node.
     ///
     /// A node evicted by a rebalance keeps its last Raft view, often naming
-    /// itself, and trusting it would loop callers back here (storage §8).
+    /// itself, and trusting it would loop callers back here (storage §7).
     fn redirect_hint(&self, shard: ShardId, ctx: &Ctx<Gateway<G>>) -> NodeId {
         let replicas = self.shard_map.replicas(shard.index).unwrap_or_default();
         if let Some(leader) = ctx.system().shard_leader(shard)
@@ -351,7 +351,7 @@ impl<G: Entity> Handler<Activate<G>> for Gateway<G> {
 
 impl<G: Entity> Handler<ReadEvents<G>> for Gateway<G> {
     /// The local store cannot tell committed records from tentative ones
-    /// (storage §5, §6), so a page stops at the entity's committed-head floor:
+    /// (storage §5.1, §5), so a page stops at the entity's committed-head floor:
     /// the resident host's published head, or a recovered floor. No observer
     /// sees an unacknowledged write (**E5**).
     async fn handle(
@@ -393,7 +393,7 @@ impl<G: Entity> Handler<ReadEvents<G>> for Gateway<G> {
             .load(&msg.name, msg.from, limit)
             .await
             .map_err(|e| EntityError::Unavailable(e.to_string()))?;
-        // Records above the committed head may be an in-flight append's (§7.2).
+        // Records above the committed head may be an in-flight append's (§7.1).
         let loaded = page.records.len();
         let committed: Vec<(Seq, Vec<u8>)> = page
             .records
@@ -425,7 +425,7 @@ impl<G: Entity> Handler<Recovered> for Gateway<G> {
     /// Record the floor only if it still holds: no activation of this name
     /// since, no resident host under this shard, and the same shard and term.
     /// A stale-shard table entry must not block it, or reads of a moved name
-    /// would warm forever (storage §8).
+    /// would warm forever (storage §7).
     async fn handle(&mut self, msg: Recovered, _ctx: &Ctx<Gateway<G>>) {
         let token = self.warming.remove(&msg.name);
         let Some(head) = msg.head else { return };

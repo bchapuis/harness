@@ -1,5 +1,5 @@
-//! E10 (spec §12): a call or a facet accessor an entity does not declare does
-//! not compile, and neither does a facet accessor in a hook (facets §4.3):
+//! E10 (spec §10): a call or a facet accessor an entity does not declare does
+//! not compile, and neither does a facet accessor in a hook (facets §3.2):
 //! properties no runtime test can express.
 
 #[test]

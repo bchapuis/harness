@@ -54,7 +54,7 @@ serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }
 futures = "0.3"
 async-channel = "2"
-# Content-addressed blob ids (storage §9). Every read hashes again to verify.
+# Content-addressed blob ids (storage §8). Every read hashes again to verify.
 blake3 = "1"
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled", "hooks"] }
 rand = "0.8"

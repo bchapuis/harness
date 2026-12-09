@@ -1,4 +1,4 @@
-//! A failed store is refused, not read as empty (entity §7, storage §11).
+//! A failed store is refused, not read as empty (entity §7, storage §10).
 //!
 //! The `Local` tier has one file store (storage §3.2) and no quorum to outvote
 //! it. Once it fails, its reads describe an entity with no history, and serving

@@ -57,8 +57,8 @@ pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> 
         cx: Perform<Self::System>,
     ) -> impl Future<Output = Result<Self::Outcome, EffectError>> + Send + 'static;
 
-    /// Fold one outcome into records, as an ordinary decision (§5.1). No
-    /// records leaves the key wanted, and the engine backs it off (§4.4).
+    /// Fold one outcome into records, as an ordinary decision (§5). No
+    /// records leaves the key wanted, and the engine backs it off (§4.3).
     fn settle(
         &self,
         state: &Self::State,
@@ -88,7 +88,7 @@ impl<K, E> Pending<K, E> {
 }
 
 /// What resume does with an effect whose intent committed and whose outcome
-/// did not (§5.3).
+/// did not (§5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OnOrphan {
     Reexecute,
@@ -145,7 +145,7 @@ impl Message for Tick {
     const MANIFEST: Manifest = Manifest::new("workflow.Tick");
 }
 
-/// One effect's outcome, back on the command path (§5.1). Local-only, like
+/// One effect's outcome, back on the command path (§5). Local-only, like
 /// [`Tick`].
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -169,7 +169,7 @@ impl<D: Workflow> Message for Settled<D> {
     const MANIFEST: Manifest = Manifest::new("workflow.Settled");
 }
 
-/// The engine's events on the actor event stream (§10, §11.2). `key` is the
+/// The engine's events on the actor event stream (§9.2). `key` is the
 /// key's `Debug` form, so one type serves every workflow; `node` tells apart
 /// two activations of one entity under failover.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +202,7 @@ pub enum WorkflowEvent {
     },
 }
 
-/// An activation-scoped resource (§8). Passive: the holder vetoes hibernation
+/// An activation-scoped resource (§7). Passive: the holder vetoes hibernation
 /// while [`is_opening`](Binding::is_opening), settles the effects a failed open
 /// strands, and releases it from `on_deactivate`.
 pub struct Binding<T>(Slot<T>);
@@ -281,7 +281,7 @@ impl<T> Binding<T> {
     }
 }
 
-/// Callers awaiting a durable outcome (§9), in activation state. [`take`]
+/// Callers awaiting a durable outcome (§8), in activation state. [`take`]
 /// is the only way to an address, so a consumer calls it after the record
 /// commits.
 ///

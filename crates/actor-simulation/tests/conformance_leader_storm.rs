@@ -1,5 +1,5 @@
 //! Raft control-plane safety under a **rolling-partition election storm** (spec
-//! cluster §5.4.3, invariants #14, #15, #22), under deterministic simulation (§11).
+//! cluster §5.4.3, invariants #14, #15, #22), under deterministic simulation (§10).
 //!
 //! `conformance_leader.rs` pins the leader-based control plane through *scripted,
 //! single-shot* faults: one election, one failover, one minority partition. That

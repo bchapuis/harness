@@ -1,4 +1,4 @@
-//! Split-brain safety under a partition that heals (storage §6, §11, entity §7).
+//! Split-brain safety under a partition that heals (storage §5, §10, entity §7).
 //!
 //! A crash silences the old leader's followers for good. A partition instead
 //! leaves the isolated leader alive and believing it leads (there is no

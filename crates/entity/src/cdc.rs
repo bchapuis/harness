@@ -4,7 +4,7 @@
 //! Re-encoding a value shifts every byte after an edit, so fixed offsets would
 //! make every later chunk new. A cut lands where a rolling hash of the last few
 //! dozen bytes hits a rare pattern instead, and chunks after an insertion stay
-//! byte-identical and dedup (storage §10). The hash is FastCDC's gear function
+//! byte-identical and dedup (storage §9). The hash is FastCDC's gear function
 //! without normalization: the min and max bounds already cap both tails.
 
 /// Below this, the 32-byte id in the manifest rivals the bytes it names.

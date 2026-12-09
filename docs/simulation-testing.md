@@ -1,15 +1,15 @@
 # Simulation testing
 
-**Scope:** how the framework and everything above it is verified. The [actor specification](distributed-actor-spec.md) states what must hold (§3.6 events, §11 determinism, §13 invariants); `actor-simulation` is the mechanism, and its rustdoc the API manual.
+**Scope:** how the framework and everything above it is verified. The [actor specification](distributed-actor-spec.md) states what must hold (§3.6 events, §10 determinism, §12 invariants); `actor-simulation` is the mechanism, and its rustdoc the API manual.
 
-Every nondeterministic input passes through `Clock`, `Entropy`, `Spawner` (§11.1), the `Transport` (cluster §4), and the registry client (cluster §5.4.2). A simulation swaps their implementations and runs the real system code, codec included, so a failure replays from a `(workload, seed)` pair alone.
+Every nondeterministic input passes through `Clock`, `Entropy`, `Spawner` (§10.1), the `Transport` (cluster §4), and the registry client (cluster §5.4.2). A simulation swaps their implementations and runs the real system code, codec included, so a failure replays from a `(workload, seed)` pair alone.
 
 ## What a run varies
 
 From its seed, each run draws:
 
 - **Scheduling:** which ready task runs next, and, on a single node, the mailbox capacity.
-- **Time:** logical, advancing only when nothing is ready (§11), so a timeout costs no wall-clock time.
+- **Time:** logical, advancing only when nothing is ready (§10), so a timeout costs no wall-clock time.
 - **The network:** loss, duplication, and delay of frames, plus a nemesis of symmetric and one-way partitions, isolation, bounded freezes, and heals. The nemesis heals after its last round, so liveness is judged once partitions cease; loss, duplication, and delay stay on throughout.
 - **The registry**, in registry-based mode: late, stale, or absent answers.
 - **Restarts:** process death with durable state reloaded, only for a workload that consents through `ClusterWorkload::rehost`.
@@ -47,7 +47,7 @@ A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `cov
 - **Quiescence:** the driver waits for calls in flight; do not add sleeps. A heal clears partitions, not loss: call `SimNetwork::quiesce` before asserting on a converged cluster.
 - **Liveness:** judge it by the event that states it, and bound an end-of-run check, so a seed out of budget claims nothing rather than something false.
 - **State:** every seed drives the same workload value, so a field outlives a run. Tallies belong there, per-run expectations inside the drive; if every seed but the first fails, that is the mistake.
-- **Acknowledgements:** a no-op journals nothing, so its reply proves nothing durable. Entity reads are read-your-leader, not linearizable under partition (entity §7): observe committed state with a trivial write. A retried or duplicated command needs an idempotency key (§8.1).
+- **Acknowledgements:** a no-op journals nothing, so its reply proves nothing durable. Entity reads are read-your-leader, not linearizable under partition (entity §7): observe committed state with a trivial write. A retried or duplicated command needs an idempotency key (§7).
 - **Distinct effects:** a constant-valued fixture cannot say which write won.
 
 ## Invariants
@@ -56,6 +56,6 @@ An invariant lives with the contract it states: the framework's in `actor-simula
 
 ## Gaps
 
-- No sweep for `agent-sandbox`, `agent-gateway`, or `machine-frontdoor`: a sweep needs the seam's own fault model first (sandbox §6.3).
+- No sweep for `agent-sandbox`, `agent-gateway`, or `machine-frontdoor`: a sweep needs the seam's own fault model first (sandbox §6).
 - No fuzz target for the production transport's framing and codec.
 - No `loom` model check of the executor; the seeded scheduler stands in.

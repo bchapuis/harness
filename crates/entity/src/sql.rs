@@ -509,7 +509,7 @@ where
                 .ok_or_else(|| SqlError("database not materialized".into()))?;
             if *db.txn.lock().expect("sql txn lock") == TxnState::Idle {
                 return Err(SqlError(
-                    "sql statements are only valid inside a command handler (spec facets §4.3)"
+                    "sql statements are only valid inside a command handler (spec facets §3.2)"
                         .into(),
                 ));
             }

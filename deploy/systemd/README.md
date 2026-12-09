@@ -4,7 +4,7 @@ Three nodes as `agent-node.service`, fronted by one or more `agent-gateway.servi
 
 ## Disk layout
 
-One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes share nothing on disk: each holds its own replica, and the journal replicates over the transport (storage §5).
+One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes share nothing on disk: each holds its own replica, and the journal replicates over the transport (storage §5.1).
 
 ```
 /usr/local/bin/agent-standalone      the node binary
@@ -77,7 +77,7 @@ systemctl restart agent-node
 journalctl -u agent-node -f
 ```
 
-The unit sends SIGTERM and waits up to 120 s: the node hands off leadership of every shard it leads before exiting (storage §6.3). Skipping the handoff is safe but slow: each shard it still led waits an election timeout, and every entity on it rehydrates on the new leader. Do not shorten `TimeoutStopSec` below the worst handoff.
+The unit sends SIGTERM and waits up to 120 s: the node hands off leadership of every shard it leads before exiting (storage §5.2). Skipping the handoff is safe but slow: each shard it still led waits an election timeout, and every entity on it rehydrates on the new leader. Do not shorten `TimeoutStopSec` below the worst handoff.
 
 ## Replacing a node
 
@@ -91,6 +91,6 @@ The same procedure applies to a node whose Raft log store failed a write: it sto
 
 ## TLS
 
-`agent-gateway` serves plain HTTP on `AGENT_HTTP_BIND`, and the bearer tokens in `/etc/agent/tenants` are credentials: terminate public TLS in front of it, with the gateway bound to loopback or a private address (edge §6).
+`agent-gateway` serves plain HTTP on `AGENT_HTTP_BIND`, and the bearer tokens in `/etc/agent/tenants` are credentials: terminate public TLS in front of it, with the gateway bound to loopback or a private address (edge §9).
 
 The actor transport is plaintext, guarded by the cluster secret, and expected to run on a private network. It supports mutual TLS (`Encryption::MutualTls`), but neither binary exposes a flag for it.

@@ -1,12 +1,12 @@
-//! Identity at the edge: the principal a bearer token proves (edge §4.2), and
-//! the session key a principal's session id names (edge §4.3).
+//! Identity at the edge: the principal a bearer token proves (edge §5), and
+//! the session key a principal's session id names (edge §5).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 
 /// The tenant identity a request acts as: ASCII letters, digits, `_`, `-`, and
-/// `.`, never empty (edge §4.3). It holds no `/`, so a scoped key splits at
+/// `.`, never empty (edge §5). It holds no `/`, so a scoped key splits at
 /// its first `/` into exactly the principal and the client's session id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrincipalId(String);
@@ -26,8 +26,8 @@ impl PrincipalId {
     /// The scoped key for a client session id, or `None` for a malformed id:
     /// an empty one, or one holding `/`. The edge always supplies the prefix,
     /// so a client names only keys under its own principal. A delegated
-    /// child's id opens with a decimal length and a `:` (agent §8.1), which no
-    /// principal holds, so no client can name a child (edge §4.4).
+    /// child's id opens with a decimal length and a `:` (agent §7), which no
+    /// principal holds, so no client can name a child (edge §5).
     pub(crate) fn scope(&self, session: &str) -> Option<String> {
         let ok = !session.is_empty() && !session.contains('/');
         ok.then(|| format!("{}/{session}", self.0))
@@ -84,7 +84,7 @@ impl TokenVerifier for StaticTokens {
 }
 
 /// The development verifier: the token is the principal, with no secret at
-/// all. The binary serves it on a loopback bind only (edge §6).
+/// all. The binary serves it on a loopback bind only (edge §9).
 pub struct InsecureTokens;
 
 impl TokenVerifier for InsecureTokens {
@@ -137,7 +137,7 @@ mod tests {
         }
     }
 
-    /// Edge §4.4, on the shape agent §8.1 derives under the parent key
+    /// Edge §5, on the shape agent §7 derives under the parent key
     /// `alice/demo`.
     #[test]
     fn a_child_key_is_addressable_by_no_principal() {

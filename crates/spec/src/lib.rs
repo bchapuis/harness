@@ -122,7 +122,7 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "hw",
     },
     // Numbers nothing of its own: it is written against the actor spec's
-    // §16–§18, and every bare `§N` in it is an actor citation.
+    // §10, and every bare `§N` in it is an actor citation.
     Document {
         id: "simulation",
         path: "docs/simulation-testing.md",

@@ -1,4 +1,4 @@
-//! Cancellation (agent spec §9.2; A4), and what a cancelled run leaves behind
+//! Cancellation (agent spec §8.2; A4), and what a cancelled run leaves behind
 //! for the next one (§3.1, §4.2).
 
 mod support;
@@ -62,7 +62,7 @@ fn strict(responses: Vec<ModelResponse>, last: Arc<Mutex<Vec<Entry>>>) -> Script
     })
 }
 
-/// §9.2 item 2, §3.1: a run cancelled with two 60 s calls in flight answers
+/// §8.2 item 2, §3.1: a run cancelled with two 60 s calls in flight answers
 /// both `Interrupted` in the transcript, in the order the model asked (the ids
 /// sort the other way), so the next turn's request leaves no call unanswered.
 #[test]
@@ -108,9 +108,9 @@ fn a_cancelled_run_answers_its_open_calls_before_the_next_turn() {
     );
 }
 
-/// §9.2 item 1, on a timeline of 10 s model calls. t=0: turn A starts. t=1: B
+/// §8.2 item 1, on a timeline of 10 s model calls. t=0: turn A starts. t=1: B
 /// is accepted behind it. t=2: B submitted again with other content is
-/// rejected, so the equality check reads queued turns (§7.2). t=3: B is
+/// rejected, so the equality check reads queued turns (§4.3). t=3: B is
 /// cancelled, and ends by record with no run. t=10: A completes, untouched.
 /// After that a cancel naming an ended or unknown turn journals nothing, and
 /// both recorded outcomes still answer a re-submission.
@@ -163,7 +163,7 @@ fn cancelling_a_queued_turn_ends_it_without_a_run() {
     assert_eq!(records[4], queued_end);
 }
 
-/// A4, §9.2 items 2 and 3. Every model call takes an hour: the parent's
+/// A4, §8.2 items 2 and 3. Every model call takes an hour: the parent's
 /// journals the delegation at 3,600 s, and the child's is in flight when the
 /// parent is cancelled at 4,000 s. The child ends `Cancelled`, and its
 /// acknowledgement clears the owed cancel as a `CancelDelivered`.
@@ -199,7 +199,7 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
     assert_eq!(count(&parent, "delivered"), 1, "{parent:#?}");
 }
 
-/// §4.2, §9.2 item 4: a cancelled run's model call keeps flying, and its
+/// §4.2, §8.2 item 4: a cancelled run's model call keeps flying, and its
 /// outcome lands inside the next run, whose first call has the same id.
 /// Model calls take 10 s and tool calls 30 s.
 ///

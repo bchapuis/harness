@@ -35,7 +35,7 @@ use crate::runtime::Spawner;
 ///
 /// The trait has two callers. A layer above spawns and resolves actors
 /// through it, and takes its identity, time, randomness, tasks, and events
-/// from it, never from the host (spec §11.1). [`ActorRef`],
+/// from it, never from the host (spec §10.1). [`ActorRef`],
 /// [`Ctx`](crate::Ctx), and [`Receptionist`] call the rest, to route sends,
 /// watches, and registrations.
 ///
@@ -126,7 +126,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
         payload: Vec<u8>,
     ) -> impl Future<Output = Result<(), CallError>> + Send;
 
-    /// Registers `watcher`'s watch of `target` (spec §10). `deliver` runs at
+    /// Registers `watcher`'s watch of `target` (spec §9). `deliver` runs at
     /// once for a target already gone, and never blocks the caller.
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery);
 

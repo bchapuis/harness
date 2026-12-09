@@ -27,7 +27,7 @@ use crate::facet_blobs::RootSet;
 /// The record tag of facet 0, the entity's own events.
 pub(crate) const EVENT_TAG: u8 = 0;
 
-/// The record envelope, `[tag][payload]` (storage §12). Version 1 costs no byte:
+/// The record envelope, `[tag][payload]` (storage §11). Version 1 costs no byte:
 /// a leading byte above [`MAX_TAG`] marks another version.
 pub(crate) const RECORD: compat::Format = compat::Format::new("entity.record", 1);
 
@@ -93,7 +93,7 @@ pub(crate) fn decode_payload<T: serde::de::DeserializeOwned>(
     postcard::from_bytes(bytes).map_err(|e| FacetError(format!("{what}: {e}")))
 }
 
-/// The composite snapshot's stamp (storage §12). `postcard` bytes carry no
+/// The composite snapshot's stamp (storage §11). `postcard` bytes carry no
 /// structure of their own, so the version is read before the body.
 pub(crate) const SNAPSHOT: compat::Stamp =
     compat::Stamp::new(b"GRSNAP", compat::Format::new("entity.snapshot", 1));
@@ -202,7 +202,7 @@ impl CompositeSnapshot {
         if snapshot.codec != codec {
             return Err(FacetError(format!(
                 "entity.snapshot: encoded with codec '{}', but this node runs '{codec}': \
-                 facet 0's state is codec-encoded (§4.1), so it cannot be decoded here",
+                 facet 0's state is codec-encoded (§4), so it cannot be decoded here",
                 snapshot.codec
             )));
         }
@@ -694,7 +694,7 @@ impl<FS: FacetSet> FacetCell<FS> {
     }
 
     /// Run `write` against `F`'s stage. Panics outside a decision, which no
-    /// accessor reaches: only a decision's context has them (facets §4.3).
+    /// accessor reaches: only a decision's context has them (facets §3.2).
     pub(crate) fn with_stage<F, I, R>(&self, write: impl FnOnce(&mut F::Stage) -> R) -> R
     where
         F: Facet,
@@ -867,7 +867,7 @@ mod tests {
 
     #[test]
     fn a_codec_change_is_reported_as_a_codec_change() {
-        // Facet 0's state is codec-encoded (§4.1), so a snapshot written under one
+        // Facet 0's state is codec-encoded (§4), so a snapshot written under one
         // codec cannot be read under another.
         let bytes = composite().encode().unwrap();
         let err = CompositeSnapshot::decode(&bytes, "postcard")

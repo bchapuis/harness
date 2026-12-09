@@ -1,4 +1,4 @@
-//! Sharding, replication, and the node (spec storage §4.1, §5, §7, §8): what a
+//! Sharding, replication, and the node (spec storage §4, §5.1, §6, §7): what a
 //! clustered deployment names and a `Local` one does not.
 
 pub use crate::node::EntityNode;

@@ -1,4 +1,4 @@
-//! The continuous W-checker over the event stream (spec §12), for this crate's
+//! The continuous W-checker over the event stream (spec §10), for this crate's
 //! suites and any consumer's swarm.
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use crate::WorkflowEvent;
 /// resolved as an orphan, then settled or discarded, and no activation
 /// announces quiescence with a claim open.
 ///
-/// A forced step-down abandons its launches (§7) and shows on the stream as
+/// A forced step-down abandons its launches (§6) and shows on the stream as
 /// a `Deactivated` with claims open, indistinguishable from a W7 violation.
 /// So the [`strict`](WorkflowCycle::strict) checker, for the single-node tier
 /// where nothing is deposed, rejects that shape, and the

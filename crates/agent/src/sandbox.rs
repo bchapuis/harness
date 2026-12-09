@@ -1,5 +1,5 @@
 //! The sandbox seam (agent spec §3.3): the environment a session's tools run
-//! in. The fold never reads it, so losing one never loses the session (§5.4).
+//! in. The fold never reads it, so losing one never loses the session (§5.3).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -15,7 +15,7 @@ use crate::session::SessionId;
 /// The capability set a call requires (sandbox §4.1).
 ///
 /// Ordered only so a cap can be a set with a canonical order for the kind
-/// digest. A cap is checked by membership, never by `<` (sandbox §4.2).
+/// digest. A cap is checked by membership, never by `<` (sandbox §4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Tier {
     Workspace,
@@ -78,10 +78,10 @@ impl std::fmt::Display for SandboxError {
 }
 
 /// A call's failure (§3.3): journaled as its outcome and shown to the model,
-/// so a failing tool never fails the run (§5.2).
+/// so a failing tool never fails the run (§5.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToolError {
-    /// The outcome is bounded, not the effect, which may still land (§5.3).
+    /// The outcome is bounded, not the effect, which may still land (§5.2).
     Timeout,
     /// Cut off before its outcome was recorded; it may or may not have run.
     Interrupted,

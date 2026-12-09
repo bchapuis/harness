@@ -59,6 +59,7 @@ pub const EXEMPT: &[(&str, &str)] = &[
     ("Ord", "std, a bound on a workflow key"),
     ("Fn", "std, a closure bound"),
     ("FnMut", "std, a closure bound"),
+    ("FnOnce", "std, a closure bound"),
     ("Future", "std, the seams' return type"),
     ("Range", "std, a blob `get`'s byte range"),
     ("Duration::from_secs", "std, in the config examples"),
@@ -80,7 +81,7 @@ pub const EXEMPT: &[(&str, &str)] = &[
     // Named to say the tree does not have it.
     (
         "Quorum",
-        "the entity spec names the two durability tiers Local and Quorum; the code \
+        "the specs name the durability tiers local and quorum in prose; the code \
          distinguishes them by the system type that hosts the entity, not by a \
          named variant",
     ),

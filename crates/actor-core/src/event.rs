@@ -1,6 +1,6 @@
-//! The event stream (spec §3.6, §12.2): one ordered record per node of what its
+//! The event stream (spec §3.6, §11.2): one ordered record per node of what its
 //! system did. Checkers read it, and two runs from one seed produce the same
-//! stream (spec §11.2).
+//! stream (spec §10.2).
 
 use std::any::Any;
 use std::fmt::Debug;
@@ -12,7 +12,7 @@ use crate::id::NodeId;
 use crate::message::Manifest;
 use crate::supervision::Fault;
 
-/// What supervision did with a faulted actor (spec §9): the effective
+/// What supervision did with a faulted actor (spec §8): the effective
 /// outcome, so a restart past its limit reads as `Stop`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupervisionDecision {
@@ -37,7 +37,7 @@ pub enum Event {
     Restarted { actor: ActorId },
     /// A message entered a mailbox.
     Enqueue { actor: ActorId, manifest: Manifest },
-    /// An inbound envelope was refused with `error` (spec §7). For a tell this
+    /// An inbound envelope was refused with `error` (spec §6). For a tell this
     /// is the only trace. `manifest` is the envelope's claim, untrusted text.
     Undelivered {
         actor: ActorId,
@@ -50,7 +50,7 @@ pub enum Event {
     /// A handler returned or panicked.
     DispatchEnd { actor: ActorId, manifest: Manifest },
     /// Node `caller` issued an ask to `actor`. Exactly one
-    /// [`Event::AskOutcome`] follows (spec §7).
+    /// [`Event::AskOutcome`] follows (spec §6).
     AskIssued {
         actor: ActorId,
         caller: NodeId,
@@ -84,7 +84,7 @@ pub enum Event {
     /// `node` won the election for `term` in consensus group `group`. Terms
     /// are per group, and at most one node announces each (invariant #22).
     LeaderElected { node: NodeId, term: u64, group: u64 },
-    /// Supervision decided what to do with a faulted actor (spec §9).
+    /// Supervision decided what to do with a faulted actor (spec §8).
     Supervised {
         actor: ActorId,
         fault: Fault,
@@ -94,7 +94,7 @@ pub enum Event {
     SingletonStarted { name: &'static str, actor: ActorId },
     /// A singleton manager saw its activation `actor` of `name` terminate.
     SingletonStopped { name: &'static str, actor: ActorId },
-    /// A termination signal entered `watcher`'s mailbox (spec §10).
+    /// A termination signal entered `watcher`'s mailbox (spec §9).
     TerminatedDelivered {
         target: ActorId,
         watcher: ActorId,

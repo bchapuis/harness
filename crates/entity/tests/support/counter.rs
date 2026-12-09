@@ -1,5 +1,5 @@
 //! An event-sourced counter matching the linearizability `Counter` model
-//! (entity §10), generic over the hosting system like [`super::timer`].
+//! (entity §1.2), generic over the hosting system like [`super::timer`].
 
 use std::marker::PhantomData;
 use std::time::Duration;

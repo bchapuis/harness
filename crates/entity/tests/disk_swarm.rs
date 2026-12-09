@@ -1,4 +1,4 @@
-//! The disk facet under the cluster fault swarm (spec facets §5.4, entity §10;
+//! The disk facet under the cluster fault swarm (spec facets §5.4, entity §1.2;
 //! V&V checklist #4, #5, #7, #8): failover rebuilds the image from the
 //! composite-snapshot manifest (blob blocks, E17) plus the committed capture
 //! records, and checkpoints run while records drop and duplicate.

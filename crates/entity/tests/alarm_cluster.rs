@@ -124,7 +124,7 @@ fn alarm_fires_callerlessly_after_a_leader_crash() {
     });
 }
 
-/// Storage §8: after a split moves about half the entities to a child, the
+/// Storage §7: after a split moves about half the entities to a child, the
 /// child's driver fires them from its index, and the parent's clears the stale
 /// entries it inherited.
 #[test]

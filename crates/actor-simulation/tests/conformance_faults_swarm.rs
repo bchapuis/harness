@@ -36,7 +36,7 @@ use actor_simulation::run_cluster_swarm_coverage;
 use serde::Deserialize;
 use serde::Serialize;
 
-// --- §13: fault-injection coverage across a seed sweep ---------------------
+// --- §12: fault-injection coverage across a seed sweep ---------------------
 //
 // If a future change to the fault sampling or the network silently stopped
 // injecting (say) duplication, these tests go red even though no invariant was
@@ -242,7 +242,7 @@ fn the_registry_swarm_actually_exercises_registry_faults() {
     );
 }
 
-// --- Cluster utilities under the full fault space (utilities spec §4.1–§4.2) ------
+// --- Cluster utilities under the full fault space (utilities spec §4–§5) ------
 
 /// The singleton's handoff message; delivered locally by the manager, so it
 /// needs no `register` entry.

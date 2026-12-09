@@ -24,7 +24,7 @@ Complexity accumulates one small compromise at a time. Tolerate none.
 Working code is not the goal; a good design is. Spend a steady fraction of effort
 improving structure rather than bolting on the smallest patch that works. The spec's
 design stance is this principle in the large: hand-written manifests and `register` lists
-(§1, §7) cost the user boilerplate now to keep the wire contract explicit and the
+(§1, §6) cost the user boilerplate now to keep the wire contract explicit and the
 framework simple.
 
 ```rust
@@ -32,7 +32,7 @@ framework simple.
 if node_down  { return Err("unreachable".into()); }
 if no_handler { return Err("unhandled".into()); }
 
-// ✓ One exhaustive type the caller matches once (§8).
+// ✓ One exhaustive type the caller matches once (§7).
 pub enum CallError { Timeout, Unreachable, DeadLetter, Unhandled, MailboxFull, Serialization(String), System(String) }
 ```
 
@@ -47,7 +47,7 @@ let payload = encode(codec, &msg)?;
 let bytes = system.remote_ask(&id, M::MANIFEST, payload, deadline).await?;
 let reply: M::Reply = decode(codec, &bytes)?;
 
-// ✓ Deep: one call hides local-vs-remote, codec, correlation, and timeout (§3.2, §7).
+// ✓ Deep: one call hides local-vs-remote, codec, correlation, and timeout (§3.2, §6).
 let reply = actor.ask(msg).await?;
 ```
 
@@ -71,12 +71,12 @@ pub struct ActorRef<A: Actor> { id: ActorId, system: A::System }
 Make the interface general enough to describe without naming the caller; let the
 implementation serve only today's need. General interfaces are smaller and decoupled. The
 runtime seam is the prime example: production and the simulator are two implementations of
-the *same* traits (§11.1, §11), so the real system code runs unchanged under test.
+the *same* traits (§10.1, §10), so the real system code runs unchanged under test.
 
 ```rust
 // ✗ Bake tokio + the wall clock + an OS RNG into the runtime; nothing can drive it deterministically.
 
-// ✓ General capabilities; production and simulation each implement them (§11.1).
+// ✓ General capabilities; production and simulation each implement them (§10.1).
 pub trait Clock:   Clone + Send + Sync + 'static { fn now(&self) -> Instant; /* sleep, timeout */ }
 pub trait Entropy: Send + Sync + 'static { fn next_u64(&self) -> u64; /* pick_index */ }
 pub trait Spawner: Send + Sync + 'static { fn launch(&self, task: BoxFuture<'static, ()>); }
@@ -113,7 +113,7 @@ fn spawn<A: Actor<System = Self>>(&self, actor: A) -> ActorRef<A>;
 
 Pull down complexity about *how* the module works. Leave up choices about *what* the
 caller wants. A local actor inherits an empty `register` default and never thinks about
-the wire (§7); a remote one overrides it; one spawn path serves both.
+the wire (§6); a remote one overrides it; one spawn path serves both.
 
 ## Define errors out of existence
 
@@ -124,13 +124,13 @@ otherwise mask it inside the module or handle many sites in one place.
 // ✗ If resolution could fail, every send site would branch on it.
 
 // ✓ Every ActorId is well-formed and locality-classifiable, so resolve is infallible:
-//   there is no failure case to handle (§3.2, §5).
+//   there is no failure case to handle (§3.2).
 fn resolve<A: Actor<System = Self>>(&self, id: ActorId) -> ActorRef<A>;
 ```
 
 This is design, not `unwrap()`. Keep `Result`/`CallError` for genuine transport failures;
 eliminate the fake ones. Keep the two kinds apart: an application failure is a *value*
-inside `M::Reply` (e.g. `Result<T, E>`), distinct from a transport `CallError` (§3.1, §8).
+inside `M::Reply` (e.g. `Result<T, E>`), distinct from a transport `CallError` (§3.1, §7).
 The type system then forces the caller to handle the real ones.
 
 ## Decide: together or apart
@@ -163,7 +163,7 @@ consistently. A name you cannot choose signals a muddled design.
 
 ```rust
 // ✗ spawn() for both raw tasks and actors blurs two distinct concepts.
-// ✓ launch() a raw future; spawn() an actor: one word per concept (§11.1, §3.2).
+// ✓ launch() a raw future; spawn() an actor: one word per concept (§10.1, §3.2).
 fn launch(&self, task: BoxFuture<'static, ()>);   // Spawner
 fn spawn<A: Actor>(&self, actor: A) -> ActorRef<A>;
 ```
@@ -176,7 +176,7 @@ consistency cuts cognitive load.
 
 ```rust
 // ✗ supervise(true, 5, false)
-// ✓ A named directive states intent (§9).
+// ✓ A named directive states intent (§8).
 SupervisionDirective::Restart {
     max: 5,
     within: Duration::from_secs(30),
@@ -193,7 +193,7 @@ costs before deciding: [docs/hardware-envelope.md](docs/hardware-envelope.md) st
 machine this tree targets and the arithmetic that follows, so a technique inherited from
 slower storage has to re-earn its complexity against the numbers rather than against
 habit. The local fast path is design, not micro-optimization: a local send enqueues by
-value and skips serialization entirely (§5), yet its observable result is identical to
+value and skips serialization entirely (§3.2), yet its observable result is identical to
 the remote path. The framework ships no macros of its own (§1), resisting the
 derive-everything trend.
 

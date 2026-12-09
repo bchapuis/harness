@@ -11,7 +11,7 @@ Six layers, each built only on the ones above it in this table.
 | Substrate | Actors: messages, references, the actor system, supervision, death watch, discovery, determinism | `actor-core`, `actor-serialization` | [actor](distributed-actor-spec.md) |
 | | The cluster: transport, membership, failure detection, consensus groups, authorization | `actor-cluster`, `actor-runtime` | [cluster](cluster-spec.md) |
 | | Cluster utilities: rendezvous placement, group routers, the cluster singleton | `actor-cluster` | [utilities](cluster-utilities-spec.md) |
-| | Deterministic simulation of every seam above | `actor-simulation` | [actor](distributed-actor-spec.md) §11 and [simulation-testing](simulation-testing.md) |
+| | Deterministic simulation of every seam above | `actor-simulation` | [actor](distributed-actor-spec.md) §10 and [simulation-testing](simulation-testing.md) |
 | Storage primitives | The framed, checksummed write-ahead log | `wal` | its crate docs |
 | | Format stamps and refusal by name | `compat` | [compatibility](compatibility-spec.md) |
 | Durable objects | Entities: the model, gates, activation, and lifecycle | `entity` | [entity](entity-spec.md) |
@@ -61,7 +61,7 @@ Four edges are worth knowing before changing one:
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through actor-cluster's consensus groups (`RaftConsensus`) and implements `EntitySystem` for `ClusterSystem` itself, so the quorum tier is tied to actor-cluster rather than to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent`, behind each crate's `testing` feature, so their test support can be reused by the crates above them.
 - **`machine-host` and `machine-proto` are shared** by machines and by the agent's microVM and container tiers: `machine-host` is the guest layer under both products, and `machine-proto` the wire to each product's guest agent, which the guest agents under `guest/` build against too.
-- **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for its `wire` module: the routes, bodies, and stream events the edge serves (edge §5), and no part of the cluster client.
+- **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for its `wire` module: the routes, bodies, and stream events the edge serves (edge §8), and no part of the cluster client.
 
 ## 3. Seams
 

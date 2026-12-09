@@ -18,7 +18,7 @@ use crate::session::KindId;
 use crate::session::content_digest;
 use crate::session::frame_field;
 
-/// The built-in delegation tool (§11.3): the one tool that runs in the loop,
+/// The built-in delegation tool (§9.3): the one tool that runs in the loop,
 /// not in the sandbox.
 pub const DELEGATE: &str = "delegate";
 
@@ -27,13 +27,13 @@ pub const DELEGATE: &str = "delegate";
 pub struct ToolDecl {
     pub name: String,
     pub description: String,
-    /// Shown to the model and never checked by the runtime (§5.2).
+    /// Shown to the model and never checked by the runtime (§5.1).
     pub input_schema: Value,
     pub tier: Tier,
     /// What resume does with the call when its outcome was never journaled
-    /// (§5.4).
+    /// (§5.3).
     pub on_orphan: OnOrphan,
-    /// `None` is the runtime default (§5.3).
+    /// `None` is the runtime default (§5.2).
     pub timeout: Option<Duration>,
 }
 
@@ -71,9 +71,9 @@ pub struct Kind {
     pub model: ModelParams,
     pub tools: ToolRegistry,
     pub sandbox: SandboxProfile,
-    /// The budget of a turn that states none (§9.1).
+    /// The budget of a turn that states none (§8.1).
     pub budget: Budget,
-    /// The delegation allowlist (§8.1). The model is offered `delegate` only
+    /// The delegation allowlist (§7). The model is offered `delegate` only
     /// when it is not empty.
     pub delegates: Vec<KindId>,
     pub entity: EntityConfig,

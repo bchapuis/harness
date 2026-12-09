@@ -1,4 +1,4 @@
-//! The cycle (spec §4, §5, §7). Everything here is activation state: journaling
+//! The cycle (spec §4, §5, §6). Everything here is activation state: journaling
 //! a claim would make the launch the durable fact, and a launch is exactly what
 //! a crash loses track of.
 
@@ -27,7 +27,7 @@ use crate::Workflow;
 use crate::WorkflowEvent;
 
 /// Four doublings from the base reach the cap, so a permanent failure stops
-/// holding the activation well inside an idle window (§4.4, §7).
+/// holding the activation well inside an idle window (§4.3, §6).
 const BASE: Duration = Duration::from_millis(500);
 const CAP: Duration = Duration::from_secs(8);
 
@@ -44,7 +44,7 @@ fn backoff(failures: u32, jitter: u64) -> Option<Duration> {
     (base < CAP).then(|| base + Duration::from_nanos(jitter % (base / 2).as_nanos() as u64))
 }
 
-/// Where an activation stands with its orphan set (§5.3).
+/// Where an activation stands with its orphan set (§5).
 enum Phase<K> {
     Fresh,
     /// The `Interrupt` members, classified at the first sight of committed
@@ -63,7 +63,7 @@ struct Scope<K> {
     quiescent: bool,
     /// `Settled` events for records not yet committed, released by the tick
     /// that follows the commit: an append that fails steps the activation
-    /// down and takes them with it (§10).
+    /// down and takes them with it (§9.2).
     staged: Vec<WorkflowEvent>,
 }
 
@@ -112,13 +112,13 @@ impl<D: Workflow> Engine<D> {
         self.scope.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Start empty and queue the first tick, which is all of resume (§5.3).
+    /// Start empty and queue the first tick, which is all of resume (§5).
     pub fn on_activate(&self, ctx: &HookCtx<D>) {
         *self.lock() = Scope::new();
         tell(ctx, Tick);
     }
 
-    /// Whether the activation may hibernate (§7). A consumer may conjoin its
+    /// Whether the activation may hibernate (§6). A consumer may conjoin its
     /// own condition, never widen it.
     pub fn quiescent(&self) -> bool {
         self.lock().quiescent
@@ -219,7 +219,7 @@ impl<D: Workflow> Engine<D> {
     }
 
     /// Discard a straggler, or fold the outcome through the consumer's settle
-    /// and re-enter the cycle (§5.1, §5.4): the body of the consumer's
+    /// and re-enter the cycle (§5): the body of the consumer's
     /// [`Settled`] handler.
     pub async fn settled(
         &self,

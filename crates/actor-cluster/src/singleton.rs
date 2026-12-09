@@ -1,4 +1,4 @@
-//! The cluster singleton (utilities §4.2). Each hosting node runs a manager that
+//! The cluster singleton (utilities §5). Each hosting node runs a manager that
 //! activates the instance while its own view names it anchor, the placement
 //! owner of the name, and stops it with the stop message once it does not. The
 //! anchor is a function of the local view alone, so two nodes can both host

@@ -1,4 +1,4 @@
-//! Conformance: lifecycle hooks, `Ctx`, and resolution (spec §3.2, §4, §5).
+//! Conformance: lifecycle hooks, `Ctx`, and resolution (spec §3.2, §4, §3.2).
 //! Also folds in the local lifecycle ordering cases from actor.rs (spec §4).
 
 mod support;
@@ -223,7 +223,7 @@ fn ctx_this_is_a_usable_self_reference() {
     assert_eq!(touches, Ok(1));
 }
 
-// --- §5: resolution ---------------------------------------------------------
+// --- §3.2: resolution ---------------------------------------------------------
 
 #[test]
 fn resolve_a_live_local_id_yields_a_working_ref() {

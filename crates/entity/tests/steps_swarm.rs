@@ -261,7 +261,7 @@ fn the_steps_swarm_observes_a_memo_something_tried_to_overwrite() {
     );
 }
 
-/// Byte-identical replay (actor §11 #1), which also keeps the launch ordinals
+/// Byte-identical replay (actor §10 #1), which also keeps the launch ordinals
 /// a function of the seed.
 #[test]
 fn the_steps_swarm_replays_identically() {

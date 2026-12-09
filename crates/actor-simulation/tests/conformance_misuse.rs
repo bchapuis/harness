@@ -32,7 +32,7 @@ use support::Stop;
 
 type Log = Arc<Mutex<Vec<i64>>>;
 
-// --- §10 #11: watching the same target twice still yields exactly one signal --
+// --- §9 #11: watching the same target twice still yields exactly one signal --
 
 struct DoubleWatcher<S: ActorSystem> {
     target: ActorRef<Greeter<S>>,
@@ -73,7 +73,7 @@ fn watching_twice_still_yields_one_terminated() {
     assert_eq!(*log.lock().unwrap(), vec![-1]);
 }
 
-// --- §10: `unwatch` of a target never watched is a harmless no-op ------------
+// --- §9: `unwatch` of a target never watched is a harmless no-op ------------
 
 #[derive(Serialize, Deserialize)]
 struct Ping;
@@ -162,7 +162,7 @@ fn repeated_stop_resigns_exactly_once() {
     assert_eq!(resigns, 1);
 }
 
-// --- §6: a zero-capacity mailbox is rejected ---------------------------------
+// --- §5: a zero-capacity mailbox is rejected ---------------------------------
 
 #[test]
 #[should_panic(expected = "positive")]

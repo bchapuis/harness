@@ -16,7 +16,7 @@
 //!   The daemon performs the mount, so this crate reads nothing by that path
 //!   (S1).
 //! - A container gone while the workspace survives is single-tier loss
-//!   (sandbox §6.1): the call fails, the slot is forgotten, and the next call
+//!   (sandbox §6): the call fails, the slot is forgotten, and the next call
 //!   provisions again under the acquisition already journaled. `machine_host`
 //!   tells that case from a failed command by the daemon's own error, which a
 //!   command cannot forge.
@@ -67,7 +67,7 @@ pub(crate) enum Realization {
 /// `shell`, as `realization` declares it. The descriptions differ on purpose:
 /// the microVM's synchronization is visible to the model, and the kind digest
 /// then keeps nodes of different realizations from agreeing. A command is not
-/// idempotent, so an orphaned call is interrupted (agent §5.4).
+/// idempotent, so an orphaned call is interrupted (agent §5.3).
 pub(crate) fn shell_tool(realization: &Realization) -> ToolDecl {
     let description = match realization {
         Realization::Container(_) => {
@@ -99,7 +99,7 @@ pub(crate) fn shell_tool(realization: &Realization) -> ToolDecl {
 }
 
 /// One session's native tier. The container or microVM is provisioned on the
-/// first call (sandbox §4.3) and removed on release (S5).
+/// first call (sandbox §4.2) and removed on release (S5).
 pub(crate) enum Native {
     /// Every call fails with this reason, and nothing is ever provisioned.
     Unconfigured(&'static str),

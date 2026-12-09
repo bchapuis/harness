@@ -22,7 +22,7 @@ impl FakeGuest {
         let sock = sock_dir.path().join("v.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
         let guest_dir = workspace.path().to_path_buf();
-        // The thread stands in for a whole VM, which actor §11's ban on OS
+        // The thread stands in for a whole VM, which actor §10's ban on OS
         // threads does not cover.
         #[allow(clippy::disallowed_methods)]
         std::thread::spawn(move || {

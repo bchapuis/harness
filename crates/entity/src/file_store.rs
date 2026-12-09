@@ -1,4 +1,4 @@
-//! The file-backed [`EntityStore`] (storage §5, §3.2, §9), durable across a restart.
+//! The file-backed [`EntityStore`] (storage §5.1, §3.2, §8), durable across a restart.
 //!
 //! A node's store directory holds:
 //!
@@ -11,10 +11,10 @@
 //! - `manifest`: the append-only `(shard, entity) → id` map, held whole and never
 //!   compacted; revisit past about a million entities per node. Ids outlive their
 //!   entities, so presence is the files' to answer.
-//! - `fences/<shard>` and `seals/<shard>`: the shard's fence (storage §6) and append
-//!   bound (storage §8), loaded on open. An unreadable one fails `open`: read as
+//! - `fences/<shard>` and `seals/<shard>`: the shard's fence (storage §5) and append
+//!   bound (storage §7), loaded on open. An unreadable one fails `open`: read as
 //!   absent, it would silently withdraw **E1** or **E15**.
-//! - `blobs/<id>/<blob hex>`: the entity's blob area (storage §10).
+//! - `blobs/<id>/<blob hex>`: the entity's blob area (storage §9).
 //!
 //! An I/O error after open poisons the store, store-wide and for good: every later
 //! call refuses with `Failed`, so the node drops out of its quorums instead of
@@ -63,7 +63,7 @@ const DEFAULT_SEGMENT_CAPACITY: usize = 65536;
 
 /// The two logs' record formats. `postcard` cannot skip an unknown field or variant,
 /// and recovery would truncate an undecodable frame as a torn tail, so any change to
-/// either type is a version bump (compatibility §3.3).
+/// either type is a version bump (compatibility §3.2).
 const MANIFEST_RECORDS: compat::Format = compat::Format::new("entity.store.manifest", 1);
 const SEGMENT_RECORDS: compat::Format = compat::Format::new("entity.store.segment", 1);
 
@@ -432,7 +432,7 @@ fn admit_store_stamp(dir: &Path, codec: &str) -> io::Result<()> {
     if body.codec != codec {
         return Err(invalid(format!(
             "entity store at {}: written with codec '{}', but this node runs \
-             '{codec}': an entity's event payloads are codec-encoded (§4.1), so \
+             '{codec}': an entity's event payloads are codec-encoded (§4), so \
              every record here would fail to decode. This is a configuration \
              change, not a corrupt store: run this node with '{}', or point it \
              at a different directory.",
@@ -523,7 +523,7 @@ impl WriteGuard for FileEntityStore {
         }
         if term > fence {
             // File first: a bump held only in memory is forgotten on restart, and
-            // this replica would then accept a term it had refused (storage §6).
+            // this replica would then accept a term it had refused (storage §5).
             let path = self.dir.join("fences").join(shard.index.to_string());
             if let Err(err) = FENCE.write(&path, term.value()) {
                 self.fail(format!(
@@ -1442,7 +1442,7 @@ mod tests {
     }
 
     /// The fence is keyed by shard *index*, but a shard is `(entity_type, index)` and
-    /// each pair is its own leader-election group with its own term (storage §4.2). A factory
+    /// each pair is its own leader-election group with its own term (storage §4). A factory
     /// that handed both types one store would let the type that elects more often push
     /// `fences/<index>` past the other's term, and the quieter type's appends and
     /// recovery reads are then refused for good: its entities stop activating at all.
@@ -1495,7 +1495,7 @@ mod tests {
 
     #[test]
     fn prepare_creates_and_locks_the_segment_of_an_unseen_entity() {
-        // The fencing race (storage §6): prepare's promise and its returned (empty) view must
+        // The fencing race (storage §5): prepare's promise and its returned (empty) view must
         // be atomic against a concurrent first append, which requires taking (and so
         // creating) the entity's segment. Without it, a term-1 first append could be
         // stored and acked after a term-2 prepare returned empty.
@@ -1530,7 +1530,7 @@ mod tests {
     }
 
     #[test]
-    // OS threads, not `Spawner::launch` (actor §11): this races the store's *synchronous*
+    // OS threads, not `Spawner::launch` (actor §10): this races the store's *synchronous*
     // lock discipline itself, which an async task cannot exercise; both calls must
     // genuinely contend on the segment and fence mutexes from separate threads.
     #[allow(clippy::disallowed_methods)]
@@ -1948,7 +1948,7 @@ mod tests {
             "a previously served entity is refused too: the volume is the unit"
         );
         // The promise, not just the view: a replica that cannot durably record the
-        // term it promised could accept a lower one after a restart (storage §6, E14).
+        // term it promised could accept a lower one after a restart (storage §5, E14).
         assert_eq!(
             store.prepare(shard(0), &entity, Term::new(2)),
             ReadOutcome::Failed,
@@ -1960,7 +1960,7 @@ mod tests {
             "a blob copy it cannot store must not count toward a quorum"
         );
         // The unfenced reads refuse too: served empty, the entity would read as one
-        // with no history (storage §11).
+        // with no history (storage §10).
         assert_eq!(store.read(shard(0), &entity), Err(StoreFailed));
         assert_eq!(store.head(shard(0), &entity), Err(StoreFailed));
         assert_eq!(store.snapshot(shard(0), &entity), Err(StoreFailed));

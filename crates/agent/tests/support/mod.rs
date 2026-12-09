@@ -69,7 +69,7 @@ pub use agent::testing::agent_invariants;
 // -- running ------------------------------------------------------------------
 
 /// Run `body` on one simulated node under `seed` and return its output. The
-/// A-checkers (§12) watch every event until the run quiesces.
+/// A-checkers (§10) watch every event until the run quiesces.
 pub fn scenario<T, F>(seed: u64, body: impl FnOnce(SimSystem) -> F + Send + 'static) -> T
 where
     F: Future<Output = T> + Send + 'static,
@@ -115,7 +115,7 @@ pub fn node(sim: &Simulation) -> (SimSystem, Recorder) {
     (system, recorder)
 }
 
-/// Hold a recorded stream to the A-checkers (§12).
+/// Hold a recorded stream to the A-checkers (§10).
 pub fn check(events: Vec<Event>) {
     let checker = Checker::new(agent_invariants());
     for event in events {
@@ -169,7 +169,7 @@ pub fn turn(id: &str, content: &str) -> Turn {
 // -- kinds --------------------------------------------------------------------
 
 /// Short enough that a run's tail hibernates the session and releases its
-/// sandbox (§7.1, A7).
+/// sandbox (§4.4, A7).
 pub const BRISK: Duration = Duration::from_secs(1);
 
 /// The entity's default: a session stays active between a test's turns and
@@ -474,10 +474,10 @@ impl Sandbox for ScriptedSandboxes {
     }
 }
 
-// -- reading the journal (§10.2) ----------------------------------------------
+// -- reading the journal (§3.4) ----------------------------------------------
 
 /// A session's journal, read through the client view's tail. Its sequence
-/// numbers are journal slots (§10.2), so they ascend.
+/// numbers are journal slots (§3.4), so they ascend.
 pub async fn journal<S: EntitySystem>(session: &SessionRef<S>) -> Vec<RecordBody> {
     let page = session.tail(Seq::ZERO, agent::TAIL_PAGE).await;
     let events = page.expect("tail").events;
@@ -489,7 +489,7 @@ pub async fn journal<S: EntitySystem>(session: &SessionRef<S>) -> Vec<RecordBody
     events.into_iter().map(|(_, record)| record.body).collect()
 }
 
-/// One short label per record, for asserting order (§4.3).
+/// One short label per record, for asserting order (§4.2).
 pub fn shape(records: &[RecordBody]) -> Vec<&'static str> {
     let label = |body: &RecordBody| match body {
         RecordBody::SessionCreated { .. } => "created",
@@ -540,7 +540,7 @@ pub fn outcomes(records: &[RecordBody]) -> BTreeMap<String, Result<Value, ToolEr
 }
 
 /// The first delegation a journal records: the child's kind and session, and
-/// the budget carved for it (§8.1).
+/// the budget carved for it (§7).
 pub fn child_run(records: &[RecordBody]) -> (KindId, SessionId, Budget) {
     let child = |body: &RecordBody| match body {
         RecordBody::ChildRun {
@@ -557,15 +557,15 @@ pub fn child_run(records: &[RecordBody]) -> (KindId, SessionId, Budget) {
         .expect("a journaled ChildRun")
 }
 
-// -- the A catalogue (§12) ----------------------------------------------------
+// -- the A catalogue (§10) ----------------------------------------------------
 
-/// The Rust copy of agent spec §12, held equal to the spec's table and to the
+/// The Rust copy of agent spec §10, held equal to the spec's table and to the
 /// checkers' declared coverage by `conformance_catalogue.rs`. `SimTest` names
 /// files relative to `crates/`.
 pub const A_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
-        spec: "agent §4.1, §7.3",
+        spec: "agent §4.1, §4.4",
         property: "Deterministic fold and resume: state is a pure fold of the journal; a session resumed from any committed prefix behaves identically to one that never stopped, given the same subsequent outcomes",
         verify: &[Verify::SimTest(
             "agent/tests/conformance_resume.rs, agent/tests/agent_swarm.rs",
@@ -573,7 +573,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 2,
-        spec: "agent §4.2, §7.3, §9",
+        spec: "agent §4.2, §4.4, §8",
         property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and a caller re-contacts the session, no run remains pending past its budget's bound",
         verify: &[
             Verify::Checker("agent-run-discipline"),
@@ -582,8 +582,8 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 3,
-        spec: "agent §9.1",
-        property: "Budget bound: no model call after exhaustion; output spend never exceeds the remainder at call time; own spend plus carve-outs never exceeds the budget at every tree level",
+        spec: "agent §8.1",
+        property: "Budget bound: no model call after exhaustion; output spend never exceeds the remainder at call time; own spend plus carve-outs exceeds the budget by at most one model call's input at every tree level",
         verify: &[
             Verify::Checker("agent-run-discipline"),
             Verify::SimTest("agent/tests/conformance_budget.rs"),
@@ -591,7 +591,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 4,
-        spec: "agent §9.2",
+        spec: "agent §8.2",
         property: "Cancellation: after a cancel is journaled, the run and (once faults cease) every descendant run end Cancelled in bounded logical time, issuing no further model calls",
         verify: &[
             Verify::Checker("agent-run-discipline"),
@@ -600,7 +600,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 5,
-        spec: "agent §7.1, §7.3",
+        spec: "agent §4.4",
         property: "Single autonomous activation: per-node activations never overlap; a converged healed cluster runs at most one activation per session; an addressed session activates within bounded logical time of contact",
         verify: &[
             Verify::Checker("agent-event-grammar"),
@@ -609,7 +609,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 6,
-        spec: "agent §7.2",
+        spec: "agent §4.3",
         property: "Idempotent submission: a re-submitted TurnId never starts a second run; it returns the recorded outcome or attaches to the live run",
         verify: &[
             Verify::Checker("agent-run-discipline"),
@@ -618,7 +618,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 7,
-        spec: "agent §3.3, §5.4",
+        spec: "agent §3.3, §5.3",
         property: "Effect containment: at most one live sandbox per activation, released on deactivation; sandboxed calls execute in their activation's sandbox; loss surfaces in the journal, never as silent corruption",
         verify: &[
             Verify::Checker("agent-event-grammar"),

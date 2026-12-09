@@ -1,4 +1,4 @@
-//! Shard split and merge on a three-node cluster (storage §8, **E15**): an
+//! Shard split and merge on a three-node cluster (storage §7, **E15**): an
 //! entity is writable in exactly one shard at any time, and moving a key range
 //! loses or duplicates no write, through the public API and under faults.
 
@@ -45,7 +45,7 @@ use support::cluster::secs;
 use support::counter_client;
 use support::drive;
 
-/// Stores bulk bytes in its blob area (storage §10), which must move with it.
+/// Stores bulk bytes in its blob area (storage §9), which must move with it.
 #[derive(Default)]
 struct BlobEntity;
 
@@ -369,7 +369,7 @@ fn a_crashed_parent_leader_re_drives_the_split() {
 
 #[test]
 fn the_size_trigger_splits_a_shard_and_its_blobs_move() {
-    // storage §8, §10: sixteen 512-byte blobs put the shard past a 5 KB target, so
+    // storage §7, §9: sixteen 512-byte blobs put the shard past a 5 KB target, so
     // its leader splits it unasked; each half then sits under the target, so the
     // split does not cascade. Every blob area moves with its entity and reads back
     // verified.

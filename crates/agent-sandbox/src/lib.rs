@@ -5,7 +5,7 @@
 //! `tests/conformance_catalogue.rs`.
 //!
 //! What it offers, each tier provisioned on the first call that carries it
-//! (sandbox §4.3):
+//! (sandbox §4.2):
 //!
 //! - `Workspace`: the typed file tools, over a `cap-std` handle that cannot
 //!   name a path outside the workspace (S1).
@@ -18,7 +18,7 @@
 //!   egress is refused at [`open`](SandboxProvider::open).
 //!
 //! [`TieredSandboxes::tools`] publishes exactly the tools the provider can
-//! execute as configured (sandbox §3.2).
+//! execute as configured (sandbox §3.1).
 //!
 //! `Workspace` and `Compute` calls run to completion inside one poll of the
 //! returned future. A file tool is small and capped. A guest is bounded by
@@ -118,7 +118,7 @@ impl TieredSandboxes {
 
 impl SandboxProvider for TieredSandboxes {
     /// Refuses a profile that grants egress or whose cap holds `Network`:
-    /// `Native` carries `Network`'s grants (sandbox §4.2), neither native
+    /// `Native` carries `Network`'s grants (sandbox §4.1), neither native
     /// realization has a network path, and a grant is honored or refused,
     /// never withheld (sandbox §3.1). The refusal does not depend on which
     /// tiers the build or the provider has.
@@ -218,11 +218,11 @@ impl Sandbox for TieredSandbox {
                 }
             };
             // A vanished workspace is environment loss, whatever the call
-            // returned (sandbox §6.2): the handle keeps a deleted directory
+            // returned (sandbox §6): the handle keeps a deleted directory
             // open, so a call can succeed against it with nowhere durable
             // for its effects. Only a stat of the path sees the deletion. A
             // lost container or VM over a live workspace stays an ordinary
-            // error (sandbox §6.1).
+            // error (sandbox §6).
             match (std::fs::metadata(&tiers.path), result) {
                 (Ok(_), result) => result,
                 (Err(stat), Ok(_)) => Err(ToolError::EnvironmentLost(format!(

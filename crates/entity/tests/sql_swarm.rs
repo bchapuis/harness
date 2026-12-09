@@ -1,5 +1,5 @@
 //! The SQL facet under the cluster fault swarm and the single-node sweep (spec
-//! facets §5.3, entity §10; V&V checklist #4, #5, #7, #8): failover
+//! facets §5.3, entity §1.2; V&V checklist #4, #5, #7, #8): failover
 //! rematerializes the database from the composite-snapshot manifest plus the
 //! committed WAL-frame records, and checkpoints run while frames drop and
 //! duplicate.
@@ -213,7 +213,7 @@ impl ClusterWorkload for SqlAccountSwarm {
     }
 
     /// The entity layer hosts its shard map on the leader-based control plane
-    /// (storage §7).
+    /// (storage §6).
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
     }

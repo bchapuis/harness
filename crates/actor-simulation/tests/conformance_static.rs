@@ -77,7 +77,7 @@ fn static_mode_runs_no_failure_detector() {
 fn a_send_to_a_crashed_node_fails_without_changing_membership() {
     // Failure surfaces to the caller as a `CallError`, and the call still
     // completes (never hangs), but membership is untouched: nothing downs B
-    // (spec §8.2, cluster §5.4).
+    // (spec §7, cluster §5.4).
     let sim = Simulation::new(2);
     let net = SimNetwork::new(&sim);
     let a = net.join(A);

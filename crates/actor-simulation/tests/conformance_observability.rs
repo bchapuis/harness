@@ -39,7 +39,7 @@ impl Message for Stop {
     const MANIFEST: Manifest = Manifest::new("obs.Stop");
 }
 
-// --- §9 / §3.6: supervision decisions are emitted --------------------------
+// --- §8 / §3.6: supervision decisions are emitted --------------------------
 
 struct Restartable;
 impl Actor for Restartable {
@@ -107,7 +107,7 @@ fn default_stop_emits_a_supervised_stop_decision() {
     );
 }
 
-// --- §10 / §3.6: Terminated deliveries are emitted ----------------------------
+// --- §9 / §3.6: Terminated deliveries are emitted ----------------------------
 
 struct Target;
 impl Actor for Target {

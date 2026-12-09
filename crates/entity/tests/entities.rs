@@ -1,4 +1,4 @@
-//! Single-node entity scenarios on the `Local` tier (entity §10): the
+//! Single-node entity scenarios on the `Local` tier (entity §1.2): the
 //! hibernation round trip (E12), the non-activating read, the hooks of the
 //! lifecycle, and both halves of E4.
 
@@ -346,7 +346,7 @@ fn a_gateway_read_leaves_a_hibernated_entity_asleep() {
     );
 }
 
-/// §7, storage §9: a page reports its compaction base rather than a silent gap.
+/// §7, storage §8: a page reports its compaction base rather than a silent gap.
 #[test]
 fn a_compacted_entity_reports_its_base_instead_of_a_silent_gap() {
     let (sim, _, system) = local(13);
@@ -395,7 +395,7 @@ fn can_hibernate_vetoes_idle_hibernation() {
     assert_eq!(count(&recorder, deactivated), 0);
 }
 
-/// §4.1: a failed `on_activate` fails the command that triggered it, and leaves
+/// §4: a failed `on_activate` fails the command that triggered it, and leaves
 /// no `Activated` to break the E6 counts.
 #[test]
 fn a_failed_on_activate_fails_the_triggering_command() {
@@ -436,7 +436,7 @@ enum Ledger {
     Withdrew(u64),
 }
 
-/// An application error: lives inside `M::Reply`, never in `EntityError` (§4.2).
+/// An application error: lives inside `M::Reply`, never in `EntityError` (§4).
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Overdraft;
 
@@ -528,7 +528,7 @@ fn account_entity_end_to_end() {
     });
 }
 
-/// §5.4: the first call caches the host; once it hibernates (§8) the stale
+/// §5.2: the first call caches the host; once it hibernates (§8) the stale
 /// handle dead-letters and the command is re-issued through a fresh activation.
 #[test]
 fn cached_host_is_reused_and_self_heals_after_hibernation() {

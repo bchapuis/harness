@@ -236,7 +236,7 @@ fn the_cluster_elects_a_new_leader_when_the_leader_crashes() {
 #[test]
 fn downing_is_a_quorum_committed_entry_and_runs_the_cascade() {
     // Spec cluster §5.4.3 item 4: the detector confirms `unreachable`, the leader
-    // commits `down` under the policy, and the cascade (spec cluster §7) follows;
+    // commits `down` under the policy, and the cascade (spec cluster §5.5) follows;
     // watchers get `NodeDown`, calls fail `Unreachable`, the node never returns.
     let sim = Simulation::new(5);
     let net = leader_net(&sim, DowningPolicy::Timeout(Duration::from_millis(400)));
@@ -471,7 +471,7 @@ fn a_graceful_leave_is_committed_at_the_departing_nodes_request() {
 
 #[test]
 fn a_voter_removed_during_a_partition_commits_consistently() {
-    // cluster §5.4.3 item 2 + §13 #22: voter-set changes are committed configuration
+    // cluster §5.4.3 item 2 + §12 #22: voter-set changes are committed configuration
     // entries. The dangerous, previously-untested case is a *reconfiguration that
     // races a partition*: a voter removed while it is isolated. The majority
     // commits the change over the old config's quorum; the isolated minority can
@@ -579,13 +579,13 @@ fn a_voter_removed_during_a_partition_commits_consistently() {
 
 #[test]
 fn a_leader_that_cannot_send_is_deposed_when_it_hears_the_new_term() {
-    // cluster §7 / #22: leadership is a quorum fact, not a clock fact; "a paused leader
+    // cluster §5.4.3 / #22: leadership is a quorum fact, not a clock fact; "a paused leader
     // that wakes is already deposed and cannot commit." The sharp, one-way case
     // symmetric partition cannot express: block only the leader's OUTBOUND traffic.
     // Its followers, hearing no heartbeats, elect a new leader at a higher term;
     // that leader's heartbeats still reach the old one (inbound is open), so the old
     // leader learns it is deposed and steps down WITHOUT any heal: already deposed
-    // the moment it hears the newer term, exactly the cluster §7 property. A new control
+    // the moment it hears the newer term, exactly the cluster §5.4.3 property. A new control
     // change commits through the new leader; the old leader contributed nothing.
     let sim = Simulation::new(31);
     let net = leader_net(&sim, DowningPolicy::Conservative);
@@ -618,12 +618,12 @@ fn a_leader_that_cannot_send_is_deposed_when_it_hears_the_new_term() {
         "a new leader was elected on the reachable side"
     );
 
-    // The crux (cluster §7): the old leader, still partitioned for sending, has ALREADY
+    // The crux (cluster §5.4.3): the old leader, still partitioned for sending, has ALREADY
     // stepped down; it heard the newer term on its open inbound link, with no heal.
     assert_ne!(
         old_sys.leader(),
         Some(old_leader),
-        "the deposed leader stepped down on hearing the new term, without a heal (cluster §7)",
+        "the deposed leader stepped down on hearing the new term, without a heal (cluster §5.4.3)",
     );
 
     // The cluster commits through the new leader while the old one is still one-way
@@ -735,11 +735,11 @@ fn a_send_only_leader_is_a_zombie_that_stalls_the_control_plane() {
     );
 }
 
-// --- A frozen (paused) leader: GC-stall / VM-freeze (spec cluster §7, actor §13) ---------
+// --- A frozen (paused) leader: GC-stall / VM-freeze (spec cluster §5.4.3, actor §12) ---------
 
 #[test]
 fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
-    // cluster §7: "a paused leader that wakes is already deposed and cannot commit,
+    // cluster §5.4.3: "a paused leader that wakes is already deposed and cannot commit,
     // regardless of clock skew, and no separate token is needed"; leadership is a
     // quorum fact, not a clock fact. This exercises a *true execution freeze* via
     // `SimNetwork::pause` (a GC stall / VM freeze): the leader's tasks and timers
@@ -811,7 +811,7 @@ fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
     );
 
     // Resume the old leader: it drains its backlog, hears the newer term, and steps
-    // down cleanly; already deposed the moment it wakes (cluster §7).
+    // down cleanly; already deposed the moment it wakes (cluster §5.4.3).
     net.resume(old_leader);
     sim.run_for(Duration::from_secs(4));
 
@@ -819,14 +819,14 @@ fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
     assert_eq!(
         old_sys.leader(),
         Some(new_leader),
-        "the woken leader accepted the newer term and is a follower: already deposed (cluster §7)",
+        "the woken leader accepted the newer term and is a follower: already deposed (cluster §5.4.3)",
     );
     // The clean part the freeze guarantees: the wakeup forced NO re-election, because
     // the frozen leader never climbed its term. The new leader kept leading.
     assert_eq!(
         surv.leader(),
         Some(new_leader),
-        "the stale wakeup did not disrupt the new leader (no clock-based fencing needed, cluster §7)",
+        "the stale wakeup did not disrupt the new leader (no clock-based fencing needed, cluster §5.4.3)",
     );
     assert_eq!(
         b.leader(),
@@ -841,7 +841,7 @@ fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
     assert_eq!(
         max_term(&recorder),
         term_after_election,
-        "the woken leader forced no re-election: a clean step-down on rejoin (cluster §7)",
+        "the woken leader forced no re-election: a clean step-down on rejoin (cluster §5.4.3)",
     );
 }
 

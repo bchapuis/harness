@@ -85,7 +85,7 @@ impl std::fmt::Display for Path {
 /// An actor's cluster-wide identity (spec §3.2).
 ///
 /// The `node` classifies the actor as local or remote with no round trip
-/// (spec §5). The `path` comes from a counter its node never reuses. The
+/// (spec §3.2). The `path` comes from a counter its node never reuses. The
 /// `incarnation` is that of the process that issued the id, so an id from
 /// before a restart never reaches the actor now at the same path.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]

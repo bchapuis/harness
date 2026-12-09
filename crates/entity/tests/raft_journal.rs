@@ -1,7 +1,7 @@
-//! A full-cluster cold restart on the `Quorum` tier (entity §10, E14).
+//! A full-cluster cold restart on the `Quorum` tier (entity §1.2, E14).
 //!
 //! An entity's records live in each replica's `EntityStore`, not in a Raft log
-//! (storage §5), so surviving a restart of every replica at once needs a store
+//! (storage §5.1), so surviving a restart of every replica at once needs a store
 //! that outlives it (storage §3.2). Each entity then recovers its committed head
 //! from a quorum of the reloaded stores.
 
@@ -36,7 +36,7 @@ use support::drive;
 
 /// In-memory stores that a restarted node gets back, one per entity type and
 /// node: a shard index names a different group under each type, so its fence
-/// cannot be shared (storage §4.2).
+/// cannot be shared (storage §4).
 fn durable_stores() -> EntityStoreFactory {
     type Stores = Mutex<HashMap<(String, NodeId), Arc<MemoryEntityStore>>>;
     let stores: Arc<Stores> = Arc::default();
@@ -133,7 +133,7 @@ fn committed_writes_survive_a_full_cluster_cold_restart_with_a_file_store() {
 
 #[test]
 fn a_compacted_entity_survives_a_full_cluster_cold_restart() {
-    // storage §9: with snapshots, recovery reloads each replica's snapshot plus its
+    // storage §8: with snapshots, recovery reloads each replica's snapshot plus its
     // tail, with no peer left to install a snapshot from.
     let sim = Simulation::new(2);
     let stores = durable_stores();

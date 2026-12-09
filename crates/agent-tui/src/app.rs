@@ -33,7 +33,7 @@ pub struct App {
     gateway: Gateway,
     updates: Sender<Update>,
     /// The open session. It is always in `sessions`: the gateway lists a
-    /// session only once its first prompt has recorded it (edge §4.7).
+    /// session only once its first prompt has recorded it (edge §7).
     pub session: String,
     pub sessions: Vec<String>,
     pub input: String,
@@ -172,7 +172,7 @@ impl App {
             return;
         }
         self.input.clear();
-        // A turn id is the run's idempotency key (agent §7.2), so a new prompt
+        // A turn id is the run's idempotency key (agent §4.3), so a new prompt
         // needs one no earlier run of the session holds. The process id sets
         // this process apart from earlier ones: the tree's lints keep the wall
         // clock out of reach.

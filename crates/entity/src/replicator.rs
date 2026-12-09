@@ -1,4 +1,4 @@
-//! The `Quorum` tier's journal (spec storage §5, §6): one [`QuorumReplicator`] per
+//! The `Quorum` tier's journal (spec storage §5.1, §5): one [`QuorumReplicator`] per
 //! shard appends each entity's records to a quorum of the shard's replicas, fenced
 //! by the shard term, and a new leader recovers each entity's head by read-repair
 //! before it serves the entity (**E14**). The `Local` tier needs none of this.
@@ -89,7 +89,7 @@ pub struct Deadlines {
 }
 
 /// The quorum domain of one operation: a majority of `current`, and of `target`
-/// too while a migration is in flight (storage §7).
+/// too while a migration is in flight (storage §6).
 struct ReplicaSets {
     current: Vec<NodeId>,
     target: Option<Vec<NodeId>>,
@@ -107,7 +107,7 @@ impl ReplicaSets {
     }
 }
 
-/// One shard's committed allocation (storage §7, §8). The shard map's apply loop
+/// One shard's committed allocation (storage §6, §7). The shard map's apply loop
 /// writes it in commit order and the replicator reads it once per operation, so a
 /// committed change reaches every in-flight journal with no second copy.
 #[derive(Clone)]
@@ -117,7 +117,7 @@ pub(crate) struct Allocation {
     pub(crate) in_flight: InFlight,
 }
 
-/// The one operation in flight on a shard (storage §8).
+/// The one operation in flight on a shard (storage §7).
 #[derive(Clone)]
 pub(crate) enum InFlight {
     Idle,
@@ -192,7 +192,7 @@ impl Allocation {
 
     /// Whether the shard takes appends for an entity at `hash`. A split or merge
     /// freezes the moving range here, as a fast path: the replicas' durable append
-    /// bound is the barrier (storage §8).
+    /// bound is the barrier (storage §7).
     fn accepts(&self, hash: u64) -> bool {
         let frozen_from = match self.in_flight {
             InFlight::Splitting(plan) => Some(plan.boundary),
@@ -251,17 +251,17 @@ enum QuorumOutcome {
     Committed,
     Fenced,
     Stale,
-    /// A replica's append bound refused the key (storage §8).
+    /// A replica's append bound refused the key (storage §7).
     Sealed,
     Unavailable,
 }
 
-/// One shard's `Quorum` journal (spec storage §5, §6). The leader is itself a
+/// One shard's `Quorum` journal (spec storage §5.1, §5). The leader is itself a
 /// replica, so it writes its own [`NodeStore`] and asks the others over the
 /// [`ReplicaTransport`].
 pub(crate) struct QuorumReplicator<R: RaftConsensus> {
     /// The shard's leader-election group: who may write, and the term that
-    /// fences every append (storage §6). `shardmap` reconfigures it; this
+    /// fences every append (storage §5). `shardmap` reconfigures it; this
     /// only reads it.
     consensus: R,
     group: GroupId,
@@ -328,7 +328,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 
     /// Append `events` after `after` on a quorum, under the shard term (spec
-    /// storage §5). A record's identity is its slot, so an append that times out
+    /// storage §5.1). A record's identity is its slot, so an append that times out
     /// and lands later is applied once, with no dedup token.
     pub(crate) async fn append(
         &self,
@@ -340,7 +340,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             return self.not_leader();
         };
         // A key this shard no longer owns, or one frozen mid-split, is refused before
-        // any store attempt, so the command provably never ran (storage §8).
+        // any store attempt, so the command provably never ran (storage §7).
         let sets = {
             let allocation = self.allocation.lock().expect("shard allocation poisoned");
             let hash = crate::system::name_hash(entity.entity_type(), entity.key());
@@ -380,7 +380,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         } else {
             // Roll back the local copy, so a recovery short of a quorum never folds an
             // uncommitted record. Bounded by our term: a newer leader's records above
-            // `after` survive (storage §5, **E14**). Awaited, so a retry cannot race it.
+            // `after` survive (storage §5.1, **E14**). Awaited, so a retry cannot race it.
             self.local.truncate(self.shard, entity, after, term).await;
         }
         match outcome {
@@ -400,7 +400,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         }
     }
 
-    /// Recover an entity's head by read-repair (spec storage §6.2, **E14**):
+    /// Recover an entity's head by read-repair (spec storage §5.2, **E14**):
     /// fence-read a quorum, keep the highest-term record per slot, and write the
     /// merged tail back under this term, leaving it in the local store for `load`.
     /// Short of a confirmed quorum it serves the merged replies without write-back,
@@ -442,7 +442,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 .await;
         }
         // Skipped on a stable re-activation, but never during a migration: the
-        // write-back is how a target replica receives the records (storage §7).
+        // write-back is how a target replica receives the records (storage §6).
         let changed = any_below || local_head.value() < head.value() || sets.target.is_some();
         if !confirmed || head.value() <= base.value() || !changed {
             return Ok(head);
@@ -549,7 +549,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 
     /// A verified blob: the local copy, else the first peer's, kept locally for the
-    /// next read (storage §10). `Unavailable` when copies exist but none verifies.
+    /// next read (storage §9). `Unavailable` when copies exist but none verifies.
     pub(crate) async fn get_blob(
         &self,
         entity: &EntityName,
@@ -612,7 +612,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         let _ = join_all(sweeps).await;
     }
 
-    /// Store a snapshot on a quorum under the shard term (spec storage §9.1).
+    /// Store a snapshot on a quorum under the shard term (spec storage §8).
     pub(crate) async fn save_snapshot(
         &self,
         entity: &EntityName,
@@ -658,7 +658,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 
     /// The union of the shard's entity lists, once the replies cover a majority of
-    /// `current`, where every committed entity lives (storage §7).
+    /// `current`, where every committed entity lives (storage §6).
     pub(crate) async fn migration_entities(&self) -> Result<Vec<EntityName>, EntityJournalError> {
         let sets = self.sets();
         let mut count = JointCount::new(&sets);
@@ -687,7 +687,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         }
     }
 
-    /// Catch one entity up on the migration target (storage §7): recover it under
+    /// Catch one entity up on the migration target (storage §6): recover it under
     /// the joint quorum, whose write-back lands its records there, store its
     /// snapshot again on the joint quorum, then copy its blob area.
     pub(crate) async fn migrate_entity(
@@ -725,7 +725,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 
     /// Durably bound appends at `from` on a majority of the shard's replicas, at
-    /// any term (storage §8, **E15**): after this no append to the moving range
+    /// any term (storage §7, **E15**): after this no append to the moving range
     /// can assemble a write quorum.
     pub(crate) async fn seal_shard(&self, from: u64) -> Result<(), EntityJournalError> {
         let sets = self.sets();
@@ -754,7 +754,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 
     /// Copy one moved entity's committed prefix to shard `dest` on `dest_replicas`
-    /// (storage §8): recovered under a confirmed quorum, then written as unfenced
+    /// (storage §7): recovered under a confirmed quorum, then written as unfenced
     /// transfers on a majority, the snapshot first so the destination's base
     /// aligns, and the blobs best-effort.
     pub(crate) async fn transfer_entity(
@@ -1014,9 +1014,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         (false, pending)
     }
 
-    /// Count store acks toward a quorum (spec storage §5). A quorum that stored
+    /// Count store acks toward a quorum (spec storage §5.1). A quorum that stored
     /// wins even beside a higher term: had a newer leader prepared a quorum, the
-    /// intersection would have fenced this store (storage §6).
+    /// intersection would have fenced this store (storage §5).
     ///
     /// Short of a quorum, `Fenced` is reported only when every peer refused. A peer
     /// that stored, or did not answer, may hold a copy a new leader's recovery
@@ -1091,7 +1091,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 }
 
-/// Merge recovery reads by highest term per slot (spec storage §6.2). Returns the
+/// Merge recovery reads by highest term per slot (spec storage §5.2). Returns the
 /// contiguous records above the best snapshot, their head, that snapshot, and
 /// whether any kept record is below `our_term`. A gap ends the records: what lies
 /// past it never committed.
@@ -1119,7 +1119,7 @@ fn merge(replies: Vec<ReadReply>, our_term: Term) -> (Vec<Vec<u8>>, Seq, Option<
         }
     }
     // A snapshot is taken only at a committed head, so starting above it never
-    // drops a committed record (storage §9.2).
+    // drops a committed record (storage §8).
     let base = snapshot.as_ref().map_or(0, |(s, _, _)| s.value());
     let mut records = Vec::new();
     let mut any_below = false;
@@ -1136,7 +1136,7 @@ fn merge(replies: Vec<ReadReply>, our_term: Term) -> (Vec<Vec<u8>>, Seq, Option<
 }
 
 /// On `Arc` because a journal clones per activation. On this tier `head` is the
-/// rehydration barrier: it recovers the entity (storage §6.2).
+/// rehydration barrier: it recovers the entity (storage §5.2).
 impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
     async fn append(&self, entity: &EntityName, after: Seq, events: Vec<Vec<u8>>) -> AppendOutcome {
         (**self).append(entity, after, events).await
@@ -1174,7 +1174,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
         snapshot.map_err(|failed| self.local_unusable(failed))
     }
 
-    /// Stored on a quorum that includes this node's copy (storage §10, **E18**),
+    /// Stored on a quorum that includes this node's copy (storage §9, **E18**),
     /// so a later get is local. Unconditional, with no `has` round first: blob
     /// areas are per entity, so the round would find nothing the facets missed.
     async fn put_blob(
@@ -1351,7 +1351,7 @@ mod tests {
         );
     }
 
-    // The migration barrier (storage §7, E14).
+    // The migration barrier (storage §6, E14).
 
     /// A consensus that always leads: placement is not what these tests exercise.
     #[derive(Clone)]
@@ -1526,7 +1526,7 @@ mod tests {
 
     #[test]
     fn a_migration_pass_short_of_the_joint_read_quorum_fails_instead_of_completing() {
-        // Storage §7, E14: with the target majority (d, e) not answering the read,
+        // Storage §6, E14: with the target majority (d, e) not answering the read,
         // the fallback would return `Ok` and the pass would complete with the
         // records on no target replica.
         let [d, e] = [4, 5].map(NodeId::new);
@@ -1553,7 +1553,7 @@ mod tests {
         );
     }
 
-    // What a refused append reports (storage §6).
+    // What a refused append reports (storage §5).
 
     /// A shard {a, b, c} led by `a`, whose own store fences every write (a newer
     /// leader reached it), and whose peers answer a record store as listed.

@@ -12,7 +12,7 @@ use serde::Serialize;
 pub enum EntityError {
     Call(CallError),
     /// Leadership moved, and the command did not commit. Surfaced only once the
-    /// redirect is spent (§5.4).
+    /// redirect is spent (§5.2).
     NotLeader(NodeId),
     /// No quorum, or a timed-out commit. Ambiguous: the write can still become
     /// visible at its own `Seq`, so it is never retried automatically.

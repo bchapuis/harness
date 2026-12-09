@@ -35,7 +35,7 @@ impl std::fmt::Display for Seq {
     }
 }
 
-/// The shard term every append carries, the single-writer fence (storage §6).
+/// The shard term every append carries, the single-writer fence (storage §5).
 /// A store refuses writes below the highest term it has acknowledged.
 /// `Term::ZERO` is the local tier's, which never elects.
 #[derive(
@@ -69,7 +69,7 @@ pub enum AppendOutcome {
     /// No replica can hold the batch, so it provably did not commit. An append a
     /// peer may have stored is `Unavailable` instead.
     NotLeader(actor_core::NodeId),
-    /// No quorum, or a timeout: the batch may still commit (storage §11).
+    /// No quorum, or a timeout: the batch may still commit (storage §10).
     Unavailable(String),
 }
 
@@ -115,14 +115,14 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<RecordPage, EntityJournalError>> + Send;
 
     /// The committed head, and the rehydration barrier: the quorum tier recovers
-    /// it from a quorum by read-repair (storage §6), so later `load`s are local.
+    /// it from a quorum by read-repair (storage §5), so later `load`s are local.
     fn head(
         &self,
         entity: &EntityName,
     ) -> impl Future<Output = Result<Seq, EntityJournalError>> + Send;
 
     /// The term this node writes under now, if it leads the shard. An unchanged
-    /// term proves no other node appended since a `head` taken under it (§7.2).
+    /// term proves no other node appended since a `head` taken under it (§7.1).
     fn term(&self) -> Option<Term>;
 
     fn save_snapshot(
@@ -138,7 +138,7 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
         entity: &EntityName,
     ) -> impl Future<Output = Result<Option<(Seq, Vec<u8>)>, EntityJournalError>> + Send;
 
-    /// Store a blob on a write quorum of the entity's replicas (storage §10).
+    /// Store a blob on a write quorum of the entity's replicas (storage §9).
     fn put_blob(
         &self,
         entity: &EntityName,

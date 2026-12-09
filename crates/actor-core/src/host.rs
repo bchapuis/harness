@@ -1,5 +1,5 @@
 //! The node-local actor runtime: what an [`ActorSystem`] implementation is
-//! built from (spec §4, §6, §9, §10). It is not application API.
+//! built from (spec §4, §5, §8, §9). It is not application API.
 //!
 //! One [`LocalHost`] per node owns that node's actors. It assigns ids, runs
 //! one executor per actor over a bounded mailbox, applies supervision there,
@@ -62,7 +62,7 @@ use crate::supervision::SupervisionDirective;
 use crate::system::ActorSystem;
 
 /// Makes an actor, and makes it again for each restart. `None` means it can
-/// make no more, which turns a restart into a stop (spec §9).
+/// make no more, which turns a restart into a stop (spec §8).
 pub type ActorFactory<A> = Box<dyn FnMut() -> Option<A> + Send>;
 
 /// The factory of an actor spawned from a value: it yields the value once.
@@ -245,7 +245,7 @@ impl LocalHost {
     }
 
     /// Delivers an envelope that arrived from outside the node to its local
-    /// recipient, and resolves to what goes back to the caller (spec §7).
+    /// recipient, and resolves to what goes back to the caller (spec §6).
     ///
     /// The delivery happens during the call, which never waits: two
     /// envelopes reach a mailbox in the order they were delivered. The future
@@ -427,7 +427,7 @@ enum Step<A> {
     End(Option<A>, StopReason),
 }
 
-/// One actor's executor and supervisor (spec §6, §9). It handles one message
+/// One actor's executor and supervisor (spec §5, §8). It handles one message
 /// at a time, which is what makes `&mut self` in a handler sound.
 struct Executor<A: Actor> {
     host: LocalHost,
@@ -537,7 +537,7 @@ impl<A: Actor> Executor<A> {
         }
     }
 
-    /// Applies supervision to a fault (spec §9), emits what it did, and gives
+    /// Applies supervision to a fault (spec §8), emits what it did, and gives
     /// the executor's next step.
     async fn fault(&mut self, fault: Fault, actor: A) -> Step<A> {
         let failed = |actor| Step::End(actor, StopReason::Failed);

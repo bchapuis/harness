@@ -1,4 +1,4 @@
-//! Conformance: serialization & dispatch (spec §7, §3.4, §14); the dispatch
+//! Conformance: serialization & dispatch (spec §6, §3.4, §13); the dispatch
 //! registry is the deserialization allowlist. Every case goes through the
 //! inbound path a peer's envelope takes: encode → registry lookup →
 //! decode/enqueue → handler runs → reply encoded → decoded back.
@@ -36,7 +36,7 @@ impl Authorizer for Deny {
 fn the_dispatch_registry_is_an_allowlist() {
     // A registered manifest is delivered. Any other is `Unhandled`, whether
     // another actor type accepts it (`conf.Get`) or none does: no off-list
-    // type is built from network bytes (spec §3.4, §14, invariant #8).
+    // type is built from network bytes (spec §3.4, §13, invariant #8).
     let (sim, net) = support::cluster(4, None);
     let node_a = net.join(NodeId::new(1));
     let node_b = net.join(NodeId::new(2));
@@ -104,10 +104,10 @@ fn an_authorized_message_is_delivered_a_denied_one_is_not() {
     assert_eq!(count, Ok(0), "the denied Inc never reached the actor");
 }
 
-// Codec agreement at the association handshake (spec §3.4 #2, cluster §9.1) is a property
+// Codec agreement at the association handshake (spec §3.4 #2, cluster §4) is a property
 // of the real transport's handshake, which the in-memory simulator does not have
 // (it routes frames directly, and only the payload exercises the wire codec:
-// spec §11). It is covered against the production TCP transport by
+// spec §10). It is covered against the production TCP transport by
 // `actor-runtime`'s `a_codec_disagreement_is_rejected_at_the_handshake`.
 
 #[test]
@@ -144,7 +144,7 @@ fn message_round_trips_through_the_dispatch_registry() {
 #[test]
 fn a_remote_ask_with_an_undecodable_payload_is_a_serialization_error() {
     // The receiving node fails to decode the payload; the caller must learn
-    // that as `Serialization` (spec §8.2), not as a `DeadLetter` from a reply
+    // that as `Serialization` (spec §7), not as a `DeadLetter` from a reply
     // channel the receiver let drop.
     let (sim, net) = support::cluster(3, None);
     let node_a = net.join(NodeId::new(1));

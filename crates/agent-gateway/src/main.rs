@@ -1,6 +1,6 @@
 //! `agent-gateway`: the edge of `docs/edge-spec.md` as a process. It joins the
 //! cluster transport under a node id outside the voter roster, which each node
-//! admits with `--client` (edge §4.1), and serves HTTP until a signal drains it.
+//! admits with `--client` (edge §4), and serves HTTP until a signal drains it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -121,7 +121,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let tokens: Arc<dyn TokenVerifier> = match &auth_tokens {
         Some(path) => Arc::new(load_tokens(path)?),
         // The token is taken as the tenant, unverified, so the bind must be
-        // loopback: an unauthenticated edge never faces the network (edge §6).
+        // loopback: an unauthenticated edge never faces the network (edge §9).
         None if !bind_is_loopback(&bind) => {
             return Err(format!(
                 "--auth-tokens is required when --bind is {bind} (not loopback): an \
@@ -149,7 +149,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         secret,
         codec: Codec::Json,
         events: Arc::new(MembershipLog(node)),
-        // The gateway sits inside the cluster's trust boundary (edge §6).
+        // The gateway sits inside the cluster's trust boundary (edge §9).
         encryption: Encryption::PlaintextTrusted,
         // `Static` without a detector observes membership and never drives
         // it: a client has nothing to elect and nothing to down.
@@ -175,7 +175,7 @@ async fn run(args: &[String]) -> Result<(), String> {
             // Fail `/readyz` and give a load balancer time to notice before
             // the server stops accepting. A streamed prompt's submit dies with
             // the process, safely: its turn is journaled, and a re-submit
-            // re-attaches (agent §7.2).
+            // re-attaches (agent §4.3).
             gateway.drain();
             tokio::time::sleep(Duration::from_secs(3)).await;
         })

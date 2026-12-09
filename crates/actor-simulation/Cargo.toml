@@ -1,6 +1,6 @@
 [package]
 name = "actor-simulation"
-description = "Deterministic simulation of the actor system and cluster (actor spec §11)."
+description = "Deterministic simulation of the actor system and cluster (actor spec §10)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-//! `EntityRef`, the `Entities` handle, and the system extension (spec §3.2, §5.4).
+//! `EntityRef`, the `Entities` handle, and the system extension (spec §3.2, §5.2).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -47,7 +47,7 @@ use crate::system::Tier;
 
 const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The redirect's back-off while a shard has no reachable leader (§5.4).
+/// The redirect's back-off while a shard has no reachable leader (§5.2).
 const RESOLVE_BACKOFF: Duration = Duration::from_millis(50);
 
 /// A bound on redirect attempts; the caller's deadline is the real one.
@@ -66,7 +66,7 @@ const EVENT_SCAN_FLOOR: usize = 256;
 /// how late a hibernated or failed-over entity's alarm fires.
 const ALARM_DRIVE_INTERVAL: Duration = Duration::from_millis(500);
 
-/// A bounded cache in two generations (§5.4): a hit promotes into `hot`, and a
+/// A bounded cache in two generations (§5.2): a hit promotes into `hot`, and a
 /// full `hot` becomes `cold`, dropping the old `cold`. Approximate LRU at O(1)
 /// per operation; a miss costs one gateway round trip.
 struct Generations<V: Clone> {
@@ -123,7 +123,7 @@ impl<V: Clone> Generations<V> {
 }
 
 /// The resolved hosts shared by every [`EntityRef`] an [`Entities`] hands out, so
-/// a hit goes straight to the host, off the gateway (§5.4).
+/// a hit goes straight to the host, off the gateway (§5.2).
 ///
 /// One mutex, not sharded: `benches/contention.rs` measures 8.6 M lookups/s at
 /// sixteen threads, far above what one gateway's uplink can ask for.
@@ -320,7 +320,7 @@ impl<G: Entity> EntityRef<G> {
         .await
     }
 
-    /// The committed head and a best-effort stream of later batches (§7.3). The
+    /// The committed head and a best-effort stream of later batches (§7.2). The
     /// caller reconciles by `Seq`; [`follow`](Self::follow) does it for them.
     pub async fn subscribe(&self, from: Seq) -> Result<Subscription<G>, EntityError> {
         // Resolve before spawning the sink, so a failure leaves no orphan actor.
@@ -346,13 +346,13 @@ impl<G: Entity> EntityRef<G> {
         }
     }
 
-    /// The committed events after `from`, in `Seq` order and live (§7.3).
+    /// The committed events after `from`, in `Seq` order and live (§7.2).
     pub fn follow(&self, from: Seq) -> Follower<G> {
         Follower::new(self.clone(), self.system.clone(), from)
     }
 
     /// Up to `limit` committed events after `from`, read from the leader's journal
-    /// without activating the entity (§7.2). Fewer come back only at the head.
+    /// without activating the entity (§7.1). Fewer come back only at the head.
     pub async fn events(
         &self,
         from: Seq,
@@ -428,7 +428,7 @@ impl<G: Entity> EntityRef<G> {
         Ok(host)
     }
 
-    /// The bounded redirect (§5.4 step 4): ask `target`, follow each not-leader
+    /// The bounded redirect (§5.2): ask `target`, follow each not-leader
     /// hint, re-discover a gateway when one is unreachable, and back off, until
     /// an answer or `deadline`. Safe because no gateway request commits anything.
     /// `target` keeps the leader found, for a caller that asks again.
@@ -527,7 +527,7 @@ impl<G: Entity> EntityRef<G> {
     }
 }
 
-/// A hosted entity type (spec §5.4): address its entities by key.
+/// A hosted entity type (spec §5.2): address its entities by key.
 pub struct Entities<G: Entity> {
     gateway: ActorRef<Gateway<G>>,
     cache: Arc<HostCache<G>>,
@@ -554,7 +554,7 @@ impl<G: Entity> Entities<G> {
         )
     }
 
-    /// The node leading `key`'s shard, if this node knows it (§5.2). An
+    /// The node leading `key`'s shard, if this node knows it (§5.1). An
     /// observation: leadership can move right after.
     pub fn leader(&self, key: impl Into<String>) -> Option<NodeId> {
         let name = EntityName::new(self.cache.entity_type, key);
@@ -567,7 +567,7 @@ impl<G: Entity> Entities<G> {
     }
 
     /// Ask for shard `index` to split at the midpoint of its hash range
-    /// (storage §8). The founding shards are `0..shards`; a split's child is
+    /// (storage §7). The founding shards are `0..shards`; a split's child is
     /// named by [`EntityEvent::ShardSplit`](crate::EntityEvent::ShardSplit),
     /// which every replica emits as the split commits.
     ///
@@ -580,7 +580,7 @@ impl<G: Entity> Entities<G> {
     }
 
     /// Ask for shard `left` to absorb the shard whose range starts just above
-    /// its own (storage §8). Completion is
+    /// its own (storage §7). Completion is
     /// [`EntityEvent::ShardMerged`](crate::EntityEvent::ShardMerged). As
     /// best-effort as [`split_shard`](Entities::split_shard), and also dropped
     /// when nothing lies above `left`.
@@ -617,7 +617,7 @@ impl<G: Entity> Entities<G> {
     }
 }
 
-/// Entity hosting on every [`EntitySystem`] (spec §5.6).
+/// Entity hosting on every [`EntitySystem`] (spec §5.3).
 pub trait EntityExt: EntitySystem {
     /// This node's hosting, where the node-scoped store, blocking pool, and
     /// metrics sink are set once for every type.
@@ -689,7 +689,7 @@ where
     Some(routing_only(system, entity_type, here))
 }
 
-/// Host a type on this node (§5.6): its store, replica store, shard map, and
+/// Host a type on this node (§5.3): its store, replica store, shard map, and
 /// gateway, and its alarm driver when it is given the node's alarm index, as a
 /// type that declares the alarm facet is. Returns the shard map for the node's
 /// handoff.
@@ -915,7 +915,7 @@ mod tests {
 
     /// Invalidation must clear both generations: a handle left in the older one would
     /// come back on the next lookup, which is exactly the deposed-leader dispatch the
-    /// invalidation exists to prevent (§5.4).
+    /// invalidation exists to prevent (§5.2).
     #[test]
     fn removal_clears_both_generations() {
         let mut cache: Generations<u32> = Generations::new(1);

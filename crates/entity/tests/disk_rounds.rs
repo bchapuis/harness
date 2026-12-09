@@ -1,7 +1,7 @@
 //! What a disk import costs on the `Quorum` tier, counted in round trips.
 //!
 //! The simulated transport applies a fixed minimum latency to every frame
-//! (actor §11), so elapsed virtual time counts round trips, the same on any
+//! (actor §10), so elapsed virtual time counts round trips, the same on any
 //! machine. It does not price them: real nodes did, with
 //! `scripts/bench-machine-cost.sh`, and found the cost there was payload.
 //!

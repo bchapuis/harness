@@ -276,7 +276,7 @@ impl Facet for Ws {
                 None => {
                     let bytes =
                         fs::read(rel_to_disk(&dir.root, &path)?).map_err(io_facet_err("ws"))?;
-                    // A snapshot is the committed image (facets §4.4): uncaptured
+                    // A snapshot is the committed image (facets §4.3): uncaptured
                     // bytes fail it, and the quiesced idle snapshot lands later.
                     if BlobId::of(&bytes) != hash {
                         return Err(FacetError(format!(
@@ -427,7 +427,7 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
     if !dir.root.is_dir() {
         return Err(WsError::RootLost);
     }
-    // Wall clock, as `mtime`s are wall-clock facts (actor §11 exception).
+    // Wall clock, as `mtime`s are wall-clock facts (actor §10 exception).
     #[allow(clippy::disallowed_methods)]
     let scan_start = SystemTime::now();
     let mut found: BTreeMap<String, (PathBuf, u64, Option<SystemTime>)> = BTreeMap::new();

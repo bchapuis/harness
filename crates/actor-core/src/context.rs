@@ -43,7 +43,7 @@ impl<A: Actor> Ctx<A> {
         &self.system
     }
 
-    /// Spawns `child` with this actor as its parent (spec §9). A child spawned
+    /// Spawns `child` with this actor as its parent (spec §8). A child spawned
     /// from a value cannot be restarted.
     pub fn spawn<C: Actor<System = A::System>>(&self, child: C) -> ActorRef<C> {
         self.system
@@ -69,7 +69,7 @@ impl<A: Actor> Ctx<A> {
         self.stopping.load(Ordering::Relaxed)
     }
 
-    /// Watches `target` (spec §10): when it terminates, for any reason, this
+    /// Watches `target` (spec §9): when it terminates, for any reason, this
     /// actor receives one [`Terminated`]. A target already gone yields it at
     /// once.
     pub fn watch(&self, target: &ActorId)

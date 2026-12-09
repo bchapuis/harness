@@ -1,5 +1,5 @@
 //! The entity's content-addressed blob area, through `EntityCtx::blobs` on both
-//! tiers (entity §10, storage §10): the same contract on `Local` and on
+//! tiers (entity §1.2, storage §9): the same contract on `Local` and on
 //! `Quorum` from a node that does not lead the shard (E13, E18), survival
 //! across hibernation and a minority loss, and verification under corruption
 //! (E17).
@@ -332,7 +332,7 @@ fn a_corrupt_blob_is_detected_and_never_returned() {
     assert!(got.is_err(), "{got:?}");
 }
 
-/// E17, storage §10: a read on the leader whose copy is tampered falls through
+/// E17, storage §9: a read on the leader whose copy is tampered falls through
 /// to a verifying peer, and heals the local copy in place, so the next read is
 /// served from it.
 #[test]

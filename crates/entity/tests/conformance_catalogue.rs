@@ -1,4 +1,4 @@
-//! The E-catalogue drift gate (entity spec §12): the Rust table matches the
+//! The E-catalogue drift gate (entity spec §10): the Rust table matches the
 //! spec's, lists E1–E21 once each, and names only files that exist.
 
 mod support;
@@ -17,7 +17,7 @@ fn the_specification_and_this_catalogue_agree() {
     );
     assert!(
         found.is_empty(),
-        "entity spec §12 and e_catalogue() disagree:\n  {}\n",
+        "entity spec §10 and e_catalogue() disagree:\n  {}\n",
         found.join("\n  "),
     );
 }

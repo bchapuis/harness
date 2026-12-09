@@ -1,4 +1,4 @@
-//! The W-catalogue, the live checker, and the spec's §12 table agree. Checker
+//! The W-catalogue, the live checker, and the spec's §10 table agree. Checker
 //! coverage is compared per `(checker, invariant)` pair, because one checker
 //! carries four rows.
 
@@ -67,6 +67,6 @@ fn the_specification_and_this_catalogue_agree() {
     );
     assert!(
         found.is_empty(),
-        "spec §12 and W_CATALOGUE disagree: {found:?}"
+        "spec §10 and W_CATALOGUE disagree: {found:?}"
     );
 }

@@ -1,4 +1,4 @@
-//! The wire: the frames nodes exchange (cluster §9.1) and the transport that
+//! The wire: the frames nodes exchange (cluster §8) and the transport that
 //! carries them (cluster §3.1).
 
 use std::future::Future;
@@ -43,7 +43,7 @@ pub trait Transport: Clone + Send + Sync + 'static {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct CallId(pub u64);
 
-/// One frame of the wire vocabulary (cluster §9.1).
+/// One frame of the wire vocabulary (cluster §8).
 ///
 /// Bulk bytes are tagged `serde_bytes`: serde's default sequence path decodes a
 /// mebibyte one `u8` at a time, which was once the whole cost of replicating a

@@ -31,7 +31,7 @@ ExecStart=/usr/local/bin/agent-standalone node \
     $AGENT_CLIENTS
 
 # On SIGTERM the node hands off every shard it leads before exiting (storage
-# §6.3). A kill mid-handoff leaves each of those shards to an election timeout,
+# §5.2). A kill mid-handoff leaves each of those shards to an election timeout,
 # so the stop timeout stays above the worst handoff.
 KillSignal=SIGTERM
 TimeoutStopSec=120

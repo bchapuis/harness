@@ -31,7 +31,7 @@
 //! - The frame version is the `wal.frame` format (compatibility §4).
 //! - The record schema is the version of the caller's format. `postcard` is
 //!   positional, so **any change to `T` is a new record-schema version**
-//!   (compatibility §3.3). Without one, an older build reads the new record as a
+//!   (compatibility §3.2). Without one, an older build reads the new record as a
 //!   torn tail and drops it.
 //!
 //! ## Opening and recovery

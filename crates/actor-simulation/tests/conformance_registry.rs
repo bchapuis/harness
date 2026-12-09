@@ -7,9 +7,9 @@
 //! registry mutation ever declares `down`. The operator drives the lifecycle by
 //! mutating the registry: register (admission *is* the entry), the reversible
 //! `drain`/`resume` cordon, and deregistration (the terminal removal, spec
-//! cluster §7). These tests pin that behavior (the Kubernetes node-lifecycle model)
+//! cluster §5.5). These tests pin that behavior (the Kubernetes node-lifecycle model)
 //! against the simulated registry with seeded latency, staleness, and outage
-//! (spec §11, §13).
+//! (spec §10, §12).
 
 mod support;
 
@@ -249,7 +249,7 @@ fn the_detector_never_downs_a_node_in_registry_mode() {
 fn deregistration_is_terminal_and_runs_the_cascade() {
     // Deregistration is the deliberate, terminal removal (spec cluster §5.4.2 items 3–4,
     // invariant #15): its revision finalizes `down` and runs the node-down
-    // cascade (spec cluster §7) (watchers get `NodeDown`, in-flight and subsequent
+    // cascade (spec cluster §5.5) (watchers get `NodeDown`, in-flight and subsequent
     // calls fail `Unreachable`), and the node never returns, not even if the
     // same `NodeId` is re-registered.
     let sim = Simulation::new(5);

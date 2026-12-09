@@ -1,4 +1,4 @@
-//! The A catalogue, the live checkers, and agent spec §12 agree. Checker
+//! The A catalogue, the live checkers, and agent spec §10 agree. Checker
 //! coverage is compared per `(checker, invariant)` pair: two checkers carry
 //! six rows, and a set of names cannot see one row drop a checker that another
 //! row still names.
@@ -67,6 +67,6 @@ fn the_specification_and_this_catalogue_agree() {
         catalogue::disagreements("agent", A_CATALOGUE.iter().map(|e| (e.invariant, e.spec)));
     assert!(
         found.is_empty(),
-        "spec §12 and A_CATALOGUE disagree: {found:?}"
+        "spec §10 and A_CATALOGUE disagree: {found:?}"
     );
 }

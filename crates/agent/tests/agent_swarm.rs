@@ -67,7 +67,7 @@ impl Model for FaultyModel {
 
 /// `sessions` sessions through one tool step each under a [`FaultyModel`]. A
 /// model error that outlasts the model's own retries is a run outcome, not a
-/// hang, so a caller re-submits its turn only on an entity error (§7.3), and
+/// hang, so a caller re-submits its turn only on an entity error (§4.4), and
 /// a bounded number of times.
 struct Faulted {
     name: &'static str,
@@ -131,7 +131,7 @@ impl Workload for Faulted {
     }
 }
 
-/// Actor §11: one seed gives one event stream, the agent's and the entity's
+/// Actor §10: one seed gives one event stream, the agent's and the entity's
 /// events included, with and without model faults.
 #[test]
 fn the_event_stream_reproduces_per_seed() {

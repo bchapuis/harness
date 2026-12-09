@@ -1,5 +1,5 @@
 //! The cycle on one node, through the real entity host and journal (workflow
-//! spec §4 to §7): W1, W2, W4, W5, W7.
+//! spec §4 to §6): W1, W2, W4, W5, W7.
 
 mod support;
 
@@ -123,7 +123,7 @@ fn an_effect_in_flight_holds_the_activation_and_its_set() {
 #[test]
 fn an_empty_settle_backs_off_to_the_cap_and_then_rests() {
     // Without the timer the key would be stranded (W2); without the cap it
-    // would hold the activation forever (§7).
+    // would hold the activation forever (§6).
     let (sim, recorder, script, fanouts) = setup(29, IDLE);
     let silent = vec![0];
     ask(
@@ -153,7 +153,7 @@ fn an_empty_settle_backs_off_to_the_cap_and_then_rests() {
             _ => {}
         }
     }
-    assert!(hibernated(&events), "a key at the cap is at rest (§7)");
+    assert!(hibernated(&events), "a key at the cap is at rest (§6)");
     let (_, _, outstanding) = ask(&sim, &fanouts, "job/6", Status);
     assert_eq!(outstanding, vec![0], "resting keeps the work in the fold");
 }
@@ -187,7 +187,7 @@ fn a_retracted_key_that_never_returns_does_not_hold_the_activation() {
     sim.run_for(Duration::from_millis(500));
     ask(&sim, &fanouts, "job/1", Retract(0));
     sim.run_for(Duration::from_secs(5));
-    assert!(announced_quiescence(&recorder.events()), "§4.2 step 2, §7");
+    assert!(announced_quiescence(&recorder.events()), "§4.2 step 2, §6");
 }
 
 #[test]

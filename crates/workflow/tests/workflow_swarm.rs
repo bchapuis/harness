@@ -1,4 +1,4 @@
-//! Workflow entities under the cluster fault swarm (workflow spec §12), with
+//! Workflow entities under the cluster fault swarm (workflow spec §10), with
 //! `workflow-cycle` and entity's commit monotonicity on the stream.
 //!
 //! Effects are a function of their key: seeded latency, a failure on every

@@ -1,4 +1,4 @@
-//! The edge's wire (edge §5): its routes, its JSON bodies, and its stream
+//! The edge's wire (edge §8): its routes, its JSON bodies, and its stream
 //! events, declared once for the gateway that serves them and the clients
 //! that call them.
 //!
@@ -28,7 +28,7 @@ pub use agent::ToolError;
 pub use agent::TurnId;
 pub use agent::Usage;
 
-/// The routes (edge §5.1), as the router matches them.
+/// The routes (edge §8.1), as the router matches them.
 pub const SESSIONS: &str = "/v1/sessions";
 pub const PROMPT: &str = "/v1/{kind}/{session}/prompt";
 pub const RECORDS: &str = "/v1/{kind}/{session}/records";
@@ -72,7 +72,7 @@ pub mod target {
     }
 
     /// Percent-encode what would break the request line. `/` passes: the edge
-    /// refuses a session id that holds one (edge §4.3), and says so.
+    /// refuses a session id that holds one (edge §5), and says so.
     fn encode(segment: &str) -> String {
         let mut out = String::new();
         for byte in segment.bytes() {
@@ -97,7 +97,7 @@ pub const DEFAULT_LIMIT: u32 = 500;
 pub struct Prompt {
     pub content: String,
     pub turn: TurnId,
-    /// The caller's wait (edge §4.5). Left out of the body when it is the
+    /// The caller's wait (edge §6). Left out of the body when it is the
     /// default.
     #[serde(default = "default_within", skip_serializing_if = "is_default_within")]
     pub within_secs: u64,
@@ -135,7 +135,7 @@ pub struct Records {
     pub records: Vec<(Seq, Record)>,
 }
 
-/// A principal's root sessions of one kind (edge §4.7).
+/// A principal's root sessions of one kind (edge §7).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sessions {
     pub sessions: Vec<SessionEntry>,
@@ -148,20 +148,20 @@ pub struct SessionEntry {
     pub session: String,
 }
 
-/// The envelope every failure answers with (edge §4.8).
+/// The envelope every failure answers with (edge §3.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub error: Failure,
 }
 
-/// A failure: a code of edge §5.4, and a message for a person.
+/// A failure: a code of edge §8.3, and a message for a person.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub code: String,
     pub message: String,
 }
 
-/// One stream event (edge §5.3).
+/// One stream event (edge §8.2).
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
     Records(Vec<(Seq, Record)>),
@@ -201,7 +201,7 @@ impl StreamEvent {
         json.unwrap_or_default()
     }
 
-    /// The cursor a reconnect resumes after (edge §4.6), on the events that
+    /// The cursor a reconnect resumes after (edge §6), on the events that
     /// move it.
     pub fn id(&self) -> Option<Seq> {
         match self {
@@ -229,7 +229,7 @@ impl StreamEvent {
 }
 
 /// One committed record as the edge serves it: when it was written, on the
-/// writing leader's clock, and one of the record kinds of agent §11.2.
+/// writing leader's clock, and one of the record kinds of agent §9.2.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub at_nanos: u64,

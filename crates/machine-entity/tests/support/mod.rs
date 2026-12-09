@@ -10,7 +10,7 @@ use actor_simulation::Verify;
 pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
-        spec: "machine §6, §7; storage §6, facets §5.4",
+        spec: "machine §6, §7; storage §5, facets §5.4",
         property: "Single disk, never forked: only the shard leader appends, term-fenced (E1), and each capture is one atomic record (E19), so two activations never both commit disk state",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
@@ -49,7 +49,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 5,
         spec: "machine §6, §7",
-        property: "A deposed activation self-fences within the lease: while attached it commits a fenced append at least once per lease interval, and failing that stops the microVM and severs its attachments",
+        property: "A deposed activation self-fences within the lease: while attached it commits a fenced append at least once per lease interval, and failing that stops its guest and severs its attachments",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
              machine_invariants_hold_under_the_cluster_swarm",
@@ -58,7 +58,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 6,
         spec: "machine §5.2",
-        property: "Policy-bound, attributable, isolated egress: a guest's outbound path is exactly what the journaled policy grants, attributable per machine, and can never reach another machine's guest, a sandbox environment, the host's services, or cluster-internal addresses",
+        property: "Policy-bound, attributable, isolated egress: a guest's outbound path is at most what its journaled policy grants, attributable per machine, and can never reach another machine's guest, a sandbox environment, the host's services, or cluster-internal addresses",
         verify: &[Verify::TestFn(
             "every_forbidden_class_is_dropped_regardless_of_policy, \
              a_guest_reaches_no_address_of_its_node, a_guest_leaves_only_by_the_uplink, \

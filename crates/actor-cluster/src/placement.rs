@@ -1,4 +1,4 @@
-//! Rendezvous placement (utilities §4.1): each candidate is weighed against the
+//! Rendezvous placement (utilities §4): each candidate is weighed against the
 //! key and the heaviest owns it, so a member joining or leaving moves only its
 //! own keys. The weight is an interop constant, pinned by the tests below.
 

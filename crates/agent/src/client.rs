@@ -1,6 +1,6 @@
 //! The client view (agent spec §3.4): a node's directory of session
 //! entities, a handle to one session, and the attach protocol that `prompt`
-//! and a delegation share (§7.2).
+//! and a delegation share (§4.3).
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -57,18 +57,18 @@ use crate::session::SessionId;
 use crate::session::Turn;
 use crate::session::TurnId;
 
-/// Tuning (§7.1, §9.1), identical on every node.
+/// Tuning (§4.4, §8.1), identical on every node.
 #[derive(Clone, Debug)]
 pub struct HarnessConfig {
-    /// Bounds a caller's wait in `prompt`, never the run (§7.2).
+    /// Bounds a caller's wait in `prompt`, never the run (§4.3).
     pub submit_deadline: Duration,
-    /// A tool call's bound when its declaration states none (§5.3).
+    /// A tool call's bound when its declaration states none (§5.2).
     pub tool_timeout: Duration,
-    /// No model call is issued with this many tokens or fewer left (§9.1
+    /// No model call is issued with this many tokens or fewer left (§8.1
     /// item 2): a call that can fit no answer still pays its full input.
     pub budget_floor: u64,
     /// A parent waits on a child for this floor plus `child_wait_per_step`
-    /// times the child's carved steps (§8.1).
+    /// times the child's carved steps (§7).
     pub child_wait_floor: Duration,
     /// Covers one model call and its tool round, so no less than
     /// `tool_timeout`.
@@ -277,8 +277,8 @@ impl<S: EntitySystem> HarnessBuilder<S> {
     }
 
     fn assemble(self) -> Option<Harness<S>> {
-        // The parent's node submits to the child (§8.1) and delivers its owed
-        // cancels (§9.2), so every delegate must be addressable from here.
+        // The parent's node submits to the child (§7) and delivers its owed
+        // cancels (§8.2), so every delegate must be addressable from here.
         let known = |kind| self.routed.contains(kind) || self.hosted.iter().any(|h| &h.id == kind);
         for Hosted { id, kind, .. } in &self.hosted {
             for child in &kind.delegates {
@@ -342,7 +342,7 @@ impl<S: EntitySystem> SessionRef<S> {
         self.prompt_within(turn, self.submit_deadline).await
     }
 
-    /// Submit a turn and await its run's outcome (§7.2). `within` bounds the
+    /// Submit a turn and await its run's outcome (§4.3). `within` bounds the
     /// wait, never the run: when it lapses the call returns
     /// `Entity(Call(Timeout))` and the run continues. A failed submit is not
     /// retried here.
@@ -363,7 +363,7 @@ impl<S: EntitySystem> SessionRef<S> {
         }
     }
 
-    /// Cancel a turn's run (§9.2). Idempotent.
+    /// Cancel a turn's run (§8.2). Idempotent.
     pub async fn cancel(&self, turn: &TurnId) -> Result<(), EntityError> {
         self.entity.ask(Cancel { turn: turn.clone() }).await
     }
@@ -376,12 +376,12 @@ impl<S: EntitySystem> SessionRef<S> {
     }
 
     /// At most `limit` records after `from`, `limit` clamped to
-    /// [`TAIL_PAGE`] (§10.2). It reads the leader's journal and never
+    /// [`TAIL_PAGE`] (§3.4). It reads the leader's journal and never
     /// activates the session, so polling a hibernated one leaves it asleep.
     /// A short page means the head was reached.
     ///
     /// The page's `base` is how far compaction has truncated the journal
-    /// (storage §9): the records between a `from` below it and the base are
+    /// (storage §8): the records between a `from` below it and the base are
     /// gone.
     pub async fn tail(&self, from: Seq, limit: u32) -> Result<EventHistory<Record>, EntityError> {
         self.entity
@@ -389,7 +389,7 @@ impl<S: EntitySystem> SessionRef<S> {
             .await
     }
 
-    /// Follow `turn` from `from` (§10.2): the session's committed records
+    /// Follow `turn` from `from` (§3.4): the session's committed records
     /// after `from`, up to the one that ends the turn.
     pub fn follow_turn(&self, turn: &TurnId, from: Seq) -> TurnFollower<S> {
         TurnFollower {
@@ -404,7 +404,7 @@ impl<S: EntitySystem> SessionRef<S> {
 pub const TAIL_PAGE: u32 = 1024;
 
 /// What a [`TurnFollower`] yields: the next records, or the compaction base
-/// its cursor jumped to (entity §7.3).
+/// its cursor jumped to (entity §7.2).
 pub type Followed = entity::Followed<Record>;
 
 /// One turn's records as they commit, from [`SessionRef::follow_turn`].
@@ -481,7 +481,7 @@ fn ends_turn(records: &[(Seq, Record)], turn: &TurnId) -> bool {
     records.iter().any(|(_, record)| ends(&record.body))
 }
 
-/// The reply-to of one submit attempt (§7.2): it hands the one
+/// The reply-to of one submit attempt (§4.3): it hands the one
 /// [`RunCompleted`] it receives to its waiter, and stops.
 pub struct ReplyMailbox<S: EntitySystem> {
     tx: Option<oneshot::Sender<RunOutcome>>,
@@ -545,7 +545,7 @@ fn left<S: EntitySystem>(system: &S, started: Instant, within: Duration) -> Opti
 }
 
 /// One submit carrying a new reply mailbox, and the wait for the run's
-/// outcome, each bounded by `within` (§7.2). `None` when the wait lapsed or
+/// outcome, each bounded by `within` (§4.3). `None` when the wait lapsed or
 /// the mailbox dropped: submitting the same turn again attaches again (A6).
 async fn attach<S: EntitySystem>(
     system: &S,
@@ -585,14 +585,14 @@ async fn attach<S: EntitySystem>(
 }
 
 /// How many times in a row an unreachable child is retried before its
-/// delegation fails (§8.1).
+/// delegation fails (§7).
 const TRANSPORT_RETRIES: u32 = 32;
 
-/// Submit a delegation to its child and await the outcome (§8.1 step 2),
+/// Submit a delegation to its child and await the outcome (§7 step 2),
 /// which becomes the call's. Each lapse of the submit deadline attaches
-/// again, on whatever activation now hosts the child (§7.3), until a wait
+/// again, on whatever activation now hosts the child (§4.4), until a wait
 /// scaled to the child's carved steps runs out. Giving up resolves the call
-/// for the parent only: the child runs on, bounded by its budget (§9.2 item 3).
+/// for the parent only: the child runs on, bounded by its budget (§8.2 item 3).
 pub(crate) async fn run_child<S: EntitySystem>(
     system: &S,
     entity: EntityRef<Agent<S>>,

@@ -1,5 +1,5 @@
 //! The entity model: identity, behavior, the decide/apply split, and the command
-//! allowlist (spec §3.1, §4, §5.5).
+//! allowlist (spec §3.1, §4, §5.2).
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -85,7 +85,7 @@ pub trait Entity: Sized + Send + 'static {
     /// path (**E2**).
     fn apply(state: &mut Self::State, event: &Self::Event);
 
-    /// The commands this entity accepts over the network (§5.5).
+    /// The commands this entity accepts over the network (§5.2).
     fn register(_registry: &mut EntityRegistry<Self>) {}
 
     /// Runs after rehydration, before the first command; `Err` aborts the
@@ -108,7 +108,7 @@ pub trait Entity: Sized + Send + 'static {
         true
     }
 
-    /// The callerless decision run when the durable alarm is due (§4.3).
+    /// The callerless decision run when the durable alarm is due (§4).
     fn on_alarm(
         &self,
         _state: &Self::State,
@@ -117,7 +117,7 @@ pub trait Entity: Sized + Send + 'static {
         async { Vec::new() }
     }
 
-    /// The callerless decision run when a watched actor terminates (§4.3).
+    /// The callerless decision run when a watched actor terminates (§4).
     fn on_peer_terminated(
         &self,
         _state: &Self::State,
@@ -129,7 +129,7 @@ pub trait Entity: Sized + Send + 'static {
     }
 }
 
-/// The decision for one command type (spec §3.1, §4.2): the events to commit
+/// The decision for one command type (spec §3.1, §4): the events to commit
 /// and the reply. A read-only command returns no events.
 pub trait EntityHandler<M: Message>: Entity {
     fn handle(
@@ -140,7 +140,7 @@ pub trait EntityHandler<M: Message>: Entity {
     ) -> impl Future<Output = (Vec<Self::Event>, M::Reply)> + Send;
 }
 
-/// A completed event read (§7.2): the events at their journal slots, and the
+/// A completed event read (§7.1): the events at their journal slots, and the
 /// highest compaction base any page carried. An absent slot at or below `base`
 /// is truncated history.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +213,7 @@ impl<G: Entity> EntityCtx<G> {
     }
 
     /// Run [`on_peer_terminated`](Entity::on_peer_terminated) when `target`
-    /// terminates (§4.3). Installed after the current decision; it lasts as long
+    /// terminates (§4). Installed after the current decision; it lasts as long
     /// as the activation.
     pub fn watch(&self, target: ActorId) {
         self.hook
@@ -235,7 +235,7 @@ impl<G: Entity> EntityCtx<G> {
     }
 }
 
-/// The commands an entity accepts: its deserialization allowlist (§5.5).
+/// The commands an entity accepts: its deserialization allowlist (§5.2).
 pub struct EntityRegistry<G: Entity> {
     accepted: BTreeSet<&'static str>,
     host_entries: Vec<fn(&mut HandlerRegistry<Host<G>>)>,
@@ -264,7 +264,7 @@ impl<G: Entity> EntityRegistry<G> {
     }
 }
 
-/// The command manifests an entity type accepts (§5.5).
+/// The command manifests an entity type accepts (§5.2).
 pub fn accepted_manifests<G: Entity>() -> BTreeSet<&'static str> {
     let mut registry = EntityRegistry::<G>::new();
     G::register(&mut registry);

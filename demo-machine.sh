@@ -165,7 +165,7 @@ for i in 1 2 3; do
 done
 
 # --- The machine --------------------------------------------------------------
-# Provisioning is a journaled entity command (machine §4.2). The machine's SSH
+# Provisioning is a journaled entity command (machine §4). The machine's SSH
 # host key is drawn here, so its identity survives every move.
 echo "▸ creating machine \`$MACHINE\`"
 "$BIN" create "$MACHINE" "${ADMIN[@]}" --base-image "$BASE_IMAGE" --key "$KEY.pub" \

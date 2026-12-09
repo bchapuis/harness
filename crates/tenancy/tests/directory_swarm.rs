@@ -1,4 +1,4 @@
-//! The directory under the cluster fault swarm (entity §10): a leader-based
+//! The directory under the cluster fault swarm (entity §1.2): a leader-based
 //! cluster swept over seeds while the nemesis partitions, freezes, crashes, and
 //! restarts nodes.
 //!
@@ -6,7 +6,7 @@
 //! `Record` survives failover (E14), commits are monotonic (E3, E5), and an
 //! entity is activated at most once per live node (E6).
 //!
-//! The wire can duplicate and delay a request (actor §8.1), and the directory's
+//! The wire can duplicate and delay a request (actor §7), and the directory's
 //! commands carry no idempotency key, so a late duplicate of a `Forget` can undo
 //! a later `Record`. The names are therefore split in two:
 //!
@@ -113,7 +113,7 @@ impl ClusterWorkload for DirectorySwarm {
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        // Every node votes, so the shard map's group can form (storage §7).
+        // Every node votes, so the shard map's group can form (storage §6).
         ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
 
@@ -133,7 +133,7 @@ impl ClusterWorkload for DirectorySwarm {
         Box::pin(async move {
             // The acknowledged keep names, per principal. Per run: a sweep
             // drives every seed through the same workload. A failed call is
-            // not tracked, since its record can still commit (storage §5).
+            // not tracked, since its record can still commit (storage §5.1).
             let acked: Arc<Mutex<BTreeSet<(String, EntityName)>>> = Arc::default();
             let hosts: Vec<_> = nodes
                 .iter()

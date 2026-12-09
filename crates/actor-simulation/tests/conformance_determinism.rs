@@ -1,4 +1,4 @@
-//! Conformance: determinism harness (spec §11); the *event stream* is
+//! Conformance: determinism harness (spec §10); the *event stream* is
 //! byte-identical for a fixed seed, and `run_for` stops cleanly at its bound
 //! even with perpetual work outstanding. Also covers the deterministic
 //! executor's seed-driven replay (timers firing in deadline order, virtual time
@@ -50,7 +50,7 @@ use serde::Serialize;
 use support::Greet;
 use support::Greeter;
 
-// === Event-stream determinism harness (spec §11) ============================
+// === Event-stream determinism harness (spec §10) ============================
 
 /// Run a small workload under a recorded single-node system and return its event
 /// stream.
@@ -94,7 +94,7 @@ fn run_for_stops_at_the_time_bound_with_work_outstanding() {
 }
 
 // === Deterministic executor: seed replay, timer order, virtual time ==========
-// (spec §11): the deterministic executor reproduces runs from a seed, fires
+// (spec §10): the deterministic executor reproduces runs from a seed, fires
 // timers in deadline order, and advances virtual time for free.
 
 /// A workload whose interleaving depends on both scheduling and application
@@ -124,7 +124,7 @@ fn run_workload(seed: u64) -> Vec<String> {
 
 #[test]
 fn same_seed_reproduces_run() {
-    // Byte-identical results from the same seed (spec §11 #1).
+    // Byte-identical results from the same seed (spec §10 #1).
     assert_eq!(run_workload(42), run_workload(42));
     assert_eq!(run_workload(7), run_workload(7));
 }
@@ -157,7 +157,7 @@ fn timers_fire_in_deadline_order() {
 fn sleep_advances_virtual_time() {
     let sim = Simulation::new(0);
     let clock = sim.clock();
-    // An hour of logical time, paid for in zero wall-clock time (spec §11 #2).
+    // An hour of logical time, paid for in zero wall-clock time (spec §10 #2).
     let elapsed = sim.block_on(async move {
         let start = clock.now();
         clock.sleep(Duration::from_secs(3600)).await;
@@ -198,7 +198,7 @@ fn timeout_passes_through_fast_future() {
     assert_eq!(res, Some(7));
 }
 
-// === Event-stream reproducibility over the real system (spec §11 #1) =======
+// === Event-stream reproducibility over the real system (spec §10 #1) =======
 //
 // A workload is run twice under one seed and the two recorded *event streams*
 // (spec §3.6) must be byte-identical; swept across many seeds, for both a
@@ -383,7 +383,7 @@ fn cluster_one_seed_replays_identically() {
 /// registry mode's *new* deterministic state (registry revisions, the sync
 /// loop, and the `MemberDraining`/`MemberResumed` event ordering), so the
 /// reproducibility check has something mode-specific to pin (spec cluster §5.4.2,
-/// actor §11).
+/// actor §10).
 struct RegistryChurn {
     nodes: usize,
     rounds: u64,
@@ -464,7 +464,7 @@ fn registry_mode_event_stream_is_byte_identical_across_seeds() {
 /// the nemesis crashes and partitions nodes, forcing elections mid-transition.
 /// This pins leader mode's *new* deterministic state: election timers and
 /// jitter, log replication, commit-index stamps, and `LeaderElected` ordering
-/// (spec cluster §5.4.3, actor §11); the highest-risk determinism surface of the mode.
+/// (spec cluster §5.4.3, actor §10); the highest-risk determinism surface of the mode.
 struct LeaderChurn {
     nodes: usize,
     rounds: u64,
@@ -523,7 +523,7 @@ impl ClusterWorkload for LeaderChurn {
 /// Leader-mode churn with a voter **restarting** every other round: the
 /// restart seam (abrupt stop, storage reload, fresh loops drawing from the
 /// shared entropy stream) is itself part of the deterministic surface and must
-/// replay byte-for-byte (spec §11).
+/// replay byte-for-byte (spec §10).
 struct RestartReplay {
     nodes: usize,
     rounds: u64,
@@ -599,7 +599,7 @@ fn leader_mode_event_stream_is_byte_identical_across_seeds() {
 // --- Negative: a determinism leak is caught -----------------------------------
 
 /// Process-global state, *outside* the seed: the kind of ambient nondeterminism
-/// (a wall-clock read, a non-seeded RNG, `HashMap` order) §11 #3 forbids.
+/// (a wall-clock read, a non-seeded RNG, `HashMap` order) §10 #3 forbids.
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 
 /// A workload that consults ambient state to decide how much traffic to drive,
@@ -637,7 +637,7 @@ fn the_checker_catches_a_determinism_leak() {
     );
 }
 
-// --- Cluster utilities (utilities spec §4.1–§4.2, core §11) ----------------------
+// --- Cluster utilities (utilities spec §4–§5, core §10) ----------------------
 
 /// The singleton's handoff message; delivered locally by the manager, so it
 /// needs no `register` entry.
@@ -660,8 +660,8 @@ const UTILITIES_SINGLETON: &str = "repro-singleton";
 /// A workload over the cluster utilities, pinning *their* new deterministic
 /// state: the singleton manager's tick loop and `SingletonStarted`/`Stopped`
 /// event ordering as anchors move under the nemesis, the router's seeded
-/// `Random` draws, and rendezvous selection (utilities spec §4.1–§4.2). Like every
-/// utility, these must reproduce byte-for-byte from the seed (core §11 #1).
+/// `Random` draws, and rendezvous selection (utilities spec §4–§5). Like every
+/// utility, these must reproduce byte-for-byte from the seed (core §10 #1).
 struct UtilitiesChurn {
     nodes: usize,
     rounds: u64,

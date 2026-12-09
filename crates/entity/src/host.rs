@@ -58,7 +58,7 @@ use crate::system::Tier;
 const REPLAY_BATCH: usize = 256;
 
 /// A command on its way to the host. Transparent, under the command's own
-/// manifest (§5.5); the reply wraps the application's in the entity error.
+/// manifest (§5.2); the reply wraps the application's in the entity error.
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct RunTyped<M>(pub(crate) M);
@@ -114,7 +114,7 @@ enum IndexSync {
 /// What a [`CommittedCell`] holds before head recovery; no `Seq` reaches it.
 pub(crate) const HEAD_UNPUBLISHED: u64 = u64::MAX;
 
-/// The committed head a host publishes for its gateway's event read (§7.2), so
+/// The committed head a host publishes for its gateway's event read (§7.1), so
 /// the read never queues behind the input gate. It holds only heads the journal
 /// returned, so even a stopping host's value is safe to serve at or below.
 pub(crate) type CommittedCell = std::sync::Arc<std::sync::atomic::AtomicU64>;
@@ -150,7 +150,7 @@ pub struct Host<G: Entity> {
     facets_dir: std::path::PathBuf,
     /// The time of the last decision, not of a tick.
     last_active: actor_core::Instant,
-    /// Dropped with the host, which ends every subscription (§7.3).
+    /// Dropped with the host, which ends every subscription (§7.2).
     sinks: Vec<async_channel::Sender<Arc<RecordBatch>>>,
     alarm_epoch: u64,
     /// The node's alarm index, for a type that declares the alarm facet.
@@ -215,12 +215,12 @@ impl<G: Entity> Host<G> {
         )
     }
 
-    /// Rebuild from the latest snapshot plus the records after it (storage §9).
+    /// Rebuild from the latest snapshot plus the records after it (storage §8).
     async fn rehydrate(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), BoxError> {
         let rehydrate_started = ctx.system().now();
         let codec = ctx.system().codec();
         // The barrier: on the quorum tier this recovers the head from a quorum, so
-        // a new leader never rebuilds from a stale one (storage §6, **E14**).
+        // a new leader never rebuilds from a stale one (storage §5, **E14**).
         let head = self.activation.journal.head(&self.activation.name).await?;
 
         let (mut seq, from_snapshot) = match self
@@ -352,7 +352,7 @@ impl<G: Entity> Host<G> {
         Ok(reply)
     }
 
-    /// §6 steps 2 to 7. Every outcome but a contiguous commit ends the activation
+    /// §6 steps 2 to 6. Every outcome but a contiguous commit ends the activation
     /// without folding, since the in-memory head can no longer be trusted (**E3**)
     /// and physical facets' local forms must be discarded (**E20**).
     async fn commit(
@@ -389,7 +389,7 @@ impl<G: Entity> Host<G> {
             encoded.push(tag_record(*tag, payload));
         }
 
-        // An empty batch commits nothing and is answered from memory (§7.1).
+        // An empty batch commits nothing and is answered from memory (§7).
         if encoded.is_empty() {
             return Ok(());
         }
@@ -438,7 +438,7 @@ impl<G: Entity> Host<G> {
                     shard: self.shard,
                     seq: new_head,
                 });
-                // `try_send`: a full sink is dropped, never waited on (§7.3).
+                // `try_send`: a full sink is dropped, never waited on (§7.2).
                 if let Some(bytes) = to_deliver {
                     let records = (from.value() + 1..=new_head.value())
                         .map(Seq::new)
@@ -463,7 +463,7 @@ impl<G: Entity> Host<G> {
         }
     }
 
-    /// The one deactivation path: every `Activated` gets its `Deactivated` (**E6**).
+    /// The one deactivation path: every `Activated` gets its `Deactivated` (entity §8).
     fn step_down(&self, ctx: &Ctx<Host<G>>) {
         self.metrics
             .activation_delta(self.activation.entity_type, -1);
@@ -484,7 +484,7 @@ impl<G: Entity> Host<G> {
     }
 
     /// Snapshot once `snapshot_every` records have passed the last one (storage
-    /// §9). A snapshot is an optimization, so a failure is dropped.
+    /// §8). A snapshot is an optimization, so a failure is dropped.
     ///
     /// Facet 0's chunks are rooted before the snapshot naming them is written, so
     /// no order leaves a live manifest over bytes a sweep may take (**F3**).

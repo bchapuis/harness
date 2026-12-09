@@ -1,6 +1,6 @@
 //! The session entity (agent spec §4): one type, hosted under each kind's
 //! name, that folds [`Record`]s into [`SessionState`] and drives itself as a
-//! workflow (§4.5).
+//! workflow (§4.2).
 //!
 //! `pending` derives the desired set from the fold alone, `perform` runs one
 //! effect on the seams, and `settle` turns its outcome into records. What no
@@ -78,7 +78,7 @@ use crate::session::TurnId;
 use crate::session::derive_child;
 use crate::session::turn_digest;
 
-/// `agent.Submit` (§7.2). `reply_to` is routing: never journaled, and outside
+/// `agent.Submit` (§4.3). `reply_to` is routing: never journaled, and outside
 /// the equality check.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -112,7 +112,7 @@ pub enum SubmitStatus {
     Ended,
 }
 
-/// A permanent rejection (§7.2): the same submit is always rejected, so a
+/// A permanent rejection (§4.3): the same submit is always rejected, so a
 /// caller must not retry it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SubmitReject {
@@ -145,7 +145,7 @@ impl std::fmt::Display for SubmitReject {
     }
 }
 
-/// `agent.Cancel` (§9.2). Idempotent.
+/// `agent.Cancel` (§8.2). Idempotent.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Cancel {
     pub turn: TurnId,
@@ -168,7 +168,7 @@ impl Message for TurnOutcome {
     const MANIFEST: Manifest = Manifest::new("agent.TurnOutcome");
 }
 
-/// `agent.RunCompleted` (§7.2): a tell to a reply-to. The `RunEnded` record is
+/// `agent.RunCompleted` (§4.3): a tell to a reply-to. The `RunEnded` record is
 /// the truth; a lost tell is recovered by re-submitting.
 #[derive(Serialize, Deserialize)]
 pub struct RunCompleted {
@@ -182,7 +182,7 @@ impl Message for RunCompleted {
     const MANIFEST: Manifest = Manifest::new("agent.RunCompleted");
 }
 
-/// What the stream checkers read (§12). Each is emitted only after the record
+/// What the stream checkers read (§10). Each is emitted only after the record
 /// it announces commits, and only by the committing activation, so a resume
 /// emits none again and a turn cancelled while queued emits none at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,7 +251,7 @@ pub enum Effect {
         child: ChildRef,
         root: SessionId,
     },
-    /// A call the fold answers by itself: nothing executes (§5.2).
+    /// A call the fold answers by itself: nothing executes (§5.1).
     Fail {
         error: ToolError,
     },
@@ -268,7 +268,7 @@ pub enum StepOutcome {
     Cancelled,
 }
 
-/// The `delegate` tool's input (§8.1).
+/// The `delegate` tool's input (§7).
 #[derive(Deserialize)]
 struct DelegateInput {
     kind: KindId,
@@ -283,14 +283,14 @@ struct Activation<S: EntitySystem> {
     /// At most one per activation (A7). The open's task fills it directly,
     /// because a sandbox handle cannot ride a message.
     sandbox: Binding<Arc<dyn Sandbox>>,
-    /// Held tiers (§5.5). Opening grants `Workspace` alone.
+    /// Held tiers (§5.4). Opening grants `Workspace` alone.
     tiers: BTreeSet<Tier>,
-    /// The environment was lost, and no `WorkspaceReset` says so yet (§5.4).
+    /// The environment was lost, and no `WorkspaceReset` says so yet (§5.3).
     reset_owed: bool,
     /// Events whose records have not committed yet. The next tick emits them,
     /// and it runs only if the commit succeeds.
     events: Vec<AgentEvent>,
-    /// Reply-tos waiting on a run (§7.2). A resume loses them, and callers
+    /// Reply-tos waiting on a run (§4.3). A resume loses them, and callers
     /// register again by re-submitting.
     subscribers: Subscribers<TurnId, ActorRef<ReplyMailbox<S>>>,
 }
@@ -412,7 +412,7 @@ impl<S: EntitySystem> Agent<S> {
 
     /// What must commit before the live run's desired set launches: `None`
     /// when every member is launchable as it stands, and no records while the
-    /// sandbox open is in flight (§4.5). It reads the activation so that
+    /// sandbox open is in flight (§4.2). It reads the activation so that
     /// `pending` never has to (workflow §4.1).
     fn gate(
         &self,
@@ -438,7 +438,7 @@ impl<S: EntitySystem> Agent<S> {
         }
 
         // A lost environment goes on the record before the next model call
-        // (§5.4), and held tiers restart with it (§5.5 item 3).
+        // (§5.3), and held tiers restart with it (§5.4 item 3).
         if wants_model && std::mem::take(&mut act.reset_owed) {
             act.tiers = BTreeSet::from([Tier::Workspace]);
             return Some(vec![record(ctx, RecordBody::WorkspaceReset)]);
@@ -453,7 +453,7 @@ impl<S: EntitySystem> Agent<S> {
             }
         }
 
-        // Intent before effect (§4.3): a delegation's `ChildRun`, without
+        // Intent before effect (§4.2): a delegation's `ChildRun`, without
         // which `pending` omits the call, and a tier's `TierAcquired`. The
         // tier is held from here on, so neither a sibling call nor the next
         // tick journals it again; a failed commit steps the activation down,
@@ -495,8 +495,8 @@ impl<S: EntitySystem> Agent<S> {
         None
     }
 
-    /// A new delegation's `ChildRun` (§8.1 step 1), or why its input is
-    /// refused (§5.2).
+    /// A new delegation's `ChildRun` (§7 step 1), or why its input is
+    /// refused (§5.1).
     fn child_run(
         &self,
         ctx: &EntityCtx<Self>,
@@ -649,7 +649,7 @@ impl<S: EntitySystem> Agent<S> {
             node: ctx.system().node(),
         });
         // A response that requests no call ends the run, in the same batch:
-        // no journal prefix ends between the two records (§4.3).
+        // no journal prefix ends between the two records (§4.2).
         let ended = calls.is_empty().then(|| {
             let tokens = live.spend.tokens() + usage.total();
             let completion = Completion::new(content.clone(), tokens);
@@ -680,9 +680,9 @@ impl<S: EntitySystem> Agent<S> {
         };
         let mut outcome = match outcome {
             Ok(StepOutcome::Tool(outcome)) => outcome,
-            // An orphaned call declared `OnOrphan::Interrupt` (§5.4).
+            // An orphaned call declared `OnOrphan::Interrupt` (§5.3).
             Err(EffectError::Interrupted) => Err(ToolError::Interrupted),
-            // A call that panicked (workflow §5.2).
+            // A call that panicked (workflow §3.1).
             Err(EffectError::Failed(why)) => Err(ToolError::Sandbox(why)),
             // The rest never arrive under a call's key.
             Err(EffectError::Timeout) => Err(ToolError::Timeout),
@@ -694,7 +694,7 @@ impl<S: EntitySystem> Agent<S> {
         // Capture what the call left in the workspace, so the files commit
         // with the outcome (facets §5.1). A failed call captures too: it can
         // have written, and what a timed-out one writes later the next capture
-        // picks up (§5.3). A delegation never touched the directory, and a
+        // picks up (§5.2). A delegation never touched the directory, and a
         // lost environment must not be read: a vanished root is no deletion.
         let lost = |outcome: &Result<Value, ToolError>| {
             matches!(outcome, Err(ToolError::EnvironmentLost(_)))
@@ -771,7 +771,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
     }
 
     /// Release the sandbox, whatever ended the activation (A7). The workspace
-    /// stays: the next activation materializes it again (§5.4).
+    /// stays: the next activation materializes it again (§5.3).
     async fn on_deactivate(&mut self, ctx: &HookCtx<Self>) {
         let sandbox = self.lock().sandbox.take();
         if let Some(sandbox) = sandbox {
@@ -782,7 +782,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
 
     /// The engine answers for every effect. Two things it cannot see also
     /// keep a session awake: a queued turn, which no effect represents
-    /// (§7.1), and a sandbox open in flight (§3.3).
+    /// (§4.4), and a sandbox open in flight (§3.3).
     fn can_hibernate(&self, state: &SessionState) -> bool {
         state.queue.is_empty() && self.engine.quiescent() && !self.lock().sandbox.is_opening()
     }
@@ -832,7 +832,7 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
             self.lock().subscribers.register(turn.clone(), reply_to);
         }
         // A re-submission after a resume may be the contact a resting effect
-        // waits for (§7.3), and a new turn starts on the tick its commit
+        // waits for (§4.4), and a new turn starts on the tick its commit
         // brings.
         self.engine.tick(self, state, ctx);
         if known.is_some() {
@@ -877,7 +877,7 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         let outcome = Err(RunError::Cancelled);
         // The live run's children are not read here: the fold owes their
         // cancels once this record commits, so the debt survives a crash
-        // (§9.2 item 2). A queued turn never started, so it owes no event.
+        // (§8.2 item 2). A queued turn never started, so it owes no event.
         let records = if state.live.as_ref().is_some_and(|l| l.turn == turn) {
             vec![Self::end_run(&mut self.lock(), ctx, turn, outcome)]
         } else if state.queue.iter().any(|q| q.turn == turn) {
@@ -885,7 +885,7 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         } else {
             Vec::new()
         };
-        // A repeated cancel also resumes the cancels still owed (§7.3).
+        // A repeated cancel also resumes the cancels still owed (§4.4).
         if !records.is_empty() || !state.cancels_owed.is_empty() {
             self.engine.tick(self, state, ctx);
         }
@@ -906,7 +906,7 @@ impl<S: EntitySystem> EntityHandler<TurnOutcome> for Agent<S> {
 }
 
 impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
-    /// The cycle (§4.5), run after every committed batch: what the last
+    /// The cycle (§4.2), run after every committed batch: what the last
     /// commit owes its observers, then the next turn or the live run's gate,
     /// and only then the engine.
     async fn handle(
@@ -953,7 +953,7 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
                 (Vec::new(), ())
             }
             // Records first: nothing launches against a fold about to change
-            // (§4.3). With none, the open's own tick re-enters.
+            // (§4.2). With none, the open's own tick re-enters.
             Some(records) => {
                 if !records.is_empty() {
                     self.engine.tick(self, state, ctx);
@@ -985,7 +985,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     /// did (workflow §4.1). A queued turn is no member: starting it is a
     /// record, not an effect.
     fn pending(&self, state: &SessionState) -> Vec<Pending<StepKey, Effect>> {
-        // Owed cancels outlive their run (§9.2 item 2). The child ignores a
+        // Owed cancels outlive their run (§8.2 item 2). The child ignores a
         // repeat, so an orphaned one executes again.
         let mut set = Vec::new();
         for (turn, owed) in &state.cancels_owed {
@@ -1000,7 +1000,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         };
         if live.pending.is_empty() {
             // The budget is fold state: a run that cannot afford a model call
-            // desires none, and the gate ends it (§9.1 item 2).
+            // desires none, and the gate ends it (§8.1 item 2).
             let floor = self.shared.config.budget_floor;
             if live.spend.allows_call(&live.budget, floor) {
                 let key = StepKey::Model(live.turn.clone(), live.spend.own_steps);
@@ -1011,10 +1011,10 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         }
         for (call, pending) in &live.pending {
             // Nothing executes for a refused call, so its orphan is derived
-            // again (§5.2). A delegation dedups on its derived ids (§8.1).
+            // again (§5.1). A delegation dedups on its derived ids (§7).
             let fail = |error| (Effect::Fail { error }, OnOrphan::Reexecute);
             let (effect, on_orphan) = if pending.name == DELEGATE {
-                // Omitted until its `ChildRun` commits (§8.1 step 1): the set
+                // Omitted until its `ChildRun` commits (§7 step 1): the set
                 // never holds a member that cannot launch.
                 let (Some(child), Some(created)) = (&pending.child, &state.created) else {
                     continue;
@@ -1096,7 +1096,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     }
                 }),
                 // An ordinary submit to the child, whose outcome becomes this
-                // call's (§8.1).
+                // call's (§7).
                 Effect::Delegate {
                     turn,
                     prompt,
@@ -1114,7 +1114,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     }
                 }),
                 // A failed send is a failed effect: the engine backs off and
-                // retries, and the child's budget bounds the meantime (§9.2).
+                // retries, and the child's budget bounds the meantime (§8.2).
                 Effect::Cancel { child } => {
                     let entity = shared.child(&child).map_err(EffectError::Failed)?;
                     let sent = entity.ask(Cancel { turn: child.turn }).await;
@@ -1126,7 +1126,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     }
 
     /// A straggler never gets here: its key has left the desired set, and the
-    /// engine drops it (workflow §5.4).
+    /// engine drops it (workflow §5).
     async fn settle(
         &self,
         state: &SessionState,

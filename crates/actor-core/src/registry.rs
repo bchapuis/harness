@@ -1,5 +1,5 @@
 //! The dispatch registry: which messages an actor type accepts from the
-//! network (spec §7).
+//! network (spec §6).
 //!
 //! The registry is the deserialization allowlist. Only a listed message type
 //! is ever built from network bytes, and a local send never consults it.
@@ -59,7 +59,7 @@ impl<A: Actor> HandlerRegistry<A> {
     /// Accepts `M` from the network.
     ///
     /// [`Terminated`] is ignored, not accepted: a watcher's own node makes
-    /// each signal, so no peer can inject one from raw bytes (spec §7).
+    /// each signal, so no peer can inject one from raw bytes (spec §6).
     pub fn accept<M: Message>(&mut self)
     where
         A: Handler<M>,

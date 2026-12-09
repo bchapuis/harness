@@ -71,7 +71,7 @@ impl Format {
 /// A magic and a version, written ahead of a body at rest (compatibility spec §2).
 ///
 /// The stamp sits outside the body because a positional encoding such as postcard
-/// cannot version itself. Any change to such a body is a new version (§3.3).
+/// cannot version itself. Any change to such a body is a new version (§3.2).
 #[derive(Clone, Copy, Debug)]
 pub struct Stamp {
     magic: &'static [u8],
@@ -82,7 +82,7 @@ impl Stamp {
     /// The stamp that writes `magic` ahead of `format`'s version.
     ///
     /// `magic` must not be a prefix of another stamp's magic, nor begin any
-    /// unstamped bytes a reader can meet in its place (§3.2).
+    /// unstamped bytes a reader can meet in its place (§3.1).
     pub const fn new(magic: &'static [u8], format: Format) -> Stamp {
         assert!(!magic.is_empty(), "a stamp needs a magic to recognize");
         Stamp { magic, format }
@@ -128,7 +128,7 @@ impl Stamp {
 ///
 /// It names the format and both versions, so an operator knows which end to move.
 /// A caller reports it with its wording intact, and may add a path or a remedy
-/// (§3.4).
+/// (§3.3).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Incompatible {
     /// The magic did not match, or the input was too short for a stamp.

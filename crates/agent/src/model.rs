@@ -16,7 +16,7 @@ use crate::session::Usage;
 pub struct ModelParams {
     pub model: String,
     /// In a [`ModelRequest`], already clamped to the run's remaining tokens
-    /// (§9.1 item 2).
+    /// (§8.1 item 2).
     pub max_tokens: u64,
 }
 
@@ -39,7 +39,7 @@ pub struct ToolSpec {
     pub input_schema: Value,
 }
 
-/// A deterministic function of committed state and the kind (§10.4).
+/// A deterministic function of committed state and the kind (§4.1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelRequest {
     pub system_prompt: String,

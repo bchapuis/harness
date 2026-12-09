@@ -1,6 +1,6 @@
 //! `ActorRef`: the only handle to an actor (spec §3.2).
 //!
-//! A send is the same call for a local and a remote target (spec §5): each
+//! A send is the same call for a local and a remote target (spec §3.2): each
 //! call classifies the target from its id. A local message is enqueued by
 //! value; a remote one is encoded and handed to the system.
 

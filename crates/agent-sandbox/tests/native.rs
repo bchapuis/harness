@@ -1,5 +1,5 @@
 //! `shell` in a container: S1 and S5 at this grade, and the single-tier loss
-//! of sandbox §6.1.
+//! of sandbox §6.
 //!
 //! A test that needs docker skips itself where `docker version` fails. The
 //! image is pulled on the first run. Under `colima`, only `$HOME` and

@@ -1,4 +1,4 @@
-//! Conformance: cluster singleton (utilities spec §4.2, invariant U2).
+//! Conformance: cluster singleton (utilities spec §5, invariant U2).
 //!
 //! The per-node half of U2 (activations on one node never overlap) is checked
 //! continuously by the `singleton-at-most-one-per-node` checker on every swarm
@@ -35,7 +35,7 @@ const B: NodeId = NodeId::new(2);
 const C: NodeId = NodeId::new(3);
 
 /// Host the singleton on `node`: same name, factory, and stop message on every
-/// hosting node, per utilities spec §4.2 item 1.
+/// hosting node, per utilities spec §5 item 1.
 fn host(node: &SimNode) -> actor_cluster::SingletonProxy<Greeter<SimNode>> {
     node.singleton(NAME, || Greeter::new("Hello"), Stop)
 }

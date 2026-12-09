@@ -1,4 +1,4 @@
-//! Real nodes on loopback sockets (spec cluster §3.1, §3.4, §4, §11).
+//! Real nodes on loopback sockets (spec cluster §3.1, §3.4, §4, §10).
 //!
 //! The simulator decides the protocol, and it has no sockets, no bytes on a
 //! wire, and no disk. These tests cover what is left: dialing, the handshake,

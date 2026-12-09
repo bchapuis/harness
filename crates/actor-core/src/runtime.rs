@@ -1,6 +1,6 @@
 //! The host environment: time, randomness, and tasks (spec §3.5).
 //!
-//! Nothing in the framework reads any of the three another way (spec §11.1),
+//! Nothing in the framework reads any of the three another way (spec §10.1),
 //! so the same code runs in production and under a deterministic simulator.
 // The trait methods return `impl Future + Send`, not `async fn`, so generic
 // code can spawn their futures through a `Spawner`.

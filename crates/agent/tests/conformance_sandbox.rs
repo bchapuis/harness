@@ -1,5 +1,5 @@
-//! The sandbox seam and the tier discipline (agent spec §3.3, §5.3, §5.4,
-//! §5.5, §6.1; A7; sandbox S4).
+//! The sandbox seam and the tier discipline (agent spec §3.3, §5.2, §5.3,
+//! §5.4, §6.1; A7; sandbox S4).
 
 mod support;
 
@@ -60,7 +60,7 @@ fn a_failed_open_fails_the_call_and_the_next_call_reopens() {
     assert_eq!(provider.seen().opened, 1);
 }
 
-/// §3.3, §5.3: a call's declared timeout bounds its outcome, here 1 s on a
+/// §3.3, §5.2: a call's declared timeout bounds its outcome, here 1 s on a
 /// tool that takes 60 s. The tool's own answer arrives later and is discarded.
 #[test]
 fn a_declared_timeout_bounds_a_calls_outcome() {
@@ -92,7 +92,7 @@ fn a_declared_timeout_bounds_a_calls_outcome() {
 /// Sandbox S4 as a journal audit: every executed call above `Workspace`
 /// follows a `TierAcquired` at its tier with no `WorkspaceReset` between, and
 /// every acquired or executed tier lies within the kind's cap. A synthesized
-/// outcome (§5.2, §5.4) executed nothing and is exempt.
+/// outcome (§5.1, §5.3) executed nothing and is exempt.
 fn audit_tiers(records: &[RecordBody], kind: &Kind) {
     let cap = kind.tier_cap();
     let mut tier_of = BTreeMap::new();
@@ -167,7 +167,7 @@ fn run_tiered(
     (records, provider.seen())
 }
 
-/// §5.5 items 1 and 2, §4.3: a `Workspace` call needs no record, and one
+/// §5.4 items 1 and 2, §4.2: a `Workspace` call needs no record, and one
 /// `TierAcquired` commits before the first effect at a new tier, here two
 /// calls of one step. The provider sees each call at its declared tier (§3.3).
 #[test]
@@ -192,7 +192,7 @@ fn a_tier_is_journaled_once_before_its_first_effect() {
     assert_eq!(seen.calls, [read, run.clone(), run]);
 }
 
-/// §3.3, §5.4, §5.5 item 3; A7: a lost environment surfaces as the call's
+/// §3.3, §5.3, §5.4 item 3; A7: a lost environment surfaces as the call's
 /// outcome and a `WorkspaceReset` before the next model call. The sandbox is
 /// released and a fresh one opened, with its tiers acquired, and journaled,
 /// again.

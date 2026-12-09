@@ -1,8 +1,8 @@
-//! Messages and their wire identity (spec §3.1, §7).
+//! Messages and their wire identity (spec §3.1, §6).
 
 use actor_serialization::SerializationRequirement;
 
-/// A message type's stable name on the wire, and its dispatch key (spec §7).
+/// A message type's stable name on the wire, and its dispatch key (spec §6).
 ///
 /// A `Manifest` is always a declared identity. Text read off the wire stays a
 /// `&str` until the recipient's registration matches it.

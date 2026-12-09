@@ -1,4 +1,4 @@
-//! What a session journals, and the fold of it (agent spec §2, §4.1, §11.2).
+//! What a session journals, and the fold of it (agent spec §2, §4.1, §9.2).
 //!
 //! Every `Serialize` type here is durable, in a journal or in a snapshot, so
 //! its fields and their order are a format. So are the two digests and the
@@ -48,7 +48,7 @@ id_string! {
     SessionId
 }
 id_string! {
-    /// One turn and the run it triggers: the caller's idempotency key (§7.2).
+    /// One turn and the run it triggers: the caller's idempotency key (§4.3).
     TurnId
 }
 id_string! {
@@ -61,7 +61,7 @@ id_string! {
     KindId
 }
 
-/// A run's limit on model tokens, input plus output, and on steps (§9.1).
+/// A run's limit on model tokens, input plus output, and on steps (§8.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Budget {
     pub tokens: u64,
@@ -87,7 +87,7 @@ impl Usage {
     }
 }
 
-/// A live run's spend (§9.1): its journaled model calls, and the budgets
+/// A live run's spend (§8.1): its journaled model calls, and the budgets
 /// carved for its children.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Spend {
@@ -112,13 +112,13 @@ impl Spend {
             .saturating_sub(self.own_steps + self.carved_steps)
     }
 
-    /// Whether another model call may be issued (§9.1 item 2). The floor
+    /// Whether another model call may be issued (§8.1 item 2). The floor
     /// keeps a run from paying a full input for a near-empty output.
     pub fn allows_call(&self, budget: &Budget, floor: u64) -> bool {
         self.remaining_tokens(budget) > floor && self.remaining_steps(budget) > 0
     }
 
-    /// A child's budget, clamped to what the parent has left (§9.1 item 3).
+    /// A child's budget, clamped to what the parent has left (§8.1 item 3).
     pub fn carve(&self, budget: &Budget, requested: Budget) -> Budget {
         Budget {
             tokens: requested.tokens.min(self.remaining_tokens(budget)),
@@ -128,7 +128,7 @@ impl Spend {
 }
 
 /// One submitted input (§2). `budget` is compared literally on a
-/// re-submission (§7.2): `None` differs from the kind's default spelled out.
+/// re-submission (§4.3): `None` differs from the kind's default spelled out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
     pub id: TurnId,
@@ -153,7 +153,7 @@ impl Turn {
 }
 
 /// A delegated session's parent session and turn, and its tree's root (§2,
-/// §10.3). Nothing routes or folds on it.
+/// §7). Nothing routes or folds on it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lineage {
     pub session: SessionId,
@@ -186,7 +186,7 @@ impl Completion {
 }
 
 /// How a run ends other than by completing (§2). A failing tool is not here:
-/// it is a transcript value (§5.2).
+/// it is a transcript value (§5.1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunError {
     BudgetExhausted,
@@ -215,7 +215,7 @@ pub struct Record {
     pub body: RecordBody,
 }
 
-/// The record kinds (§11.2).
+/// The record kinds (§9.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RecordBody {
     SessionCreated {
@@ -225,7 +225,7 @@ pub enum RecordBody {
         root: SessionId,
     },
     /// `budget` is resolved here, so replay never reads the kind's current
-    /// default; `explicit` says whether the caller stated it (§7.2).
+    /// default; `explicit` says whether the caller stated it (§4.3).
     TurnSubmitted {
         turn: TurnId,
         content: String,
@@ -270,7 +270,7 @@ pub enum RecordBody {
 }
 
 /// The workspace-reset notice a model renders for `Entry::WorkspaceReset`
-/// (§11.3).
+/// (§9.3).
 pub const WORKSPACE_RESET_NOTICE: &str = "[agent] The workspace was reset: files, processes, \
                                           and servers from earlier in this conversation no \
                                           longer exist. Re-derive anything you need before \
@@ -293,7 +293,7 @@ pub enum Entry {
 
 /// FNV-1a 64. Kind digests are journaled and compared across the cluster, so
 /// the algorithm is fixed. It guards against accident, never against intent
-/// (§13).
+/// (§11).
 pub(crate) fn content_digest(content: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in content.as_bytes() {
@@ -312,7 +312,7 @@ pub(crate) fn frame_field(canon: &mut String, field: &str) {
     canon.push_str(field);
 }
 
-/// What a re-submission must match (§7.2): the content and the literal
+/// What a re-submission must match (§4.3): the content and the literal
 /// budget.
 pub(crate) fn turn_digest(content: &str, budget: Option<Budget>) -> u64 {
     let mut canon = String::new();
@@ -329,7 +329,7 @@ pub(crate) fn turn_digest(content: &str, budget: Option<Budget>) -> u64 {
     content_digest(&canon)
 }
 
-/// A delegation's child session and turn ids (§8.1). Each part is framed, so
+/// A delegation's child session and turn ids (§7). Each part is framed, so
 /// distinct triples derive distinct ids even from ids that contain `/`.
 pub(crate) fn derive_child(
     parent: &SessionId,
@@ -413,7 +413,7 @@ pub struct SessionState {
     /// Accepted turns not yet started, in acceptance order.
     pub(crate) queue: VecDeque<QueuedTurn>,
     pub(crate) live: Option<LiveRun>,
-    /// The cancels cancelled runs still owe their children (§9.2), by the
+    /// The cancels cancelled runs still owe their children (§8.2), by the
     /// delegating turn and call.
     pub(crate) cancels_owed: BTreeMap<TurnId, BTreeMap<CallId, ChildRef>>,
 }
@@ -541,12 +541,12 @@ impl SessionState {
                 }
             }
             RecordBody::WorkspaceReset => self.push(Entry::WorkspaceReset),
-            // Held tiers are the activation's, never the fold's (§5.5 item 3).
+            // Held tiers are the activation's, never the fold's (§5.4 item 3).
             RecordBody::TierAcquired { .. } => {}
             RecordBody::RunEnded { turn, outcome } => {
                 // Only a cancel ends a run over unresolved calls. The
                 // transcript answers each (§3.1), and each journaled child
-                // becomes an owed cancel (§9.2 item 2).
+                // becomes an owed cancel (§8.2 item 2).
                 if let Some(live) = self.live.take_if(|l| &l.turn == turn)
                     && outcome == &Err(RunError::Cancelled)
                 {

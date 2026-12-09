@@ -1,4 +1,4 @@
-//! The replicas' side of the quorum append (spec storage §5, §6): a per-node
+//! The replicas' side of the quorum append (spec storage §5.1, §5): a per-node
 //! [`ReplicaStore`] actor over this node's [`NodeStore`], and the
 //! [`ReplicaTransport`] a shard leader reaches it through, built on actor messaging
 //! so entity adds no transport.
@@ -99,7 +99,7 @@ impl Message for StoreSnapshot {
 }
 
 /// Durably refuse every later append to the shard whose entity hash is `>= from`,
-/// at any term (spec storage §8, **E15**). The reply is the acknowledgement.
+/// at any term (spec storage §7, **E15**). The reply is the acknowledgement.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SealRange {
     pub shard: u32,

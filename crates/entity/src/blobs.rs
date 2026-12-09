@@ -1,4 +1,4 @@
-//! The entity's content-addressed blob area (spec storage §10), replicated to its
+//! The entity's content-addressed blob area (spec storage §9), replicated to its
 //! shard's replicas without term or order.
 //!
 //! [`put`](EntityBlobs::put) always sends the bytes to every replica; dedup saves
@@ -19,7 +19,7 @@ use crate::journal::DynEntityJournal;
 
 /// The BLAKE3 digest of a blob's bytes, displayed as lowercase hex.
 ///
-/// Blobs carry no format stamp (compatibility spec §4): a stamp would make the
+/// Blobs carry no format stamp (compatibility spec §3.4): a stamp would make the
 /// name disagree with the bytes, and the name is checked on every read.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlobId([u8; 32]);
@@ -70,7 +70,7 @@ impl fmt::Debug for BlobId {
 }
 
 /// An activation's puts that no root may name yet, and the gate ordering puts
-/// against sweeps (spec facets §4.5).
+/// against sweeps (spec facets §4.4).
 ///
 /// A writer roots its blobs only after its puts return, so a sweep could read the
 /// roots in between and delete them. A put therefore records its id before its

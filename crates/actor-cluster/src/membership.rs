@@ -519,7 +519,7 @@ impl Membership {
         }
     }
 
-    /// The gossip coordinator (cluster §5.4.4 item 3): the lowest id that is
+    /// The gossip coordinator (cluster §5.4.4): the lowest id that is
     /// reachable and neither terminal nor leaving, joiners and this node included.
     pub(crate) fn coordinator(&self) -> Option<NodeId> {
         self.coordinator_in(&self.roster())

@@ -1,4 +1,4 @@
-//! The TCP [`Transport`] (spec cluster §3.1, §4, §11).
+//! The TCP [`Transport`] (spec cluster §3.1, §4, §10).
 //!
 //! A node dials each peer and sends every frame for it over that one
 //! connection, which keeps the frames in order. It only reads from the
@@ -74,15 +74,15 @@ pub struct TcpConfig {
     pub peers: BTreeMap<NodeId, SocketAddr>,
     /// Both ends must name the same codec (spec §3.4).
     pub codec: Codec,
-    /// A peer that presents another secret is refused (cluster §11).
+    /// A peer that presents another secret is refused (cluster §10).
     pub cluster_secret: String,
-    /// When set, the only nodes that may associate (cluster §11).
+    /// When set, the only nodes that may associate (cluster §10).
     pub allowlist: Option<BTreeSet<NodeId>>,
     pub encryption: Encryption,
 }
 
 /// How associations are protected. There is no default, so plaintext is always
-/// a stated choice (cluster §11).
+/// a stated choice (cluster §10).
 #[derive(Clone)]
 pub enum Encryption {
     /// Both ends present a certificate, and the association is encrypted.
@@ -339,7 +339,7 @@ impl Transport for TcpTransport {
     async fn send(&self, peer: NodeId, frame: Frame) -> Result<(), TransportError> {
         let queue = self.0.queue(peer).await?;
         // A full queue or an ended connection fails this send, and the next one
-        // dials again. Nothing is sent twice (spec §8.1).
+        // dials again. Nothing is sent twice (spec §7).
         queue.try_send(Wire::Frame(frame)).map_err(|_| {
             self.0.evict(peer, &queue);
             TransportError::Unreachable

@@ -84,7 +84,7 @@ fn round_robin_cycles_the_listing_in_order() {
 
 #[test]
 fn random_routing_is_seed_reproducible() {
-    // §3.1 item 3: random draws come from the seeded entropy (core §11), so an
+    // §3.1 item 3: random draws come from the seeded entropy (core §10), so an
     // identical seed yields an identical pick sequence.
     let picks = |seed: u64| {
         let (sim, net) = support::cluster(seed, None);
@@ -133,7 +133,7 @@ fn hashed_routing_agrees_across_nodes() {
 
 #[test]
 fn removing_an_unrelated_routee_leaves_other_keys_mapping_unchanged() {
-    // Minimal movement at routee granularity (utilities spec §4.1 item 5 through
+    // Minimal movement at routee granularity (utilities spec §4 item 5 through
     // §3.1): stopping one routee only remaps the keys it owned.
     let (sim, net) = support::cluster(29, None);
     let node = net.join(A);

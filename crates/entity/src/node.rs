@@ -59,7 +59,7 @@ impl Default for NodeCapabilities {
 impl NodeCapabilities {
     /// `entity_type`'s store on `node`. Per type as well as node: the store's
     /// fence holds this type's terms, which another type's would fence out
-    /// (storage §4.2).
+    /// (storage §4).
     pub(crate) fn open_store(
         &self,
         entity_type: &str,
@@ -179,7 +179,7 @@ impl<S: EntitySystem> EntityNode<S> {
     }
 
     /// Host `G` under `entity_type`, which must be stable cluster-wide and across
-    /// runs (spec §5.1), building each activation with `factory`.
+    /// runs (spec §5.3), building each activation with `factory`.
     pub fn entities_named<G>(
         &self,
         entity_type: &'static str,
@@ -242,7 +242,7 @@ impl<S: EntitySystem> EntityNode<S> {
     }
 
     /// Hand every shard this node leads to another replica before it departs (spec
-    /// storage §6.3), returning how many it still led when it gave up. Best-effort:
+    /// storage §5.2), returning how many it still led when it gave up. Best-effort:
     /// skipping it is safe, but each led shard then waits out an election timeout.
     pub async fn hand_off_leadership(&self) -> usize {
         // Copied out so no handoff runs under the lock.

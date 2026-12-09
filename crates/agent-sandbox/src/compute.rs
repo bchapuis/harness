@@ -7,7 +7,7 @@
 //! because §5.2 withholds ambient capabilities, not injected ones. Fuel is the
 //! CPU bound, and it is deterministic: a runaway guest traps at the same
 //! instruction on every run. There is no epoch interruption, whose ticking
-//! needs an ambient timer thread (actor §11). Each call gets a fresh store, so
+//! needs an ambient timer thread (actor §10). Each call gets a fresh store, so
 //! no guest state outlives a call except through the workspace.
 //!
 //! The runner ABI, whose other half is `guest/qjs-runner`:
@@ -68,7 +68,7 @@ const WASI_EPOCH_NANOS: u64 = 1_700_000_000_000_000_000;
 const WASI_CLOCK_STEP_NANOS: u64 = 1_000_000;
 
 /// Scripts are arbitrary code, so an orphaned call is interrupted, not
-/// re-executed (agent §5.4).
+/// re-executed (agent §5.3).
 pub(crate) fn run_js_tool() -> ToolDecl {
     ToolDecl {
         name: "run_js".to_string(),

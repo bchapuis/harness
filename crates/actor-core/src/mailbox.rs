@@ -1,8 +1,8 @@
-//! The mailbox: the one bounded queue feeding an actor's executor (spec §6).
+//! The mailbox: the one bounded queue feeding an actor's executor (spec §5).
 //!
 //! Local and remote sends meet here. Each becomes an [`Envelope`], a closure
 //! that runs the matching handler. A local send moves its message into the
-//! closure with no serialization (spec §5); a remote one is decoded first.
+//! closure with no serialization (spec §3.2); a remote one is decoded first.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,7 +161,7 @@ impl<A: Actor> Mailbox<A> {
         }))
     }
 
-    /// Enqueues a termination signal (spec §10). It awaits space and is never
+    /// Enqueues a termination signal (spec §9). It awaits space and is never
     /// dropped. Only a closed mailbox ends the wait: the watcher is gone.
     pub(crate) async fn enqueue_signal(&self, signal: Terminated)
     where

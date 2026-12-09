@@ -1,8 +1,8 @@
-//! Sessions on a three-node cluster (agent spec §4.2, §5.4, §7, §9.2; A2, A4,
-//! A5, A6). Placement, the fence, and failover are the entity's (§7), so the
+//! Sessions on a three-node cluster (agent spec §4.2, §5.3, §4.4, §8.2; A2, A4,
+//! A5, A6). Placement, the fence, and failover are the entity's (§4.4), so the
 //! runtime's part is what a new leader does with the journal it finds: each
 //! crash test kills a shard leader inside one window and re-contacts the
-//! session from a survivor (§7.3). Consensus under a continuous nemesis is the
+//! session from a survivor (§4.4). Consensus under a continuous nemesis is the
 //! entity's own sweeps'.
 
 mod support;
@@ -109,7 +109,7 @@ impl Cluster {
     }
 
     /// Re-submit a turn from `node` until it completes: resumption is
-    /// caller-driven (§7.3). Panics unless it completes within `settle`.
+    /// caller-driven (§4.4). Panics unless it completes within `settle`.
     fn complete(&self, node: usize, id: &str, turn_id: &'static str, settle: Duration) -> String {
         let session = self.session(node, "worker", id);
         self.sim.run_for_output(settle, async move {
@@ -194,7 +194,7 @@ fn sessions_run_once_across_a_converged_cluster() {
     check(cluster.recorder.events());
 }
 
-/// §5.4, §5.2: the leader crashes after a `ModelResponse` commits and before
+/// §5.3, §5.1: the leader crashes after a `ModelResponse` commits and before
 /// either of its calls has an outcome. The new leader finds both orphaned: the
 /// declared tool resolves by its policy, `Interrupt`, and the undeclared one,
 /// which nothing ever ran, is answered `UnknownTool` again.
@@ -233,7 +233,7 @@ fn an_orphaned_call_resolves_by_its_policy_on_the_new_leader() {
     check(cluster.recorder.events());
 }
 
-/// A4, §9.2 item 2: the parent's `RunEnded` commits `Cancelled`, and its
+/// A4, §8.2 item 2: the parent's `RunEnded` commits `Cancelled`, and its
 /// leader crashes before the cancel it owes the child is sent. The owed cancel
 /// derives from the journal, so the next contact, here a cancel sent again,
 /// drives it from the new leader; the child ends `Cancelled` and the parent
@@ -296,7 +296,7 @@ fn an_owed_cancel_survives_a_leader_crash() {
     check(cluster.recorder.events());
 }
 
-/// §4.2, §7.3: an acknowledged turn survives a crash while it is still queued.
+/// §4.2, §4.4: an acknowledged turn survives a crash while it is still queued.
 /// After the crash only the first turn's caller comes back, and the second
 /// still runs, since any contact starts the queue's head once no run is live.
 /// A6: the re-submissions journal no second turn, and a turn that ended under

@@ -1,12 +1,12 @@
-# The determinism profile (actor §11.2): the runtime-agnostic crates take time,
+# The determinism profile (actor §10.2): the runtime-agnostic crates take time,
 # randomness, and tasks only from `Clock`, `Entropy`, and `Spawner`, so a
 # simulation replays from its seed. `actor-runtime`, the production seam, opts
 # out with a crate-level `#![allow(clippy::disallowed_methods)]`.
 disallowed-methods = [
-    { path = "std::time::Instant::now", reason = "actor §11.2: read time via Clock::now, not the wall clock" },
-    { path = "std::time::SystemTime::now", reason = "actor §11.2: read time via Clock::now, not the wall clock" },
-    { path = "std::thread::spawn", reason = "actor §11.2: spawn via Spawner::launch, not OS threads" },
+    { path = "std::time::Instant::now", reason = "actor §10.2: read time via Clock::now, not the wall clock" },
+    { path = "std::time::SystemTime::now", reason = "actor §10.2: read time via Clock::now, not the wall clock" },
+    { path = "std::thread::spawn", reason = "actor §10.2: spawn via Spawner::launch, not OS threads" },
     # allow-invalid: the path resolves only in crates that depend on rand.
-    { path = "rand::thread_rng", reason = "actor §11.2: randomness must come from the seeded Entropy, not a thread RNG", allow-invalid = true },
-    { path = "rand::random", reason = "actor §11.2: randomness must come from the seeded Entropy" },
+    { path = "rand::thread_rng", reason = "actor §10.2: randomness must come from the seeded Entropy, not a thread RNG", allow-invalid = true },
+    { path = "rand::random", reason = "actor §10.2: randomness must come from the seeded Entropy" },
 ]

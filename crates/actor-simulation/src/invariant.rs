@@ -15,7 +15,7 @@ use actor_core::Terminated;
 use crate::CheckerCoverage;
 use crate::NodeRestarted;
 
-/// A property of the event stream (actor §13). A violation is a returned
+/// A property of the event stream (actor §12). A violation is a returned
 /// `Err`, never a panic, which would unwind through the executor as a handler
 /// fault.
 pub trait Invariant: Send {

@@ -1,7 +1,7 @@
 //! The wire between a host and the agent inside a guest, defined once for
 //! every peer. Two protocols share one frame and one handshake:
 //!
-//! - the **machine** protocol (machine §3.3, §8.2), at this crate's root:
+//! - the **machine** protocol (machine §3.3), at this crate's root:
 //!   `guest/machine-agent` serves it, and the front door's relay and the
 //!   machine's workspace sync speak it;
 //! - the **sandbox** protocol ([`sandbox`]): `guest/fc-agent` serves it to the
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(Frame::decode(&[5, 0]), None, "a short exit status");
     }
 
-    /// The bytes of machine §8.2, written out: a built image speaks these.
+    /// The bytes of machine §3.3, written out: a built image speaks these.
     #[test]
     fn a_channel_is_the_bytes_the_spec_gives() {
         let mut wire = Vec::new();

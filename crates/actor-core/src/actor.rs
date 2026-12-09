@@ -1,4 +1,4 @@
-//! The actor and handler traits, and how an actor ends (spec §3.1, §10).
+//! The actor and handler traits, and how an actor ends (spec §3.1, §9).
 
 use std::future::Future;
 
@@ -26,7 +26,7 @@ pub enum StopReason {
     Failed,
 }
 
-/// Why a watched actor terminated, as its watchers see it (spec §10).
+/// Why a watched actor terminated, as its watchers see it (spec §9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminationReason {
     Stopped,
@@ -44,7 +44,7 @@ impl From<StopReason> for TerminationReason {
     }
 }
 
-/// The termination signal (spec §10). A watcher receives it through its
+/// The termination signal (spec §9). A watcher receives it through its
 /// mailbox, in order with its other messages, by implementing
 /// `Handler<Terminated>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +66,7 @@ pub trait Actor: Sized + Send + 'static {
     // The hooks return `impl Future + Send`, not `async fn`, so generic
     // runtime code can rely on the futures being `Send`.
 
-    /// Runs once, before the first message. An error is a fault (spec §9).
+    /// Runs once, before the first message. An error is a fault (spec §8).
     fn started(&mut self, _ctx: &Ctx<Self>) -> impl Future<Output = Result<(), BoxError>> + Send {
         async { Ok(()) }
     }
@@ -76,11 +76,11 @@ pub trait Actor: Sized + Send + 'static {
         async {}
     }
 
-    /// Lists the messages this actor accepts from the network (spec §7). By
+    /// Lists the messages this actor accepts from the network (spec §6). By
     /// default none: the actor is local-only.
     fn register(_registry: &mut HandlerRegistry<Self>) {}
 
-    /// Chooses what happens after `fault` (spec §9). By default the actor
+    /// Chooses what happens after `fault` (spec §8). By default the actor
     /// stops.
     fn supervise(_fault: Fault) -> SupervisionDirective {
         SupervisionDirective::Stop

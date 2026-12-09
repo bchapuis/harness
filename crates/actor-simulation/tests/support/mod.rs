@@ -2,7 +2,7 @@
 //!
 //! Defines reusable actors and messages that work on *both* the single-node
 //! `SimSystem` and the multi-node `SimNode` (the actors are generic over the
-//! system type: generic actors are allowed by the spec, §1.1), plus builders
+//! system type: generic actors are allowed by the spec, §3.1), plus builders
 //! for the common system topologies. The cluster suites also share a few
 //! `SimNode`-only fixtures: `Echo`, `Watcher`, and the `drive` window. Each
 //! conformance test file pulls this in with `mod support;`.
@@ -325,7 +325,7 @@ pub fn drive<T: Send + 'static>(
 // The mutating operations carry an **idempotency key** (`ReqId`), which is what
 // makes the object linearizable when it is reached across a faulted network.
 // The framework's delivery guarantee is at-most-once *at the caller* (spec
-// §8.1): a frame the wire duplicates is handled twice by the recipient, and the
+// §7): a frame the wire duplicates is handled twice by the recipient, and the
 // caller resolves against whichever reply survives. For a `Cas` the two
 // handler runs answer differently (the first flips the value and returns `true`,
 // the second finds it already flipped and returns `false`), so a caller whose
@@ -337,10 +337,10 @@ pub fn drive<T: Send + 'static>(
 // --- The register actor -------------------------------------------------------
 
 // A system-generic register so the same actor runs on `SimSystem` and
-// `SimNode` (generic actors are allowed by the spec, §1.1).
+// `SimNode` (generic actors are allowed by the spec, §3.1).
 
 /// A caller's name for one mutating call *attempt*: the idempotency key of
-/// spec §8.1. Unique per (client, operation), and identical across every copy
+/// spec §7. Unique per (client, operation), and identical across every copy
 /// of the same request the wire may deliver.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct ReqId {

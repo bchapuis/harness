@@ -76,12 +76,12 @@ impl CheckerCoverage {
     }
 }
 
-/// The actor core's invariants, #1 to #22 (actor spec §13).
+/// The actor core's invariants, #1 to #22 (actor spec §12).
 pub fn core_catalogue() -> &'static [CatalogueEntry] {
     CATALOGUE
 }
 
-/// The cluster utilities' invariants, U1 and up (utilities spec §6).
+/// The cluster utilities' invariants, U1 and up (utilities spec §7).
 pub fn utilities_catalogue() -> &'static [CatalogueEntry] {
     UTILITIES_CATALOGUE
 }
@@ -89,7 +89,7 @@ pub fn utilities_catalogue() -> &'static [CatalogueEntry] {
 const CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
-        spec: "§8",
+        spec: "§6, §7",
         property: "No silent loss: every ask reaches exactly one outcome; none pending at quiescence",
         verify: &[
             Verify::Checker("no-silent-loss"),
@@ -98,7 +98,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 2,
-        spec: "§8.1, cluster §5.4",
+        spec: "§7, cluster §5.4",
         property: "An ask to a downed node completes with Unreachable, never hangs",
         verify: &[Verify::SimTest(
             "conformance_faults.rs, conformance_membership.rs",
@@ -106,7 +106,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 3,
-        spec: "§6",
+        spec: "§5",
         property: "Per-pair FIFO: messages from one sender to one recipient observed in send order",
         verify: &[Verify::SimTest(
             "conformance_messaging.rs, conformance_faults.rs",
@@ -114,7 +114,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 4,
-        spec: "§6",
+        spec: "§5",
         property: "Serial, non-reentrant execution: an actor never dispatches two messages at once",
         verify: &[
             Verify::Checker("serial-execution"),
@@ -123,7 +123,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 5,
-        spec: "§6",
+        spec: "§5",
         property: "Bounded, non-dropping mailbox: a full mailbox blocks or returns MailboxFull",
         verify: &[Verify::SimTest("conformance_messaging.rs")],
     },
@@ -138,43 +138,43 @@ const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 7,
-        spec: "§5",
+        spec: "§3.2",
         property: "resolve classifies locality with no network round-trip",
         verify: &[Verify::SimTest("conformance_lifecycle.rs")],
     },
     CatalogueEntry {
         invariant: 8,
-        spec: "§7, §3.4, §14",
+        spec: "§6, §3.4, §13",
         property: "Manifest dispatch and allowlist: unregistered (type, manifest) → Unhandled",
         verify: &[Verify::SimTest("conformance_serialization.rs")],
     },
     CatalogueEntry {
         invariant: 9,
-        spec: "§5, §7",
+        spec: "§3.2, §6",
         property: "Local sends skip serialization, with a result identical to the remote path",
         verify: &[Verify::SimTest("conformance_messaging.rs")],
     },
     CatalogueEntry {
         invariant: 10,
-        spec: "§7",
+        spec: "§3.2, §6",
         property: "An ActorRef in a message/reply is rebound to the receiving system on decode",
         verify: &[Verify::SimTest("conformance_messaging.rs")],
     },
     CatalogueEntry {
         invariant: 11,
-        spec: "§10",
+        spec: "§9",
         property: "Death-watch exactly-once, including NodeDown",
         verify: &[Verify::SimTest("conformance_deathwatch.rs")],
     },
     CatalogueEntry {
         invariant: 12,
-        spec: "§10",
+        spec: "§9",
         property: "Watching an already-terminated actor yields Terminated immediately",
         verify: &[Verify::SimTest("conformance_deathwatch.rs")],
     },
     CatalogueEntry {
         invariant: 13,
-        spec: "§10",
+        spec: "§9",
         property: "Signal ordering: Terminated delivered through the mailbox in serial order",
         verify: &[
             Verify::Checker("signal-in-band"),
@@ -214,7 +214,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 18,
-        spec: "§9",
+        spec: "§8",
         property: "Supervision containment: a panic never crashes the node; default Stop; restarts back off",
         verify: &[Verify::SimTest("conformance_supervision.rs")],
     },
@@ -250,13 +250,13 @@ const CATALOGUE: &[CatalogueEntry] = &[
 const UTILITIES_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
-        spec: "utilities §4.1",
+        spec: "utilities §4",
         property: "Deterministic placement: a pure, version-stable function of the serving set and key; identical serving sets compute identical owners, and a single-member change reassigns only the keys that member owned or now owns",
         verify: &[Verify::SimTest("conformance_placement.rs")],
     },
     CatalogueEntry {
         invariant: 2,
-        spec: "utilities §4.2",
+        spec: "utilities §5",
         property: "Singleton activation discipline: a node never runs two live activations of one name concurrently; a healed, converged cluster runs exactly one per name; an anchor failure re-activates within bounded logical time",
         verify: &[
             Verify::Checker("singleton-at-most-one-per-node"),

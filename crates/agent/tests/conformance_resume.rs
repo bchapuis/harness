@@ -1,4 +1,4 @@
-//! A session across hibernation and compaction (agent spec §7.3, §10.2; A1):
+//! A session across hibernation and compaction (agent spec §4.4, §3.4; A1):
 //! what the next message resumes, and what a read serves meanwhile. A crash in
 //! the middle of a step needs a cluster, and is in `cluster.rs`.
 
@@ -40,7 +40,7 @@ fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
         if hibernate {
             clock.sleep(Duration::from_secs(5)).await;
             assert_eq!(lifecycle(&stream.events()), (1, 1), "asleep");
-            // §10.2: the sleeping session's journal reads back whole.
+            // §3.4: the sleeping session's journal reads back whole.
             assert_eq!(
                 shape(&journal(&session).await),
                 [
@@ -68,9 +68,9 @@ fn lifecycle(events: &[Event]) -> (usize, usize) {
     )
 }
 
-/// A1, §7.3: a session that hibernated between two turns has the journal of
+/// A1, §4.4: a session that hibernated between two turns has the journal of
 /// one that never stopped, record for record, with no `WorkspaceReset` for a
-/// routine reactivation (§5.4). §10.2: the read taken while it slept woke
+/// routine reactivation (§5.3). §3.4: the read taken while it slept woke
 /// nothing and wrote nothing, so the second turn's activation is the second.
 #[test]
 fn a_hibernated_session_resumes_to_the_journal_of_one_that_never_stopped() {
@@ -93,7 +93,7 @@ fn a_hibernated_session_resumes_to_the_journal_of_one_that_never_stopped() {
     assert_eq!(resumed, control);
 }
 
-/// §10.2, §3.4: records below the compaction base are not served, and a
+/// §3.4: records below the compaction base are not served, and a
 /// reader is told so. A tail from zero reports the base with the records above
 /// it; a follow from zero yields the truncation, then the same records.
 #[test]

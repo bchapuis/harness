@@ -2,7 +2,7 @@
 //!
 //! On a system that has joined the cluster transport as a client, [`connect`]
 //! resolves the kinds and the tenancy directory through discovery, and
-//! [`router`] serves the routes of edge §5.1 over them. Every session route
+//! [`router`] serves the routes of edge §8.1 over them. Every session route
 //! verifies the bearer token, scopes the session id under its principal
 //! ([`auth`]), and calls the session's entity directly through the agent's
 //! client view (agent §3.4); a stream follows one turn there. The gateway
@@ -68,7 +68,7 @@ use crate::auth::PrincipalId;
 use crate::auth::TokenVerifier;
 use crate::wire::StreamEvent;
 
-/// What one request may hold (edge §4.5).
+/// What one request may hold (edge §6).
 pub struct Limits {
     /// The ceiling on a prompt's wait: a larger `within_secs` is clamped to it.
     pub max_within_secs: u64,
@@ -112,7 +112,7 @@ impl<S: EntitySystem> Gateway<S> {
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Wait until every kind in `kinds` and the directory have resolved through
-/// discovery (edge §4.1), then build the [`Gateway`].
+/// discovery (edge §4), then build the [`Gateway`].
 pub async fn connect<S: EntitySystem>(
     system: S,
     kinds: &[KindId],
@@ -144,7 +144,7 @@ pub async fn connect<S: EntitySystem>(
     }
 }
 
-/// The routes of edge §5.1 over a connected gateway.
+/// The routes of edge §8.1 over a connected gateway.
 pub fn router<S: EntitySystem>(gateway: Arc<Gateway<S>>) -> Router {
     Router::new()
         .route(wire::SESSIONS, get(sessions::<S>))
@@ -168,8 +168,8 @@ async fn readyz<S: EntitySystem>(State(gw): State<Arc<Gateway<S>>>) -> (StatusCo
 }
 
 /// One line per request, the probes excepted. The path never carries the
-/// token (edge §6), and latency is left out: time is read through the clock
-/// seam only (actor §11).
+/// token (edge §9), and latency is left out: time is read through the clock
+/// seam only (actor §10).
 async fn log_request(req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
@@ -180,8 +180,8 @@ async fn log_request(req: Request, next: Next) -> Response {
     resp
 }
 
-/// A failure as a front end sees it: the envelope of edge §5.1 and the codes
-/// of edge §5.4. A run that ran and failed is never one (edge §4.8).
+/// A failure as a front end sees it: the envelope of edge §8.1 and the codes
+/// of edge §8.3. A run that ran and failed is never one (edge §3.1).
 struct Error {
     status: StatusCode,
     code: &'static str,
@@ -250,7 +250,7 @@ impl IntoResponse for Error {
     }
 }
 
-/// The principal the request's bearer token proves (edge §4.2).
+/// The principal the request's bearer token proves (edge §5).
 fn authenticate<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
@@ -268,7 +268,7 @@ fn authenticate<S: EntitySystem>(
         .ok_or_else(|| unauthorized("invalid token"))
 }
 
-/// The preamble of every session route, in the order edge §4.2 and §4.3 fix:
+/// The preamble of every session route, in the order edge §5 fixes:
 /// the token, then the session id, then the kind, all before any side effect.
 /// Yields the principal and the session its scoped key names.
 fn open<S: EntitySystem>(
@@ -289,7 +289,7 @@ fn open<S: EntitySystem>(
 }
 
 /// The cursor a stream resumes after: `Last-Event-ID` when it is a number,
-/// else `from` (edge §4.6).
+/// else `from` (edge §6).
 fn resume_from(headers: &HeaderMap, from: u64) -> Seq {
     let last = headers
         .get("last-event-id")
@@ -344,7 +344,7 @@ async fn prompt<S: EntitySystem>(
     let Json(body) = body.map_err(|e| Error::bad_request(e.body_text()))?;
     let turn = Turn::new(body.turn, body.content);
     let wait = Duration::from_secs(body.within_secs.min(gw.limits.max_within_secs));
-    // Best-effort (edge §4.7): the run proceeds without the record, and the
+    // Best-effort (edge §7): the run proceeds without the record, and the
     // next prompt records the session again.
     let name = session.name().clone();
     let record = tenancy::Record {
@@ -415,7 +415,7 @@ async fn sessions<S: EntitySystem>(
             entity_type: q.kind.to_string(),
         })
         .await?;
-    // An entry outside the principal's prefix is dropped (edge §4.7).
+    // An entry outside the principal's prefix is dropped (edge §7).
     let sessions = entries
         .into_iter()
         .filter_map(|entry| {
@@ -444,7 +444,7 @@ async fn stream<S: EntitySystem>(
     }))
 }
 
-/// One turn's stream (edge §4.6): the session's records until the turn has
+/// One turn's stream (edge §6): the session's records until the turn has
 /// ended, then the last event.
 struct Live<S: EntitySystem> {
     session: SessionRef<S>,
@@ -547,7 +547,7 @@ mod tests {
         (e.status.as_u16(), e.code)
     }
 
-    /// The rows of edge §5.4 that an in-process cluster does not produce on
+    /// The rows of edge §8.3 that an in-process cluster does not produce on
     /// demand.
     #[test]
     fn a_failure_reaching_the_cluster_maps_to_its_registered_code() {

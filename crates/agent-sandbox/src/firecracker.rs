@@ -25,7 +25,7 @@
 //! `guest/fc-agent` is the other end, and [`machine_proto::sandbox`] is the
 //! protocol between the two. A call the agent refuses fails, and the VM is
 //! kept. A transport failure (a refused connection, a short read, a frame over
-//! its cap) is single-tier loss (sandbox §6.1): the VM is killed and
+//! its cap) is single-tier loss (sandbox §6): the VM is killed and
 //! forgotten, the call fails, and the next call boots another under the
 //! acquisition already journaled.
 //!

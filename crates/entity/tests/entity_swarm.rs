@@ -1,5 +1,5 @@
 //! Entities under the cluster fault swarm and the single-node sweeps (entity
-//! §10, V&V checklist #4, #7, #8): invariants under faults, seed
+//! §1.2, V&V checklist #4, #7, #8): invariants under faults, seed
 //! reproducibility, and proof that each fault type fired.
 
 mod support;
@@ -61,13 +61,13 @@ const IDLE_AFTER: Duration = Duration::from_millis(200);
 const IDLE_FOR: Duration = Duration::from_millis(500);
 
 /// The entity layer hosts its shard map on the leader-based control plane
-/// (storage §7).
+/// (storage §6).
 fn leader_mode() -> ClusterModeSpec {
     ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
 }
 
 /// The hibernating cadence is 1 because idle eviction snapshots only past
-/// storage §9's threshold, and a faulted client often lands fewer than two
+/// storage §8's threshold, and a faulted client often lands fewer than two
 /// commits before idling out: any higher cadence leaves the snapshot restore
 /// unexercised.
 fn config(hibernating: bool) -> EntityConfig {
@@ -331,7 +331,7 @@ fn hibernating_entity_swarm_is_reproducible() {
 /// An account whose deposits carry an idempotency key and whose read is a
 /// writing command.
 ///
-/// The key: delivery is at-most-once at the caller (storage §5), so a
+/// The key: delivery is at-most-once at the caller (storage §5.1), so a
 /// duplicated frame lands a bare deposit twice. The key lives in the event, so
 /// a duplicate is recognized even after failover.
 ///
@@ -480,7 +480,7 @@ impl ClusterWorkload for LinearizableAccountSwarm {
                             match acct.ask_timeout(deposit, Duration::from_secs(2)).await {
                                 Ok(_) => history.ok(id, CounterRet::AddOk),
                                 // Refused or ambiguous alike: a later recovery
-                                // may adopt it (storage §5, §11).
+                                // may adopt it (storage §5.1, §10).
                                 _ => history.info(id),
                             }
                         } else {
@@ -622,7 +622,7 @@ fn counter_entity_run_is_reproducible() {
 }
 
 /// A subscriber from the empty head reconciles the pushed stream by `Seq` into
-/// exactly the committed records, as `load` would return them (§7.3, E16).
+/// exactly the committed records, as `load` would return them (§7.2, E16).
 struct SubscriptionWorkload {
     writes: u64,
 }

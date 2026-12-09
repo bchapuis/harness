@@ -1,5 +1,5 @@
 //! Conformance: node **restart** under deterministic simulation (spec cluster §5.1,
-//! §5.4, actor §13); the crash-and-recover scenario the isolation-style `crash`
+//! §5.4, actor §12); the crash-and-recover scenario the isolation-style `crash`
 //! cannot model.
 //!
 //! [`SimNetwork::restart`] stops a node abruptly (no graceful leave) and brings

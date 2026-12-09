@@ -37,7 +37,7 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
     /// Offer `command` to `group`'s leader; the commit shows on the stream.
     fn propose_to(&self, group: GroupId, command: Vec<u8>) -> impl Future<Output = ()> + Send;
 
-    /// Invite `target` to take `group` over now (cluster §5.4.3 item 8). `false`
+    /// Invite `target` to take `group` over now (cluster §3.5). `false`
     /// until this node leads and `target` has replicated its last entry.
     fn transfer_group_leadership(
         &self,

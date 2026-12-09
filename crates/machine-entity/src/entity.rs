@@ -49,7 +49,7 @@ pub const MACHINE_TYPE: &str = "machine";
 /// Cap on the bytes one workspace file command carries, either way.
 pub const MAX_WS_FILE: usize = 1024 * 1024;
 
-/// Why a command was refused (machine §4.1).
+/// Why a command was refused (machine §4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineError {
     AlreadyProvisioned,
@@ -110,7 +110,7 @@ pub struct Attachment {
     pub front_door: ActorId,
 }
 
-/// The machine's state (machine §4.2).
+/// The machine's state (machine §4).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MachineState {
     pub provisioned: bool,
@@ -138,7 +138,7 @@ impl MachineState {
     }
 }
 
-/// The machine's journal (machine §8.1).
+/// The machine's journal (machine §8).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum MachineEvent {
     Provisioned {
@@ -300,7 +300,7 @@ impl<S: EntitySystem> Machine<S> {
         }
     }
 
-    /// One capture (machine §6.1): pull the workspace while the guest still
+    /// One capture (machine §6): pull the workspace while the guest still
     /// answers, quiesce the guest, capture the disk in the same batch. `stop`
     /// is the final capture, which stops the guest; otherwise the guest is
     /// paused and resumed. Returns the events and whether the disk capture
@@ -553,7 +553,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
     }
 }
 
-// --- Commands (machine §4.1) --------------------------------------------------
+// --- Commands (machine §4) --------------------------------------------------
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Provision {
@@ -837,7 +837,7 @@ impl<S: EntitySystem> EntityHandler<Status> for Machine<S> {
     }
 }
 
-// --- Workspace file commands (machine §4.3) -----------------------------------
+// --- Workspace file commands (machine §4) -----------------------------------
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WsWrite {

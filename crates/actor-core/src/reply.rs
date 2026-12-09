@@ -1,4 +1,4 @@
-//! The reply side of one inbound ask (spec §7).
+//! The reply side of one inbound ask (spec §6).
 
 use actor_serialization::Codec;
 use actor_serialization::SerializationRequirement;

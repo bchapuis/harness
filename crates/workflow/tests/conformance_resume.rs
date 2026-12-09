@@ -1,4 +1,4 @@
-//! Resume on a three-node cluster (workflow spec §4.1, §4.3, §5.3, §5.4, §7):
+//! Resume on a three-node cluster (workflow spec §4.1, §4.2, §5, §6):
 //! W1, W3 across activations, and W6. A crash is a process death, which takes
 //! the effect's task with it; a migration is a hand-off, under which the
 //! deposed activation's effect runs on and its outcome reaches the successor.
@@ -125,7 +125,7 @@ fn an_interrupt_orphan_is_settled_without_a_launch() {
 #[test]
 fn a_migration_under_an_effect_in_flight_yields_one_record() {
     // The successor relaunches the abandoned key; of the two outcomes the
-    // straggler test or the fence drops one (§5.4).
+    // straggler test or the fence drops one (§5).
     const SLOW: Duration = Duration::from_secs(20);
     let (sim, recorder, seam, cluster, key) = setup(107, &[(0, answer(SLOW))]);
     let key = key.as_str();

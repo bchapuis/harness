@@ -7,7 +7,7 @@
 //! the activation path.
 //!
 //! [`InlineIo`] is the default because the simulator runs the real file store,
-//! and a thread pool would make a run depend on OS scheduling (§10).
+//! and a thread pool would make a run depend on OS scheduling (§1.2).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn inline_io_runs_the_job_before_the_call_returns() {
         // The property the simulation depends on: no thread, no scheduling, so a run
-        // is a pure function of its seed (§10). The job must have run by the time
+        // is a pure function of its seed (§1.2). The job must have run by the time
         // `submit` returns, not at some later poll.
         let io: Arc<dyn BlockingIo> = Arc::new(InlineIo);
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));

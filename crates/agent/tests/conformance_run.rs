@@ -1,5 +1,5 @@
-//! The run loop and the client view on one node (agent spec §3.4, §4.2, §4.3,
-//! §5.2, §6.2, §7.2; A2, A6), each read back from the journal (§10.1).
+//! The run loop and the client view on one node (agent spec §3.4, §4.2,
+//! §5.1, §6.2, §4.3; A2, A6), each read back from the journal (§4.1).
 
 mod support;
 
@@ -27,7 +27,7 @@ use serde_json::json;
 
 use support::*;
 
-/// §4.2 and §4.3 on the smallest run with a tool step: each record commits
+/// §4.2 on the smallest run with a tool step: each record commits
 /// before the effect it admits. The sandbox opens at the first call (§3.3) and
 /// hibernation releases it (A7); the outcome reads back by turn id and commits
 /// nothing (§3.4).
@@ -67,7 +67,7 @@ fn a_run_journals_each_step_before_its_effect() {
     assert_eq!(seen.calls, [(Tier::Workspace, "shell".to_string())]);
 }
 
-/// A6 and §7.2's equality check: a duplicate attaches to the one run or reads
+/// A6 and §4.3's equality check: a duplicate attaches to the one run or reads
 /// its record, and the same turn id with other content or another literal
 /// budget is rejected without a record. A turn stating no budget differs from
 /// one stating the kind's default.
@@ -112,7 +112,7 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
     );
 }
 
-/// §3.4 and §10.2: following a turn yields the session's records after the
+/// §3.4: following a turn yields the session's records after the
 /// cursor through the turn's `RunEnded`, as they commit or replayed, and
 /// nothing once that record is at or behind the cursor.
 #[test]
@@ -188,9 +188,9 @@ fn turns_queue_in_acceptance_order_and_run_one_at_a_time() {
     assert_eq!(started(&records), ["t-1", "t-2"]);
 }
 
-/// §5.2: a call the registry cannot dispatch is answered without executing
+/// §5.1: a call the registry cannot dispatch is answered without executing
 /// anything, and the run goes on. A kind cannot delegate outside its allowlist,
-/// here to itself (§8.1).
+/// here to itself (§7).
 #[test]
 fn an_undispatchable_call_is_a_synthesized_outcome() {
     let sandboxes = ScriptedSandboxes::echo();
@@ -263,7 +263,7 @@ fn a_directory_missing_a_delegate_fails_at_build() {
         .build();
 }
 
-/// §7.2: a reply-to lives as long as its caller's wait. A rejected submit
+/// §4.3: a reply-to lives as long as its caller's wait. A rejected submit
 /// registers nothing, so nothing would ever notify its mailbox; unless the
 /// wait's end stops it, each rejection leaks one actor.
 #[test]

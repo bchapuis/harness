@@ -7,33 +7,33 @@ use std::time::Duration;
 /// type's records and facets are kept is the node's choice, not the type's.
 #[derive(Clone)]
 pub struct EntityConfig {
-    /// The founding shard count; split and merge change it later (storage §8).
+    /// The founding shard count; split and merge change it later (storage §7).
     pub shards: usize,
     /// Replicas per shard. Ignored on the local tier.
     pub replication_factor: usize,
     /// The shard leader requests a split, as
     /// [`Entities::split_shard`](crate::Entities::split_shard) does, once the
     /// shard's local store passes this many bytes. `0`, the default, disables
-    /// it, since a good threshold depends on the type (storage §8).
+    /// it, since a good threshold depends on the type (storage §7).
     pub split_threshold_bytes: u64,
     /// Hibernate after this long idle (§8). Long by default: memory is abundant
     /// here and a cold activation costs a quorum round trip.
     pub idle_after: Duration,
-    /// Snapshot every this many records; `0` disables snapshots (storage §9).
+    /// Snapshot every this many records; `0` disables snapshots (storage §8).
     /// High by default, since a snapshot goes to every replica while a replay
     /// reads the local store. Lower it for events large relative to state.
     pub snapshot_every: u64,
-    /// The failure domains replicas spread across (storage §4.1). `None` makes
+    /// The failure domains replicas spread across (storage §4). `None` makes
     /// every node its own domain. It MUST agree on every node.
     pub failure_domains: Option<crate::system::FailureDomains>,
     /// How long a quorum append, snapshot, or blob put waits before answering
-    /// `Unavailable` (storage §11). Set it well above the observed p99.9: a timeout
+    /// `Unavailable` (storage §10). Set it well above the observed p99.9: a timeout
     /// is ambiguous, so it ends the activation.
     pub quorum_timeout: Duration,
-    /// How long a recovery read waits for a quorum (storage §6). Separate because
+    /// How long a recovery read waits for a quorum (storage §5). Separate because
     /// after a failover every entity on the shard pays it at once.
     pub recover_timeout: Duration,
-    /// Host handles cached per type (§5.4). The cache holds up to twice this.
+    /// Host handles cached per type (§5.2). The cache holds up to twice this.
     pub host_cache_capacity: usize,
 }
 

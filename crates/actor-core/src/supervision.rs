@@ -1,4 +1,4 @@
-//! Supervision: what an actor's executor does when the actor faults (spec §9).
+//! Supervision: what an actor's executor does when the actor faults (spec §8).
 //! An actor chooses by overriding [`Actor::supervise`](crate::Actor::supervise).
 
 use std::time::Duration;
@@ -38,7 +38,7 @@ impl Backoff {
     }
 }
 
-/// What to do with a faulted actor (spec §9).
+/// What to do with a faulted actor (spec §8).
 #[derive(Clone, Copy, Debug)]
 pub enum SupervisionDirective {
     /// Terminate the actor.

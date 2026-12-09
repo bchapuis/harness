@@ -1,4 +1,4 @@
-//! Facet 0's state through the blob area (storage §9).
+//! Facet 0's state through the blob area (storage §8).
 //!
 //! Past a threshold a composite snapshot stores the encoded `State` as
 //! content-defined chunks and carries only their manifest, so the record a
@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// A transcript that grows by an entry per command and is never rewritten, the
-/// agent entity's shape (agent §7).
+/// agent entity's shape (agent §4.4).
 #[derive(Default)]
 struct Transcript;
 

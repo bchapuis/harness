@@ -1,5 +1,5 @@
 //! Entities on the clustered `Quorum` tier, under deterministic simulation
-//! (entity §10): routing from any node and from a non-hosting client (E13),
+//! (entity §1.2): routing from any node and from a non-hosting client (E13),
 //! failover (E14), rebalancing and the bounded shard set (E7), the control plane
 //! off the data path (E8, E9), and quorum loss contained to its shard (E11).
 
@@ -131,7 +131,7 @@ fn entity_is_callable_from_a_non_leader_node() {
 
 #[test]
 fn a_non_hosting_client_routes_to_a_cluster_entity() {
-    // §5.3, §5.4: a member that hosts nothing and is no Raft voter finds a host's
+    // §5.1, §5.2: a member that hosts nothing and is no Raft voter finds a host's
     // gateway through the receptionist and routes to the shard leader.
     let sim = Simulation::new(1);
     let (net, _systems, _hosts) = cluster::<NodeCounter>(&sim, config());
@@ -199,7 +199,7 @@ fn hosting_entities_without_consensus_panics_at_construction() {
 
 #[test]
 fn a_call_during_failover_is_absorbed_by_the_redirect() {
-    // §5.4, E13, E14: a read issued as the shard leader crashes, from a node whose
+    // §5.2, E13, E14: a read issued as the shard leader crashes, from a node whose
     // cache is cold, waits out the election in the bounded redirect rather than
     // surfacing NotLeader; the writer, whose cache named the crashed leader,
     // reads the committed balance too.
@@ -221,7 +221,7 @@ fn a_call_during_failover_is_absorbed_by_the_redirect() {
 #[test]
 fn a_gateway_read_on_a_fresh_leader_serves_the_committed_journal() {
     // §7: a fresh leader's store may miss committed records and hold undecided
-    // ones, so the non-activating read first recovers its floor (storage §6),
+    // ones, so the non-activating read first recovers its floor (storage §5),
     // then returns exactly the committed sequence, activating nothing.
     let sim = Simulation::new(5);
     let (net, systems, hosts) = cluster::<Account>(&sim, config());
@@ -257,7 +257,7 @@ fn a_gateway_read_on_a_fresh_leader_serves_the_committed_journal() {
 
 #[test]
 fn a_graceful_handoff_moves_shard_leadership_without_an_election_timeout() {
-    // storage §6.3: a departing node hands its shards to caught-up replicas, so a
+    // storage §5.2: a departing node hands its shards to caught-up replicas, so a
     // rolling restart waits out no election timeouts. Hosted through an
     // `EntityNode` per node, since the handoff covers the types a node hosts.
     let sim = Simulation::new(11);
@@ -289,7 +289,7 @@ fn a_graceful_handoff_moves_shard_leadership_without_an_election_timeout() {
 
 #[test]
 fn growing_the_cluster_rebalances_a_compacted_shard_by_snapshot() {
-    // storage §7, §8, §9: ninety deposits compact the shard's Raft log. When two
+    // storage §6, §7, §8: ninety deposits compact the shard's Raft log. When two
     // nodes join, the allocator moves the shard onto them in place, and since the
     // prefix is gone the leader catches a new replica up by InstallSnapshot. The
     // new node agrees on the allocation, reads the exact balance, and writes (E14).
@@ -330,7 +330,7 @@ fn growing_the_cluster_rebalances_a_compacted_shard_by_snapshot() {
 
 #[test]
 fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
-    // storage §7, §8: when a node leaves the control quorum, the allocator moves
+    // storage §6, §7: when a node leaves the control quorum, the allocator moves
     // its shards onto survivors at the same replication factor, and the shard's
     // surviving quorum carries the committed value (E14).
     let sim = Simulation::new(11);
@@ -383,7 +383,7 @@ fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
 
 #[test]
 fn committed_writes_survive_a_rebalance_that_replaces_their_original_replicas() {
-    // storage §7, E14: a migration moves a shard's entity data onto the target set
+    // storage §6, E14: a migration moves a shard's entity data onto the target set
     // before the map flips, so once it flips, crashing every replica that left
     // loses nothing, and the new set takes writes.
     let sim = Simulation::new(17);
@@ -430,7 +430,7 @@ fn committed_writes_survive_a_rebalance_that_replaces_their_original_replicas() 
 
 #[test]
 fn storage_distributes_and_non_replicas_still_route() {
-    // storage §7, E13: five nodes, R = 3, so two nodes hold no data for the shard,
+    // storage §6, E13: five nodes, R = 3, so two nodes hold no data for the shard,
     // yet route to it and read the same durable balance as its replicas.
     let sim = Simulation::new(7);
     let mut raft = RaftConfig::new(vec![A, B, C, D, E]);
@@ -469,7 +469,7 @@ fn storage_distributes_and_non_replicas_still_route() {
 
 #[test]
 fn quorum_loss_is_contained_to_its_shard_others_keep_serving() {
-    // E11, storage §11: kill both followers of shard X, so its live leader loses
+    // E11, storage §10: kill both followers of shard X, so its live leader loses
     // quorum, while shard Y keeps one. X's active entity pauses with Unavailable
     // rather than fork; Y's commits in the same run.
     let sim = Simulation::new(7);
@@ -587,7 +587,7 @@ fn concurrent_counter_entity_is_linearizable_across_failover() {
 
 #[test]
 fn many_entities_collapse_onto_a_bounded_set_of_shards() {
-    // E7, storage §4.1, §7: names map onto the fixed shard set, never a group per
+    // E7, storage §4, §6: names map onto the fixed shard set, never a group per
     // entity, and every node reports the same committed replica set for each.
     let sim = Simulation::new(1);
     let (_net, _systems, hosts) = cluster::<Account>(&sim, config());
@@ -613,7 +613,7 @@ fn many_entities_collapse_onto_a_bounded_set_of_shards() {
 
 #[test]
 fn activations_and_writes_leave_the_shard_map_unchanged() {
-    // E8, E9, storage §4.2, §7: the shard map changes only on cluster events, so a
+    // E8, E9, storage §4, §6: the shard map changes only on cluster events, so a
     // burst of fresh activations and writes leaves its allocation and leaders as
     // they were.
     let sim = Simulation::new(2);

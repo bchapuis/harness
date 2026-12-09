@@ -1,4 +1,4 @@
-//! The stream checkers over agent events (agent spec §12): test support,
+//! The stream checkers over agent events (agent spec §10): test support,
 //! behind the `testing` feature.
 
 use std::collections::BTreeMap;
@@ -157,7 +157,7 @@ pub fn agent_invariants() -> Vec<Box<dyn Invariant>> {
 
 /// Which A-invariant each agent checker enforces, by checker name. Stated
 /// beside the checkers, because an edit to `observe` is what falsifies a
-/// row: `conformance_catalogue` holds these pairs equal to §12's.
+/// row: `conformance_catalogue` holds these pairs equal to §10's.
 pub fn checker_coverage() -> &'static [(&'static str, u8)] {
     &[
         ("agent-event-grammar", 5),

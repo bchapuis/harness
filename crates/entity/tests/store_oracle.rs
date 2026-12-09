@@ -1,8 +1,8 @@
-//! Differential oracle for the [`EntityStore`] seam (storage §5, §3.2, §6, §9):
+//! Differential oracle for the [`EntityStore`] seam (storage §5.1, §3.2, §5, §8):
 //! a seeded stream of every store operation runs through `FileEntityStore` and
 //! the reference `MemoryEntityStore`, reopening the file store as it goes, and
 //! the two must agree on every return value. Returns, not just final state: an
-//! ack is what the replicator counts toward a quorum (storage §5).
+//! ack is what the replicator counts toward a quorum (storage §5.1).
 
 use actor_serialization::Codec;
 use std::collections::BTreeSet;

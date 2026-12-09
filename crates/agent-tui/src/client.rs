@@ -1,5 +1,5 @@
 //! The four calls the client makes on the gateway's HTTP/SSE surface
-//! (edge §5.1), as one principal and for one agent kind. The requests and
+//! (edge §8.1), as one principal and for one agent kind. The requests and
 //! the replies are the gateway's own declarations, [`agent_gateway::wire`].
 
 use std::time::Duration;
@@ -13,7 +13,7 @@ use agent_gateway::wire::StreamEvent;
 use agent_gateway::wire::TurnId;
 use agent_http::Origin;
 
-/// What a streamed run yields before its outcome (edge §5.3).
+/// What a streamed run yields before its outcome (edge §8.2).
 pub enum Event {
     /// Records committed after the stream's cursor, in order.
     Records(Vec<(Seq, Record)>),

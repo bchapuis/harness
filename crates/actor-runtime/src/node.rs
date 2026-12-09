@@ -54,7 +54,7 @@ pub struct JoinOptions {
     /// `peer_hosts` entry, a client's `bind_host`.
     pub advertise_host: Option<String>,
     pub port_base: u16,
-    /// The cluster secret (cluster §11).
+    /// The cluster secret (cluster §10).
     pub secret: String,
     /// The one codec for the transport, the messages, and any store stamped
     /// with its name (storage §3.2).

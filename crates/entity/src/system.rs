@@ -28,7 +28,7 @@ use crate::shardmap::RaftShardMap;
 use crate::shardmap::ShardMapSource;
 use crate::store::NodeStore;
 
-/// A shard of one entity type's namespace (spec storage §4.1).
+/// A shard of one entity type's namespace (spec storage §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShardId {
     /// The owning entity type, so shards of different types never share a group.
@@ -44,7 +44,7 @@ impl std::fmt::Display for ShardId {
 }
 
 /// FNV-1a. Name→shard and shard→group must agree on every node and across
-/// replayed runs (§10), so a randomized hasher will not do.
+/// replayed runs (§1.2), so a randomized hasher will not do.
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
@@ -73,7 +73,7 @@ pub(crate) fn name_hash(entity_type: &str, key: &str) -> u64 {
 }
 
 /// Whether `entity` hashes at or above `from`: the moving side of a split or
-/// merge, and the sealed side of a shard (storage §8).
+/// merge, and the sealed side of a shard (storage §7).
 pub(crate) fn name_at_or_above(entity: &crate::entity::EntityName, from: u64) -> bool {
     name_hash(entity.entity_type(), entity.key()) >= from
 }
@@ -122,7 +122,7 @@ pub(crate) fn founding_index(hash: u64, shards: usize) -> u32 {
     ((hash as u128 * shards.max(1) as u128) >> 64) as u32
 }
 
-/// A shard's consensus group (spec storage §4.2).
+/// A shard's consensus group (spec storage §4).
 pub(crate) fn group_id_for(shard: ShardId) -> GroupId {
     let id = fnv1a(shard.entity_type.as_bytes()).wrapping_mul(0x0000_0100_0000_01b3)
         ^ (shard.index as u64).wrapping_add(1);
@@ -130,19 +130,19 @@ pub(crate) fn group_id_for(shard: ShardId) -> GroupId {
 }
 
 /// Maps a node to its failure domain (rack, zone) so a shard's voters spread
-/// across domains (spec storage §4.1).
+/// across domains (spec storage §4).
 ///
 /// Every node must map a given node to the same domain, or nodes propose
-/// different replica sets (storage §7). Derive it from static deployment
+/// different replica sets (storage §6). Derive it from static deployment
 /// metadata, never from anything node-local.
 pub type FailureDomains = Arc<dyn Fn(NodeId) -> u64 + Send + Sync>;
 
-/// Split `members` into a shard's voters and learners (spec storage §4.1).
+/// Split `members` into a shard's voters and learners (spec storage §4).
 ///
 /// Rendezvous order picks, so membership changes move few shards; a node is
 /// skipped while its domain already holds `ceil(replicas / domains)` voters.
 /// `None` puts every node in one domain. Every node must compute the same
-/// split (storage §7).
+/// split (storage §6).
 pub(crate) fn select_replicas_in(
     members: &[NodeId],
     group: GroupId,
@@ -194,13 +194,13 @@ impl<S: Tier> EntitySystem for S {}
 /// [`EntitySystem`], and private to this crate, so the trait every entity and
 /// caller names carries none of the runtime's wiring.
 pub trait Tier: ActorSystem {
-    /// Emit an entity event onto the system's event stream (§11).
+    /// Emit an entity event onto the system's event stream (§9).
     fn emit_entity_event(&self, event: EntityEvent) {
         self.emit(Event::app(event));
     }
 
     /// Build the shard map for an entity type hosted under `config`, over this
-    /// node's store (spec storage §7).
+    /// node's store (spec storage §6).
     fn shard_map(
         &self,
         entity_type: &'static str,
@@ -208,11 +208,11 @@ pub trait Tier: ActorSystem {
         local: NodeStore,
     ) -> Arc<dyn ShardMapSource>;
 
-    /// The node leading `shard` (§5.2), or `None` if this node does not
+    /// The node leading `shard` (§5.1), or `None` if this node does not
     /// replicate it or an election is in flight.
     fn shard_leader(&self, shard: ShardId) -> Option<NodeId>;
 
-    /// Whether this node leads `shard`: the single-writer fence (storage §6).
+    /// Whether this node leads `shard`: the single-writer fence (storage §5).
     fn leads_shard(&self, shard: ShardId) -> bool;
 
     /// Whether this node leads every shard for good, so that none ever comes
@@ -401,7 +401,7 @@ mod tests {
         // differing only in the low ~4 bits, so this uses the *realistic* group
         // ids (not the far-apart literals the deterministic test uses): distinct
         // shards must land on more than one replica set, and every node must
-        // replicate some shard, or the storage §4.1/§4.2 load-spreading premise is broken.
+        // replicate some shard, or the storage §4 load-spreading premise is broken.
         let members = nodes(&[1, 2, 3, 4, 5]);
         let mut sets = std::collections::BTreeSet::new();
         let mut covered = std::collections::BTreeSet::new();
@@ -479,7 +479,7 @@ mod tests {
     }
 
     /// The spread is still a pure function every node computes identically: the
-    /// property the consensus-agreed allocation rests on (storage §7).
+    /// property the consensus-agreed allocation rests on (storage §6).
     #[test]
     fn the_spread_is_deterministic() {
         let members: Vec<NodeId> = (1..=6).map(NodeId::new).collect();

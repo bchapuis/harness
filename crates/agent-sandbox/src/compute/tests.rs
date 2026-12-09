@@ -148,7 +148,7 @@ fn the_runner_receives_the_script_and_the_input() {
 fn the_guest_is_built_on_the_first_call_and_dropped_on_release() {
     let bench = bench(&echo(), 7, ComputeLimits::default());
     let built = || bench.compute.guest.lock().expect("lock").is_some();
-    assert!(!built(), "opening provisions nothing (sandbox §4.3)");
+    assert!(!built(), "opening provisions nothing (sandbox §4.2)");
     bench.run(json!({"code": ""})).expect("run");
     assert!(built());
     bench.compute.release();

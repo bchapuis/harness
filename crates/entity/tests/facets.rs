@@ -124,7 +124,7 @@ impl EntityHandler<Sweep> for Project {
 }
 
 /// A value one byte past the inline bound, so it spills to the blob area
-/// (§5.2).
+/// (§5.1).
 fn big() -> Vec<u8> {
     vec![7; INLINE_MAX + 1]
 }

@@ -7,10 +7,10 @@ Install `agent-standalone`, run a three-node cluster (one OS process and data di
 Each `node` process is a full cluster member: a TCP transport, a voter in the fixed three-node roster of the leader-based control plane (cluster spec §5.4.3), and one node's agent runtime with its two seams (agent §3.1, §3.3):
 
 - **Model**: the Anthropic Messages API (`agent-anthropic`) over a small tokio/rustls HTTP client.
-- **Journal**: a file-backed store in the node's own `--data` directory, replicated and not shared: a record is appended to a quorum of its shard's replicas over the transport, fenced by the shard's term (storage §5, §6).
+- **Journal**: a file-backed store in the node's own `--data` directory, replicated and not shared: a record is appended to a quorum of its shard's replicas over the transport, fenced by the shard's term (storage §5.1, §5).
 - **Sandbox**: one private workspace directory per session under `--data/facets/<node-id>/`.
 
-A session's name hashes to a shard, and the session activates on the shard's current leader (agent §7.1). The gateway joins the transport as a non-voting client and routes each request to that leader.
+A session's name hashes to a shard, and the session activates on the shard's current leader (agent §4.4). The gateway joins the transport as a non-voting client and routes each request to that leader.
 
 Two agent kinds are registered on every node:
 
@@ -92,7 +92,7 @@ curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
   -d '{"turn":"t-1","content":"Create a file named numbers.txt that holds 1..10, then tell me their sum."}'
 ```
 
-Without the `Accept: text/event-stream` header the request blocks and returns the final outcome as JSON. The routes are registered in edge §5.1, and [`agent-tui`](../crates/agent-tui/README.md) is a terminal client over them.
+Without the `Accept: text/event-stream` header the request blocks and returns the final outcome as JSON. The routes are registered in edge §8.1, and [`agent-tui`](../crates/agent-tui/README.md) is a terminal client over them.
 
 Re-issuing the same `turn` id is the resume primitive: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6). Prompt `demo` again days later, through any gateway replica and node, and it resumes the same transcript.
 
