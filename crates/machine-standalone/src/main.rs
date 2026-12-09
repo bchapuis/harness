@@ -11,6 +11,8 @@ mod door;
 mod node;
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 use actor_core::NodeId;
@@ -50,9 +52,10 @@ Every client subcommand takes one or more --admin ADDR (a node's admin socket);
 they are tried in turn, so a command still works after one node is killed.
 
 Egress (Linux with CAP_NET_ADMIN; firecracker only) NATs each machine's tap out
-IFACE, giving each running machine one /30 of the pool; --cluster-cidr adds the
-cluster's own ranges to what a guest may never reach. A machine's `egress`
-policy takes effect at its next boot.
+IFACE, giving each running machine one /30 of the pool. No guest reaches its
+node, another guest, a private range, or a --peer's address; --cluster-cidr adds
+the cluster's other public ranges to that. A machine's `egress` policy takes
+effect at its next boot.
 ";
 
 #[tokio::main]
@@ -123,17 +126,19 @@ async fn run_node(args: &[String]) -> Result<(), String> {
             other => return Err(format!("unknown flag `{other}`\n\n{USAGE}")),
         }
     }
-    opts.egress = egress_config(egress_uplink, egress_pool, cluster_cidrs)?;
+    opts.egress = egress_config(egress_uplink, egress_pool, cluster_cidrs, &opts.peer_hosts)?;
     node::run(opts).await
 }
 
 /// The node's egress configuration from its three flags; `None` without
 /// them. The pool has no default, because nodes sharing a host must not share
-/// one.
+/// one. The peers' addresses join the cluster's ranges, so a guest reaches no
+/// other node even where the nodes hold public addresses and no flag says so.
 fn egress_config(
     uplink: Option<String>,
     pool: Option<String>,
     cluster_cidrs: Vec<String>,
+    peer_hosts: &BTreeMap<NodeId, String>,
 ) -> Result<Option<EgressConfig>, String> {
     let (uplink, pool) = match (uplink, pool) {
         (None, None) if cluster_cidrs.is_empty() => return Ok(None),
@@ -146,12 +151,29 @@ fn egress_config(
             );
         }
     };
-    let cluster = cluster_cidrs
+    let mut cluster = cluster_cidrs
         .iter()
         .map(|cidr| parse("--cluster-cidr", cidr))
         .collect::<Result<Vec<Cidr>, String>>()?;
+    cluster.extend(peer_addresses(peer_hosts)?);
     let pool: Cidr = parse("--egress-pool", &pool)?;
     EgressConfig::new(&uplink, pool, cluster).map(Some)
+}
+
+/// Every IPv4 address the peers' hosts resolve to. A host that does not
+/// resolve is an error: a peer no rule names is a peer a guest could reach.
+/// IPv6 addresses are left out, because a guest's egress carries no IPv6.
+fn peer_addresses(peer_hosts: &BTreeMap<NodeId, String>) -> Result<Vec<Cidr>, String> {
+    let mut addresses = Vec::new();
+    for (id, host) in peer_hosts {
+        let resolved = (host.as_str(), 0).to_socket_addrs();
+        let resolved = resolved.map_err(|e| format!("--peer {id}={host}: {e}"))?;
+        addresses.extend(resolved.filter_map(|addr| match addr.ip() {
+            IpAddr::V4(v4) => Some(Cidr::from(v4)),
+            IpAddr::V6(_) => None,
+        }));
+    }
+    Ok(addresses)
 }
 
 /// A one-shot subcommand's arguments: its machine, the admin sockets to try,
@@ -426,7 +448,41 @@ mod tests {
             uplink.map(str::to_string),
             pool.map(str::to_string),
             cidrs.iter().map(|c| c.to_string()).collect(),
+            &BTreeMap::new(),
         )
+    }
+
+    fn peers(hosts: &[&str]) -> BTreeMap<NodeId, String> {
+        let ids = (1..).map(NodeId::new);
+        ids.zip(hosts.iter().map(|host| host.to_string())).collect()
+    }
+
+    /// M6: a guest reaches no other node, whether or not a `--cluster-cidr`
+    /// covers the nodes' addresses.
+    #[test]
+    fn every_peers_address_joins_what_no_guest_reaches() {
+        let addresses = peer_addresses(&peers(&["203.0.113.7", "::1", "10.0.0.2"]));
+        let addresses: Vec<String> = addresses.unwrap().iter().map(Cidr::to_string).collect();
+        assert_eq!(addresses, ["203.0.113.7/32", "10.0.0.2/32"]);
+    }
+
+    #[test]
+    fn a_peer_that_does_not_resolve_refuses_egress() {
+        // A NUL is never looked up, so this fails without a resolver.
+        let unresolved = peers(&["203.0.113.7", "node\0two"]);
+        assert!(peer_addresses(&unresolved).is_err());
+        let egress = |peers| {
+            let (uplink, pool) = (Some("eth0".to_string()), Some("172.31.0.0/24".to_string()));
+            egress_config(uplink, pool, Vec::new(), peers)
+        };
+        assert!(egress(&unresolved).is_err());
+        assert!(egress(&peers(&["203.0.113.7"])).unwrap().is_some());
+        // Without egress no guest has a path, so the peers are not resolved.
+        assert!(
+            egress_config(None, None, Vec::new(), &unresolved)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

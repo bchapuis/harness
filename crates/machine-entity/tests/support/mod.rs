@@ -61,6 +61,8 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
         property: "Policy-bound, attributable, isolated egress: a guest's outbound path is exactly what the journaled policy grants, attributable per machine, and can never reach another machine's guest, a sandbox environment, the host's services, or cluster-internal addresses",
         verify: &[Verify::TestFn(
             "every_forbidden_class_is_dropped_regardless_of_policy, \
+             a_guest_reaches_no_address_of_its_node, a_guest_leaves_only_by_the_uplink, \
+             the_ruleset_is_the_same_wherever_the_pool_lies, \
              open_policy_accepts_the_internet_after_the_drops, \
              allowlist_accepts_only_listed_destinations, none_policy_drops_all_egress, \
              the_masquerade_counter_attributes_flows_per_machine",

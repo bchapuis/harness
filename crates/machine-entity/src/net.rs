@@ -1,6 +1,12 @@
-//! A machine's egress (machine spec §5.2, M6): a tap device per machine, an
-//! nftables table that decides what the tap may reach, and a masquerade out
-//! the node's uplink.
+//! A machine's egress (machine spec §5.2 "Egress", M6): a tap device per
+//! machine, an nftables table that decides what the tap may reach, and a
+//! masquerade out the node's uplink.
+//!
+//! A guest needs nothing from its node over IP. The kernel command line gives
+//! it its address and gateway, it resolves names against whatever resolver its
+//! image names, and the node reaches its agent over vsock. So the table drops
+//! every packet the tap addresses to the node, and forwards a packet only out
+//! the uplink.
 //!
 //! [`nft_ruleset`] is a pure function, and M6 is tested against it. Installing
 //! it shells out to `ip`, `sysctl`, and `nft`, which needs Linux and
@@ -62,6 +68,13 @@ impl From<Cidr> for String {
     }
 }
 
+impl From<Ipv4Addr> for Cidr {
+    /// The one address, as a /32.
+    fn from(addr: Ipv4Addr) -> Cidr {
+        Cidr { addr, prefix: 32 }
+    }
+}
+
 impl std::fmt::Display for Cidr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.addr, self.prefix)
@@ -81,11 +94,14 @@ pub struct EgressConfig {
 }
 
 impl EgressConfig {
-    /// Guests' traffic leaves the node by the interface `uplink`, each machine
-    /// takes its subnet from `pool`, and no guest reaches `cluster`, the
-    /// cluster's own address ranges. Refuses an `uplink` that is not an
+    /// Guests' traffic leaves the node by the interface `uplink` and by no
+    /// other, each machine takes its subnet from `pool`, and no guest reaches
+    /// `cluster`: the addresses of the cluster's other nodes and its own
+    /// ranges, which the caller must name wherever they are public. The node's
+    /// own addresses need no naming. Refuses an `uplink` that is not an
     /// interface name and a `pool` that is not a network of at least one
-    /// machine's subnet.
+    /// machine's subnet. Any range serves as a pool: no guest's packet leaves
+    /// by another guest's tap, whatever its address.
     pub fn new(uplink: &str, pool: Cidr, cluster: Vec<Cidr>) -> Result<EgressConfig, String> {
         let is_name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
         if uplink.is_empty() || uplink.len() > 15 || !uplink.chars().all(is_name_char) {
@@ -121,17 +137,17 @@ impl std::fmt::Display for EgressConfig {
     }
 }
 
-/// Destinations no policy opens: private ranges, where other guests, sandbox
-/// environments, and the host's services live; link-local, which holds the
-/// metadata endpoint; and loopback.
+/// Destinations no policy opens: private and carrier-shared ranges, where
+/// other guests, sandbox environments, and the host's services live;
+/// link-local, which holds the metadata endpoint; and loopback.
 const FORBIDDEN_V4: &[&str] = &[
     "10.0.0.0/8",
     "172.16.0.0/12",
     "192.168.0.0/16",
+    "100.64.0.0/10",
     "169.254.0.0/16",
     "127.0.0.0/8",
 ];
-const FORBIDDEN_V6: &[&str] = &["fe80::/10", "fc00::/7", "::1/128"];
 
 fn name_hash(machine: &EntityName) -> BlobId {
     BlobId::of(machine.to_string().as_bytes())
@@ -147,8 +163,18 @@ fn table_name(machine: &EntityName) -> String {
     format!("egress_{}", tap_name(machine).replace('-', "_"))
 }
 
-/// The machine's nftables table. The tap's chain drops the forbidden
-/// destinations, then applies the policy, and always ends in a verdict.
+/// The machine's nftables table, which judges every IP packet its tap
+/// receives.
+///
+/// A packet for an address of the node, another machine's gateway and the
+/// uplink's address included, arrives at the input hook and is dropped under
+/// every policy. ARP is not IP, so the guest still finds its gateway.
+///
+/// A packet to forward goes to the tap's chain, which drops what would leave
+/// by anything but the uplink (another machine's tap, a sandbox's bridge),
+/// then IPv6, which no policy, pool, or cluster range speaks, then the
+/// forbidden destinations, and last applies the policy. It always ends in a
+/// verdict.
 fn nft_ruleset(
     machine: &EntityName,
     policy: &EgressPolicy,
@@ -157,15 +183,14 @@ fn nft_ruleset(
 ) -> String {
     let tap = tap_name(machine);
     let table = table_name(machine);
-    let mut rules = String::new();
+    let mut rules =
+        format!("    oifname != \"{uplink}\" counter drop comment \"not the uplink\"\n");
+    rules += "    meta nfproto ipv6 counter drop comment \"ipv6\"\n";
     for cidr in cluster {
         rules += &format!("    ip daddr {cidr} counter drop comment \"cluster-internal\"\n");
     }
     for cidr in FORBIDDEN_V4 {
         rules += &format!("    ip daddr {cidr} counter drop\n");
-    }
-    for cidr in FORBIDDEN_V6 {
-        rules += &format!("    ip6 daddr {cidr} counter drop\n");
     }
     match policy {
         EgressPolicy::Open => rules += "    counter accept comment \"policy: open\"\n",
@@ -177,14 +202,18 @@ fn nft_ruleset(
         }
         EgressPolicy::None => rules += "    counter drop comment \"policy: none\"\n",
     }
-    // The forward chain accepts by default and judges only this tap. A drop
-    // in a base chain is final, so a drop policy there would also drop the
-    // uplink's replies and every other machine's packets.
+    // The base chains accept by default and judge only this tap. A drop in a
+    // base chain is final, so a drop policy there would also drop the
+    // uplink's replies, every other machine's packets, and the node's own.
     format!(
         "table inet {table} {{
   chain forward {{
     type filter hook forward priority 0; policy accept;
     iifname \"{tap}\" jump {table}_out
+  }}
+  chain input {{
+    type filter hook input priority 0; policy accept;
+    iifname \"{tap}\" counter drop comment \"to the node\"
   }}
   chain {table}_out {{
 {rules}  }}
@@ -374,42 +403,111 @@ mod tests {
         }
         let bare: Cidr = cidr("93.184.216.34");
         assert_eq!(bare.to_string(), "93.184.216.34/32");
+        assert_eq!(Cidr::from(Ipv4Addr::new(93, 184, 216, 34)), bare);
+    }
+
+    /// The rules of the chain `name`, one per line.
+    fn chain<'a>(rules: &'a str, name: &str) -> Vec<&'a str> {
+        let body = rules.split(&format!("chain {name} {{\n")).nth(1);
+        let body = body.and_then(|rest| rest.split("\n  }").next());
+        body.expect("the chain").lines().map(str::trim).collect()
+    }
+
+    fn taps_chain(rules: &str) -> Vec<&str> {
+        chain(rules, &format!("{}_out", table_name(&machine())))
     }
 
     #[test]
     fn every_forbidden_class_is_dropped_regardless_of_policy() {
-        let rules = rules(EgressPolicy::Open);
         let private = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+        let shared = ["100.64.0.0/10"];
         let local = ["169.254.0.0/16", "127.0.0.0/8"];
         let cluster = ["10.100.0.0/16"];
-        for cidr in private.iter().chain(&local).chain(&cluster) {
-            assert!(rules.contains(&format!("\n    ip daddr {cidr} counter drop")));
-        }
-        for cidr in ["fe80::/10", "fc00::/7", "::1/128"] {
-            assert!(rules.contains(&format!("\n    ip6 daddr {cidr} counter drop")));
+        for policy in [EgressPolicy::Open, allowlist(), EgressPolicy::None] {
+            let rules = rules(policy);
+            let chain = taps_chain(&rules);
+            let accept = chain.iter().position(|rule| rule.contains("accept"));
+            let accept = accept.unwrap_or(chain.len());
+            let dropped = |what: &str| {
+                let at = chain.iter().position(|rule| rule.starts_with(what));
+                at.is_some_and(|at| at < accept && chain[at].contains("counter drop"))
+            };
+            for cidr in private.iter().chain(&shared).chain(&local).chain(&cluster) {
+                assert!(dropped(&format!("ip daddr {cidr} ")), "{cidr} is dropped");
+            }
+            assert!(dropped("meta nfproto ipv6 "), "IPv6 is dropped whole");
         }
     }
 
+    /// M6, the host's services: whatever the policy, the input hook drops
+    /// what the tap sends to an address of the node, and accepts nothing.
     #[test]
-    fn the_base_chain_accepts_and_the_taps_chain_ends_in_a_verdict() {
+    fn a_guest_reaches_no_address_of_its_node() {
+        let tap = tap_name(&machine());
+        for policy in [EgressPolicy::Open, allowlist(), EgressPolicy::None] {
+            let rules = rules(policy);
+            let drop = format!("iifname \"{tap}\" counter drop comment \"to the node\"");
+            let hook = "type filter hook input priority 0; policy accept;";
+            assert_eq!(chain(&rules, "input"), [hook, drop.as_str()]);
+        }
+    }
+
+    /// M6, another guest and a sandbox: the first forwarding rule drops what
+    /// would leave by anything but the uplink, so the pool's range and a
+    /// bridge's do not matter.
+    #[test]
+    fn a_guest_leaves_only_by_the_uplink() {
+        let tap = tap_name(&machine());
+        for policy in [EgressPolicy::Open, allowlist(), EgressPolicy::None] {
+            let rules = rules(policy);
+            assert_eq!(
+                taps_chain(&rules)[0],
+                "oifname != \"wan0\" counter drop comment \"not the uplink\""
+            );
+            let jump = format!("iifname \"{tap}\" jump {}_out", table_name(&machine()));
+            let hook = "type filter hook forward priority 0; policy accept;";
+            assert_eq!(chain(&rules, "forward"), [hook, jump.as_str()]);
+        }
+    }
+
+    /// A pool in a public range is as safe as a private one: no rule depends
+    /// on where the pool lies.
+    #[test]
+    fn the_ruleset_is_the_same_wherever_the_pool_lies() {
+        let (private, public) = ("172.31.0.0/24", "203.0.113.0/24");
+        let ruleset = |pool: &str| {
+            let config = EgressConfig::new("wan0", cidr(pool), vec![cidr("198.51.100.7")]);
+            let config = config.expect("a pool");
+            nft_ruleset(
+                &machine(),
+                &EgressPolicy::Open,
+                &config.cluster,
+                &config.uplink,
+            )
+        };
+        assert_eq!(ruleset(private), ruleset(public));
+        assert!(ruleset(public).contains("ip daddr 198.51.100.7/32 counter drop"));
+    }
+
+    #[test]
+    fn the_base_chains_accept_and_the_taps_chain_ends_in_a_verdict() {
         for policy in [EgressPolicy::Open, allowlist(), EgressPolicy::None] {
             let rules = rules(policy);
             assert!(rules.contains("type filter hook forward priority 0; policy accept;"));
-            let chain = rules.split("_out {\n").nth(1).expect("the tap's chain");
-            let last = chain
-                .split("\n  }")
-                .next()
-                .and_then(|body| body.lines().last());
-            let last = last.expect("a rule");
-            assert!(last.contains("counter accept") || last.contains("counter drop"));
+            assert!(rules.contains("type filter hook input priority 0; policy accept;"));
+            let chain = taps_chain(&rules);
+            let last = chain.last().expect("a rule");
+            assert!(last.starts_with("counter accept") || last.starts_with("counter drop"));
         }
     }
 
     #[test]
     fn open_policy_accepts_the_internet_after_the_drops() {
         let rules = rules(EgressPolicy::Open);
-        let last_drop = rules.rfind("counter drop\n").expect("the drops");
-        assert!(last_drop < rules.find("policy: open").expect("the accept"));
+        let chain = taps_chain(&rules);
+        let (accept, drops) = chain.split_last().expect("a rule");
+        assert_eq!(*accept, "counter accept comment \"policy: open\"");
+        assert!(drops.iter().all(|rule| rule.contains("counter drop")));
     }
 
     #[test]
