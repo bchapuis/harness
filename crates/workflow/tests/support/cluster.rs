@@ -1,12 +1,5 @@
-//! A three-node leader cluster hosting `Fanout`, for the suites whose scenarios
-//! are shard-leader moves: a crash between a launch and its settled record
-//! (§5.3), a migration under an effect in flight (§7), and the fault swarm.
-//!
-//! Mirrors entity's `clustered_entities.rs` harness: SWIM plus a self-hosted Raft
-//! control plane, two shards so names distribute across leader-election groups,
-//! and a long idle window so nothing hibernates mid-scenario unless a test asks.
-
-#![allow(dead_code)]
+//! Three leader-mode nodes hosting `Fanout`, for the scenarios that are shard
+//! leader moves: a crash between launch and settle, a migration, the swarm.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,14 +24,10 @@ use super::FANOUT_TYPE;
 use super::Fanout;
 use super::Seam;
 
-pub const A: NodeId = NodeId::new(1);
-pub const B: NodeId = NodeId::new(2);
-pub const C: NodeId = NodeId::new(3);
+const A: NodeId = NodeId::new(1);
 
-/// Two shards, no idle hibernation within a scenario, and no snapshots: every
-/// rehydration replays the journal, and `conformance_resume.rs`'s offline fold
-/// reads every record through the public read path, which a snapshot would
-/// truncate beneath it (storage §9).
+/// No snapshots, so the offline fold in `conformance_resume.rs` reads every
+/// record, and no hibernation within a scenario.
 pub fn config() -> EntityConfig {
     EntityConfig {
         shards: 2,
@@ -48,34 +37,17 @@ pub fn config() -> EntityConfig {
     }
 }
 
-/// Host `Fanout` on `node` under `config`, every activation sharing `seam`.
-pub fn host_with(node: &SimNode, seam: &Seam, config: EntityConfig) -> Entities<Fanout<SimNode>> {
-    host_on(&node.entity_node(), seam, config)
-}
-
-/// Host `Fanout` through `node` under `config`, every activation sharing `seam`:
-/// the form whose node a scenario keeps, to hand its shards off (storage §6.3).
-pub fn host_on(
+pub fn host(
     node: &EntityNode<SimNode>,
     seam: &Seam,
     config: EntityConfig,
 ) -> Entities<Fanout<SimNode>> {
     let seam = seam.clone();
-    node.entities_named::<Fanout<SimNode>>(
-        FANOUT_TYPE,
-        config,
-        Arc::new(move || Fanout::new(seam.clone())),
-    )
+    let make = Arc::new(move || Fanout::new(seam.clone()));
+    node.entities_named(FANOUT_TYPE, config, make)
 }
 
-/// A cluster the suites drive: the network (for faults), its nodes, and per node
-/// the `EntityNode` that hosts `Fanout` and its `Entities` handle, with every
-/// node's events on the recorder.
-///
-/// The first node is the anchor: every call is issued through its handle and it
-/// is never restarted; the rule the swarm runner applies to its own nemesis
-/// (`ClusterWorkload::rehost`), so a scenario crashes a leader elsewhere
-/// ([`key_led_elsewhere`](Cluster::key_led_elsewhere)).
+/// Every call goes through the first node, which no scenario restarts.
 pub struct Cluster {
     pub net: SimNetwork,
     pub nodes: Vec<SimNode>,
@@ -83,25 +55,20 @@ pub struct Cluster {
     pub hosts: Vec<Entities<Fanout<SimNode>>>,
 }
 
-/// Bring up the three nodes, elect the control-plane leader and each shard's
-/// leader, and host `Fanout` everywhere.
 pub fn cluster(sim: &Simulation, recorder: &Recorder, seam: &Seam) -> Cluster {
     let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
+    let voters = raft_config(vec![A, NodeId::new(2), NodeId::new(3)]);
     let net = SimNetwork::new(sim)
-        .with_leader(
-            swim_config(),
-            raft_config(vec![A, B, C]),
-            DowningPolicy::Conservative,
-        )
+        .with_leader(swim_config(), voters, DowningPolicy::Conservative)
         .with_events(sink);
-    let nodes = vec![net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
+    let nodes: Vec<_> = (1..=3).map(|n| net.join(NodeId::new(n))).collect();
+    sim.run_for(Duration::from_secs(2)); // the control plane elects
     let entity_nodes: Vec<_> = nodes.iter().map(|n| n.entity_node()).collect();
-    let hosts: Vec<_> = entity_nodes
+    let hosts = entity_nodes
         .iter()
-        .map(|n| host_on(n, seam, config()))
+        .map(|n| host(n, seam, config()))
         .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
+    sim.run_for(Duration::from_secs(3)); // each shard elects
     Cluster {
         net,
         nodes,
@@ -111,60 +78,38 @@ pub fn cluster(sim: &Simulation, recorder: &Recorder, seam: &Seam) -> Cluster {
 }
 
 impl Cluster {
-    /// The anchor's handle: the first node, which no scenario restarts.
     pub fn anchor(&self) -> &Entities<Fanout<SimNode>> {
         &self.hosts[0]
     }
 
-    /// The node currently leading `key`'s shard.
     pub fn leader_of(&self, key: &str) -> NodeId {
         self.anchor()
             .leader(key)
             .expect("the shard elected a leader")
     }
 
-    /// An entity key under `prefix` whose shard is led by a node other than the
-    /// anchor, so its leader can be crashed while the anchor keeps routing.
+    /// A key led off the anchor, so its leader can die while calls still route.
     pub fn key_led_elsewhere(&self, prefix: &str) -> String {
         (0..32)
             .map(|i| format!("{prefix}/{i}"))
             .find(|key| self.leader_of(key) != A)
-            .expect("two shards across three nodes: some key is led off the first node")
+            .expect("two shards across three nodes: some key is led elsewhere")
     }
 
-    /// Kill the process leading `key`'s shard (volatile state, tasks in flight,
-    /// and all), and bring the node back empty, re-hosting `Fanout` on it. The
-    /// returned handles replace the dead node's; every earlier clone of them is
-    /// dead with the old process.
-    pub fn crash_leader_of(&mut self, key: &str, seam: &Seam) -> NodeId {
+    /// Kill the process leading `key`'s shard, tasks in flight and all, and
+    /// bring it back empty with `Fanout` hosted again.
+    pub fn crash_leader_of(&mut self, key: &str, seam: &Seam) {
         let leader = self.leader_of(key);
-        let index = self
-            .nodes
-            .iter()
-            .position(|n| n.node() == leader)
-            .expect("the leader is one of ours");
-        let fresh = self.net.restart(leader);
-        let entity_node = fresh.entity_node();
-        self.hosts[index] = host_on(&entity_node, seam, config());
-        self.entity_nodes[index] = entity_node;
-        self.nodes[index] = fresh;
-        leader
+        let i = self.nodes.iter().position(|n| n.node() == leader).unwrap();
+        self.nodes[i] = self.net.restart(leader);
+        self.entity_nodes[i] = self.nodes[i].entity_node();
+        self.hosts[i] = host(&self.entity_nodes[i], seam, config());
     }
 
-    /// Ask `key`'s entity through the anchor, retrying across the window in which
-    /// a restarted node's gateway is still coming up and a stale redirect names a
-    /// leader that is gone (entity §5.4).
-    ///
-    /// Every attempt costs the same four seconds of virtual time whether it
-    /// replies at once or is refused: the scenarios' crash points are tuned
-    /// against that envelope, and a restart that lands a few seconds earlier in
-    /// a shard group's life can leave the survivors disagreeing about its leader
-    /// (see `conformance_orphan.rs` on seed 101). That is the cluster's to
-    /// resolve, not the workflow's.
-    ///
-    /// Retrying a write after an ambiguous failure may commit it twice, which is
-    /// why `Fanout::apply` folds a repeated `Requested` idempotently (entity
-    /// §1.1): the fixture is safe to re-ask by construction, not by luck.
+    /// Ask through the anchor, retrying while a restarted node's gateway comes
+    /// up and a stale redirect names a dead leader. Each attempt takes the same
+    /// four seconds whatever the answer: the scenarios' crash points are tuned
+    /// against that.
     pub fn ask<M>(&self, sim: &Simulation, key: &str, msg: M) -> M::Reply
     where
         M: Message + Clone + Send + 'static,
@@ -175,10 +120,8 @@ impl Cluster {
         for _ in 0..10 {
             let entity = self.anchor().entity(key);
             let msg = msg.clone();
-            let reply = drive(sim, Duration::from_secs(4), async move {
-                entity.ask_timeout(msg, Duration::from_secs(3)).await
-            });
-            match reply {
+            let call = async move { entity.ask_timeout(msg, Duration::from_secs(3)).await };
+            match sim.run_for_output(Duration::from_secs(4), call) {
                 Ok(reply) => return reply,
                 Err(err) => last = Some(err),
             }
@@ -186,14 +129,4 @@ impl Cluster {
         }
         panic!("the entity {key} refused every attempt: {last:?}");
     }
-}
-
-/// Drive a call under the perpetually running cluster loops for a fixed `settle`
-/// window; the contract is [`Simulation::run_for_output`]'s.
-pub fn drive<T: Send + 'static>(
-    sim: &Simulation,
-    settle: Duration,
-    future: impl std::future::Future<Output = T> + Send + 'static,
-) -> T {
-    sim.run_for_output(settle, future)
 }

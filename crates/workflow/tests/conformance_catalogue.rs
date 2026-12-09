@@ -1,13 +1,6 @@
-//! Catalogue drift test (workflow spec §12): the machine-readable W1–W7 catalogue,
-//! the live checker set, and the specification's own table must agree; a
-//! checker added in code but not recorded in the catalogue (or vice versa), or a
-//! row moved in one copy fails the build,
-//! the same pattern guarding the core, entity, and agent catalogue.
-//!
-//! The checker agreement is checked **per (checker, invariant) pair**, as the
-//! agent's is: one name carries four W-invariants here, so a name set would be
-//! blind to one row quietly dropping its `Verify::Checker` while a sibling row
-//! still names the same checker.
+//! The W-catalogue, the live checker, and the spec's §12 table agree. Checker
+//! coverage is compared per `(checker, invariant)` pair, because one checker
+//! carries four rows.
 
 mod support;
 
@@ -17,129 +10,67 @@ use actor_simulation::Verify;
 use actor_simulation::default_invariants;
 use spec::catalogue;
 use workflow::testing::checker_coverage;
-use workflow::testing::workflow_invariants;
+use workflow::testing::workflow_invariants_under_failover;
 
-use support::catalogue::w_catalogue;
+use support::catalogue::W_CATALOGUE;
 
 #[test]
-fn every_invariant_w1_through_w7_is_present_exactly_once() {
-    let mut numbers: Vec<u8> = w_catalogue().iter().map(|e| e.invariant).collect();
-    numbers.sort_unstable();
-    assert_eq!(
-        numbers,
-        (1..=7).collect::<Vec<u8>>(),
-        "the catalogue must list W1..=W7, each exactly once",
-    );
-    for e in w_catalogue() {
+fn every_invariant_is_listed_once_and_points_at_real_suites() {
+    let numbers: Vec<u8> = W_CATALOGUE.iter().map(|e| e.invariant).collect();
+    assert_eq!(numbers, (1..=7).collect::<Vec<u8>>());
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for e in W_CATALOGUE {
         assert!(
-            !e.verify.is_empty(),
-            "W{} has no verification method",
+            !e.verify.is_empty() && !e.property.is_empty(),
+            "W{}",
             e.invariant
         );
-        assert!(
-            !e.spec.is_empty() && !e.property.is_empty(),
-            "W{} is missing spec or property text",
-            e.invariant
-        );
-    }
-}
-
-/// Every suite the catalogue names still exists under this crate's `tests/`.
-#[test]
-fn every_file_pointer_references_a_real_file() {
-    let tests_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    for entry in w_catalogue() {
-        for v in entry.verify {
-            let files = match v {
-                Verify::SimTest(files) | Verify::Differential(files) => files,
-                Verify::TestFn(_) => panic!(
-                    "W{} points at a test function, and this catalogue points at files",
-                    entry.invariant
-                ),
-                Verify::CompileFail(_)
-                | Verify::Checker(_)
-                | Verify::CompileTime(_)
-                | Verify::Deferred(_) => continue,
-            };
-            for file in files.split(',').map(str::trim) {
-                assert!(
-                    tests_dir.join(file).exists(),
-                    "W{} points at {file:?}, which does not exist under {}",
-                    entry.invariant,
-                    tests_dir.display(),
-                );
+        for v in e.verify {
+            if let Verify::SimTest(files) | Verify::Differential(files) = v {
+                for file in files.split(',').map(str::trim) {
+                    assert!(tests.join(file).exists(), "W{}: {file}", e.invariant);
+                }
             }
         }
     }
 }
 
-/// The pairs the catalogue asserts: every `Verify::Checker` row, with the
-/// invariant whose row it is.
-fn catalogued_pairs() -> BTreeSet<(&'static str, u8)> {
-    w_catalogue()
+#[test]
+fn the_checker_covers_exactly_the_catalogued_pairs() {
+    let catalogued: BTreeSet<(&str, u8)> = W_CATALOGUE
         .iter()
-        .flat_map(|entry| {
-            entry.verify.iter().filter_map(|verify| match verify {
-                Verify::Checker(name) => Some((*name, entry.invariant)),
+        .flat_map(|e| {
+            e.verify.iter().filter_map(|v| match v {
+                Verify::Checker(name) => Some((*name, e.invariant)),
                 _ => None,
             })
         })
-        .collect()
-}
-
-#[test]
-fn every_checker_covers_exactly_the_invariants_the_catalogue_gives_it() {
-    let declared: BTreeSet<(&str, u8)> = checker_coverage().iter().copied().collect();
-    assert_eq!(
-        declared,
-        catalogued_pairs(),
-        "a checker's declared coverage (workflow::testing::checker_coverage) and the W \
-         catalogue's Verify::Checker rows name different (checker, invariant) pairs (§12)"
-    );
-}
-
-#[test]
-fn the_declared_checkers_are_exactly_the_live_ones() {
-    let core: BTreeSet<String> = default_invariants()
-        .iter()
-        .map(|i| i.name().to_string())
         .collect();
-    let live: BTreeSet<String> = workflow_invariants()
+    let declared: BTreeSet<(&str, u8)> = checker_coverage().iter().copied().collect();
+    assert_eq!(declared, catalogued);
+
+    let core: BTreeSet<_> = default_invariants().iter().map(|i| i.name()).collect();
+    let live: BTreeSet<_> = workflow_invariants_under_failover()
         .iter()
-        .map(|i| i.name().to_string())
+        .map(|i| i.name())
         .filter(|name| !core.contains(name))
         .collect();
-    let declared: BTreeSet<String> = checker_coverage()
-        .iter()
-        .map(|(name, _)| (*name).to_string())
-        .collect();
-    assert_eq!(
-        live, declared,
-        "continuous workflow checkers and their declared coverage drifted apart (§12)"
-    );
+    let named: BTreeSet<_> = declared.iter().map(|(name, _)| *name).collect();
+    assert_eq!(live, named);
 }
 
-/// The table above and the workflow spec's §12 copy of it are the same table:
-/// numbering and defining sections. The suites each row points at are this
-/// copy's alone.
 #[test]
 fn the_specification_and_this_catalogue_agree() {
     let site = catalogue::site("workflow");
     let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
     let documented = catalogue::documented(&root, site).expect("workflow spec §12 parses");
-    let implemented: Vec<catalogue::Row> = w_catalogue()
+    let implemented: Vec<_> = W_CATALOGUE
         .iter()
         .map(|e| catalogue::Row::new(e.invariant, e.spec))
         .collect();
-
     let found = catalogue::compare(site, &documented, &implemented);
     assert!(
         found.is_empty(),
-        "workflow spec §12 and w_catalogue() disagree:\n  {}\n",
-        found
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n  "),
+        "spec §12 and W_CATALOGUE disagree: {found:?}"
     );
 }

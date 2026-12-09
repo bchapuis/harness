@@ -1,33 +1,16 @@
-//! The machine-readable W-catalogue, W1–W7 (workflow spec §12).
-//!
-//! The workflow analogue of the core, entity, and agent catalogue: one table
-//! linking each invariant to the code that verifies it, guarded by the drift test
-//! in `conformance_catalogue.rs`. `invariant: n` reads as `Wn`.
-//!
-//! `SimTest` pointers name files under this crate's `tests/` directory. The
-//! `Checker` entries name `workflow-cycle`, the one continuous checker this crate
-//! ships (`workflow::testing`), and are held equal to its declared coverage per
-//! `(checker, invariant)` pair.
-
-#![allow(dead_code)]
+//! The W-catalogue (workflow spec §12), held equal to the spec's table and to
+//! the checker's declared coverage by `conformance_catalogue.rs`. `SimTest`
+//! and `Differential` name files under `tests/`.
 
 use actor_simulation::CatalogueEntry;
 use actor_simulation::Verify;
 
-/// The workflow invariant catalogue, W1–W7 (workflow spec §12).
-pub fn w_catalogue() -> &'static [CatalogueEntry] {
-    W_CATALOGUE
-}
-
-const W_CATALOGUE: &[CatalogueEntry] = &[
+pub const W_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
         spec: "workflow §4.1",
         property: "Desired-set purity: pending is a pure, deterministic function of committed state; two activations folding the same journal prefix compute the same desired set, and no ephemeral state is reachable from it",
         verify: &[
-            // The three-way differential (live, successor, offline fold) is
-            // `conformance_resume.rs`; `conformance_cycle.rs` pins re-derivation
-            // across an eviction, and the swarm sweeps seeds.
             Verify::Differential("conformance_resume.rs"),
             Verify::SimTest("conformance_cycle.rs, workflow_swarm.rs"),
         ],
@@ -47,7 +30,7 @@ const W_CATALOGUE: &[CatalogueEntry] = &[
         property: "Launch-once per claim: an activation launches each key at most once per claim and a later tick never relaunches an effect in flight; across activations re-launch is permitted and the settled record is the durable fact",
         verify: &[
             Verify::Checker("workflow-cycle"),
-            Verify::SimTest("conformance_orphan.rs, workflow_swarm.rs"),
+            Verify::SimTest("conformance_resume.rs, workflow_swarm.rs"),
         ],
     },
     CatalogueEntry {
@@ -62,7 +45,7 @@ const W_CATALOGUE: &[CatalogueEntry] = &[
         property: "Straggler rejection: an outcome whose key is absent from the current desired set is discarded, never settled, and writes no record; exact because keys are unique over the journal",
         verify: &[
             Verify::Checker("workflow-cycle"),
-            Verify::SimTest("conformance_straggler.rs, workflow_swarm.rs"),
+            Verify::SimTest("conformance_cycle.rs, workflow_swarm.rs"),
         ],
     },
     CatalogueEntry {
@@ -70,7 +53,7 @@ const W_CATALOGUE: &[CatalogueEntry] = &[
         spec: "workflow §5.3",
         property: "Orphan resolution: after rehydration every member of the first tick's desired set is re-launched or settled Interrupted per its declared policy; none is dropped and none is resolved twice",
         verify: &[
-            Verify::SimTest("conformance_orphan.rs, workflow_swarm.rs"),
+            Verify::SimTest("conformance_resume.rs, workflow_swarm.rs"),
             Verify::Differential("conformance_resume.rs"),
         ],
     },

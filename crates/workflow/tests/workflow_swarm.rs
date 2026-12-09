@@ -1,28 +1,11 @@
-//! The workflow under the cluster fault swarm (workflow spec §12, §3.2).
+//! Workflow entities under the cluster fault swarm (workflow spec §12), with
+//! `workflow-cycle` and entity's commit monotonicity on the stream.
 //!
-//! The scenario suites assert W1–W7 through scripted runs. This file applies them
-//! the V&V way: a [`ClusterWorkload`] of workflow entities swept across seeds while
-//! the nemesis injects partitions, crashes, restarts, pauses, heals, loss,
-//! duplication, and delay, with the workflow's continuous checker (`workflow-cycle`)
-//! and entity's commit monotonicity watching the whole stream.
-//!
-//! **What is scripted.** Every effect is a deterministic function of its key
-//!: a seeded latency, a failure on every fourth key, and a recovery policy
-//! that alternates `Reexecute` and `Interrupt`, so the sweep drives both
-//! orphaned resolutions whenever the nemesis kills a leader mid-effect.
-//!
-//! **What re-activates an entity.** Resumption is caller-driven: an entity whose
-//! leader died stays cold until a message reaches it, so the workload polls every
-//! entity's `Status` on a fixed cadence. Each poll is at once the touch that
-//! re-activates a cold entity (whose first tick is the orphan set, §5.3), the
-//! wake for an entity that hibernated at quiescence under the short idle window,
-//! and an observation. A poll the faults refuse is not an observation.
-//!
-//! **What it cannot promise per seed.** Whether a leader dies with an effect in
-//! flight is the nemesis's to decide, so the coverage claims (some entity finished,
-//! some effect was relaunched across activations, every fault type fired) sit on
-//! their own `coverage_seeds` sweep, which never narrows, rather than on the
-//! invariant sweep (docs/simulation-testing.md, *Adding a sweep*).
+//! Effects are a function of their key: seeded latency, a failure on every
+//! fourth, and policies alternating `Reexecute` and `Interrupt`. Resume is
+//! caller-driven, so the workload polls every entity on a fixed cadence; each
+//! poll re-activates a cold entity. Whether a leader dies mid-effect is the
+//! nemesis's choice, so the reach claims sit on the coverage sweep.
 
 mod support;
 
@@ -48,38 +31,19 @@ use actor_simulation::run_cluster_swarm_coverage;
 use actor_simulation::sweep_seeds;
 use actor_simulation::swim_config;
 use entity::EntityConfig;
+use entity::EntityExt;
 use entity::testing::CommitMonotonic;
-use support::Outcome;
-use support::Seam;
-use support::Status;
-use support::TaskId;
-use support::cluster;
-use support::interrupting_task;
-use support::read_script;
-use support::request;
-use support::seam;
-use support::task;
-use support::with_script;
+use support::*;
 use workflow::testing::workflow_invariants_under_failover;
 
-const SHARDS: usize = 2;
-/// How many workflow entities one run requests work of.
 const ENTITIES: usize = 4;
-/// How many effects each entity fans out.
 const TASKS: TaskId = 6;
-/// The hibernation window: short, so an entity that reaches quiescence hibernates
-/// and the next poll re-activates it, exercising W7's round trip under faults.
-const IDLE_AFTER: Duration = Duration::from_millis(150);
-/// Per-call deadline. Short so a refused call fails fast and the run keeps moving.
 const CALL_DEADLINE: Duration = Duration::from_secs(3);
-/// How many poll rounds a run makes over every entity.
 const ROUNDS: usize = 14;
-/// The gap between rounds: past `IDLE_AFTER`, and inside the span of the slower
-/// effects, so a crash mid-effect is re-driven by the next round.
+/// Past the idle window, so a quiescent entity hibernates between polls, and
+/// inside the slower effects, so a crash mid-effect is re-driven.
 const ROUND_GAP: Duration = Duration::from_millis(500);
 
-/// The effect a key performs: a latency that grows with the key, a failure on
-/// every fourth one. A function of the key alone, so one seed reproduces it.
 fn outcome(key: TaskId) -> Outcome {
     let delay = Duration::from_millis(150 * u64::from(key + 1));
     if key % 4 == 3 {
@@ -89,29 +53,22 @@ fn outcome(key: TaskId) -> Outcome {
     }
 }
 
-/// The sweep-wide tallies that say what the sweep reached.
-#[derive(Clone, Default)]
-struct Reached {
-    /// Entities observed `finished` by a poll, across the sweep.
-    finished: Arc<AtomicUsize>,
-    /// Keys whose effect ran on more than one activation, across the sweep: the
-    /// orphaned chain (§5.3) the nemesis has to produce for W6 to be tested at all.
-    relaunched: Arc<AtomicUsize>,
-}
-
-struct DriveSwarm {
-    nodes: usize,
-    script: Seam,
-    reached: Reached,
-}
-
 fn config() -> EntityConfig {
     EntityConfig {
-        shards: SHARDS,
-        idle_after: IDLE_AFTER,
+        shards: 2,
+        idle_after: Duration::from_millis(150),
         snapshot_every: 4,
         ..EntityConfig::default()
     }
+}
+
+#[derive(Default)]
+struct DriveSwarm {
+    script: Seam,
+    /// Entities seen finished, and keys run on more than one activation,
+    /// across the sweep.
+    finished: Arc<AtomicUsize>,
+    relaunched: Arc<AtomicUsize>,
 }
 
 impl ClusterWorkload for DriveSwarm {
@@ -120,18 +77,18 @@ impl ClusterWorkload for DriveSwarm {
     }
 
     fn node_count(&self) -> usize {
-        self.nodes
+        3
     }
 
     fn rehost(&self) -> Option<Rehost> {
         let script = self.script.clone();
         Some(Arc::new(move |node: &SimNode| {
-            cluster::host_with(node, &script, config());
+            cluster::host(&node.entity_node(), &script, config());
         }))
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {}
@@ -139,49 +96,41 @@ impl ClusterWorkload for DriveSwarm {
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
         let nodes: Vec<SimNode> = ctx.nodes().to_vec();
         let script = self.script.clone();
-        let reached = self.reached.clone();
+        let (finished, relaunched) = (self.finished.clone(), self.relaunched.clone());
         Box::pin(async move {
-            // One run's script and ledger, not the sweep's: emptied before any
-            // entity can be touched, so the ledger is a function of the seed alone.
             with_script(&script, |s| {
                 s.reset();
-                for key in 0..TASKS {
-                    s.set(key, outcome(key));
-                }
+                (0..TASKS).for_each(|key| s.set(key, outcome(key)));
             });
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|n| cluster::host_with(n, &script, config()))
+                .map(|n| cluster::host(&n.entity_node(), &script, config()))
                 .collect();
             let clock = nodes[0].clock().clone();
-            clock.sleep(Duration::from_secs(3)).await; // elections before traffic
+            clock.sleep(Duration::from_secs(3)).await; // elections
 
-            // Every request and every poll is issued from the first node's handle,
-            // which the nemesis never restarts; routing is unaffected.
+            // Everything goes through the first node, which the nemesis spares.
             let requests = (0..ENTITIES).map(|g| {
                 let entity = hosts[0].entity(format!("job/{g}"));
+                let tasks = (0..TASKS)
+                    .map(|k| {
+                        if k % 2 == 0 {
+                            task(k)
+                        } else {
+                            interrupting_task(k)
+                        }
+                    })
+                    .collect();
                 async move {
-                    let tasks = (0..TASKS)
-                        .map(|k| {
-                            if k % 2 == 0 {
-                                task(k)
-                            } else {
-                                interrupting_task(k)
-                            }
-                        })
-                        .collect();
                     let _ = entity.ask_timeout(request(tasks), CALL_DEADLINE).await;
                 }
             });
             futures::future::join_all(requests).await;
 
-            // Poll rounds, all in flight at once and each opening at a fixed offset
-            // from the last, so the cadence never depends on a refused call.
-            let finished = Arc::new(AtomicUsize::new(0));
+            // Rounds open at fixed offsets, so a refused call shifts nothing.
             let rounds = (0..ROUNDS).map(|round| {
                 let last = round + 1 == ROUNDS;
-                let front = hosts[0].clone();
-                let finished = Arc::clone(&finished);
+                let (front, finished) = (hosts[0].clone(), Arc::clone(&finished));
                 let polls = (0..ENTITIES).map(move |g| {
                     let entity = front.entity(format!("job/{g}"));
                     let finished = Arc::clone(&finished);
@@ -200,83 +149,43 @@ impl ClusterWorkload for DriveSwarm {
                 }
             });
             futures::future::join_all(rounds).await;
-
-            reached
-                .finished
-                .fetch_add(finished.load(Ordering::Relaxed), Ordering::Relaxed);
-            let relaunched = read_script(&script, |s| s.relaunched());
-            reached.relaunched.fetch_add(relaunched, Ordering::Relaxed);
+            relaunched.fetch_add(read_script(&script, |s| s.relaunched()), Ordering::Relaxed);
         })
     }
 
     fn invariants(&self) -> Vec<Box<dyn Invariant>> {
         let mut invariants = workflow_invariants_under_failover();
-        invariants.push(Box::new(CommitMonotonic::new(
-            "workflow-commit-monotonic",
-            "entity",
-        )));
+        let monotonic = CommitMonotonic::new("workflow-commit-monotonic", "entity");
+        invariants.push(Box::new(monotonic));
         invariants
-    }
-}
-
-fn workload() -> DriveSwarm {
-    DriveSwarm {
-        nodes: 3,
-        script: seam(),
-        reached: Reached::default(),
     }
 }
 
 #[test]
 fn the_workflow_cycle_holds_under_the_cluster_swarm() {
-    // The safety claims, and only them: W3, W5, and W7's checkable half through
-    // `workflow-cycle`, and the entity's commit monotonicity beneath it.
-    let workload = workload();
-    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..24)) {
+    if let Err(failure) = run_cluster_swarm(&DriveSwarm::default(), sweep_seeds(0..24)) {
         panic!("{failure}");
     }
-    println!(
-        "finished {} entity poll(s), relaunched {} key(s) across activations",
-        workload.reached.finished.load(Ordering::Relaxed),
-        workload.reached.relaunched.load(Ordering::Relaxed),
-    );
 }
 
-/// What the sweep actually reached, on a range that never narrows: some entity
-/// finished its work under faults (W2), some effect was relaunched by a
-/// successor activation (the orphaned chain of W6, which only a leader death
-/// mid-effect produces), and every transport fault type fired.
+/// On a range that never narrows: some entity finished (W2), some effect was
+/// relaunched by a successor (W6), and every fault fired.
 #[test]
 fn the_workflow_swarm_reaches_a_finish_a_relaunch_and_every_fault() {
-    let workload = workload();
-    let stats = match run_cluster_swarm_coverage(&workload, coverage_seeds(0..24)) {
-        Ok(stats) => stats,
-        Err(failure) => panic!("{failure}"),
-    };
-    let finished = workload.reached.finished.load(Ordering::Relaxed);
-    let relaunched = workload.reached.relaunched.load(Ordering::Relaxed);
-    println!("finished {finished}, relaunched {relaunched}, faults {stats:?}");
-    assert!(
-        finished > 0,
-        "no entity finished its work on any seed, so the sweep asserted the cycle \
-         over runs that never completed"
-    );
-    assert!(
-        relaunched > 0,
-        "no effect was relaunched by a successor activation on any seed, so the \
-         orphaned path (§5.3) was never exercised under faults"
-    );
+    let workload = DriveSwarm::default();
+    let stats = run_cluster_swarm_coverage(&workload, coverage_seeds(0..24))
+        .unwrap_or_else(|failure| panic!("{failure}"));
+    assert!(workload.finished.load(Ordering::Relaxed) > 0);
+    assert!(workload.relaunched.load(Ordering::Relaxed) > 0);
     assert!(
         stats.dropped > 0 && stats.duplicated > 0 && stats.delayed > 0 && stats.blocked > 0,
-        "the sweep did not fire every fault type: {stats:?}",
+        "{stats:?}",
     );
 }
 
-/// The determinism contract over this workload (actor §11): the same seed
-/// twice, byte-identical event streams; workflow events included (§12).
 #[test]
 fn the_workflow_swarm_replays_identically() {
-    if let Err(divergence) = replay_cluster_swarm(&workload(), sweep_seeds(0..8)) {
+    if let Err(divergence) = replay_cluster_swarm(&DriveSwarm::default(), sweep_seeds(0..8)) {
         panic!("{divergence}");
     }
 }

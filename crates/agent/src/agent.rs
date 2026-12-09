@@ -831,7 +831,7 @@ impl<S: HarnessSystem> Agent<S> {
                         act.env.slot.get().is_some(),
                         "tool call {call} is desired with no sandbox bound ({:?}); \
                          the environment gate is still inside the launch (§3.3, §5.2)",
-                        act.env.slot.state()
+                        act.env.slot
                     );
                 }
                 // A delegation and a cancel run in the loop and a synthesized
@@ -885,7 +885,8 @@ impl<S: HarnessSystem> Agent<S> {
             // ahead of it would leave `can_hibernate` answering from a cycle
             // that ran while work was still outstanding, and the session would
             // never come to rest.
-            return self.engine.advance(self, state, ctx);
+            self.engine.advance(self, state, ctx);
+            return Vec::new();
         };
         let turn = live.turn.clone();
 
@@ -907,7 +908,8 @@ impl<S: HarnessSystem> Agent<S> {
         }
         self.debug_assert_launchable(&act, &desired);
         drop(act);
-        self.engine.advance(self, state, ctx)
+        self.engine.advance(self, state, ctx);
+        Vec::new()
     }
 
     /// No live run: start the fold queue's head turn if one waits (§4.2); the

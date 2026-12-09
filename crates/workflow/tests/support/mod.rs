@@ -1,17 +1,7 @@
-//! A workflow entity and a scripted effect, shared by the conformance suites.
-//!
-//! `Fanout` is the crate root's wiring example, made real: an entity that fans a
-//! job out to N workers, collects their results, and finishes. It journals its
-//! own records, holds no memo, and writes no dispatch loop, no in-flight table,
-//! no "did I already launch this", no recovery pass, no straggler check, and no
-//! `can_hibernate` body of its own.
-//!
-//! `Script` stands in for the consumer's `perform` under simulation, the one seam
-//! the workflow adds to those the entity already virtualizes. A scripted effect is
-//! a deterministic function of the key and the seed, with seeded latency, failure,
-//! and never-returning ("crash mid-effect") outcomes.
+//! `Fanout`, a workflow entity that fans a job out to tasks and finishes, and
+//! `Script`, the seeded stand-in for its effects.
 
-#![allow(dead_code)] // each suite uses a different part of the surface
+#![allow(dead_code)] // each suite uses a different part
 
 pub mod catalogue;
 pub mod cluster;
@@ -56,44 +46,27 @@ use workflow::testing::WorkflowCycle;
 
 pub type TaskId = u32;
 
-/// The entity type every suite hosts `Fanout` under.
 pub const FANOUT_TYPE: &str = "test.Fanout";
 
-/// What a scripted effect does when its key is performed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Answer after `delay` of virtual time.
-    Answer { delay: Duration },
-    /// Fail after `delay`, with an error the consumer folds as a value (§5.2).
-    Fail { delay: Duration },
-    /// Never return: the effect is in flight forever, which is how a suite holds
-    /// a claim open across a hibernation attempt or a step-down.
+    Answer {
+        delay: Duration,
+    },
+    Fail {
+        delay: Duration,
+    },
+    /// Never returns, which holds a claim open.
     Hang,
-    /// Panic inside `perform`, which the workflow catches at the task boundary and
-    /// settles as `Failed` (§5.2).
     Panic,
 }
 
-impl Default for Outcome {
-    fn default() -> Self {
-        Outcome::Answer {
-            delay: Duration::ZERO,
-        }
-    }
-}
-
-/// The scripted effect seam: what each key does, and a ledger of what was
-/// actually performed, so a suite can assert on launches the event stream would
-/// only show indirectly. A key with no script answers at once.
+/// What each key does, and a ledger of what ran. A key with no script answers
+/// at once.
 #[derive(Default)]
 pub struct Script {
     per_key: BTreeMap<TaskId, Outcome>,
-    /// Every key performed, in order. Length per key is the number of times the
-    /// effect really ran, which is what W3 is about.
     performed: Vec<TaskId>,
-    /// Every key whose effect *returned*, in order. The pair with `performed` is
-    /// what separates "launched twice" from "two outcomes in flight", which is
-    /// the difference a straggler test turns on.
     completed: Vec<TaskId>,
 }
 
@@ -102,19 +75,12 @@ impl Script {
         self.per_key.insert(key, outcome);
     }
 
-    fn outcome(&self, key: TaskId) -> Outcome {
-        self.per_key.get(&key).cloned().unwrap_or_default()
-    }
-
-    /// Forget every scripted outcome and every ledger entry: a sweep runs one
-    /// seed after another through one seam, and each run's ledger must be a
-    /// function of its seed alone or a reproducibility replay would disagree with
-    /// itself.
+    /// A sweep reuses one seam, and each run's ledger must be a function of
+    /// its seed alone.
     pub fn reset(&mut self) {
         *self = Script::default();
     }
 
-    /// How many times `key`'s effect actually ran.
     pub fn runs(&self, key: TaskId) -> usize {
         self.performed.iter().filter(|k| **k == key).count()
     }
@@ -123,38 +89,26 @@ impl Script {
         self.performed.len()
     }
 
-    /// How many keys ran more than once, across activations, since one
-    /// activation launches a key at most once per claim (W3).
+    /// Keys that ran more than once, which only a new activation does (W3).
     pub fn relaunched(&self) -> usize {
-        let mut runs: BTreeMap<TaskId, usize> = BTreeMap::new();
-        for key in &self.performed {
-            *runs.entry(*key).or_default() += 1;
-        }
-        runs.values().filter(|n| **n > 1).count()
+        let keys: BTreeSet<_> = self.performed.iter().collect();
+        keys.into_iter().filter(|k| self.runs(**k) > 1).count()
     }
 
-    /// How many of `key`'s launches have returned an outcome.
     pub fn completions(&self, key: TaskId) -> usize {
         self.completed.iter().filter(|k| **k == key).count()
     }
 }
 
-/// A handle to the script, cloned into `perform`'s `'static` future the way a
-/// consumer clones its real seams out of `&self` (§3.1).
 pub type Seam = Arc<Mutex<Script>>;
 
 fn lock(seam: &Seam) -> std::sync::MutexGuard<'_, Script> {
     seam.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// --- The entity: ordinary entity. Records, a fold, handlers (entity §4.1, §4.2).
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
-    /// The recovery policy this task's effect declares (§5.3). Journaled with
-    /// the task, because `pending` must re-derive it identically on every
-    /// activation and it is part of what the consumer decided.
     pub on_orphan: OnOrphan,
 }
 
@@ -169,9 +123,7 @@ pub struct FanoutState {
     pub requested: Vec<Task>,
     pub done: BTreeMap<TaskId, Answer>,
     pub finished: bool,
-    /// Keys whose settle the consumer deliberately journals nothing for, so the
-    /// suites can exercise the record-less settle path (§5.1) and the backoff
-    /// entry point it depends on (§4.2 item 3).
+    /// Keys whose settle journals nothing, for the empty-settle path (§4.4).
     pub silent: BTreeSet<TaskId>,
 }
 
@@ -186,9 +138,7 @@ pub enum FanoutRecord {
         answer: Answer,
     },
     Finished,
-    /// Retire a task without answering it: the record that takes a key *out* of
-    /// the desired set with its effect still in flight, which is how the suites
-    /// produce a straggler (§5.4).
+    /// Takes a key out of the desired set with its effect in flight (§5.4).
     Retracted {
         task: TaskId,
     },
@@ -213,13 +163,12 @@ impl<S: EntitySystem> Entity for Fanout<S> {
     type State = FanoutState;
     type Event = FanoutRecord;
     type Facets = ();
-    const ENTITY_TYPE: &'static str = "test.Fanout";
+    const ENTITY_TYPE: &'static str = FANOUT_TYPE;
 
     fn apply(state: &mut FanoutState, record: &FanoutRecord) {
         match record {
-            // Idempotent by task id (entity §1.1): a request re-asked after an
-            // ambiguous failure (a timeout, a leader move mid-append) may
-            // commit twice, and the second must not double the work.
+            // Idempotent: a clustered retry after an ambiguous failure may
+            // commit a request twice.
             FanoutRecord::Requested { tasks, silent } => {
                 for task in tasks {
                     if !state.requested.iter().any(|t| t.id == task.id) {
@@ -232,61 +181,44 @@ impl<S: EntitySystem> Entity for Fanout<S> {
                 state.done.insert(*task, answer.clone());
             }
             FanoutRecord::Finished => state.finished = true,
-            FanoutRecord::Retracted { task } => {
-                state.requested.retain(|t| t.id != *task);
-            }
+            FanoutRecord::Retracted { task } => state.requested.retain(|t| t.id != *task),
         }
     }
 
     fn register(r: &mut EntityRegistry<Self>) {
-        // The network allowlist (entity §5.5). The workflow's `Tick` and
-        // `Settled` are local self-tells and are deliberately absent: nothing
-        // outside the entity injects an effect outcome.
         r.accept::<Request>();
         r.accept::<Retract>();
         r.accept::<Status>();
     }
 
     async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), actor_core::BoxError> {
-        // Forget every claim and count, arm the first tick, and tick so a
-        // resumed entity with work outstanding drives it without a caller (§5.3).
         self.engine.on_activate(ctx);
         Ok(())
     }
 
     fn can_hibernate(&self, _state: &FanoutState) -> bool {
-        // Derived, not hand-written (§7). A consumer with work that no effect
-        // represents would conjoin its own clause here; this one has none.
         self.engine.quiescent()
     }
 }
-
-// --- The workflow: what the committed state calls for, how to do one, what an
-// --- outcome means.
 
 impl<S: EntitySystem> Workflow for Fanout<S> {
     type Key = TaskId;
     type Effect = Task;
     type Outcome = Answer;
 
-    /// Pure (§4.1). Every task requested and not yet answered, at once the
-    /// dispatch list, the recovery set after a crash, and the straggler filter.
     fn pending(&self, state: &FanoutState) -> Vec<Pending<TaskId, Task>> {
-        state
+        let open = state
             .requested
             .iter()
-            .filter(|t| !state.done.contains_key(&t.id))
-            .map(|t| Pending {
-                key: t.id,
-                effect: t.clone(),
-                on_orphan: t.on_orphan,
-            })
-            .collect()
+            .filter(|t| !state.done.contains_key(&t.id));
+        open.map(|t| Pending {
+            key: t.id,
+            effect: t.clone(),
+            on_orphan: t.on_orphan,
+        })
+        .collect()
     }
 
-    /// The only I/O (§3.1). Off the command path, holding nothing: the seam is
-    /// cloned out of `&self` before the future is returned, which is why the
-    /// future is `'static`.
     fn perform(
         &self,
         task: Task,
@@ -297,30 +229,24 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
             let outcome = {
                 let mut script = lock(&seam);
                 script.performed.push(task.id);
-                script.outcome(task.id)
+                script.per_key.get(&task.id).cloned()
             };
-            match outcome {
-                Outcome::Answer { delay } => {
-                    cx.system().sleep(delay).await;
-                    lock(&seam).completed.push(task.id);
-                    Ok(Answer::Ok)
-                }
-                Outcome::Fail { delay } => {
-                    cx.system().sleep(delay).await;
-                    lock(&seam).completed.push(task.id);
-                    Err(EffectError::Failed(format!("task {} failed", task.id)))
-                }
-                Outcome::Hang => {
-                    std::future::pending::<()>().await;
-                    unreachable!()
-                }
-                Outcome::Panic => panic!("task {} panicked", task.id),
-            }
+            let (delay, result) = match outcome {
+                None => (Duration::ZERO, Ok(Answer::Ok)),
+                Some(Outcome::Answer { delay }) => (delay, Ok(Answer::Ok)),
+                Some(Outcome::Fail { delay }) => (
+                    delay,
+                    Err(EffectError::Failed(format!("task {} failed", task.id))),
+                ),
+                Some(Outcome::Hang) => std::future::pending().await,
+                Some(Outcome::Panic) => panic!("task {} panicked", task.id),
+            };
+            cx.system().sleep(delay).await;
+            lock(&seam).completed.push(task.id);
+            result
         }
     }
 
-    /// A pure decision (§5.1), like any handler: records out, no I/O, no
-    /// mutation.
     async fn settle(
         &self,
         state: &FanoutState,
@@ -329,34 +255,26 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
         _ctx: &EntityCtx<Self>,
     ) -> Vec<FanoutRecord> {
         if state.silent.contains(key) {
-            // "This outcome changed nothing" (§5.1): no record, so nothing
-            // commits and only the backoff timer brings the next tick.
             return Vec::new();
         }
-        let answer = match outcome {
-            Ok(a) => a,
-            // A failure is a value (§5.2), not a fault.
-            Err(e) => Answer::Failed(e.to_string()),
-        };
+        let answer = outcome.unwrap_or_else(|e| Answer::Failed(e.to_string()));
         let mut out = vec![FanoutRecord::Answered { task: *key, answer }];
         if state.done.len() + 1 == state.requested.len() {
-            out.push(FanoutRecord::Finished); // the last answer ends the work
+            out.push(FanoutRecord::Finished);
         }
         out
     }
 }
 
-// --- The two handlers the workflow requires. `Workflow`'s supertraits make these a
-// --- compile-time obligation rather than a documented one.
-
 impl<S: EntitySystem> EntityHandler<Tick> for Fanout<S> {
     async fn handle(
         &self,
         state: &FanoutState,
-        _msg: Tick,
+        _: Tick,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<FanoutRecord>, ()) {
-        (self.engine.advance(self, state, ctx), ())
+        self.engine.advance(self, state, ctx);
+        (Vec::new(), ())
     }
 }
 
@@ -367,21 +285,14 @@ impl<S: EntitySystem> EntityHandler<Settled<Fanout<S>>> for Fanout<S> {
         msg: Settled<Fanout<S>>,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<FanoutRecord>, ()) {
-        // The workflow re-enters the cycle itself after a committed settle, or arms
-        // the backoff timer after one that committed nothing (§4.2 items 1, 3).
         (self.engine.settled(self, state, msg, ctx).await, ())
     }
 }
 
-// --- The consumer's own commands.
-
-/// Request `tasks`, journaling the intent. The effects launch from the workflow
-/// that follows the commit, never from this handler: intent before effect (§6)
-/// is the cycle's shape, not a check.
+/// Journal tasks; they launch from the tick after the commit (§6).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
     pub tasks: Vec<Task>,
-    /// Keys whose settle will journal nothing (§5.1).
     pub silent: Vec<TaskId>,
 }
 
@@ -398,18 +309,11 @@ impl<S: EntitySystem> EntityHandler<Request> for Fanout<S> {
         ctx: &EntityCtx<Self>,
     ) -> (Vec<FanoutRecord>, ()) {
         self.engine.tick(self, state, ctx);
-        (
-            vec![FanoutRecord::Requested {
-                tasks: msg.tasks,
-                silent: msg.silent,
-            }],
-            (),
-        )
+        let Request { tasks, silent } = msg;
+        (vec![FanoutRecord::Requested { tasks, silent }], ())
     }
 }
 
-/// Retract a task: it leaves the desired set with its effect possibly still in
-/// flight, so its outcome becomes a straggler (§5.4).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Retract(pub TaskId);
 
@@ -430,7 +334,6 @@ impl<S: EntitySystem> EntityHandler<Retract> for Fanout<S> {
     }
 }
 
-/// A read: no records, commits nothing (entity §7).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Status;
 
@@ -446,36 +349,27 @@ impl<S: EntitySystem> EntityHandler<Status> for Fanout<S> {
     async fn handle(
         &self,
         state: &FanoutState,
-        _msg: Status,
-        _ctx: &EntityCtx<Self>,
+        _: Status,
+        _: &EntityCtx<Self>,
     ) -> (Vec<FanoutRecord>, StatusReply) {
         let outstanding = self.pending(state).into_iter().map(|p| p.key).collect();
         (vec![], (state.done.clone(), state.finished, outstanding))
     }
 }
 
-// --- Fixtures.
-
 pub fn task(id: TaskId) -> Task {
-    Task {
-        id,
-        on_orphan: OnOrphan::Reexecute,
-    }
+    let on_orphan = OnOrphan::Reexecute;
+    Task { id, on_orphan }
 }
 
 pub fn interrupting_task(id: TaskId) -> Task {
-    Task {
-        id,
-        on_orphan: OnOrphan::Interrupt,
-    }
+    let on_orphan = OnOrphan::Interrupt;
+    Task { id, on_orphan }
 }
 
-/// A request whose every settle journals a record.
 pub fn request(tasks: Vec<Task>) -> Request {
-    Request {
-        tasks,
-        silent: vec![],
-    }
+    let silent = vec![];
+    Request { tasks, silent }
 }
 
 pub fn sim_system(sim: &Simulation, recorder: &Recorder) -> SimSystem {
@@ -485,23 +379,19 @@ pub fn sim_system(sim: &Simulation, recorder: &Recorder) -> SimSystem {
         .build()
 }
 
-/// Host `Fanout` on the single-node system, every activation sharing `seam`.
+/// `Fanout` on the single-node tier, every activation sharing `seam`.
 pub fn fanouts(
     system: &SimSystem,
     seam: &Seam,
     config: EntityConfig,
 ) -> Entities<Fanout<SimSystem>> {
     let seam = seam.clone();
-    system.entity_node().entities_named::<Fanout<SimSystem>>(
-        FANOUT_TYPE,
-        config,
-        Arc::new(move || Fanout::new(seam.clone())),
-    )
+    let make = Arc::new(move || Fanout::new(seam.clone()));
+    system
+        .entity_node()
+        .entities_named(FANOUT_TYPE, config, make)
 }
 
-/// Ask `key`'s entity on the single-node tier and return its reply. `block_on`
-/// returns at the reply; whatever the command set in motion runs on the next
-/// `run_for`.
 pub fn ask<M>(
     sim: &Simulation,
     fanouts: &Entities<Fanout<SimSystem>>,
@@ -529,91 +419,44 @@ pub fn read_script<T>(seam: &Seam, f: impl FnOnce(&Script) -> T) -> T {
     f(&lock(seam))
 }
 
-// --- Reading the stream. Each takes a snapshot of the recorder, so a test
-// --- clones the log once per group of assertions rather than once per question.
-
-/// The workflow's own events, in stream order.
-pub fn drive_events(events: &[Event]) -> Vec<WorkflowEvent> {
-    events
-        .iter()
-        .filter_map(Event::as_app::<WorkflowEvent>)
-        .cloned()
-        .collect()
+pub fn workflow_events(events: &[Event]) -> impl Iterator<Item = &WorkflowEvent> {
+    events.iter().filter_map(Event::as_app::<WorkflowEvent>)
 }
 
-fn keys(events: &[Event], select: impl Fn(&WorkflowEvent) -> Option<&str>) -> Vec<String> {
-    events
-        .iter()
-        .filter_map(Event::as_app::<WorkflowEvent>)
-        .filter_map(|e| select(e).map(str::to_string))
-        .collect()
+/// The keys of every `kind` event, on `node` if given.
+pub fn keys(events: &[Event], kind: &str, on: Option<NodeId>) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in workflow_events(events) {
+        let (k, key, node) = match e {
+            WorkflowEvent::Launched { key, node, .. } => ("launched", key, node),
+            WorkflowEvent::Interrupted { key, node, .. } => ("interrupted", key, node),
+            WorkflowEvent::Settled { key, node, .. } => ("settled", key, node),
+            WorkflowEvent::Discarded { key, node, .. } => ("discarded", key, node),
+            WorkflowEvent::Quiescent { .. } => continue,
+        };
+        if k == kind && on.is_none_or(|on| on == *node) {
+            out.push(key.clone());
+        }
+    }
+    out
 }
 
-/// Every key launched, on any node.
-pub fn launched(events: &[Event]) -> Vec<String> {
-    keys(events, |e| match e {
-        WorkflowEvent::Launched { key, .. } => Some(key),
-        _ => None,
-    })
-}
-
-/// Every key launched by `node`'s activation.
-pub fn launched_on(events: &[Event], node: NodeId) -> Vec<String> {
-    keys(events, |e| match e {
-        WorkflowEvent::Launched { key, node: n, .. } if *n == node => Some(key),
-        _ => None,
-    })
-}
-
-/// Every orphaned key `node`'s activation resolved `Interrupted` (§5.3).
-pub fn interrupted_on(events: &[Event], node: NodeId) -> Vec<String> {
-    keys(events, |e| match e {
-        WorkflowEvent::Interrupted { key, node: n, .. } if *n == node => Some(key),
-        _ => None,
-    })
-}
-
-/// Every key whose outcome was discarded as a straggler (§5.4).
-pub fn discarded(events: &[Event]) -> Vec<String> {
-    keys(events, |e| match e {
-        WorkflowEvent::Discarded { key, .. } => Some(key),
-        _ => None,
-    })
-}
-
-/// Every settle, as `(key, committed)`.
-pub fn settled(events: &[Event]) -> Vec<(String, bool)> {
-    drive_events(events)
-        .into_iter()
-        .filter_map(|e| match e {
-            WorkflowEvent::Settled { key, committed, .. } => Some((key, committed)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether any activation announced quiescence (§7).
 pub fn announced_quiescence(events: &[Event]) -> bool {
-    events
-        .iter()
-        .filter_map(Event::as_app::<WorkflowEvent>)
-        .any(|e| matches!(e, WorkflowEvent::Quiescent { .. }))
+    workflow_events(events).any(|e| matches!(e, WorkflowEvent::Quiescent { .. }))
 }
 
-/// Whether any entity hibernated (entity §11).
 pub fn hibernated(events: &[Event]) -> bool {
-    events.iter().any(|e| {
+    let deactivated = |e: &Event| {
         matches!(
             e.as_app::<EntityEvent>(),
             Some(EntityEvent::Deactivated { .. })
         )
-    })
+    };
+    events.iter().any(deactivated)
 }
 
-/// Hold the workflow's grammar over a recorded stream at the end of a clustered
-/// scenario, through the same `Checker` the swarm runner uses: the failover
-/// checker, because every such scenario deposes a leader with claims open, which
-/// is legal (§7).
+/// Hold `workflow-cycle` over a recorded clustered stream. A deposed leader
+/// with claims open is legal there (§7), hence the failover checker.
 pub fn assert_grammar(events: Vec<Event>) {
     let checker = Checker::new(vec![Box::new(WorkflowCycle::under_failover())]);
     for event in events {
