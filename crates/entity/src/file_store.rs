@@ -45,11 +45,14 @@ use crate::store::BumpRefusal;
 use crate::store::EntityRecords;
 use crate::store::EntityStore;
 use crate::store::EntityStoreFactory;
+use crate::store::KeyBound;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
 use crate::store::StoreAck;
+use crate::store::StoreFailed;
 use crate::store::WriteGuard;
 use crate::store::WriteKind;
+use crate::system::ShardId;
 
 /// A frame length above this is corruption, not an allocation.
 const MAX_RECORD: u32 = 1 << 30;
@@ -252,13 +255,16 @@ impl FileEntityStore {
         self.dir.join("segments").join(seg_id.to_string())
     }
 
+    /// An unfenced read of the entity's records: `None` for an entity this store
+    /// does not hold, refused once poisoned. Poison is read after the lookup,
+    /// which is what finds an unreadable segment.
     fn with_records<R>(
         &self,
         shard: u32,
         entity: &EntityName,
         project: impl FnOnce(&EntityRecords) -> R,
-    ) -> Option<R> {
-        self.segment(shard, entity, false).map(|segment| {
+    ) -> Result<Option<R>, StoreFailed> {
+        let found = self.segment(shard, entity, false).map(|segment| {
             project(
                 &segment
                     .inner
@@ -266,7 +272,11 @@ impl FileEntityStore {
                     .expect("entity segment poisoned")
                     .records,
             )
-        })
+        });
+        if self.poisoned() {
+            return Err(StoreFailed);
+        }
+        Ok(found)
     }
 
     /// The entity's segment id, allocating one durably when `create`. Every area of
@@ -496,24 +506,25 @@ fn open_segment(dir: &Path, id: u64) -> io::Result<Segment> {
 }
 
 impl WriteGuard for FileEntityStore {
-    fn seal_bound(&self, shard: u32) -> Option<u64> {
+    fn seal_bound(&self, shard: ShardId) -> Option<KeyBound> {
         self.seals
             .lock()
             .expect("entity store seals poisoned")
-            .get(&shard)
+            .get(&shard.index)
             .copied()
+            .map(KeyBound::at)
     }
 
-    fn bump_fence(&self, shard: u32, term: Term) -> Result<(), BumpRefusal> {
+    fn bump_fence(&self, shard: ShardId, term: Term) -> Result<(), BumpRefusal> {
         let mut fences = self.fences.lock().expect("entity store fences poisoned");
-        let fence = *fences.get(&shard).unwrap_or(&Term::ZERO);
+        let fence = *fences.get(&shard.index).unwrap_or(&Term::ZERO);
         if term < fence {
             return Err(BumpRefusal::Fenced(fence));
         }
         if term > fence {
             // File first: a bump held only in memory is forgotten on restart, and
             // this replica would then accept a term it had refused (storage §6).
-            let path = self.dir.join("fences").join(shard.to_string());
+            let path = self.dir.join("fences").join(shard.index.to_string());
             if let Err(err) = FENCE.write(&path, term.value()) {
                 self.fail(format!(
                     "entity store fence persistence failed at {}: {err}",
@@ -521,15 +532,15 @@ impl WriteGuard for FileEntityStore {
                 ));
                 return Err(BumpRefusal::Failed);
             }
-            fences.insert(shard, term);
+            fences.insert(shard.index, term);
         }
         Ok(())
     }
 }
 
 impl EntityStore for FileEntityStore {
-    fn put_blob(&self, shard: u32, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck {
-        let Some(seg_id) = self.segment_id(shard, entity, true) else {
+    fn put_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck {
+        let Some(seg_id) = self.segment_id(shard.index, entity, true) else {
             return BlobAck::Failed;
         };
         let dir = self.blob_dir(seg_id);
@@ -555,8 +566,8 @@ impl EntityStore for FileEntityStore {
         BlobAck::Stored
     }
 
-    fn get_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
-        let path = self.blob_path(self.segment_id(shard, entity, false)?, id);
+    fn get_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
+        let path = self.blob_path(self.segment_id(shard.index, entity, false)?, id);
         match fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
@@ -572,25 +583,25 @@ impl EntityStore for FileEntityStore {
         }
     }
 
-    fn has_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> bool {
-        self.segment_id(shard, entity, false)
+    fn has_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> bool {
+        self.segment_id(shard.index, entity, false)
             .is_some_and(|seg_id| self.blob_path(seg_id, id).exists())
     }
 
-    fn delete_blob(&self, shard: u32, entity: &EntityName, id: BlobId) {
-        if let Some(seg_id) = self.segment_id(shard, entity, false) {
+    fn delete_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) {
+        if let Some(seg_id) = self.segment_id(shard.index, entity, false) {
             let _ = fs::remove_file(self.blob_path(seg_id, id));
         }
     }
 
-    fn delete_blobs(&self, shard: u32, entity: &EntityName) {
-        if let Some(seg_id) = self.segment_id(shard, entity, false) {
+    fn delete_blobs(&self, shard: ShardId, entity: &EntityName) {
+        if let Some(seg_id) = self.segment_id(shard.index, entity, false) {
             let _ = fs::remove_dir_all(self.blob_dir(seg_id));
         }
     }
 
-    fn retain_blobs(&self, shard: u32, entity: &EntityName, retain: &BTreeSet<BlobId>) {
-        let Some(seg_id) = self.segment_id(shard, entity, false) else {
+    fn retain_blobs(&self, shard: ShardId, entity: &EntityName, retain: &BTreeSet<BlobId>) {
+        let Some(seg_id) = self.segment_id(shard.index, entity, false) else {
             return;
         };
         let Ok(entries) = fs::read_dir(self.blob_dir(seg_id)) else {
@@ -608,8 +619,8 @@ impl EntityStore for FileEntityStore {
         }
     }
 
-    fn blob_ids(&self, shard: u32, entity: &EntityName) -> Vec<BlobId> {
-        let Some(seg_id) = self.segment_id(shard, entity, false) else {
+    fn blob_ids(&self, shard: ShardId, entity: &EntityName) -> Vec<BlobId> {
+        let Some(seg_id) = self.segment_id(shard.index, entity, false) else {
             return Vec::new();
         };
         let Ok(entries) = fs::read_dir(self.blob_dir(seg_id)) else {
@@ -623,14 +634,14 @@ impl EntityStore for FileEntityStore {
 
     fn store_record(
         &self,
-        shard: u32,
+        shard: ShardId,
         entity: &EntityName,
         after: Seq,
         term: Term,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
-        let Some(segment) = self.segment(shard, entity, true) else {
+        let Some(segment) = self.segment(shard.index, entity, true) else {
             return StoreAck::Failed;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
@@ -660,34 +671,42 @@ impl EntityStore for FileEntityStore {
         inner.records.store_record(after, term, records, kind)
     }
 
-    fn read(&self, shard: u32, entity: &EntityName) -> ReadReply {
-        self.with_records(shard, entity, EntityRecords::read)
-            .unwrap_or_default()
+    fn read(&self, shard: ShardId, entity: &EntityName) -> Result<ReadReply, StoreFailed> {
+        let reply = self.with_records(shard.index, entity, EntityRecords::read)?;
+        Ok(reply.unwrap_or_default())
     }
 
-    fn head(&self, shard: u32, entity: &EntityName) -> Seq {
-        self.with_records(shard, entity, EntityRecords::head)
-            .unwrap_or(Seq::ZERO)
+    fn head(&self, shard: ShardId, entity: &EntityName) -> Result<Seq, StoreFailed> {
+        let head = self.with_records(shard.index, entity, EntityRecords::head)?;
+        Ok(head.unwrap_or(Seq::ZERO))
     }
 
-    fn snapshot(&self, shard: u32, entity: &EntityName) -> Option<(Seq, Vec<u8>)> {
-        self.with_records(shard, entity, EntityRecords::snapshot)
-            .flatten()
+    fn snapshot(
+        &self,
+        shard: ShardId,
+        entity: &EntityName,
+    ) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed> {
+        let snapshot = self.with_records(shard.index, entity, EntityRecords::snapshot)?;
+        Ok(snapshot.flatten())
     }
 
-    fn read_from(&self, shard: u32, entity: &EntityName, from: Seq, limit: usize) -> RecordPage {
-        self.with_records(shard, entity, |records| records.read_from(from, limit))
-            .unwrap_or_default()
+    fn read_from(
+        &self,
+        shard: ShardId,
+        entity: &EntityName,
+        from: Seq,
+        limit: usize,
+    ) -> Result<RecordPage, StoreFailed> {
+        let page = self.with_records(shard.index, entity, |records| {
+            records.read_from(from, limit)
+        })?;
+        Ok(page.unwrap_or_default())
     }
 
-    fn failed(&self) -> bool {
-        self.poisoned()
-    }
-
-    fn prepare(&self, shard: u32, entity: &EntityName, term: Term) -> ReadOutcome {
+    fn prepare(&self, shard: ShardId, entity: &EntityName, term: Term) -> ReadOutcome {
         // Created even for an unseen entity: its lock is what makes the promise and
         // the view atomic against a concurrent first append.
-        let Some(segment) = self.segment(shard, entity, true) else {
+        let Some(segment) = self.segment(shard.index, entity, true) else {
             return ReadOutcome::Failed;
         };
         let inner = segment.inner.lock().expect("entity segment poisoned");
@@ -700,14 +719,14 @@ impl EntityStore for FileEntityStore {
 
     fn store_snapshot(
         &self,
-        shard: u32,
+        shard: ShardId,
         entity: &EntityName,
         at: Seq,
         term: Term,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> StoreAck {
-        let Some(segment) = self.segment(shard, entity, true) else {
+        let Some(segment) = self.segment(shard.index, entity, true) else {
             return StoreAck::Failed;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
@@ -729,8 +748,8 @@ impl EntityStore for FileEntityStore {
         StoreAck::Stored(at)
     }
 
-    fn truncate(&self, shard: u32, entity: &EntityName, after: Seq, term: Term) {
-        let Some(segment) = self.segment(shard, entity, false) else {
+    fn truncate(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term) {
+        let Some(segment) = self.segment(shard.index, entity, false) else {
             return;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
@@ -745,24 +764,25 @@ impl EntityStore for FileEntityStore {
         inner.records.truncate(after, term);
     }
 
-    fn entities(&self, shard: u32) -> Vec<EntityName> {
+    fn entities(&self, shard: ShardId) -> Vec<EntityName> {
         // A blob-only entity has an id but no segment file.
-        self.shard_ids(shard)
+        self.shard_ids(shard.index)
             .into_iter()
             .filter(|(_, id)| self.segment_path(*id).exists() || self.blob_dir(*id).exists())
             .map(|(entity, _)| entity)
             .collect()
     }
 
-    fn seal_range(&self, shard: u32, from: u64) {
+    fn seal_range(&self, shard: ShardId, from: KeyBound) {
         let mut seals = self.seals.lock().expect("entity store seals poisoned");
-        let bound = seals.get(&shard).map_or(from, |&cur| cur.min(from));
-        if seals.get(&shard) == Some(&bound) {
+        let held = seals.get(&shard.index).copied();
+        let bound = held.map_or(from.point(), |cur| cur.min(from.point()));
+        if held == Some(bound) {
             return;
         }
         // File first, like the fence (E15). A failure here poisons the store, which
         // then refuses every append, more than the bound would.
-        let path = self.dir.join("seals").join(shard.to_string());
+        let path = self.dir.join("seals").join(shard.index.to_string());
         if let Err(err) = SEAL.write(&path, bound) {
             self.fail(format!(
                 "entity store seal persistence failed at {}: {err}; a replica \
@@ -771,46 +791,46 @@ impl EntityStore for FileEntityStore {
             ));
             return;
         }
-        seals.insert(shard, bound);
+        seals.insert(shard.index, bound);
     }
 
-    fn unseal(&self, shard: u32) {
+    fn unseal(&self, shard: ShardId) {
         let mut seals = self.seals.lock().expect("entity store seals poisoned");
-        if seals.remove(&shard).is_some() {
+        if seals.remove(&shard.index).is_some() {
             // A leftover file re-seals on reopen: conservative, never unsafe.
-            let _ = fs::remove_file(self.dir.join("seals").join(shard.to_string()));
+            let _ = fs::remove_file(self.dir.join("seals").join(shard.index.to_string()));
         }
     }
 
-    fn remove_range(&self, shard: u32, from: u64) {
+    fn remove_range(&self, shard: ShardId, from: KeyBound) {
         for entity in self.entities(shard) {
-            if crate::system::name_at_or_above(&entity, from) {
-                self.remove_entity(shard, &entity);
+            if from.covers(&entity) {
+                self.remove_entity(shard.index, &entity);
             }
         }
     }
 
-    fn drop_shard(&self, shard: u32) {
+    fn drop_shard(&self, shard: ShardId) {
         for entity in self.entities(shard) {
-            self.remove_entity(shard, &entity);
+            self.remove_entity(shard.index, &entity);
         }
         self.fences
             .lock()
             .expect("entity store fences poisoned")
-            .remove(&shard);
-        let _ = fs::remove_file(self.dir.join("fences").join(shard.to_string()));
+            .remove(&shard.index);
+        let _ = fs::remove_file(self.dir.join("fences").join(shard.index.to_string()));
         self.seals
             .lock()
             .expect("entity store seals poisoned")
-            .remove(&shard);
-        let _ = fs::remove_file(self.dir.join("seals").join(shard.to_string()));
+            .remove(&shard.index);
+        let _ = fs::remove_file(self.dir.join("seals").join(shard.index.to_string()));
     }
 
-    fn shard_bytes(&self, shard: u32) -> u64 {
+    fn shard_bytes(&self, shard: ShardId) -> u64 {
         // Restated from the filesystem on every sweep rather than kept as a counter
         // that could drift from it. Revisit when a sweep exceeds a second.
         let mut total = 0;
-        for (_, id) in self.shard_ids(shard) {
+        for (_, id) in self.shard_ids(shard.index) {
             if let Ok(meta) = fs::metadata(self.segment_path(id)) {
                 total += meta.len();
             }
@@ -843,6 +863,13 @@ mod tests {
         EntityName::new("test.Entity", key)
     }
 
+    fn shard(index: u32) -> ShardId {
+        ShardId {
+            entity_type: "test.Entity",
+            index,
+        }
+    }
+
     // --- The store stamp (spec storage §3.2, compatibility spec §4) -----------------
 
     #[test]
@@ -867,7 +894,7 @@ mod tests {
         assert!(
             matches!(
                 store.store_record(
-                    0,
+                    shard(0),
                     &n,
                     Seq::ZERO,
                     Term::new(1),
@@ -998,8 +1025,8 @@ mod tests {
     fn a_fence_and_a_seal_are_written_stamped() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
-        store.bump_fence(0, Term::new(3)).expect("bump");
-        store.seal_range(0, 99);
+        store.bump_fence(shard(0), Term::new(3)).expect("bump");
+        store.seal_range(shard(0), KeyBound::at(99));
         drop(store);
 
         for (kind, stamp) in [("fences", &FENCE_STAMP), ("seals", &SEAL_STAMP)] {
@@ -1013,7 +1040,7 @@ mod tests {
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("reopen");
         assert!(
             matches!(
-                store.bump_fence(0, Term::new(2)),
+                store.bump_fence(shard(0), Term::new(2)),
                 Err(BumpRefusal::Fenced(fence)) if fence == Term::new(3)
             ),
             "the fence must read back as it was written",
@@ -1044,7 +1071,7 @@ mod tests {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             assert_eq!(
                 store.store_record(
-                    0,
+                    shard(0),
                     &n,
                     Seq::ZERO,
                     Term::new(1),
@@ -1056,7 +1083,7 @@ mod tests {
             // A snapshot below the head leaves a live tail, so records survive reopen.
             assert_eq!(
                 store.store_snapshot(
-                    0,
+                    shard(0),
                     &n,
                     Seq::new(1),
                     Term::new(1),
@@ -1069,7 +1096,7 @@ mod tests {
         // A fresh open recovers the retained record (e1 is compacted under the
         // snapshot at seq 1), its term, and the snapshot from disk.
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
-        let reply = reopened.read(0, &n);
+        let reply = reopened.read(shard(0), &n).unwrap();
         assert_eq!(
             reply.slots,
             vec![(Seq::new(2), Term::new(1), b"e2".to_vec())]
@@ -1088,7 +1115,7 @@ mod tests {
         // Grow the entity's segment with many sizeable records.
         for i in 0..50u64 {
             let _ = store.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::new(i),
                 Term::new(1),
@@ -1109,7 +1136,7 @@ mod tests {
         // A snapshot at the head subsumes every record: the segment compacts and its
         // file is rewritten to a single (small) checkpoint.
         let _ = store.store_snapshot(
-            0,
+            shard(0),
             &n,
             Seq::new(50),
             Term::new(1),
@@ -1125,7 +1152,7 @@ mod tests {
 
         // The compacted segment reloads the snapshot and the (now empty) live tail.
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
-        let reply = reopened.read(0, &n);
+        let reply = reopened.read(shard(0), &n).unwrap();
         assert!(reply.slots.is_empty());
         assert_eq!(
             reply.snapshot,
@@ -1134,7 +1161,7 @@ mod tests {
         // The next append continues contiguously from the recovered head.
         assert_eq!(
             reopened.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::new(50),
                 Term::new(1),
@@ -1151,7 +1178,7 @@ mod tests {
         let (a, b) = (name("a"), name("b"));
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         let _ = store.store_record(
-            0,
+            shard(0),
             &a,
             Seq::ZERO,
             Term::new(1),
@@ -1159,7 +1186,7 @@ mod tests {
             WriteKind::Append,
         );
         let _ = store.store_record(
-            0,
+            shard(0),
             &b,
             Seq::ZERO,
             Term::new(1),
@@ -1177,7 +1204,7 @@ mod tests {
         let b_before = fs::read(&b_path).unwrap();
         // Compacting entity `a` must not rewrite entity `b`'s segment.
         let _ = store.store_snapshot(
-            0,
+            shard(0),
             &a,
             Seq::new(1),
             Term::new(1),
@@ -1197,7 +1224,7 @@ mod tests {
         let n = name("a");
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         let _ = store.store_record(
-            0,
+            shard(0),
             &n,
             Seq::ZERO,
             Term::new(1),
@@ -1206,7 +1233,7 @@ mod tests {
         );
         // A first snapshot advances the base and compacts to a checkpoint.
         let _ = store.store_snapshot(
-            0,
+            shard(0),
             &n,
             Seq::new(2),
             Term::new(1),
@@ -1227,7 +1254,7 @@ mod tests {
         for _ in 0..20 {
             assert_eq!(
                 store.store_snapshot(
-                    0,
+                    shard(0),
                     &n,
                     Seq::new(2),
                     Term::new(1),
@@ -1246,7 +1273,7 @@ mod tests {
         drop(store);
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert_eq!(
-            reopened.read(0, &n).snapshot,
+            reopened.read(shard(0), &n).unwrap().snapshot,
             Some((Seq::new(2), Term::new(1), b"snap@2".to_vec()))
         );
     }
@@ -1258,14 +1285,14 @@ mod tests {
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             // Bound the whole space: every append on shard 0 is refused.
-            store.seal_range(0, 0);
+            store.seal_range(shard(0), KeyBound::at(0));
         }
         // The bound is a durable promise (E15): a reopen must not forget it, or a
         // stale leader could assemble a majority for the moved range afterward.
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert_eq!(
             reopened.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::ZERO,
                 Term::new(9),
@@ -1277,7 +1304,7 @@ mod tests {
         // A repair (the split driver's write-back) still lands.
         assert!(matches!(
             reopened.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::ZERO,
                 Term::new(9),
@@ -1287,12 +1314,12 @@ mod tests {
             StoreAck::Stored(_)
         ));
         // A committed merge lifts the bound, durably.
-        reopened.unseal(0);
+        reopened.unseal(shard(0));
         drop(reopened);
         let again = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert!(matches!(
             again.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::new(1),
                 Term::new(9),
@@ -1319,11 +1346,11 @@ mod tests {
             BlobId::of(b"landing"),
         );
         assert_eq!(
-            store.put_blob(0, &n, kept, b"kept".to_vec()),
+            store.put_blob(shard(0), &n, kept, b"kept".to_vec()),
             BlobAck::Stored
         );
         assert_eq!(
-            store.put_blob(0, &n, orphan, b"orphan".to_vec()),
+            store.put_blob(shard(0), &n, orphan, b"orphan".to_vec()),
             BlobAck::Stored
         );
         let seg_id = store
@@ -1335,27 +1362,30 @@ mod tests {
             .join(format!("{landing}.{}.0.tmp", std::process::id()));
         fs::write(&scratch, b"landing").unwrap();
 
-        store.retain_blobs(0, &n, &BTreeSet::from([kept]));
-        assert!(store.has_blob(0, &n, kept), "a retained blob survives");
+        store.retain_blobs(shard(0), &n, &BTreeSet::from([kept]));
         assert!(
-            !store.has_blob(0, &n, orphan),
+            store.has_blob(shard(0), &n, kept),
+            "a retained blob survives"
+        );
+        assert!(
+            !store.has_blob(shard(0), &n, orphan),
             "an unretained blob is swept"
         );
         assert!(scratch.exists(), "the sweep deleted a put's scratch file");
         assert_eq!(
-            store.blob_ids(0, &n),
+            store.blob_ids(shard(0), &n),
             vec![kept],
             "a scratch file is no blob"
         );
 
         // The put's rename still finds its bytes, and nothing was poisoned.
         fs::rename(&scratch, store.blob_path(seg_id, landing)).unwrap();
-        assert!(store.has_blob(0, &n, landing));
+        assert!(store.has_blob(shard(0), &n, landing));
         assert!(store.failure().is_none());
 
         // A crash's stray goes with the area when the entity's blobs are dropped.
         fs::write(&scratch, b"stray").unwrap();
-        store.delete_blobs(0, &n);
+        store.delete_blobs(shard(0), &n);
         assert!(!store.blob_dir(seg_id).exists());
     }
 
@@ -1366,22 +1396,22 @@ mod tests {
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             let _ = store.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::ZERO,
                 Term::new(1),
                 vec![b"e1".to_vec()],
                 WriteKind::Append,
             );
-            let _ = store.put_blob(0, &n, BlobId::of(b"b"), b"b".to_vec());
+            let _ = store.put_blob(shard(0), &n, BlobId::of(b"b"), b"b".to_vec());
             store.remove_entity(0, &n);
-            assert!(store.read(0, &n).slots.is_empty());
-            assert!(!store.has_blob(0, &n, BlobId::of(b"b")));
+            assert!(store.read(shard(0), &n).unwrap().slots.is_empty());
+            assert!(!store.has_blob(shard(0), &n, BlobId::of(b"b")));
         }
         // Durable: the reopened store does not resurrect the entity.
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
-        assert!(reopened.read(0, &n).slots.is_empty());
-        assert!(reopened.blob_ids(0, &n).is_empty());
+        assert!(reopened.read(shard(0), &n).unwrap().slots.is_empty());
+        assert!(reopened.blob_ids(shard(0), &n).is_empty());
     }
 
     #[test]
@@ -1392,7 +1422,7 @@ mod tests {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             // A recovery prepare at term 5 promises not to accept a lower term.
             assert!(matches!(
-                store.prepare(0, &n, Term::new(5)),
+                store.prepare(shard(0), &n, Term::new(5)),
                 ReadOutcome::Prepared(_)
             ));
         }
@@ -1400,7 +1430,7 @@ mod tests {
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert_eq!(
             reopened.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::ZERO,
                 Term::new(4),
@@ -1426,14 +1456,14 @@ mod tests {
 
         // The busy type's shard 0 reaches term 9 and fences its own store there.
         assert!(matches!(
-            busy.prepare(0, &EntityName::new("busy.Type", "a"), Term::new(9)),
+            busy.prepare(shard(0), &EntityName::new("busy.Type", "a"), Term::new(9)),
             ReadOutcome::Prepared(_)
         ));
         // The quiet type's shard 0 is a different group, still at term 2. Its append
         // must land: the busy type's term says nothing about who leads this shard.
         assert_eq!(
             quiet.store_record(
-                0,
+                shard(0),
                 &EntityName::new("quiet.Type", "a"),
                 Seq::ZERO,
                 Term::new(2),
@@ -1444,7 +1474,7 @@ mod tests {
         );
         // And its leader can still recover the entity on the next activation.
         assert!(matches!(
-            quiet.prepare(0, &EntityName::new("quiet.Type", "a"), Term::new(2)),
+            quiet.prepare(shard(0), &EntityName::new("quiet.Type", "a"), Term::new(2)),
             ReadOutcome::Prepared(_)
         ));
     }
@@ -1473,7 +1503,7 @@ mod tests {
         let n = name("fresh");
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert!(matches!(
-            store.prepare(0, &n, Term::new(2)),
+            store.prepare(shard(0), &n, Term::new(2)),
             ReadOutcome::Prepared(_)
         ));
         // The segment now exists in the manifest: the prepare serialized on it.
@@ -1488,7 +1518,7 @@ mod tests {
         // And the promise still fences a later lower-term append.
         assert_eq!(
             store.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::ZERO,
                 Term::new(1),
@@ -1519,7 +1549,7 @@ mod tests {
             let append = std::thread::spawn(move || {
                 b1.wait();
                 s1.store_record(
-                    0,
+                    shard(0),
                     &n1,
                     Seq::ZERO,
                     Term::new(1),
@@ -1530,7 +1560,7 @@ mod tests {
             let (s2, n2, b2) = (store.clone(), n.clone(), barrier.clone());
             let prepare = std::thread::spawn(move || {
                 b2.wait();
-                s2.prepare(0, &n2, Term::new(2))
+                s2.prepare(shard(0), &n2, Term::new(2))
             });
             let ack = append.join().unwrap();
             let view = prepare.join().unwrap();
@@ -1551,7 +1581,7 @@ mod tests {
             // which must survive even though no segment was ever written.
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             assert!(matches!(
-                store.prepare(0, &name("ghost"), Term::new(7)),
+                store.prepare(shard(0), &name("ghost"), Term::new(7)),
                 ReadOutcome::Prepared(_)
             ));
         }
@@ -1559,7 +1589,7 @@ mod tests {
         // A different entity in the same shard is fenced by the recovered promise.
         assert_eq!(
             reopened.store_record(
-                0,
+                shard(0),
                 &name("other"),
                 Seq::ZERO,
                 Term::new(6),
@@ -1577,7 +1607,7 @@ mod tests {
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             let _ = store.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::ZERO,
                 Term::new(1),
@@ -1603,13 +1633,13 @@ mod tests {
 
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert_eq!(
-            reopened.read(0, &n).slots,
+            reopened.read(shard(0), &n).unwrap().slots,
             vec![(Seq::new(1), Term::new(1), b"e1".to_vec())]
         );
         // The recovery truncated the garbage; appends land cleanly after it.
         assert_eq!(
             reopened.store_record(
-                0,
+                shard(0),
                 &n,
                 Seq::new(1),
                 Term::new(1),
@@ -1620,7 +1650,7 @@ mod tests {
         );
         drop(reopened);
         let again = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
-        assert_eq!(again.read(0, &n).slots.len(), 2);
+        assert_eq!(again.read(shard(0), &n).unwrap().slots.len(), 2);
     }
 
     /// The differential workhorse: drive the same op sequence through `FileEntityStore`
@@ -1671,32 +1701,44 @@ mod tests {
             // A fresh open every step: the state must come back from disk.
             let file = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             assert_eq!(
-                file.read(0, &n).slots,
-                mirror.read(0, &n).slots,
+                file.read(shard(0), &n).unwrap().slots,
+                mirror.read(shard(0), &n).unwrap().slots,
                 "diverged before step {step}"
             );
             match op {
                 Op::Record(after, term, recs, kind) => {
-                    let _ = file.store_record(0, &n, *after, *term, recs.clone(), *kind);
-                    let _ = mirror.store_record(0, &n, *after, *term, recs.clone(), *kind);
+                    let _ = file.store_record(shard(0), &n, *after, *term, recs.clone(), *kind);
+                    let _ = mirror.store_record(shard(0), &n, *after, *term, recs.clone(), *kind);
                 }
                 Op::Snapshot(at, term, state) => {
-                    let _ =
-                        file.store_snapshot(0, &n, *at, *term, state.clone(), WriteKind::Append);
-                    let _ =
-                        mirror.store_snapshot(0, &n, *at, *term, state.clone(), WriteKind::Append);
+                    let _ = file.store_snapshot(
+                        shard(0),
+                        &n,
+                        *at,
+                        *term,
+                        state.clone(),
+                        WriteKind::Append,
+                    );
+                    let _ = mirror.store_snapshot(
+                        shard(0),
+                        &n,
+                        *at,
+                        *term,
+                        state.clone(),
+                        WriteKind::Append,
+                    );
                 }
                 Op::Prepare(term) => {
-                    let _ = file.prepare(0, &n, *term);
-                    let _ = mirror.prepare(0, &n, *term);
+                    let _ = file.prepare(shard(0), &n, *term);
+                    let _ = mirror.prepare(shard(0), &n, *term);
                 }
                 Op::Truncate(after, term) => {
-                    file.truncate(0, &n, *after, *term);
-                    mirror.truncate(0, &n, *after, *term);
+                    file.truncate(shard(0), &n, *after, *term);
+                    mirror.truncate(shard(0), &n, *after, *term);
                 }
             }
-            let f = file.read(0, &n);
-            let m = mirror.read(0, &n);
+            let f = file.read(shard(0), &n).unwrap();
+            let m = mirror.read(shard(0), &n).unwrap();
             assert_eq!(f.slots, m.slots, "slots diverged after step {step}");
             assert_eq!(
                 f.snapshot, m.snapshot,
@@ -1718,7 +1760,7 @@ mod tests {
         for i in 0..500 {
             let entity = name(&format!("entity-{i}"));
             let _ = store.store_record(
-                0,
+                shard(0),
                 &entity,
                 Seq::ZERO,
                 Term::new(1),
@@ -1743,7 +1785,7 @@ mod tests {
         store.segment_capacity = 1;
         let held = name("held");
         let _ = store.store_record(
-            0,
+            shard(0),
             &held,
             Seq::ZERO,
             Term::new(1),
@@ -1755,7 +1797,7 @@ mod tests {
         for i in 0..50 {
             let entity = name(&format!("other-{i}"));
             let _ = store.store_record(
-                0,
+                shard(0),
                 &entity,
                 Seq::ZERO,
                 Term::new(1),
@@ -1775,7 +1817,7 @@ mod tests {
         for i in 50..120 {
             let entity = name(&format!("other-{i}"));
             let _ = store.store_record(
-                0,
+                shard(0),
                 &entity,
                 Seq::ZERO,
                 Term::new(1),
@@ -1798,7 +1840,7 @@ mod tests {
         store.segment_capacity = 1;
         let entity = name("survivor");
         let _ = store.store_record(
-            0,
+            shard(0),
             &entity,
             Seq::ZERO,
             Term::new(1),
@@ -1808,7 +1850,7 @@ mod tests {
         // Push it out of the loaded set.
         for i in 0..20 {
             let _ = store.store_record(
-                0,
+                shard(0),
                 &name(&format!("filler-{i}")),
                 Seq::ZERO,
                 Term::new(1),
@@ -1816,7 +1858,7 @@ mod tests {
                 WriteKind::Append,
             );
         }
-        let reply = store.read(0, &entity);
+        let reply = store.read(shard(0), &entity).unwrap();
         assert_eq!(
             reply.slots.len(),
             2,
@@ -1836,7 +1878,7 @@ mod tests {
         let healthy = name("healthy");
         assert!(matches!(
             store.store_record(
-                0,
+                shard(0),
                 &healthy,
                 Seq::ZERO,
                 Term::new(1),
@@ -1854,7 +1896,7 @@ mod tests {
         let doomed = name("doomed");
         assert_eq!(
             store.store_record(
-                0,
+                shard(0),
                 &doomed,
                 Seq::ZERO,
                 Term::new(1),
@@ -1875,7 +1917,7 @@ mod tests {
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
         let entity = name("served");
         let _ = store.store_record(
-            0,
+            shard(0),
             &entity,
             Seq::ZERO,
             Term::new(1),
@@ -1884,7 +1926,7 @@ mod tests {
         );
         fs::remove_dir_all(dir.path().join("segments")).unwrap();
         let _ = store.store_record(
-            0,
+            shard(0),
             &name("other"),
             Seq::ZERO,
             Term::new(1),
@@ -1895,7 +1937,7 @@ mod tests {
 
         assert_eq!(
             store.store_record(
-                0,
+                shard(0),
                 &entity,
                 Seq::new(1),
                 Term::new(1),
@@ -1908,14 +1950,23 @@ mod tests {
         // The promise, not just the view: a replica that cannot durably record the
         // term it promised could accept a lower one after a restart (storage §6, E14).
         assert_eq!(
-            store.prepare(0, &entity, Term::new(2)),
+            store.prepare(shard(0), &entity, Term::new(2)),
             ReadOutcome::Failed,
             "a fence it cannot persist is a fence it has not promised"
         );
         assert_eq!(
-            store.put_blob(0, &entity, BlobId::of(b"x"), b"x".to_vec()),
+            store.put_blob(shard(0), &entity, BlobId::of(b"x"), b"x".to_vec()),
             BlobAck::Failed,
             "a blob copy it cannot store must not count toward a quorum"
+        );
+        // The unfenced reads refuse too: served empty, the entity would read as one
+        // with no history (storage §11).
+        assert_eq!(store.read(shard(0), &entity), Err(StoreFailed));
+        assert_eq!(store.head(shard(0), &entity), Err(StoreFailed));
+        assert_eq!(store.snapshot(shard(0), &entity), Err(StoreFailed));
+        assert_eq!(
+            store.read_from(shard(0), &entity, Seq::ZERO, 10),
+            Err(StoreFailed)
         );
     }
 }

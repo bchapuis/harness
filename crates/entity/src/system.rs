@@ -29,12 +29,18 @@ use crate::shardmap::ShardMapSource;
 use crate::store::NodeStore;
 
 /// A shard of one entity type's namespace (spec storage §4.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShardId {
     /// The owning entity type, so shards of different types never share a group.
     pub entity_type: &'static str,
     /// `0..shards` for the founding partition; a split's child gets max + 1.
     pub index: u32,
+}
+
+impl std::fmt::Display for ShardId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.entity_type, self.index)
+    }
 }
 
 /// FNV-1a. Name→shard and shard→group must agree on every node and across

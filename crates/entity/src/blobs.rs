@@ -235,7 +235,7 @@ mod tests {
     impl Activation {
         fn over(io: Arc<dyn BlockingIo>) -> Activation {
             let store = Arc::new(MemoryEntityStore::new());
-            let journal = LocalEntityJournal::over(NodeStore::new(store.clone(), io), 0);
+            let journal = LocalEntityJournal::over(NodeStore::new("t", store.clone(), io), 0);
             let pending = Arc::new(PendingRoots::default());
             let facet_roots = Arc::new(Mutex::new(BTreeSet::new()));
             let roots = Arc::clone(&facet_roots);
@@ -254,7 +254,11 @@ mod tests {
         }
 
         fn holds(&self, id: BlobId) -> bool {
-            self.store.has_blob(0, self.blobs.entity(), id)
+            let shard = crate::system::ShardId {
+                entity_type: "t",
+                index: 0,
+            };
+            self.store.has_blob(shard, self.blobs.entity(), id)
         }
     }
 

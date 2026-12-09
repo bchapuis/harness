@@ -10,6 +10,7 @@ use divan::black_box;
 use divan::counter::ItemsCount;
 use entity::EntityName;
 use entity::Seq;
+use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::FileEntityStore;
 use entity::store::MemoryEntityStore;
@@ -23,7 +24,10 @@ fn main() {
     divan::main();
 }
 
-const SHARD: u32 = 0;
+const SHARD: ShardId = ShardId {
+    entity_type: "bench.Stored",
+    index: 0,
+};
 
 /// `records` events of a transcript record's typical size.
 fn batch(records: usize) -> Vec<Vec<u8>> {
@@ -94,7 +98,7 @@ fn seeded(history: usize) -> (MemoryEntityStore, EntityName) {
 #[divan::bench(args = [1, 100, 1_000])]
 fn head(bencher: Bencher, history: usize) {
     let (store, entity) = seeded(history);
-    bencher.bench_local(|| black_box(store.head(SHARD, black_box(&entity))));
+    bencher.bench_local(|| black_box(store.head(SHARD, black_box(&entity)).unwrap()));
 }
 
 /// Every slot plus the snapshot, which a recovering leader needs to merge a
@@ -102,5 +106,5 @@ fn head(bencher: Bencher, history: usize) {
 #[divan::bench(args = [1, 100, 1_000])]
 fn read_full(bencher: Bencher, history: usize) {
     let (store, entity) = seeded(history);
-    bencher.bench_local(|| black_box(store.read(SHARD, black_box(&entity))));
+    bencher.bench_local(|| black_box(store.read(SHARD, black_box(&entity)).unwrap()));
 }

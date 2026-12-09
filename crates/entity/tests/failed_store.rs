@@ -21,6 +21,7 @@ use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityName;
 use entity::Seq;
+use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::FileEntityStore;
 use entity::store::StoreAck;
@@ -75,7 +76,10 @@ fn a_failed_store_is_unavailable_not_empty() {
     fs::remove_dir_all(dir.path().join("segments")).unwrap();
     let doomed = EntityName::new(CounterEntity::ENTITY_TYPE, "counter/doomed");
     let ack = store.store_record(
-        0,
+        ShardId {
+            entity_type: CounterEntity::ENTITY_TYPE,
+            index: 0,
+        },
         &doomed,
         Seq::ZERO,
         Term::ZERO,

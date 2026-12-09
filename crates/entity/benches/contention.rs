@@ -27,6 +27,7 @@ use entity::EntityExt;
 use entity::EntityName;
 use entity::NoEvent;
 use entity::Seq;
+use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::FileEntityStore;
 use entity::store::StoreAck;
@@ -111,13 +112,18 @@ fn host_cache_lookup(bencher: Bencher, threads: usize) {
     });
 }
 
+const SHARD: ShardId = ShardId {
+    entity_type: "bench.Stored",
+    index: 0,
+};
+
 fn name(i: usize) -> EntityName {
     EntityName::new("bench.Stored", format!("entity-{i}"))
 }
 
 fn append(store: &FileEntityStore, i: usize) -> StoreAck {
     store.store_record(
-        0,
+        SHARD,
         &name(i),
         Seq::ZERO,
         Term::new(1),
@@ -160,7 +166,7 @@ fn store_warm_read(bencher: Bencher, threads: usize) {
             || cursor.fetch_add(OPS as u64, Ordering::Relaxed) as usize,
             |base| {
                 for k in 0..OPS {
-                    black_box(store.head(0, &name((base + k) % NAMES)));
+                    let _head = black_box(store.head(SHARD, &name((base + k) % NAMES)));
                 }
             },
         );

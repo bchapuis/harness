@@ -42,6 +42,7 @@ use crate::store::BlobAck;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
 use crate::store::StoreAck;
+use crate::store::StoreFailed;
 use crate::store::WriteKind;
 
 type StoreAckFuture = BoxFuture<'static, (NodeId, Result<StoreAck, CallError>)>;
@@ -540,15 +541,10 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         Ok((replies, count.satisfied()))
     }
 
-    /// A failed store would answer a local read as an entity with no history.
-    fn local_usable(&self) -> Result<(), EntityJournalError> {
-        if self.local.failed() {
-            return Err(EntityJournalError(format!(
-                "local store for shard {} is unusable",
-                self.shard
-            )));
-        }
-        Ok(())
+    /// The refusal of a local read: a failed store's records are out of reach,
+    /// not absent.
+    fn local_unusable(&self, _: StoreFailed) -> EntityJournalError {
+        EntityJournalError(format!("local store for shard {} is unusable", self.shard))
     }
 
     /// A verified blob: the local copy, else the first peer's, kept locally for the
@@ -698,7 +694,8 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         entity: &EntityName,
     ) -> Result<(), EntityJournalError> {
         self.recover(entity, true).await?;
-        if let Some((at, state)) = self.local.snapshot(self.shard, entity)
+        let snapshot = self.local.snapshot(self.shard, entity);
+        if let Some((at, state)) = snapshot.map_err(|failed| self.local_unusable(failed))?
             && let AppendOutcome::NotLeader(_) | AppendOutcome::Unavailable(_) =
                 self.save_snapshot(entity, at, state).await
         {
@@ -767,6 +764,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     ) -> Result<(), EntityJournalError> {
         self.recover(entity, true).await?;
         let reply = self.local.read(self.shard, entity);
+        let reply = reply.map_err(|failed| self.local_unusable(failed))?;
         let head = reply.head();
         let base = reply.snapshot.as_ref().map_or(Seq::ZERO, |(s, _, _)| *s);
         // Up to the recovered head, never the uncommitted tail beyond it.
@@ -1151,8 +1149,8 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
         from: Seq,
         limit: usize,
     ) -> Result<RecordPage, EntityJournalError> {
-        self.local_usable()?;
-        Ok(self.local.read_from(self.shard, entity, from, limit))
+        let page = self.local.read_from(self.shard, entity, from, limit);
+        page.map_err(|failed| self.local_unusable(failed))
     }
 
     async fn head(&self, entity: &EntityName) -> Result<Seq, EntityJournalError> {
@@ -1171,8 +1169,8 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
         &self,
         entity: &EntityName,
     ) -> Result<Option<(Seq, Vec<u8>)>, EntityJournalError> {
-        self.local_usable()?;
-        Ok(self.local.snapshot(self.shard, entity))
+        let snapshot = self.local.snapshot(self.shard, entity);
+        snapshot.map_err(|failed| self.local_unusable(failed))
     }
 
     /// Stored on a quorum that includes this node's copy (storage §10, **E18**),
@@ -1277,6 +1275,7 @@ mod tests {
     /// A store that acknowledges every write, its writes on `io`.
     fn stored_store(io: Arc<dyn crate::blocking::BlockingIo>) -> NodeStore {
         NodeStore::new(
+            "t",
             Arc::new(StaticEntityStore::new(StoreAck::Stored(Seq::new(1)))),
             io,
         )
@@ -1581,6 +1580,7 @@ mod tests {
             0,
             allocation,
             NodeStore::new(
+                "t",
                 Arc::new(StaticEntityStore::fenced()),
                 Arc::new(crate::blocking::InlineIo),
             ),

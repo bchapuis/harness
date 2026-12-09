@@ -661,7 +661,7 @@ where
     let alarm_index = alarm_index.filter(|_| crate::alarm::declares_alarm::<G>());
     let shards = config.shards.max(1);
     let store = capabilities.open_store(entity_type, system.node());
-    let store = NodeStore::new(store, Arc::clone(capabilities.blocking_io()));
+    let store = NodeStore::new(entity_type, store, Arc::clone(capabilities.blocking_io()));
     let replica_store = system.spawn(ReplicaStore::<S>::new(store.clone()));
     system
         .receptionist()

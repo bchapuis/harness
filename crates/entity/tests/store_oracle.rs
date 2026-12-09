@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use entity::EntityName;
 use entity::Seq;
+use entity::cluster::ShardId;
 use entity::facet::BlobId;
 use entity::store::EntityStore;
 use entity::store::FileEntityStore;
@@ -17,8 +18,16 @@ use entity::store::ReadOutcome;
 use entity::store::StoreAck;
 use entity::store::Term;
 use entity::store::WriteKind;
+use entity::testing::key_bound;
 
-const SHARDS: [u32; 2] = [0, 1];
+const SHARDS: [ShardId; 2] = [shard(0), shard(1)];
+
+const fn shard(index: u32) -> ShardId {
+    ShardId {
+        entity_type: "test.Entity",
+        index,
+    }
+}
 /// Enough that a range seal or removal splits the set.
 const ENTITIES: usize = 8;
 const STEPS: usize = 80;
@@ -182,7 +191,7 @@ fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
 fn apply(
     file: &FileEntityStore,
     mem: &MemoryEntityStore,
-    shard: u32,
+    shard: ShardId,
     g: &EntityName,
     op: &Op,
     where_: &str,
@@ -227,14 +236,14 @@ fn apply(
             }
         }
         Op::Read => {
-            let f = file.read(shard, g);
-            let m = mem.read(shard, g);
+            let f = file.read(shard, g).unwrap();
+            let m = mem.read(shard, g).unwrap();
             assert_eq!(f.slots, m.slots, "{where_}: read slots diverged");
             assert_eq!(f.snapshot, m.snapshot, "{where_}: read snapshot diverged");
         }
         Op::ReadFrom { from, limit } => {
-            let f = file.read_from(shard, g, *from, *limit);
-            let m = mem.read_from(shard, g, *from, *limit);
+            let f = file.read_from(shard, g, *from, *limit).unwrap();
+            let m = mem.read_from(shard, g, *from, *limit).unwrap();
             assert_eq!(f, m, "{where_}: read_from diverged ({op:?})");
         }
         Op::PutBlob { which } => {
@@ -277,16 +286,16 @@ fn apply(
             mem.delete_blobs(shard, g);
         }
         Op::SealRange { from } => {
-            file.seal_range(shard, *from);
-            mem.seal_range(shard, *from);
+            file.seal_range(shard, key_bound(*from));
+            mem.seal_range(shard, key_bound(*from));
         }
         Op::Unseal => {
             file.unseal(shard);
             mem.unseal(shard);
         }
         Op::RemoveRange { from } => {
-            file.remove_range(shard, *from);
-            mem.remove_range(shard, *from);
+            file.remove_range(shard, key_bound(*from));
+            mem.remove_range(shard, key_bound(*from));
         }
         Op::DropShard => {
             file.drop_shard(shard);
@@ -298,16 +307,16 @@ fn apply(
 fn compare_all(file: &FileEntityStore, mem: &MemoryEntityStore, where_: &str) {
     for shard in SHARDS {
         for g in all_entities() {
-            let f = file.read(shard, &g);
-            let m = mem.read(shard, &g);
+            let f = file.read(shard, &g).unwrap();
+            let m = mem.read(shard, &g).unwrap();
             assert_eq!(f.slots, m.slots, "{where_}: final slots diverged for {g:?}");
             assert_eq!(
                 f.snapshot, m.snapshot,
                 "{where_}: final snapshot diverged for {g:?}"
             );
             assert_eq!(
-                file.read_from(shard, &g, Seq::ZERO, usize::MAX),
-                mem.read_from(shard, &g, Seq::ZERO, usize::MAX),
+                file.read_from(shard, &g, Seq::ZERO, usize::MAX).unwrap(),
+                mem.read_from(shard, &g, Seq::ZERO, usize::MAX).unwrap(),
                 "{where_}: final read_from diverged for {g:?}"
             );
             assert_eq!(
@@ -348,7 +357,7 @@ fn run(seed: u64) {
         }
         let shard = SHARDS[rng.below(SHARDS.len() as u64) as usize];
         let g = entity(rng.below(ENTITIES as u64));
-        let reply = mem.read(shard, &g);
+        let reply = mem.read(shard, &g).unwrap();
         let head = reply
             .slots
             .last()
@@ -383,7 +392,7 @@ fn a_read_of_a_removed_entity_does_not_resurrect_it() {
     let g = entity(0);
     let store = open(dir.path());
     let seeded = store.store_record(
-        0,
+        shard(0),
         &g,
         Seq::ZERO,
         Term::new(1),
@@ -391,18 +400,24 @@ fn a_read_of_a_removed_entity_does_not_resurrect_it() {
         WriteKind::Append,
     );
     assert!(matches!(seeded, StoreAck::Stored(_)));
-    store.remove_range(0, 0);
-    assert!(store.read(0, &g).slots.is_empty());
-    assert!(store.read_from(0, &g, Seq::ZERO, 10).records.is_empty());
+    store.remove_range(shard(0), key_bound(0));
+    assert!(store.read(shard(0), &g).unwrap().slots.is_empty());
+    assert!(
+        store
+            .read_from(shard(0), &g, Seq::ZERO, 10)
+            .unwrap()
+            .records
+            .is_empty()
+    );
 
     assert!(
-        !store.entities(0).contains(&g),
+        !store.entities(shard(0)).contains(&g),
         "a read resurrected the removed entity"
     );
     drop(store);
     let reopened = open(dir.path());
     assert!(
-        !reopened.entities(0).contains(&g),
+        !reopened.entities(shard(0)).contains(&g),
         "the resurrected entity survived a reopen"
     );
 }
@@ -413,11 +428,11 @@ fn truncating_an_unseen_entity_does_not_create_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let g = entity(1);
     let store = open(dir.path());
-    store.truncate(0, &g, Seq::ZERO, Term::new(1));
+    store.truncate(shard(0), &g, Seq::ZERO, Term::new(1));
     assert!(
-        store.entities(0).is_empty(),
+        store.entities(shard(0)).is_empty(),
         "truncating nothing created an entity: {:?}",
-        store.entities(0)
+        store.entities(shard(0))
     );
 }
 
@@ -438,7 +453,7 @@ fn concurrent_puts_of_one_blob_neither_fail_nor_poison_the_store() {
         for _ in 0..PUTTERS {
             scope.spawn(|| {
                 assert_eq!(
-                    store.put_blob(0, &g, id, bytes.clone()),
+                    store.put_blob(shard(0), &g, id, bytes.clone()),
                     entity::store::BlobAck::Stored,
                     "a concurrent put of already-agreed content was refused"
                 );
@@ -448,12 +463,12 @@ fn concurrent_puts_of_one_blob_neither_fail_nor_poison_the_store() {
 
     assert_eq!(store.failure(), None, "the store poisoned itself");
     assert_eq!(
-        store.get_blob(0, &g, id),
+        store.get_blob(shard(0), &g, id),
         Some(bytes),
         "the blob that landed is not the bytes every putter wrote"
     );
     assert_eq!(
-        store.put_blob(0, &g, BlobId::of(b"after"), b"after".to_vec()),
+        store.put_blob(shard(0), &g, BlobId::of(b"after"), b"after".to_vec()),
         entity::store::BlobAck::Stored,
     );
 }

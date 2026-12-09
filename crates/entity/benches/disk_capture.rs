@@ -37,6 +37,7 @@ use entity::EntityHandler;
 use entity::EntityName;
 use entity::EntityRef;
 use entity::NoEvent;
+use entity::cluster::ShardId;
 use entity::facet::BlobId;
 use entity::facet::Disk;
 use entity::facet::DiskCaptureStats;
@@ -58,7 +59,10 @@ fn main() {
 /// The facet's block size (facets §5.4).
 const BLOCK: usize = 1 << 20;
 
-const SHARD: u32 = 0;
+const SHARD: ShardId = ShardId {
+    entity_type: "bench.DiskBox",
+    index: 0,
+};
 
 fn name() -> EntityName {
     EntityName::new("bench.DiskBox", "img-1")
