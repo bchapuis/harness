@@ -17,14 +17,13 @@ use crate::blobs::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::error::EntityError;
-use crate::facet::Facet;
-use crate::facet::FacetCell;
-use crate::facet::FacetEnv;
-use crate::facet::FacetError;
-use crate::facet::HasFacet;
-use crate::facet::decode_payload;
-use crate::facet::encode_payload;
-use crate::facet::sealed::Sealed;
+use crate::facet_seam::Facet;
+use crate::facet_seam::FacetCell;
+use crate::facet_seam::FacetEnv;
+use crate::facet_seam::FacetError;
+use crate::facet_seam::HasFacet;
+use crate::facet_seam::decode_payload;
+use crate::facet_seam::encode_payload;
 
 /// A step's stable call-site ordinal: the same on every re-drive and replay.
 pub type StepId = u32;
@@ -32,8 +31,6 @@ pub type StepId = u32;
 /// The steps facet marker: declare `type Facets = (Steps, …)` and use
 /// [`EntityCtx::steps`](crate::EntityCtx::steps).
 pub struct Steps;
-
-impl Sealed for Steps {}
 
 #[derive(Serialize, Deserialize)]
 struct StepRecord {

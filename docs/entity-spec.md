@@ -49,8 +49,8 @@ pub trait Entity: Sized + Send + 'static {
     const ENTITY_TYPE: &'static str;
     fn apply(state: &mut Self::State, event: &Self::Event);
     fn register(registry: &mut EntityRegistry<Self>);
-    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), BoxError>;
-    async fn on_deactivate(&mut self, ctx: &EntityCtx<Self>);
+    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError>;
+    async fn on_deactivate(&mut self, ctx: &HookCtx<Self>);
     fn can_hibernate(&self, state: &Self::State) -> bool;
     async fn on_alarm(&self, state: &Self::State, ctx: &EntityCtx<Self>) -> Vec<Self::Event>;
     async fn on_peer_terminated(&self, state: &Self::State, ctx: &EntityCtx<Self>, peer: &ActorId, reason: TerminationReason) -> Vec<Self::Event>;
@@ -72,7 +72,7 @@ The author's side:
 - `on_activate`, the activation hook, runs once before the first command and aborts the activation on error; `on_deactivate`, the deactivation hook, runs once on every deactivation path and cannot persist; `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
 - `on_alarm` is the alarm decision and `on_peer_terminated` the peer-termination decision (§4.3).
 
-The runtime's side: a decision's `EntityCtx` offers the name, a self-reference, the system, the blob area (storage §10), death watch (§4.3), and the facet accessors (facets §3.2), and cannot persist or mutate state.
+The runtime's side: a hook's `HookCtx` offers the name, a self-reference, the system, and the blob area (storage §10). A decision's `EntityCtx` offers those and also death watch (§4.3) and the facet accessors (facets §3.2). Neither can persist or mutate state.
 
 ### 3.2 References: `EntityRef`
 

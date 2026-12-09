@@ -31,14 +31,14 @@ use crate::entity::EntityName;
 use crate::entity::EntityRegistry;
 use crate::error::EntityError;
 use crate::event::EntityEvent;
-use crate::facet::CompositeSnapshot;
-use crate::facet::EVENT_TAG;
-use crate::facet::FacetCell;
-use crate::facet::FacetEnv;
-use crate::facet::FacetSet;
-use crate::facet::StatePayload;
-use crate::facet::split_record;
-use crate::facet::tag_record;
+use crate::facet_seam::CompositeSnapshot;
+use crate::facet_seam::EVENT_TAG;
+use crate::facet_seam::FacetCell;
+use crate::facet_seam::FacetEnv;
+use crate::facet_seam::FacetSeams;
+use crate::facet_seam::StatePayload;
+use crate::facet_seam::split_record;
+use crate::facet_seam::tag_record;
 use crate::gateway::Gateway;
 use crate::metrics::CommitOutcome;
 use std::sync::Arc;
@@ -300,7 +300,6 @@ impl<G: Entity> Host<G> {
         // Before `Activated`: a failed hook must leave no unpaired `Activated` (§8).
         let ectx = self.entity_ctx(ctx);
         self.entity.on_activate(&ectx).await?;
-        self.register_watches(ctx);
 
         let node = ctx.system().node();
         ctx.system().emit_entity_event(EntityEvent::Rehydrated {

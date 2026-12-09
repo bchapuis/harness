@@ -77,7 +77,7 @@ A logical facet folds only after the batch commits (**E1**). A physical facet's 
 
 ### 4.3 Staging
 
-- A facet write outside a decision (in a hook, entity §3.1) MUST fail: the SQL and disk accessors return an error, the others raise a fault that ends the hook.
+- A host MUST offer a facet's operations to a decision alone: a hook's context (entity §3.1) has no facet accessor, so a hook that would stage a write is refused at build time.
 - An accessor MUST stage only after its fallible work succeeds: staged operations commit even under an application-error reply (entity §4.2).
 - A logical accessor reads committed state plus the current decision's staged writes.
 

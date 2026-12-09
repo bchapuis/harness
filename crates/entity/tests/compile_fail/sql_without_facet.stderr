@@ -1,18 +1,20 @@
-error[E0277]: the trait bound `(): HasFacet<Sql, _>` is not satisfied
+error[E0277]: this entity does not declare the `Sql` facet
   --> tests/compile_fail/sql_without_facet.rs:23:17
    |
 23 |     let _ = ctx.sql();
-   |                 ^^^ the trait `HasFacet<Sql, _>` is not implemented for `()`
+   |                 ^^^ `Sql` is not in the entity's `Facets`
    |
-   = help: the following other types implement trait `HasFacet<F, I>`:
-             `(A, B)` implements `HasFacet<A, Here>`
-             `(A, B)` implements `HasFacet<B, There<Here>>`
-             `(A, B, C)` implements `HasFacet<A, Here>`
-             `(A, B, C)` implements `HasFacet<B, There<Here>>`
-             `(A, B, C)` implements `HasFacet<C, There<There<Here>>>`
-             `(A, B, C, D)` implements `HasFacet<A, Here>`
-             `(A, B, C, D)` implements `HasFacet<B, There<Here>>`
-             `(A, B, C, D)` implements `HasFacet<C, There<There<Here>>>`
+   = help: the trait `entity::facet_seam::HasFacet<Sql, _>` is not implemented for `()`
+   = note: add `Sql` to the tuple in `type Facets`
+   = help: the following other types implement trait `entity::facet_seam::HasFacet<F, I>`:
+             `(A, B)` implements `entity::facet_seam::HasFacet<A, entity::facet_seam::Here>`
+             `(A, B)` implements `entity::facet_seam::HasFacet<B, entity::facet_seam::There<entity::facet_seam::Here>>`
+             `(A, B, C)` implements `entity::facet_seam::HasFacet<A, entity::facet_seam::Here>`
+             `(A, B, C)` implements `entity::facet_seam::HasFacet<B, entity::facet_seam::There<entity::facet_seam::Here>>`
+             `(A, B, C)` implements `entity::facet_seam::HasFacet<C, entity::facet_seam::There<entity::facet_seam::There<entity::facet_seam::Here>>>`
+             `(A, B, C, D)` implements `entity::facet_seam::HasFacet<A, entity::facet_seam::Here>`
+             `(A, B, C, D)` implements `entity::facet_seam::HasFacet<B, entity::facet_seam::There<entity::facet_seam::Here>>`
+             `(A, B, C, D)` implements `entity::facet_seam::HasFacet<C, entity::facet_seam::There<entity::facet_seam::There<entity::facet_seam::Here>>>`
            and $N others
 note: required by a bound in `entity::sql::<impl EntityCtx<G>>::sql`
   --> src/sql.rs

@@ -76,7 +76,7 @@ A boundary inside one workflow entity: five operations the consumer's hooks and 
 
 | Operation | Invoked from | Takes | Does |
 |---|---|---|---|
-| Activate | the activation hook (entity §3.1) | the entity's context | starts the activation's engine state empty and queues the first tick (§4.2) |
+| Activate | the activation hook (entity §3.1) | the hook's context | starts the activation's engine state empty and queues the first tick (§4.2) |
 | Quiescence | the hibernation check (entity §8) | nothing | answers whether the activation is quiescent (§7) |
 | Advance | the `workflow.Tick` handler, after the pre-tick gate (§3.3) | the committed state | runs one tick (§4.2); decides no records |
 | Accept an outcome | the `workflow.Settled` handler | the committed state and the command | discards a straggler (§5.4), or yields the records the consumer's settle decided (§5.1) |

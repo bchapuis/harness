@@ -16,25 +16,22 @@ use serde::Serialize;
 use crate::blobs::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
-use crate::facet::Facet;
-use crate::facet::FacetCell;
-use crate::facet::FacetEnv;
-use crate::facet::FacetError;
-use crate::facet::FacetSet;
-use crate::facet::HasFacet;
-use crate::facet::decode_payload;
-use crate::facet::encode_payload;
-use crate::facet::sealed::Sealed;
+use crate::facet_seam::Facet;
+use crate::facet_seam::FacetCell;
+use crate::facet_seam::FacetEnv;
+use crate::facet_seam::FacetError;
+use crate::facet_seam::FacetSeams;
+use crate::facet_seam::HasFacet;
+use crate::facet_seam::decode_payload;
+use crate::facet_seam::encode_payload;
 
 /// The alarm facet marker: declare `type Facets = (Alarm, …)` and use
 /// [`EntityCtx::alarm`](crate::EntityCtx::alarm).
 pub struct Alarm;
 
-impl Sealed for Alarm {}
-
 /// Whether `G` declares [`Alarm`], and so needs the node's alarm index.
 pub(crate) fn declares_alarm<G: Entity>() -> bool {
-    <G::Facets as FacetSet>::TAGS.contains(&<Alarm as Facet>::TAG)
+    <G::Facets as FacetSeams>::TAGS.contains(&<Alarm as Facet>::TAG)
 }
 
 #[derive(Serialize, Deserialize)]

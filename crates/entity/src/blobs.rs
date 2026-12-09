@@ -100,7 +100,7 @@ impl PendingRoots {
     }
 }
 
-/// A handle to one entity's blob area, from [`EntityCtx::blobs`](crate::EntityCtx::blobs).
+/// A handle to one entity's blob area, from [`HookCtx::blobs`](crate::HookCtx::blobs).
 #[derive(Clone)]
 pub struct EntityBlobs {
     journal: Arc<dyn DynEntityJournal>,

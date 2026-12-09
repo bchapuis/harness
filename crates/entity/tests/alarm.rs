@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use actor_core::BoxError;
 use actor_core::LocalSystemBuilder;
 use actor_core::Manifest;
 use actor_core::Message;
@@ -42,13 +41,6 @@ impl Entity for AlarmEntity {
     // No re-arm, so the consume-on-fire cancel stands.
     async fn on_alarm(&self, _fired: &u64, _ctx: &EntityCtx<Self>) -> Vec<AlarmEvent> {
         vec![AlarmEvent::Fired]
-    }
-
-    // Activation has no command stage, so this read must answer from the
-    // committed form rather than panic about command scope.
-    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
-        let _ = ctx.alarm().pending();
-        Ok(())
     }
 }
 

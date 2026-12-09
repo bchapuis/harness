@@ -16,8 +16,8 @@ use serde::Serialize;
 
 use crate::blobs::EntityBlobs;
 use crate::entity_ref::EntityRef;
-use crate::facet::FacetCell;
-use crate::facet::FacetSet;
+use crate::facet_seam::FacetCell;
+use crate::facet_seam::FacetSet;
 use crate::host::Activation;
 use crate::host::Host;
 use crate::host::RunTyped;
@@ -89,16 +89,17 @@ pub trait Entity: Sized + Send + 'static {
     fn register(_registry: &mut EntityRegistry<Self>) {}
 
     /// Runs after rehydration, before the first command; `Err` aborts the
-    /// activation.
+    /// activation. A hook is no decision: it is given neither the state nor the
+    /// facets, and what it starts, it starts for a later command to commit.
     fn on_activate(
         &mut self,
-        _ctx: &EntityCtx<Self>,
+        _ctx: &HookCtx<Self>,
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
         async { Ok(()) }
     }
 
     /// Runs on every deactivation path, even when the journal cannot be written.
-    fn on_deactivate(&mut self, _ctx: &EntityCtx<Self>) -> impl Future<Output = ()> + Send {
+    fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) -> impl Future<Output = ()> + Send {
         async {}
     }
 
@@ -148,38 +149,15 @@ pub struct EventHistory<E> {
     pub events: Vec<(Seq, E)>,
 }
 
-/// What a decision receives (§3.1). It offers no way to persist or mutate state.
-pub struct EntityCtx<G: Entity> {
+/// What a lifecycle hook receives (§3.1): the name, the system, a
+/// self-reference, and the blob area. It has no facet accessor, so a hook
+/// cannot stage a write that no command would commit.
+pub struct HookCtx<G: Entity> {
     activation: Arc<Activation<G>>,
     system: G::System,
 }
 
-impl<G: Entity> EntityCtx<G> {
-    pub(crate) fn new(activation: Arc<Activation<G>>, system: G::System) -> EntityCtx<G> {
-        EntityCtx { activation, system }
-    }
-
-    /// Run [`on_peer_terminated`](Entity::on_peer_terminated) when `target`
-    /// terminates (§4.3). Installed after the current decision; it lasts as long
-    /// as the activation.
-    pub fn watch(&self, target: ActorId) {
-        self.activation
-            .watches
-            .lock()
-            .expect("watch queue lock")
-            .push(target);
-    }
-
-    pub(crate) fn facet_cell(&self) -> &Arc<FacetCell<G::Facets>> {
-        &self.activation.facets
-    }
-
-    /// The node's blocking-I/O pool, so a physical facet's scan stays off the
-    /// executor that drives Raft.
-    pub(crate) fn blocking_io(&self) -> &Arc<dyn crate::blocking::BlockingIo> {
-        &self.activation.blocking_io
-    }
-
+impl<G: Entity> HookCtx<G> {
     pub fn name(&self) -> &EntityName {
         &self.activation.name
     }
@@ -209,6 +187,51 @@ impl<G: Entity> EntityCtx<G> {
 
     pub fn system(&self) -> &G::System {
         &self.system
+    }
+}
+
+/// What a decision receives (§3.1): everything a [`HookCtx`] offers, which it
+/// dereferences to, and also death watch and the accessors of the facets the
+/// entity declares. It offers no way to persist or mutate state.
+pub struct EntityCtx<G: Entity> {
+    hook: HookCtx<G>,
+}
+
+impl<G: Entity> std::ops::Deref for EntityCtx<G> {
+    type Target = HookCtx<G>;
+
+    fn deref(&self) -> &HookCtx<G> {
+        &self.hook
+    }
+}
+
+impl<G: Entity> EntityCtx<G> {
+    pub(crate) fn new(activation: Arc<Activation<G>>, system: G::System) -> EntityCtx<G> {
+        EntityCtx {
+            hook: HookCtx { activation, system },
+        }
+    }
+
+    /// Run [`on_peer_terminated`](Entity::on_peer_terminated) when `target`
+    /// terminates (§4.3). Installed after the current decision; it lasts as long
+    /// as the activation.
+    pub fn watch(&self, target: ActorId) {
+        self.hook
+            .activation
+            .watches
+            .lock()
+            .expect("watch queue lock")
+            .push(target);
+    }
+
+    pub(crate) fn facet_cell(&self) -> &Arc<FacetCell<G::Facets>> {
+        &self.hook.activation.facets
+    }
+
+    /// The node's blocking-I/O pool, so a physical facet's scan stays off the
+    /// executor that drives Raft.
+    pub(crate) fn blocking_io(&self) -> &Arc<dyn crate::blocking::BlockingIo> {
+        &self.hook.activation.blocking_io
     }
 }
 

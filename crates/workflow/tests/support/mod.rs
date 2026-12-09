@@ -31,6 +31,7 @@ use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityRegistry;
 use entity::EntitySystem;
+use entity::HookCtx;
 use serde::Deserialize;
 use serde::Serialize;
 use workflow::EffectError;
@@ -191,7 +192,7 @@ impl<S: EntitySystem> Entity for Fanout<S> {
         r.accept::<Status>();
     }
 
-    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), actor_core::BoxError> {
+    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor_core::BoxError> {
         self.engine.on_activate(ctx);
         Ok(())
     }

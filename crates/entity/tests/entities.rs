@@ -30,6 +30,7 @@ use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityName;
+use entity::HookCtx;
 use entity::Seq;
 use entity::cluster::ShardId;
 use entity::store::EntityStore;
@@ -109,7 +110,7 @@ impl<const Q: u8> Entity for Quirky<Q> {
         Q != PINNED
     }
 
-    async fn on_activate(&mut self, _ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
+    async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         if Q == REFUSING {
             return Err("refused".into());
         }

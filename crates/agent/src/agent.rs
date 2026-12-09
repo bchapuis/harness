@@ -25,6 +25,7 @@ use entity::EntityCtx;
 use entity::EntityHandler;
 use entity::EntityRegistry;
 use entity::EntitySystem;
+use entity::HookCtx;
 use entity::facet::Ws;
 use entity::facet::WsError;
 use futures::future::Either;
@@ -338,7 +339,7 @@ impl<S: EntitySystem> Agent<S> {
         self.act.lock().expect("agent activation mutex poisoned")
     }
 
-    fn session(ctx: &EntityCtx<Self>) -> SessionId {
+    fn session(ctx: &HookCtx<Self>) -> SessionId {
         SessionId::new(ctx.name().key())
     }
 
@@ -408,7 +409,7 @@ impl<S: EntitySystem> Agent<S> {
         }));
     }
 
-    fn emit_released(ctx: &EntityCtx<Self>) {
+    fn emit_released(ctx: &HookCtx<Self>) {
         let (session, node) = (Self::session(ctx), ctx.system().node());
         let released = AgentEvent::SandboxReleased { session, node };
         ctx.system().emit(Event::app(released));
@@ -762,7 +763,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
         registry.accept::<TurnOutcome>();
     }
 
-    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
+    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         self.engine.on_activate(ctx);
         // Off the activation path: drop the workspace chunks an earlier
         // activation orphaned, and copy the live ones to the current replicas.
@@ -776,7 +777,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
 
     /// Release the sandbox, whatever ended the activation (A7). The workspace
     /// stays: the next activation materializes it again (§5.4).
-    async fn on_deactivate(&mut self, ctx: &EntityCtx<Self>) {
+    async fn on_deactivate(&mut self, ctx: &HookCtx<Self>) {
         let sandbox = self.lock().sandbox.take();
         if let Some(sandbox) = sandbox {
             sandbox.release().await;
