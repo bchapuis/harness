@@ -1,15 +1,10 @@
-//! The `EntitySystem` capability seam.
+//! The `EntitySystem` trait: what an entity needs from its actor system.
 //!
-//! An entity's activation needs three runtime capabilities the bare
-//! [`ActorSystem`] trait does not expose: the virtual clock (for hibernation
-//! timing, §8), task launching (to drive the idle timer), and a typed channel
-//! for entity events (§11). Threading the concrete `Clock`/`Entropy`/`Spawner`
-//! type parameters of [`LocalSystem`] through every entity type would leak them
-//! onto `EntityRef`, `Entities`, and the host, so an entity's system implements this
-//! one **object-friendly** trait instead: the host, gateway, and ref are generic
-//! over just `G: Entity`, and `G::System` supplies these capabilities. A clustered
-//! system that can host shards implements it the same way (the `Quorum` tier).
+//! One object-friendly trait keeps the `Clock`/`Entropy`/`Spawner` parameters
+//! of [`LocalSystem`] off `EntityRef`, `Entities`, and the host.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use actor_cluster::ClusterSystem;
@@ -26,34 +21,23 @@ use actor_core::Spawner;
 
 use crate::event::EntityEvent;
 use crate::replica_store::ReplicaTransport;
+use crate::replicator::Deadlines;
 use crate::shardmap::LocalShardMap;
 use crate::shardmap::RaftShardMap;
 use crate::shardmap::ShardMapSource;
 use crate::store::NodeStore;
 
-/// A shard of one entity type's namespace (spec storage §4.1): the entity-local handle a
-/// [`EntitySystem`] maps to its backing store and consensus group. Kept distinct
-/// from `actor_cluster::GroupId` so the seam signature stays system-agnostic: a
-/// `Local` single-node system has no Raft group at all.
-///
-/// An entity's name maps to one `ShardId` by a stable hash of the name onto a
-/// key-range partition of the type's hash space (§5.1): `entities()` founds
-/// `shards` equal ranges ([`shard_for`]), and a split or merge (storage §8) is the only
-/// thing that changes the partition afterward, never membership change.
+/// A shard of one entity type's namespace (spec storage §4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShardId {
-    /// The owning entity type (`G::ENTITY_TYPE`); distinguishes shards of different
-    /// types that share an `index`, so their consensus groups never collide.
+    /// The owning entity type, so shards of different types never share a group.
     pub entity_type: &'static str,
-    /// The shard's index within its type's shard set: `0..shards` for the
-    /// founding partition, minted fresh (max allocated + 1) for a split's child.
+    /// `0..shards` for the founding partition; a split's child gets max + 1.
     pub index: u32,
 }
 
-/// FNV-1a over `bytes`: a small, allocation-free, deterministic hash. Used for
-/// name→shard and shard→group, both of which MUST agree on every node and across
-/// runs (the simulator replays a seed exactly, §10), so a randomized hasher is
-/// unusable here.
+/// FNV-1a. Name→shard and shard→group must agree on every node and across
+/// replayed runs (§10), so a randomized hasher will not do.
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
@@ -63,26 +47,16 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// A reserved shard index, never assigned to a real shard (a deployment cannot
-/// have `u32::MAX` shards), used to derive the per-type **map group**'s id from
-/// [`group_id_for`], so the map group never collides with a data shard's group.
+/// The shard index reserved for the per-type map group's id.
 pub(crate) const MAP_SHARD_INDEX: u32 = u32::MAX;
 
-/// The stable hash of an entity name onto the type's 64-bit key space (spec §5.1).
-/// Every routing decision starts here: the hash locates the name's point in the
-/// space, and the shard owning the surrounding key range serves it.
+/// An entity name's point in its type's 64-bit key space (spec §5.1).
 ///
-/// The FNV mix is finalized with MurmurHash3's `fmix64` because the partition is
-/// by key **range**, i.e. the hash's high bits pick the shard. Raw FNV-1a has
-/// weak high-bit avalanche on short, similar keys (each multiply lifts a
-/// final-byte difference by only ~40 bits), so sequential keys like `user/1`,
-/// `user/2` would pile into one range; the finalizer avalanches every input bit
-/// into every output bit, restoring a uniform spread.
+/// The partition is by range, so the high bits pick the shard. Raw FNV-1a
+/// barely moves them for short similar keys, hence the `fmix64` finalizer.
 pub(crate) fn name_hash(entity_type: &str, key: &str) -> u64 {
-    let mixed =
+    let mut hash =
         fnv1a(entity_type.as_bytes()).wrapping_mul(0x0000_0100_0000_01b3) ^ fnv1a(key.as_bytes());
-    // MurmurHash3 fmix64.
-    let mut hash = mixed;
     hash ^= hash >> 33;
     hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
     hash ^= hash >> 33;
@@ -91,24 +65,18 @@ pub(crate) fn name_hash(entity_type: &str, key: &str) -> u64 {
     hash
 }
 
-/// Whether `entity`'s name-hash falls at or above the bound `from` (storage §8). The
-/// moving side of a split/merge boundary and the append-refusing side of a
-/// shard's seal are the same half-open test, so both stores' `sealed` check and
-/// the split driver's keep-predicate route through here.
+/// Whether `entity` hashes at or above `from`: the moving side of a split or
+/// merge, and the sealed side of a shard (storage §8).
 pub(crate) fn name_at_or_above(entity: &crate::entity::EntityName, from: u64) -> bool {
     name_hash(entity.entity_type(), entity.key()) >= from
 }
 
-/// A contiguous, inclusive range of the 64-bit name-hash space (spec storage §4.1): the
-/// keys a shard owns. The founding partition slices the space into `shards` equal
-/// ranges (`initial_ranges`); a split divides a range in two and a merge fuses
-/// two adjacent ranges (storage §8).
+/// An inclusive range of the name-hash space: the keys a shard owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyRange {
-    /// The lowest hash this range owns.
+    /// The lowest hash in the range.
     pub start: u64,
-    /// The highest hash this range owns (inclusive, so `[0, u64::MAX]` covers the
-    /// whole space without 2^64 arithmetic).
+    /// The highest hash in the range, inclusive so one range can cover the space.
     pub end: u64,
 }
 
@@ -119,31 +87,21 @@ impl KeyRange {
     }
 }
 
-/// The `i`-th boundary of the founding `shards`-way partition: `ceil(i·2^64/n)`,
-/// so boundary 0 is 0 and boundary `n` is 2^64 (one past `u64::MAX`).
-fn initial_boundary(i: usize, shards: usize) -> u128 {
-    ((i as u128) << 64).div_ceil(shards as u128)
-}
-
-/// The founding partition (spec §5.1): `shards` near-equal contiguous ranges
-/// covering the whole hash space. Deterministic, so every node founds the
-/// identical partition; [`shard_for`] is its O(1) point lookup.
+/// The founding partition (spec §5.1): `shards` near-equal ranges covering the
+/// whole space, with boundary `i` at `ceil(i·2^64/n)`.
 pub(crate) fn initial_ranges(shards: usize) -> Vec<KeyRange> {
     let shards = shards.max(1);
+    let boundary = |i: usize| ((i as u128) << 64).div_ceil(shards as u128);
     (0..shards)
         .map(|i| KeyRange {
-            start: initial_boundary(i, shards) as u64,
-            end: (initial_boundary(i + 1, shards) - 1) as u64,
+            start: boundary(i) as u64,
+            end: (boundary(i + 1) - 1) as u64,
         })
         .collect()
 }
 
-/// Map an entity name to its **founding** shard (spec §5.1): the range of the
-/// initial `shards`-way partition (`initial_ranges`) containing the name's
-/// hash, computed in O(1) as `⌊hash·n/2^64⌋`. Stable across nodes and runs, so
-/// resolution is consistent cluster-wide. After a split or merge (storage §8) the
-/// committed shard map, not this function, is the authority, routing consults
-/// the map first and falls back here only while the map bootstraps.
+/// The founding shard of a name (spec §5.1). After a split or merge the
+/// committed shard map is the authority; this is its fallback while it boots.
 pub fn shard_for(entity_type: &'static str, key: &str, shards: usize) -> ShardId {
     ShardId {
         entity_type,
@@ -151,84 +109,66 @@ pub fn shard_for(entity_type: &'static str, key: &str, shards: usize) -> ShardId
     }
 }
 
-/// The founding-partition bucket for a name `hash` under a `shards`-way split:
-/// `⌊hash·shards/2^64⌋` (Lemire's fixed-point map). The one place this formula
-/// lives: every routing path that falls back to the founding partition must
-/// agree byte-for-byte, so they all call here.
+/// `⌊hash·shards/2^64⌋`: the founding range holding `hash`. Every fallback
+/// path calls this one formula so they agree.
 pub(crate) fn founding_index(hash: u64, shards: usize) -> u32 {
     ((hash as u128 * shards.max(1) as u128) >> 64) as u32
 }
 
-/// Map a shard to its `actor_cluster` consensus group: a stable hash of
-/// `(entity_type, index)`, forced nonzero so it never aliases the membership
-/// control group ([`GroupId::CONTROL`] = 0, spec storage §4.2). Every node derives the
-/// same group id for the same shard, so they form one Raft group.
+/// A shard's consensus group, forced nonzero so it never aliases
+/// [`GroupId::CONTROL`] (spec storage §4.2).
 pub(crate) fn group_id_for(shard: ShardId) -> GroupId {
     let id = fnv1a(shard.entity_type.as_bytes()).wrapping_mul(0x0000_0100_0000_01b3)
         ^ (shard.index as u64).wrapping_add(1);
     GroupId(id.max(1))
 }
 
-/// How a deployment groups nodes into failure domains: racks, availability zones,
-/// whatever fails together (spec storage §4.1).
+/// Maps a node to its failure domain (rack, zone) so a shard's voters spread
+/// across domains (spec storage §4.1).
 ///
-/// Replica selection without this spreads voters across the *cluster* but is blind to
-/// how the cluster is arranged, so nothing stops all R replicas of a shard landing in
-/// one zone. For a design whose entire safety argument is quorum intersection, that is
-/// the difference between a zone loss being survivable and it taking shards below
-/// quorum while the cluster still looks healthy.
-///
-/// **Every node MUST map a given node to the same domain.** The allocation is agreed
-/// by every node computing the identical rendezvous choice (storage §7); a mapping that
-/// disagreed across nodes would make them propose different sets. Deriving it from
-/// static deployment metadata (the zone label a scheduler sets) satisfies this;
-/// deriving it from anything node-local does not.
+/// Every node must map a given node to the same domain, or nodes propose
+/// different replica sets (storage §7). Derive it from static deployment
+/// metadata, never from anything node-local.
 pub type FailureDomains = Arc<dyn Fn(NodeId) -> u64 + Send + Sync>;
 
-/// Split `members` into voters and learners, spreading voters across failure domains
-/// (spec storage §4.1). See [`select_replicas`] for the domain-blind case.
+/// Split `members` into a shard's voters and learners (spec storage §4.1).
 ///
-/// Walks the rendezvous order and takes a node only while its domain is under the
-/// per-domain cap: `ceil(replicas / distinct domains)`, so R=3 over 3 zones takes one
-/// each, and R=3 over 2 zones takes at most two from either. A second pass fills from
-/// whatever is left if the caps could not be met, because a shard with fewer replicas
-/// than configured is strictly worse than an imperfectly spread one.
-///
-/// Still a pure, deterministic function of `(members, group, replicas, domains)`, and
-/// still minimal-movement: the rendezvous order does the choosing, the cap only skips.
-fn select_spread(
+/// Rendezvous order picks, so membership changes move few shards; a node is
+/// skipped while its domain already holds `ceil(replicas / domains)` voters.
+/// `None` puts every node in one domain. Every node must compute the same
+/// split (storage §7).
+pub(crate) fn select_replicas_in(
     members: &[NodeId],
     group: GroupId,
     replicas: usize,
-    domains: &FailureDomains,
+    domains: Option<&FailureDomains>,
 ) -> (Vec<NodeId>, Vec<NodeId>) {
-    let ranked = rendezvous_order(members, group);
+    let domain = |node: NodeId| domains.map_or(0, |domains| domains(node));
+    let ranked = actor_cluster::placement::top(members, &group.0.to_le_bytes(), members.len());
     let voter_count = replicas.clamp(1, members.len());
-    let distinct: std::collections::BTreeSet<u64> = members.iter().map(|&n| domains(n)).collect();
+    let distinct: BTreeSet<u64> = members.iter().map(|&n| domain(n)).collect();
     let per_domain = voter_count.div_ceil(distinct.len().max(1));
 
-    let mut taken: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
+    let mut taken: BTreeMap<u64, usize> = BTreeMap::new();
     let mut voters = Vec::with_capacity(voter_count);
     for &node in &ranked {
         if voters.len() == voter_count {
             break;
         }
-        let slot = taken.entry(domains(node)).or_default();
+        let slot = taken.entry(domain(node)).or_default();
         if *slot < per_domain {
             *slot += 1;
             voters.push(node);
         }
     }
-    // Lopsided domains (four nodes in one zone and one in another, R=3) can leave
-    // the caps short. Fill from what is left, in rendezvous order.
-    if voters.len() < voter_count {
-        for &node in &ranked {
-            if voters.len() == voter_count {
-                break;
-            }
-            if !voters.contains(&node) {
-                voters.push(node);
-            }
+    // Lopsided domains can leave the caps short. Fewer replicas than configured
+    // is worse than an uneven spread, so fill from the rest.
+    for &node in &ranked {
+        if voters.len() == voter_count {
+            break;
+        }
+        if !voters.contains(&node) {
+            voters.push(node);
         }
     }
     let mut learners: Vec<NodeId> = ranked.into_iter().filter(|n| !voters.contains(n)).collect();
@@ -237,77 +177,24 @@ fn select_spread(
     (voters, learners)
 }
 
-/// The members in rendezvous (HRW) order for `group`: the shared ranking both
-/// selection strategies choose from. Every node must derive the same order for
-/// the allocation to converge (storage §7), so the score is the cluster's one
-/// rendezvous weight (utilities §4.1), keyed by the group id: consecutive shards'
-/// ids differ only in their low bits, and the weight's finalizer spreads that
-/// difference across all 64, so each shard ranks the nodes independently.
-fn rendezvous_order(members: &[NodeId], group: GroupId) -> Vec<NodeId> {
-    actor_cluster::placement::top(members, &group.0.to_le_bytes(), members.len())
-}
-
-/// Split `members` into a shard's voters and learners, optionally spreading the
-/// voters across failure domains (spec storage §4.1). `domains` of `None` is the
-/// domain-blind rendezvous split.
-pub(crate) fn select_replicas_in(
-    members: &[NodeId],
-    group: GroupId,
-    replicas: usize,
-    domains: Option<&FailureDomains>,
-) -> (Vec<NodeId>, Vec<NodeId>) {
-    match domains {
-        Some(domains) => select_spread(members, group, replicas, domains),
-        None => select_replicas(members, group, replicas),
-    }
-}
-
-/// Split `members` into a shard's `replicas` voters and its remaining learners
-/// (spec storage §4.1) by **rendezvous hashing**: each member is scored by a stable hash
-/// of `(node, group)`, the top `replicas` become voters, the rest learners. This
-/// is a deterministic function of the members and the group (so every node
-/// computes the identical split), and it spreads each shard's voters across the
-/// cluster while moving only `~1/N` of shards when membership changes. `members`
-/// is assumed sorted (the tie-break) and non-empty; `replicas` is clamped to it.
+#[cfg(test)]
 fn select_replicas(
     members: &[NodeId],
     group: GroupId,
     replicas: usize,
 ) -> (Vec<NodeId>, Vec<NodeId>) {
-    let ranked = rendezvous_order(members, group);
-    let voter_count = replicas.clamp(1, members.len());
-    let (voters, learners) = ranked.split_at(voter_count);
-    let (mut voters, mut learners) = (voters.to_vec(), learners.to_vec());
-    voters.sort_unstable();
-    learners.sort_unstable();
-    (voters, learners)
+    select_replicas_in(members, group, replicas, None)
 }
 
-/// An [`ActorSystem`] that can host entities (spec §3.3): it exposes virtual time, task
-/// launching, the entity event channel (§8, §11), and the shard seam that places
-/// an entity's durable storage and resolves its leader (§5.1, §5.2, storage §1). Implemented
-/// for [`LocalSystem`] (the `Local` tier, single-node) and [`ClusterSystem`] (the
-/// `Quorum` tier, sharded Raft).
+/// An [`ActorSystem`] that can host entities (spec §3.3).
 pub trait EntitySystem: ActorSystem {
-    /// Emit an entity event onto the framework's observability stream (§11),
-    /// wrapped as an application event so the checkers and the reproducibility
-    /// recorder observe it in the one ordered stream. (Time, sleeping, and
-    /// task launching come from the [`ActorSystem`] supertrait.)
+    /// Emit an entity event onto the system's event stream (§11).
     fn emit_entity_event(&self, event: EntityEvent) {
         self.emit(Event::app(event));
     }
 
-    /// Build the **shard map** for an entity type (spec storage §7): the consensus-agreed
-    /// record of which nodes replicate each of its `shards`, and this node's local
-    /// store for shards it replicates. The `Local` tier returns a single-node map
-    /// (this node replicates everything); the `Quorum` tier creates a per-type Raft
-    /// group whose committed log is the allocation, so every node agrees regardless
-    /// of join order. The allocation targets `replicas` nodes per shard, and the
-    /// leader auto-splits a shard past `split_target_bytes` (storage §8; `0` disables the
-    /// size trigger). `local` is this node's durable store, its writes on the node's
-    /// blocking pool ([`NodeStore`]), and `transport` reaches peer replicas' stores
-    /// (storage §5). Created once at `entities()` time; routing reads it through the
-    /// [`ShardMapSource`] seam.
+    /// Build the shard map for an entity type (spec storage §7). Called once,
+    /// from `entities()`.
     #[allow(clippy::too_many_arguments)] // one call site, from `entities()`
     fn shard_map(
         &self,
@@ -317,21 +204,19 @@ pub trait EntitySystem: ActorSystem {
         split_target_bytes: u64,
         local: NodeStore,
         transport: Arc<dyn ReplicaTransport>,
-        deadlines: crate::replicator::Deadlines,
-        domains: Option<crate::system::FailureDomains>,
+        deadlines: Deadlines,
+        domains: Option<FailureDomains>,
     ) -> Arc<dyn ShardMapSource>;
 
-    /// The node that currently leads `shard`, where its entities activate (§5.2), or
-    /// `None` if this node does not replicate the shard (so cannot know) or a shard
-    /// election is in flight. the `Local` tier is always its own leader.
+    /// The node leading `shard` (§5.2), or `None` if this node does not
+    /// replicate it or an election is in flight.
     fn shard_leader(&self, shard: ShardId) -> Option<NodeId>;
 
-    /// Whether this node leads `shard`: the single-writer fence (storage §6) and the gate
-    /// for local activation (§5.4). `false` on a node that does not replicate the
-    /// shard. the `Local` tier leads every shard.
+    /// Whether this node leads `shard`: the single-writer fence (storage §6).
     fn leads_shard(&self, shard: ShardId) -> bool;
 }
 
+/// The `Local` tier: one node replicates and leads every shard.
 impl<C: Clock, E: Entropy, S: Spawner> EntitySystem for LocalSystem<C, E, S> {
     fn shard_map(
         &self,
@@ -341,14 +226,9 @@ impl<C: Clock, E: Entropy, S: Spawner> EntitySystem for LocalSystem<C, E, S> {
         _split_target_bytes: u64,
         local: NodeStore,
         _transport: Arc<dyn ReplicaTransport>,
-        // The `Local` tier has no quorum and no recovery read to bound.
-        _deadlines: crate::replicator::Deadlines,
-        // One node replicates everything, so there is nothing to spread.
-        _domains: Option<crate::system::FailureDomains>,
+        _deadlines: Deadlines,
+        _domains: Option<FailureDomains>,
     ) -> Arc<dyn ShardMapSource> {
-        // `Local` tier: the single node replicates every shard, all keyed in one
-        // local store (the peer transport is unused; there are no peers). Split
-        // and merge are `Quorum` elasticity, so the size trigger is inert here.
         Arc::new(LocalShardMap::new(self.node(), shards, local))
     }
 
@@ -361,6 +241,7 @@ impl<C: Clock, E: Entropy, S: Spawner> EntitySystem for LocalSystem<C, E, S> {
     }
 }
 
+/// The `Quorum` tier: a Raft group per shard, allocated by a Raft shard map.
 impl<C, E, S, T> EntitySystem for ClusterSystem<C, E, S, T>
 where
     C: Clock,
@@ -376,14 +257,9 @@ where
         split_target_bytes: u64,
         local: NodeStore,
         transport: Arc<dyn ReplicaTransport>,
-        deadlines: crate::replicator::Deadlines,
-        domains: Option<crate::system::FailureDomains>,
+        deadlines: Deadlines,
+        domains: Option<FailureDomains>,
     ) -> Arc<dyn ShardMapSource> {
-        // `Quorum` tier: a per-type Raft group whose committed log is the allocation,
-        // so every node agrees on each shard's replica set (storage §7). It creates each
-        // assigned shard's leader-election group + per-entity quorum journal as the
-        // allocation commits. The emitter closure puts the map's shard events
-        // (§11: LeaderChanged, ShardSplit, ShardMerged) onto this system's stream.
         let system = self.clone();
         Arc::new(RaftShardMap::new(
             self.clone(),
