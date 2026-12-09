@@ -18,13 +18,13 @@ Six layers, each built only on the ones above it in this table.
 | | Entity storage: journal, fence, replication, shards, snapshots, blobs | `entity` | [storage](entity-storage-spec.md) |
 | | Entity facets: workspace, KV, SQL, disk, alarm, steps | `entity` | [facets](entity-facets-spec.md) |
 | Autonomous entities | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
-| Products | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-openai`, `agent-http` | [agent](agent-spec.md) |
+| Products | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-frontdoor` | [machine](machine-spec.md) |
 | Edge and deployment | The HTTP/SSE edge, bearer-token identity, and the tenancy directory | `agent-gateway`, `tenancy` | [edge](edge-spec.md) |
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-standalone`, `agent-gateway`, `machine-standalone`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 
-The `spec` crate is tooling: it holds these documents to the tree (citations in docs and code resolve, named identifiers exist, invariant catalogues match their Rust copies). The VS Code extension under `clients/` is a second client of the edge, outside the cluster.
+The `spec` crate is tooling: it holds these documents to the tree (citations in docs and code resolve, named identifiers exist, invariant catalogues match their Rust copies).
 
 ## 2. Dependencies
 
@@ -45,7 +45,6 @@ Every crate depends only on crates listed above it. The `spec` crate checks this
 | `agent-http` | |
 | `agent` | `actor-core`, `actor-simulation?`, `entity`, `workflow` |
 | `agent-anthropic` | `agent` |
-| `agent-openai` | `agent` |
 | `machine-proto` | |
 | `machine-host` | |
 | `agent-sandbox` | `agent`, `machine-host?` |
@@ -94,8 +93,8 @@ A **plug point** is a trait a deployment or consumer implements or chooses; a **
 | `Facet` | `entity` | the six facets (sealed) | the entity host | boundary | facets §3.1 |
 | `EntityMetrics` | `entity` | a deployment's metrics sink | the entity runtime | plug point | entity §3.4 |
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
-| `Model` | `agent` | `ProtocolModel` | the run loop | plug point | agent §3.1 |
-| `Protocol`, `HttpPost` | `agent` | `agent-anthropic`, `agent-openai`; the deployment's HTTPS client | `ProtocolModel` | plug point | agent §3.2 |
+| `Model` | `agent` | `AnthropicModel` (`agent-anthropic`) | the run loop | plug point | agent §3.1 |
+| `HttpPost` | `agent-anthropic` | the deployment's HTTPS client (`agent-standalone`) | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent` | `TieredSandboxes` (`agent-sandbox`) | the run loop | plug point | agent §3.3, sandbox §3.1 |
 | `SessionRef` | `agent` | `agent` | the gateway, parent sessions, tests | boundary | agent §3.4 |
 | `MachineRuntimeProvider` | `machine-entity` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
@@ -105,7 +104,7 @@ A **plug point** is a trait a deployment or consumer implements or chooses; a **
 
 ## 4. Deployments
 
-**The agent cluster.** Three or more `agent-standalone` nodes form the cluster: each is a voting member that hosts agent sessions and the tenancy directory as entities, keeps its replicas in a file-backed store under its own data directory, reaches model providers over HTTPS, and runs each session's tools in a sandbox local to the node hosting the session. One or more `agent-gateway` processes join the same transport as non-voting, non-hosting members: each terminates bearer-token authentication and addresses session entities directly. Clients (`agent-tui`, the VS Code extension, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
+**The agent cluster.** Three or more `agent-standalone` nodes form the cluster: each is a voting member that hosts agent sessions and the tenancy directory as entities, keeps its replicas in a file-backed store under its own data directory, reaches model providers over HTTPS, and runs each session's tools in a sandbox local to the node hosting the session. One or more `agent-gateway` processes join the same transport as non-voting, non-hosting members: each terminates bearer-token authentication and addresses session entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
 ```text
  clients ── HTTP/SSE ──▶ agent-gateway ──┐ (cluster client: no votes, no entities)
@@ -117,7 +116,7 @@ A **plug point** is a trait a deployment or consumer implements or chooses; a **
    store, sandboxes          store, sandboxes          store, sandboxes
           │ HTTPS                   │                         │
           ▼                         ▼                         ▼
-                         model providers (Anthropic, OpenAI-compatible)
+                              the model provider (Anthropic)
 ```
 
 **The machine cluster.** Three or more `machine-standalone` nodes host machine entities. Each node runs an SSH front door in process and an admin socket; a door bridges an attachment only for machines whose shard it leads, so a client tries each node's port. A machine's guest (a microVM, or a container in development) runs on the node hosting the entity and reaches the host through its guest agent.

@@ -90,7 +90,6 @@ machine-frontdoor = { path = "crates/machine-frontdoor", version = "0.1.0" }
 # The agent runtime (Appendix B layout of the agent runtime spec).
 agent = { path = "crates/agent", version = "0.1.0" }
 agent-anthropic = { path = "crates/agent-anthropic", version = "0.1.0" }
-agent-openai = { path = "crates/agent-openai", version = "0.1.0" }
 agent-sandbox = { path = "crates/agent-sandbox", version = "0.1.0" }
 
 # Third-party. The runtime seam (Clock/Entropy/Spawner) and mailbox are built
@@ -144,10 +143,9 @@ bytes = "1"
 # as rustls above; `flate2` and `rsa` are the rest of russh's default set.
 russh = { version = "0.62", default-features = false, features = ["ring", "flate2", "rsa"] }
 # The terminal client (`agent-tui`) only: a full-screen ratatui frontend over
-# crossterm, with crossterm's async `EventStream` so input multiplexes with the
-# gateway's SSE record stream in one `tokio::select!`.
+# crossterm.
 ratatui = "0.29"
-crossterm = { version = "0.28", features = ["event-stream"] }
+crossterm = "0.28"
 # Trust anchors for the outbound rustls connections (`agent-standalone`'s
 # HttpPost seam to the Anthropic API, `agent-tui`'s gateway connection).
 webpki-roots = "1"

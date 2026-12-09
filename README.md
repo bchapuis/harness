@@ -76,11 +76,10 @@ authenticated form with opaque per-tenant tokens.
   ownership-index entity (`tenancy`, itself another journaled actor). The gateway
   is where auth terminates, so it joins inside the cluster's trust boundary;
   untrusted callers reach it only over HTTP with a bearer token.
-- **Two clients** (`crates/agent-tui`, `clients/agent-vscode`): the only
-  parts of the tree that are not in the cluster. Both sit on the gateway's
-  HTTP/SSE surface and speak nothing else: a terminal chat UI, and a VS Code
-  extension that surfaces a session as an agent in the Agents window. Each lists
-  a tenant's sessions, submits a prompt, and streams the run's records live.
+- **A terminal client** (`crates/agent-tui`): the only part of the tree that
+  is not in the cluster. It speaks the gateway's HTTP/SSE surface and nothing
+  else: it lists a tenant's sessions, submits a prompt, and streams the run's
+  records live.
 - **Persistent machines** (`crates/machine-entity`, `crates/machine-host`,
   `crates/machine-frontdoor`): a lightweight VM you address by name and reach
   over SSH, whose *whole rootfs* is the durable state. Not an agent: no run

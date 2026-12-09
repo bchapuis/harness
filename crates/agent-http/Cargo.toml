@@ -1,6 +1,6 @@
 [package]
 name = "agent-http"
-description = "The hand-rolled HTTP/1.1 client substrate shared by the tree's deployment binaries: base-URL origins, TCP/TLS connect (rustls + webpki anchors), request framing, and an incremental response reader that serves both read-to-EOF unary calls and live chunked streams (SSE)"
+description = "A hand-rolled HTTP/1.1 client: one request per connection over TCP or TLS (rustls, webpki roots), the response read whole or chunk by chunk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

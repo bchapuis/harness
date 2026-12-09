@@ -1,48 +1,37 @@
-//! The `Native` tier (sandbox spec §5.4): OS processes inside an OCI container;
-//! the development fallback of sandbox spec §5, not the microVM grade.
+//! The `Native` tier (sandbox spec §5.4): `shell`, in the session's container
+//! or microVM. This module holds what the two realizations share and the
+//! container; the microVM is [`crate::firecracker`].
 //!
-//! The container itself is `machine_host::container`'s, shared with the persistent
-//! machine's binding (machine §3.2); what is here is what a `Native` call means:
-//! the shell tool, the bind-mounted workspace, and the loss conduct of §6.
+//! A container is shared-kernel confinement: it sees the workspace mounted at
+//! `/workspace`, no network, and nothing else, but its processes run on the
+//! host's kernel, so a multi-tenant deployment should not rely on it alone
+//! (§5.4). Docker Desktop's Linux VM on macOS is incidental, not the microVM
+//! grade.
 //!
-//! Confinement here is **shared-kernel** (§5.4's SHOULD grade): the
-//! container sees the session workspace bind-mounted at `/workspace`, no
-//! network (`--network none`), and nothing else, but the guest still speaks
-//! to the host kernel, so the guarantee is priced by kernel
-//! privilege-escalation bugs. Multi-tenant deployments SHOULD NOT rely on it
-//! alone. On macOS, Docker Desktop's Linux VM is an incidental layer, not the
-//! microVM grade.
-//!
-//! Conduct:
-//!
-//! - **Timeouts bound the outcome, not the effect.** The agent runtime enforces a
-//!   tool timeout by dropping the call future, which kills the `docker exec`
-//!   *client* only (`kill_on_drop`); the process inside the container
-//!   survives until [`NativeTier::release`]'s `rm -f`. That is the contract
-//!   `ToolError::Timeout` documents ("the call's effects may still land"),
-//!   and `--pids-limit` is the fork-bomb guard in the meantime.
-//! - **The bind mount is composed, not opened.** The tier retains the
-//!   session workspace's host path solely to compose the `-v` argument it
-//!   hands to docker: the mount is performed by the docker daemon, never an
-//!   ambient filesystem operation by this crate, so S1 survives with this
-//!   one documented composition.
-//! - **Loss is the mechanism's to discriminate.** `machine_host::container` tells
-//!   the container being gone (`GuestError::Gone`, judged from the daemon's own
-//!   stderr rather than an exit code a user command can forge) from a command
-//!   that merely failed. This tier turns the former into single-tier loss
-//!   (sandbox spec §6): the slot is forgotten and the next call re-provisions
-//!   lazily under the acquisition this activation already journaled. A vanished
-//!   *workspace* escalates to `EnvironmentLost` in the provider, as for every
-//!   tier.
-//! - **Native calls need a `tokio` runtime** (`tokio::process`). The
-//!   workspace and compute tiers remain runtime-agnostic.
+//! - The runtime's timeout bounds the outcome, not the effect. Dropping a call
+//!   kills the `exec` client, and the process in the container runs on until
+//!   release removes the container; `--pids-limit` holds a fork bomb until
+//!   then.
+//! - The workspace's host path is kept only to compose the mount argument.
+//!   The daemon performs the mount, so this crate reads nothing by that path
+//!   (S1).
+//! - A container gone while the workspace survives is single-tier loss
+//!   (sandbox §6.1): the call fails, the slot is forgotten, and the next call
+//!   provisions again under the acquisition already journaled. `machine_host`
+//!   tells that case from a failed command by the daemon's own error, which a
+//!   command cannot forge.
 
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use agent::OnOrphan;
+use agent::Tier;
+use agent::ToolDecl;
 use agent::ToolError;
+use cap_std::fs::Dir;
 use machine_host::GuestError;
 use machine_host::GuestKey;
 use machine_host::MachineGuest;
@@ -52,193 +41,248 @@ use machine_host::container::ContainerSpec;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::provider::TierStats;
-use crate::provider::capped;
+use crate::firecracker::FirecrackerConfig;
+use crate::firecracker::FirecrackerTier;
 
-/// Fork-bomb guard on the container (`--pids-limit`).
+/// Fork-bomb guard on the container.
 const PIDS_LIMIT: u32 = 512;
 
-/// Names this tier's containers apart from any other consumer's on one host.
+/// Names this tier's containers apart from any other consumer's on the host.
 const CONTAINER_PREFIX: &str = "agent-sb";
 
-/// How much of the session id the container's name keeps readable.
+/// How much of the session id a container's name keeps.
 const NAME_PREFIX: usize = 80;
 
-/// What the model is told `shell` does under this realization; the rest of
-/// the declaration is the provider's `shell_decl`.
-pub(crate) const SHELL_DESCRIPTION: &str = "Run a POSIX shell command (`/bin/sh -c`) \
-     inside the session's container. The session workspace is mounted at /workspace (the \
-     working directory); there is no network. Returns exit_code, stdout, and stderr.";
+/// Cap on a captured output stream: the journal carries it.
+const OUTPUT_CAP: usize = 16 * 1024;
 
-/// The readable half of a container name: the session id, truncated and
-/// reduced to the characters docker accepts. Readability only; the digest
-/// of the workspace path beside it is what keeps the name injective.
-fn readable(session: &str) -> String {
-    session
-        .chars()
-        .take(NAME_PREFIX)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+/// The mechanism a deployment chose to run `shell` in.
+#[derive(Clone)]
+pub(crate) enum Realization {
+    /// A container, through this CLI.
+    Container(String),
+    MicroVm(Arc<FirecrackerConfig>),
 }
 
-/// One session's native tier: a container provisioned lazily on the first
-/// `Native` call (sandbox spec §4.3 item 2), removed on release (S5).
-pub(crate) struct NativeTier {
-    /// This node's container mechanism, which owns every CLI invocation
-    /// (`machine_host::container`): the tier owns what a `Native` call *means*.
-    host: ContainerHost,
-    /// The profile's image reference, provider-interpreted (agent spec
-    /// §6.1). Empty fails per-call: no silent network-pulled default.
-    image: String,
-    /// Host path of the session workspace, retained for the bind mount only
-    /// (module docs).
-    host_workspace: PathBuf,
-    /// Names this session's container. A name, not just a handle: a provision
-    /// future dropped after `docker run` succeeds would leak a container no
-    /// handle records; the name keeps the orphan addressable. A readable
-    /// prefix of the session id, then a digest of the host workspace path:
-    /// the digest is what makes the name injective (two sessions never share
-    /// a workspace directory) and keeps two providers holding the same
-    /// session id from contending for one name.
-    key: GuestKey,
-    /// The provisioned container. tokio's mutex, deliberately: provisioning
-    /// awaits across the lock, and `tokio` mutexes cannot poison.
-    container: tokio::sync::Mutex<Option<Arc<ContainerGuest>>>,
-    /// Whether provisioning was ever attempted. Lets `release` return before
-    /// constructing any `tokio::process::Command` when no Native call ever
-    /// ran, so workspace-only callers can poll the release future outside a
-    /// `tokio` runtime; set *before* the first docker invocation so a dropped
-    /// provision still gets its release-time sweep.
-    attempted: AtomicBool,
-    stats: TierStats,
+/// `shell`, as `realization` declares it. The descriptions differ on purpose:
+/// the microVM's synchronization is visible to the model, and the kind digest
+/// then keeps nodes of different realizations from agreeing. A command is not
+/// idempotent, so an orphaned call is interrupted (agent §5.4).
+pub(crate) fn shell_tool(realization: &Realization) -> ToolDecl {
+    let description = match realization {
+        Realization::Container(_) => {
+            "Run a POSIX shell command (`/bin/sh -c`) inside the session's container. The \
+             session workspace is mounted at /workspace (the working directory); there is no \
+             network. Returns exit_code, stdout, and stderr."
+        }
+        Realization::MicroVm(_) => {
+            "Run a POSIX shell command (`/bin/sh -c`) inside the session's microVM. The \
+             session workspace is synchronized to /workspace (the working directory) before \
+             the command and back after it; there is no network. Returns exit_code, stdout, \
+             and stderr."
+        }
+    };
+    ToolDecl {
+        name: "shell".to_string(),
+        description: description.to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The shell command to run."}
+            },
+            "required": ["command"]
+        }),
+        tier: Tier::Native,
+        on_orphan: OnOrphan::Interrupt,
+        timeout: None,
+    }
 }
 
-impl NativeTier {
+/// One session's native tier. The container or microVM is provisioned on the
+/// first call (sandbox §4.3) and removed on release (S5).
+pub(crate) enum Native {
+    /// Every call fails with this reason, and nothing is ever provisioned.
+    Unconfigured(&'static str),
+    Container(ContainerTier),
+    MicroVm(FirecrackerTier),
+}
+
+impl Native {
+    /// `host_workspace` is the canonical path of the directory `dir` holds.
     pub(crate) fn new(
-        cli: String,
+        realization: Option<Realization>,
         image: String,
-        host_workspace: PathBuf,
         session: &str,
-        stats: TierStats,
-    ) -> NativeTier {
-        let digest = crate::fnv64(host_workspace.display().to_string().as_bytes());
-        NativeTier {
-            host: ContainerHost::new(cli, CONTAINER_PREFIX),
-            image,
-            host_workspace,
-            // No node scope: a sandbox's containers are named by the session
-            // workspace they mount, which is already node-local.
-            key: GuestKey::new("", format!("{}-{digest:016x}", readable(session))),
-            container: tokio::sync::Mutex::new(None),
-            attempted: AtomicBool::new(false),
-            stats,
+        dir: &Arc<Dir>,
+        host_workspace: &Path,
+    ) -> Native {
+        if image.is_empty() {
+            return Native::Unconfigured(
+                "native: the kind's SandboxProfile.image is empty; the Native tier needs an \
+                 image (a container image, or the microVM's base rootfs) and pulls no default",
+            );
+        }
+        match realization {
+            None => Native::Unconfigured(
+                "native: this provider names neither a container CLI nor a Firecracker \
+                 profile, so it has no native realization to run the image under",
+            ),
+            Some(Realization::Container(cli)) => {
+                Native::Container(ContainerTier::new(cli, image, host_workspace, session))
+            }
+            Some(Realization::MicroVm(config)) => Native::MicroVm(FirecrackerTier::new(
+                config,
+                image,
+                Arc::clone(dir),
+                host_workspace,
+            )),
         }
     }
 
-    /// Run one `shell` command in the session's container.
-    pub(crate) async fn run(&self, command: &str) -> Result<Value, ToolError> {
-        let guest = self.container().await?;
+    pub(crate) async fn call(&self, name: &str, input: &Value) -> Result<Value, ToolError> {
+        if name != "shell" {
+            return Err(crate::unknown_tool(name));
+        }
+        let command = input
+            .get("command")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::InvalidArguments("`command` must be a string".to_string()))?;
+        match self {
+            Native::Unconfigured(reason) => Err(ToolError::Sandbox(reason.to_string())),
+            Native::Container(tier) => tier.run(command).await,
+            Native::MicroVm(tier) => tier.run(command).await,
+        }
+    }
+
+    /// Idempotent, and awaited: when it returns the environment is gone.
+    pub(crate) async fn release(&self) {
+        match self {
+            Native::Unconfigured(_) => {}
+            Native::Container(tier) => tier.release().await,
+            Native::MicroVm(tier) => tier.release().await,
+        }
+    }
+}
+
+/// A captured stream as text, cut at a character boundary under the cap.
+pub(crate) fn capped(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if text.len() <= OUTPUT_CAP {
+        return text.into_owned();
+    }
+    let mut end = OUTPUT_CAP;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… [truncated {} bytes]", &text[..end], text.len() - end)
+}
+
+pub(crate) struct ContainerTier {
+    host: ContainerHost,
+    /// The profile's image reference.
+    image: String,
+    /// For the mount argument only (module docs).
+    workspace: PathBuf,
+    /// The container's name: a readable prefix of the session id, then a
+    /// digest of the workspace path. The digest makes it unique, since no two
+    /// sessions share a workspace. A name, so that a container whose
+    /// provision was dropped after `run` succeeded can still be removed.
+    key: GuestKey,
+    /// `tokio`'s mutex, because provisioning awaits under it: two first calls
+    /// make one container.
+    container: tokio::sync::Mutex<Option<Arc<ContainerGuest>>>,
+    /// Set before the first CLI invocation. While unset, release starts no
+    /// process, so a session that made no `Native` call can be released
+    /// outside a `tokio` runtime.
+    attempted: AtomicBool,
+}
+
+impl ContainerTier {
+    fn new(cli: String, image: String, workspace: &Path, session: &str) -> ContainerTier {
+        let readable: String = session
+            .chars()
+            .take(NAME_PREFIX)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let digest = crate::fnv64(workspace.display().to_string().as_bytes());
+        ContainerTier {
+            host: ContainerHost::new(cli, CONTAINER_PREFIX),
+            image,
+            workspace: workspace.to_path_buf(),
+            // No node scope: the workspace path is already local to the node.
+            key: GuestKey::new("", format!("{readable}-{digest:016x}")),
+            container: tokio::sync::Mutex::new(None),
+            attempted: AtomicBool::new(false),
+        }
+    }
+
+    async fn run(&self, command: &str) -> Result<Value, ToolError> {
+        let guest = {
+            let mut slot = self.container.lock().await;
+            match &*slot {
+                Some(guest) => Arc::clone(guest),
+                None => Arc::clone(slot.insert(Arc::new(self.provision().await?))),
+            }
+        };
         match guest.exec(&["/bin/sh", "-c", command]).await {
-            // A nonzero exit is an outcome the model reacts to, not an error;
-            // the mechanism has already told them apart (`GuestError::Gone` is
-            // the container being gone, never a command's own failure).
+            // A nonzero exit is an outcome for the model, not an error.
             Ok(output) => Ok(json!({
                 "exit_code": output.status.code(),
                 "stdout": capped(&output.stdout),
                 "stderr": capped(&output.stderr),
             })),
             Err(e) => {
-                // The container (or the daemon under it) is gone while the
-                // workspace survives: single-tier loss (sandbox spec §6).
-                // Forget the slot (the next call MAY re-provision lazily under
-                // the acquisition this activation already journaled), and fail
-                // this call as an ordinary outcome, never a silent re-grant.
                 if matches!(e, GuestError::Gone(_)) {
-                    self.forget(&guest).await;
+                    // Forget the container only if the slot still holds this
+                    // one: a concurrent call may already have provisioned its
+                    // successor, under the same name.
+                    let mut slot = self.container.lock().await;
+                    if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, &guest)) {
+                        *slot = None;
+                    }
                 }
                 Err(ToolError::Sandbox(format!("native: exec: {e}")))
             }
         }
     }
 
-    /// Provision-or-get under the lock. The lock is held across the whole
-    /// provision so two concurrent first calls cannot create two containers;
-    /// the exec itself runs after the guard drops.
-    async fn container(&self) -> Result<Arc<ContainerGuest>, ToolError> {
-        let mut slot = self.container.lock().await;
-        if let Some(guest) = slot.as_ref() {
-            return Ok(Arc::clone(guest));
-        }
-        let guest = Arc::new(self.provision().await?);
-        *slot = Some(Arc::clone(&guest));
-        Ok(guest)
-    }
-
-    /// Run the session's container (lazily, on the first call that carries the
-    /// tier: sandbox spec §4.3 item 2).
     async fn provision(&self) -> Result<ContainerGuest, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
-        let mut spec = ContainerSpec::image(self.key.clone(), &self.image)
-            .mount(&self.host_workspace, "/workspace", false)
+        let spec = ContainerSpec::image(self.key.clone(), &self.image)
+            .mount(&self.workspace, "/workspace", false)
             .workdir("/workspace")
             .pids_limit(PIDS_LIMIT)
-            // `--entrypoint sleep` rather than trusting the image's CMD;
-            // 2147483647 seconds rather than `infinity`, which `busybox` rejects.
-            .entrypoint("sleep", ["2147483647".to_string()]);
-        // Without `--user`, files the container creates in the mount are
-        // root-owned on Linux and release()'s host-side removal fails (S5).
-        // The UID usually has no `passwd` entry in the image: acceptable for
-        // `shell`. (Docker Desktop on macOS maps ownership regardless.)
-        #[cfg(unix)]
-        {
-            spec = spec.user(format!(
+            // Not the image's own command. 2147483647 seconds, because
+            // `busybox` rejects `infinity`.
+            .entrypoint("sleep", ["2147483647".to_string()])
+            // This process's user: otherwise the files a command creates in
+            // the mount are root's on Linux, and the workspace's owner cannot
+            // remove them.
+            .user(format!(
                 "{}:{}",
                 rustix::process::getuid().as_raw(),
                 rustix::process::getgid().as_raw()
             ));
-        }
-        let guest = self
-            .host
+        self.host
             .start_container(spec)
             .await
-            .map_err(|e| ToolError::Sandbox(format!("native: provision: {e}")))?;
-        self.stats.count_native_built();
-        Ok(guest)
+            .map_err(|e| ToolError::Sandbox(format!("native: provision: {e}")))
     }
 
-    /// Clear the slot iff it still holds `failed`, so a concurrent
-    /// re-provision is never forgotten by a straggling loser. Identity is the
-    /// handle, not the name: a re-provision reuses the name.
-    async fn forget(&self, failed: &Arc<ContainerGuest>) {
-        let mut slot = self.container.lock().await;
-        if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, failed)) {
-            *slot = None;
-        }
-    }
-
-    /// Remove the container (S5). Idempotent, and *awaited*: when this returns
-    /// the container is gone, not being removed; a caller may create the next
-    /// one under the same name immediately.
-    ///
-    /// Stopping the guest we hold, rather than removing by name over the top of
-    /// it, is what keeps that true: `stop` latches the handle so its `Drop` does
-    /// not fire a second, detached removal that would still be in flight here.
-    /// The name-based sweep is for the orphan case alone: a provision dropped
-    /// after `docker run` succeeded, whose handle no caller ever received.
-    pub(crate) async fn release(&self) {
+    /// Stops the guest it holds, which latches the handle so that its `Drop`
+    /// starts no second removal still in flight when this returns. The sweep
+    /// by name is for a provision dropped before it recorded its guest.
+    async fn release(&self) {
         if let Some(guest) = self.container.lock().await.take() {
             guest.stop().await;
-            return;
+        } else if self.attempted.load(Ordering::SeqCst) {
+            self.host.remove(&self.key).await;
         }
-        if !self.attempted.load(Ordering::SeqCst) {
-            return;
-        }
-        self.host.remove(&self.key).await;
     }
 }

@@ -11,10 +11,6 @@ rust-version.workspace = true
 [dependencies]
 actor-simulation = { workspace = true, optional = true }
 entity.workspace = true
-# The autonomy mechanism this crate's loop is one policy over (workflow spec
-# §2.1). `Agent` implements `Workflow`: the cycle, the claims, the orphan
-# classification and the straggler filter are all this dependency's, and what
-# stays here is the agentic half plus the environment no fold can express.
 workflow.workspace = true
 actor-core.workspace = true
 serde.workspace = true
@@ -23,15 +19,14 @@ futures.workspace = true
 
 [dev-dependencies]
 spec.workspace = true
-# Its own `testing` module, for this crate's swarm suites.
+# Its own `testing` module, for the swarm suites.
 agent = { path = ".", features = ["testing"] }
 actor-simulation.workspace = true
 actor-cluster.workspace = true
 tempfile.workspace = true
 
 [features]
-# Shared simulation invariants over agent events, for the swarm suites in
-# this crate. Test support, so it stays out of a production build.
+# The stream checkers of `agent::testing`: test support.
 testing = ["dep:actor-simulation"]
 
 [lints]

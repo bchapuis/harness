@@ -1,13 +1,7 @@
-//! Catalogue drift test (agent spec §12): the machine-readable A1–A7
-//! catalogue and the live checker set must agree; a checker added in code
-//! but not recorded in the catalogue (or vice versa) fails the build, the
-//! same pattern guarding the core and utilities catalogues.
-//!
-//! The agreement is checked **per (checker, invariant) pair**, not over the two
-//! sets of checker names. Two names carry six A-invariants here, so a name set
-//! is blind to the drift that actually happens: one entry quietly dropping its
-//! `Verify::Checker` while a sibling entry still names the same checker. That is
-//! how §12's A5 row came to understate its verification with every test green.
+//! The A catalogue, the live checkers, and agent spec §12 agree. Checker
+//! coverage is compared per `(checker, invariant)` pair: two checkers carry
+//! six rows, and a set of names cannot see one row drop a checker that another
+//! row still names.
 
 mod support;
 
@@ -18,137 +12,67 @@ use actor_simulation::default_invariants;
 use agent::testing::checker_coverage;
 use spec::catalogue;
 
-use support::a_catalogue;
+use support::A_CATALOGUE;
+use support::agent_invariants;
 
-/// Every suite the catalogue names still exists.
-///
-/// Its pointers are paths relative to `crates/`: the agent runtime's own suites plus the
-/// ones it shares with the sandbox provider. A rename that misses this table fails
-/// here, as it does in the sibling catalogues.
 #[test]
-fn every_file_pointer_references_a_real_file() {
-    let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crate dir has a parent");
-
-    for entry in a_catalogue() {
-        for v in entry.verify {
-            let files = match v {
-                Verify::SimTest(files) | Verify::Differential(files) => files,
-                Verify::TestFn(_) => panic!(
-                    "A{} points at a test function, and this catalogue points at \
-                     files: nothing here scans for a function's definition.",
-                    entry.invariant
-                ),
-                Verify::CompileFail(_)
-                | Verify::Checker(_)
-                | Verify::CompileTime(_)
-                | Verify::Deferred(_) => continue,
-            };
-            for file in files.split(',').map(str::trim) {
-                assert!(
-                    crates_dir.join(file).exists(),
-                    "A{} points at {file:?}, which does not exist under {}",
-                    entry.invariant,
-                    crates_dir.display(),
-                );
+fn every_invariant_is_listed_once_and_points_at_real_suites() {
+    let numbers: Vec<u8> = A_CATALOGUE.iter().map(|e| e.invariant).collect();
+    assert_eq!(numbers, (1..=7).collect::<Vec<u8>>());
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for e in A_CATALOGUE {
+        assert!(
+            !e.verify.is_empty() && !e.property.is_empty(),
+            "A{}",
+            e.invariant
+        );
+        for v in e.verify {
+            if let Verify::SimTest(files) | Verify::Differential(files) = v {
+                for file in files.split(',').map(str::trim) {
+                    assert!(crates.join(file).exists(), "A{}: {file}", e.invariant);
+                }
             }
         }
     }
 }
 
-use support::agent_invariants;
-
-/// The pairs the catalogue asserts: every `Verify::Checker` row, with the
-/// invariant whose row it is.
-fn catalogued_pairs() -> BTreeSet<(&'static str, u8)> {
-    a_catalogue()
+#[test]
+fn the_checkers_cover_exactly_the_catalogued_pairs() {
+    let catalogued: BTreeSet<(&str, u8)> = A_CATALOGUE
         .iter()
-        .flat_map(|entry| {
-            entry.verify.iter().filter_map(|verify| match verify {
-                Verify::Checker(name) => Some((*name, entry.invariant)),
+        .flat_map(|e| {
+            e.verify.iter().filter_map(|v| match v {
+                Verify::Checker(name) => Some((*name, e.invariant)),
                 _ => None,
             })
         })
-        .collect()
-}
-
-#[test]
-fn every_checker_covers_exactly_the_invariants_the_catalogue_gives_it() {
-    let declared: BTreeSet<(&str, u8)> = checker_coverage().iter().copied().collect();
-    assert_eq!(
-        declared,
-        catalogued_pairs(),
-        "a checker's declared coverage (agent::testing::checker_coverage) and the A \
-         catalogue's Verify::Checker rows name different (checker, invariant) pairs (§12)"
-    );
-}
-
-#[test]
-fn the_declared_checkers_are_exactly_the_live_ones() {
-    // The agent runtime-specific checkers: the agent runtime set minus the core defaults.
-    let core: BTreeSet<String> = default_invariants()
-        .iter()
-        .map(|i| i.name().to_string())
         .collect();
-    let live: BTreeSet<String> = agent_invariants()
+    let declared: BTreeSet<(&str, u8)> = checker_coverage().iter().copied().collect();
+    assert_eq!(declared, catalogued);
+
+    // A live checker that declares no coverage is missing from `named`.
+    let core: BTreeSet<_> = default_invariants().iter().map(|i| i.name()).collect();
+    let live: BTreeSet<_> = agent_invariants()
         .iter()
-        .map(|i| i.name().to_string())
+        .map(|i| i.name())
         .filter(|name| !core.contains(name))
         .collect();
-
-    // A checker covering nothing is absent from this set, so shipping one
-    // without declaring what it carries fails here rather than passing silently.
-    let declared: BTreeSet<String> = checker_coverage()
-        .iter()
-        .map(|(name, _)| (*name).to_string())
-        .collect();
-
-    assert_eq!(
-        live, declared,
-        "continuous agent checkers and their declared coverage drifted apart (§12)"
-    );
+    let named: BTreeSet<_> = declared.iter().map(|(name, _)| *name).collect();
+    assert_eq!(live, named);
 }
 
-#[test]
-fn the_catalogue_covers_the_live_a_invariants() {
-    let numbers: Vec<u8> = a_catalogue().iter().map(|e| e.invariant).collect();
-    assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6, 7]);
-    for entry in a_catalogue() {
-        assert!(
-            !entry.verify.is_empty(),
-            "A{} has no verification method",
-            entry.invariant
-        );
-    }
-}
-
-/// The table above and the agent spec's §12 copy of it are the same
-/// table.
-///
-/// The rest of this file holds the Rust copy internally consistent. This holds it
-/// equal to the prose one, which is the copy a reader trusts: an invariant added
-/// to one, or a defining section moved in one, is caught here rather than left to
-/// be noticed. The suites each row names are this copy's alone: the spec states
-/// the invariant and where it is defined, and names no tests.
 #[test]
 fn the_specification_and_this_catalogue_agree() {
     let site = catalogue::site("agent");
     let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
     let documented = catalogue::documented(&root, site).expect("agent spec §12 parses");
-    let implemented: Vec<catalogue::Row> = a_catalogue()
+    let implemented: Vec<_> = A_CATALOGUE
         .iter()
         .map(|e| catalogue::Row::new(e.invariant, e.spec))
         .collect();
-
     let found = catalogue::compare(site, &documented, &implemented);
     assert!(
         found.is_empty(),
-        "agent spec §12 and a_catalogue() disagree:\n  {}\n",
-        found
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n  "),
+        "spec §12 and A_CATALOGUE disagree: {found:?}"
     );
 }

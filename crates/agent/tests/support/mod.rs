@@ -1,198 +1,102 @@
-//! Test support for the agent runtime conformance suite (agent spec §12, §1.2).
-//!
-//! The agent runtime adds **two** rows to the table entity already virtualizes
-//! (§3.2): the **scripted model** (a deterministic function of the request) and
-//! the **scripted sandbox** (deterministic outcomes per call). The journal is
-//! the entity's, so the agent runtime tests drive the real entity host, gateway,
-//! and rehydration code under the same seed: a simulated agent run takes the
-//! real consensus path, with the agent's loop the only new code on it.
-//!
-//! Plus the continuous A-invariant checkers (§12) and the machine-readable
-//! [`a_catalogue`], guarded by the same drift-test pattern as the core and
-//! entity catalogues. Activation, deactivation, and the single-writer fence are
-//! observed through the **entity's** events (`Activated`/`Deactivated`, entity
-//! §11), not duplicated by the agent runtime.
-//!
-//! The faults the suites inject, on top of the core and entity ones:
-//! model latency, `RateLimited`/`Overloaded` bursts, `ContextOverflow`,
-//! unknown tool names, malformed or schema-violating arguments, and
-//! pathological tool-call loops, under seed control; a sandbox open failure,
-//! a call outliving its timeout, a crash mid-call, and environment loss
-//! between steps, scripted per call rather than drawn from the seed; and,
-//! inherited, a shard-leader crash mid-write, quorum loss, eviction
-//! mid-command, a shard split under writes, and leadership moves under
-//! partition racing cancellation. A run with no faults must still pass.
+//! Fixtures for the agent suites. The runtime adds two seams to what the entity
+//! already virtualizes, so two are scripted here: the model (agent spec §3.1)
+//! and the sandbox (§3.3). The host, the journal, and rehydration are the
+//! entity's real code, under the same seed.
 
-#![allow(dead_code)]
+#![allow(dead_code)] // each suite uses a different part
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use actor_core::ActorId;
 use actor_core::BoxFuture;
 use actor_core::Clock;
-use actor_core::Entropy;
 use actor_core::Event;
+use actor_core::EventSink;
 use actor_core::LocalSystemBuilder;
 use actor_simulation::CatalogueEntry;
+use actor_simulation::Checker;
 use actor_simulation::Invariant;
+use actor_simulation::Recorder;
 use actor_simulation::SimClock;
-use actor_simulation::SimEntropy;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
 use actor_simulation::Verify;
+use actor_simulation::Workload;
+use actor_simulation::run_seed;
+use agent::Budget;
+use agent::CallId;
+use agent::DELEGATE;
+use agent::EntityConfig;
+use agent::Entry;
 use agent::Harness;
 use agent::HarnessConfig;
+use agent::HarnessSystem;
+use agent::Kind;
+use agent::KindId;
 use agent::Kinds;
 use agent::Model;
 use agent::ModelError;
 use agent::ModelRequest;
 use agent::ModelResponse;
+use agent::RecordBody;
+use agent::RunOutcome;
 use agent::Sandbox;
 use agent::SandboxError;
 use agent::SandboxProfile;
 use agent::SandboxProvider;
+use agent::Seq;
 use agent::SessionId;
+use agent::SessionRef;
 use agent::Tier;
 use agent::ToolCall;
 use agent::ToolError;
+use agent::Turn;
+use agent::TurnId;
 use agent::Usage;
 use serde_json::Value;
+use serde_json::json;
 
-/// Coerce an async block to the `BoxFuture` the workload traits want.
-pub fn boxed(f: impl std::future::Future<Output = ()> + Send + 'static) -> BoxFuture<'static, ()> {
-    Box::pin(f)
+pub use agent::testing::agent_invariants;
+
+// -- running ------------------------------------------------------------------
+
+/// Run `body` on one simulated node under `seed` and return its output. The
+/// A-checkers (§12) watch every event until the run quiesces.
+pub fn scenario<T, F>(seed: u64, body: impl FnOnce(SimSystem) -> F + Send + 'static) -> T
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let out = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&out);
+    let run: Run = Box::new(move |system| {
+        Box::pin(async move { *slot.lock().unwrap() = Some(body(system).await) })
+    });
+    run_seed(&Once(Mutex::new(Some(run))), seed).unwrap();
+    let output = out.lock().unwrap().take();
+    output.expect("the scenario ran")
 }
 
-/// Build a single-node simulation, a `LocalSystem` on it, and a harness hosting
-/// `kinds` with the given seams: the common setup for the scenario tests.
-pub fn agent_on(
-    sim: &Simulation,
-    kinds: Kinds,
-    model: Arc<dyn Model>,
-    sandboxes: Arc<dyn SandboxProvider>,
-) -> Harness<SimSystem> {
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
-    Harness::cluster(system, &kinds, model, sandboxes)
-}
+type Run = Box<dyn FnOnce(SimSystem) -> BoxFuture<'static, ()> + Send>;
 
-/// Read a session's whole journal via `tail` (§10.2), paging from the last
-/// `Seq` of each full page (one call is clamped to `TAIL_PAGE`): the journal
-/// is the entity's, so the transcript is read back through the gateway's
-/// journal read (entity §7), not a test-held store.
-pub async fn tail_records(session: &agent::SessionRef<SimSystem>) -> Vec<agent::Record> {
-    let mut records = Vec::new();
-    let mut from = entity::Seq::new(0);
-    loop {
-        let page = session.tail(from, agent::TAIL_PAGE).await.expect("tail");
-        let page = page.events;
-        let Some((last, _)) = page.last() else {
-            return records;
-        };
-        from = *last;
-        records.extend(page.into_iter().map(|(_, record)| record));
-    }
-}
+struct Once(Mutex<Option<Run>>);
 
-/// A short label for a record body, for asserting write-ahead order (§4.3).
-pub fn record_kind(body: &agent::RecordBody) -> &'static str {
-    match body {
-        agent::RecordBody::SessionCreated { .. } => "created",
-        agent::RecordBody::TurnSubmitted { .. } => "turn",
-        agent::RecordBody::TurnStarted { .. } => "started",
-        agent::RecordBody::ModelResponse { .. } => "model",
-        agent::RecordBody::ToolOutcome { .. } => "tool",
-        agent::RecordBody::ChildRun { .. } => "child",
-        agent::RecordBody::WorkspaceReset => "reset",
-        agent::RecordBody::TierAcquired { .. } => "tier",
-        agent::RecordBody::RunEnded { .. } => "ended",
-        agent::RecordBody::CancelDelivered { .. } => "delivered",
-    }
-}
-
-/// The record-body labels of a session's journal, in order.
-pub fn record_kinds(records: &[agent::Record]) -> Vec<&'static str> {
-    records.iter().map(|r| record_kind(&r.body)).collect()
-}
-
-type ScenarioBody =
-    Arc<dyn Fn(Harness<SimSystem>, SimSystem) -> BoxFuture<'static, ()> + Send + Sync>;
-type ModelFactory = Arc<dyn Fn(&SimSystem) -> Arc<dyn Model> + Send + Sync>;
-type SandboxFactory = Arc<dyn Fn(&SimSystem) -> Arc<dyn SandboxProvider> + Send + Sync>;
-
-/// A reusable single-run workload (§1.2): builds a harness on the simulation's
-/// `LocalSystem` with the given seams, runs `body`, and checks the agent runtime
-/// invariants over the run's event stream. The journal is the entity's; the seams
-/// come from factories so a seam that needs the run's clock (a `SlowModel`) is
-/// built from the handed system, while a caller-held seam (whose stats are read
-/// after the run) is captured and cloned by a constant factory ([`Scenario::new`]).
-pub struct Scenario {
-    name: &'static str,
-    kinds: Kinds,
-    model: ModelFactory,
-    sandboxes: SandboxFactory,
-    config: HarnessConfig,
-    body: ScenarioBody,
-}
-
-impl Scenario {
-    pub fn new(
-        name: &'static str,
-        kinds: Kinds,
-        model: Arc<dyn Model>,
-        sandboxes: Arc<dyn SandboxProvider>,
-        body: impl Fn(Harness<SimSystem>, SimSystem) -> BoxFuture<'static, ()> + Send + Sync + 'static,
-    ) -> Scenario {
-        Scenario::from_factories(
-            name,
-            kinds,
-            Arc::new(move |_| Arc::clone(&model)),
-            Arc::new(move |_| Arc::clone(&sandboxes)),
-            body,
-        )
-    }
-
-    pub fn from_factories(
-        name: &'static str,
-        kinds: Kinds,
-        model: ModelFactory,
-        sandboxes: SandboxFactory,
-        body: impl Fn(Harness<SimSystem>, SimSystem) -> BoxFuture<'static, ()> + Send + Sync + 'static,
-    ) -> Scenario {
-        Scenario {
-            name,
-            kinds,
-            model,
-            sandboxes,
-            config: HarnessConfig::default(),
-            body: Arc::new(body),
-        }
-    }
-
-    pub fn with_config(mut self, config: HarnessConfig) -> Scenario {
-        self.config = config;
-        self
-    }
-}
-
-impl actor_simulation::Workload for Scenario {
+impl Workload for Once {
     fn name(&self) -> &'static str {
-        self.name
+        "agent-scenario"
     }
 
     fn run(&self, system: SimSystem) -> BoxFuture<'static, ()> {
-        let model = (self.model)(&system);
-        let sandboxes = (self.sandboxes)(&system);
-        let harness = Harness::builder(system.clone(), &self.kinds)
-            .config(self.config.clone())
-            .host_all(model, sandboxes)
-            .build();
-        (self.body)(harness, system)
+        let run = self.0.lock().unwrap().take();
+        run.expect("a scenario runs once")(system)
     }
 
     fn invariants(&self) -> Vec<Box<dyn Invariant>> {
@@ -200,35 +104,165 @@ impl actor_simulation::Workload for Scenario {
     }
 }
 
-/// A kind config with an aggressive idle window, so a single test run exercises
-/// idle hibernation and sandbox release (§7.1, A7).
-pub fn brisk_idle() -> entity::EntityConfig {
-    entity::EntityConfig {
-        idle_after: Duration::from_secs(1),
-        // The agent's workspace facet materializes a real directory per entity
-        // (facets §5.1); a fresh `tempdir` per kind map keeps parallel tests
-        // from sharing scratch paths. Kept (not dropped) so it outlives the
-        // config; the OS reaps the temp tree.
-        data_dir: Some(
-            tempfile::tempdir()
-                .expect("workspace scratch tempdir")
-                .keep(),
-        ),
-        ..entity::EntityConfig::default()
+/// One local node on `sim` with its event stream recorded, for a test that
+/// reads the stream itself. Hold it to the checkers with [`check`].
+pub fn node(sim: &Simulation) -> (SimSystem, Recorder) {
+    let recorder = Recorder::new();
+    let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
+    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
+        .events(sink)
+        .build();
+    (system, recorder)
+}
+
+/// Hold a recorded stream to the A-checkers (§12).
+pub fn check(events: Vec<Event>) {
+    let checker = Checker::new(agent_invariants());
+    for event in events {
+        checker.emit(event);
+    }
+    let violations = checker.finish();
+    assert!(violations.is_empty(), "checkers: {violations:?}");
+}
+
+/// The actors alive at the end of a stream: readied and not resigned.
+pub fn live_actors(events: &[Event]) -> BTreeSet<ActorId> {
+    let mut live = BTreeSet::new();
+    for event in events {
+        match event {
+            Event::ActorReady { id } => live.insert(id.clone()),
+            Event::ResignId { id } => live.remove(id),
+            _ => false,
+        };
+    }
+    live
+}
+
+/// A harness hosting every kind on `system` behind the two seams.
+pub fn harness<S: HarnessSystem>(
+    system: &S,
+    kinds: &Kinds,
+    model: ScriptedModel,
+    sandboxes: ScriptedSandboxes,
+) -> Harness<S> {
+    harness_with(system, kinds, HarnessConfig::default(), model, sandboxes)
+}
+
+/// As [`harness`], under `config`.
+pub fn harness_with<S: HarnessSystem>(
+    system: &S,
+    kinds: &Kinds,
+    config: HarnessConfig,
+    model: ScriptedModel,
+    sandboxes: ScriptedSandboxes,
+) -> Harness<S> {
+    Harness::builder(system.clone(), kinds)
+        .config(config)
+        .host_all(Arc::new(model), Arc::new(sandboxes))
+        .build()
+}
+
+pub fn turn(id: &str, content: &str) -> Turn {
+    Turn::new(TurnId::new(id), content)
+}
+
+// -- kinds --------------------------------------------------------------------
+
+/// Short enough that a run's tail hibernates the session and releases its
+/// sandbox (§7.1, A7).
+pub const BRISK: Duration = Duration::from_secs(1);
+
+/// The entity's default: a session stays active between a test's turns and
+/// past its stragglers, so a late outcome meets a live activation (§4.2).
+pub const AWAKE: Duration = Duration::from_secs(300);
+
+/// Long enough that no session hibernates, so the set of live actors changes
+/// only with what a test does.
+pub const CALM: Duration = Duration::from_secs(100_000);
+
+/// Time for deliveries behind a reply to land.
+pub const SETTLE: Duration = Duration::from_secs(10);
+
+/// Hibernate after `idle_after`, with a scratch directory of the config's own:
+/// the workspace facet materializes a real directory per session (facets
+/// §5.1), which parallel tests must not share. The directory is kept, since it
+/// has to outlive the config.
+pub fn idle(idle_after: Duration) -> EntityConfig {
+    EntityConfig {
+        idle_after,
+        data_dir: Some(tempfile::tempdir().expect("scratch tempdir").keep()),
+        ..EntityConfig::default()
     }
 }
 
-// ---------------------------------------------------------------------------
-// Scripted model (§3.2)
-// ---------------------------------------------------------------------------
+pub fn object() -> Value {
+    json!({ "type": "object" })
+}
 
-type ModelScript = Arc<dyn Fn(&ModelRequest) -> Result<ModelResponse, ModelError> + Send + Sync>;
-type SandboxScript = Arc<dyn Fn(&str, &Value) -> Result<Value, ToolError> + Send + Sync>;
+/// The kind most suites run: one `shell` tool at the `Workspace` tier, which
+/// journals no `TierAcquired`, and a brisk idle window.
+pub fn worker() -> Kind {
+    Kind::new("worker")
+        .tool("shell", "run a command", &object(), Tier::Workspace)
+        .budget(Budget::new(10_000, 10))
+        .entity(idle(BRISK))
+}
 
-/// A deterministic model: a pure function of the request (§1.2).
+/// A registry of one kind, named `worker`.
+pub fn solo(kind: Kind) -> Kinds {
+    Kinds::new().register("worker", kind)
+}
+
+pub const CHILD_PROMPT: &str = "child agent";
+
+/// A `parent` kind that can delegate to a `child` kind, each on its own
+/// `entity()` config.
+pub fn tree_kinds(entity: impl Fn() -> EntityConfig) -> Kinds {
+    Kinds::new()
+        .register(
+            "parent",
+            Kind::new("parent agent")
+                .delegates_to(&["child"])
+                .budget(Budget::new(100_000, 10))
+                .entity(entity()),
+        )
+        .register(
+            "child",
+            Kind::new(CHILD_PROMPT)
+                .budget(Budget::new(50_000, 10))
+                .entity(entity()),
+        )
+}
+
+/// The script for [`tree_kinds`]: the parent delegates `delegations[n]` at
+/// step `n` as call `d{n+1}`, then answers `parent-answer`; the child answers
+/// `child`.
+pub fn tree_model(
+    delegations: Vec<Value>,
+    child: Result<ModelResponse, ModelError>,
+) -> ScriptedModel {
+    ScriptedModel::new(move |req| {
+        if req.system_prompt == CHILD_PROMPT {
+            return child.clone();
+        }
+        let n = step(req);
+        Ok(match delegations.get(n) {
+            Some(input) => tool_call(&format!("d{}", n + 1), DELEGATE, input.clone()),
+            None => final_message("parent-answer"),
+        })
+    })
+}
+
+// -- the scripted model (§3.1) ------------------------------------------------
+
+type Script = Arc<dyn Fn(&ModelRequest) -> Result<ModelResponse, ModelError> + Send + Sync>;
+
+/// A model that is a pure function of the request, so a resumed run's model
+/// answers as the first one did. It can take logical time per call.
 #[derive(Clone)]
 pub struct ScriptedModel {
-    script: ModelScript,
+    script: Script,
+    slow: Option<(SimClock, Duration, Option<&'static str>)>,
 }
 
 impl ScriptedModel {
@@ -237,35 +271,68 @@ impl ScriptedModel {
     ) -> ScriptedModel {
         ScriptedModel {
             script: Arc::new(script),
+            slow: None,
         }
     }
 
-    /// A script keyed by step: the n-th model call of a run gets `responses[n]`;
-    /// past the end, a final "done" message. The step index is the number of
-    /// assistant entries in the transcript: a pure function of the request.
-    pub fn steps(responses: Vec<Result<ModelResponse, ModelError>>) -> ScriptedModel {
+    /// Step `n` of the transcript answers `responses[n]`; past the end, `done`.
+    pub fn steps(responses: Vec<ModelResponse>) -> ScriptedModel {
         ScriptedModel::new(move |req| {
-            let step = req
-                .transcript
-                .iter()
-                .filter(|e| matches!(e, agent::Entry::Assistant { .. }))
-                .count();
-            responses
-                .get(step)
-                .cloned()
-                .unwrap_or_else(|| Ok(final_message("done")))
+            let response = responses.get(step(req)).cloned();
+            Ok(response.unwrap_or_else(|| final_message("done")))
         })
+    }
+
+    /// Every call takes `delay`. The delay is a timer, so the run still
+    /// drains; the mailbox stays live meanwhile (§4.2), so a cancel lands
+    /// inside the call.
+    pub fn slow(mut self, clock: SimClock, delay: Duration) -> ScriptedModel {
+        self.slow = Some((clock, delay, None));
+        self
+    }
+
+    /// As [`slow`](Self::slow), for the kind whose system prompt is `prompt`.
+    pub fn slow_for(self, prompt: &'static str, clock: SimClock, delay: Duration) -> ScriptedModel {
+        ScriptedModel {
+            slow: Some((clock, delay, Some(prompt))),
+            ..self
+        }
     }
 }
 
 impl Model for ScriptedModel {
     fn complete(&self, req: ModelRequest) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
-        let result = (self.script)(&req);
-        Box::pin(async move { result })
+        let script = Arc::clone(&self.script);
+        let slow = self.slow.clone();
+        Box::pin(async move {
+            if let Some((clock, delay, only)) = slow
+                && only.is_none_or(|prompt| prompt == req.system_prompt)
+            {
+                clock.sleep(delay).await;
+            }
+            script(&req)
+        })
     }
 }
 
-/// A final assistant message with nominal usage.
+/// One call of `shell` per turn, then `done`. The call carries no id, and the
+/// runtime's own is deterministic in the step and position (§3.1), so the
+/// first call of every run on a session has the same one.
+pub fn one_call_per_turn() -> ScriptedModel {
+    ScriptedModel::new(|req| match req.transcript.last() {
+        Some(Entry::ToolResult { .. }) => Ok(final_message("done")),
+        _ => Ok(tool_call("", "shell", json!({}))),
+    })
+}
+
+/// The step a request asks for: the assistant entries already in its
+/// transcript.
+pub fn step(req: &ModelRequest) -> usize {
+    let assistant = |e: &&Entry| matches!(e, Entry::Assistant { .. });
+    req.transcript.iter().filter(assistant).count()
+}
+
+/// A final assistant message costing 120 tokens.
 pub fn final_message(text: &str) -> ModelResponse {
     ModelResponse {
         content: text.to_string(),
@@ -277,15 +344,16 @@ pub fn final_message(text: &str) -> ModelResponse {
     }
 }
 
-/// A response requesting one tool call.
-pub fn tool_call(id: &str, name: &str, input: Value) -> ModelResponse {
+/// A response requesting `(id, tool, input)` calls, costing 130 tokens.
+pub fn tool_calls(calls: &[(&str, &str, Value)]) -> ModelResponse {
+    let call = |(id, name, input): &(&str, &str, Value)| ToolCall {
+        id: CallId::new(*id),
+        name: name.to_string(),
+        input: input.clone(),
+    };
     ModelResponse {
-        content: format!("calling {name}"),
-        calls: vec![ToolCall {
-            id: agent::CallId::new(id),
-            name: name.to_string(),
-            input,
-        }],
+        content: "calling".to_string(),
+        calls: calls.iter().map(call).collect(),
         usage: Usage {
             input_tokens: 100,
             output_tokens: 30,
@@ -293,143 +361,31 @@ pub fn tool_call(id: &str, name: &str, input: Value) -> ModelResponse {
     }
 }
 
-/// A model that takes a fixed span of logical time per call, for cancel races
-/// (§9.2): the mailbox stays live during the call (§4.2), so a cancel lands at
-/// message granularity.
-pub struct SlowModel {
-    pub inner: Arc<dyn Model>,
-    pub clock: SimClock,
-    pub delay: Duration,
+pub fn tool_call(id: &str, name: &str, input: Value) -> ModelResponse {
+    tool_calls(&[(id, name, input)])
 }
 
-impl Model for SlowModel {
-    fn complete(&self, req: ModelRequest) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
-        let clock = self.clock.clone();
-        let delay = self.delay;
-        let inner = Arc::clone(&self.inner);
-        Box::pin(async move {
-            clock.sleep(delay).await;
-            inner.complete(req).await
-        })
-    }
+// -- the scripted sandbox (§3.3) ----------------------------------------------
+
+type Behavior = Arc<dyn Fn(&str, &Value) -> Result<Value, ToolError> + Send + Sync>;
+
+/// What the provider saw, for A7 assertions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub opened: usize,
+    pub released: usize,
+    pub calls: Vec<(Tier, String)>,
 }
 
-/// An event sink that records everything, for tests that assert on specific
-/// events rather than only invariants.
-#[derive(Clone, Default)]
-pub struct CollectingSink {
-    events: Arc<Mutex<Vec<Event>>>,
-}
-
-impl CollectingSink {
-    pub fn events(&self) -> Vec<Event> {
-        self.events.lock().expect("events mutex").clone()
-    }
-}
-
-impl actor_core::EventSink for CollectingSink {
-    fn emit(&self, event: Event) {
-        self.events
-            .lock()
-            .expect("events mutex")
-            .push(event.clone());
-    }
-}
-
-/// Feed a recorded stream through the agent runtime checkers after the fact.
-pub fn check_events(events: &[Event]) -> Vec<String> {
-    let mut invariants = agent_invariants();
-    let mut violations = Vec::new();
-    for event in events {
-        for inv in invariants.iter_mut() {
-            if let Err(detail) = inv.observe(event) {
-                violations.push(format!("[{}] {detail}", inv.name()));
-            }
-        }
-    }
-    for inv in invariants.iter_mut() {
-        if let Err(detail) = inv.at_quiescence() {
-            violations.push(format!("[{}] {detail}", inv.name()));
-        }
-    }
-    violations
-}
-
-/// Wraps a model with seeded latency and failure bursts: faults live
-/// behind the same seam production uses, gated by the run's entropy.
-pub struct FaultyModel {
-    pub inner: Arc<dyn Model>,
-    pub clock: SimClock,
-    pub entropy: SimEntropy,
-    pub max_latency: Duration,
-    pub fail_num: u64,
-    pub fail_den: u64,
-    pub fired: Arc<AtomicUsize>,
-}
-
-impl Model for FaultyModel {
-    fn complete(&self, req: ModelRequest) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
-        let clock = self.clock.clone();
-        let latency = if self.max_latency.is_zero() {
-            Duration::ZERO
-        } else {
-            Duration::from_nanos(self.entropy.next_u64() % self.max_latency.as_nanos() as u64)
-        };
-        let fail = self.fail_num > 0 && self.entropy.buggify(self.fail_num, self.fail_den);
-        let overloaded = self.entropy.next_u64().is_multiple_of(2);
-        if fail {
-            self.fired.fetch_add(1, Ordering::SeqCst);
-        }
-        let inner = Arc::clone(&self.inner);
-        Box::pin(async move {
-            clock.sleep(latency).await;
-            if fail {
-                return Err(if overloaded {
-                    ModelError::Overloaded
-                } else {
-                    ModelError::RateLimited
-                });
-            }
-            inner.complete(req).await
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Scripted sandbox (§3.2)
-// ---------------------------------------------------------------------------
-
-/// Observable provider activity, for A7 assertions.
-#[derive(Clone, Default)]
-pub struct SandboxStats {
-    opened: Arc<AtomicUsize>,
-    released: Arc<AtomicUsize>,
-    calls: Arc<Mutex<Vec<(Tier, String, Value)>>>,
-}
-
-impl SandboxStats {
-    pub fn opened(&self) -> usize {
-        self.opened.load(Ordering::SeqCst)
-    }
-
-    pub fn released(&self) -> usize {
-        self.released.load(Ordering::SeqCst)
-    }
-
-    pub fn calls(&self) -> Vec<(Tier, String, Value)> {
-        self.calls.lock().expect("calls mutex").clone()
-    }
-}
-
-/// A deterministic sandbox provider: outcomes per call from a closure, with
-/// switchable open failure.
+/// A provider whose every sandbox answers a call from one closure. Clones
+/// share what they saw and the open-failure switch.
 #[derive(Clone)]
 pub struct ScriptedSandboxes {
-    behavior: SandboxScript,
+    behavior: Behavior,
     fail_open: Arc<AtomicBool>,
-    delay: Option<(SimClock, Duration)>,
+    call_delay: Option<(SimClock, Duration)>,
     open_delay: Option<(SimClock, Duration)>,
-    pub stats: SandboxStats,
+    seen: Arc<Mutex<Seen>>,
 }
 
 impl ScriptedSandboxes {
@@ -438,56 +394,76 @@ impl ScriptedSandboxes {
     ) -> ScriptedSandboxes {
         ScriptedSandboxes {
             behavior: Arc::new(behavior),
-            fail_open: Arc::new(AtomicBool::new(false)),
-            delay: None,
+            fail_open: Arc::default(),
+            call_delay: None,
             open_delay: None,
-            stats: SandboxStats::default(),
+            seen: Arc::default(),
         }
     }
 
+    /// Every call answers `"{name}: ok"`.
+    pub fn echo() -> ScriptedSandboxes {
+        ScriptedSandboxes::new(|name, _| Ok(Value::String(format!("{name}: ok"))))
+    }
+
+    /// Every call takes `delay`.
     pub fn with_delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
-        self.delay = Some((clock, delay));
+        self.call_delay = Some((clock, delay));
         self
     }
 
-    /// Hold every open in flight for `delay` of virtual time. While an open is
-    /// in flight the activation launches nothing (§3.3), so this is how
-    /// a test holds a journaled intent without its outcome across a crash.
+    /// Every open takes `delay`. While an open is in flight the activation
+    /// launches nothing (§3.3), which holds a journaled call without its
+    /// outcome for as long as a test needs to crash the leader.
     pub fn with_open_delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
         self.open_delay = Some((clock, delay));
         self
     }
 
-    /// Echo every call back as `"{name}: ok"`: the do-nothing workspace.
-    pub fn echo() -> ScriptedSandboxes {
-        ScriptedSandboxes::new(|name, _| Ok(Value::String(format!("{name}: ok"))))
-    }
-
     pub fn set_fail_open(&self, fail: bool) {
         self.fail_open.store(fail, Ordering::SeqCst);
     }
+
+    pub fn seen(&self) -> Seen {
+        self.seen.lock().unwrap().clone()
+    }
 }
 
-struct ScriptedSandbox {
-    behavior: SandboxScript,
-    delay: Option<(SimClock, Duration)>,
-    stats: SandboxStats,
+impl SandboxProvider for ScriptedSandboxes {
+    fn open(
+        &self,
+        _session: &SessionId,
+        _profile: &SandboxProfile,
+        _workspace: &Path,
+    ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
+        let result: Result<Arc<dyn Sandbox>, SandboxError> =
+            if self.fail_open.load(Ordering::SeqCst) {
+                Err(SandboxError("scripted open failure".to_string()))
+            } else {
+                self.seen.lock().unwrap().opened += 1;
+                Ok(Arc::new(self.clone()))
+            };
+        let delay = self.open_delay.clone();
+        Box::pin(async move {
+            if let Some((clock, delay)) = delay {
+                clock.sleep(delay).await;
+            }
+            result
+        })
+    }
 }
 
-impl Sandbox for ScriptedSandbox {
+impl Sandbox for ScriptedSandboxes {
     fn call(
         &self,
         tier: Tier,
         name: &str,
         input: Value,
     ) -> BoxFuture<'static, Result<Value, ToolError>> {
-        self.stats
-            .calls
-            .lock()
-            .expect("calls mutex")
-            .push((tier, name.to_string(), input.clone()));
+        let call = (tier, name.to_string());
+        self.seen.lock().unwrap().calls.push(call);
         let result = (self.behavior)(name, &input);
-        let delay = self.delay.clone();
+        let delay = self.call_delay.clone();
         Box::pin(async move {
             if let Some((clock, delay)) = delay {
                 clock.sleep(delay).await;
@@ -497,118 +473,100 @@ impl Sandbox for ScriptedSandbox {
     }
 
     fn release(&self) -> BoxFuture<'static, ()> {
-        self.stats.released.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move {})
+        self.seen.lock().unwrap().released += 1;
+        Box::pin(async {})
     }
 }
 
-impl SandboxProvider for ScriptedSandboxes {
-    fn open(
-        &self,
-        _session: &SessionId,
-        _profile: &SandboxProfile,
-        _workspace: &std::path::Path,
-    ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
-        let result: Result<Arc<dyn Sandbox>, SandboxError> =
-            if self.fail_open.load(Ordering::SeqCst) {
-                Err(SandboxError("scripted open failure".to_string()))
-            } else {
-                self.stats.opened.fetch_add(1, Ordering::SeqCst);
-                Ok(Arc::new(ScriptedSandbox {
-                    behavior: Arc::clone(&self.behavior),
-                    delay: self.delay.clone(),
-                    stats: self.stats.clone(),
-                }))
-            };
-        let open_delay = self.open_delay.clone();
-        Box::pin(async move {
-            if let Some((clock, delay)) = open_delay {
-                clock.sleep(delay).await;
-            }
-            result
-        })
+// -- reading the journal (§10.2) ----------------------------------------------
+
+/// A session's journal, read through the client view's tail. Its sequence
+/// numbers are journal slots (§10.2), so they ascend.
+pub async fn journal<S: HarnessSystem>(session: &SessionRef<S>) -> Vec<RecordBody> {
+    let page = session.tail(Seq::ZERO, agent::TAIL_PAGE).await;
+    let events = page.expect("tail").events;
+    assert!(
+        events.len() < agent::TAIL_PAGE as usize,
+        "one page holds it"
+    );
+    assert!(events.windows(2).all(|w| w[0].0 < w[1].0));
+    events.into_iter().map(|(_, record)| record.body).collect()
+}
+
+/// One short label per record, for asserting order (§4.3).
+pub fn shape(records: &[RecordBody]) -> Vec<&'static str> {
+    let label = |body: &RecordBody| match body {
+        RecordBody::SessionCreated { .. } => "created",
+        RecordBody::TurnSubmitted { .. } => "turn",
+        RecordBody::TurnStarted { .. } => "started",
+        RecordBody::ModelResponse { .. } => "model",
+        RecordBody::ToolOutcome { .. } => "tool",
+        RecordBody::ChildRun { .. } => "child",
+        RecordBody::WorkspaceReset => "reset",
+        RecordBody::TierAcquired { .. } => "tier",
+        RecordBody::RunEnded { .. } => "ended",
+        RecordBody::CancelDelivered { .. } => "delivered",
+    };
+    records.iter().map(label).collect()
+}
+
+/// How many records carry `label`.
+pub fn count(records: &[RecordBody], label: &str) -> usize {
+    shape(records).iter().filter(|l| **l == label).count()
+}
+
+/// The turns that started, in order.
+pub fn started(records: &[RecordBody]) -> Vec<String> {
+    let turn = |body: &RecordBody| match body {
+        RecordBody::TurnStarted { turn } => Some(turn.to_string()),
+        _ => None,
+    };
+    records.iter().filter_map(turn).collect()
+}
+
+/// How the run a journal ends on ended, if its last record ends one.
+pub fn ended(records: &[RecordBody]) -> Option<&RunOutcome> {
+    match records.last()? {
+        RecordBody::RunEnded { outcome, .. } => Some(outcome),
+        _ => None,
     }
 }
 
-// The continuous A-invariant checkers (§12) are *not* defined here: they are
-// claims about the agent runtime's contract rather than scaffolding for one suite, so
-// they live in `agent::testing` behind the `testing` feature, shared by every
-// suite in this crate. Re-exported so call sites keep reading `support::…`.
-pub use agent::testing::agent_invariants;
-
-// ---------------------------------------------------------------------------
-// S4 journal audit (sandbox spec §7)
-// ---------------------------------------------------------------------------
-
-/// The S4 journal audit (sandbox spec §7 S4): within one session's journal,
-/// every executed tool outcome at a tier other than `Workspace` is preceded by a
-/// `TierAcquired` at that tier with no `WorkspaceReset` in between, and every
-/// acquired or executed tier lies within the kind's cap.
-///
-/// Synthesized outcomes (an unknown name, malformed arguments, §5.2, or an
-/// orphaned call resolved as `Interrupted` on resume, §5.4) carry no effect and
-/// are exempt.
-pub fn audit_tier_acquisition(records: &[agent::Record], kind: &agent::Kind) {
-    let cap = kind.tier_cap();
-    let mut call_tier: BTreeMap<agent::CallId, Tier> = BTreeMap::new();
-    let mut held: BTreeSet<Tier> = BTreeSet::from([Tier::Workspace]);
-    for (position, record) in records.iter().enumerate() {
-        match &record.body {
-            agent::RecordBody::ModelResponse { calls, .. } => {
-                for call in calls {
-                    if let Some(decl) = kind.tools.get(&call.name) {
-                        call_tier.insert(call.id.clone(), decl.tier);
-                    }
-                }
-            }
-            agent::RecordBody::TierAcquired { tier, .. } => {
-                assert!(
-                    cap.contains(tier),
-                    "S4: record {position} acquires tier {tier:?} outside the cap {cap:?}"
-                );
-                held.insert(*tier);
-            }
-            agent::RecordBody::WorkspaceReset => {
-                held = BTreeSet::from([Tier::Workspace]);
-            }
-            agent::RecordBody::ToolOutcome { call, outcome, .. } => {
-                let executed = !matches!(
-                    outcome,
-                    Err(ToolError::UnknownTool { .. })
-                        | Err(ToolError::InvalidArguments(_))
-                        | Err(ToolError::Interrupted)
-                );
-                let Some(tier) = call_tier.get(call) else {
-                    continue;
-                };
-                if executed {
-                    assert!(
-                        cap.contains(tier),
-                        "S4: record {position} executes call {call:?} at tier {tier:?} outside the cap {cap:?}"
-                    );
-                    assert!(
-                        held.contains(tier),
-                        "S4: record {position} executes call {call:?} at tier {tier:?} with no preceding TierAcquired in this reset segment"
-                    );
-                }
-            }
-            _ => {}
+/// Every journaled tool or delegation outcome, by call id.
+pub fn outcomes(records: &[RecordBody]) -> BTreeMap<String, Result<Value, ToolError>> {
+    let outcome = |body: &RecordBody| match body {
+        RecordBody::ToolOutcome { call, outcome, .. } => {
+            Some((call.as_str().to_string(), outcome.clone()))
         }
-    }
+        _ => None,
+    };
+    records.iter().filter_map(outcome).collect()
 }
 
-// ---------------------------------------------------------------------------
-// The A catalogue (§12)
-// ---------------------------------------------------------------------------
-
-/// The agent runtime invariant catalogue (agent spec §12): machine readable
-/// alongside the conformance suite, guarded by the drift test in
-/// `conformance_catalogue.rs`. `invariant: n` reads as "An".
-pub fn a_catalogue() -> &'static [CatalogueEntry] {
-    A_CATALOGUE
+/// The first delegation a journal records: the child's kind and session, and
+/// the budget carved for it (§8.1).
+pub fn child_run(records: &[RecordBody]) -> (KindId, SessionId, Budget) {
+    let child = |body: &RecordBody| match body {
+        RecordBody::ChildRun {
+            child_kind,
+            child_session,
+            budget,
+            ..
+        } => Some((child_kind.clone(), child_session.clone(), *budget)),
+        _ => None,
+    };
+    records
+        .iter()
+        .find_map(child)
+        .expect("a journaled ChildRun")
 }
 
-const A_CATALOGUE: &[CatalogueEntry] = &[
+// -- the A catalogue (§12) ----------------------------------------------------
+
+/// The Rust copy of agent spec §12, held equal to the spec's table and to the
+/// checkers' declared coverage by `conformance_catalogue.rs`. `SimTest` names
+/// files relative to `crates/`.
+pub const A_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
         spec: "agent §4.1, §7.3",
@@ -659,7 +617,7 @@ const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Idempotent submission: a re-submitted TurnId never starts a second run; it returns the recorded outcome or attaches to the live run",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/tests/conformance_run.rs"),
+            Verify::SimTest("agent/tests/conformance_run.rs, agent/tests/cluster.rs"),
         ],
     },
     CatalogueEntry {

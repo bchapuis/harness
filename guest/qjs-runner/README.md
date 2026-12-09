@@ -69,4 +69,4 @@ The artifact may import only:
 
 `agent-sandbox/tests/quickjs.rs` pins this set. A wasi-libc upgrade that
 imports more fails that test rather than silently widening the surface; the
-fix is a deliberate addition to `wasi_stubs` in `compute.rs`.
+fix is a deliberate addition to `wasi` in `compute.rs`.

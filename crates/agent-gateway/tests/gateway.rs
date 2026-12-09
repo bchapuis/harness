@@ -1,10 +1,7 @@
-//! Gateway integration: drive the `axum` router (via `oneshot`, no socket) against
-//! an in-process `LocalSystem` that both *hosts* the Agent + Directory entities and
-//! serves as the gateway's own cluster-client system. This is the single-node
-//! analogue of the production split (nodes host; the gateway is a client over the
-//! same transport): it proves the gateway terminates tenant auth, scopes each
-//! session under its principal, drives a prompt to the entity **directly** (no
-//! control protocol), and isolates tenants; one tenant never sees another's sessions.
+//! The edge's obligations (`docs/edge-spec.md`), driven through the router
+//! with no socket. One `LocalSystem` both hosts the session and directory
+//! entities and serves as the gateway's client system: the single-node
+//! analogue of nodes that host and a gateway that routes.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,13 +11,6 @@ use actor_core::LocalSystem;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
-use axum::body::Body;
-use axum::body::to_bytes;
-use axum::http::Request;
-use axum::http::StatusCode;
-use entity::Entities;
-use entity::EntityConfig;
-use entity::EntityExt;
 use agent::Budget;
 use agent::Harness;
 use agent::Kind;
@@ -36,21 +26,27 @@ use agent::SandboxProfile;
 use agent::SandboxProvider;
 use agent::SessionId;
 use agent::Usage;
+use agent_gateway::Gateway;
+use agent_gateway::Limits;
 use agent_gateway::auth::InsecureTokens;
+use axum::body::Body;
+use axum::body::to_bytes;
+use axum::http::Request;
+use entity::Entities;
+use entity::EntityConfig;
+use entity::EntityExt;
 use serde_json::Value;
+use serde_json::json;
 use tenancy::Directory;
 use tower::ServiceExt;
 
 type Sys = LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
 
-/// A model that immediately ends the run with a final message, no tool calls, so
-/// the sandbox is never opened.
+/// Ends every run with one final message and no tool call, so the sandbox is
+/// never opened.
 struct DoneModel;
 impl Model for DoneModel {
-    fn complete(
-        &self,
-        _req: ModelRequest,
-    ) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
+    fn complete(&self, _: ModelRequest) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
         Box::pin(async {
             Ok(ModelResponse {
                 content: "done".to_string(),
@@ -64,451 +60,289 @@ impl Model for DoneModel {
     }
 }
 
-/// A sandbox provider that is never reached (the model calls no tools).
 struct NoSandbox;
 impl SandboxProvider for NoSandbox {
     fn open(
         &self,
-        _session: &SessionId,
-        _profile: &SandboxProfile,
-        _workspace: &std::path::Path,
+        _: &SessionId,
+        _: &SandboxProfile,
+        _: &std::path::Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
-        Box::pin(async { unreachable!("no sandboxed tool is called in this test") })
+        Box::pin(async { unreachable!("the model calls no tool") })
     }
 }
 
-/// The hosting kinds: the `assistant`/`worker` names and default (4) shards the
-/// client roster below addresses, each carrying model params so the agent loop
-/// runs.
-fn host_kinds() -> Kinds {
-    let params = ModelParams {
-        model: "test-model".to_string(),
-        max_tokens: 64,
-    };
-    let build = |prompt: &str| {
-        Kind::new(prompt)
-            .model(params.clone())
-            .entity(EntityConfig::default())
+/// A gateway over a system hosting two kinds and the directory. `worker`
+/// snapshots every six records, so four turns compact its journal.
+async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
+    let kind = |entity: EntityConfig| {
+        Kind::new("a prompt")
+            .model(ModelParams {
+                model: "test-model".to_string(),
+                max_tokens: 64,
+            })
+            .entity(entity)
             .budget(Budget::new(1_000_000, 100))
     };
-    Kinds::new()
-        .register("assistant", build("assistant"))
-        // `worker` snapshots aggressively, so the records test below crosses
-        // the compaction trigger (storage §9) in a handful of turns. The
-        // config is host-side policy: the client-side registry needs no match.
+    let kinds = Kinds::new()
+        .register("assistant", kind(EntityConfig::default()))
         .register(
             "worker",
-            build("worker").entity(EntityConfig {
+            kind(EntityConfig {
                 snapshot_every: 6,
                 ..EntityConfig::default()
             }),
-        )
-}
-
-/// Stand up one LocalSystem hosting the entities, then build the gateway as a client
-/// over the same system.
-async fn gateway() -> Arc<agent_gateway::Gateway<Sys>> {
+        );
     let system = LocalSystem::new(TokioClock, OsEntropy, TokioSpawner::current());
-    // Host the Agent kinds and the tenancy Directory on this system.
     let _hosted = Harness::cluster(
         system.clone(),
-        &host_kinds(),
+        &kinds,
         Arc::new(DoneModel),
         Arc::new(NoSandbox),
     );
     let _directory: Entities<Directory<Sys>> = system.entities(EntityConfig::default());
-    // The gateway joins as a client over the same system. On a single LocalSystem
-    // the host gateways are in the receptionist immediately, so discovery returns
-    // at once.
-    agent_gateway::connect(
-        system,
-        &["assistant".to_string(), "worker".to_string()],
-        Arc::new(InsecureTokens),
-        agent_gateway::Limits::default(),
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("the client discovers the host gateways on the same system")
+    let kinds = ["assistant".to_string(), "worker".to_string()];
+    agent_gateway::connect(system, &kinds, Arc::new(InsecureTokens), limits)
+        .await
+        .expect("discovery on one system is immediate")
 }
 
-fn prompt_req(token: Option<&str>, session: &str) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri(format!("/v1/assistant/{session}/prompt"))
-        .header("content-type", "application/json");
-    if let Some(token) = token {
-        builder = builder.header("authorization", format!("Bearer {token}"));
-    }
-    builder
-        .body(Body::from(
-            r#"{"turn":"t-1","content":"hi","within_secs":30}"#,
-        ))
-        .unwrap()
-}
+const ALICE: (&str, &str) = ("authorization", "Bearer alice");
+const BOB: (&str, &str) = ("authorization", "Bearer bob");
+const SSE: (&str, &str) = ("accept", "text/event-stream");
 
-/// A streaming prompt request (`Accept: text/event-stream`), which drives the SSE
-/// path: record events plus a terminal `outcome`.
-fn sse_prompt_req(token: &str, session: &str) -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri(format!("/v1/assistant/{session}/prompt"))
-        .header("content-type", "application/json")
-        .header("accept", "text/event-stream")
-        .header("authorization", format!("Bearer {token}"))
-        .body(Body::from(
-            r#"{"turn":"t-1","content":"hi","within_secs":30}"#,
-        ))
-        .unwrap()
-}
-
-fn list_req(token: &str) -> Request<Body> {
-    Request::builder()
-        .method("GET")
-        .uri("/v1/sessions?kind=assistant")
-        .header("authorization", format!("Bearer {token}"))
-        .body(Body::empty())
-        .unwrap()
-}
-
-fn get_req(uri: &str) -> Request<Body> {
-    Request::builder()
-        .method("GET")
+/// One request through the router: the status, the `WWW-Authenticate` header,
+/// and the whole body, which a stream must end within ten seconds.
+async fn send(
+    gw: &Arc<Gateway<Sys>>,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, Option<String>, String) {
+    let mut request = Request::builder()
+        .method(method)
         .uri(uri)
-        .body(Body::empty())
-        .unwrap()
-}
-
-async fn body_text(resp: axum::response::Response) -> String {
-    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-async fn body_json(resp: axum::response::Response) -> Value {
-    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-#[tokio::test]
-async fn prompt_runs_the_entity_and_isolates_tenants() {
-    let gw = gateway().await;
-
-    // Alice prompts a session; the gateway scopes it, runs the entity to its
-    // terminal outcome, and records ownership.
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(prompt_req(Some("alice"), "demo"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let outcome = body_json(resp).await;
-    assert!(outcome.get("outcome").is_some(), "{outcome}");
-
-    // Alice sees her session in the listing.
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(list_req("alice"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let listing = body_json(resp).await;
-    let sessions = listing["sessions"].as_array().expect("sessions array");
-    assert!(
-        sessions.iter().any(|s| s["session"] == "demo"),
-        "alice should see her own session: {listing}"
-    );
-
-    // Bob, a different tenant, sees none of alice's sessions: the principal scope
-    // keeps her entities unreachable.
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(list_req("bob"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let listing = body_json(resp).await;
-    assert_eq!(
-        listing["sessions"]
-            .as_array()
-            .expect("sessions array")
-            .len(),
-        0,
-        "bob must not see alice's sessions: {listing}"
-    );
-}
-
-/// `GET /records` surfaces the journal's compaction base (§10.2): once a
-/// session's snapshot has subsumed its oldest records, the page reports
-/// `base > 0` beside the surviving records, so a client reading from 0 learns
-/// its history starts truncated instead of mistaking the short page for the
-/// whole transcript.
-#[tokio::test]
-async fn records_reports_the_compaction_base() {
-    let gw = gateway().await;
-
-    // Four turns against the compacting `worker` kind cross its snapshot
-    // trigger (`snapshot_every: 6` in `host_kinds`) mid-history.
-    for turn in ["t-1", "t-2", "t-3", "t-4"] {
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/worker/demo/prompt")
-            .header("content-type", "application/json")
-            .header("authorization", "Bearer alice")
-            .body(Body::from(format!(
-                r#"{{"turn":"{turn}","content":"hi","within_secs":30}}"#
-            )))
-            .unwrap();
-        let resp = agent_gateway::http::router(gw.clone())
-            .oneshot(req)
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
     }
-
-    let req = Request::builder()
-        .method("GET")
-        .uri("/v1/worker/demo/records?from=0")
-        .header("authorization", "Bearer alice")
-        .body(Body::empty())
-        .unwrap();
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(req)
+    let request = request.body(Body::from(body.to_string())).unwrap();
+    let response = agent_gateway::router(gw.clone())
+        .oneshot(request)
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    let base = body["base"].as_u64().expect("the page carries the base");
-    assert!(base > 0, "compaction ran and the page reports it: {body}");
-    let records = body["records"].as_array().expect("records array");
-    assert!(
-        !records.is_empty(),
-        "the post-snapshot suffix is still readable: {body}"
-    );
-    let first_seq = records[0][0].as_u64().expect("a [seq, record] tuple");
-    assert!(
-        first_seq > base,
-        "every record served lies above the base: {body}"
-    );
+    let status = response.status().as_u16();
+    let challenge = response
+        .headers()
+        .get("www-authenticate")
+        .map(|v| v.to_str().unwrap().to_string());
+    let body = to_bytes(response.into_body(), usize::MAX);
+    let body = tokio::time::timeout(Duration::from_secs(10), body)
+        .await
+        .expect("the response ends")
+        .unwrap();
+    (status, challenge, String::from_utf8(body.to_vec()).unwrap())
 }
 
+/// Submit turn `t-1` of the `assistant` session `session` with `content`.
+async fn prompt(
+    gw: &Arc<Gateway<Sys>>,
+    session: &str,
+    headers: &[(&str, &str)],
+    content: &str,
+) -> (u16, String) {
+    let uri = format!("/v1/assistant/{session}/prompt");
+    let body = json!({ "turn": "t-1", "content": content, "within_secs": 30 }).to_string();
+    let (status, _, body) = send(gw, "POST", &uri, headers, &body).await;
+    (status, body)
+}
+
+async fn get(gw: &Arc<Gateway<Sys>>, uri: &str, headers: &[(&str, &str)]) -> Value {
+    let (status, _, body) = send(gw, "GET", uri, headers, "").await;
+    assert_eq!(status, 200, "{uri}: {body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn code(body: &str) -> Value {
+    serde_json::from_str::<Value>(body).unwrap()["error"]["code"].take()
+}
+
+/// Edge §4.3, §4.7, §4.8: a prompt runs under the scoped key and records its
+/// root session, and another principal reaches neither.
 #[tokio::test]
-async fn a_missing_token_is_unauthorized() {
-    let gw = gateway().await;
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(prompt_req(None, "demo"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    // A `401` carries the `WWW-Authenticate: Bearer` challenge and the structured
-    // error envelope (a stable machine `code`, not a `Debug` string).
+async fn a_prompt_runs_its_session_under_its_principal() {
+    let gw = gateway(Limits::default()).await;
+    let (status, body) = prompt(&gw, "demo", &[ALICE], "hi").await;
+    assert_eq!(status, 200, "{body}");
+    let outcome: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(outcome["outcome"]["Ok"]["content"], "done", "{body}");
+
+    let listing = get(&gw, "/v1/sessions?kind=assistant", &[ALICE]).await;
     assert_eq!(
-        resp.headers()
-            .get("www-authenticate")
-            .and_then(|v| v.to_str().ok()),
-        Some("Bearer")
+        listing,
+        json!({ "sessions": [{ "session": "demo", "label": "demo" }] })
     );
-    let body = body_json(resp).await;
-    assert_eq!(body["error"]["code"], "unauthorized", "{body}");
-    assert!(body["error"]["message"].as_str().is_some(), "{body}");
+    let listing = get(&gw, "/v1/sessions?kind=assistant", &[BOB]).await;
+    assert_eq!(listing, json!({ "sessions": [] }));
+    let theirs = get(&gw, "/v1/assistant/demo/records", &[BOB]).await;
+    assert_eq!(theirs, json!({ "records": [], "base": 0 }));
+
+    // A turn id reused for other content is the client's permanent mistake:
+    // a `409`, never a retryable status.
+    let (status, body) = prompt(&gw, "demo", &[ALICE], "something else").await;
+    assert_eq!((status, code(&body)), (409, json!("turn_conflict")));
+}
+
+/// Edge §3.1, §4.2: no route under `/v1` answers without a verified token.
+#[tokio::test]
+async fn every_v1_route_requires_a_token() {
+    let gw = gateway(Limits::default()).await;
+    let routes = [
+        ("POST", "/v1/assistant/demo/prompt"),
+        ("GET", "/v1/assistant/demo/records"),
+        ("GET", "/v1/assistant/demo/stream?turn=t-1"),
+        ("POST", "/v1/assistant/demo/cancel?turn=t-1"),
+        ("GET", "/v1/sessions?kind=assistant"),
+    ];
+    let rejected = ("authorization", "Bearer not/a/principal");
+    for (method, uri) in routes {
+        for headers in [&[][..], &[rejected]] {
+            let body = r#"{"turn":"t-1","content":"hi"}"#;
+            let (status, challenge, body) = send(&gw, method, uri, headers, body).await;
+            assert_eq!(status, 401, "{method} {uri}: {body}");
+            assert_eq!(challenge.as_deref(), Some("Bearer"), "{method} {uri}");
+            assert_eq!(code(&body), "unauthorized", "{method} {uri}");
+        }
+    }
+    let listing = get(&gw, "/v1/sessions?kind=assistant", &[ALICE]).await;
+    assert_eq!(
+        listing,
+        json!({ "sessions": [] }),
+        "a refusal has no effect"
+    );
+}
+
+/// Edge §4.1, §4.3: an unknown kind, a malformed session id, and a malformed
+/// body each fail in the envelope before anything is recorded.
+#[tokio::test]
+async fn a_malformed_or_unknown_request_records_nothing() {
+    let gw = gateway(Limits::default()).await;
+    let prompt = r#"{"turn":"t-1","content":"hi"}"#;
+    for (uri, body, status, expected) in [
+        ("/v1/nope/demo/prompt", prompt, 404, "unknown_kind"),
+        ("/v1/assistant/a%2Fb/prompt", prompt, 400, "bad_request"),
+        (
+            "/v1/assistant/demo/prompt",
+            r#"{"turn":"t-1""#,
+            400,
+            "bad_request",
+        ),
+    ] {
+        let (got, _, body) = send(&gw, "POST", uri, &[ALICE], body).await;
+        assert_eq!((got, code(&body)), (status, json!(expected)), "{uri}");
+    }
+    let listing = get(&gw, "/v1/sessions?kind=assistant", &[ALICE]).await;
+    assert_eq!(listing, json!({ "sessions": [] }));
+}
+
+/// Edge §4.5: a requested wait is clamped to the ceiling, and the body is
+/// bounded.
+#[tokio::test]
+async fn the_limits_bound_the_wait_and_the_body() {
+    let gw = gateway(Limits {
+        max_within_secs: 0,
+        max_body_bytes: 64,
+    })
+    .await;
+    let (status, body) = prompt(&gw, "demo", &[ALICE], "hi").await;
+    assert_eq!((status, code(&body)), (504, json!("timeout")));
+    let (status, body) = prompt(&gw, "demo", &[ALICE], &"x".repeat(64)).await;
+    assert_eq!((status, code(&body)), (400, json!("bad_request")));
 }
 
 #[tokio::test]
-async fn a_malformed_body_is_a_structured_bad_request() {
-    let gw = gateway().await;
-    let req = Request::builder()
-        .method("POST")
-        .uri("/v1/assistant/demo/prompt")
-        .header("content-type", "application/json")
-        .header("authorization", "Bearer alice")
-        .body(Body::from(r#"{"turn":"t-1""#)) // truncated JSON
-        .unwrap();
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(req)
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body = body_json(resp).await;
-    assert_eq!(body["error"]["code"], "bad_request", "{body}");
+async fn readiness_fails_once_draining_and_liveness_does_not() {
+    let gw = gateway(Limits::default()).await;
+    assert_eq!(send(&gw, "GET", "/readyz", &[], "").await.0, 200);
+    gw.drain();
+    assert_eq!(send(&gw, "GET", "/readyz", &[], "").await.0, 503);
+    assert_eq!(send(&gw, "GET", "/healthz", &[], "").await.0, 200);
 }
 
-/// A turn id reused with different content is the client's permanent mistake
-/// (agent spec §7.2): a structured `409`, never a retryable or upstream status.
+/// Edge §4.6: a streamed prompt ends with `outcome` after the run's records,
+/// with `outcome` alone when the run ended behind the cursor, and with
+/// `error` when its submit is refused.
 #[tokio::test]
-async fn a_reused_turn_id_with_new_content_is_a_conflict() {
-    let gw = gateway().await;
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(prompt_req(Some("alice"), "demo"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+async fn a_streamed_prompt_ends_with_its_outcome_or_its_error() {
+    let gw = gateway(Limits::default()).await;
+    let (status, stream) = prompt(&gw, "demo", &[ALICE, SSE], "hi").await;
+    assert_eq!(status, 200);
+    let records = stream.find("event: records").expect("the run's records");
+    let ended = stream.find("RunEnded").expect("the batch ending the run");
+    let id = stream.find("\nid: ").expect("the batch's sequence number");
+    let outcome = stream.find("event: outcome").expect("the last event");
+    assert!(records < ended && ended < id && id < outcome, "{stream}");
 
-    let req = Request::builder()
-        .method("POST")
-        .uri("/v1/assistant/demo/prompt")
-        .header("content-type", "application/json")
-        .header("authorization", "Bearer alice")
-        .body(Body::from(
-            r#"{"turn":"t-1","content":"something else","within_secs":30}"#,
-        ))
-        .unwrap();
-    let resp = agent_gateway::http::router(gw).oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::CONFLICT);
-    let body = body_json(resp).await;
-    assert_eq!(body["error"]["code"], "turn_conflict", "{body}");
-}
+    // `Last-Event-ID` is the cursor, and `RunEnded` lies behind it.
+    let behind = [ALICE, SSE, ("last-event-id", "1000")];
+    let (_, stream) = prompt(&gw, "demo", &behind, "hi").await;
+    assert!(stream.starts_with("event: outcome"), "{stream}");
+    assert!(stream.contains("done"), "{stream}");
+    assert!(!stream.contains("event: records"), "{stream}");
 
-#[tokio::test]
-async fn health_is_live_and_readiness_reflects_draining() {
-    let gw = gateway().await;
-
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(get_req("/healthz"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(get_req("/readyz"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    // Once draining, readiness fails so a load balancer deregisters the pod.
-    gw.set_ready(false);
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(get_req("/readyz"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-}
-
-#[tokio::test]
-async fn streaming_prompt_carries_seq_ids_and_a_terminal_outcome() {
-    let gw = gateway().await;
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(sse_prompt_req("alice", "streamed"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let stream = body_text(resp).await;
-    // Record events carry an SSE `id:` (the seq) for `Last-Event-ID` resumption,
-    // and the run ends with a terminal `outcome` event.
-    assert!(stream.contains("event: records"), "{stream}");
-    assert!(stream.contains("\nid: "), "{stream}");
-    assert!(stream.contains("event: outcome"), "{stream}");
-}
-
-/// A streaming prompt for `t-1` with `content`, resuming at cursor `from`.
-fn sse_prompt_from(session: &str, content: &str, from: u64) -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri(format!("/v1/assistant/{session}/prompt?from={from}"))
-        .header("content-type", "application/json")
-        .header("accept", "text/event-stream")
-        .header("authorization", "Bearer alice")
-        .body(Body::from(format!(
-            r#"{{"turn":"t-1","content":"{content}","within_secs":30}}"#
-        )))
-        .unwrap()
-}
-
-/// Drain an SSE body, failing instead of hanging if the stream never ends.
-async fn drained(resp: axum::response::Response) -> String {
-    tokio::time::timeout(Duration::from_secs(10), body_text(resp))
-        .await
-        .expect("the stream ends")
-}
-
-/// A streamed prompt whose turn id was used for other content (a `409`) ends
-/// with the conflict even when the original run's `RunEnded` lies behind the
-/// stream's cursor, where the follower will never deliver it (edge §4.6).
-#[tokio::test]
-async fn a_streamed_conflict_past_the_old_run_ends_with_the_conflict() {
-    let gw = gateway().await;
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(prompt_req(Some("alice"), "conflicted"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(sse_prompt_from("conflicted", "something else", 1_000))
-        .await
-        .unwrap();
-    let stream = drained(resp).await;
-    assert!(stream.contains("event: error"), "{stream}");
+    let (_, stream) = prompt(&gw, "demo", &behind, "something else").await;
+    assert!(stream.starts_with("event: error"), "{stream}");
     assert!(stream.contains("turn_conflict"), "{stream}");
     assert!(!stream.contains("event: outcome"), "{stream}");
 }
 
-/// An idempotent re-prompt of a turn that already ended returns its recorded
-/// outcome on the stream, even when its `RunEnded` lies behind the cursor.
+/// Edge §4.6: a follow stream ends after the batch holding its turn's
+/// `RunEnded`, or at once when the turn ended behind the cursor.
 #[tokio::test]
-async fn a_streamed_reprompt_of_an_ended_turn_returns_its_outcome() {
-    let gw = gateway().await;
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(prompt_req(Some("alice"), "replayed"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+async fn a_follow_stream_ends_once_its_turn_has() {
+    let gw = gateway(Limits::default()).await;
+    let (status, _) = prompt(&gw, "demo", &[ALICE], "hi").await;
+    assert_eq!(status, 200);
 
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(sse_prompt_from("replayed", "hi", 1_000))
-        .await
-        .unwrap();
-    let stream = drained(resp).await;
-    assert!(stream.contains("event: outcome"), "{stream}");
-    assert!(stream.contains("done"), "{stream}");
-    assert!(
-        !stream.contains("event: records"),
-        "nothing after the cursor: {stream}"
-    );
-}
-
-/// An observe-only stream of `t-1`, resuming at cursor `from`.
-fn stream_req(session: &str, from: u64) -> Request<Body> {
-    Request::builder()
-        .method("GET")
-        .uri(format!("/v1/assistant/{session}/stream?turn=t-1&from={from}"))
-        .header("accept", "text/event-stream")
-        .header("authorization", "Bearer alice")
-        .body(Body::empty())
-        .unwrap()
-}
-
-/// Watching a turn that ended behind the cursor ends at once: the follower
-/// never replays its `RunEnded`, so waiting for it would never end (edge §4.6).
-#[tokio::test]
-async fn a_stream_of_a_turn_that_ended_before_from_ends_at_once() {
-    let gw = gateway().await;
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(prompt_req(Some("alice"), "watched"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(stream_req("watched", 1_000))
-        .await
-        .unwrap();
-    let stream = drained(resp).await;
-    assert!(stream.contains("event: end"), "{stream}");
-    assert!(!stream.contains("event: records"), "{stream}");
-}
-
-/// Watching from before the run replays its records, then ends after the
-/// `RunEnded` batch.
-#[tokio::test]
-async fn a_stream_from_before_the_run_replays_it_then_ends() {
-    let gw = gateway().await;
-    let resp = agent_gateway::http::router(gw.clone())
-        .oneshot(prompt_req(Some("alice"), "replayed-stream"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let resp = agent_gateway::http::router(gw)
-        .oneshot(stream_req("replayed-stream", 0))
-        .await
-        .unwrap();
-    let stream = drained(resp).await;
+    let (_, _, stream) = send(
+        &gw,
+        "GET",
+        "/v1/assistant/demo/stream?turn=t-1",
+        &[ALICE],
+        "",
+    )
+    .await;
     let ended = stream.find("RunEnded").expect("the run's records replay");
     let end = stream.find("event: end").expect("the stream ends");
-    assert!(ended < end, "`end` follows the `RunEnded` batch: {stream}");
+    assert!(ended < end, "{stream}");
+
+    let uri = "/v1/assistant/demo/stream?turn=t-1&from=1000";
+    let (_, _, stream) = send(&gw, "GET", uri, &[ALICE], "").await;
+    assert!(stream.starts_with("event: end"), "{stream}");
+}
+
+/// Edge §4.6, §5.1: once a snapshot subsumes a session's oldest records, a
+/// page reports the base and a stream says `truncated` before the records
+/// that survive; neither passes the gap off as the whole history.
+#[tokio::test]
+async fn compaction_is_reported_never_skipped_silently() {
+    let gw = gateway(Limits::default()).await;
+    for turn in ["t-1", "t-2", "t-3", "t-4"] {
+        let body = json!({ "turn": turn, "content": "hi" }).to_string();
+        let (status, _, body) = send(&gw, "POST", "/v1/worker/demo/prompt", &[ALICE], &body).await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    let page = get(&gw, "/v1/worker/demo/records?from=0", &[ALICE]).await;
+    let base = page["base"].as_u64().unwrap();
+    assert!(base > 0, "compaction ran: {page}");
+    let first = page["records"][0][0].as_u64().expect("a surviving record");
+    assert!(first > base, "{page}");
+
+    let uri = "/v1/worker/demo/stream?turn=t-4&from=0";
+    let (_, _, stream) = send(&gw, "GET", uri, &[ALICE], "").await;
+    let truncated = format!("event: truncated\ndata: {{\"base\":{base}}}\nid: {base}\n");
+    assert!(stream.starts_with(&truncated), "{stream}");
+    assert!(stream.contains("event: records"), "{stream}");
 }

@@ -106,6 +106,7 @@ This page records where the implementation in this tree stands against the speci
 ## 12. Edge
 
 - **Defect:** a request whose query string fails to parse (no `kind` on the sessions listing, no `turn` on a follow or a cancel, a non-numeric `from` or `limit`) is answered `400` with a plain-text body before its bearer token is checked. An unauthenticated request can therefore draw a `400` instead of the `401` that edge §4.2 requires, and the body is not the error envelope of edge §4.8. Found by reading the gateway's router (its query extractors run before the handler authenticates); no test covers it.
+- **Unregistered stream error:** a streamed prompt whose submit task panics ends with an `error` event whose code, `internal`, edge §5.4 does not register.
 - **Signed tokens:** only a static token-file verifier exists, so every replica needs the whole token map; a stateless signed-token verifier (HMAC or JWT) behind the token-verifier seam (edge §3.2) would remove that, at the cost of a cryptographic dependency.
 - **Per-tenant quotas and session deletion:** a tenant's spend and session count are unbounded, and its sessions outlive its directory index (edge §1.1).
 - **Mutual TLS from configuration:** neither the edge nor the node binary exposes a setting for it, so a deployment whose cluster transport needs it (edge §6) rebuilds.

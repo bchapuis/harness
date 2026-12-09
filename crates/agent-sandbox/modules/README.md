@@ -8,4 +8,4 @@ This directory holds prebuilt `.wasm` guests the provider embeds.
   the runner changes; provenance and the rebuild command are in
   `guest/qjs-runner/README.md`.
 
-The default and `compute` feature sets do not need anything here.
+A build without the `quickjs` feature needs nothing here.

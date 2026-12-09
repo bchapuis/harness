@@ -322,10 +322,6 @@ pub const CRATES: &[CrateSpec] = &[
         cites: &["agent"],
     },
     CrateSpec {
-        name: "agent-openai",
-        cites: &["agent"],
-    },
-    CrateSpec {
         name: "agent-http",
         cites: &["agent"],
     },

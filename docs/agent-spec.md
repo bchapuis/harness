@@ -4,22 +4,16 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 ## 1. Scope
 
-An agent runtime runs compound AI sessions (loops of model calls, tool calls, and delegation) on a shared cluster. Each session is an entity (entity §1) that drives itself as a workflow (workflow §3). The entity owns identity, the journal, the fence, placement, activation, hibernation, and failover (entity §4–§8); the workflow owns deriving, launching, and settling effects (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and the model (§3.1, §3.2), sandbox (§3.3), and client view (§3.4) seams, which models, sandbox providers (sandbox §1), and the HTTP edge (edge §1) build on.
+An agent runtime runs compound AI sessions (loops of model calls, tool calls, and delegation) on a shared cluster. Each session is an entity (entity §1) that drives itself as a workflow (workflow §3): identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8), and deriving, launching, and settling effects the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the client view (§3.4), on which the HTTP edge builds (edge §1).
 
 ### 1.1 Non-goals
 
-- **A model gateway:** no routing, A/B serving, or quota brokering across models.
-- **Prompt management:** prompts and tool descriptions are application data.
-- **Exactly-once tool execution:** a call is at-most-once per attempt (entity §1.1); crash recovery is explicit and per tool (§5.4).
-- **An isolation technology:** the provider chooses process, container, or microVM (sandbox §1.1).
-- **Consensus of its own:** no Raft group, shard, or fence beyond the entity's.
-- **Multi-tenant economics:** a budget bounds a run, not a tenant (§9.1).
-- **Context-window management:** an over-long transcript fails the run (§3.1).
+A model gateway (routing, A/B serving, or quota brokering across models); prompt management; exactly-once tool execution, a call being at-most-once per attempt (entity §1.1) and its crash recovery explicit and per tool (§5.4); an isolation technology (sandbox §1.1); consensus of its own; tenant budgets, a budget bounding a run (§9.1); and context-window management, an over-long transcript failing the run (§3.1).
 
 ### 1.2 Conformance classes
 
 - An **agent runtime**: the runtime's side of §3.1, §3.3, and §3.4, and all of §4–§11. It MUST meet the deterministic profile (actor §11).
-- A **model**: the model's side of §3.1. An adapter shell, protocol, or socket: §3.2.
+- A **model**: the model's side of §3.1. An adapter or a socket: §3.2.
 - A **sandbox provider**: the provider's side of §3.3 (sandbox §3–§6).
 - A **deployment**: §6, plus a conforming model and sandbox provider for every kind a node hosts.
 - A **caller** of the client view: the caller's side of §3.4 and §7.2.
@@ -28,28 +22,23 @@ An agent runtime runs compound AI sessions (loops of model calls, tool calls, an
 
 - **Session:** a durable agent conversation: an entity whose type is its kind's name and whose key is its application-chosen **session id** (entity §5.1). Its **activation** (entity §5.2) holds the fold and the in-flight run.
 - **Record:** one entry of a session's journal (entity §2), of a kind registered in §11.2, stamped with the writing leader's clock reading. Only the session writes its records.
-- **Kind:** a named agent definition: a system prompt, model parameters (a model identifier and a per-call output ceiling), a tool registry, a sandbox profile (§3.3), a default budget, a **delegation allowlist** (the kinds its sessions can delegate to), and its entity type's configuration, all covered by its **kind digest** (§6.1).
-- **Tool registry:** a kind's tool declarations, each a name, description, input schema, tier, orphan policy (`Reexecute` or `Interrupt`, workflow §5.3), and optional timeout.
+- **Kind:** a named agent definition: a system prompt, model parameters (a model identifier and a per-call output ceiling), a **tool registry**, a sandbox profile (§3.3), a default budget, a **delegation allowlist** (the kinds its sessions can delegate to), and its entity type's configuration, all covered by its **kind digest** (§6.1). Each of the registry's tool declarations is a name, description, input schema, tier, orphan policy (`Reexecute` or `Interrupt`, workflow §5.3), and optional timeout.
 - **Turn:** one submitted input (a prompt, or a parent's delegation) with a caller-chosen **turn id**, its idempotency key, and an optional budget. A session's **turn queue** holds its accepted turns that have not started, in acceptance order.
-- **Run:** the loop of model and tool calls a turn triggers, named by the turn id. A **step** is one model call plus the resolution of every call it requested.
+- **Run:** the loop of model and tool calls a turn triggers, named by the turn id. A **step** is one model call plus the resolution of every call it requested. A **run outcome** is a completion (the final assistant message and the run's journaled token spend) or a run error: `RunError::BudgetExhausted`, `RunError::Cancelled`, or `RunError::Model` (carrying a `ModelError`).
 - **Call:** one tool invocation a model response requests: a **call id** unique within its run, a tool name, and a JSON input. Its **outcome** is a JSON value or a `ToolError` (§3.3).
 - **Transcript:** what the model reads, derived from records: started turns, responses, call outcomes, and workspace resets (§3.1).
-- **Run outcome:** a completion (the final assistant message and the run's journaled token spend) or a run error: `RunError::BudgetExhausted`, `RunError::Cancelled`, or `RunError::Model` (carrying a `ModelError`).
-- **Sandbox:** the isolated environment one activation's tools run in, opened from a **sandbox provider** (§3.3).
-- **Workspace:** the session's workspace facet directory (facets §5.1).
+- **Sandbox:** the isolated environment one activation's tools run in, opened from a **sandbox provider** (§3.3) over the **workspace**, the session's workspace facet directory (facets §5.1).
 - **Tier:** a capability set a call requires (sandbox §4.1). A kind's **tier cap** is the set of tiers its sessions can hold; an activation's **held tiers** are those it has acquired.
 - **Budget:** a token limit and a step limit on one run. **Spend**, in tokens and steps, is the run's model-reported usage plus its **carve-outs**, the budgets reserved for its children.
 - **Lineage:** a delegated session's parent session and turn, and the **root** session of its delegation tree.
-- **Reply-to:** an address a caller registers on a turn to receive its run outcome.
-- **Owed cancel:** a cancel a cancelled run still owes a child it started.
+- **Reply-to:** an address a caller registers on a turn to receive its run outcome. An **owed cancel** is a cancel a cancelled run still owes a child it started.
 - **Node view:** one node's view of the session namespace: per kind, the node **hosts** it (runs its sessions with its own model and sandbox provider) or only routes to it; its **directory** is the kinds it hosts or routes (entity §5.3).
-- **Model:** an implementation of the model seam (§3.1).
 
 ## 3. Seams
 
 ### 3.1 The model (`Model`)
 
-A plug point between the run loop, which calls it once per step (§4.2), and a model.
+A plug point the run loop calls once per step (§4.2).
 
 ```rust
 pub trait Model: Send + Sync + 'static {
@@ -76,26 +65,18 @@ A model:
 - MAY retry internally, but MUST NOT retry `ContextOverflow` or `InvalidRequest`, and MUST bound every other retry, so `complete` always resolves in finite logical time.
 - MUST meet the deterministic profile (actor §11).
 
-### 3.2 The HTTP adapter kit (`HttpPost`, `Protocol`)
+### 3.2 The model's socket (`HttpPost`)
 
-Two plug points inside the model seam, the deployment's **socket** and a per-wire-format **protocol**, which the **adapter shell** joins into a model.
+A plug point inside the model seam: a deployment supplies the **socket**, and an **adapter**, a model built on it, encodes each request for its provider, posts it, and classifies the response.
 
 ```rust
 pub trait HttpPost: Send + Sync + 'static {
     async fn post(&self, path: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<HttpResponse, HttpError>;
 }
-
-pub trait Protocol: Send + Sync + 'static {
-    const PATH: &'static str;
-    fn headers(api_key: &str) -> Vec<(String, String)>;
-    fn encode(req: &ModelRequest) -> Value;
-    fn classify(response: &HttpResponse) -> Result<ModelResponse, ModelError>;
-}
 ```
 
 - **Socket:** `post` sends `body` with `headers` to `path` under the socket's base URL and returns the status and body, or an `HttpError` if the exchange did not complete. It MUST resolve every post under its own timeout, and SHOULD NOT retry.
-- **Protocol:** `encode` MUST meet §3.1's transcript obligations, and `classify` maps a completed exchange onto a `ModelResponse` or a `ModelError` as §3.1 requires. A protocol decides no retry.
-- **Adapter shell:** encodes, posts, and classifies, counting an `HttpError` as `Api`. It retries `RateLimited`, `Overloaded`, and `Api` with backoff up to a bound, then returns the last `ModelError`, and meets the model's side of §3.1.
+- **Adapter:** meets the model's side of §3.1, counting an `HttpError` as `Api`. It retries `RateLimited`, `Overloaded`, and `Api` with backoff up to a bound, then returns the last `ModelError`.
 
 ### 3.3 The sandbox (`SandboxProvider`, `Sandbox`)
 
@@ -147,7 +128,7 @@ A boundary between the runtime and its callers: applications, the HTTP edge (edg
 | Tail | a cursor, a limit | a bounded page of committed records, with the compaction base (§10.2) |
 | Follow | a cursor | the committed records after the cursor, or a truncation (§10.2) |
 
-- A session reference addresses one session through its entity reference (entity §3.2). Opening one MUST return the unknown-kind error as a value for a kind the node neither hosts nor routes.
+- Opening a session reference MUST return the unknown-kind error as a value for a kind the node neither hosts nor routes.
 - Prompt submits with a reply-to (§7.2). A lapsed deadline MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §8.2); the run continues.
 - Prompt MUST NOT transparently retry a failed submit (actor §1.1); when its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
 - Outcome yields none while the turn is queued or running or was never accepted. It commits nothing, activates the session, and answers even after compaction removed the turn's `RunEnded`.
@@ -156,7 +137,7 @@ A boundary between the runtime and its callers: applications, the HTTP edge (edg
 
 ### 4.1 A session is an entity
 
-A session is one durable thing, its journal, and two disposable ones, its activation and its sandbox. Its state MUST be a pure, deterministic function of its journal prefix (entity §1, E3); replay is resume. Its fold MUST be pure and deterministic (entity §4.1, E2): every nondeterministic input (a model response, a tool outcome, a clock reading) enters only as a committed record, and the fold MUST NOT let a record's timestamp influence behavior. Single-writer safety is the fence's (storage §6, E1).
+A session's journal is durable; its activation and its sandbox are disposable. Its state MUST be a pure, deterministic function of its journal prefix (entity §1, E3), and its fold MUST be pure and deterministic (entity §4.1, E2): every nondeterministic input (a model response, a tool outcome, a clock reading) enters only as a committed record, and the fold MUST NOT let a record's timestamp influence behavior. Single-writer safety is the fence's (storage §6, E1).
 
 ### 4.2 The run loop
 
@@ -187,11 +168,11 @@ The entity's output gate (entity §6, E5) holds each effect until its record com
 
 ### 4.4 Durability failure pauses the run
 
-A shard without a quorum answers unavailable (storage §3.1, §11): the record does not commit and the activation steps down. The loop MUST NOT proceed past an uncommitted record; since a terminal outcome is itself a record, the run pauses rather than ends. The caller sees the entity's unavailable error or a lapsed deadline; the run resumes from its last committed record once the shard recovers and a message reaches the session (§7.3; entity §1.1, E11).
+A shard without a quorum answers unavailable (storage §3.1, §11): the record does not commit and the activation steps down. The loop MUST NOT proceed past an uncommitted record; a terminal outcome being itself a record, the run pauses and does not end. The caller sees the entity's unavailable error or a lapsed deadline, and the run resumes from its last committed record once the shard recovers and a message reaches the session (§7.3; entity §1.1, E11).
 
 ### 4.5 The session as a workflow
 
-A session implements the entity seam (entity §3.1), with the workspace as its facet (facets §5.1), and the workflow seam (workflow §3.1). Its desired set (workflow §4) holds every owed cancel and, for a live run, either the current step's model call (absent when the budget forbids one, §9.1) or every journaled call lacking an outcome, each under its orphan policy (§5.4). Launch, orphan resolution, backoff, stragglers, quiescence, and reply-to registration follow the workflow (workflow §9, §4, §5, §7). Its pre-tick gate (workflow §3.3) is the sandbox open (§3.3), tier acquisition (§5.5), and a lost workspace's reset (§5.4).
+A session implements the entity seam (entity §3.1), with the workspace as its facet (facets §5.1), and the workflow seam (workflow §3.1). Its desired set (workflow §4) holds every owed cancel and, for a live run, either the current step's model call (absent when the budget forbids one, §9.1) or every journaled call lacking an outcome, each under its orphan policy (§5.4). Its pre-tick gate (workflow §3.3) is the sandbox open (§3.3), tier acquisition (§5.5), and a lost workspace's reset (§5.4).
 
 ## 5. Tools and the isolation boundary
 
@@ -208,8 +189,6 @@ Every call's id is journaled with its intent; outcomes, orphan resolution, and c
 
 ### 5.3 The workspace and its capture
 
-The sandbox runs over the session's workspace (§3.3; facets §5.1).
-
 - After every sandboxed call, success or failure, the runtime MUST capture the workspace, and the call's file delta MUST commit atomically with its `ToolOutcome` (entity E19). A delegation captures nothing, nor does a call that reported `ToolError::EnvironmentLost`.
 - A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted; a later capture persists every change since the last committed one.
 - The timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled, so that capture can be torn. The journal stays consistent with what the directory held, and a later capture records what the straggler finished.
@@ -219,11 +198,11 @@ The sandbox runs over the session's workspace (§3.3; facets §5.1).
 
 A call journaled without an outcome when an activation begins is orphaned (workflow §5.3). An orphan whose policy is `Reexecute` MUST be re-executed, in a fresh sandbox if need be; one whose policy is `Interrupt` MUST resolve as `ToolError::Interrupted`. The fence guards the transcript, not the world (workflow §4.3): a re-execution can overlap a deposed leader's still-running original while that call lasts. A re-executed `delegate` attaches to the child turn it derived before (§8.1).
 
-The sandbox is not session state: the fold never reads it, and the runtime never reconstructs a lost environment (processes, containers, trees outside the capture, held tiers). Only the workspace's durable subtree (what the facet captures into the journal) and what tools persist themselves outlive it. The runtime MUST NOT leave the model asserting an environment that is gone:
+The sandbox is not session state: the fold never reads it, and the runtime never reconstructs a lost environment (processes, containers, trees outside the capture, held tiers). Only what the facet captures into the journal and what tools persist themselves outlive it. The runtime MUST NOT leave the model asserting an environment that is gone:
 
-- A routine reactivation journals no reset: the durable subtree is rematerialized before the sandbox opens.
+- A routine reactivation journals no reset: the captured workspace is rematerialized before the sandbox opens.
 - An environment lost during an activation, whether the provider reports it (`ToolError::EnvironmentLost`, sandbox §6.2) or the capture finds it (§5.3), goes on the record: the sandbox is released and `WorkspaceReset` journaled before the next model call (§3.3), which presents it (§3.1); the next sandboxed call opens a fresh sandbox.
-- Tier loss follows sandbox §6.1: held tiers restart at `Workspace` (§5.5), and a lost tier fails its calls as `ToolError` outcomes, never silently re-granted.
+- Tier loss follows sandbox §6.1: a lost tier fails its calls as `ToolError` outcomes, never silently re-granted.
 
 ### 5.5 Execution tiers
 
@@ -249,7 +228,7 @@ The runtime's side of the tier model (sandbox §4):
 
 A session MUST be resumable on any node hosting its kind, so every hosting node MUST register every kind, with the same definition. `SessionCreated` pins the session's kind digest, so a reader can tell whether a reconstruction (§10.4) is exact; the digest detects drift and authenticates nothing.
 
-Building a node view MUST fail when a hosted kind's delegation allowlist names a kind outside the directory, and MUST fail when it hosts a kind the node has not registered, so a missing kind surfaces before any run, never mid-run.
+Building a node view MUST fail when a hosted kind's delegation allowlist names a kind outside the directory, and MUST fail when it hosts a kind the node has not registered, so a missing kind surfaces before any run.
 
 ## 7. Sessions across the cluster
 
@@ -257,7 +236,7 @@ A session's cluster life is the entity's lifecycle (entity §8); the runtime add
 
 ### 7.1 Placement, activation, and hibernation
 
-The session activates on its shard leader at the first message, exactly once per node (E6; entity §5). Routing, including retries at a hinted leader, is the entity's (entity §5.4); the turn id makes a retried submit safe (§7.2).
+The session activates on its shard leader at the first message, exactly once per node (E6; entity §5). Routing, including retries at a hinted leader, is the entity's (entity §5.4).
 
 - After an idle interval a session can be hibernated (entity §8), which releases the sandbox (A7).
 - The leader MUST NOT hibernate a session whose run is live, whose turn queue is non-empty, or whose sandbox open is in flight (workflow §8, §7).
@@ -293,11 +272,11 @@ The built-in `delegate` takes a child kind from the parent kind's delegation all
 2. submits the child turn with the carved budget, the parent's lineage, and a reply-to, from the parent's node through its route for the child's kind, then awaits the child's `RunCompleted`, re-submitting periodically, for at most a deployment-chosen floor plus a deployment-chosen allowance per carved step. Past that wait, or after a bounded run of consecutive failures to reach the child, the call resolves as `ToolError::Delegation` and cancels nothing: the child runs on, bounded by its budget;
 3. takes the child's run outcome as the call's outcome; a child's run error or rejection is a `ToolError::Delegation`.
 
-The child is a full session, with its own entity, journal, budget, and shard. A delegation's orphan policy is `Reexecute`: a resumed parent re-submits the journaled child turn, which the child treats as an attach (§7.2), so the outcome arrives whether the child is running or done.
+The child is a full session, with its own entity, journal, budget, and shard. A delegation's orphan policy is `Reexecute`: a resumed parent re-submits the journaled child turn, which the child treats as an attach (§7.2).
 
 ### 8.2 Tree shape and failure
 
-- The tree lives in the journals (`ChildRun`, and `SessionCreated`'s lineage), not in a replicated structure; no transaction spans entities (entity §1.1).
+- The tree lives in the journals (`ChildRun`, and `SessionCreated`'s lineage); no transaction spans entities (entity §1.1).
 - A tree's spend is bounded by the root's budget whatever its shape (§9.1, A3).
 - A child's failure is a tool outcome for the parent's model, never a supervision fault (actor §9).
 
@@ -321,23 +300,23 @@ The child is a full session, with its own entity, journal, budget, and shard. A 
 
 ### 10.1 The journal is the record
 
-The journal is the single source of truth for what a session did; every observation is a read of it. The runtime MUST NOT keep a second durable account of session activity.
+Every observation of what a session did is a read of its journal. The runtime MUST NOT keep a second durable account of session activity.
 
 ### 10.2 Reading a run
 
 Tail is a replication-free read of the leader's journal (entity §7.2). Follow yields the exact committed sequence after a cursor, or a truncation where compaction outran the cursor (entity §7.3).
 
 - A read MUST NOT write, activate a hibernated session, or refresh an active one's idle clock.
-- A page's sequence numbers are journal slots, with the workspace facet's records in the gaps (facets §5.1). Records below the compaction base are subsumed by the snapshot and not served.
+- A page's sequence numbers are journal slots, with the workspace facet's records in the gaps (facets §5.1). Records below the compaction base are not served.
 - Reads are read-your-leader (entity §7.1): a deposed leader not yet fenced can serve a stale page, though writes never fork.
 
 ### 10.3 Tree correlation
 
-Every `SessionCreated` records its root: its own session id if it has no parent, else the parent's root. With the parent links it names one delegation tree across shards and journals without a minted identifier; nothing routes or folds on it.
+Every `SessionCreated` records its root: its own session id if it has no parent, else the parent's root. With the parent links it names one delegation tree across shards and journals; nothing routes or folds on it.
 
 ### 10.4 Reconstruction and metrics
 
-Since requests are deterministic in committed state and the kind (§3.1), any step's exact request is reconstructible from the journal prefix, given the kind whose digest `SessionCreated` pins (§6.2). Aggregate metrics (spend per kind and per tree, run latency, tool failure rates) are RECOMMENDED, derived from records rather than instrumented separately.
+Any step's exact request is reconstructible from the journal prefix (§3.1), given the kind whose digest `SessionCreated` pins (§6.2). Aggregate metrics (spend per kind and per tree, run latency, tool failure rates) are RECOMMENDED, derived from records.
 
 ## 11. Registries
 
@@ -377,7 +356,7 @@ Every node MUST agree on these manifests.
 
 ## 12. Invariants
 
-Only what is specific to the agent: the fence (E1) and the write-ahead obligation (E5) are wholly the entity's.
+Only what is specific to the agent: the fence (E1) and the write-ahead obligation (E5) are wholly the entity's, and the tier invariants the sandbox's (sandbox §7).
 
 | # | Invariant | Defined in | Entity basis |
 |---|---|---|---|
@@ -388,8 +367,6 @@ Only what is specific to the agent: the fence (E1) and the write-ahead obligatio
 | A5 | **Single autonomous activation.** A node never runs two concurrent activations of one session; on a converged cluster at most one is live; an addressed session activates within bounded logical time of a message reaching its shard leader. | §7.1, §7.3 | E6, storage §6 |
 | A6 | **Idempotent submission.** A re-submitted turn id never starts a second run: it registers the caller's reply-to, or delivers the recorded outcome if the run ended, under any duplication or retry. | §7.2 | E1 (one commit) |
 | A7 | **Effect containment.** An activation binds at most one live sandbox and releases it on deactivation; every sandboxed call executes in its issuing activation's sandbox, never another session's; sandbox loss surfaces in the journal (`ToolError` outcomes, `WorkspaceReset`), never as silent corruption. | §3.3, §5.4 | entity §5.2 (where an entity lives) |
-
-The sandbox's tier invariants are their own catalogue (sandbox §7).
 
 ## 13. Security considerations
 

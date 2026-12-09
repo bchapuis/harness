@@ -1,411 +1,217 @@
-//! Budget and delegation conformance (agent spec §8, §9.1; invariant A3):
-//! pre-call enforcement, carve-outs, the compositional tree bound, and child
-//! failure surfacing as a tool outcome; audited against the journals, where
-//! spend is defined (§9.1 item 4).
+//! Budgets and delegation (agent spec §8, §9.1; A3), audited against the
+//! journals, where spend is defined.
 
 mod support;
 
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
-use actor_core::ActorSystem;
 use actor_core::Clock;
-use actor_simulation::SimSystem;
-use actor_simulation::run_seed;
+use actor_simulation::Simulation;
 use agent::Budget;
 use agent::HarnessConfig;
-use agent::Kind;
-use agent::Kinds;
 use agent::ModelError;
-use agent::Record;
+use agent::ModelResponse;
 use agent::RecordBody;
 use agent::RunError;
 use agent::SessionId;
-use agent::Tier;
 use agent::ToolError;
-use agent::Turn;
-use agent::TurnId;
+use serde_json::Value;
 use serde_json::json;
 
-use support::Scenario;
-use support::ScriptedModel;
-use support::ScriptedSandboxes;
-use support::brisk_idle;
-use support::final_message;
-use support::tail_records;
-use support::tool_call;
+use support::*;
 
-async fn flush(system: &SimSystem) {
-    system.clock().sleep(Duration::from_secs(10)).await;
-}
+/// Longer than any wait in these tests.
+const LONG: Duration = Duration::from_secs(100_000);
 
-/// Sum journaled spend from a session's records: own model usage plus `ChildRun`
-/// carve-outs (§9.1).
-fn spend_of(records: &[Record]) -> (u64, u32) {
-    let mut tokens = 0;
-    let mut steps = 0;
-    for record in records {
-        match &record.body {
-            RecordBody::ModelResponse { usage, .. } => {
-                tokens += usage.total();
-                steps += 1;
-            }
-            RecordBody::ChildRun { budget, .. } => {
-                tokens += budget.tokens;
-                steps += budget.steps;
-            }
-            _ => {}
-        }
-    }
-    (tokens, steps)
-}
-
-/// Run a single-session budget scenario and return its journal.
-fn run_single(
-    name: &'static str,
-    kinds: Kinds,
-    model: ScriptedModel,
-    session: &'static str,
-    seed: u64,
-) -> Vec<Record> {
-    let records: Arc<Mutex<Vec<Record>>> = Arc::default();
-    let sink = Arc::clone(&records);
-    let workload = Scenario::new(
-        name,
-        kinds,
-        Arc::new(model),
-        Arc::new(ScriptedSandboxes::echo()),
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("looper", SessionId::new(session)).unwrap();
-                let outcome = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "go"))
-                    .await
-                    .expect("call");
-                assert_eq!(outcome, Err(RunError::BudgetExhausted));
-                *sink.lock().unwrap() = tail_records(&session).await;
-                flush(&system).await;
-            })
-        },
-    )
-    // These tests exercise exhaustion at the exact remainder with tiny budgets;
-    // pin the floor to 0 so the default floor doesn't stop the run first.
-    .with_config(HarnessConfig {
+/// The default tuning without the token floor, which would end a run on a
+/// test-sized budget before the limit under test does (§9.1 item 2).
+fn floorless() -> HarnessConfig {
+    HarnessConfig {
         budget_floor: 0,
         ..HarnessConfig::default()
-    });
-    run_seed(&workload, seed).expect("invariants hold");
-    let records = records.lock().unwrap();
-    records.clone()
+    }
 }
 
+/// A journal's spend in tokens and steps: its model usage plus the budgets it
+/// carved for children (§9.1).
+fn spend(records: &[RecordBody]) -> (u64, u32) {
+    records
+        .iter()
+        .fold((0, 0), |(tokens, steps), body| match body {
+            RecordBody::ModelResponse { usage, .. } => (tokens + usage.total(), steps + 1),
+            RecordBody::ChildRun { budget, .. } => (tokens + budget.tokens, steps + budget.steps),
+            _ => (tokens, steps),
+        })
+}
+
+/// A3, §9.1 item 2: a model that asks for a tool at every step, 130 tokens a
+/// call, is stopped by the step limit, or by the token limit before the call
+/// that would follow it.
 #[test]
-fn an_exhausted_budget_ends_the_run_with_no_further_calls() {
-    // The model loops tool calls forever (a pathological model); only the
-    // budget stops it.
-    let kinds = Kinds::new().register(
-        "looper",
-        Kind::new("loop forever")
-            .tool(
-                "shell",
-                "run",
-                &json!({ "type": "object" }),
-                Tier::Workspace,
-            )
-            .budget(Budget::new(100_000, 3))
-            .entity(brisk_idle()),
-    );
-    let model = ScriptedModel::new(|req| {
-        let step = req
-            .transcript
-            .iter()
-            .filter(|e| matches!(e, agent::Entry::Assistant { .. }))
-            .count();
-        Ok(tool_call(
-            &format!("c{step}"),
-            "shell",
-            json!({ "n": step }),
-        ))
-    });
-    let records = run_single("budget-exhaustion", kinds, model, "s-loop", 23);
-
-    let (_, steps) = spend_of(&records);
-    assert_eq!(steps, 3, "exactly the budgeted steps were issued (A3)");
-    assert!(matches!(
-        records.last().expect("records").body,
-        RecordBody::RunEnded {
-            outcome: Err(RunError::BudgetExhausted),
-            ..
-        }
-    ));
+fn a_run_issues_no_model_call_at_its_step_or_token_limit() {
+    for (seed, budget, spent) in [
+        (23, Budget::new(100_000, 3), (390, 3)),
+        (29, Budget::new(250, 100), (260, 2)),
+    ] {
+        let records = scenario(seed, move |system| async move {
+            let model = ScriptedModel::new(|req| {
+                Ok(tool_call(&format!("c{}", step(req)), "shell", json!({})))
+            });
+            let kinds = solo(worker().budget(budget));
+            let sandboxes = ScriptedSandboxes::echo();
+            let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
+            let session = harness.session("worker", SessionId::new("s")).unwrap();
+            let outcome = session.prompt(turn("t-1", "go")).await.unwrap();
+            assert_eq!(outcome, Err(RunError::BudgetExhausted));
+            journal(&session).await
+        });
+        assert_eq!(spend(&records), spent, "{budget:?}");
+        assert_eq!(ended(&records), Some(&Err(RunError::BudgetExhausted)));
+    }
 }
 
-#[test]
-fn token_exhaustion_is_enforced_before_the_call() {
-    // Each step reports 130 tokens against a 250-token budget: the third call is
-    // never issued (§9.1 item 2).
-    let kinds = Kinds::new().register(
-        "looper",
-        Kind::new("loop forever")
-            .tool(
-                "shell",
-                "run",
-                &json!({ "type": "object" }),
-                Tier::Workspace,
-            )
-            .budget(Budget::new(250, 100))
-            .entity(brisk_idle()),
-    );
-    let model = ScriptedModel::new(|req| {
-        let step = req
-            .transcript
-            .iter()
-            .filter(|e| matches!(e, agent::Entry::Assistant { .. }))
-            .count();
-        Ok(tool_call(&format!("c{step}"), "shell", json!({})))
-    });
-    let records = run_single("token-exhaustion", kinds, model, "s-tok", 29);
-
-    let (tokens, steps) = spend_of(&records);
-    assert_eq!(steps, 2, "the third call was never issued (§9.1 item 2)");
-    // Overshoot is bounded by one call (§9.1 item 2): 130 over at worst.
-    assert!(
-        tokens <= 250 + 130,
-        "journaled spend {tokens} within the bound"
-    );
-}
-
-/// Parent/child kinds for the delegation tests.
-fn tree_kinds() -> Kinds {
-    Kinds::new()
-        .register(
-            "parent",
-            Kind::new("parent agent")
-                .delegates_to(&["child"])
-                .budget(Budget::new(10_000, 10))
-                .entity(brisk_idle()),
-        )
-        .register(
-            "child",
-            Kind::new("child agent")
-                .budget(Budget::new(2_000, 4))
-                .entity(brisk_idle()),
-        )
-}
-
-fn tree_model(child_fails: bool) -> ScriptedModel {
-    ScriptedModel::new(move |req| {
-        if req.system_prompt == "child agent" {
-            if child_fails {
-                return Err(ModelError::Api("child model down".to_string()));
-            }
-            return Ok(final_message("child-answer"));
-        }
-        let step = req
-            .transcript
-            .iter()
-            .filter(|e| matches!(e, agent::Entry::Assistant { .. }))
-            .count();
-        if step == 0 {
-            Ok(tool_call(
-                "d1",
-                "delegate",
-                json!({ "kind": "child", "prompt": "sub-task", "budget": { "tokens": 500, "steps": 3 } }),
-            ))
-        } else {
-            Ok(final_message("parent-answer"))
-        }
+/// One parent run that delegates a 500-token, 3-step carve to a child that
+/// answers `child`. Returns the parent's journal and the child's.
+fn run_tree(
+    seed: u64,
+    child: Result<ModelResponse, ModelError>,
+) -> (Vec<RecordBody>, Vec<RecordBody>) {
+    scenario(seed, |system| async move {
+        let budget = json!({ "tokens": 500, "steps": 3 });
+        let carve = json!({ "kind": "child", "prompt": "sub-task", "budget": budget });
+        let model = tree_model(vec![carve], child);
+        let kinds = tree_kinds(|| idle(BRISK));
+        let sandboxes = ScriptedSandboxes::echo();
+        let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
+        let session = harness.session("parent", SessionId::new("root")).unwrap();
+        // §8.2: whatever the child does, the parent's run completes.
+        let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        assert_eq!(outcome.text(), "parent-answer");
+        let parent = journal(&session).await;
+        let (kind, id, _) = child_run(&parent);
+        let child = journal(&harness.session(kind.as_str(), id).unwrap()).await;
+        (parent, child)
     })
 }
 
-/// Run a delegation tree and return (parent records, child records).
-fn run_tree(
-    name: &'static str,
-    model: ScriptedModel,
-    root: &'static str,
+/// §8.1, §9.1 item 3, §10.3: the delegation is journaled with its carve, the
+/// child is a session of its own that records its lineage and takes the carve
+/// as its budget, and each level's spend plus carve-outs stays in budget (A3).
+#[test]
+fn a_delegation_is_a_session_of_its_own_under_a_carved_budget() {
+    let (parent, child) = run_tree(31, Ok(final_message("child-answer")));
+    let root = SessionId::new("root");
+
+    let (_, _, carved) = child_run(&parent);
+    assert_eq!(carved, Budget::new(500, 3));
+    assert_eq!(outcomes(&parent)["d1"], Ok(json!("child-answer")));
+
+    let RecordBody::SessionCreated {
+        parent: Some(lineage),
+        root: tree,
+        ..
+    } = &child[0]
+    else {
+        panic!("the child's first record: {:?}", child[0]);
+    };
+    assert_eq!((&lineage.session, tree), (&root, &root));
+    let takes_the_carve = |body: &RecordBody| match body {
+        RecordBody::TurnSubmitted {
+            budget, explicit, ..
+        } => *explicit && *budget == carved,
+        _ => false,
+    };
+    assert!(child.iter().any(takes_the_carve));
+
+    let within = |records: &[RecordBody], budget: Budget| {
+        let (tokens, steps) = spend(records);
+        tokens <= budget.tokens && steps <= budget.steps
+    };
+    assert!(within(&parent, Budget::new(100_000, 10)));
+    assert!(within(&child, carved));
+}
+
+/// §8.2: a child's run error is the delegation's outcome, for the parent's
+/// model to read.
+#[test]
+fn a_failing_child_is_a_tool_outcome_for_the_parent() {
+    let down = ModelError::Api("child model down".to_string());
+    let (parent, _) = run_tree(37, Err(down));
+    let outcome = &outcomes(&parent)["d1"];
+    assert!(
+        matches!(outcome, Err(ToolError::Delegation(_))),
+        "{outcome:?}"
+    );
+}
+
+/// One parent run delegating to a child whose every model call takes
+/// `child_takes`, the parent waiting `floor + per_step × carved steps` for
+/// each (§8.1 step 2). Returns the delegations' outcomes, and how many actors
+/// are alive once the run has settled, while a child that outlasted its wait
+/// is still inside its call.
+fn delegate_to_a_slow_child(
     seed: u64,
-) -> (Vec<Record>, Vec<Record>) {
-    let out: Arc<Mutex<(Vec<Record>, Vec<Record>)>> = Arc::default();
-    let sink = Arc::clone(&out);
-    let workload = Scenario::new(
-        name,
-        tree_kinds(),
-        Arc::new(model),
-        Arc::new(ScriptedSandboxes::echo()),
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("parent", SessionId::new(root)).unwrap();
-                let outcome = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "do the task"))
-                    .await
-                    .expect("call")
-                    .expect("the parent's run never fails because a child did (§8.2)");
-                assert_eq!(outcome.text(), "parent-answer");
-                let parent = tail_records(&session).await;
-                let child = match parent.iter().find_map(|r| match &r.body {
-                    RecordBody::ChildRun {
-                        child_kind,
-                        child_session,
-                        ..
-                    } => Some((child_kind.clone(), child_session.clone())),
-                    _ => None,
-                }) {
-                    Some((kind, id)) => {
-                        tail_records(&harness.session(kind.as_str(), id).unwrap()).await
-                    }
-                    None => Vec::new(),
-                };
-                *sink.lock().unwrap() = (parent, child);
-                flush(&system).await;
-            })
-        },
-    )
-    // Small carved child budgets (500 tokens) test the carve mechanics, not the
-    // floor; pin it to 0 so the default floor doesn't stop the child first.
-    .with_config(HarnessConfig {
-        budget_floor: 0,
-        ..HarnessConfig::default()
+    delegations: Vec<Value>,
+    child_takes: Duration,
+    (floor, per_step): (Duration, Duration),
+) -> (Vec<Result<Value, ToolError>>, usize) {
+    let sim = Simulation::new(seed);
+    let (system, recorder) = node(&sim);
+    let answer = Ok(final_message("child-answer"));
+    let model = tree_model(delegations, answer).slow_for(CHILD_PROMPT, sim.clock(), child_takes);
+    let config = HarnessConfig {
+        child_wait_floor: floor,
+        child_wait_per_step: per_step,
+        ..floorless()
+    };
+    let kinds = tree_kinds(|| idle(CALM));
+    let harness = harness_with(&system, &kinds, config, model, ScriptedSandboxes::echo());
+    let (clock, stream) = (sim.clock(), recorder.clone());
+    let out = sim.block_on(async move {
+        let session = harness.session("parent", SessionId::new("root")).unwrap();
+        let run = session.prompt_within(turn("t-1", "go"), LONG).await;
+        // §8.2: a delegation that gives up does not fail the parent's run.
+        assert_eq!(run.unwrap().unwrap().text(), "parent-answer");
+        let outcomes = outcomes(&journal(&session).await);
+        clock.sleep(SETTLE).await;
+        let alive = live_actors(&stream.events()).len();
+        (outcomes.into_values().collect(), alive)
     });
-    run_seed(&workload, seed).expect("invariants hold");
-    let guard = out.lock().unwrap();
-    (guard.0.clone(), guard.1.clone())
+    check(recorder.events());
+    out
 }
 
+fn carve(steps: u32) -> Value {
+    json!({ "kind": "child", "prompt": "sub-task", "budget": { "tokens": 500, "steps": steps } })
+}
+
+/// §8.1 step 2: the wait is a function of the carve. Against a child that
+/// takes 700 s, a 3-step carve waits 60 + 3 × 300 s and collects the answer; a
+/// 1-step carve waits 60 + 300 s and resolves as a failure.
 #[test]
-fn a_delegation_is_a_full_session_with_a_carved_budget() {
-    let (parent, child) = run_tree("delegation-tree", tree_model(false), "root-1", 31);
-    let root = SessionId::new("root-1");
-
-    // The parent journaled the delegation's intent with the carved budget (§8.1
-    // step 1), then the child's completion as the tool outcome.
-    let (child_session, carved) = parent
-        .iter()
-        .find_map(|r| match &r.body {
-            RecordBody::ChildRun {
-                child_session,
-                budget,
-                ..
-            } => Some((child_session.clone(), *budget)),
-            _ => None,
-        })
-        .expect("a journaled ChildRun");
-    assert_eq!(carved, Budget::new(500, 3), "the requested slice (§9.1)");
-    let child_outcome = parent.iter().find_map(|r| match &r.body {
-        RecordBody::ToolOutcome { outcome: Ok(v), .. } => Some(v.clone()),
-        _ => None,
-    });
-    assert_eq!(
-        child_outcome,
-        Some(serde_json::Value::String("child-answer".to_string()))
-    );
-
-    // The child is a full session (§8.1): its lineage and root are recorded (§10.3).
-    let (parent_lineage, child_root) = child
-        .iter()
-        .find_map(|r| match &r.body {
-            RecordBody::SessionCreated { parent, root, .. } => Some((parent.clone(), root.clone())),
-            _ => None,
-        })
-        .expect("child SessionCreated");
-    assert_eq!(parent_lineage.expect("lineage").session, root);
-    assert_eq!(child_root, root, "the root names the tree (§10.3)");
+fn the_wait_for_a_child_scales_with_its_carved_steps() {
+    let secs = Duration::from_secs;
+    let wait = (secs(60), secs(300));
+    let (outcomes, _) = delegate_to_a_slow_child(47, vec![carve(3), carve(1)], secs(700), wait);
+    assert_eq!(outcomes[0], Ok(json!("child-answer")));
     assert!(
-        !child.is_empty(),
-        "the child {child_session} has a journal of its own"
-    );
-
-    // The compositional bound (A3): own spend + carve-outs ≤ budget, child within slice.
-    let (parent_tokens, parent_steps) = spend_of(&parent);
-    assert!(parent_tokens <= 10_000 && parent_steps <= 10);
-    let (child_tokens, child_steps) = spend_of(&child);
-    assert!(
-        child_tokens <= 500 && child_steps <= 3,
-        "the child enforces its slice locally (§9.1 item 3)"
+        matches!(outcomes[1], Err(ToolError::Delegation(_))),
+        "{:?}",
+        outcomes[1]
     );
 }
 
+/// §7.2, §8.1: while it waits, the parent re-submits the child turn every
+/// 30 s, each time with a fresh reply-to. Giving up after 2 lapses or after 8
+/// must leave the same actors alive, or each lapse leaks a mailbox subscribed
+/// to the stalled child.
 #[test]
-fn a_failing_child_is_a_tool_outcome_not_a_parent_failure() {
-    let (parent, _child) = run_tree("delegation-failure", tree_model(true), "root-2", 37);
-    // The child's failure reached the parent's transcript as a tool value (§5.2).
-    let failed = parent.iter().any(|r| {
-        matches!(
-            &r.body,
-            RecordBody::ToolOutcome {
-                outcome: Err(ToolError::Delegation(_)),
-                ..
-            }
-        )
-    });
-    assert!(failed, "the child's terminal error is the tool outcome");
-}
-
-#[test]
-fn delegating_outside_the_allowlist_is_synthesized_not_executed() {
-    let model = ScriptedModel::new(|req| {
-        if req.system_prompt == "child agent" {
-            return Ok(final_message("child-answer"));
-        }
-        let step = req
-            .transcript
-            .iter()
-            .filter(|e| matches!(e, agent::Entry::Assistant { .. }))
-            .count();
-        if step == 0 {
-            // "parent" is not in its own allowlist: a locked-down kind cannot
-            // escalate (§8.1).
-            Ok(tool_call(
-                "d1",
-                "delegate",
-                json!({ "kind": "parent", "prompt": "escalate" }),
-            ))
-        } else {
-            Ok(final_message("recovered"))
-        }
-    });
-    let records: Arc<Mutex<Vec<Record>>> = Arc::default();
-    let sink = Arc::clone(&records);
-    let workload = Scenario::new(
-        "delegation-allowlist",
-        tree_kinds(),
-        Arc::new(model),
-        Arc::new(ScriptedSandboxes::echo()),
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("parent", SessionId::new("root-3")).unwrap();
-                let outcome = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "go"))
-                    .await
-                    .expect("call")
-                    .expect("run");
-                assert_eq!(outcome.text(), "recovered");
-                *sink.lock().unwrap() = tail_records(&session).await;
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 41).expect("invariants hold");
-
-    let records = records.lock().unwrap();
-    assert!(
-        records
-            .iter()
-            .all(|r| !matches!(r.body, RecordBody::ChildRun { .. })),
-        "no child run was journaled"
-    );
-    // The disallowed delegation is a synthesized tool failure, never executed (§5.2).
-    assert!(
-        records.iter().any(|r| matches!(
-            &r.body,
-            RecordBody::ToolOutcome {
-                outcome: Err(ToolError::InvalidArguments(_)),
-                ..
-            }
-        )),
-        "the disallowed delegation is a synthesized InvalidArguments outcome"
-    );
+fn an_abandoned_child_wait_accumulates_no_reply_mailboxes() {
+    let abandoned_after = |lapses: u32| {
+        let wait = (Duration::from_secs(30) * lapses, Duration::ZERO);
+        let (outcomes, alive) = delegate_to_a_slow_child(43, vec![carve(3)], LONG, wait);
+        assert!(matches!(outcomes[0], Err(ToolError::Delegation(_))));
+        alive
+    };
+    assert_eq!(abandoned_after(2), abandoned_after(8));
 }

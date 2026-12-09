@@ -1,158 +1,127 @@
-//! Resume conformance (agent spec §4.1, §7.3; invariant A1): a session
-//! hibernates between turns and rehydrates from the journal on the next contact
-//! (storage §9, entity §8); the resumed journal matches an uninterrupted control run,
-//! record for record; the differential test behind A1. (Mid-run crash/migration
-//! resume of an *orphaned* call, §5.4, is a `Quorum`-tier leadership-move phenomenon,
-//! exercised under the clustered simulation; the `Local` tier is faultless by design.)
+//! A session across hibernation and compaction (agent spec §7.3, §10.2; A1):
+//! what the next message resumes, and what a read serves meanwhile. A crash in
+//! the middle of a step needs a cluster, and is in `cluster.rs`.
 
 mod support;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use actor_core::ActorSystem;
 use actor_core::Clock;
 use actor_core::Event;
-use actor_core::LocalSystemBuilder;
-use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
-use entity::EntityEvent;
-use agent::Budget;
-use agent::Harness;
-use agent::Kind;
-use agent::Kinds;
-use agent::Record;
+use agent::AgentEvent;
+use agent::EntityConfig;
+use agent::Followed;
 use agent::RecordBody;
+use agent::Seq;
 use agent::SessionId;
-use agent::Tier;
-use agent::Turn;
-use agent::TurnId;
-use serde_json::json;
+use agent::TAIL_PAGE;
+use entity::EntityEvent;
 
-use support::CollectingSink;
-use support::ScriptedModel;
-use support::ScriptedSandboxes;
-use support::brisk_idle;
-use support::check_events;
-use support::final_message;
-use support::tail_records;
-use support::tool_call;
+use support::*;
 
-fn worker_kinds() -> Kinds {
-    Kinds::new().register(
-        "worker",
-        Kind::new("worker")
-            .tool(
-                "fetch",
-                "an idempotent read",
-                &json!({ "type": "object" }),
-                Tier::Workspace,
-            )
-            .budget(Budget::new(10_000, 10))
-            .entity(brisk_idle()),
-    )
-}
-
-/// Two turns; each does one tool step then completes. A pure function of the
-/// request, so a replay reproduces it (§3.1): at a turn's start (last entry is
-/// the user prompt) it calls the tool; after the tool result, it completes.
-fn two_turn_model() -> ScriptedModel {
-    ScriptedModel::new(|req| match req.transcript.last() {
-        Some(agent::Entry::ToolResult { .. }) => Ok(final_message("done")),
-        // Empty call id: the agent runtime assigns a deterministic per-step id.
-        _ => Ok(tool_call("", "fetch", json!({}))),
-    })
-}
-
-/// Run two turns on one session, optionally idling between them so the session
-/// hibernates and the second turn rehydrates from the journal (§7.3). Returns
-/// the journal and the observed event stream.
-fn run_two_turns(seed: u64, session: &'static str, hibernate: bool) -> (Vec<Record>, Vec<Event>) {
-    let sim = Simulation::new(seed);
-    let sink = CollectingSink::default();
-    let system: SimSystem = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(sink.clone()))
-        .build();
-    let sandboxes = ScriptedSandboxes::new(|_, _| Ok(json!("fetched")));
-    let harness = Harness::cluster(
-        system.clone(),
-        &worker_kinds(),
-        Arc::new(two_turn_model()),
-        Arc::new(sandboxes),
-    );
-    let clock = system.clock().clone();
+/// Two turns of one tool step each on one session. With `hibernate` the
+/// session idles out between them, and its journal is read while it sleeps.
+/// Returns the journal and the event stream.
+fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
+    let sim = Simulation::new(71);
+    let (system, recorder) = node(&sim);
+    let model = one_call_per_turn();
+    let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+    let (clock, stream) = (sim.clock(), recorder.clone());
     let records = sim.block_on(async move {
-        let s = harness.session("worker", SessionId::new(session)).unwrap();
-        let first = s
-            .prompt(Turn::new(TurnId::new("t-1"), "one"))
-            .await
-            .expect("call")
-            .expect("run");
+        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let first = session.prompt(turn("t-1", "one")).await.unwrap().unwrap();
         assert_eq!(first.text(), "done");
         if hibernate {
-            // Idle past the brisk window so the activation hibernates; the next
-            // turn reactivates and rehydrates from the journal (§7.3).
+            clock.sleep(Duration::from_secs(5)).await;
+            assert_eq!(lifecycle(&stream.events()), (1, 1), "asleep");
+            // §10.2: the sleeping session's journal reads back whole.
+            assert_eq!(
+                shape(&journal(&session).await),
+                [
+                    "created", "turn", "started", "model", "tool", "model", "ended"
+                ],
+            );
             clock.sleep(Duration::from_secs(5)).await;
         }
-        let second = s
-            .prompt(Turn::new(TurnId::new("t-2"), "two"))
-            .await
-            .expect("call")
-            .expect("run");
+        let second = session.prompt(turn("t-2", "two")).await.unwrap().unwrap();
         assert_eq!(second.text(), "done");
-        let records = tail_records(&s).await;
+        let records = journal(&session).await;
         clock.sleep(Duration::from_secs(5)).await;
         records
     });
-    (records, sink.events())
+    (records, recorder.events())
 }
 
+/// How often the session activated and deactivated.
+fn lifecycle(events: &[Event]) -> (usize, usize) {
+    let entity = |e: &Event| e.as_app::<EntityEvent>().cloned();
+    let count = |is: fn(&EntityEvent) -> bool| events.iter().filter_map(entity).filter(is).count();
+    (
+        count(|e| matches!(e, EntityEvent::Activated { .. })),
+        count(|e| matches!(e, EntityEvent::Deactivated { .. })),
+    )
+}
+
+/// A1, §7.3: a session that hibernated between two turns has the journal of
+/// one that never stopped, record for record, with no `WorkspaceReset` for a
+/// routine reactivation (§5.4). §10.2: the read taken while it slept woke
+/// nothing and wrote nothing, so the second turn's activation is the second.
 #[test]
-fn a_hibernated_session_resumes_to_the_control_transcript() {
-    let (resumed, events) = run_two_turns(71, "s-resume", true);
-    let (control, _) = run_two_turns(71, "s-resume", false);
+fn a_hibernated_session_resumes_to_the_journal_of_one_that_never_stopped() {
+    let (resumed, events) = two_turns(true);
+    let (control, _) = two_turns(false);
 
-    // The agent runtime checkers hold over the resumed run's full stream (§12).
-    let violations = check_events(&events);
-    assert!(violations.is_empty(), "checkers: {violations:?}");
-
-    // The session activated more than once: it hibernated and rehydrated (§10).
-    let activations = events
-        .iter()
-        .filter_map(|e| e.as_app::<EntityEvent>())
-        .filter(|e| matches!(e, EntityEvent::Activated { .. }))
-        .count();
-    assert!(
-        activations >= 2,
-        "the session hibernated and reactivated, got {activations} activations"
-    );
-
-    // A resume emits no second RunStarted (§10.1): one per turn, two total.
-    let starts = events
-        .iter()
-        .filter_map(|e| e.as_app::<agent::AgentEvent>())
-        .filter(|e| matches!(e, agent::AgentEvent::RunStarted { .. }))
-        .count();
-    assert_eq!(starts, 2, "one RunStarted per turn, none for the resume");
-
-    // No `WorkspaceReset` on resume: the workspace is the agent's own durable
-    // facet (facets §5.1), rematerialized on reactivation; a routine resume
-    // is never a loss (§5.4). Only a mid-activation `EnvironmentLost` resets.
-    assert!(
-        !resumed
-            .iter()
-            .any(|r| matches!(r.body, RecordBody::WorkspaceReset)),
-        "a routine resume must not surface a workspace reset (§5.4)"
-    );
-
-    // A1 with no exception: the rehydrated journal equals the uninterrupted
-    // control's, record for record. Same session id, so even `SessionCreated`
-    // matches.
-    let bodies =
-        |records: Vec<Record>| -> Vec<RecordBody> { records.into_iter().map(|r| r.body).collect() };
+    check(events.clone());
     assert_eq!(
-        bodies(resumed),
-        bodies(control),
-        "fold-equivalence after resume (A1), no mandated divergence"
+        lifecycle(&events),
+        (2, 2),
+        "one sleep, and no wake by a read"
     );
+    let run_started = |e: &&Event| matches!(e.as_app(), Some(AgentEvent::RunStarted { .. }));
+    assert_eq!(
+        events.iter().filter(run_started).count(),
+        2,
+        "none on resume"
+    );
+    assert_eq!(count(&resumed, "reset"), 0);
+    assert_eq!(resumed, control);
+}
+
+/// §10.2, §3.4: records below the compaction base are not served, and a
+/// reader is told so. A tail from zero reports the base with the records above
+/// it; a follow from zero yields the truncation, then the same records.
+#[test]
+fn a_read_below_the_compaction_base_reports_the_truncation() {
+    let sim = Simulation::new(7);
+    let (system, _) = node(&sim);
+    // Four records a turn: four turns cross the trigger with records to spare.
+    let compacting = EntityConfig {
+        snapshot_every: 6,
+        ..idle(AWAKE)
+    };
+    let kinds = solo(worker().entity(compacting));
+    let model = ScriptedModel::steps(vec![]);
+    let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
+    sim.block_on(async move {
+        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        for id in ["t-1", "t-2", "t-3", "t-4"] {
+            session.prompt(turn(id, "go")).await.unwrap().unwrap();
+        }
+
+        let page = session.tail(Seq::ZERO, TAIL_PAGE).await.unwrap();
+        assert!(page.base > Seq::ZERO, "compaction ran");
+        assert!(!page.events.is_empty(), "a suffix survives it");
+        assert!(page.events.iter().all(|(seq, _)| *seq > page.base));
+
+        let from_base = session.tail(page.base, TAIL_PAGE).await.unwrap();
+        assert!(from_base.base <= page.base, "complete from its cursor");
+        assert_eq!(from_base.events, page.events);
+
+        let mut follower = session.follow(Seq::ZERO);
+        let truncated = Followed::Truncated { base: page.base };
+        assert_eq!(follower.next().await.unwrap(), truncated);
+        assert_eq!(follower.next().await.unwrap(), Followed::Batch(page.events));
+    });
 }

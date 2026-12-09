@@ -1,36 +1,70 @@
-//! Kinds: the agent-type definitions (agent spec §6.2).
-//!
-//! A [`Kind`] is a named agent definition (system prompt, toolset, sandbox
-//! profile, model parameters, default budget, delegation allowlist) plus the
-//! [`EntityConfig`] for the entity type it hosts. Every node MUST register every
-//! kind (§6.2).
-//!
-//! A `KindId` **is** an entity type (§4.1). The agent runtime hosts one `Agent` entity
-//! ([`crate::agent`]) under each kind's name via `entities_named`
-//! ([`crate::client::Harness::builder`]), so each kind is its own entity type
-//! (its own gateway, shard map, namespace, and `EntityConfig`) while sharing
-//! one run loop. A session of a kind is one entity of that type.
+//! Kinds (agent spec §6): the agent definitions a deployment registers,
+//! identically on every node, and their tool registries.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use entity::EntityConfig;
 use serde_json::Value;
+use workflow::OnOrphan;
 
-use crate::budget::Budget;
 use crate::model::ModelParams;
 use crate::sandbox::SandboxProfile;
 use crate::sandbox::Tier;
+use crate::session::Budget;
 use crate::session::KindId;
 use crate::session::content_digest;
-use crate::tool::OnOrphan;
-use crate::tool::ToolDecl;
-use crate::tool::ToolRegistry;
+use crate::session::frame_field;
 
-/// A named agent definition (agent spec §4.1, §6.2): system prompt, toolset,
-/// sandbox profile, model parameters, default budget, delegation allowlist, and
-/// the entity type's [`EntityConfig`]. Every node MUST register every kind.
+/// The built-in delegation tool (§11.3): the one tool that runs in the loop,
+/// not in the sandbox.
+pub const DELEGATE: &str = "delegate";
+
+/// One declared tool (§2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolDecl {
+    pub name: String,
+    pub description: String,
+    /// Shown to the model and never checked by the runtime (§5.2).
+    pub input_schema: Value,
+    pub tier: Tier,
+    /// What resume does with the call when its outcome was never journaled
+    /// (§5.4).
+    pub on_orphan: OnOrphan,
+    /// `None` is the runtime default (§5.3).
+    pub timeout: Option<Duration>,
+}
+
+/// A kind's tools: all that a model's call can reach (§6.1).
+#[derive(Clone, Debug, Default)]
+pub struct ToolRegistry {
+    decls: Vec<ToolDecl>,
+}
+
+impl ToolRegistry {
+    /// Panics on a duplicate name (§6.1).
+    pub fn declare(&mut self, decl: ToolDecl) {
+        assert!(
+            self.get(&decl.name).is_none(),
+            "duplicate tool declaration: {}",
+            decl.name
+        );
+        self.decls.push(decl);
+    }
+
+    pub fn get(&self, name: &str) -> Option<&ToolDecl> {
+        self.decls.iter().find(|d| d.name == name)
+    }
+
+    /// In declaration order.
+    pub fn iter(&self) -> impl Iterator<Item = &ToolDecl> {
+        self.decls.iter()
+    }
+}
+
+/// A named agent definition (§2).
 #[derive(Clone, Debug)]
 pub struct Kind {
     pub system_prompt: String,
@@ -39,25 +73,18 @@ pub struct Kind {
     pub sandbox: SandboxProfile,
     /// The budget of a turn that states none (§9.1).
     pub budget: Budget,
-    /// Child kinds this kind may delegate to (§8.1). Non-empty ⇒ the built-in
-    /// `delegate` tool is in the model's toolset.
+    /// The delegation allowlist (§8.1). The model is offered `delegate` only
+    /// when it is not empty.
     pub delegates: Vec<KindId>,
-    /// The entity type's configuration (§6.2): shard count,
-    /// replication factor, idle window, snapshot policy. The agent runtime passes it to
-    /// `entities_named` when it hosts this kind's entity type.
     pub entity: EntityConfig,
 }
 
 impl Kind {
-    /// Start a kind from its system prompt, with conservative defaults. The entity
-    /// config defaults to entity's, whose idle window is minutes rather than seconds
-    /// (§7.1), which suits a session, since the gap between turns is the user's
-    /// reading time and a model call is itself seconds long.
     pub fn new(system_prompt: impl Into<String>) -> Kind {
         Kind {
             system_prompt: system_prompt.into(),
             model: ModelParams::default(),
-            tools: ToolRegistry::new(),
+            tools: ToolRegistry::default(),
             sandbox: SandboxProfile::default(),
             budget: Budget::new(100_000, 25),
             delegates: Vec::new(),
@@ -65,69 +92,57 @@ impl Kind {
         }
     }
 
-    /// Set the model parameters.
     pub fn model(mut self, params: ModelParams) -> Kind {
         self.model = params;
         self
     }
 
-    /// Declare a sandboxed tool (§6.1) at its required tier (§5.5), with the
-    /// safe orphaned policy (`Interrupt`, §5.4): on a crash-resume boundary the
-    /// model, not the agent runtime, decides whether to retry the side effect. An
-    /// idempotent tool opts into blind re-execution via [`Kind::declare`]. The
-    /// tier is explicit, never defaulted: it is digest-covered deployment
-    /// configuration (§6.2).
+    /// Declare a tool whose orphaned call is interrupted, leaving the retry
+    /// to the model. [`Kind::declare`] states the policy and a timeout.
     pub fn tool(
-        mut self,
+        self,
         name: impl Into<String>,
         description: impl Into<String>,
         input_schema: &Value,
         tier: Tier,
     ) -> Kind {
-        self.tools.declare(ToolDecl {
+        self.declare(ToolDecl {
             name: name.into(),
             description: description.into(),
             input_schema: input_schema.clone(),
             tier,
             on_orphan: OnOrphan::Interrupt,
             timeout: None,
-        });
-        self
+        })
     }
 
-    /// Declare a sandboxed tool with full control over its declaration.
     pub fn declare(mut self, decl: ToolDecl) -> Kind {
         self.tools.declare(decl);
         self
     }
 
-    /// Permit delegation to the named kinds (§8.1): naming any other kind is a
-    /// synthesized `ToolError` (§6.1).
     pub fn delegates_to(mut self, kinds: &[&str]) -> Kind {
         self.delegates = kinds.iter().map(|k| KindId::new(*k)).collect();
         self
     }
 
-    /// Set the sandbox profile (§6.1).
     pub fn sandbox(mut self, profile: SandboxProfile) -> Kind {
         self.sandbox = profile;
         self
     }
 
-    /// Set the default run budget (§9.1).
     pub fn budget(mut self, budget: Budget) -> Kind {
         self.budget = budget;
         self
     }
 
-    /// Set the entity type's shard/replication/idle/snapshot policy (§6.2).
     pub fn entity(mut self, config: EntityConfig) -> Kind {
         self.entity = config;
         self
     }
 
-    /// The effective tier cap (§6.1): the profile's explicit set, or the
-    /// spec default; exactly the tiers the declared tools require.
+    /// The effective tier cap (§6.1): the profile's, else exactly the tiers
+    /// the tools declare.
     pub fn tier_cap(&self) -> BTreeSet<Tier> {
         self.sandbox
             .tier_cap
@@ -135,18 +150,12 @@ impl Kind {
             .unwrap_or_else(|| self.tools.iter().map(|d| d.tier).collect())
     }
 
-    /// A digest of the definition, pinned by `SessionCreated` (§6.2, §10.4) so a
-    /// reader can tell whether a journal reconstruction is exact or merely
-    /// indicative because a deployment changed the kind mid-session. Covers each
-    /// tool's declared tier, the profile's effective cap (§5.5), and the entity
-    /// config.
-    ///
-    /// The canonical form is length-prefixed (netstring-style) with a count
-    /// before each variable-length list, so no two distinct definitions collide
-    /// the way bare juxtaposition allows ("fo"+"obar" reads as "foo"+"bar").
-    pub fn digest(&self) -> u64 {
+    /// The kind digest `SessionCreated` pins (§6.1, §6.2). Journaled, so the
+    /// canonical form is a format: framed fields, a count before each list,
+    /// and nothing whose text the standard library could change.
+    pub(crate) fn digest(&self) -> u64 {
         let mut canon = String::new();
-        let mut frame = |field: &str| crate::session::frame_field(&mut canon, field);
+        let mut frame = |field: &str| frame_field(&mut canon, field);
         frame(&self.system_prompt);
         frame(&self.model.model);
         frame(&self.model.max_tokens.to_string());
@@ -157,9 +166,6 @@ impl Kind {
             frame(&decl.input_schema.to_string());
             frame(&format!("{:?}", decl.tier));
             frame(&format!("{:?}", decl.on_orphan));
-            // Frame durations by their nanosecond count, not `Debug`: `Duration`'s
-            // Debug format is a std detail, but this digest is journaled and compared
-            // cluster-wide (§6.2), so it must not shift under a std upgrade.
             frame(
                 &decl
                     .timeout
@@ -192,8 +198,7 @@ impl Kind {
     }
 }
 
-/// The cluster-wide `KindId → Kind` map (agent spec §6.2), identical on every
-/// node. The agent runtime hosts one entity type per registered kind (§4.1).
+/// The kinds a deployment registers (§6.2).
 #[derive(Clone, Debug, Default)]
 pub struct Kinds {
     map: BTreeMap<KindId, Arc<Kind>>,
@@ -204,13 +209,8 @@ impl Kinds {
         Kinds::default()
     }
 
-    /// Register a kind under its name. Builder-style, used at deployment
-    /// configuration time.
-    ///
-    /// Panics when a declared tool's tier falls outside the kind's tier cap
-    /// (§6.1): a deployment configuration error, never discovered at
-    /// dispatch. The loop performs no runtime cap check: the cap is unreachable
-    /// by construction (§5.5, sandbox spec S4).
+    /// Panics when a tool declares a tier outside the kind's cap (§6.1), so
+    /// dispatch needs no cap check.
     pub fn register(mut self, name: &str, kind: Kind) -> Kinds {
         let cap = kind.tier_cap();
         for decl in kind.tools.iter() {
@@ -226,13 +226,11 @@ impl Kinds {
         self
     }
 
-    /// The definition for `kind`, if this deployment registers it (§6.2).
     pub fn get(&self, kind: &KindId) -> Option<Arc<Kind>> {
         self.map.get(kind).cloned()
     }
 
-    /// Every registered `(KindId, Kind)`, for hosting one entity type per kind.
-    pub fn iter(&self) -> impl Iterator<Item = (&KindId, &Arc<Kind>)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&KindId, &Arc<Kind>)> {
         self.map.iter()
     }
 }

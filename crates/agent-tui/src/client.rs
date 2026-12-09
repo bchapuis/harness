@@ -1,303 +1,169 @@
-//! The gateway client: a minimal HTTP/1.1 client that speaks the `agent-gateway`
-//! REST/SSE surface (`docs/edge-spec.md`).
-//!
-//! Two shapes of call:
-//!
-//! - **Request-response** (`list_sessions`, `fetch_records`, `cancel`): send,
-//!   read the whole reply, parse the JSON. One connection per request,
-//!   `connection: close`.
-//! - **Streaming** (`open_prompt`): submit a turn with `Accept: text/event-stream`
-//!   and hand back an [`Events`] iterator that yields the run's records live off
-//!   the chunked SSE body, so the TUI renders as the agent works.
-//!
-//! The socket plumbing (origin parsing, TCP/TLS connect, request framing,
-//! and the incremental response [`Reader`]) is the shared [`agent_http`]
-//! substrate; this module owns only the gateway protocol: the REST paths, the
-//! bearer token, and the SSE frame vocabulary.
+//! The four calls the client makes on the gateway's HTTP/SSE surface
+//! (edge §5.1), as one principal and for one agent kind.
 
-use std::sync::Arc;
 use std::time::Duration;
-
-use agent_http::Origin;
-use agent_http::Reader;
-use serde::Deserialize;
 
 use agent::Record;
 use agent::RunOutcome;
 use agent::Seq;
+use agent_http::Origin;
+use serde_json::Value;
 
-/// One of a tenant's sessions, as `/v1/sessions` lists it: the unprefixed
-/// session id and its optional human label.
-#[derive(Clone, Debug, Deserialize)]
-pub struct SessionEntry {
-    pub session: String,
-    #[serde(default)]
-    pub label: Option<String>,
-}
-
-/// A parsed SSE frame from a streamed run: a `records` batch, a `truncated`
-/// notice (compaction outran the stream's cursor; records up to the base are
-/// gone, §10.2), the terminal `outcome`, an `error`, or the stream's `end`
-/// marker.
-#[derive(Debug)]
+/// What a streamed run yields before its outcome (edge §5.3).
 pub enum Event {
+    /// Records committed after the stream's cursor, in order.
     Records(Vec<(Seq, Record)>),
+    /// Compaction outran the cursor: the records up to here cannot be served.
     Truncated(Seq),
-    Outcome(RunOutcome),
-    Error(String),
-    End,
 }
 
-/// Bound on a whole request-response exchange. The streaming prompt is *not*
-/// bound by it: a run can take minutes.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound on a whole call. A streamed prompt is not bound by it: a run can take
+/// minutes.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// An HTTP/1.1 client pinned to one gateway base URL, carrying the tenant token
-/// every request authenticates with.
 #[derive(Clone)]
-pub struct GatewayClient {
+pub struct Gateway {
     origin: Origin,
-    token: String,
+    authorization: String,
+    kind: String,
 }
 
-impl GatewayClient {
-    /// Build a client for `base` (`http://host[:port]` or `https://host[:port]`)
-    /// acting as the tenant `token` names.
-    pub fn new(base: &str, token: impl Into<String>) -> Result<Arc<GatewayClient>, String> {
-        Ok(Arc::new(GatewayClient {
+impl Gateway {
+    /// A client of the gateway at `base` (`http(s)://host[:port]`), acting as
+    /// the principal `token` proves and addressing sessions of `kind`.
+    pub fn new(base: &str, token: &str, kind: &str) -> Result<Gateway, String> {
+        Ok(Gateway {
             origin: Origin::parse(base)?,
-            token: token.into(),
-        }))
-    }
-
-    /// List this tenant's sessions of `kind`.
-    pub async fn list_sessions(&self, kind: &str) -> Result<Vec<SessionEntry>, String> {
-        let path = format!("/v1/sessions?kind={}", encode(kind));
-        let body = self.unary("GET", &path, None).await?;
-        #[derive(Deserialize)]
-        struct Resp {
-            sessions: Vec<SessionEntry>,
-        }
-        let resp: Resp = parse(&body)?;
-        Ok(resp.sessions)
-    }
-
-    /// Read a page of a session's committed records, from sequence `from`.
-    /// Also returns the journal's compaction base (§10.2): a `from` below it
-    /// asked for records the session's snapshot has subsumed, so the history
-    /// shown starts truncated.
-    pub async fn fetch_records(
-        &self,
-        kind: &str,
-        session: &str,
-        from: u64,
-    ) -> Result<(Seq, Vec<(Seq, Record)>), String> {
-        let path = format!(
-            "/v1/{}/{}/records?from={from}",
-            encode(kind),
-            encode(session)
-        );
-        let body = self.unary("GET", &path, None).await?;
-        #[derive(Deserialize)]
-        struct Resp {
-            records: Vec<(Seq, Record)>,
-            base: Seq,
-        }
-        let resp: Resp = parse(&body)?;
-        Ok((resp.base, resp.records))
-    }
-
-    /// Cancel an in-flight run (idempotent).
-    pub async fn cancel(&self, kind: &str, session: &str, turn: &str) -> Result<(), String> {
-        let path = format!(
-            "/v1/{}/{}/cancel?turn={}",
-            encode(kind),
-            encode(session),
-            encode(turn)
-        );
-        self.unary("POST", &path, Some(Vec::new())).await?;
-        Ok(())
-    }
-
-    /// Submit a turn and stream the run as SSE. `from` is where the live watch
-    /// starts: pass the session's current head so the stream carries only the
-    /// new records, not the whole history again.
-    pub async fn open_prompt(
-        &self,
-        kind: &str,
-        session: &str,
-        turn: &str,
-        content: &str,
-        from: u64,
-    ) -> Result<Events, String> {
-        let path = format!(
-            "/v1/{}/{}/prompt?from={from}",
-            encode(kind),
-            encode(session)
-        );
-        let body = serde_json::json!({ "turn": turn, "content": content }).to_string();
-        let auth = format!("Bearer {}", self.token);
-        let (status, mut reader) = self
-            .origin
-            .exchange(
-                "POST",
-                &path,
-                &[
-                    ("authorization", &auth),
-                    ("content-type", "application/json"),
-                    ("accept", "text/event-stream"),
-                ],
-                body.as_bytes(),
-            )
-            .await?;
-        if status != 200 {
-            let body = reader.drain_to_end().await.unwrap_or_default();
-            return Err(format!(
-                "gateway returned {status}: {}",
-                String::from_utf8_lossy(&body)
-            ));
-        }
-        Ok(Events {
-            reader,
-            decoded: Vec::new(),
-            done: false,
+            authorization: format!("Bearer {token}"),
+            kind: encode(kind),
         })
     }
 
-    /// A request-response call: connect, send, read the whole reply, return the
-    /// body bytes on a 2xx, or a descriptive error otherwise.
-    async fn unary(
+    /// The principal's sessions.
+    pub async fn sessions(&self) -> Result<Vec<String>, String> {
+        let path = format!("/v1/sessions?kind={}", self.kind);
+        let reply = json(&self.call("GET", &path).await?)?;
+        let sessions = reply["sessions"].as_array().into_iter().flatten();
+        Ok(sessions
+            .filter_map(|entry| entry["session"].as_str())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// The first page of a session's records, and its compaction base: the
+    /// records up to the base cannot be served.
+    pub async fn records(&self, session: &str) -> Result<(Seq, Vec<(Seq, Record)>), String> {
+        let path = format!("/v1/{}/{}/records?from=0", self.kind, encode(session));
+        let mut reply = json(&self.call("GET", &path).await?)?;
+        let base = serde_json::from_value(reply["base"].take()).map_err(undecodable)?;
+        let records = serde_json::from_value(reply["records"].take()).map_err(undecodable)?;
+        Ok((base, records))
+    }
+
+    /// Cancel a run. Cancelling one that has ended is not an error.
+    pub async fn cancel(&self, session: &str, turn: &str) -> Result<(), String> {
+        let (kind, session, turn) = (&self.kind, encode(session), encode(turn));
+        let path = format!("/v1/{kind}/{session}/cancel?turn={turn}");
+        self.call("POST", &path).await.map(drop)
+    }
+
+    /// Submit a turn and follow its run to the outcome, passing `on` what the
+    /// session commits after `from` on the way.
+    pub async fn prompt(
         &self,
-        method: &str,
-        path: &str,
-        body: Option<Vec<u8>>,
-    ) -> Result<Vec<u8>, String> {
-        let auth = format!("Bearer {}", self.token);
+        session: &str,
+        turn: &str,
+        content: &str,
+        from: Seq,
+        mut on: impl FnMut(Event),
+    ) -> Result<RunOutcome, String> {
+        let path = format!(
+            "/v1/{}/{}/prompt?from={}",
+            self.kind,
+            encode(session),
+            from.value()
+        );
+        let body = serde_json::json!({ "turn": turn, "content": content }).to_string();
+        let headers = [
+            ("authorization", self.authorization.as_str()),
+            ("content-type", "application/json"),
+            ("accept", "text/event-stream"),
+        ];
+        let (status, mut reader) = self
+            .origin
+            .exchange("POST", &path, &headers, body.as_bytes())
+            .await?;
+        if status != 200 {
+            return Err(refusal(status, &reader.read_body().await?));
+        }
+        let mut pending = Vec::new();
+        while let Some(chunk) = reader.next_chunk().await? {
+            pending.extend_from_slice(&chunk);
+            // A blank line ends a frame, and a chunk can end inside one.
+            while let Some(end) = pending.windows(2).position(|pair| pair == b"\n\n") {
+                let frame: Vec<u8> = pending.drain(..end + 2).collect();
+                let frame = String::from_utf8_lossy(&frame);
+                let field = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name));
+                let data = field("data:").unwrap_or_default().trim();
+                match field("event:").unwrap_or_default().trim() {
+                    "records" => on(Event::Records(
+                        serde_json::from_str(data).map_err(undecodable)?,
+                    )),
+                    "truncated" => on(Event::Truncated(
+                        serde_json::from_value(json(data.as_bytes())?["base"].take())
+                            .map_err(undecodable)?,
+                    )),
+                    "outcome" => return serde_json::from_str(data).map_err(undecodable),
+                    "error" => return Err(data.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        Err("the stream closed before the run's outcome".to_string())
+    }
+
+    /// One bodiless request, answered whole: the reply's body on a 2xx.
+    async fn call(&self, method: &str, path: &str) -> Result<Vec<u8>, String> {
+        let headers = [
+            ("authorization", self.authorization.as_str()),
+            ("content-type", "application/json"),
+        ];
         let exchange = async {
-            let (status, mut reader) = self
-                .origin
-                .exchange(
-                    method,
-                    path,
-                    &[
-                        ("authorization", &auth),
-                        ("content-type", "application/json"),
-                    ],
-                    &body.unwrap_or_default(),
-                )
-                .await?;
-            let body = reader.read_body().await?;
-            Ok::<_, String>((status, body))
+            let (status, mut reader) = self.origin.exchange(method, path, &headers, b"").await?;
+            Ok::<_, String>((status, reader.read_body().await?))
         };
-        let (status, body) = tokio::time::timeout(REQUEST_TIMEOUT, exchange)
+        let (status, body) = tokio::time::timeout(CALL_TIMEOUT, exchange)
             .await
             .map_err(|_| format!("request to {path} timed out"))??;
         if (200..300).contains(&status) {
             Ok(body)
         } else {
-            Err(format!(
-                "gateway returned {status}: {}",
-                String::from_utf8_lossy(&body)
-            ))
+            Err(refusal(status, &body))
         }
     }
 }
 
-/// The live SSE record stream of a submitted turn. Pull [`Events::next`] until
-/// it returns `None`; each yield is one gateway SSE frame.
-pub struct Events {
-    reader: Reader,
-    /// SSE bytes decoded out of the chunked body but not yet split into frames.
-    decoded: Vec<u8>,
-    done: bool,
+fn refusal(status: u16, body: &[u8]) -> String {
+    format!(
+        "gateway returned {status}: {}",
+        String::from_utf8_lossy(body)
+    )
 }
 
-impl Events {
-    /// The next SSE frame, or `None` once the stream closes.
-    pub async fn next(&mut self) -> Option<Event> {
-        if self.done {
-            return None;
-        }
-        loop {
-            // A blank line (`\n\n`) terminates one SSE frame.
-            if let Some(end) = find(&self.decoded, b"\n\n") {
-                let frame: Vec<u8> = self.decoded.drain(..end + 2).collect();
-                if let Some(event) = parse_frame(&frame[..end]) {
-                    return Some(event);
-                }
-                continue; // a keep-alive comment or empty frame; keep reading.
-            }
-            match self.reader.next_chunk().await {
-                Ok(Some(bytes)) => self.decoded.extend_from_slice(&bytes),
-                Ok(None) => {
-                    self.done = true;
-                    return None;
-                }
-                Err(e) => {
-                    self.done = true;
-                    return Some(Event::Error(e));
-                }
-            }
-        }
-    }
+fn json(body: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(body).map_err(undecodable)
 }
 
-/// Decode one SSE frame's `event:`/`data:` fields into an [`Event`]. Lines
-/// starting `:` are comments (keep-alives); a frame with no recognised event is
-/// `None`.
-fn parse_frame(frame: &[u8]) -> Option<Event> {
-    let text = std::str::from_utf8(frame).ok()?;
-    let mut name = "message";
-    let mut data = String::new();
-    for line in text.split('\n') {
-        if let Some(rest) = line.strip_prefix("event:") {
-            name = rest.trim();
-        } else if let Some(rest) = line.strip_prefix("data:") {
-            if !data.is_empty() {
-                data.push('\n');
-            }
-            data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
-        }
-    }
-    match name {
-        "records" => serde_json::from_str(&data).ok().map(Event::Records),
-        "truncated" => {
-            #[derive(Deserialize)]
-            struct Truncated {
-                base: Seq,
-            }
-            serde_json::from_str(&data)
-                .ok()
-                .map(|t: Truncated| Event::Truncated(t.base))
-        }
-        "outcome" => serde_json::from_str(&data).ok().map(Event::Outcome),
-        "error" => Some(Event::Error(data)),
-        "end" => Some(Event::End),
-        _ => None,
-    }
+fn undecodable(e: serde_json::Error) -> String {
+    format!("undecodable reply: {e}")
 }
 
-/// The first index of `needle` in `haystack`, or `None`, for splitting SSE
-/// frames out of the decoded stream.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-/// Parse a JSON body, mapping a decode failure to a readable error.
-fn parse<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, String> {
-    serde_json::from_slice(body)
-        .map_err(|e| format!("decode response: {e}: {}", String::from_utf8_lossy(body)))
-}
-
-/// Percent-encode a path/query segment's reserved bytes. The session and kind
-/// ids the TUI sends are a narrow charset, but a label or stray character must
-/// not break the request line.
-fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for byte in s.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+/// Percent-encode what would break the request line. `/` passes: the edge
+/// refuses a session id that holds one (edge §4.3), and says so.
+fn encode(segment: &str) -> String {
+    let mut out = String::new();
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~/".contains(&byte) {
             out.push(byte as char);
         } else {
             out.push_str(&format!("%{byte:02X}"));
@@ -311,110 +177,170 @@ mod tests {
     use super::*;
 
     use agent::Completion;
-    use agent::RecordBody;
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
 
-    /// Frame `pieces` as an HTTP/1.1 chunked response: one chunk per piece, so a
-    /// caller can split an SSE event across a chunk boundary on purpose.
-    fn chunked_response(pieces: &[&str]) -> Vec<u8> {
-        let mut out =
-            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n"
-                .to_vec();
-        for piece in pieces {
-            out.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
-            out.extend_from_slice(piece.as_bytes());
-            out.extend_from_slice(b"\r\n");
-        }
-        out.extend_from_slice(b"0\r\n\r\n");
-        out
-    }
-
-    /// Serve one canned response on a fresh loopback port and return its base URL.
-    async fn serve(response: Vec<u8>) -> String {
+    /// A gateway that answers one request with `response`, in the pieces
+    /// given, and yields the request it read.
+    async fn serve(response: &[&str]) -> (String, JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let response: Vec<String> = response.iter().map(|piece| piece.to_string()).collect();
+        let served = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
-            // Drain the request head so the client's write completes before we reply.
-            let mut buf = [0u8; 4096];
-            let _ = socket.read(&mut buf).await;
-            socket.write_all(&response).await.expect("write");
-            socket.shutdown().await.ok();
+            let mut request = [0u8; 4096];
+            let n = socket.read(&mut request).await.expect("read");
+            for piece in response {
+                socket.write_all(piece.as_bytes()).await.expect("write");
+                socket.flush().await.expect("flush");
+            }
+            String::from_utf8_lossy(&request[..n]).into_owned()
         });
-        format!("http://127.0.0.1:{}", addr.port())
+        (url, served)
     }
 
-    #[tokio::test]
-    async fn streams_records_then_outcome_across_a_chunk_boundary() {
-        let records = vec![(
-            Seq::new(1),
-            Record {
-                at_nanos: 0,
-                body: RecordBody::WorkspaceReset,
-            },
-        )];
-        let records_json = serde_json::to_string(&records).unwrap();
-        let outcome: RunOutcome = Ok(Completion::new("the sum is 55", 42));
-        let outcome_json = serde_json::to_string(&outcome).unwrap();
-
-        // One SSE body, split into two transport chunks mid-event, so the decoder
-        // must accumulate across the boundary before it sees the blank-line frame
-        // terminator.
-        let sse = format!(
-            "event: records\ndata: {records_json}\n\nevent: outcome\ndata: {outcome_json}\n\n"
-        );
-        let (head, tail) = sse.split_at(20);
-        let url = serve(chunked_response(&[head, tail])).await;
-
-        let client = GatewayClient::new(&url, "alice").unwrap();
-        let mut events = client
-            .open_prompt("assistant", "demo", "t-1", "hi", 0)
-            .await
-            .unwrap();
-
-        match events.next().await {
-            Some(Event::Records(got)) => assert_eq!(got, records),
-            other => panic!("expected records, got {other:?}"),
-        }
-        match events.next().await {
-            Some(Event::Outcome(Ok(c))) => assert_eq!(c.text(), "the sum is 55"),
-            other => panic!("expected outcome, got {other:?}"),
-        }
-        assert!(
-            events.next().await.is_none(),
-            "stream should end after the body closes"
-        );
-    }
-
-    #[tokio::test]
-    async fn reads_a_content_length_json_body() {
-        let body = serde_json::json!({
-            "sessions": [{ "session": "demo", "label": "demo" }, { "session": "notes" }]
-        })
-        .to_string();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+    fn json_reply(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
-        );
-        let url = serve(response.into_bytes()).await;
+        )
+    }
 
-        let client = GatewayClient::new(&url, "alice").unwrap();
-        let sessions = client.list_sessions("assistant").await.unwrap();
-        assert_eq!(sessions.len(), 2);
-        assert_eq!(sessions[0].session, "demo");
-        assert_eq!(sessions[1].label, None);
+    fn chunk(data: &str) -> String {
+        format!("{:x}\r\n{data}\r\n", data.len())
+    }
+
+    const HEAD: &str = "host: 127.0.0.1\r\nconnection: close\r\n";
+    const AUTH: &str = "authorization: Bearer alice\r\ncontent-type: application/json\r\n";
+
+    #[tokio::test]
+    async fn lists_reads_and_cancels_with_the_edges_requests() {
+        let (url, served) = serve(&[&json_reply(
+            "200 OK",
+            r#"{"sessions":[{"label":"demo","session":"demo"},{"session":"notes"}]}"#,
+        )])
+        .await;
+        let gateway = Gateway::new(&url, "alice", "assist ant").unwrap();
+        assert_eq!(gateway.sessions().await.unwrap(), ["demo", "notes"]);
+        assert_eq!(
+            served.await.unwrap(),
+            format!(
+                "GET /v1/sessions?kind=assist%20ant HTTP/1.1\r\n{HEAD}content-length: 0\r\n{AUTH}\r\n"
+            )
+        );
+
+        let (url, served) = serve(&[&json_reply(
+            "200 OK",
+            r#"{"base":3,"records":[[4,{"at_nanos":7,"body":"WorkspaceReset"}]]}"#,
+        )])
+        .await;
+        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        let (base, records) = gateway.records("de mo/é").await.unwrap();
+        assert_eq!(
+            (base, records.len(), records[0].0),
+            (Seq::new(3), 1, Seq::new(4))
+        );
+        assert_eq!(
+            served.await.unwrap(),
+            format!(
+                "GET /v1/assistant/de%20mo/%C3%A9/records?from=0 HTTP/1.1\r\n{HEAD}content-length: 0\r\n{AUTH}\r\n"
+            )
+        );
+
+        let (url, served) = serve(&["HTTP/1.1 204 No Content\r\n\r\n"]).await;
+        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        gateway.cancel("demo", "t-12-3?&").await.unwrap();
+        assert_eq!(
+            served.await.unwrap(),
+            format!(
+                "POST /v1/assistant/demo/cancel?turn=t-12-3%3F%26 HTTP/1.1\r\n{HEAD}content-length: 0\r\n{AUTH}\r\n"
+            )
+        );
+
+        let (url, _) = serve(&[&json_reply(
+            "401 Unauthorized",
+            r#"{"error":{"code":"unauthorized","message":"no"}}"#,
+        )])
+        .await;
+        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        let refused = gateway.sessions().await.unwrap_err();
+        assert!(refused.starts_with("gateway returned 401: "), "{refused}");
+    }
+
+    /// The frames are a real gateway's, cut into chunks mid-frame.
+    #[tokio::test]
+    async fn streams_a_prompt_to_its_outcome() {
+        let frames = concat!(
+            ": keep-alive\n\n",
+            "event: truncated\ndata: {\"base\":5}\nid: 5\n\n",
+            "event: records\n",
+            "data: [[6,{\"at_nanos\":1,\"body\":{\"TurnStarted\":{\"turn\":\"t-12-3\"}}}],",
+            "[7,{\"at_nanos\":2,\"body\":\"WorkspaceReset\"}]]\nid: 7\n\n",
+            "event: outcome\ndata: {\"Ok\":{\"content\":\"smoke-ok\",\"tokens\":15}}\n\n",
+        );
+        let (first, rest) = frames.split_at(40);
+        let (url, served) = serve(&[
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
+            &chunk(first),
+            &chunk(rest),
+            "0\r\n\r\n",
+        ])
+        .await;
+        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        let mut events = Vec::new();
+        let outcome = gateway
+            .prompt(
+                "demo",
+                "t-12-3",
+                "say \"hi\"\nplease",
+                Seq::new(17),
+                |event| events.push(event),
+            )
+            .await;
+        assert_eq!(outcome, Ok(Ok(Completion::new("smoke-ok", 15))));
+        assert!(matches!(&events[0], Event::Truncated(base) if *base == Seq::new(5)));
+        assert!(
+            matches!(&events[1], Event::Records(records) if records.len() == 2 && records[1].0 == Seq::new(7))
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            served.await.unwrap(),
+            format!(
+                "POST /v1/assistant/demo/prompt?from=17 HTTP/1.1\r\n{HEAD}content-length: 48\r\n{AUTH}\
+                 accept: text/event-stream\r\n\r\n{}",
+                r#"{"content":"say \"hi\"\nplease","turn":"t-12-3"}"#
+            )
+        );
     }
 
     #[tokio::test]
-    async fn surfaces_a_non_200_as_an_error() {
-        let response =
-            b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 21\r\n\r\n{\"error\":\"bad token\"}"
-                .to_vec();
-        let url = serve(response).await;
-        let client = GatewayClient::new(&url, "nope").unwrap();
-        let err = client.list_sessions("assistant").await.unwrap_err();
-        assert!(err.contains("401"), "{err}");
+    async fn a_prompt_fails_on_an_error_event_a_refusal_or_a_cut_stream() {
+        let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+        let conflict = r#"{"code":"turn_conflict","message":"turn t-9 re-submitted"}"#;
+        let (url, _) = serve(&[
+            head,
+            &chunk(&format!("event: error\ndata: {conflict}\n\n")),
+            "0\r\n\r\n",
+        ])
+        .await;
+        let prompt = |url: String| async move {
+            let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+            gateway.prompt("demo", "t-9", "hi", Seq::ZERO, |_| {}).await
+        };
+        assert_eq!(prompt(url).await, Err(conflict.to_string()));
+
+        let (url, _) = serve(&[&json_reply("503 Service Unavailable", "busy")]).await;
+        assert_eq!(
+            prompt(url).await,
+            Err("gateway returned 503: busy".to_string())
+        );
+
+        let (url, _) = serve(&[head, &chunk("event: records\ndata: []\n\n")]).await;
+        assert_eq!(
+            prompt(url).await,
+            Err("the stream closed before the run's outcome".to_string())
+        );
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "agent-sandbox"
-description = "Tiered sandbox provider: workspace tier by capability handle (cap-std), compute tier by wasmtime"
+description = "Tiered sandbox provider: workspace tier by capability handle (cap-std), compute tier by wasmtime, native tier by container or microVM"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,43 +9,24 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["workspace"]
-# The Workspace tier (sandbox spec §3.1): typed tools over a cap-std `Dir`.
-workspace = ["dep:cap-std"]
-# The Compute tier (sandbox spec §3.2): hermetic wasmtime guests over the
-# workspace; a guest sees the §3.1 filesystem and nothing else, so the
-# feature implies `workspace`.
-compute = ["workspace", "dep:wasmtime"]
-# The QuickJS scripting surface (`run_js`): embeds the committed runner
-# artifact (guest/qjs-runner, built by its build.sh). Requires
-# crates/agent-sandbox/modules/qjs.wasm to be present, so it does not build
-# from a fresh checkout until that artifact is built and committed.
-quickjs = ["compute"]
-# The Native tier (sandbox spec §3.4, the development fallback of §3.5): OS
-# processes inside an OCI container, driven through `machine_host::container`.
-# The container sees the §3.1 workspace as a bind mount, so the feature implies
-# `workspace`.
-native = ["workspace", "dep:tokio", "dep:rustix", "dep:machine-host"]
-# The Native tier at the microVM grade (sandbox spec §3.4's stronger grade,
-# §3.5's reference choice): OS processes inside a Firecracker microVM, the
-# workspace carried in and out as a tar stream over vsock. Linux + /dev/kvm
-# only at runtime; the code builds everywhere. Implies `native` (the docker
-# fallback shares the provider's Native routing and refusal conduct). The VM
-# lifecycle, vsock transport, and workspace tar codec live in the shared
-# `machine-host` crate, as the container mechanics do.
-firecracker = ["native", "machine-host/ws", "tokio/fs"]
+# The Compute tier (sandbox spec §5.2): `run_js` over the committed QuickJS
+# runner, in a `wasmtime` guest. Optional because `wasmtime` is heavy.
+quickjs = ["dep:wasmtime"]
+# The Native tier (sandbox spec §5.4): `shell` in an OCI container or a
+# Firecracker microVM, both through `machine-host`. Optional because its calls
+# need a `tokio` runtime, which the other tiers do not.
+native = ["dep:tokio", "dep:rustix", "dep:machine-host"]
+# An alias of `native`, for the builds that name it.
+firecracker = ["native"]
 
 [dependencies]
 agent.workspace = true
 serde_json.workspace = true
-cap-std = { workspace = true, optional = true }
+cap-std.workspace = true
 wasmtime = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = ["process"] }
-machine-host = { workspace = true, optional = true }
-
-# uid/gid for the container's `--user` (unix-only API; the call site is
-# `#[cfg(unix)]`).
-[target.'cfg(unix)'.dependencies]
+tokio = { workspace = true, optional = true, features = ["fs"] }
+machine-host = { workspace = true, optional = true, features = ["ws"] }
+# uid/gid for the container's `--user`.
 rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -54,9 +35,9 @@ actor-simulation.workspace = true
 futures.workspace = true
 tempfile.workspace = true
 wat.workspace = true
-tokio = { workspace = true, features = ["process"] }
-# The firecracker suite's fake guest packs and unpacks tars itself, as the
-# real guest agent does: deliberately independent of the host-side codec.
+tokio.workspace = true
+# The fake guest of the microVM suite packs and unpacks tars itself, as the
+# real guest agent does, independently of the host's codec.
 tar.workspace = true
 
 [lints]

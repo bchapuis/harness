@@ -4,16 +4,13 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 ## 1. Scope
 
-The edge is the public HTTP/SSE front of an agent cluster, and its trust boundary. A cluster client, it joins the actor transport (cluster §4) as a non-voting member hosting no entity, and drives each caller's session by addressing the session's entity directly (§4.1), with no control protocol between. It scopes every session a request names under the principal its bearer token proves, and records ownership in the tenancy directory, an entity (entity §3) specified here by its observable behavior. Front ends build on the edge's HTTP surface.
+The edge is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (cluster §4) as a non-voting member hosting no entity, and addresses each caller's session entity directly (§4.1). It scopes every session a request names under the principal its bearer token proves, and records ownership in the tenancy directory, an entity (entity §3) specified here by its observable behavior.
 
 Tenancy lives only at the edge and in the directory; the entity layer is tenant-blind. The edge holds no durable state, so any number of replicas MAY run, each joined under its own node id.
 
 ### 1.1 Non-goals
 
-- **Per-tenant budgets and quotas:** a run's budget (agent §9.1) bounds a run, not a tenant.
-- **Session deletion:** nothing retires a session or forgets its directory entry on a front end's behalf.
-- **Token formats and introspection:** a token means what the verifier says (§3.2).
-- **A WebSocket transport:** the edge speaks HTTP and Server-Sent Events only.
+Per-tenant budgets and quotas, a budget bounding a run (agent §9.1); session deletion; token formats and introspection, a token meaning what the verifier says (§3.2); and any transport but HTTP and Server-Sent Events.
 
 ### 1.2 Conformance classes
 
@@ -26,11 +23,9 @@ Tenancy lives only at the edge and in the directory; the entity layer is tenant-
 
 - **Front end**: an HTTP client of the edge.
 - **Principal**: the tenant identity a request acts as, named by a **principal id** (§4.3).
-- **Kind**: an agent kind (agent §6.1), named in a request path.
-- **Client session id**: the session id a front end names in a request path. The **scoped session key** is the key the edge addresses for it (§4.3).
+- **Client session id**: the session id a front end names in a request path, beside an agent kind (agent §6.1). The **scoped session key** is the key the edge addresses for it (§4.3).
 - **Root session**: a session a front end names. A **child session** is one a delegation derived (agent §8.1).
-- **Cursor**: a journal sequence number (agent §10.2). A read or a stream yields only records strictly after it.
-- **Compaction base**: the journal's compaction floor (agent §10.2): records up to it are not served.
+- **Cursor**: a journal sequence number (agent §10.2). A read or a stream yields only records strictly after it, and none at or below the **compaction base**.
 - **Wait**: how long a prompt holds its caller for the run's outcome.
 - **Tenancy directory**: one entity per principal, keyed by the principal id, that indexes the entity names the principal owns (§3.3). Each **entry** is a name with its **metadata**: a display label, a creation time, and free-form string attributes.
 
@@ -38,11 +33,11 @@ Tenancy lives only at the edge and in the directory; the entity layer is tenant-
 
 ### 3.1 The HTTP/SSE surface
 
-The client-facing boundary: the edge implements it, front ends consume it. Its operations are the routes of §5.1, with headers, events, and codes registered beside them. Every route under `/v1` MUST authenticate (§4.2).
+A boundary the edge implements and front ends consume: the routes of §5.1, with the headers, events, and codes registered beside them. Every route under `/v1` MUST authenticate (§4.2).
 
 ### 3.2 Token verification (`TokenVerifier`)
 
-A plug point: a deployment supplies the **token verifier**, and the edge consults it on every authenticated request.
+A plug point a deployment supplies, consulted on every authenticated request.
 
 ```rust
 pub trait TokenVerifier: Send + Sync {
@@ -69,7 +64,7 @@ A boundary between the edge and the directory (§2), whose journal records the p
 | list | every entry | nothing |
 | list by type (an entity type) | every entry of that type | nothing |
 
-- The directory is an index, neither an authority nor an authorization boundary: it never reaches into the entities it names, reads no clock (every metadata field, the creation time included, is the caller's), and a reference to it is an in-cluster capability, never a tenant credential.
+- The directory is an index, not an authorization boundary: it never reaches into the entities it names, reads no clock (every metadata field, the creation time included, is the caller's), and a reference to it is an in-cluster capability, never a tenant credential.
 - A caller MUST NOT record metadata that mirrors the named entity's live state.
 
 ## 4. Semantics
@@ -83,13 +78,11 @@ The edge reaches the cluster through a routing-only client view of the session n
 
 ### 4.2 Identity
 
-A request names its principal by a bearer token (§5.2), and the edge alone decides identity.
-
-- A request without a token, or with one the verifier rejects, MUST fail with `401` and a bearer challenge (§5.2), before any other effect.
+A request names its principal by a bearer token (§5.2). A request without a token, or with one the verifier rejects, MUST fail with `401` and a bearer challenge (§5.2), before any other effect.
 
 ### 4.3 Principal-scoped session keys
 
-Isolation comes from key prefixing, not from the directory. For a request authenticated as principal `P` naming client session id `s`, the edge MUST address the session `(kind, P/s)`. The front end never supplies the prefix, so it can name only entities in its own namespace.
+For a request authenticated as principal `P` naming client session id `s`, the edge MUST address the session `(kind, P/s)`. The front end never supplies the prefix, so it can name only entities in its own namespace.
 
 - A principal id MUST be non-empty and consist of ASCII letters and digits, `_`, `-`, and `.` only.
 - A client session id MUST be non-empty and free of `/`, or the request fails with `400`. A scoped key therefore splits at its first `/` into exactly the principal id and the client session id.
@@ -97,7 +90,7 @@ Isolation comes from key prefixing, not from the directory. For a request authen
 
 ### 4.4 Children cannot be addressed
 
-A child session is reached only by the agent that derived it, never by a front end. A derived child session id MUST differ from every root key an edge can admit, and does: every derived id begins with a decimal length and a `:` (agent §8.1), so its first `/`-separated segment is no principal id (§4.3). No front end can therefore name a child, and no listing returns one. Child ids are also distinct across tenants, since the parent's scoped key is a framed component of the derivation.
+A derived child session id MUST differ from every root key an edge can admit, and does: every derived id begins with a decimal length and a `:` (agent §8.1), so its first `/`-separated segment is no principal id (§4.3). No front end can therefore name a child, and no listing returns one. Child ids are also distinct across tenants, since the parent's scoped key is a framed component of the derivation.
 
 ### 4.5 Prompts
 
@@ -188,7 +181,7 @@ The directory's entity type is `tenancy.Directory`. Its commands (§3.3):
 ## 6. Security considerations
 
 - **Trust boundary:** holding session references and the cluster secret, the edge sits inside the cluster's trust boundary; untrusted callers reach it only over HTTP.
-- **Identity and isolation:** the edge alone decides identity (§4.2), key prefixing isolates principals (§4.3), children cannot be addressed (§4.4), and the directory is no authorization boundary (§3.3).
+- **Identity and isolation:** the edge alone decides identity (§4.2), and key prefixing, not the directory, isolates principals (§4.3, §4.4, §3.3).
 - **Tokens:** the edge MUST NOT log tokens, and MUST refuse to serve on a non-loopback bind with a development verifier (one taking the token itself as the principal id). A deployment SHOULD supply tokens by file or secret store, not on a command line.
 - **Transport:** public TLS terminates in front of the edge (an ingress or a load balancer), since a bearer token is readable over plaintext. The cluster transport is plaintext on a trusted network, guarded by the cluster secret; a deployment whose transport crosses untrusted links MUST provision mutual TLS on it.
 - **Exhaustion:** the wait ceiling and the body bound (§4.5) cap what one request holds; a tenant's total spend is not bounded (§1.1).

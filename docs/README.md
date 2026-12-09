@@ -16,7 +16,7 @@ Each spec is the **contract** of one component: what it promises at its seams, w
 | | [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | `entity` | defines a subset of E1–E21 |
 | | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the six facets | `entity` | F1–F4, and a subset of E1–E21 |
 | autonomous entities | [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | `workflow` | W1–W7 |
-| products | [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-openai`, `agent-http` | A1–A7 |
+| products | [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | A1–A7 |
 | | [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | `agent-sandbox` | S1–S5 |
 | | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-frontdoor`, `machine-standalone` | M1–M6 |
 | edge | [edge-spec](edge-spec.md) | the HTTP/SSE gateway, bearer-token identity, principal-scoped sessions, the tenancy directory | `agent-gateway`, `tenancy` | stated as obligations, no catalogue |
@@ -64,5 +64,5 @@ Every spec has the same skeleton, in this order: **Scope** (what the component i
 
 ## Elsewhere in the tree
 
-- **The clients**, two front ends on the gateway's HTTP/SSE edge, outside the cluster: [`../crates/agent-tui/`](../crates/agent-tui/), a terminal chat UI, and [`../clients/agent-vscode/`](../clients/agent-vscode/), a VS Code extension that surfaces a session as an agent in the Agents window. Each has its own README. Neither has a spec: they hold no durable state and define no invariant; the edge spec binds them.
+- **The client**, [`../crates/agent-tui/`](../crates/agent-tui/): a terminal chat UI on the gateway's HTTP/SSE edge, outside the cluster, with its own README. It has no spec: it holds no durable state and defines no invariant; the edge spec binds it.
 - [../design-principles.md](../design-principles.md), the design rubric the specs were written against; defaults for writing and reviewing code here.

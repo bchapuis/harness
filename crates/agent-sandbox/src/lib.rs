@@ -1,101 +1,265 @@
-//! The tiered sandbox provider: [`TieredSandboxes`] implements the agent
-//! runtime's [`SandboxProvider`](agent::SandboxProvider) seam, one environment
-//! per session activation, each tier under the per-tier obligations of sandbox
-//! spec §5. Specified by `docs/sandbox-spec.md`.
+//! The tiered sandbox provider: [`TieredSandboxes`] is a
+//! [`SandboxProvider`] (agent §3.3) that opens one sandbox per session
+//! activation over the workspace directory its caller owns. Its contract is
+//! `docs/sandbox-spec.md`; its catalogue of S1 to S5 is
+//! `tests/conformance_catalogue.rs`.
 //!
-//! Its two seams are the provider itself and the toolset it answers, published
-//! as [`TieredSandboxes::tools`] for a deployment to register on its kinds
-//! verbatim, so a kind declares exactly the names and tiers this provider
-//! executes. A name no tier provides is answered as a `ToolError` outcome,
-//! with nothing executed.
+//! What it offers, each tier provisioned on the first call that carries it
+//! (sandbox §4.3):
 //!
-//! What this provider offers (sandbox spec §5):
+//! - `Workspace`: the typed file tools, over a `cap-std` handle that cannot
+//!   name a path outside the workspace (S1).
+//! - `Compute` (feature `quickjs`): `run_js`, a script in the QuickJS runner
+//!   inside a hermetic `wasmtime` guest (S2).
+//! - `Native` (feature `native`): `shell`, in an OCI container or a
+//!   Firecracker microVM, whichever the deployment configures. Neither has a
+//!   network path.
+//! - `Network`: not offered. A call at it fails, and a profile that grants
+//!   egress is refused at [`open`](SandboxProvider::open).
 //!
-//! - **`Workspace`** (default feature `workspace`): the session's filesystem
-//!   behind a cap-std [`Dir`](cap_std::fs::Dir) capability handle; a path
-//!   outside the workspace is *unrepresentable*, never merely rejected
-//!   (sandbox spec §5.1, S1). Declared by [`workspace_tools`](crate::workspace::workspace_tools).
-//! - **`Compute`** (feature `compute`): hermetic `wasmtime` guests over the
-//!   same workspace handle, no ambient clock, entropy, network, or OS
-//!   identity; every capability enters through a host function this crate
-//!   chose to expose, and outputs are a function of the call, the workspace,
-//!   and the injected seed (sandbox spec §5.2, S2). A guest arrives as a
-//!   `.wasm` module (`run_module`), or, with the `quickjs` feature, as
-//!   JavaScript (`run_js`).
-//! - **JavaScript** (feature `quickjs`): [`run_js_tool`](crate::compute::run_js_tool) plus
-//!   [`TieredSandboxes::with_quickjs`] register the committed
-//!   `guest/qjs-runner` interpreter under the reserved module name. The JS
-//!   environment is deterministic: seeded `Math.random`, frozen `Date`,
-//!   workspace I/O only.
-//! - **`Native`** (feature `native`): OS processes inside an OCI container
-//!   driven through the `docker` CLI; the session workspace bind-mounted at
-//!   `/workspace`, `--network none`, one container per activation,
-//!   provisioned lazily on the first `Native` call and removed on release.
-//!   This is shared-kernel confinement, sandbox spec §5.4's SHOULD grade and
-//!   §5's development fallback, not the microVM grade. Configured per
-//!   provider by [`TieredSandboxes::with_container_cli`]; a provider that
-//!   names neither a container CLI nor a Firecracker profile has no `Native`
-//!   tier, and declares no `shell`. Native calls require a `tokio` runtime
-//!   (`tokio::process`); the other tiers stay runtime-agnostic.
-//! - **`Native`, microVM grade** (feature `firecracker`): the same tier
-//!   behind a Firecracker VM instead; §5's reference choice. Configured
-//!   per provider by [`TieredSandboxes::with_firecracker`]; one VM per
-//!   activation, booted lazily, killed on release; the workspace travels as
-//!   a capped tar stream over vsock around each call (push → exec → pull,
-//!   all through the same cap-std handle). Its `shell` declaration differs
-//!   from the docker one because the sync semantics are model-visible.
-//!   Builds everywhere; *runs* on Linux with `/dev/kvm`,
-//!   against the assets `guest/fc-rootfs/build.sh` produces.
-//! - **`Network`**: not offered. A call carrying it fails as a `ToolError`
-//!   outcome the model reacts to (agent spec §5.2), and a profile that names
-//!   egress is refused at [`open`](agent::SandboxProvider::open), whose doc on
-//!   [`TieredSandboxes`] states the rule.
+//! [`TieredSandboxes::tools`] publishes exactly the tools the provider can
+//! execute as configured (sandbox §3.2).
 //!
-//! The S-catalogue (sandbox spec §7) is machine-readable beside this crate's
-//! conformance suite, in `tests/support/mod.rs`.
-//!
-//! **Execution is synchronous inside the returned future.** Workspace tools
-//! are small, capped operations; a compute guest is bounded by fuel, not by
-//! the agent runtime's per-tool timeout: the timeout bounds the *outcome*, and a
-//! fuel-exhausted guest traps deterministically (sandbox spec §5.2). Not
-//! implemented: async fuel-yield and epoch interruption (status §10),
-//! whose epoch ticking needs an ambient timer thread the determinism
-//! contract forbids under simulation (core spec §11).
+//! `Workspace` and `Compute` calls run to completion inside one poll of the
+//! returned future. A file tool is small and capped. A guest is bounded by
+//! fuel, not by the runtime's timeout, which bounds the outcome only.
 
-// The docs above link each feature's surface, which resolves only with that
-// feature on. CI checks them with every feature, so a narrower build warns.
-#![cfg_attr(
-    not(all(feature = "quickjs", feature = "firecracker")),
-    warn(rustdoc::broken_intra_doc_links)
-)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-#[cfg(feature = "compute")]
+use agent::BoxFuture;
+use agent::Sandbox;
+use agent::SandboxError;
+use agent::SandboxProfile;
+use agent::SandboxProvider;
+use agent::SessionId;
+use agent::Tier;
+use agent::ToolDecl;
+use agent::ToolError;
+use cap_std::fs::Dir;
+use serde_json::Value;
+
+#[cfg(feature = "quickjs")]
 mod compute;
-#[cfg(feature = "firecracker")]
+#[cfg(feature = "native")]
 mod firecracker;
 #[cfg(feature = "native")]
 mod native;
-#[cfg(feature = "workspace")]
-mod provider;
-#[cfg(feature = "workspace")]
 mod workspace;
 
-#[cfg(feature = "firecracker")]
+#[cfg(feature = "native")]
 pub use firecracker::FirecrackerConfig;
-#[cfg(feature = "workspace")]
-pub use provider::TierStats;
-#[cfg(feature = "workspace")]
-pub use provider::TieredSandboxes;
-#[cfg(feature = "quickjs")]
-pub use provider::quickjs_module;
 
-/// FNV-1a 64 over bytes: the compute module cache key, the per-session guest
-/// seed, and the digest in a session's container name and VM control
-/// directory. Seeds and names are observable outside the process (a guest's
-/// output, a container's name), so the function must stay stable. Fast, not
-/// collision-resistant: no use is a security boundary.
-#[cfg(feature = "workspace")]
-pub(crate) fn fnv64(bytes: &[u8]) -> u64 {
+/// The provider (sandbox §3.1). As built by [`new`](TieredSandboxes::new) it
+/// offers `Workspace` alone; each `with_` method configures one more tier.
+#[derive(Default)]
+pub struct TieredSandboxes {
+    #[cfg(feature = "quickjs")]
+    runner: Option<Arc<[u8]>>,
+    #[cfg(feature = "native")]
+    native: Option<native::Realization>,
+}
+
+impl TieredSandboxes {
+    pub fn new() -> TieredSandboxes {
+        TieredSandboxes::default()
+    }
+
+    /// Offer `run_js`, through the QuickJS runner built from
+    /// `guest/qjs-runner` and committed as `modules/qjs.wasm`.
+    #[cfg(feature = "quickjs")]
+    pub fn with_quickjs(mut self) -> TieredSandboxes {
+        self.runner = Some(Arc::from(&include_bytes!("../modules/qjs.wasm")[..]));
+        self
+    }
+
+    /// Offer `shell` in a container run through `cli`: `docker`, or any CLI
+    /// that takes the same commands. The profile's `image` names the
+    /// container image.
+    #[cfg(feature = "native")]
+    pub fn with_container_cli(mut self, cli: impl Into<String>) -> TieredSandboxes {
+        self.native = Some(native::Realization::Container(cli.into()));
+        self
+    }
+
+    /// Offer `shell` in a Firecracker microVM. The profile's `image` names the
+    /// base rootfs. A provider has one native realization: the last one
+    /// configured.
+    #[cfg(feature = "native")]
+    pub fn with_firecracker(mut self, config: FirecrackerConfig) -> TieredSandboxes {
+        self.native = Some(native::Realization::MicroVm(Arc::new(config)));
+        self
+    }
+
+    /// The declarations of the tools this provider executes as configured,
+    /// for a deployment to register on its kinds unchanged: the file tools,
+    /// `run_js` with the runner, and `shell` in the words of the native
+    /// realization.
+    pub fn tools(&self) -> Vec<ToolDecl> {
+        #[allow(unused_mut)] // Unused in a build with `Workspace` alone.
+        let mut tools = workspace::tools();
+        #[cfg(feature = "quickjs")]
+        if self.runner.is_some() {
+            tools.push(compute::run_js_tool());
+        }
+        #[cfg(feature = "native")]
+        if let Some(realization) = &self.native {
+            tools.push(native::shell_tool(realization));
+        }
+        tools
+    }
+
+    /// Whether [`tools`](TieredSandboxes::tools) holds `shell`.
+    pub fn has_shell(&self) -> bool {
+        self.tools().iter().any(|tool| tool.tier == Tier::Native)
+    }
+}
+
+impl SandboxProvider for TieredSandboxes {
+    /// Refuses a profile that grants egress or whose cap holds `Network`:
+    /// `Native` carries `Network`'s grants (sandbox §4.2), neither native
+    /// realization has a network path, and a grant is honored or refused,
+    /// never withheld (sandbox §3.1). The refusal does not depend on which
+    /// tiers the build or the provider has.
+    fn open(
+        &self,
+        #[allow(unused_variables)] // Unused in a build with `Workspace` alone.
+        session: &SessionId,
+        profile: &SandboxProfile,
+        workspace: &Path,
+    ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
+        let refused = !profile.egress.is_empty()
+            || profile
+                .tier_cap
+                .as_ref()
+                .is_some_and(|cap| cap.contains(&Tier::Network));
+        let path = workspace.to_path_buf();
+        // The session's seed (S2). The zeros stand for a base seed that no
+        // deployment set; they stay because a script's `Math.random` stream
+        // is a function of this digest.
+        #[cfg(feature = "quickjs")]
+        let compute = compute::Compute::new(
+            fnv64(format!("0000000000000000|{}", session.as_str()).as_bytes()),
+            profile.compute,
+            self.runner.clone(),
+        );
+        #[cfg(feature = "native")]
+        let (realization, image, session) = (
+            self.native.clone(),
+            profile.image.clone(),
+            session.as_str().to_string(),
+        );
+        Box::pin(async move {
+            if refused {
+                return Err(SandboxError(
+                    "this provider offers Native without a network dataplane: the profile's \
+                     egress allowlist must be empty and the cap must not include Network"
+                        .to_string(),
+                ));
+            }
+            // The directory is the caller's, and usually exists. This open,
+            // the loss check of `call`, and the host path the native tier
+            // mounts or restores into are the only uses of the path: the
+            // workspace's contents are reached through `dir` (S1).
+            let fail = |e: std::io::Error| SandboxError(format!("workspace open: {e}"));
+            std::fs::create_dir_all(&path).map_err(fail)?;
+            // Canonical, so that the mount source is absolute and free of
+            // symlinks (`/tmp` is one on macOS).
+            #[cfg(feature = "native")]
+            let host_path = std::fs::canonicalize(&path).map_err(fail)?;
+            let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority()).map_err(fail)?;
+            let dir = Arc::new(dir);
+            Ok(Arc::new(TieredSandbox(Arc::new(Tiers {
+                #[cfg(feature = "native")]
+                native: native::Native::new(realization, image, &session, &dir, &host_path),
+                #[cfg(feature = "quickjs")]
+                compute,
+                path,
+                dir,
+            }))) as Arc<dyn Sandbox>)
+        })
+    }
+}
+
+/// One session's sandbox. The inner `Arc` is what a call's future holds.
+struct TieredSandbox(Arc<Tiers>);
+
+struct Tiers {
+    /// Only to detect that the directory has vanished. Never deleted here.
+    path: PathBuf,
+    /// The capability handle (S1): the only filesystem any tier sees.
+    dir: Arc<Dir>,
+    #[cfg(feature = "quickjs")]
+    compute: compute::Compute,
+    #[cfg(feature = "native")]
+    native: native::Native,
+}
+
+impl Sandbox for TieredSandbox {
+    fn call(
+        &self,
+        tier: Tier,
+        name: &str,
+        input: Value,
+    ) -> BoxFuture<'static, Result<Value, ToolError>> {
+        let (tiers, name) = (Arc::clone(&self.0), name.to_string());
+        Box::pin(async move {
+            let result = match tier {
+                Tier::Workspace => workspace::call(&tiers.dir, &name, &input),
+                #[cfg(feature = "quickjs")]
+                Tier::Compute => tiers.compute.call(&tiers.dir, &name, &input),
+                #[cfg(feature = "native")]
+                Tier::Native => tiers.native.call(&name, &input).await,
+                other => {
+                    return Err(ToolError::Sandbox(format!(
+                        "tier {other:?} is not offered by this provider"
+                    )));
+                }
+            };
+            // A vanished workspace is environment loss, whatever the call
+            // returned (sandbox §6.2): the handle keeps a deleted directory
+            // open, so a call can succeed against it with nowhere durable
+            // for its effects. Only a stat of the path sees the deletion. A
+            // lost container or VM over a live workspace stays an ordinary
+            // error (sandbox §6.1).
+            match (std::fs::metadata(&tiers.path), result) {
+                (Ok(_), result) => result,
+                (Err(stat), Ok(_)) => Err(ToolError::EnvironmentLost(format!(
+                    "workspace directory is gone: {stat}"
+                ))),
+                (Err(stat), Err(e)) => Err(ToolError::EnvironmentLost(format!(
+                    "workspace directory is gone: {e} ({stat})"
+                ))),
+            }
+        })
+    }
+
+    /// The workspace directory stays: it is the caller's (sandbox §3.1).
+    fn release(&self) -> BoxFuture<'static, ()> {
+        #[cfg(feature = "quickjs")]
+        self.0.compute.release();
+        #[cfg(feature = "native")]
+        let tiers = Arc::clone(&self.0);
+        Box::pin(async move {
+            #[cfg(feature = "native")]
+            tiers.native.release().await;
+        })
+    }
+}
+
+/// One message for a tool no tier provides, so that the same failure reads
+/// the same in every journal.
+fn unknown_tool(name: &str) -> ToolError {
+    ToolError::Sandbox(format!("tool not provided by this sandbox: {name}"))
+}
+
+/// FNV-1a 64: the session seed, and the digest in a container's name and a
+/// VM's control directory. All three are visible outside the process, so the
+/// function must not change. Not collision-resistant, and no use needs it to
+/// be.
+#[cfg(any(feature = "quickjs", feature = "native"))]
+fn fnv64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
         hash ^= u64::from(*byte);

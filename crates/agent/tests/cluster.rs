@@ -1,882 +1,333 @@
-//! Cluster conformance (agent spec §7; invariants A2, A5, A6): the Agent
-//! entity hosted on a real 3-node `ClusterSystem`, sessions placed by entity's
-//! shard map and driven from several nodes. A session activates on its shard's
-//! leader (§7.1); a re-submitted `TurnId` never starts a second run (A6); the
-//! entity's single-writer fence (E1) keeps each transcript one total order: the
-//! harness builds no fence of its own (§4.1). Failover after a leader crash is
-//! the entity's rehydration (§7.3), exercised here by crashing a node and
-//! re-submitting until the run completes on the new leader.
-//!
-//! This is the converged-cluster check. Pushing entity's `Quorum`-tier consensus
-//! through a *continuous* partition/crash nemesis is entity's own V&V remit
-//! (its swarm harness), not the agent runtime's.
+//! Sessions on a three-node cluster (agent spec §4.2, §5.4, §7, §9.2; A2, A4,
+//! A5, A6). Placement, the fence, and failover are the entity's (§7), so the
+//! runtime's part is what a new leader does with the journal it finds: each
+//! crash test kills a shard leader inside one window and re-contacts the
+//! session from a survivor (§7.3). Consensus under a continuous nemesis is the
+//! entity's own sweeps'.
 
 mod support;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use actor_cluster::DowningPolicy;
 use actor_cluster::SwimConfig;
 use actor_core::Clock;
-use actor_core::Event;
 use actor_core::NodeId;
 use actor_core::Spawner;
+use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
 use actor_simulation::raft_config;
-use agent::Budget;
-use agent::CallId;
+use agent::EntityConfig;
 use agent::Harness;
-use agent::Kind;
 use agent::Kinds;
-use agent::ModelResponse;
 use agent::RecordBody;
 use agent::RunError;
+use agent::Seq;
 use agent::SessionId;
-use agent::Tier;
-use agent::ToolCall;
+use agent::SessionRef;
 use agent::ToolError;
-use agent::Turn;
 use agent::TurnId;
-use agent::Usage;
-use entity::EntityConfig;
 use entity::EntityEvent;
-use serde_json::Value;
 use serde_json::json;
 
-use support::CollectingSink;
-use support::ScriptedModel;
-use support::ScriptedSandboxes;
-use support::SlowModel;
-use support::check_events;
-use support::final_message;
-use support::tool_call;
+use support::*;
 
-const A: NodeId = NodeId::new(1);
-const B: NodeId = NodeId::new(2);
-const C: NodeId = NodeId::new(3);
-const SESSIONS: usize = 4;
+const NODES: [NodeId; 3] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
 
-fn kinds() -> Kinds {
-    Kinds::new().register(
-        "worker",
-        Kind::new("worker")
-            .tool(
-                "shell",
-                "run",
-                &json!({ "type": "object" }),
-                Tier::Workspace,
-            )
-            .budget(Budget::new(10_000, 10))
-            // Two shards over the 3-node cluster, replicated, no hibernation
-            // during the test.
-            .entity(EntityConfig {
-                shards: 2,
-                replication_factor: 3,
-                idle_after: Duration::from_secs(60),
-                ..EntityConfig::default()
-            }),
-    )
+const fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
 }
 
-fn model() -> ScriptedModel {
-    ScriptedModel::steps(vec![
-        Ok(tool_call("c1", "shell", json!({}))),
-        Ok(final_message("done")),
-    ])
-}
-
-/// Drive an async call under the perpetually running cluster loops for a fixed
-/// `settle` window; the contract is [`Simulation::run_for_output`]'s.
-fn drive<T: Send + 'static>(
-    sim: &Simulation,
-    settle: Duration,
-    future: impl std::future::Future<Output = T> + Send + 'static,
-) -> T {
-    sim.run_for_output(settle, future)
-}
-
-/// Bring up a 3-node leader cluster, host the worker kind on every node, and
-/// return the systems and a harness per node.
-fn cluster(
-    sim: &Simulation,
-    sink: Arc<dyn actor_core::EventSink>,
-) -> (SimNetwork, Vec<Harness<SimNode>>) {
-    let net = SimNetwork::new(sim)
-        .with_leader(
-            SwimConfig::default(),
-            raft_config(vec![A, B, C]),
-            DowningPolicy::Conservative,
-        )
-        .with_events(sink);
-    let systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let harnesses: Vec<Harness<SimNode>> = systems
-        .iter()
-        .map(|s| {
-            Harness::cluster(
-                s.clone(),
-                &kinds(),
-                Arc::new(model()),
-                Arc::new(ScriptedSandboxes::echo()),
-            )
-        })
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
-    (net, harnesses)
-}
-
-#[test]
-fn sessions_run_once_across_a_converged_cluster() {
-    let sim = Simulation::new(7);
-    let sink = CollectingSink::default();
-    let (_net, harnesses) = cluster(&sim, Arc::new(sink.clone()));
-
-    // Drive each session from a different node: the shard map, not the entry
-    // point, decides who hosts it (§7.1). Re-submit the same TurnId until the
-    // recorded outcome comes back (caller-driven resumption, §7.3).
-    for i in 0..SESSIONS {
-        let harness = harnesses[i % harnesses.len()].clone();
-        let session = harness
-            .session("worker", SessionId::new(format!("s-{i}")))
-            .unwrap();
-        let completed = drive(&sim, Duration::from_secs(30), async move {
-            loop {
-                if let Ok(Ok(c)) = session.prompt(Turn::new(TurnId::new("t-1"), "go")).await {
-                    return c.text().to_string();
-                }
-            }
-        });
-        assert_eq!(completed, "done");
-    }
-
-    // Each session ran exactly once (one submitted turn, one terminal outcome)
-    // on the entity's fence (A6, A2, E1).
-    for i in 0..SESSIONS {
-        let harness = harnesses[i % harnesses.len()].clone();
-        let session = harness
-            .session("worker", SessionId::new(format!("s-{i}")))
-            .unwrap();
-        let records: Vec<RecordBody> = drive(&sim, Duration::from_secs(10), async move {
-            loop {
-                if let Ok(page) = session.tail(entity::Seq::new(0), agent::TAIL_PAGE).await {
-                    return page.events.into_iter().map(|(_, r)| r.body).collect();
-                }
-            }
-        });
-        let submitted = records
-            .iter()
-            .filter(|b| matches!(b, RecordBody::TurnSubmitted { .. }))
-            .count();
-        let ended = records
-            .iter()
-            .filter(|b| matches!(b, RecordBody::RunEnded { .. }))
-            .count();
-        assert_eq!((submitted, ended), (1, 1), "session s-{i} ran exactly once");
-    }
-
-    assert_invariants(&sink.events());
-}
-
-#[test]
-fn a_run_resumes_on_a_new_leader_after_a_crash() {
-    let sim = Simulation::new(11);
-    let sink = CollectingSink::default();
-    let (net, harnesses) = cluster(&sim, Arc::new(sink.clone()));
-
-    // Run a session to completion, then crash the node that led its shard. A
-    // re-submission of the same TurnId reactivates the session on the new leader
-    // (rehydrate + fold, §7.3) and returns the recorded outcome (A6): the run
-    // is not re-executed.
-    let first = drive(&sim, Duration::from_secs(30), {
-        let session = harnesses[0]
-            .session("worker", SessionId::new("s-crash"))
-            .unwrap();
-        async move {
-            loop {
-                if let Ok(Ok(c)) = session.prompt(Turn::new(TurnId::new("t-1"), "go")).await {
-                    return c.text().to_string();
-                }
-            }
-        }
-    });
-    assert_eq!(first, "done");
-
-    // Crash one node and let the shard groups re-elect.
-    net.crash(B);
-    sim.run_for(Duration::from_secs(3));
-
-    // A surviving node re-contacts the session: it returns the recorded outcome,
-    // never a second run.
-    let again = drive(&sim, Duration::from_secs(30), {
-        let session = harnesses[2]
-            .session("worker", SessionId::new("s-crash"))
-            .unwrap();
-        async move {
-            loop {
-                if let Ok(Ok(c)) = session.prompt(Turn::new(TurnId::new("t-1"), "go")).await {
-                    return c.text().to_string();
-                }
-            }
-        }
-    });
-    assert_eq!(again, "done");
-
-    // Still exactly one run on the journal (A6, A2) despite the failover.
-    let records: Vec<RecordBody> = drive(&sim, Duration::from_secs(10), {
-        let session = harnesses[2]
-            .session("worker", SessionId::new("s-crash"))
-            .unwrap();
-        async move {
-            loop {
-                if let Ok(page) = session.tail(entity::Seq::new(0), agent::TAIL_PAGE).await {
-                    return page.events.into_iter().map(|(_, r)| r.body).collect();
-                }
-            }
-        }
-    });
-    let submitted = records
-        .iter()
-        .filter(|b| matches!(b, RecordBody::TurnSubmitted { .. }))
-        .count();
-    let ended = records
-        .iter()
-        .filter(|b| matches!(b, RecordBody::RunEnded { .. }))
-        .count();
-    assert_eq!((submitted, ended), (1, 1), "one run survives the crash");
-
-    assert_invariants(&sink.events());
-}
-
-// -- crash-window orphaned calls (§5.2, §5.4) --------------------------------
-
-/// One step calling two tools at once, one the kind never declared and one it
-/// did; after their results, a final message. A pure function of the request,
-/// so the successor's own model instance answers the resumed run the same way.
-fn mixed_call_model() -> ScriptedModel {
-    ScriptedModel::new(|req| match req.transcript.last() {
-        Some(agent::Entry::ToolResult { .. }) => Ok(final_message("done")),
-        _ => Ok(ModelResponse {
-            content: "calling both".to_string(),
-            calls: vec![
-                ToolCall {
-                    id: CallId::new("c-unknown"),
-                    name: "nope".to_string(),
-                    input: json!({}),
-                },
-                ToolCall {
-                    id: CallId::new("c-shell"),
-                    name: "shell".to_string(),
-                    input: json!({}),
-                },
-            ],
-            usage: Usage {
-                input_tokens: 100,
-                output_tokens: 30,
-            },
-        }),
-    })
-}
-
-/// The orphaned-call window (§5.4): the leader crashes after a `ModelResponse`
-/// commits and before either call's outcome does. The successor's first sight
-/// of the journal classifies both calls as orphaned. The declared tool
-/// resolves by its policy (`Kind::tool` declares `Interrupt`, so `Interrupted`);
-/// the unknown one, which nothing ever ran, is re-synthesized as `UnknownTool`
-/// (§5.2), never `Interrupted`.
-///
-/// The window is held open by the sandbox open: while it is in flight the
-/// activation launches nothing, the synthesized failure included (§3.3 item
-/// 1), so the crash lands between the two commits by construction.
-#[test]
-fn an_orphaned_unknown_tool_call_is_resynthesized_on_resume() {
-    let sim = Simulation::new(29);
-    let sink = CollectingSink::default();
-    let net = SimNetwork::new(&sim)
-        .with_leader(
-            SwimConfig::default(),
-            raft_config(vec![A, B, C]),
-            DowningPolicy::Conservative,
-        )
-        .with_events(Arc::new(sink.clone()));
-    let systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let harnesses: Vec<Harness<SimNode>> = systems
-        .iter()
-        .map(|s| {
-            Harness::cluster(
-                s.clone(),
-                &kinds(),
-                Arc::new(mixed_call_model()),
-                Arc::new(
-                    ScriptedSandboxes::echo().with_open_delay(sim.clock(), Duration::from_secs(60)),
-                ),
-            )
-        })
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
-
-    let session_id = SessionId::new("s-orphan");
-    {
-        let session = harnesses[0].session("worker", session_id.clone()).unwrap();
-        sim.spawner().launch(Box::pin(async move {
-            let _ = session
-                .prompt_within(
-                    Turn::new(TurnId::new("t-1"), "go"),
-                    Duration::from_secs(1_000),
-                )
-                .await;
-        }));
-    }
-
-    // The response commits; no outcome can while the open is in flight.
-    let before = await_journal(
-        &sim,
-        &harnesses[0],
-        "worker",
-        &session_id,
-        Duration::from_secs(20),
-        |bodies| {
-            bodies
-                .iter()
-                .any(|b| matches!(b, RecordBody::ModelResponse { .. }))
-        },
-    );
-    assert!(
-        !before
-            .iter()
-            .any(|b| matches!(b, RecordBody::ToolOutcome { .. })),
-        "crash-window: both calls are journaled intents without outcomes"
-    );
-
-    let leader = last_activation(&sink, "s-orphan").expect("session activated");
-    net.crash(leader);
-    sim.run_for(Duration::from_secs(3)); // re-elect
-
-    // Re-contact from a survivor (A6 attaches): the new leader rehydrates,
-    // resolves the orphan set, and drives the run to its end.
-    let spare = *[A, B, C]
-        .iter()
-        .find(|n| **n != leader)
-        .expect("a survivor");
-    let surviving = harnesses[[A, B, C].iter().position(|n| *n == spare).unwrap()].clone();
-    let text = drive(&sim, Duration::from_secs(300), {
-        let session = surviving.session("worker", session_id.clone()).unwrap();
-        async move {
-            loop {
-                if let Ok(Ok(c)) = session
-                    .prompt_within(
-                        Turn::new(TurnId::new("t-1"), "go"),
-                        Duration::from_secs(1_000),
-                    )
-                    .await
-                {
-                    return c.text().to_string();
-                }
-            }
-        }
-    });
-    assert_eq!(text, "done");
-
-    let bodies = await_journal(
-        &sim,
-        &surviving,
-        "worker",
-        &session_id,
-        Duration::from_secs(10),
-        |_| true,
-    );
-    let outcomes: BTreeMap<String, Result<Value, ToolError>> = bodies
-        .iter()
-        .filter_map(|b| match b {
-            RecordBody::ToolOutcome { call, outcome, .. } => {
-                Some((call.as_str().to_string(), outcome.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        outcomes.get("c-unknown"),
-        Some(&Err(ToolError::UnknownTool {
-            name: "nope".to_string()
-        })),
-        "nothing ran, so the successor re-synthesizes the outcome (§5.2)"
-    );
-    assert_eq!(
-        outcomes.get("c-shell"),
-        Some(&Err(ToolError::Interrupted)),
-        "the declared tool follows its policy (§5.4)"
-    );
-
-    assert_invariants(&sink.events());
-}
-
-// -- crash-window cancel propagation (§9.2, A4) ------------------------------
-
-fn delegation_kinds() -> Kinds {
-    let entity = || EntityConfig {
+/// Two replicated shards, so sessions spread over more than one leader.
+fn replicated(idle_after: Duration) -> EntityConfig {
+    EntityConfig {
         shards: 2,
         replication_factor: 3,
-        idle_after: Duration::from_secs(600),
+        idle_after,
         ..EntityConfig::default()
-    };
-    Kinds::new()
-        .register(
-            "parent",
-            Kind::new("parent agent")
-                .delegates_to(&["child"])
-                .budget(Budget::new(100_000, 10))
-                .entity(entity()),
-        )
-        .register(
-            "child",
-            Kind::new("child agent")
-                .budget(Budget::new(50_000, 10))
-                .entity(entity()),
-        )
+    }
 }
 
-/// The parent delegates immediately; every model call takes an hour of logical
-/// time, so inside the test window the child's run can only end by cancel.
-fn delegation_model(sim: &Simulation) -> Arc<dyn agent::Model> {
-    let script = ScriptedModel::new(|req| {
-        if req.system_prompt == "child agent" {
-            Ok(final_message("child-answer"))
-        } else {
-            let step = req
-                .transcript
-                .iter()
-                .filter(|e| matches!(e, agent::Entry::Assistant { .. }))
-                .count();
-            if step == 0 {
-                Ok(tool_call(
-                    "d1",
-                    "delegate",
-                    json!({ "kind": "child", "prompt": "sub-task" }),
-                ))
-            } else {
-                Ok(final_message("parent-answer"))
-            }
-        }
-    });
-    Arc::new(SlowModel {
-        inner: Arc::new(script),
-        clock: sim.clock(),
-        delay: Duration::from_secs(3_600),
-    })
+fn workers() -> Kinds {
+    solo(worker().entity(replicated(secs(60))))
 }
 
-/// The node of `key`'s most recent entity activation (entity §11).
-fn last_activation(sink: &CollectingSink, key: &str) -> Option<NodeId> {
-    sink.events()
-        .iter()
-        .filter_map(|e| e.as_app::<EntityEvent>())
-        .filter_map(|e| match e {
-            EntityEvent::Activated { node, name } if name.key() == key => Some(*node),
-            _ => None,
-        })
-        .next_back()
+struct Cluster {
+    sim: Simulation,
+    net: SimNetwork,
+    recorder: Recorder,
+    nodes: Vec<Harness<SimNode>>,
 }
 
-/// Poll a session's journal until `ready` holds over its record bodies;
-/// panics ("did not complete in the settle window") if it never does.
-fn await_journal(
-    sim: &Simulation,
-    harness: &Harness<SimNode>,
-    kind: &str,
-    session: &SessionId,
-    settle: Duration,
-    ready: impl Fn(&[RecordBody]) -> bool + Send + Sync + 'static,
-) -> Vec<RecordBody> {
-    let session = harness.session(kind, session.clone()).unwrap();
-    let clock = sim.clock();
-    drive(sim, settle, async move {
-        loop {
-            if let Ok(page) = session.tail(entity::Seq::new(0), agent::TAIL_PAGE).await {
-                let bodies: Vec<RecordBody> =
-                    page.events.into_iter().map(|(_, r)| r.body).collect();
-                if ready(&bodies) {
-                    return bodies;
-                }
-            }
-            // Yield virtual time between polls. A `tail` served by a local
-            // leader completes without a timer, so a poll loop that never
-            // sleeps keeps the executor's ready queue non-empty and the clock
-            // never advances to the events the predicate is waiting for.
-            clock.sleep(Duration::from_millis(100)).await;
-        }
-    })
-}
-
-/// The R1 crash window (§9.2, A4): `RunEnded { Cancelled }` commits, and the
-/// leader crashes before the propagating send reaches the recorded child. The
-/// owed propagation is a fold fact (`cancels_owed`), so the next contact (a
-/// re-sent `Cancel`, the §7.3 resume trigger) re-derives it on the new leader
-/// and drives it to the child, which ends `Cancelled`; the delivery then
-/// journals `CancelDelivered`, retiring the debt.
-#[test]
-fn an_owed_cancel_survives_a_leader_crash_and_propagates_on_resume() {
-    let sim = Simulation::new(23);
-    let sink = CollectingSink::default();
-    let net = SimNetwork::new(&sim)
-        .with_leader(
-            SwimConfig::default(),
-            raft_config(vec![A, B, C]),
-            DowningPolicy::Conservative,
-        )
-        .with_events(Arc::new(sink.clone()));
-    let systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let model = delegation_model(&sim);
-    let harnesses: Vec<Harness<SimNode>> = systems
-        .iter()
-        .map(|s| {
-            Harness::cluster(
-                s.clone(),
-                &delegation_kinds(),
-                Arc::clone(&model),
-                Arc::new(ScriptedSandboxes::echo()),
+impl Cluster {
+    /// Three nodes that each host every kind, run until the control plane and
+    /// every shard group has a leader.
+    fn start(
+        sim: Simulation,
+        kinds: &Kinds,
+        model: ScriptedModel,
+        sandboxes: ScriptedSandboxes,
+    ) -> Cluster {
+        let recorder = Recorder::new();
+        let swim = SwimConfig::default();
+        let net = SimNetwork::new(&sim)
+            .with_leader(
+                swim,
+                raft_config(NODES.to_vec()),
+                DowningPolicy::Conservative,
             )
-        })
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
+            .with_events(Arc::new(recorder.clone()));
+        let systems = NODES.map(|id| net.join(id));
+        sim.run_for(secs(2));
+        let host = |system: &SimNode| harness(system, kinds, model.clone(), sandboxes.clone());
+        let nodes = systems.iter().map(host).collect();
+        sim.run_for(secs(3));
+        Cluster {
+            sim,
+            net,
+            recorder,
+            nodes,
+        }
+    }
 
-    // Start the parent, fire-and-forget: its hour-long first model call
-    // journals the delegation at 3600s, and the child's own hour-long call is
-    // then in flight.
-    {
-        let session = harnesses[0]
-            .session("parent", SessionId::new("root-p"))
-            .unwrap();
-        sim.spawner().launch(Box::pin(async move {
-            let _ = session
-                .prompt_within(
-                    Turn::new(TurnId::new("t-1"), "go"),
-                    Duration::from_secs(50_000),
-                )
-                .await;
+    fn session(&self, node: usize, kind: &str, id: &str) -> SessionRef<SimNode> {
+        self.nodes[node].session(kind, SessionId::new(id)).unwrap()
+    }
+
+    /// Submit a turn from `node` and wait for nothing.
+    fn submit(&self, node: usize, kind: &str, id: &str, turn_id: &'static str, wait: Duration) {
+        let session = self.session(node, kind, id);
+        self.sim.spawner().launch(Box::pin(async move {
+            let _ = session.prompt_within(turn(turn_id, "go"), wait).await;
         }));
     }
-    sim.run_for(Duration::from_secs(3_700));
 
-    // The journaled delegation names the child (§8.1).
-    let parent_bodies = await_journal(
-        &sim,
-        &harnesses[0],
-        "parent",
-        &SessionId::new("root-p"),
-        Duration::from_secs(10),
-        |bodies| {
-            bodies
-                .iter()
-                .any(|b| matches!(b, RecordBody::ChildRun { .. }))
-        },
-    );
-    let (child_kind, child_session) = parent_bodies
-        .iter()
-        .find_map(|b| match b {
-            RecordBody::ChildRun {
-                child_kind,
-                child_session,
-                ..
-            } => Some((child_kind.clone(), child_session.clone())),
-            _ => None,
+    /// Re-submit a turn from `node` until it completes: resumption is
+    /// caller-driven (§7.3). Panics unless it completes within `settle`.
+    fn complete(&self, node: usize, id: &str, turn_id: &'static str, settle: Duration) -> String {
+        let session = self.session(node, "worker", id);
+        self.sim.run_for_output(settle, async move {
+            loop {
+                let outcome = session.prompt_within(turn(turn_id, "go"), settle).await;
+                if let Ok(Ok(completion)) = outcome {
+                    return completion.text().to_string();
+                }
+            }
         })
-        .expect("journaled delegation");
-
-    // Hold the propagation window open: isolate the child's leader so the
-    // propagating send cannot land, cancel the parent (its `RunEnded {
-    // Cancelled }` commits on the majority side; the ack is the output
-    // gate's release), and crash the parent's leader before the child shard
-    // could re-elect a reachable leader (the ack arrives well inside the
-    // 500ms election timeout). The crash therefore destroys the send after
-    // the terminal record committed: exactly the R1 window.
-    let leader = last_activation(&sink, "root-p").expect("parent activated");
-    let child_leader = last_activation(&sink, child_session.as_str()).expect("child activated");
-    assert_ne!(
-        leader, child_leader,
-        "this seed must place the parent's and the child's shard leaders apart"
-    );
-    let spare = *[A, B, C]
-        .iter()
-        .find(|n| **n != leader && **n != child_leader)
-        .expect("a third node");
-    let surviving = harnesses[[A, B, C].iter().position(|n| *n == spare).unwrap()].clone();
-    net.partition(&[leader, spare], &[child_leader]);
-    let acked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    {
-        let acked = Arc::clone(&acked);
-        let session = surviving
-            .session("parent", SessionId::new("root-p"))
-            .unwrap();
-        sim.spawner().launch(Box::pin(async move {
-            loop {
-                if session.cancel(&TurnId::new("t-1")).await.is_ok() {
-                    acked.store(true, std::sync::atomic::Ordering::SeqCst);
-                    return;
-                }
-            }
-        }));
     }
-    for _ in 0..100 {
-        if acked.load(std::sync::atomic::Ordering::SeqCst) {
-            break;
-        }
-        sim.run_for(Duration::from_millis(100));
-    }
-    assert!(
-        acked.load(std::sync::atomic::Ordering::SeqCst),
-        "the cancel was acked"
-    );
-    net.crash(leader);
-    net.heal();
 
-    // Let the shard groups re-elect, then check the window is real: the
-    // child's run must still be live, since the crash destroyed the send and
-    // only the fold's owed fact survives it.
-    sim.run_for(Duration::from_secs(3));
-    let child_before = await_journal(
-        &sim,
-        &surviving,
-        child_kind.as_str(),
-        &child_session,
-        Duration::from_secs(10),
-        |_| true,
-    );
-    assert!(
-        !child_before
-            .iter()
-            .any(|b| matches!(b, RecordBody::RunEnded { .. })),
-        "crash-window: the child is still live before the parent is re-contacted"
-    );
-
-    // Re-contact the cancelled session (a re-sent Cancel, §7.3): the new
-    // leader's fold still owes the propagation, and drives it to the child.
-    drive(&sim, Duration::from_secs(30), {
-        let session = surviving
-            .session("parent", SessionId::new("root-p"))
-            .unwrap();
-        async move {
+    /// Poll a session's journal from `node` until `ready` holds. Panics unless
+    /// it does within `settle`.
+    fn journal(
+        &self,
+        node: usize,
+        kind: &str,
+        id: &str,
+        settle: Duration,
+        ready: impl Fn(&[RecordBody]) -> bool + Send + 'static,
+    ) -> Vec<RecordBody> {
+        let session = self.session(node, kind, id);
+        let clock = self.sim.clock();
+        self.sim.run_for_output(settle, async move {
             loop {
-                if session.cancel(&TurnId::new("t-1")).await.is_ok() {
-                    return;
-                }
-            }
-        }
-    });
-
-    // The child's run ends Cancelled (A4)…
-    await_journal(
-        &sim,
-        &surviving,
-        child_kind.as_str(),
-        &child_session,
-        Duration::from_secs(120),
-        |bodies| {
-            bodies.iter().any(|b| {
-                matches!(
-                    b,
-                    RecordBody::RunEnded {
-                        outcome: Err(RunError::Cancelled),
-                        ..
+                if let Ok(page) = session.tail(Seq::ZERO, agent::TAIL_PAGE).await {
+                    let records: Vec<_> = page.events.into_iter().map(|(_, r)| r.body).collect();
+                    if ready(&records) {
+                        return records;
                     }
-                )
-            })
-        },
-    );
-    // …and the parent journals the `CancelDelivered` that retires the debt.
-    await_journal(
-        &sim,
-        &surviving,
-        "parent",
-        &SessionId::new("root-p"),
-        Duration::from_secs(60),
-        |bodies| {
-            bodies
-                .iter()
-                .any(|b| matches!(b, RecordBody::CancelDelivered { .. }))
-        },
-    );
+                }
+                // A tail served by a local leader arms no timer, and without
+                // one this loop would keep the clock from ever advancing.
+                clock.sleep(Duration::from_millis(100)).await;
+            }
+        })
+    }
 
-    assert_invariants(&sink.events());
+    /// The node of the session's latest activation: its shard's leader.
+    fn leader(&self, id: &str) -> NodeId {
+        let activated = |e: &actor_core::Event| match e.as_app::<EntityEvent>() {
+            Some(EntityEvent::Activated { node, name }) if name.key() == id => Some(*node),
+            _ => None,
+        };
+        let events = self.recorder.events();
+        events
+            .iter()
+            .filter_map(activated)
+            .next_back()
+            .expect("activated")
+    }
+
+    /// Crash the session's leader, wait out the re-election, and return a
+    /// surviving node.
+    fn crash_leader(&self, id: &str) -> usize {
+        let leader = self.leader(id);
+        self.net.crash(leader);
+        self.sim.run_for(secs(3));
+        NODES.iter().position(|n| *n != leader).unwrap()
+    }
 }
 
-// -- crash-window queued turn (§7.2, §7.3) -----------------------------------
-
-/// The R2 crash window: a turn acked *behind* a live run is fold state
-/// (`TurnSubmitted` enqueues, §7.2), so a leader crash between the ack and the
-/// run start loses nothing. The sharpest form is asserted here: after the
-/// crash, only the *first* turn's caller ever re-contacts the session, yet the
-/// queued second turn still runs to completion; any contact drives the
-/// dispatcher, which starts the queue head once no run is live (§7.3).
+/// A5, A6, A2 without faults: the shard map decides who hosts a session, not
+/// the node it is driven from, and each session journals one turn and one end.
 #[test]
-fn an_acked_queued_turn_survives_a_leader_crash_and_runs_on_resume() {
-    let sim = Simulation::new(31);
-    let sink = CollectingSink::default();
-    let net = SimNetwork::new(&sim)
-        .with_leader(
-            SwimConfig::default(),
-            raft_config(vec![A, B, C]),
-            DowningPolicy::Conservative,
-        )
-        .with_events(Arc::new(sink.clone()));
-    let systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    // Every model call is a 600s final message: long enough to hold the queue
-    // open across the crash, short enough for the settle windows below.
-    let model: Arc<dyn agent::Model> = Arc::new(SlowModel {
-        inner: Arc::new(ScriptedModel::new(|_| Ok(final_message("done")))),
-        clock: sim.clock(),
-        delay: Duration::from_secs(600),
-    });
-    let harnesses: Vec<Harness<SimNode>> = systems
-        .iter()
-        .map(|s| {
-            Harness::cluster(
-                s.clone(),
-                &kinds(),
-                Arc::clone(&model),
-                Arc::new(ScriptedSandboxes::echo()),
-            )
-        })
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
+fn sessions_run_once_across_a_converged_cluster() {
+    let script = vec![tool_call("c1", "shell", json!({}))];
+    let model = ScriptedModel::steps(script);
+    let sim = Simulation::new(7);
+    let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
 
-    // t-1 starts its 600s model call; t-2 is then accepted behind it. Both
-    // submitters fire and forget: neither returns after the crash.
-    for turn in ["t-1", "t-2"] {
-        let session = harnesses[0]
-            .session("worker", SessionId::new("s-queued"))
-            .unwrap();
-        sim.spawner().launch(Box::pin(async move {
-            let _ = session
-                .prompt_within(
-                    Turn::new(TurnId::new(turn), "go"),
-                    Duration::from_secs(30_000),
-                )
-                .await;
-        }));
-        sim.run_for(Duration::from_secs(2));
+    let sessions: Vec<String> = (0..4).map(|i| format!("s-{i}")).collect();
+    for (i, id) in sessions.iter().enumerate() {
+        assert_eq!(cluster.complete(i % 3, id, "t-1", secs(30)), "done");
     }
-    // The ack committed: both turns are journaled, one started, none ended.
-    let before = await_journal(
-        &sim,
-        &harnesses[0],
-        "worker",
-        &SessionId::new("s-queued"),
-        Duration::from_secs(10),
-        |bodies| {
-            bodies
-                .iter()
-                .filter(|b| matches!(b, RecordBody::TurnSubmitted { .. }))
-                .count()
-                == 2
-        },
-    );
+    for (i, id) in sessions.iter().enumerate() {
+        let records = cluster.journal(i % 3, "worker", id, secs(10), |_| true);
+        let ran = (count(&records, "turn"), count(&records, "ended"));
+        assert_eq!(ran, (1, 1), "{id}");
+    }
+    check(cluster.recorder.events());
+}
+
+/// §5.4, §5.2: the leader crashes after a `ModelResponse` commits and before
+/// either of its calls has an outcome. The new leader finds both orphaned: the
+/// declared tool resolves by its policy, `Interrupt`, and the undeclared one,
+/// which nothing ever ran, is answered `UnknownTool` again.
+///
+/// The 60 s sandbox open holds the window: nothing launches while an open is
+/// in flight, the synthesized outcome included (§3.3).
+#[test]
+fn an_orphaned_call_resolves_by_its_policy_on_the_new_leader() {
+    let both = [
+        ("c-unknown", "nope", json!({})),
+        ("c-shell", "shell", json!({})),
+    ];
+    let model = ScriptedModel::steps(vec![tool_calls(&both)]);
+    let sim = Simulation::new(29);
+    let sandboxes = ScriptedSandboxes::echo().with_open_delay(sim.clock(), secs(60));
+    let cluster = Cluster::start(sim, &workers(), model, sandboxes);
+
+    cluster.submit(0, "worker", "s-orphan", "t-1", secs(1_000));
+    let responded = |records: &[RecordBody]| count(records, "model") == 1;
+    let before = cluster.journal(0, "worker", "s-orphan", secs(20), responded);
+    assert_eq!(count(&before, "tool"), 0, "two calls and no outcome yet");
+
+    let survivor = cluster.crash_leader("s-orphan");
     assert_eq!(
-        before
-            .iter()
-            .filter(|b| matches!(b, RecordBody::TurnStarted { .. }))
-            .count(),
-        1,
-        "t-2 is accepted but not started while t-1's run is live"
+        cluster.complete(survivor, "s-orphan", "t-1", secs(300)),
+        "done"
     );
 
-    // Crash the session's leader mid-run, with t-2 still queued.
-    let leader = last_activation(&sink, "s-queued").expect("session activated");
-    net.crash(leader);
-    sim.run_for(Duration::from_secs(3)); // re-elect
+    let records = cluster.journal(survivor, "worker", "s-orphan", secs(10), |_| true);
+    let outcomes = outcomes(&records);
+    let unknown = ToolError::UnknownTool {
+        name: "nope".to_string(),
+    };
+    assert_eq!(outcomes["c-unknown"], Err(unknown));
+    assert_eq!(outcomes["c-shell"], Err(ToolError::Interrupted));
+    check(cluster.recorder.events());
+}
 
-    let spare = *[A, B, C].iter().find(|n| **n != leader).expect("survivor");
-    let surviving = harnesses[[A, B, C].iter().position(|n| *n == spare).unwrap()].clone();
+/// A4, §9.2 item 2: the parent's `RunEnded` commits `Cancelled`, and its
+/// leader crashes before the cancel it owes the child is sent. The owed cancel
+/// derives from the journal, so the next contact, here a cancel sent again,
+/// drives it from the new leader; the child ends `Cancelled` and the parent
+/// journals `CancelDelivered`.
+///
+/// Every model call takes an hour, so only a cancel can end the child inside
+/// the test.
+#[test]
+fn an_owed_cancel_survives_a_leader_crash() {
+    let sim = Simulation::new(23);
+    let delegation = json!({ "kind": "child", "prompt": "sub-task" });
+    let answer = Ok(final_message("child-answer"));
+    let model = tree_model(vec![delegation], answer).slow(sim.clock(), secs(3_600));
+    let kinds = tree_kinds(|| replicated(secs(600)));
+    let cluster = Cluster::start(sim, &kinds, model, ScriptedSandboxes::echo());
 
-    // Only t-1's caller re-contacts (§7.3): the attach resumes the run on the
-    // new leader; its re-issued 600s call completes it.
-    let first = drive(&sim, Duration::from_secs(700), {
-        let session = surviving
-            .session("worker", SessionId::new("s-queued"))
-            .unwrap();
-        async move {
-            loop {
-                if let Ok(Ok(c)) = session
-                    .prompt_within(
-                        Turn::new(TurnId::new("t-1"), "go"),
-                        Duration::from_secs(650),
-                    )
-                    .await
-                {
-                    return c.text().to_string();
+    cluster.submit(0, "parent", "root-p", "t-1", secs(50_000));
+    cluster.sim.run_for(secs(3_700));
+    let delegated = |records: &[RecordBody]| count(records, "child") == 1;
+    let parent = cluster.journal(0, "parent", "root-p", secs(10), delegated);
+    let (child_kind, child, _) = child_run(&parent);
+    let (child_kind, child) = (child_kind.as_str(), child.as_str());
+
+    // Hold the window open. With the child's leader cut off, the parent's
+    // majority commits the cancel and the send cannot land. `block_on` returns
+    // in the instant of the acknowledgement, so the crash that follows it
+    // destroys the send before the child's shard could elect a leader to take
+    // it.
+    let leader = cluster.leader("root-p");
+    let child_leader = cluster.leader(child);
+    assert_ne!(leader, child_leader, "this seed leads the two shards apart");
+    let apart = |n: &NodeId| *n != leader && *n != child_leader;
+    let survivor = NODES.iter().position(apart).unwrap();
+    cluster
+        .net
+        .partition(&[leader, NODES[survivor]], &[child_leader]);
+    let cancel = || {
+        let session = cluster.session(survivor, "parent", "root-p");
+        cluster.sim.block_on(async move {
+            for _ in 0..10 {
+                if session.cancel(&TurnId::new("t-1")).await.is_ok() {
+                    return;
                 }
             }
-        }
-    });
-    assert_eq!(first, "done");
+            panic!("the cancel was never acknowledged");
+        });
+    };
+    cancel();
+    cluster.net.crash(leader);
+    cluster.net.heal();
+    cluster.sim.run_for(secs(3));
+    let child_before = cluster.journal(survivor, child_kind, child, secs(10), |_| true);
+    assert_eq!(count(&child_before, "ended"), 0, "the send was lost");
 
-    // Nobody ever re-contacts t-2, yet it runs: the dispatcher starts the
-    // fold's queue head once t-1's terminal record commits.
-    let bodies = await_journal(
-        &sim,
-        &surviving,
-        "worker",
-        &SessionId::new("s-queued"),
-        Duration::from_secs(700),
-        |bodies| {
-            bodies
-                .iter()
-                .filter(|b| matches!(b, RecordBody::RunEnded { .. }))
-                .count()
-                == 2
-        },
-    );
-    let submitted = bodies
-        .iter()
-        .filter(|b| matches!(b, RecordBody::TurnSubmitted { .. }))
-        .count();
-    let started: Vec<&TurnId> = bodies
-        .iter()
-        .filter_map(|b| match b {
-            RecordBody::TurnStarted { turn } => Some(turn),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        submitted, 2,
-        "the re-contact deduped, never re-journaled (A6)"
-    );
-    assert_eq!(started.len(), 2, "each turn started exactly once");
-    assert!(
-        started.iter().any(|t| t.as_str() == "t-2"),
-        "the acked queued turn started without its caller returning"
-    );
-
-    assert_invariants(&sink.events());
+    cancel();
+    let cancelled = |records: &[RecordBody]| ended(records) == Some(&Err(RunError::Cancelled));
+    cluster.journal(survivor, child_kind, child, secs(120), cancelled);
+    let delivered = |records: &[RecordBody]| count(records, "delivered") == 1;
+    cluster.journal(survivor, "parent", "root-p", secs(60), delivered);
+    check(cluster.recorder.events());
 }
 
-fn assert_invariants(events: &[Event]) {
-    let violations = check_events(events);
-    assert!(violations.is_empty(), "checkers: {violations:?}");
-}
-
-/// Regression (the standalone-harness `NotLeader` livelock): a kind carries a
-/// `EntityConfig`, so each kind becomes a `Quorum`-tier entity type that needs the
-/// system's Raft engine to elect a shard leader. Building the agent runtime on a
-/// cluster left in the default `Static` membership mode, no `.with_leader(...)`,
-/// hence no engine: must panic at construction (entity's guard), not hand back
-/// a harness whose every turn would loop on `NotLeader`. This is the deployment
-/// layer inheriting the guard entity checks in `tests/clustered_entities.rs`.
+/// §4.2, §7.3: an acknowledged turn survives a crash while it is still queued.
+/// After the crash only the first turn's caller comes back, and the second
+/// still runs, since any contact starts the queue's head once no run is live.
+/// A6: the re-submissions journal no second turn, and a turn that ended under
+/// the new leader answers from its record.
 #[test]
-#[should_panic(expected = "leader-based consensus")]
-fn building_a_harness_without_consensus_panics() {
-    let sim = Simulation::new(1);
-    // No `.with_leader(...)`: the cluster has no Raft engine.
-    let system = SimNetwork::new(&sim).join(A);
-    let _ = Harness::cluster(
-        system,
-        &kinds(),
-        Arc::new(model()),
-        Arc::new(ScriptedSandboxes::echo()),
+fn an_acknowledged_queued_turn_survives_a_leader_crash() {
+    let sim = Simulation::new(31);
+    // 600 s a call holds the queue across the crash and fits the waits below.
+    let model = ScriptedModel::new(|_| Ok(final_message("done"))).slow(sim.clock(), secs(600));
+    let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
+
+    for turn_id in ["t-1", "t-2"] {
+        cluster.submit(0, "worker", "s-queued", turn_id, secs(30_000));
+        cluster.sim.run_for(secs(2));
+    }
+    let both_accepted = |records: &[RecordBody]| count(records, "turn") == 2;
+    let before = cluster.journal(0, "worker", "s-queued", secs(10), both_accepted);
+    assert_eq!(count(&before, "started"), 1, "t-2 waits behind t-1's run");
+
+    let survivor = cluster.crash_leader("s-queued");
+    assert_eq!(
+        cluster.complete(survivor, "s-queued", "t-1", secs(700)),
+        "done"
     );
+    let both_ended = |records: &[RecordBody]| count(records, "ended") == 2;
+    cluster.journal(survivor, "worker", "s-queued", secs(700), both_ended);
+    assert_eq!(
+        cluster.complete(survivor, "s-queued", "t-2", secs(30)),
+        "done"
+    );
+
+    let records = cluster.journal(survivor, "worker", "s-queued", secs(10), |_| true);
+    assert_eq!(started(&records), ["t-1", "t-2"]);
+    let tally = ["turn", "ended"].map(|label| count(&records, label));
+    assert_eq!(tally, [2, 2], "{records:#?}");
+    check(cluster.recorder.events());
 }

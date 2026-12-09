@@ -1,6 +1,6 @@
 [package]
 name = "agent-standalone"
-description = "A standalone multi-process deployment of the agent runtime: TCP nodes (silos) hosting entities over a shared file journal and the Anthropic model"
+description = "One node of an agent cluster: a voter that hosts the agent kinds and the tenancy directory as entities, over the Anthropic model and a sandbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,14 +16,9 @@ entity.workspace = true
 tenancy.workspace = true
 agent.workspace = true
 agent-anthropic.workspace = true
-agent-sandbox = { workspace = true, features = ["native", "firecracker", "quickjs"] }
-tokio = { workspace = true, features = ["process", "fs"] }
 agent-http.workspace = true
-
-[dev-dependencies]
-# `tokio.workspace` carries the macros/rt/io-util/net/sync features the unit
-# tests need (the library target asks for a narrower set).
-tokio = { workspace = true }
+agent-sandbox = { workspace = true, features = ["native", "firecracker", "quickjs"] }
+tokio.workspace = true
 
 [lints]
 workspace = true

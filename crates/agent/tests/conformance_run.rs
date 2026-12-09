@@ -1,396 +1,226 @@
-//! Run-loop conformance (agent spec §4, §5.2, §4.3, §7.2): the happy path,
-//! the tool loop, write-ahead order, idempotent submission (A6), and serialized
-//! turns; each asserted against the journal, the single source of truth
-//! (§10.1), under the continuous harness checkers (§12).
+//! The run loop and the client view on one node (agent spec §3.4, §4.2, §4.3,
+//! §5.2, §6.2, §7.2; A2, A6), each read back from the journal (§10.1).
 
 mod support;
 
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
 
-use actor_core::ActorSystem;
 use actor_core::Clock;
-use actor_simulation::SimSystem;
-use actor_simulation::run_seed;
+use actor_simulation::Simulation;
 use agent::Budget;
-use agent::Kind;
+use agent::Completion;
+use agent::Entry;
+use agent::Harness;
 use agent::Kinds;
 use agent::PromptError;
-use agent::Record;
-use agent::RecordBody;
+use agent::RunOutcome;
 use agent::SessionId;
 use agent::SubmitReject;
 use agent::Tier;
-use agent::Turn;
+use agent::ToolError;
 use agent::TurnId;
 use serde_json::json;
 
-use support::Scenario;
-use support::ScriptedModel;
-use support::ScriptedSandboxes;
-use support::brisk_idle;
-use support::final_message;
-use support::record_kinds;
-use support::tail_records;
-use support::tool_call;
+use support::*;
 
-fn echo_kind() -> Kinds {
-    Kinds::new().register(
-        "echo",
-        Kind::new("You are a test agent.")
-            .tool(
-                "shell",
-                "Run a command",
-                &json!({ "type": "object" }),
-                Tier::Workspace,
-            )
-            .budget(Budget::new(10_000, 10))
-            .entity(brisk_idle()),
-    )
-}
-
-/// Let idle hibernation and stragglers flush before quiescence checks.
-async fn flush(system: &SimSystem) {
-    system.clock().sleep(Duration::from_secs(10)).await;
-}
-
+/// §4.2 and §4.3 on the smallest run with a tool step: each record commits
+/// before the effect it admits. The sandbox opens at the first call (§3.3) and
+/// hibernation releases it (A7); the outcome reads back by turn id and commits
+/// nothing (§3.4).
 #[test]
-fn a_final_message_completes_the_run() {
-    let model = Arc::new(ScriptedModel::steps(vec![Ok(final_message("the answer"))]));
-    let sandboxes = Arc::new(ScriptedSandboxes::echo());
-    let records: Arc<Mutex<Vec<Record>>> = Arc::default();
-    let sink = Arc::clone(&records);
-    let workload = Scenario::new(
-        "happy-path",
-        echo_kind(),
-        model,
-        sandboxes,
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("echo", SessionId::new("s-1")).unwrap();
-                let outcome = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "go"))
-                    .await
-                    .expect("call")
-                    .expect("run");
-                assert_eq!(outcome.text(), "the answer");
-                assert_eq!(outcome.tokens(), 120);
-                *sink.lock().unwrap() = tail_records(&session).await;
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 7).expect("invariants hold");
+fn a_run_journals_each_step_before_its_effect() {
+    let sandboxes = ScriptedSandboxes::echo();
+    let provider = sandboxes.clone();
+    let records = scenario(11, |system| async move {
+        let model = ScriptedModel::steps(vec![
+            tool_call("c1", "shell", json!({ "cmd": "ls" })),
+            final_message("the answer"),
+        ]);
+        let harness = harness(&system, &solo(worker()), model, sandboxes);
+        let session = harness.session("worker", SessionId::new("s")).unwrap();
 
-    // The journal is the session (§4.1): audit the record order (§4.3).
-    assert_eq!(
-        record_kinds(&records.lock().unwrap()),
-        vec!["created", "turn", "started", "model", "ended"],
-        "write-ahead order (§4.3)"
-    );
-}
-
-#[test]
-fn a_turns_recorded_outcome_reads_back_by_turn_id() {
-    // §3.4: `outcome` answers from the fold, commits nothing, and knows only
-    // turns that ended.
-    let model = Arc::new(ScriptedModel::steps(vec![Ok(final_message("the answer"))]));
-    let workload = Scenario::new(
-        "outcome-read",
-        echo_kind(),
-        model,
-        Arc::new(ScriptedSandboxes::echo()),
-        move |harness, system| {
-            Box::pin(async move {
-                let session = harness.session("echo", SessionId::new("s-1")).unwrap();
-                let ran = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "go"))
-                    .await
-                    .expect("call");
-                let read = session.outcome(&TurnId::new("t-1")).await.expect("read");
-                assert_eq!(read, Some(ran));
-                let unknown = session.outcome(&TurnId::new("t-9")).await.expect("read");
-                assert_eq!(unknown, None);
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 7).expect("invariants hold");
-}
-
-#[test]
-fn the_tool_loop_journals_intent_before_effect() {
-    let model = Arc::new(ScriptedModel::steps(vec![
-        Ok(tool_call("c1", "shell", json!({ "cmd": "ls" }))),
-        Ok(final_message("done")),
-    ]));
-    let sandboxes = Arc::new(ScriptedSandboxes::echo());
-    let stats = sandboxes.stats.clone();
-    let records: Arc<Mutex<Vec<Record>>> = Arc::default();
-    let sink = Arc::clone(&records);
-    let workload = Scenario::new(
-        "tool-loop",
-        echo_kind(),
-        model,
-        sandboxes,
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("echo", SessionId::new("s-2")).unwrap();
-                let outcome = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "use the tool"))
-                    .await
-                    .expect("call")
-                    .expect("run");
-                assert_eq!(outcome.text(), "done");
-                *sink.lock().unwrap() = tail_records(&session).await;
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 11).expect("invariants hold");
+        let outcome = session.prompt(turn("t-1", "go")).await.unwrap();
+        let completion = outcome.clone().unwrap();
+        assert_eq!(completion.text(), "the answer");
+        assert_eq!(completion.tokens(), 130 + 120, "the journaled spend");
+        let read = session.outcome(&TurnId::new("t-1")).await;
+        assert_eq!(read.unwrap(), Some(outcome));
+        let never_accepted = session.outcome(&TurnId::new("t-9")).await;
+        assert_eq!(never_accepted.unwrap(), None);
+        journal(&session).await
+    });
 
     assert_eq!(
-        record_kinds(&records.lock().unwrap()),
-        vec![
+        shape(&records),
+        [
             "created", "turn", "started", "model", "tool", "model", "ended"
         ],
-        "intent precedes effect; outcome precedes the next step (§4.3)"
     );
-    // The workspace executed exactly the declared call (§6.1) and was released by
-    // the idle stop (§7.1, A7).
-    assert_eq!(stats.calls().len(), 1);
-    assert_eq!(stats.opened(), 1);
-    assert_eq!(stats.released(), 1);
+    let seen = provider.seen();
+    assert_eq!((seen.opened, seen.released), (1, 1));
+    assert_eq!(seen.calls, [(Tier::Workspace, "shell".to_string())]);
 }
 
+/// A6 and §7.2's equality check: a duplicate attaches to the one run or reads
+/// its record, and the same turn id with other content or another literal
+/// budget is rejected without a record. A turn stating no budget differs from
+/// one stating the kind's default.
 #[test]
-fn resubmitting_a_turn_never_starts_a_second_run() {
-    let model = Arc::new(ScriptedModel::steps(vec![Ok(final_message("once"))]));
-    let sandboxes = Arc::new(ScriptedSandboxes::echo());
-    let records: Arc<Mutex<Vec<Record>>> = Arc::default();
-    let sink = Arc::clone(&records);
-    let workload = Scenario::new(
-        "idempotent-submit",
-        echo_kind(),
-        model,
-        sandboxes,
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("echo", SessionId::new("s-3")).unwrap();
-                let turn = Turn::new(TurnId::new("t-1"), "go");
-                // Concurrent duplicate submissions attach to one run (§7.2).
-                let (a, b) =
-                    futures::join!(session.prompt(turn.clone()), session.prompt(turn.clone()));
-                assert_eq!(a.expect("call").expect("run").text(), "once");
-                assert_eq!(b.expect("call").expect("run").text(), "once");
-                // A later re-submission returns the recorded outcome (§7.2).
-                let again = session
-                    .prompt(turn.clone())
-                    .await
-                    .expect("call")
-                    .expect("run");
-                assert_eq!(again.text(), "once");
-                // Same TurnId, different content: a caller bug, rejected without
-                // journaling (§7.2).
-                let mismatch = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "different"))
-                    .await;
-                assert!(matches!(
-                    mismatch,
-                    Err(PromptError::Rejected(SubmitReject::ContentConflict { .. }))
-                ));
-                *sink.lock().unwrap() = tail_records(&session).await;
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 13).expect("invariants hold");
+fn a_resubmitted_turn_never_starts_a_second_run() {
+    let records = scenario(13, |system| async move {
+        let model = ScriptedModel::new(|_| Ok(final_message("once")));
+        let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let once: Result<RunOutcome, PromptError> = Ok(Ok(Completion::new("once", 120)));
+        let conflict = |id| {
+            let turn = TurnId::new(id);
+            Err(PromptError::Rejected(SubmitReject::ContentConflict {
+                turn,
+            }))
+        };
 
-    let turns = records
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| matches!(r.body, RecordBody::TurnSubmitted { .. }))
-        .count();
-    assert_eq!(turns, 1, "one journaled turn under duplication (A6)");
-}
+        let plain = turn("t-1", "go");
+        let (a, b) = futures::join!(session.prompt(plain.clone()), session.prompt(plain.clone()));
+        assert_eq!((a, b), (once.clone(), once.clone()));
+        assert_eq!(session.prompt(plain.clone()).await, once);
+        assert_eq!(session.prompt(turn("t-1", "other")).await, conflict("t-1"));
+        let kind_default = plain.with_budget(Budget::new(10_000, 10));
+        assert_eq!(session.prompt(kind_default).await, conflict("t-1"));
 
-#[test]
-fn a_resubmission_that_changes_the_budget_is_a_conflict() {
-    // §7.2: the turn-equality check covers the literal budget field, so a
-    // re-submitted TurnId with a different budget is a caller bug, not a
-    // silent attach, and `None` is not `Some(default)`, so the rejection
-    // never depends on the kind's current default.
-    let model = Arc::new(ScriptedModel::new(|_| Ok(final_message("once"))));
-    let sandboxes = Arc::new(ScriptedSandboxes::echo());
-    let records: Arc<Mutex<Vec<Record>>> = Arc::default();
-    let sink = Arc::clone(&records);
-    let workload = Scenario::new(
-        "budget-conflict",
-        echo_kind(),
-        model,
-        sandboxes,
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("echo", SessionId::new("s-6")).unwrap();
-                let outcome = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "go"))
-                    .await
-                    .expect("call")
-                    .expect("run");
-                assert_eq!(outcome.text(), "once");
-                // Same content, explicit budget equal to the kind's default:
-                // the literal differs (None vs Some), so it conflicts.
-                let some_default = session
-                    .prompt(
-                        Turn::new(TurnId::new("t-1"), "go").with_budget(Budget::new(10_000, 10)),
-                    )
-                    .await;
-                assert!(
-                    matches!(
-                        some_default,
-                        Err(PromptError::Rejected(SubmitReject::ContentConflict { .. }))
-                    ),
-                    "Some(default) is not None (§7.2)"
-                );
-                // An identical literal budget re-attaches and returns the
-                // recorded outcome; a changed one conflicts.
-                let budgeted =
-                    Turn::new(TurnId::new("t-2"), "go").with_budget(Budget::new(9_000, 9));
-                let first = session
-                    .prompt(budgeted.clone())
-                    .await
-                    .expect("call")
-                    .expect("run");
-                assert_eq!(first.text(), "once");
-                let again = session.prompt(budgeted).await.expect("call").expect("run");
-                assert_eq!(again.text(), "once");
-                let changed = session
-                    .prompt(Turn::new(TurnId::new("t-2"), "go").with_budget(Budget::new(8_000, 9)))
-                    .await;
-                assert!(matches!(
-                    changed,
-                    Err(PromptError::Rejected(SubmitReject::ContentConflict { .. }))
-                ));
-                *sink.lock().unwrap() = tail_records(&session).await;
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 29).expect("invariants hold");
+        let budgeted = turn("t-2", "go").with_budget(Budget::new(9_000, 9));
+        assert_eq!(session.prompt(budgeted.clone()).await, once);
+        assert_eq!(session.prompt(budgeted.clone()).await, once);
+        let changed = budgeted.with_budget(Budget::new(8_000, 9));
+        assert_eq!(session.prompt(changed).await, conflict("t-2"));
+        journal(&session).await
+    });
 
-    let turns = records
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| matches!(r.body, RecordBody::TurnSubmitted { .. }))
-        .count();
-    assert_eq!(turns, 2, "the conflicting re-submissions journaled nothing");
-}
-
-#[test]
-fn turns_are_serialized_by_the_journal() {
-    let model = Arc::new(ScriptedModel::new(|req| {
-        let user_turns = req
-            .transcript
-            .iter()
-            .filter(|e| matches!(e, agent::Entry::User(_)))
-            .count();
-        Ok(final_message(if user_turns == 1 {
-            "first"
-        } else {
-            "second"
-        }))
-    }));
-    let sandboxes = Arc::new(ScriptedSandboxes::echo());
-    let records: Arc<Mutex<Vec<Record>>> = Arc::default();
-    let sink = Arc::clone(&records);
-    let workload = Scenario::new(
-        "serialized-turns",
-        echo_kind(),
-        model,
-        sandboxes,
-        move |harness, system| {
-            let sink = Arc::clone(&sink);
-            Box::pin(async move {
-                let session = harness.session("echo", SessionId::new("s-4")).unwrap();
-                let (a, b) = futures::join!(
-                    session.prompt(Turn::new(TurnId::new("t-1"), "one")),
-                    session.prompt(Turn::new(TurnId::new("t-2"), "two"))
-                );
-                let a = a.expect("call").expect("run");
-                let b = b.expect("call").expect("run");
-                // Both ran; the journal's total order serialized them (§4.1).
-                assert_eq!(a.text(), "first");
-                assert_eq!(b.text(), "second");
-                *sink.lock().unwrap() = tail_records(&session).await;
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 17).expect("invariants hold");
-
-    // Acceptance and start are distinct facts (§7.2): both `TurnSubmitted`s
-    // commit as they arrive (this seed acks both before either run begins),
-    // while the runs themselves stay serialized; the second `TurnStarted`
-    // commits only after the first's terminal record (§4.2).
-    let records = records.lock().unwrap();
     assert_eq!(
-        record_kinds(&records),
-        vec![
+        shape(&records),
+        [
+            "created", "turn", "started", "model", "ended", "turn", "started", "model", "ended"
+        ],
+        "one run per turn id, and no record for a rejection",
+    );
+}
+
+/// §4.2: accepting a turn and starting it are separate records. This seed
+/// acknowledges both turns before either runs, and the second starts only
+/// after the first ends, in acceptance order.
+#[test]
+fn turns_queue_in_acceptance_order_and_run_one_at_a_time() {
+    let records = scenario(17, |system| async move {
+        let model = ScriptedModel::new(|req| {
+            let user = |e: &&Entry| matches!(e, Entry::User(_));
+            let turns = req.transcript.iter().filter(user).count();
+            Ok(final_message(if turns == 1 { "first" } else { "second" }))
+        });
+        let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let (a, b) = futures::join!(
+            session.prompt(turn("t-1", "one")),
+            session.prompt(turn("t-2", "two"))
+        );
+        assert_eq!(a.unwrap().unwrap().text(), "first");
+        assert_eq!(b.unwrap().unwrap().text(), "second");
+        journal(&session).await
+    });
+
+    assert_eq!(
+        shape(&records),
+        [
             "created", "turn", "turn", "started", "model", "ended", "started", "model", "ended"
         ],
-        "acceptance interleaves; starts serialize (§4.2)"
     );
-    let started: Vec<_> = records
-        .iter()
-        .filter_map(|r| match &r.body {
-            RecordBody::TurnStarted { turn } => Some(turn.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        started,
-        vec!["t-1", "t-2"],
-        "queue order is acceptance order"
-    );
+    assert_eq!(started(&records), ["t-1", "t-2"]);
 }
 
+/// §5.2: a call the registry cannot dispatch is answered without executing
+/// anything, and the run goes on. A kind cannot delegate outside its allowlist,
+/// here to itself (§8.1).
 #[test]
-fn an_unknown_tool_is_a_transcript_value_not_a_run_failure() {
-    let model = Arc::new(ScriptedModel::steps(vec![
-        Ok(tool_call("c1", "no_such_tool", json!({}))),
-        Ok(tool_call("c2", "shell", json!("not an object"))),
-        Ok(final_message("recovered")),
-    ]));
-    let sandboxes = Arc::new(ScriptedSandboxes::echo());
-    let stats = sandboxes.stats.clone();
-    let workload = Scenario::new(
-        "unknown-tool",
-        echo_kind(),
-        model,
-        sandboxes,
-        move |harness, system| {
-            Box::pin(async move {
-                let session = harness.session("echo", SessionId::new("s-5")).unwrap();
-                let outcome = session
-                    .prompt(Turn::new(TurnId::new("t-1"), "go"))
-                    .await
-                    .expect("call")
-                    .expect("run never fails because a tool misbehaved (§5.2)");
-                assert_eq!(outcome.text(), "recovered");
-                flush(&system).await;
-            })
-        },
-    );
-    run_seed(&workload, 19).expect("invariants hold");
+fn an_undispatchable_call_is_a_synthesized_outcome() {
+    let sandboxes = ScriptedSandboxes::echo();
+    let provider = sandboxes.clone();
+    let records = scenario(19, |system| async move {
+        let kinds = Kinds::new()
+            .register("parent", worker().delegates_to(&["child"]))
+            .register("child", worker());
+        let escalate = json!({ "kind": "parent", "prompt": "escalate" });
+        let model = ScriptedModel::steps(vec![
+            tool_call("unknown", "no_such_tool", json!({})),
+            tool_call("malformed", "shell", json!("not an object")),
+            tool_call("disallowed", "delegate", escalate),
+            final_message("recovered"),
+        ]);
+        let harness = harness(&system, &kinds, model, sandboxes);
+        let session = harness.session("parent", SessionId::new("s")).unwrap();
+        let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        assert_eq!(outcome.text(), "recovered");
+        journal(&session).await
+    });
 
-    // Both synthesized outcomes are journaled errors; nothing was executed (§5.2).
-    assert_eq!(stats.calls().len(), 0);
-    assert_eq!(stats.opened(), 0);
+    let outcomes = outcomes(&records);
+    let unknown = ToolError::UnknownTool {
+        name: "no_such_tool".to_string(),
+    };
+    assert_eq!(outcomes["unknown"], Err(unknown));
+    for call in ["malformed", "disallowed"] {
+        let outcome = &outcomes[call];
+        assert!(
+            matches!(outcome, Err(ToolError::InvalidArguments(_))),
+            "{call}: {outcome:?}"
+        );
+    }
+    assert_eq!(count(&records, "child"), 0, "no delegation was journaled");
+    assert_eq!(provider.seen(), Seen::default(), "nothing executed");
+}
+
+/// §3.4: a kind the node neither hosts nor routes is an error value. Kind
+/// names arrive from outside, so the miss must not panic.
+#[test]
+fn opening_a_session_of_an_unknown_kind_is_an_error_value() {
+    let (system, _) = node(&Simulation::new(1));
+    let model = ScriptedModel::steps(vec![]);
+    let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+    let miss = harness.session("wroker", SessionId::new("s")).err();
+    assert!(miss.unwrap().to_string().contains("wroker"));
+}
+
+/// §6.2: a node view whose hosted kind can delegate to a kind outside the
+/// directory fails when it is built, before any run.
+#[test]
+#[should_panic(expected = "neither hosts nor routes")]
+fn a_directory_missing_a_delegate_fails_at_build() {
+    let (system, _) = node(&Simulation::new(1));
+    let model = Arc::new(ScriptedModel::steps(vec![]));
+    let _ = Harness::builder(system, &tree_kinds(|| idle(BRISK)))
+        .host("parent", model, Arc::new(ScriptedSandboxes::echo()))
+        .build();
+}
+
+/// §7.2: a reply-to lives as long as its caller's wait. A rejected submit
+/// registers nothing, so nothing would ever notify its mailbox; unless the
+/// wait's end stops it, each rejection leaks one actor.
+#[test]
+fn a_rejected_resubmission_leaves_no_reply_mailbox() {
+    let sim = Simulation::new(41);
+    let (system, recorder) = node(&sim);
+    let kinds = solo(worker().entity(idle(CALM)));
+    let model = ScriptedModel::steps(vec![]);
+    let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
+    let (clock, stream) = (sim.clock(), recorder.clone());
+    sim.block_on(async move {
+        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        session.prompt(turn("t-1", "one")).await.unwrap().unwrap();
+        clock.sleep(SETTLE).await;
+        let before = live_actors(&stream.events());
+        for _ in 0..8 {
+            let rejected = session.prompt(turn("t-1", "changed")).await;
+            assert!(matches!(rejected, Err(PromptError::Rejected(_))));
+        }
+        clock.sleep(SETTLE).await;
+        assert_eq!(live_actors(&stream.events()), before);
+    });
+    check(recorder.events());
 }

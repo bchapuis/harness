@@ -1,65 +1,12 @@
 # agent-tui
 
-A terminal client for the agent runtime: a two-pane chat UI over the gateway's
-HTTP/SSE edge (`crates/agent-gateway`). It authenticates as a tenant with a
-bearer token, lists that tenant's sessions, and drives one: submit a prompt and
-watch the run's records stream in live as a transcript.
+A terminal client of an `agent-gateway`. It lists a tenant's sessions, opens one, sends it a turn, shows the records the run commits as they stream in, and cancels the run.
 
-It talks to the gateway and nothing else. There is no cluster membership here, no
-actor transport, and no durable state: the gateway does the cluster work and this
-is the edge UI in front of it. That is the same boundary the VS Code extension in
-`clients/agent-vscode` sits on, over the same REST + Server-Sent-Events
-protocol.
-
-The one shared dependency is `agent` itself, for the record and outcome types
-the gateway serializes onto the wire. Sharing them keeps the client in lockstep
-with the server's JSON rather than mirroring a second copy that can drift.
-
-## Keys map to endpoints
-
-The UI is deliberately thin over the gateway's surface, and `?` shows this map
-in-app:
-
-| Key | Endpoint |
-| --- | --- |
-| `Enter` (prompt) | `POST /v1/{kind}/{session}/prompt` (SSE stream) |
-| `Esc` (running) | `POST /v1/{kind}/{session}/cancel` |
-| `↑`/`↓` in sessions | `GET /v1/{kind}/{session}/records` (load history) |
-| startup / on end | `GET /v1/sessions?kind={kind}` (this tenant) |
-| `n` · `Ctrl-N` | new session (recorded on its first prompt) |
-| `Ctrl-R` | toggle the raw journal view (the `/records` payload) |
-
-The rest is navigation: `Tab` switches focus between the session list and the
-prompt, `PgUp`/`PgDn` and the mouse wheel scroll the transcript, `Home`/`End`
-jump to top and bottom, and `Ctrl-C` quits.
-
-## Layout
-
-| File | Role |
-| --- | --- |
-| `src/main.rs` | Flag parsing, terminal setup, and the key/mouse event loop |
-| `src/app.rs` | Application state and its transitions; network work is spawned and returns as `Update`s on a channel |
-| `src/client.rs` | Minimal HTTP/1.1 client for the gateway's REST/SSE surface, with the streaming SSE frame parser |
-| `src/ui.rs` | The two-pane-plus-prompt render, word-wrapping the transcript into physical rows so the scroll offset is exact |
-
-Two shapes of call live in `client.rs`. **Request-response** (`list_sessions`,
-`fetch_records`, `cancel`) sends, reads the whole reply, and parses the JSON, one
-connection per request. **Streaming** (`open_prompt`) submits a turn with
-`Accept: text/event-stream` and hands back an iterator yielding the run's records
-live off the chunked SSE body, so the transcript renders as the agent works.
-
-The HTTP client is hand-rolled rather than `reqwest`, the same choice the
-standalone deployment's model seam makes, but it reads the response as a live
-stream for SSE instead of to EOF. An `https://` base reuses `rustls` with `webpki`
-trust anchors; a plain `http://` base, the loopback demo, skips TLS.
+It speaks the gateway's HTTP and Server-Sent Events surface ([edge spec](../../docs/edge-spec.md)) and nothing else: it joins no cluster and keeps no state on disk. It depends on `agent` for the record and outcome types the gateway serializes, so the client cannot drift from the server's JSON.
 
 ## Run
 
-Start a gateway and cluster first. From the repo root, `./demo-agent.sh` boots
-three `agent-standalone` nodes and the gateway on `127.0.0.1:8080` in
-**insecure loopback** mode, where the bearer token is taken as the tenant
-without verification. It needs `ANTHROPIC_API_KEY` and Docker; see the script
-header.
+Start a cluster and a gateway first. From the repository root, `./demo-agent.sh` boots three `agent-standalone` nodes and a gateway on `127.0.0.1:8080`; it needs `ANTHROPIC_API_KEY` and Docker. Then:
 
 ```sh
 cargo run -p agent-tui
@@ -72,17 +19,34 @@ cargo run -p agent-tui
 | `--kind <k>` | `assistant` | Agent kind to address |
 | `--session <s>` | `demo` | Session to open on start |
 
-The defaults match the loopback demo, so `--token anonymous` acts as tenant
-"anonymous". Against an authenticated gateway, pass the opaque API token
-instead; it is the tenant identity, and the gateway is where auth terminates
-(`docs/edge-spec.md`).
+The defaults match the demo, whose gateway takes the bearer token as the tenant without verifying it. Against a gateway that verifies tokens, pass a real one, over `https://`.
 
-## Caveats
+## Keys
 
-- **No tests.** The crate is a client binary with no in-tree test suite; the
-  protocol it speaks is covered on the server side by `agent-gateway`'s.
-  The TypeScript SSE parser in `clients/agent-vscode` is a port of this
-  crate's `parse_frame` and *is* unit-tested, so the frame grammar has coverage
-  even though this copy of it does not.
-- **Insecure by default.** The defaults target the loopback demo. Pointing the
-  client at a real gateway means passing a real token over `https://`.
+| Key | Effect | Request |
+| --- | --- | --- |
+| `Enter` | Send the prompt as a new turn and stream its run | `POST /v1/{kind}/{session}/prompt`, accepting `text/event-stream` |
+| `Esc` | Cancel the run in flight | `POST /v1/{kind}/{session}/cancel` |
+| `Up`, `Down` | Open the previous or next session | `GET /v1/{kind}/{session}/records` |
+| `PgUp`, `PgDn` | Scroll the transcript | |
+| `Ctrl-C` | Quit | |
+
+The session list is `GET /v1/sessions?kind={kind}`, read at start and after each run.
+
+## Layout
+
+| File | Role |
+| --- | --- |
+| `src/main.rs` | The flags, and the loop that draws and reads keys |
+| `src/app.rs` | The state, and how a key or a gateway reply changes it |
+| `src/client.rs` | The four gateway calls, over `agent-http` |
+| `src/ui.rs` | The screen |
+
+## Limits
+
+- A session is created only by naming it in `--session`. The gateway lists it once its first prompt is recorded.
+- No other session opens while a run is in flight, and quitting does not cancel the run.
+- Opening a session reads one page of its records, 500 by the gateway's default. The rest appear with the next run.
+- The prompt is one line, edited at its end.
+- The transcript is plain text. A tool's input and result are cut to 160 characters, and a record outside the conversation shows in its debug form. Width is counted in characters, so a wide one pushes its row past the edge.
+- The tests cover the requests, the state, and the screen as drawn into a buffer. Nothing drives the client through a real terminal.

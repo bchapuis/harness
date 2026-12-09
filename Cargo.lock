@@ -182,16 +182,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-openai"
-version = "0.1.0"
-dependencies = [
- "actor-simulation",
- "agent",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "agent-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -233,9 +223,7 @@ dependencies = [
  "agent",
  "agent-http",
  "crossterm",
- "futures",
  "ratatui",
- "serde",
  "serde_json",
  "tokio",
 ]
@@ -891,7 +879,6 @@ checksum = "829d955a0bb380ef178a640b91779e3987da38c9aea133b20614cfed8cdea9c6"
 dependencies = [
  "bitflags",
  "crossterm_winapi",
- "futures-core",
  "mio",
  "parking_lot",
  "rustix 0.38.44",

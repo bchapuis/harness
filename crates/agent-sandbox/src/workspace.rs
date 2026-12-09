@@ -1,40 +1,32 @@
-//! The `Workspace` tier (sandbox spec §5.1): typed tools over a capability
-//! handle.
+//! The `Workspace` tier (sandbox spec §5.1): the typed file tools over the
+//! session's capability handle.
 //!
-//! Confinement is the [`Dir`] handle itself: cap-std re-resolves each path
-//! component inside the handle, so `../`, absolute paths, and out-pointing
-//! symlinks are *unrepresentable*, not filtered (S1). No string sanitization
-//! appears anywhere in this module, deliberately: sanitization filters a
-//! representable escape, and the symlink/TOCTOU class survives filtering.
-//!
-//! The tools are pure functions of the call and the filesystem: no ambient
-//! clock or entropy reaches an output (no `mtime`s, and `list_dir` is
-//! name-sorted), so they run unmodified under the deterministic simulator
-//! (core spec §11).
+//! The [`Dir`] handle is the confinement: `cap-std` resolves every component
+//! inside it, so `..`, an absolute path, and an out-pointing symlink name
+//! nothing (S1). No path is sanitized here, on purpose: filtering leaves the
+//! escape representable. No output carries a clock or an iteration order, so
+//! each tool is a function of the call and the files (actor §11).
 
 use std::path::Path;
 
-use cap_std::fs::Dir;
 use agent::OnOrphan;
 use agent::Tier;
 use agent::ToolDecl;
 use agent::ToolError;
+use cap_std::fs::Dir;
 use serde_json::Value;
 use serde_json::json;
 
-/// Cap on `read_file` content, so one large file cannot blow up the journal
-/// and the model context it feeds.
+/// Cap on `read_file` content: the journal and the model's context carry it.
 const READ_CAP: usize = 256 * 1024;
 
-/// The workspace tier's tool declarations, ready for [`agent::Kind::declare`]:
-/// every declaration is `Tier::Workspace`, and every tool is idempotent, so
-/// blind re-execution after a crash is safe (`OnOrphan::Reexecute`,
-/// agent spec §5.4).
-pub fn workspace_tools() -> Vec<ToolDecl> {
-    let decl = |name: &str, description: &str, schema: Value| ToolDecl {
+/// The tier's declarations. Every tool is idempotent, so an orphaned call is
+/// re-executed (agent §5.4).
+pub(crate) fn tools() -> Vec<ToolDecl> {
+    let decl = |name: &str, description: &str, input_schema: Value| ToolDecl {
         name: name.to_string(),
         description: description.to_string(),
-        input_schema: schema,
+        input_schema,
         tier: Tier::Workspace,
         on_orphan: OnOrphan::Reexecute,
         timeout: None,
@@ -111,7 +103,6 @@ pub fn workspace_tools() -> Vec<ToolDecl> {
     ]
 }
 
-/// Execute one workspace tool against the session's capability handle.
 pub(crate) fn call(dir: &Dir, name: &str, input: &Value) -> Result<Value, ToolError> {
     match name {
         "read_file" => read_file(dir, input),
@@ -119,150 +110,132 @@ pub(crate) fn call(dir: &Dir, name: &str, input: &Value) -> Result<Value, ToolEr
         "edit_file" => edit_file(dir, input),
         "list_dir" => list_dir(dir, input),
         "remove" => remove(dir, input),
-        other => Err(crate::provider::unknown_tool(other)),
+        other => Err(crate::unknown_tool(other)),
+    }
+}
+
+/// A filesystem failure as the outcome of `tool` on `path`.
+fn failed<'a>(tool: &'a str, path: &'a str) -> impl Fn(std::io::Error) -> ToolError + 'a {
+    move |e| ToolError::Sandbox(format!("{tool}: {path}: {e}"))
+}
+
+fn invalid(message: String) -> ToolError {
+    ToolError::InvalidArguments(message)
+}
+
+fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("`{key}` must be a string")))
+}
+
+fn flag(input: &Value, key: &str) -> bool {
+    input.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// An optional line number or count: absent and null are `None`.
+fn count(input: &Value, key: &str) -> Result<Option<usize>, ToolError> {
+    match input.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64() {
+            Some(n) => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
+            None => Err(invalid(format!("`{key}` must be a non-negative integer"))),
+        },
     }
 }
 
 fn read_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
-    let path = required_str(input, "path")?;
-    let (offset, limit) = (
-        optional_u64(input, "offset")?,
-        optional_u64(input, "limit")?,
-    );
-    let bytes = dir
-        .read(path)
-        .map_err(|e| ToolError::Sandbox(format!("read_file: {path}: {e}")))?;
-    Ok(cap_and_decode(&bytes, offset, limit))
-}
-
-/// Apply an `edit_file` string replacement (`old_string` → `new_string`,
-/// optional `replace_all`). An absent or (without `replace_all`) non-unique
-/// `old_string` is an `InvalidArguments` error, so an ambiguous edit fails
-/// loudly rather than touching the wrong site.
-fn edit_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
-    let path = required_str(input, "path")?;
-    let bytes = dir
-        .read(path)
-        .map_err(|e| ToolError::Sandbox(format!("edit_file: {path}: {e}")))?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| ToolError::Sandbox(format!("edit_file: {path}: not a UTF-8 text file")))?;
-    let old = required_str(input, "old_string")?;
-    let new = required_str(input, "new_string")?;
-    if old.is_empty() {
-        return Err(ToolError::InvalidArguments(
-            "`old_string` must be non-empty".to_string(),
-        ));
-    }
-    if old == new {
-        return Err(ToolError::InvalidArguments(
-            "`old_string` and `new_string` are identical".to_string(),
-        ));
-    }
-    let replace_all = input
-        .get("replace_all")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let count = text.matches(old).count();
-    if count == 0 {
-        return Err(ToolError::InvalidArguments(format!(
-            "`old_string` not found in {path}"
-        )));
-    }
-    if count > 1 && !replace_all {
-        return Err(ToolError::InvalidArguments(format!(
-            "`old_string` occurs {count} times in {path}; pass replace_all or include more \
-             surrounding context to make it unique"
-        )));
-    }
-    let (updated, replaced) = if replace_all {
-        (text.replace(old, new), count)
-    } else {
-        (text.replacen(old, new, 1), 1)
-    };
-    dir.write(path, updated.as_bytes())
-        .map_err(|e| ToolError::Sandbox(format!("edit_file: {path}: {e}")))?;
-    Ok(json!({ "replaced": replaced }))
-}
-
-/// Decode `bytes` as UTF-8, optionally to a 1-based line window (`offset`/`limit`,
-/// for paging past the cap), then apply the 256 KiB cap with clean truncation:
-/// the tier's `{content, truncated}` shape.
-fn cap_and_decode(bytes: &[u8], offset: Option<u64>, limit: Option<u64>) -> Value {
-    let text = String::from_utf8_lossy(bytes);
-    // The requested line window, if any. `split_inclusive` keeps each line's
-    // trailing newline, so the slice rejoins to the exact original bytes.
-    let content: String = if offset.is_some() || limit.is_some() {
-        let lines: Vec<&str> = text.split_inclusive('\n').collect();
-        let start = (offset.unwrap_or(1).max(1) - 1) as usize;
-        let start = start.min(lines.len());
-        let end = match limit {
-            Some(n) => start.saturating_add(n as usize).min(lines.len()),
-            None => lines.len(),
-        };
-        lines[start..end].concat()
-    } else {
-        text.into_owned()
-    };
+    let path = string(input, "path")?;
+    let (offset, limit) = (count(input, "offset")?, count(input, "limit")?);
+    let bytes = dir.read(path).map_err(failed("read_file", path))?;
+    let text = String::from_utf8_lossy(&bytes);
+    // The line window first, then the cap. `split_inclusive` keeps each
+    // line's newline, so the window is the file's own bytes.
+    let content: String = text
+        .split_inclusive('\n')
+        .skip(offset.unwrap_or(1).saturating_sub(1))
+        .take(limit.unwrap_or(usize::MAX))
+        .collect();
     let truncated = content.len() > READ_CAP;
-    // Never cut a multi-byte character in half: walk the cap back to the last
-    // whole character.
-    let mut end = if truncated { READ_CAP } else { content.len() };
-    while truncated && end > 0 && !content.is_char_boundary(end) {
+    let mut end = content.len().min(READ_CAP);
+    while !content.is_char_boundary(end) {
         end -= 1;
     }
-    json!({ "content": content[..end].to_string(), "truncated": truncated })
+    Ok(json!({ "content": content[..end], "truncated": truncated }))
 }
 
 fn write_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
-    let path = required_str(input, "path")?;
-    let content = required_str(input, "content")?;
-    if let Some(parent) = Path::new(path).parent()
-        && !parent.as_os_str().is_empty()
+    let path = string(input, "path")?;
+    let content = string(input, "content")?;
+    if let Some(parent) = Path::new(path).parent().and_then(Path::to_str)
+        && !parent.is_empty()
     {
         dir.create_dir_all(parent)
-            .map_err(|e| ToolError::Sandbox(format!("write_file: {}: {e}", parent.display())))?;
+            .map_err(failed("write_file", parent))?;
     }
-    dir.write(path, content.as_bytes())
-        .map_err(|e| ToolError::Sandbox(format!("write_file: {path}: {e}")))?;
+    dir.write(path, content)
+        .map_err(failed("write_file", path))?;
     Ok(json!({ "bytes": content.len() }))
+}
+
+/// An ambiguous edit fails without touching the file: `old_string` must occur,
+/// and occur once unless `replace_all` is set.
+fn edit_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
+    let path = string(input, "path")?;
+    let bytes = dir.read(path).map_err(failed("edit_file", path))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| ToolError::Sandbox(format!("edit_file: {path}: not a UTF-8 text file")))?;
+    let old = string(input, "old_string")?;
+    let new = string(input, "new_string")?;
+    if old.is_empty() {
+        return Err(invalid("`old_string` must be non-empty".to_string()));
+    }
+    if old == new {
+        return Err(invalid(
+            "`old_string` and `new_string` are identical".to_string(),
+        ));
+    }
+    let replaced = text.matches(old).count();
+    if replaced == 0 {
+        return Err(invalid(format!("`old_string` not found in {path}")));
+    }
+    if replaced > 1 && !flag(input, "replace_all") {
+        return Err(invalid(format!(
+            "`old_string` occurs {replaced} times in {path}; pass replace_all or include more \
+             surrounding context to make it unique"
+        )));
+    }
+    dir.write(path, text.replace(old, new))
+        .map_err(failed("edit_file", path))?;
+    Ok(json!({ "replaced": replaced }))
 }
 
 fn list_dir(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
     let path = match input.get("path") {
         None | Some(Value::Null) => ".",
-        Some(value) => value
-            .as_str()
-            .ok_or_else(|| ToolError::InvalidArguments("`path` must be a string".to_string()))?,
+        Some(_) => string(input, "path")?,
     };
-    let read = dir
-        .read_dir(path)
-        .map_err(|e| ToolError::Sandbox(format!("list_dir: {path}: {e}")))?;
     let mut entries = Vec::new();
-    for entry in read {
-        let entry = entry.map_err(|e| ToolError::Sandbox(format!("list_dir: {path}: {e}")))?;
+    for entry in dir.read_dir(path).map_err(failed("list_dir", path))? {
+        let entry = entry.map_err(failed("list_dir", path))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let file_type = entry
-            .file_type()
-            .map_err(|e| ToolError::Sandbox(format!("list_dir: {name}: {e}")))?;
-        let kind = if file_type.is_dir() {
+        let kind = entry.file_type().map_err(failed("list_dir", &name))?;
+        let size = if kind.is_file() {
+            entry.metadata().map_err(failed("list_dir", &name))?.len()
+        } else {
+            0
+        };
+        let kind = if kind.is_dir() {
             "dir"
-        } else if file_type.is_symlink() {
+        } else if kind.is_symlink() {
             "symlink"
         } else {
             "file"
         };
-        let size = if file_type.is_file() {
-            entry
-                .metadata()
-                .map_err(|e| ToolError::Sandbox(format!("list_dir: {name}: {e}")))?
-                .len()
-        } else {
-            0
-        };
         entries.push((name, kind, size));
     }
-    // Name-sorted: directory iteration order is OS state, not workspace
-    // state, and a pure function leaks neither.
+    // Sorted by name: the directory's own order is OS state.
     entries.sort();
     let entries: Vec<Value> = entries
         .into_iter()
@@ -272,43 +245,16 @@ fn list_dir(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
 }
 
 fn remove(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
-    let path = required_str(input, "path")?;
-    let recursive = input
-        .get("recursive")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let result = match dir.remove_file(path) {
-        Ok(()) => Ok(()),
-        // Not a file: try it as a directory.
-        Err(_) => {
-            if recursive {
-                dir.remove_dir_all(path)
-            } else {
-                dir.remove_dir(path)
-            }
+    let path = string(input, "path")?;
+    let removed = dir.remove_file(path).or_else(|_| {
+        if flag(input, "recursive") {
+            dir.remove_dir_all(path)
+        } else {
+            dir.remove_dir(path)
         }
-    };
-    match result {
-        Ok(()) => Ok(json!({})),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(ToolError::Sandbox(format!("remove: {path}: {e}"))),
-    }
-}
-
-fn required_str<'a>(input: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    input
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::InvalidArguments(format!("`{key}` must be a string")))
-}
-
-/// An optional non-negative integer argument (e.g. `read_file`'s `offset`/`limit`).
-/// Absent or null is `None`; a present non-integer is an error.
-fn optional_u64(input: &Value, key: &str) -> Result<Option<u64>, ToolError> {
-    match input.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
-            ToolError::InvalidArguments(format!("`{key}` must be a non-negative integer"))
-        }),
+    });
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed("remove", path)(e)),
+        _ => Ok(json!({})),
     }
 }

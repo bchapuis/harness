@@ -1,19 +1,10 @@
-//! The client view (agent spec §3.4): [`Harness`], [`SessionRef`], and the
-//! ephemeral reply-to actor behind the blocking `prompt` convenience.
-//!
-//! A session is an entity, so addressing is entity's: [`SessionRef`] wraps a
-//! [`EntityRef<Agent>`](entity::EntityRef) and `ask`s it the §7.2 commands,
-//! location-transparently (entity §3.2). [`Harness::cluster`] hosts one `Agent`
-//! entity per kind via `entities_named` (each `KindId` is its own entity type,
-//! §4.1), injecting the node's model and sandbox seams into every activation
-//! through the factory.
+//! The client view (agent spec §3.4): a node's directory of session
+//! entities, a handle to one session, and the attach protocol that `prompt`
+//! and a delegation share (§7.2).
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -25,6 +16,9 @@ use actor_core::CallError;
 use actor_core::Ctx;
 use actor_core::Handler;
 use actor_core::HandlerRegistry;
+use actor_core::Instant;
+use actor_core::Manifest;
+use actor_core::Message;
 use entity::Entities;
 use entity::EntityError;
 use entity::EntityExt;
@@ -36,6 +30,8 @@ use entity::cluster::EntityNode;
 use futures::channel::oneshot;
 use futures::future::Either;
 use futures::future::select;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::agent::Agent;
@@ -44,11 +40,12 @@ use crate::agent::RunCompleted;
 use crate::agent::Submit;
 use crate::agent::SubmitReject;
 use crate::agent::TurnOutcome;
-use crate::config::HarnessConfig;
 use crate::kind::Kind;
 use crate::kind::Kinds;
 use crate::model::Model;
+use crate::model::ModelParams;
 use crate::sandbox::SandboxProvider;
+use crate::sandbox::ToolError;
 use crate::session::ChildRef;
 use crate::session::KindId;
 use crate::session::Lineage;
@@ -57,122 +54,101 @@ use crate::session::RunOutcome;
 use crate::session::SessionId;
 use crate::session::Turn;
 use crate::session::TurnId;
-use crate::tool::ToolError;
 
-/// Interned entity-type names, keyed by kind name (entity keys purely by string,
-/// §5.1). A build re-tried in a discovery poll loop ([`Harness::client`]) reuses
-/// the leaked name instead of leaking a fresh copy each attempt.
-static ENTITY_TYPE_IDS: LazyLock<Mutex<HashMap<String, &'static str>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// An entity type name must be `&'static` (the `EntityName` tag, §5.1); kinds are a
-/// bounded deployment-time set, so interning one leaked `&'static str` per
-/// distinct kind name is sound.
-fn leak_entity_type(kind_id: &KindId) -> &'static str {
-    let mut ids = ENTITY_TYPE_IDS
-        .lock()
-        .expect("entity-type name cache poisoned");
-    if let Some(id) = ids.get(kind_id.as_str()) {
-        return id;
-    }
-    let id: &'static str = Box::leak(kind_id.as_str().to_owned().into_boxed_str());
-    ids.insert(kind_id.as_str().to_owned(), id);
-    id
-}
-
-/// The system a harness runs on: exactly an [`EntitySystem`] (the agent is an
-/// entity, §4.1; its events ride [`ActorSystem::emit`]). The name is the
-/// harness's own vocabulary for the requirement, so a consumer writes
-/// `S: HarnessSystem` without naming the storage layer; the blanket `impl` makes
-/// every entity-hosting system one.
-///
-/// [`ActorSystem::emit`]: actor_core::ActorSystem::emit
+/// The system a harness runs on: any system that hosts entities, since a
+/// session is one (§4.1).
 pub trait HarnessSystem: EntitySystem {}
 
 impl<S: EntitySystem> HarnessSystem for S {}
 
-/// The node-global addressing context shared by a [`Harness`] and every `Agent`
-/// activation it hosts (§6.2): the per-kind entity directory (for routing and
-/// delegation), the cluster-wide kind registry, and the agent runtime tuning. It holds
-/// **no** activation seams: those live on the hosted kind's [`Seams`].
-pub(crate) struct Shared<S: HarnessSystem> {
-    pub(crate) kinds: Kinds,
-    pub(crate) config: HarnessConfig,
-    /// One `Entities` handle per kind, set once after every kind is built, so an
-    /// entity can address children of any kind for delegation (§8.1) and cancel
-    /// propagation (§9.2). Filled after construction: the factories that produce
-    /// activations are captured before the handles exist.
-    pub(crate) hosts: OnceLock<BTreeMap<KindId, Entities<Agent<S>>>>,
+/// Tuning (§7.1, §9.1), identical on every node.
+#[derive(Clone, Debug)]
+pub struct HarnessConfig {
+    /// Bounds a caller's wait in `prompt`, never the run (§7.2).
+    pub submit_deadline: Duration,
+    /// A tool call's bound when its declaration states none (§5.3).
+    pub tool_timeout: Duration,
+    /// No model call is issued with this many tokens or fewer left (§9.1
+    /// item 2): a call that can fit no answer still pays its full input.
+    pub budget_floor: u64,
+    /// A parent waits on a child for this floor plus `child_wait_per_step`
+    /// times the child's carved steps (§8.1).
+    pub child_wait_floor: Duration,
+    /// Covers one model call and its tool round, so no less than
+    /// `tool_timeout`.
+    pub child_wait_per_step: Duration,
 }
 
-impl<S: HarnessSystem> Shared<S> {
-    /// The per-kind `Entities` handles (set in [`HarnessBuilder::build`]).
-    pub(crate) fn hosts(&self) -> &BTreeMap<KindId, Entities<Agent<S>>> {
-        self.hosts
-            .get()
-            .expect("hosts set in HarnessBuilder::build")
+impl Default for HarnessConfig {
+    fn default() -> Self {
+        HarnessConfig {
+            submit_deadline: Duration::from_secs(30),
+            tool_timeout: Duration::from_secs(300),
+            budget_floor: ModelParams::default().max_tokens,
+            child_wait_floor: Duration::from_secs(600),
+            child_wait_per_step: Duration::from_secs(300),
+        }
     }
 }
 
-/// A hosted kind's activation seams (§3.1, §3.3): the node's model and sandbox,
-/// injected into each activation of that kind. An `Agent` exists only for a
-/// **hosted** kind, so the seams are always present, no `Option`. A
-/// routing-only kind has no `Seams`: it never activates.
-#[derive(Clone)]
-pub(crate) struct Seams {
-    pub(crate) model: Arc<dyn Model>,
-    pub(crate) sandbox: Arc<dyn SandboxProvider>,
+/// What a node's harness and every session it hosts share.
+pub(crate) struct Shared<S: HarnessSystem> {
+    pub(crate) kinds: Kinds,
+    pub(crate) config: HarnessConfig,
+    /// The directory (§6.2): how to address each kind's sessions. Set once,
+    /// after the entity types whose factories capture this are hosted.
+    hosts: OnceLock<BTreeMap<KindId, Entities<Agent<S>>>>,
 }
 
-/// One node's view of the session-entity namespace (agent spec §3.4): it
-/// addresses every kind's sessions, and for the kinds this node **hosts** it runs
-/// their entity type with the node's model and sandbox seams (§3.1, §3.3). Built with
-/// [`Harness::builder`]; cheap to clone, every clone shares the node's directory.
+impl<S: HarnessSystem> Shared<S> {
+    fn entity(&self, kind: &KindId, session: &SessionId) -> Option<EntityRef<Agent<S>>> {
+        let hosts = self.hosts.get().expect("the directory is set at build");
+        Some(hosts.get(kind)?.entity(session.as_str()))
+    }
+
+    /// A delegation's child session. The build checks that the directory
+    /// covers every delegate, so a miss is a defect, reported and not thrown:
+    /// this runs in a launched task.
+    pub(crate) fn child(&self, child: &ChildRef) -> Result<EntityRef<Agent<S>>, String> {
+        self.entity(&child.kind, &child.session)
+            .ok_or_else(|| format!("child kind '{}' is not hosted on this node", child.kind))
+    }
+}
+
+/// An entity type's name is `&'static`. Kinds are a small fixed set, so each
+/// name is leaked once, however often a client polls for its routes.
+fn entity_type(kind: &KindId) -> &'static str {
+    static NAMES: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
+    let mut names = NAMES.lock().expect("entity type names poisoned");
+    names
+        .entry(kind.as_str().to_string())
+        .or_insert_with(|| Box::leak(kind.as_str().to_string().into_boxed_str()))
+}
+
+/// One node's view of the sessions of every kind (§3.4). A node hosts kinds,
+/// running their sessions on its model and sandbox seams, or routes to nodes
+/// that do.
+#[derive(Clone)]
 pub struct Harness<S: HarnessSystem> {
     shared: Arc<Shared<S>>,
     system: S,
 }
 
-impl<S: HarnessSystem> Clone for Harness<S> {
-    fn clone(&self) -> Self {
-        Harness {
-            shared: Arc::clone(&self.shared),
-            system: self.system.clone(),
-        }
-    }
-}
-
 impl<S: HarnessSystem> Harness<S> {
-    /// Start building a harness on this node over the cluster-wide `kinds`
-    /// registry (§6.2, identical on every node). Select which kinds this node
-    /// hosts with [`host`](HarnessBuilder::host) / [`host_all`](HarnessBuilder::host_all)
-    /// and which it only routes with
-    /// [`route_kind`](HarnessBuilder::route_kind), then `build`. The common
-    /// full node hosts every kind:
-    ///
-    /// ```ignore
-    /// let h = Harness::builder(system, &kinds).host_all(model, sandbox).build();
-    /// ```
-    ///
-    /// A routing-only gateway tier (the Orleans cluster-client) names the kinds
-    /// it routes instead; see [`Harness::client`].
-    pub fn builder(system: S, kinds: &Kinds) -> HarnessBuilder<S, NoRoutes> {
+    /// A node that hosts kinds of `kinds`, the registry every node shares
+    /// (§6.2).
+    pub fn builder(system: S, kinds: &Kinds) -> HarnessBuilder<S> {
         HarnessBuilder {
-            entity_node: system.entity_node(),
+            node: system.entity_node(),
             system,
             kinds: kinds.clone(),
             config: HarnessConfig::default(),
             hosted: Vec::new(),
             routed: Vec::new(),
-            _state: PhantomData,
         }
     }
 
-    /// Build a harness that **hosts every** registered kind on this node: a full
-    /// cluster member (the common case). Shorthand for
-    /// `Harness::builder(system, kinds).host_all(model, sandbox).build()`; reach for
-    /// the builder directly for a custom [`HarnessConfig`], or to host some kinds
-    /// and route others.
+    /// A node that hosts every kind.
     pub fn cluster(
         system: S,
         kinds: &Kinds,
@@ -184,47 +160,34 @@ impl<S: HarnessSystem> Harness<S> {
             .build()
     }
 
-    /// Build a routing-only **client** harness (the Orleans cluster-client): it
-    /// hosts no entities, it only *addresses* sessions hosted elsewhere on the
-    /// cluster. `kinds` names the kinds it routes to, the one fact a router needs;
-    /// prompts, tools, model params, and shard counts stay the hosts' concern.
-    /// Returns `None` until every kind's host gateway has gossiped into this
-    /// node's receptionist: the caller polls, as a node waits for its peers.
+    /// A node that hosts nothing and routes to the hosts of `kinds`. `None`
+    /// until each kind's host is discovered: poll.
     pub fn client(system: S, kinds: &[String]) -> Option<Harness<S>> {
-        let mut builder = Harness::builder(system, &Kinds::new()).into_has_routes();
-        for kind in kinds {
-            builder = builder.route_kind(kind);
-        }
-        builder.build()
+        let mut builder = Harness::builder(system, &Kinds::new());
+        builder.routed = kinds.iter().map(KindId::new).collect();
+        builder.assemble()
     }
 
-    /// A client view of `session` under `kind` (agent spec §3.4). Pure:
-    /// name→shard is a local hash, no I/O; the one failure is a directory
-    /// miss, a kind this node neither hosts nor routes ([`UnknownKind`]).
-    /// Kind names reach clients from outside (a URL path at the gateway), so
-    /// the miss is an error value, not a panic. Creation is implicit in the
-    /// first turn.
+    /// A handle to `session` of `kind`. No I/O: the session is created by its
+    /// first turn. Kind names come from outside (a URL path), so one this
+    /// node neither hosts nor routes is an error, not a panic.
     pub fn session(&self, kind: &str, session: SessionId) -> Result<SessionRef<S>, UnknownKind> {
         let kind = KindId::new(kind);
-        let Some(entities) = self.shared.hosts().get(&kind) else {
-            return Err(UnknownKind { kind });
-        };
-        Ok(SessionRef {
-            entity: entities.entity(session.as_str()),
-            kind,
-            system: self.system.clone(),
-            config: self.shared.config.clone(),
-        })
+        match self.shared.entity(&kind, &session) {
+            None => Err(UnknownKind { kind }),
+            Some(entity) => Ok(SessionRef {
+                entity,
+                kind,
+                system: self.system.clone(),
+                submit_deadline: self.shared.config.submit_deadline,
+            }),
+        }
     }
 }
 
-/// The error of [`Harness::session`]: the named kind is in neither this node's
-/// hosted nor its routed set, so there is no entity to address the session
-/// through. Permanent for this node's directory: a retry cannot clear it; the
-/// fix is configuration (host or route the kind) or the caller's spelling.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The kind is neither hosted nor routed on this node. Permanent.
+#[derive(Debug)]
 pub struct UnknownKind {
-    /// The kind the caller named.
     pub kind: KindId,
 }
 
@@ -238,91 +201,48 @@ impl std::fmt::Display for UnknownKind {
     }
 }
 
-impl std::error::Error for UnknownKind {}
-
-/// The error of [`SessionRef::prompt`]: the submit was refused, or it could not
-/// be delivered or committed. The two arms want opposite handling, so they stay
-/// apart: a retry can clear an `Entity` failure, never a `Rejected` one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why [`SessionRef::prompt`] returned no outcome. The two arms want opposite
+/// handling: a retry can clear `Entity`, never `Rejected`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptError {
-    /// The session refused the turn (§7.2): a reused `TurnId` with different
-    /// content, or a kind that is not the entity's type. A caller bug, and
-    /// permanent: the same submit always rejects the same way.
     Rejected(SubmitReject),
-    /// Reaching the session or committing the turn failed, or the wait lapsed
-    /// (`Call(Timeout)`). Ambiguous: re-submitting the same `TurnId` is safe
-    /// and re-attaches or returns the recorded outcome (A6).
+    /// The submit could not be delivered or committed, or the wait lapsed
+    /// (`Call(Timeout)`). Prompting the same turn again is safe (A6).
     Entity(EntityError),
 }
 
-impl From<EntityError> for PromptError {
-    fn from(e: EntityError) -> Self {
-        PromptError::Entity(e)
-    }
-}
-
-impl std::fmt::Display for PromptError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PromptError::Rejected(reject) => write!(f, "turn rejected: {reject}"),
-            PromptError::Entity(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for PromptError {}
-
-/// [`HarnessBuilder`] type-state: no routed kinds yet, so `build` is infallible,
-/// hosting starts no discovery.
-pub struct NoRoutes;
-
-/// [`HarnessBuilder`] type-state: at least one routed kind, so `build` returns
-/// `Option`; `None` until every routed kind's host gateway has gossiped into this
-/// node's receptionist.
-pub struct HasRoutes;
-
-/// Builds a [`Harness`], choosing **per kind** whether this node hosts the entity
-/// type (starting its gateway, replica store, and shard-map group and injecting
-/// the model/sandbox [`Seams`] into each activation), or only routes to a host of
-/// it (the Orleans cluster-client path: no hosting, the gateway discovered through
-/// the receptionist). See [`Harness::builder`].
-pub struct HarnessBuilder<S: HarnessSystem, R = NoRoutes> {
+/// Builds a node's [`Harness`].
+pub struct HarnessBuilder<S: HarnessSystem> {
     system: S,
-    /// The node-scoped entity capabilities every hosted kind's entity type
-    /// shares (storage §3.2, entity §11): one per node, not per kind.
-    entity_node: EntityNode<S>,
+    node: EntityNode<S>,
     kinds: Kinds,
     config: HarnessConfig,
-    hosted: Vec<(KindId, Arc<Kind>, Seams)>,
+    hosted: Vec<Hosted>,
     routed: Vec<KindId>,
-    _state: PhantomData<R>,
 }
 
-impl<S: HarnessSystem, R> HarnessBuilder<S, R> {
-    /// The node-scoped entity capabilities every hosted kind shares (storage §3.2,
-    /// entity §3.4): the blocking-I/O pool and the metrics registry. Defaults to the system's
-    /// own (inline I/O and discarded metrics) which is what the simulation wants.
-    ///
-    /// A deployment on real storage sets it once here rather than per kind, since a
-    /// pool exists to bound *the node's* concurrent device work. The node also
-    /// records each kind hosted through it, so a deployment that stops gracefully
-    /// passes the node it will call [`EntityNode::hand_off_leadership`] on.
+struct Hosted {
+    id: KindId,
+    kind: Arc<Kind>,
+    model: Arc<dyn Model>,
+    sandbox: Arc<dyn SandboxProvider>,
+}
+
+impl<S: HarnessSystem> HarnessBuilder<S> {
+    /// The node's blocking-I/O pool and metrics, shared by every hosted kind.
+    /// Defaults to the system's own, which is what a simulation wants.
     pub fn entity_node(mut self, node: EntityNode<S>) -> Self {
-        self.entity_node = node;
+        self.node = node;
         self
     }
 
-    /// Override the agent runtime tuning (§7.1); defaults to [`HarnessConfig::default`].
     pub fn config(mut self, config: HarnessConfig) -> Self {
         self.config = config;
         self
     }
 
-    /// Host the registered kind named `kind` on this node, injecting `model` and
-    /// `sandbox` into each of its activations. Panics if `kind` is not in the
-    /// registry this builder was seeded with (§6.2: a node hosts only kinds it
-    /// knows). The panic is raised here rather than at `build`, so it points
-    /// at the line that names the kind.
+    /// Host `kind`, running its sessions on `model` and `sandbox`. Panics if
+    /// the kind is not registered.
     pub fn host(
         mut self,
         kind: &str,
@@ -330,82 +250,55 @@ impl<S: HarnessSystem, R> HarnessBuilder<S, R> {
         sandbox: Arc<dyn SandboxProvider>,
     ) -> Self {
         let id = KindId::new(kind);
-        let def = self
-            .kinds
-            .get(&id)
-            .unwrap_or_else(|| panic!("kind '{kind}' is not registered"));
-        self.hosted.push((id, def, Seams { model, sandbox }));
+        let Some(kind) = self.kinds.get(&id) else {
+            panic!("kind '{kind}' is not registered");
+        };
+        self.hosted.push(Hosted {
+            id,
+            kind,
+            model,
+            sandbox,
+        });
         self
     }
 
-    /// Host every registered kind on this node with the same seams: the common
-    /// case for a full node.
+    /// Host every registered kind on the same seams.
     pub fn host_all(mut self, model: Arc<dyn Model>, sandbox: Arc<dyn SandboxProvider>) -> Self {
-        for (id, def) in self.kinds.iter() {
-            self.hosted.push((
-                id.clone(),
-                Arc::clone(def),
-                Seams {
-                    model: Arc::clone(&model),
-                    sandbox: Arc::clone(&sandbox),
-                },
-            ));
+        for (id, kind) in self.kinds.iter() {
+            self.hosted.push(Hosted {
+                id: id.clone(),
+                kind: Arc::clone(kind),
+                model: Arc::clone(&model),
+                sandbox: Arc::clone(&sandbox),
+            });
         }
         self
     }
 
-    /// Route to a host of the kind named `kind` instead of hosting it (the
-    /// Orleans cluster-client path). Moves the builder to the `HasRoutes`
-    /// type-state, so `build` then returns `Option`.
-    pub fn route_kind(self, kind: &str) -> HarnessBuilder<S, HasRoutes> {
-        let mut builder = self.into_has_routes();
-        builder.routed.push(KindId::new(kind));
-        builder
+    /// Panics if a hosted kind delegates to a kind outside this node's
+    /// directory (§6.2).
+    pub fn build(self) -> Harness<S> {
+        self.assemble()
+            .expect("with no routes, nothing waits on discovery")
     }
 
-    /// Move to the `HasRoutes` type-state, carrying the accumulated builder.
-    fn into_has_routes(self) -> HarnessBuilder<S, HasRoutes> {
-        HarnessBuilder {
-            system: self.system,
-            entity_node: self.entity_node,
-            kinds: self.kinds,
-            config: self.config,
-            hosted: self.hosted,
-            routed: self.routed,
-            _state: PhantomData,
-        }
-    }
-
-    /// Resolve routed kinds, then host hosted kinds, then publish the directory.
-    /// Resolving routed kinds first means a `None` return (one not yet discovered)
-    /// starts no hosting, so a poll loop never double-hosts.
-    ///
-    /// Panics unless every hosted kind's delegation allowlist is contained in
-    /// this node's directory (hosted ∪ routed, §6.2): the parent's node launches
-    /// the child `Submit` (§8.1) and delivers owed cancels (§9.2) through its
-    /// own entity for the child's kind, so an uncovered allowlist would fail
-    /// every delegation per-call and leave a cancel owed until a
-    /// better-configured node leads the shard. A deployment configuration
-    /// error, surfaced as loudly as a duplicate tool name (§6.1).
     fn assemble(self) -> Option<Harness<S>> {
-        let directory: BTreeSet<&KindId> = self
-            .hosted
-            .iter()
-            .map(|(id, _, _)| id)
-            .chain(&self.routed)
-            .collect();
-        for (id, def, _) in &self.hosted {
-            for child in &def.delegates {
+        // The parent's node submits to the child (§8.1) and delivers its owed
+        // cancels (§9.2), so every delegate must be addressable from here.
+        let known = |kind| self.routed.contains(kind) || self.hosted.iter().any(|h| &h.id == kind);
+        for Hosted { id, kind, .. } in &self.hosted {
+            for child in &kind.delegates {
                 assert!(
-                    directory.contains(child),
+                    known(child),
                     "kind '{id}' delegates to '{child}', which this node neither hosts nor routes"
                 );
             }
         }
-        let mut hosts: BTreeMap<KindId, Entities<Agent<S>>> = BTreeMap::new();
+        // Routes first: an undiscovered one returns before anything is
+        // hosted, so a caller that polls hosts nothing twice.
+        let mut hosts = BTreeMap::new();
         for id in &self.routed {
-            let entity_type = leak_entity_type(id);
-            let entities = self.system.entities_client::<Agent<S>>(entity_type)?;
+            let entities = self.system.entities_client::<Agent<S>>(entity_type(id))?;
             hosts.insert(id.clone(), entities);
         }
         let shared = Arc::new(Shared {
@@ -413,33 +306,20 @@ impl<S: HarnessSystem, R> HarnessBuilder<S, R> {
             config: self.config,
             hosts: OnceLock::new(),
         });
-        // Host one entity type per hosted kind. The factory captures the node's
-        // directory (via `shared`), this kind's definition, and its seams, and
-        // builds a fresh activation per (re)activation, so the entity needs no
-        // `Default` and no process-global; multi-node-in-one-process simulations
-        // each get their own (§3.2).
-        for (id, def, seams) in &self.hosted {
-            let entity_type = leak_entity_type(id);
-            let factory_shared = Arc::clone(&shared);
-            let factory_kind = Arc::clone(def);
-            let factory_seams = seams.clone();
-            let entities = self.entity_node.entities_named::<Agent<S>>(
-                entity_type,
-                def.entity.clone(),
-                Arc::new(move || {
-                    Agent::new(
-                        Arc::clone(&factory_shared),
-                        Arc::clone(&factory_kind),
-                        factory_seams.clone(),
-                    )
-                }),
-            );
-            hosts.insert(id.clone(), entities);
+        for hosted in self.hosted {
+            let (id, config) = (hosted.id, hosted.kind.entity.clone());
+            let shared = Arc::clone(&shared);
+            let factory = move || {
+                let (shared, kind) = (Arc::clone(&shared), Arc::clone(&hosted.kind));
+                let (model, sandbox) = (Arc::clone(&hosted.model), Arc::clone(&hosted.sandbox));
+                Agent::new(shared, kind, model, sandbox)
+            };
+            let entities =
+                self.node
+                    .entities_named::<Agent<S>>(entity_type(&id), config, Arc::new(factory));
+            hosts.insert(id, entities);
         }
-        shared
-            .hosts
-            .set(hosts)
-            .unwrap_or_else(|_| panic!("hosts set once"));
+        let _ = shared.hosts.set(hosts);
         Some(Harness {
             shared,
             system: self.system,
@@ -447,71 +327,26 @@ impl<S: HarnessSystem, R> HarnessBuilder<S, R> {
     }
 }
 
-impl<S: HarnessSystem> HarnessBuilder<S, NoRoutes> {
-    /// Build the agent runtime. Infallible: there is nothing to discover. Panics if a
-    /// hosted kind's delegation allowlist names a kind this node neither hosts
-    /// nor routes (§6.2): a deployment configuration error.
-    pub fn build(self) -> Harness<S> {
-        self.assemble()
-            .expect("a host-only build has no routed kinds to discover")
-    }
-}
-
-impl<S: HarnessSystem> HarnessBuilder<S, HasRoutes> {
-    /// Build the agent runtime, or `None` until every routed kind's host gateway has
-    /// gossiped into this node's receptionist (poll). Hosting side effects run
-    /// only once all routed kinds resolve. Panics if a hosted kind's delegation
-    /// allowlist names a kind this node neither hosts nor routes (§6.2): a
-    /// deployment configuration error.
-    pub fn build(self) -> Option<Harness<S>> {
-        self.assemble()
-    }
-}
-
-/// A typed client handle to one session (agent spec §3.4): a thin agent-facing
-/// surface over [`EntityRef<Agent>`](entity::EntityRef).
+/// A handle to one session (§3.4).
+#[derive(Clone)]
 pub struct SessionRef<S: HarnessSystem> {
     entity: EntityRef<Agent<S>>,
     kind: KindId,
     system: S,
-    config: HarnessConfig,
-}
-
-impl<S: HarnessSystem> Clone for SessionRef<S> {
-    fn clone(&self) -> Self {
-        SessionRef {
-            entity: self.entity.clone(),
-            kind: self.kind.clone(),
-            system: self.system.clone(),
-            config: self.config.clone(),
-        }
-    }
+    submit_deadline: Duration,
 }
 
 impl<S: HarnessSystem> SessionRef<S> {
-    /// Submit a turn and await its run's terminal outcome (agent spec §7.2,
-    /// §7.2): `Submit` (ack) plus awaiting the one `RunCompleted` notification,
-    /// within the runtime's `submit_deadline`. The deadline bounds this
-    /// caller's **wait**, never the run: a lapse returns
-    /// `PromptError::Entity(EntityError::Call(CallError::Timeout))` and the run
-    /// continues; re-prompting the same `TurnId` re-attaches or returns the
-    /// recorded outcome (A6).
+    /// [`prompt_within`](Self::prompt_within) the configured
+    /// `submit_deadline`.
     pub async fn prompt(&self, turn: Turn) -> Result<RunOutcome, PromptError> {
-        self.prompt_within(turn, self.config.submit_deadline).await
+        self.prompt_within(turn, self.submit_deadline).await
     }
 
-    /// [`prompt`](Self::prompt) with an explicit wait deadline: `Submit` the
-    /// turn carrying an ephemeral reply-to mailbox and await the one
-    /// `RunCompleted`, the whole wait one attempt bounded by `within`. When
-    /// the deadline lapses the call returns
-    /// `PromptError::Entity(EntityError::Call(CallError::Timeout))`; only a
-    /// mailbox that drops without an outcome before the deadline re-submits
-    /// the same `TurnId`, re-registering on whatever activation now hosts the
-    /// session. A failed `Submit` is **not** transparently retried (entity
-    /// §1.1): an ambiguous transport failure surfaces as
-    /// [`PromptError::Entity`], a permanent rejection as
-    /// [`PromptError::Rejected`]. (Delegation submits through
-    /// [`submit_and_attach`] directly, carrying its lineage.)
+    /// Submit a turn and await its run's outcome (§7.2). `within` bounds the
+    /// wait, never the run: when it lapses the call returns
+    /// `Entity(Call(Timeout))` and the run continues. A failed submit is not
+    /// retried here.
     pub async fn prompt_within(
         &self,
         turn: Turn,
@@ -519,110 +354,70 @@ impl<S: HarnessSystem> SessionRef<S> {
     ) -> Result<RunOutcome, PromptError> {
         let started = self.system.now();
         loop {
-            let elapsed = self.system.now().duration_since(started);
-            let Some(remaining) = within.checked_sub(elapsed).filter(|d| !d.is_zero()) else {
-                return Err(EntityError::Call(CallError::Timeout).into());
+            let Some(left) = left(&self.system, started, within) else {
+                return Err(PromptError::Entity(EntityError::Call(CallError::Timeout)));
             };
-            match submit_and_attach(&self.system, &self.entity, &self.kind, &turn, None, remaining)
-                .await
-            {
-                AttachOutcome::Completed(outcome) => return Ok(outcome),
-                // Mailbox dropped or wait lapsed: re-submit the same TurnId.
-                AttachOutcome::Lapsed => continue,
-                AttachOutcome::Rejected(reject) => return Err(PromptError::Rejected(reject)),
-                AttachOutcome::Unreachable(e) => return Err(e.into()),
+            let attempt = attach(&self.system, &self.entity, &self.kind, &turn, None, left);
+            if let Some(outcome) = attempt.await? {
+                return Ok(outcome);
             }
         }
     }
 
-    /// Cancel the run `turn` names (agent spec §7.2, §9.2): idempotent.
+    /// Cancel a turn's run (§9.2). Idempotent.
     pub async fn cancel(&self, turn: &TurnId) -> Result<(), EntityError> {
         self.entity.ask(Cancel { turn: turn.clone() }).await
     }
 
-    /// The recorded outcome of the turn `turn` names (agent spec §3.4): `None`
-    /// while it is queued or running, or when no such turn was accepted.
-    /// Activates the session, unlike [`tail`](Self::tail).
+    /// A turn's recorded outcome: `None` while it is queued or running, or
+    /// was never accepted. Activates the session, which
+    /// [`tail`](Self::tail) does not.
     pub async fn outcome(&self, turn: &TurnId) -> Result<Option<RunOutcome>, EntityError> {
         self.entity.ask(TurnOutcome { turn: turn.clone() }).await
     }
 
-    /// Read committed records (agent spec §10.2): at most `limit` records
-    /// after `from` (`limit` clamped to [`TAIL_PAGE`]); an
-    /// idempotent, replication-free read of the leader's journal, riding
-    /// entity's gateway-level event read (entity §7). It never
-    /// get-or-activates the session, so **polling a hibernated session leaves
-    /// it asleep**: observation costs a journal read, not a rehydration. The
-    /// returned `Seq`s are the journal's real slots (facet records occupy
-    /// interleaved ones); fewer than `limit` records come back only at the
-    /// head, so page by re-asking from the last `Seq` returned. A leader-side
-    /// read failure surfaces as the entity's `Unavailable`: transient, and
-    /// always safe to retry, since a read commits nothing.
+    /// At most `limit` records after `from`, `limit` clamped to
+    /// [`TAIL_PAGE`] (§10.2). It reads the leader's journal and never
+    /// activates the session, so polling a hibernated one leaves it asleep.
+    /// A short page means the head was reached.
     ///
-    /// The returned [`EventHistory`]'s `base` reports how far snapshot
-    /// compaction has truncated the journal (storage §9): a `from` below it
-    /// asked for records the session's snapshot has subsumed, and the records
-    /// in `(from, base]` are not (and can no longer be) served. `base <=
-    /// from` means the page is complete history from `from`; without the base,
-    /// truncation would be indistinguishable from the facet slots the
-    /// projection legally skips.
+    /// The page's `base` is how far compaction has truncated the journal
+    /// (storage §9): the records between a `from` below it and the base are
+    /// gone.
     pub async fn tail(&self, from: Seq, limit: u32) -> Result<EventHistory<Record>, EntityError> {
         self.entity
             .events(from, limit.min(TAIL_PAGE) as usize)
             .await
     }
 
-    /// Follow the session's records after `from` live (§10.2): the entity's
-    /// follower over the session (entity §7.3). Caller-driven: pull batches
-    /// with its `next`.
+    /// Follow the records after `from` as they commit (§10.2).
     pub fn follow(&self, from: Seq) -> Follower<S> {
         self.entity.follow(from)
     }
 }
 
-/// One page bound for a caller's tail reads (§10.2): [`SessionRef::tail`]
-/// clamps `limit` to it, so no single call asks the journal for an unbounded
-/// reply. A caller wanting more pages advances `from` past the last `Seq`
-/// returned. (The gateway also bounds each wire page server-side, entity §7,
-/// so the clamp here is the API contract, not the safety.)
+/// The largest page [`SessionRef::tail`] asks for.
 pub const TAIL_PAGE: u32 = 1024;
 
-/// A live follower over a session's records (§10.2): entity's **E16**
-/// reconciler, yielding the exact committed record sequence, or
-/// `Followed::Truncated` where compaction outran the cursor.
+/// What [`SessionRef::follow`] returns (entity §7.3).
 pub type Follower<S> = entity::Follower<Agent<S>>;
 
-/// What one `next` on a [`Follower`] yields: the next records, or the
-/// compaction base the cursor jumped to.
+/// What a [`Follower`] yields: the next records, or the compaction base its
+/// cursor jumped to.
 pub type Followed = entity::Followed<Record>;
 
-/// The ephemeral reply-to actor behind `prompt` and delegation (§7.2): it parks
-/// on one [`RunCompleted`] notification, hands its outcome to a one-shot channel,
-/// and stops. Its `ActorRef` is what rides in `Submit { reply_to }`; the run's
-/// outcome is delivered to it whether the run is still live or already ended.
-/// Its lifetime is its caller's wait, not the delivery: an attempt that ends
-/// without an outcome stops it through [`MailboxGuard`], so no path (a lapse,
-/// a rejection, a transport failure, an abandoned caller) leaks the actor.
+/// The reply-to of one submit attempt (§7.2): it hands the one
+/// [`RunCompleted`] it receives to its waiter, and stops.
 pub struct ReplyMailbox<S: HarnessSystem> {
     tx: Option<oneshot::Sender<RunOutcome>>,
-    _marker: std::marker::PhantomData<S>,
-}
-
-impl<S: HarnessSystem> ReplyMailbox<S> {
-    pub(crate) fn new(tx: oneshot::Sender<RunOutcome>) -> ReplyMailbox<S> {
-        ReplyMailbox {
-            tx: Some(tx),
-            _marker: std::marker::PhantomData,
-        }
-    }
+    system: PhantomData<S>,
 }
 
 impl<S: HarnessSystem> Actor for ReplyMailbox<S> {
     type System = S;
 
+    /// `Discard` stays off the allowlist: no peer stops a caller's mailbox.
     fn register(registry: &mut HandlerRegistry<Self>) {
-        // `RunCompleted` only: `Discard` stays local-only (§7.2); the caller's
-        // own guard stops the mailbox, never a peer.
         registry.accept::<RunCompleted>();
     }
 }
@@ -636,15 +431,13 @@ impl<S: HarnessSystem> Handler<RunCompleted> for ReplyMailbox<S> {
     }
 }
 
-/// Stop an ephemeral reply mailbox whose caller's wait has ended (§7.2).
-/// Local-only: never in `register`'s allowlist, so no peer can stop another
-/// caller's mailbox; only [`MailboxGuard`] sends it.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Discard;
+/// Stops a mailbox whose attempt ended without an outcome.
+#[derive(Serialize, Deserialize)]
+struct Discard;
 
-impl actor_core::Message for Discard {
+impl Message for Discard {
     type Reply = ();
-    const MANIFEST: actor_core::Manifest = actor_core::Manifest::new("agent.ReplyDiscard");
+    const MANIFEST: Manifest = Manifest::new("agent.ReplyDiscard");
 }
 
 impl<S: HarnessSystem> Handler<Discard> for ReplyMailbox<S> {
@@ -653,190 +446,124 @@ impl<S: HarnessSystem> Handler<Discard> for ReplyMailbox<S> {
     }
 }
 
-/// Ties a [`ReplyMailbox`] to its caller's wait (§7.2): dropping the guard
-/// (every exit from a submit-and-attach attempt, including the caller dropping
-/// the future mid-await) launches a [`Discard`] at the mailbox. Disarmed on
-/// the one path where the mailbox has already delivered and stopped itself; a
-/// discard racing a late delivery is harmless either way (a `tell` to a
-/// stopped actor fails quietly, and a lost notification is recovered by
-/// re-contact, §7.2).
-pub(crate) struct MailboxGuard<S: HarnessSystem> {
+/// Discards the mailbox it still holds when dropped, so no way out of an
+/// attempt leaks the actor, a caller dropping the future included.
+struct MailboxGuard<S: HarnessSystem> {
     system: S,
-    mailbox: ActorRef<ReplyMailbox<S>>,
-    armed: bool,
-}
-
-impl<S: HarnessSystem> MailboxGuard<S> {
-    pub(crate) fn new(system: S, mailbox: ActorRef<ReplyMailbox<S>>) -> MailboxGuard<S> {
-        MailboxGuard {
-            system,
-            mailbox,
-            armed: true,
-        }
-    }
-
-    /// The outcome was delivered: the mailbox stopped itself, nothing to stop.
-    pub(crate) fn disarm(mut self) {
-        self.armed = false;
-    }
+    mailbox: Option<ActorRef<ReplyMailbox<S>>>,
 }
 
 impl<S: HarnessSystem> Drop for MailboxGuard<S> {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
+        if let Some(mailbox) = self.mailbox.take() {
+            self.system.launch(Box::pin(async move {
+                let _ = mailbox.tell(Discard).await;
+            }));
         }
-        let mailbox = self.mailbox.clone();
-        self.system.launch(Box::pin(async move {
-            let _ = mailbox.tell(Discard).await;
-        }));
     }
 }
 
-// ===========================================================================
-// The attach protocol (§7.2, §8.1): one submit-and-await attempt, and the two
-// loops over it.
-// ===========================================================================
-
-/// How many *consecutive* times an unreachable child is retried before a
-/// delegation gives up (§8.1): past it the child surfaces as a tool failure
-/// (§5.2), with the child's budget as the backstop (§9.2 item 3). A transport
-/// bound, backed off between tries; any successful contact resets it. Distinct
-/// from the wait on a reachable-but-slow child, which is budget-scaled config
-/// ([`HarnessConfig::child_wait`], §8.1).
-const TRANSPORT_RETRIES: u32 = 32;
-
-/// The outcome of one [`submit_and_attach`] attempt. The *policy* (when to give
-/// up, when to retry) is the caller's loop: the two callers bound it differently
-/// (§7.2, §8.1).
-pub(crate) enum AttachOutcome {
-    /// The run finished and delivered its outcome.
-    Completed(RunOutcome),
-    /// The submit was accepted but the wait lapsed (or the mailbox dropped):
-    /// re-submitting the same `TurnId` re-attaches (A6).
-    Lapsed,
-    /// The submit was permanently rejected (§7.2): never worth retrying.
-    Rejected(SubmitReject),
-    /// The entity was unreachable: a transport failure a retry might clear.
-    Unreachable(EntityError),
+/// What is left of a wait of `within` that began at `started`.
+fn left<S: HarnessSystem>(system: &S, started: Instant, within: Duration) -> Option<Duration> {
+    let elapsed = system.now().duration_since(started);
+    within.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
-/// One submit-and-await-outcome attempt against an entity (§7.2): spawn an
-/// ephemeral reply mailbox, `Submit` the turn carrying it, and await the run's
-/// `RunCompleted` bounded by `within`. Wrapping it in a retry loop is safe
-/// because re-submitting the same `TurnId` is idempotent (A6). The mailbox
-/// lives exactly as long as the attempt: a [`MailboxGuard`] stops it on every
-/// path that ends without an outcome (including this future being dropped),
-/// so a re-attach replaces the mailbox rather than accumulating one per
-/// attempt (§7.2).
-pub(crate) async fn submit_and_attach<S: HarnessSystem>(
+/// One submit carrying a new reply mailbox, and the wait for the run's
+/// outcome, each bounded by `within` (§7.2). `None` when the wait lapsed or
+/// the mailbox dropped: submitting the same turn again attaches again (A6).
+async fn attach<S: HarnessSystem>(
     system: &S,
-    entity: &entity::EntityRef<Agent<S>>,
+    entity: &EntityRef<Agent<S>>,
     kind: &KindId,
     turn: &Turn,
     parent: Option<&Lineage>,
     within: Duration,
-) -> AttachOutcome {
-    let (tx, rx) = oneshot::channel::<RunOutcome>();
-    let mailbox = system.spawn(ReplyMailbox::new(tx));
-    let guard = MailboxGuard::new(system.clone(), mailbox.clone());
+) -> Result<Option<RunOutcome>, PromptError> {
+    let (tx, rx) = oneshot::channel();
+    let mailbox = system.spawn(ReplyMailbox {
+        tx: Some(tx),
+        system: PhantomData,
+    });
+    let mut guard = MailboxGuard {
+        system: system.clone(),
+        mailbox: Some(mailbox.clone()),
+    };
     let submit = Submit {
         kind: kind.clone(),
         turn: turn.clone(),
         parent: parent.cloned(),
         reply_to: Some(mailbox),
     };
-    match entity.ask_timeout(submit, within).await {
-        Ok(Ok(_accepted)) => {
-            let sleep = system.sleep(within);
-            match select(rx, sleep).await {
-                Either::Left((Ok(outcome), _)) => {
-                    // Delivered: the mailbox already stopped itself.
-                    guard.disarm();
-                    AttachOutcome::Completed(outcome)
-                }
-                Either::Left((Err(_), _)) | Either::Right(((), _)) => AttachOutcome::Lapsed,
-            }
+    let accepted = entity.ask_timeout(submit, within).await;
+    accepted
+        .map_err(PromptError::Entity)?
+        .map_err(PromptError::Rejected)?;
+    match select(rx, system.sleep(within)).await {
+        Either::Left((Ok(outcome), _)) => {
+            // Delivered, so the mailbox has stopped itself.
+            guard.mailbox = None;
+            Ok(Some(outcome))
         }
-        Ok(Err(reject)) => AttachOutcome::Rejected(reject),
-        Err(call_error) => AttachOutcome::Unreachable(call_error),
+        _ => Ok(None),
     }
 }
 
-/// Submit to a child and await its outcome (§8.1 step 2), with the derived
-/// `TurnId` keeping every re-attempt safe (A6). Re-attaches on the `cadence`
-/// (each lapse re-registers on whatever activation now hosts the child, §7.3)
-/// until the budget-scaled `wait` lapses; retries a consecutively unreachable
-/// child up to [`TRANSPORT_RETRIES`] with backoff. Maps the child's
-/// `RunOutcome` onto this delegation's tool outcome (§5.2). A give-up resolves
-/// the call only for the parent: the child run continues, its budget the
-/// backstop (§9.2 item 3).
+/// How many times in a row an unreachable child is retried before its
+/// delegation fails (§8.1).
+const TRANSPORT_RETRIES: u32 = 32;
+
+/// Submit a delegation to its child and await the outcome (§8.1 step 2),
+/// which becomes the call's. Each lapse of the submit deadline attaches
+/// again, on whatever activation now hosts the child (§7.3), until a wait
+/// scaled to the child's carved steps runs out. Giving up resolves the call
+/// for the parent only: the child runs on, bounded by its budget (§9.2 item 3).
 pub(crate) async fn run_child<S: HarnessSystem>(
-    system: S,
-    child_ref: entity::EntityRef<Agent<S>>,
-    child: &ChildRef,
+    system: &S,
+    entity: EntityRef<Agent<S>>,
+    child: ChildRef,
     prompt: String,
     parent: Lineage,
-    cadence: Duration,
-    wait: Duration,
+    config: &HarnessConfig,
 ) -> Result<Value, ToolError> {
-    let turn = Turn {
-        id: child.turn.clone(),
-        content: prompt,
-        budget: Some(child.budget),
-    };
+    let turn = Turn::new(child.turn, prompt).with_budget(child.budget);
+    let per_step = config.child_wait_per_step;
+    let wait = config
+        .child_wait_floor
+        .saturating_add(per_step.saturating_mul(child.budget.steps));
     let started = system.now();
     let mut unreachable = 0;
     loop {
-        let elapsed = system.now().duration_since(started);
-        let Some(remaining) = wait.checked_sub(elapsed).filter(|d| !d.is_zero()) else {
+        let Some(left) = left(system, started, wait) else {
             return Err(ToolError::Delegation(format!(
                 "child run did not complete within its {}s budget-scaled wait",
                 wait.as_secs()
             )));
         };
-        match submit_and_attach(
-            &system,
-            &child_ref,
-            &child.kind,
-            &turn,
-            Some(&parent),
-            cadence.min(remaining),
-        )
-        .await
-        {
-            AttachOutcome::Completed(outcome) => {
-                return match outcome {
-                    Ok(completion) => Ok(Value::String(completion.text().to_string())),
-                    Err(run_error) => Err(ToolError::Delegation(run_error.to_string())),
-                };
-            }
-            // The child accepted: it is reachable, whatever came before.
-            AttachOutcome::Lapsed => unreachable = 0,
-            AttachOutcome::Rejected(reject) => {
+        let within = config.submit_deadline.min(left);
+        match attach(system, &entity, &child.kind, &turn, Some(&parent), within).await {
+            Ok(Some(Ok(completion))) => return Ok(Value::String(completion.text().to_string())),
+            Ok(Some(Err(error))) => return Err(ToolError::Delegation(error.to_string())),
+            // The child accepted, so it is reachable.
+            Ok(None) => unreachable = 0,
+            Err(PromptError::Rejected(reject)) => {
                 return Err(ToolError::Delegation(format!(
                     "child rejected the submit: {reject}"
                 )));
             }
-            AttachOutcome::Unreachable(call_error) => {
+            Err(PromptError::Entity(error)) => {
                 unreachable += 1;
                 if unreachable >= TRANSPORT_RETRIES {
                     return Err(ToolError::Delegation(format!(
-                        "child unreachable: {call_error:?}"
+                        "child unreachable: {error:?}"
                     )));
                 }
-                system.sleep(child_backoff(unreachable)).await;
+                let backoff = Backoff::Exponential {
+                    base: Duration::from_millis(200),
+                    max: Duration::from_secs(2),
+                };
+                system.sleep(backoff.delay(unreachable)).await;
             }
         }
     }
-}
-
-/// Exponential backoff between transport retries of a child submit, capped
-/// (core §9).
-fn child_backoff(attempt: u32) -> Duration {
-    Backoff::Exponential {
-        base: Duration::from_millis(200),
-        max: Duration::from_secs(2),
-    }
-    .delay(attempt)
 }
