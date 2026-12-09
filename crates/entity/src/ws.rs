@@ -1,36 +1,11 @@
-//! The workspace facet (spec facets §5.1): a real directory per entity, durable by capture.
+//! The workspace facet (facets §5.1): a real directory per entity, made durable by
+//! capture.
 //!
-//! The second **physical facet** (facets §4), on the SQL facet's seam (facets §5.3). The
-//! entity's workspace is an ordinary node-local directory under the scratch dir:
-//! shells, containers, microVMs, and typed file tools all read and write the same
-//! real files, with no interposition. Durability comes from **capture**: after a
-//! command's side effects have landed on disk, the handler calls
-//! [`WsHandle::capture`], which diffs the durable subtree against the committed
-//! index and stages one record per changed file; the file's bytes **inline**, so
-//! replay is a byte-deterministic fold (F1 holds on the bytes, never on
-//! re-execution). The staged records join the command's atomic batch (E19): the
-//! tool outcome and the workspace delta commit together or not at all.
-//!
-//! **The physical discipline (E20/F4).** The directory mutates before durability
-//! (tools write it directly). On any non-committed outcome the host
-//! [`Facet::discard`]s the materialization outright and the next activation
-//! rebuilds it from the composite snapshot plus committed records: the local
-//! directory is a rebuildable cache, never a source of truth (§1).
-//!
-//! **Checkpoints are the snapshot contribution.** At snapshot time every durable
-//! file is chunked into content-addressed blobs (storage §10) and the contribution is a
-//! small `path → chunk ids` manifest. Unchanged files hash to blobs already
-//! stored, so a checkpoint uploads only new content. The manifests' chunk ids are
-//! the facet's blob roots (F3); storage §9 compaction then drops the delta records the
-//! checkpoint subsumes. A snapshot taken while an in-flight tool has dirtied the
-//! directory fails (never snapshot uncaptured bytes); the idle/deactivation
-//! snapshot runs quiesced and lands.
-//!
-//! **Files-only model.** Directories are implied by the files within them; empty
-//! directories, symlinks, and special files are not durable (matching what the
-//! sandbox tar/untar paths preserve). Trees named in [`EXCLUDED`] (regenerable
-//! caches like `target/`) live in the same directory but are never captured,
-//! journaled, or restored: a rebuild on a new node regenerates them.
+//! Tools write the directory directly. A capture diffs it against the committed
+//! index and stages each changed file's whole bytes, so replay writes bytes and
+//! never re-runs a tool (F1). The directory is a cache that a failed outcome
+//! discards (E20). A snapshot stores each file as content-addressed chunks, so an
+//! unchanged file costs no upload.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -63,18 +38,12 @@ use crate::facet_blobs::io_facet_err;
 use crate::facet_blobs::join_all_results;
 use crate::facet_blobs::put_chunked;
 
-/// Cap on the durable subtree, matching the sandbox tar bound: eager capture and
-/// checkpointing are cheap under it and loud past it. Not implemented: ranged
-/// sub-records and lazy hydration (status §7).
+/// The bound on the durable tree, matching the sandbox's tar bound.
 pub const MAX_TREE_BYTES: u64 = 64 << 20;
 
-/// Checkpoint chunk size: content-addressed per file, so an unchanged file's
-/// chunks hash to blobs already stored regardless of its neighbors.
 const CHUNK_BYTES: usize = 1 << 20;
 
-/// Path components that are never durable: regenerable build/dependency caches.
-/// They live in the workspace directory for the activation but are not captured,
-/// journaled, checkpointed, or restored.
+/// Regenerable caches, never captured or restored.
 const EXCLUDED: &[&str] = &[
     "node_modules",
     "target",
@@ -85,32 +54,27 @@ const EXCLUDED: &[&str] = &[
     "build",
 ];
 
-/// Only trust the (`mtime`, length) prune cache for files at least this much older
-/// than the scan: a write landing within the same `mtime` granule as a prior
-/// capture would otherwise be invisible. Younger files are re-hashed.
+/// A file's (`mtime`, length) is trusted only once it is this old: a write in
+/// the same `mtime` granule as the last capture would otherwise go unseen.
 const STAT_TRUST_AGE: Duration = Duration::from_secs(2);
 
-/// The workspace facet marker (spec facets §5.1): declare `type Facets = (Ws, …)` and
-/// reach the directory through [`EntityCtx::ws`](crate::EntityCtx::ws).
+/// The workspace facet. Reach it through [`EntityCtx::ws`](crate::EntityCtx::ws).
 pub struct Ws;
 
 impl Sealed for Ws {}
 
-/// A workspace operation failed: an *application-level* outcome the handler maps
-/// into its reply, distinct from a durability failure (§3.2).
+/// A workspace operation failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WsError {
-    /// The form is not materialized (only possible outside an activation).
     NotMaterialized,
-    /// The materialization root vanished out from under the facet. Never
-    /// interpreted as a mass deletion; the next command's `begin` fails and the
-    /// host rebuilds the directory on the next activation (E20/F4).
+    /// The directory vanished. Never read as the deletion of every file.
     RootLost,
-    /// The durable subtree exceeds [`MAX_TREE_BYTES`]. Nothing was staged; once
-    /// files are removed or excluded, the next capture diffs against the last
-    /// *committed* index and picks up everything since.
-    TooLarge { bytes: u64, cap: u64 },
-    /// A local filesystem error.
+    /// Nothing was staged; the next capture still diffs against the committed
+    /// index, so no change is lost.
+    TooLarge {
+        bytes: u64,
+        cap: u64,
+    },
     Io(String),
 }
 
@@ -132,19 +96,14 @@ impl std::fmt::Display for WsError {
 
 impl std::error::Error for WsError {}
 
-/// One journaled record (spec facets §5.1): a captured whole-file write (bytes inline,
-/// applied byte-deterministically on replay; F1) or the paths a capture found
-/// deleted. Per-file `Write` records keep each record bounded by the largest
-/// single file while `drain` still joins them in ONE atomic batch (E19).
+/// One record per written file keeps a record no larger than the largest file.
 #[derive(Serialize, Deserialize)]
 enum WsRecord {
     Write { path: String, bytes: Vec<u8> },
     Remove { paths: Vec<String> },
 }
 
-/// The checkpoint manifest (spec facets §5.1): the facet's composite-snapshot
-/// contribution; every durable file as content-addressed chunks in the entity's
-/// blob area, in path order.
+/// The snapshot contribution: every durable file's chunks, in path order.
 #[derive(Serialize, Deserialize)]
 struct WsManifest {
     chunk_bytes: u32,
@@ -158,32 +117,24 @@ struct WsManifestFile {
     chunks: Vec<BlobId>,
 }
 
-/// One durable file in the committed index.
 struct WsEntry {
     len: u64,
-    /// Content hash: the change detector capture diffs against.
     hash: BlobId,
-    /// The last checkpoint's chunk ids, if the file is unchanged since: lets the
-    /// next snapshot skip re-reading and re-putting it. `None` = dirty.
+    /// The last snapshot's chunks while the file is unchanged since; `None` when
+    /// the next snapshot must read it.
     chunks: Option<Vec<BlobId>>,
-    /// LOCAL-ONLY (`mtime`, length) prune cache: lets capture skip hashing files the
-    /// disk says are untouched. Never journaled, never restored (`None` after
-    /// restore/replay means one re-hash on the next capture).
+    /// A local (`mtime`, length) cache that lets capture skip hashing. Never
+    /// journaled.
     stat: Option<(SystemTime, u64)>,
 }
 
-/// The materialization handle: the workspace root, the committed index, and the
-/// live checkpoint-chunk roots. Shared by `Arc` so a forms clone (the host's
-/// snapshot path) sees the same materialization.
 struct WsDir {
     root: PathBuf,
     index: Mutex<BTreeMap<String, WsEntry>>,
-    /// The live checkpoint-chunk roots (union-kept for F3; see [`RootSet`]).
     roots: Mutex<RootSet>,
 }
 
-/// The committed form: `None` until [`Facet::restore`] materializes (the host
-/// always restores on rehydration, snapshot or not).
+/// `None` until restore materializes the directory.
 #[derive(Clone, Default)]
 pub struct WsForm(Option<Arc<WsDir>>);
 
@@ -195,7 +146,6 @@ impl WsForm {
     }
 }
 
-/// One captured write, staged until the commit point.
 struct StagedWrite {
     path: String,
     bytes: Vec<u8>,
@@ -203,7 +153,6 @@ struct StagedWrite {
     stat: Option<(SystemTime, u64)>,
 }
 
-/// The per-command stage: the delta capture found, if any.
 #[derive(Default)]
 pub struct WsStage {
     writes: Vec<StagedWrite>,
@@ -217,28 +166,20 @@ impl Facet for Ws {
     type Form = WsForm;
     type Stage = WsStage;
 
-    /// Cheap guard on every command: the materialization root must still exist.
-    /// A vanished root (wiped scratch dir, external deletion) errors here; the
-    /// host answers with a forced step-down and discard, and the next activation
-    /// restores the directory cleanly (E20/F4).
     fn begin(form: &mut WsForm, _stage: &mut WsStage) -> Result<(), FacetError> {
-        let dir = form.dir()?;
-        if !dir.root.is_dir() {
+        if !form.dir()?.root.is_dir() {
             return Err(FacetError("ws: materialization root lost".into()));
         }
         Ok(())
     }
 
-    /// Fold the staged delta into the committed index. The index mutates HERE,
-    /// not in capture, and every failure after it, from an event that will not
-    /// encode to a lost quorum, routes through discard (E20), so the index can
-    /// never silently diverge from the journal.
+    /// The index changes here, not in capture: every failure after this point
+    /// discards the form (E20), so the index cannot drift from the journal.
     fn seal(form: &mut WsForm, stage: &mut WsStage) -> Result<(), FacetError> {
         if stage.writes.is_empty() && stage.removes.is_empty() {
             return Ok(());
         }
-        let dir = form.dir()?;
-        let mut index = dir.index.lock().expect("ws index lock");
+        let mut index = form.dir()?.index.lock().expect("ws index lock");
         for write in &stage.writes {
             index.insert(
                 write.path.clone(),
@@ -275,18 +216,11 @@ impl Facet for Ws {
         records
     }
 
-    /// Replay only: the live path skips physical facets (facets §4); the bytes were
-    /// on disk before the record was captured. Applies one record to the
-    /// directory and the index, byte-deterministically (F1).
     fn fold(form: &mut WsForm, payload: &[u8]) -> Result<(), FacetError> {
         let dir = form.dir()?;
         match decode_payload("ws record", payload)? {
             WsRecord::Write { path, bytes } => {
-                let disk = rel_to_disk(&dir.root, &path)?;
-                if let Some(parent) = disk.parent() {
-                    fs::create_dir_all(parent).map_err(io_facet_err("ws"))?;
-                }
-                fs::write(&disk, &bytes).map_err(io_facet_err("ws"))?;
+                write_rel(&dir.root, &path, &bytes)?;
                 dir.index.lock().expect("ws index lock").insert(
                     path,
                     WsEntry {
@@ -300,8 +234,7 @@ impl Facet for Ws {
             WsRecord::Remove { paths } => {
                 let mut index = dir.index.lock().expect("ws index lock");
                 for path in paths {
-                    let disk = rel_to_disk(&dir.root, &path)?;
-                    match fs::remove_file(&disk) {
+                    match fs::remove_file(rel_to_disk(&dir.root, &path)?) {
                         Ok(()) => {}
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => return Err(io_facet_err("ws")(e)),
@@ -313,7 +246,6 @@ impl Facet for Ws {
         Ok(())
     }
 
-    /// Delete the materialization: the discard of E20.
     fn discard(form: &mut WsForm) {
         if let Some(dir) = &form.0 {
             let _ = fs::remove_dir_all(&dir.root);
@@ -323,10 +255,8 @@ impl Facet for Ws {
 
     async fn snapshot(form: &WsForm, env: &FacetEnv) -> Result<Vec<u8>, FacetError> {
         let dir = form.dir()?;
-        // Plan under the lock, then read/hash/put outside it. No command can
-        // interleave (the host awaits the snapshot on its serial mailbox), so
-        // the index is stable; only out-of-command tool writes can race, and
-        // those fail the hash check below.
+        // No command runs during a snapshot, so the index is stable; only a tool
+        // writing outside a command can race, and the hash check catches it.
         let planned: Vec<(String, u64, BlobId, Option<Vec<BlobId>>)> = {
             let index = dir.index.lock().expect("ws index lock");
             index
@@ -345,24 +275,17 @@ impl Facet for Ws {
         let mut to_put: Vec<Vec<u8>> = Vec::new();
         for (path, len, hash, cached) in planned {
             let chunks = match cached {
-                // Unchanged since the last checkpoint: its chunks are already
-                // durable blobs; no read, no put.
                 Some(chunks) => chunks,
                 None => {
                     let bytes =
                         fs::read(rel_to_disk(&dir.root, &path)?).map_err(io_facet_err("ws"))?;
-                    // The snapshot must be the COMMITTED image (E4). Bytes that
-                    // do not hash to the committed entry are an in-flight tool's
-                    // uncaptured dirt: fail; a snapshot is only an optimization
-                    // and the idle/deactivation snapshot runs quiesced.
+                    // A snapshot is the committed image (facets §4.4): uncaptured
+                    // bytes fail it, and the quiesced idle snapshot lands later.
                     if BlobId::of(&bytes) != hash {
                         return Err(FacetError(format!(
                             "ws: {path} dirty (uncaptured writes); snapshot deferred"
                         )));
                     }
-                    // Chunk ids are pure functions of the bytes, so they are
-                    // known before the puts; the puts below make them durable
-                    // before the manifest that references them commits (storage §10).
                     let ids: Vec<BlobId> = bytes
                         .chunks(CHUNK_BYTES)
                         .map(|chunk| {
@@ -377,19 +300,14 @@ impl Facet for Ws {
             files.push(WsManifestFile { path, len, chunks });
         }
         put_chunked(env.blobs(), to_put, "ws checkpoint").await?;
-        {
-            // All chunks durable: keep them alongside the prior roots
-            // ([`RootSet`]), and cache the fresh ids so the next checkpoint
-            // skips unchanged files.
-            let mut roots = dir.roots.lock().expect("ws roots lock");
-            for file in &files {
-                roots.extend(file.chunks.iter().copied());
-            }
-            let mut index = dir.index.lock().expect("ws index lock");
-            for (path, ids) in fresh {
-                if let Some(entry) = index.get_mut(&path) {
-                    entry.chunks = Some(ids);
-                }
+        let mut roots = dir.roots.lock().expect("ws roots lock");
+        for file in &files {
+            roots.extend(file.chunks.iter().copied());
+        }
+        let mut index = dir.index.lock().expect("ws index lock");
+        for (path, ids) in fresh {
+            if let Some(entry) = index.get_mut(&path) {
+                entry.chunks = Some(ids);
             }
         }
         Ok(encode_payload(&WsManifest {
@@ -400,20 +318,13 @@ impl Facet for Ws {
 
     async fn restore(part: Option<&[u8]>, env: &FacetEnv) -> Result<WsForm, FacetError> {
         let root = env.scratch_path("ws");
-        // Drop any stale local cache: the manifest plus committed delta records
-        // are the truth (§1); the prior activation's directory is not trusted.
+        // The previous activation's directory is not trusted.
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).map_err(io_facet_err("ws"))?;
-        let dir = WsDir {
-            root,
-            index: Mutex::new(BTreeMap::new()),
-            roots: Mutex::new(RootSet::default()),
-        };
+        let mut index = BTreeMap::new();
+        let mut roots = RootSet::default();
         if let Some(bytes) = part {
             let manifest: WsManifest = decode_payload("ws restore", bytes)?;
-            // Fetch every file's chunks concurrently; each get verifies by
-            // content (E17). `join_all_results`, not `try_join_all` (core spec
-            // §13 #1; see `put_chunked`).
             let contents = join_all_results(
                 manifest
                     .files
@@ -421,9 +332,7 @@ impl Facet for Ws {
                     .map(|file| get_concat(env.blobs(), &file.chunks, "ws checkpoint")),
             )
             .await?;
-            let mut index = dir.index.lock().expect("ws index lock");
-            let mut roots = dir.roots.lock().expect("ws roots lock");
-            for (file, content) in manifest.files.iter().zip(contents) {
+            for (file, content) in manifest.files.into_iter().zip(contents) {
                 if content.len() as u64 != file.len {
                     return Err(FacetError(format!(
                         "ws restore: {} is {} bytes, manifest says {}",
@@ -432,26 +341,24 @@ impl Facet for Ws {
                         file.len
                     )));
                 }
-                let disk = rel_to_disk(&dir.root, &file.path)?;
-                if let Some(parent) = disk.parent() {
-                    fs::create_dir_all(parent).map_err(io_facet_err("ws"))?;
-                }
-                fs::write(&disk, &content).map_err(io_facet_err("ws"))?;
+                write_rel(&root, &file.path, &content)?;
+                roots.extend(file.chunks.iter().copied());
                 index.insert(
-                    file.path.clone(),
+                    file.path,
                     WsEntry {
                         len: file.len,
                         hash: BlobId::of(&content),
-                        chunks: Some(file.chunks.clone()),
+                        chunks: Some(file.chunks),
                         stat: None,
                     },
                 );
-                roots.extend(file.chunks.iter().copied());
             }
-            drop(index);
-            drop(roots);
         }
-        Ok(WsForm(Some(Arc::new(dir))))
+        Ok(WsForm(Some(Arc::new(WsDir {
+            root,
+            index: Mutex::new(index),
+            roots: Mutex::new(roots),
+        }))))
     }
 
     fn roots(form: &WsForm) -> BTreeSet<BlobId> {
@@ -462,8 +369,7 @@ impl Facet for Ws {
     }
 }
 
-/// What a capture staged: how many files changed, how many vanished, and the
-/// durable subtree's total size.
+/// What a capture staged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WsCapture {
     pub written: usize,
@@ -471,10 +377,7 @@ pub struct WsCapture {
     pub tree_bytes: u64,
 }
 
-/// The handler-facing workspace accessor (spec facets §5.1), obtained from
-/// [`EntityCtx::ws`](crate::EntityCtx::ws). The directory is the live truth for
-/// the activation; [`capture`](WsHandle::capture) stages its changes into the
-/// current command's atomic batch (E19).
+/// The workspace accessor, from [`EntityCtx::ws`](crate::EntityCtx::ws).
 pub struct WsHandle<'a, G: Entity, I>
 where
     G::Facets: HasFacet<Ws, I>,
@@ -484,10 +387,7 @@ where
 }
 
 impl<G: Entity> EntityCtx<G> {
-    /// The entity's workspace directory (spec facets §5.1). Compiles exactly when the
-    /// entity declares the [`Ws`] facet (`type Facets = (Ws, …)`): the E10
-    /// discipline applied to storage. [`capture`](WsHandle::capture) is valid
-    /// only inside a command handler (facets §4).
+    /// The entity's workspace. Compiles only when the entity declares [`Ws`].
     pub fn ws<I>(&self) -> WsHandle<'_, G, I>
     where
         G::Facets: HasFacet<Ws, I>,
@@ -503,9 +403,7 @@ impl<G: Entity, I> WsHandle<'_, G, I>
 where
     G::Facets: HasFacet<Ws, I>,
 {
-    /// The materialization root: the real directory every sandbox tier runs
-    /// over. Valid whenever the form is materialized (any time after
-    /// rehydration).
+    /// The directory every sandbox tier runs in.
     pub fn dir_path(&self) -> Result<PathBuf, WsError> {
         self.cell.with_form::<Ws, I, _>(|form| {
             form.0
@@ -515,28 +413,24 @@ where
         })
     }
 
-    /// Diff the durable subtree against the committed index and stage the delta
-    /// into the current command's batch (facets §5.1). Synchronous disk I/O on the
-    /// actor thread, bounded by [`MAX_TREE_BYTES`]. An unchanged tree stages
-    /// nothing (the read path, §7). Valid only inside a command handler.
+    /// Stage what changed since the committed index into this command's batch.
+    /// Synchronous disk I/O, bounded by [`MAX_TREE_BYTES`]. Panics outside a
+    /// command.
     pub fn capture(&self) -> Result<WsCapture, WsError> {
-        self.cell.with_form_and_stage::<Ws, I, _>(|form, stage| {
+        self.cell.with_overlay::<Ws, I, _>(|form, stage| {
+            let stage = stage
+                .expect("facet writes are only valid inside a command handler (spec facets §4)");
             let dir = form.0.as_ref().ok_or(WsError::NotMaterialized)?;
             capture_into(dir, stage)
         })
     }
 }
 
-/// The capture scan (spec facets §5.1): deterministic walk, stat-pruned re-hash,
-/// stage what changed.
 fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> {
     if !dir.root.is_dir() {
-        // Never interpret a vanished root as a mass deletion.
         return Err(WsError::RootLost);
     }
-    // Wall clock, not `Clock::now` (actor §11 exception): the prune compares
-    // against file *`mtime`s*, which are real-filesystem wall-clock facts the
-    // sim clock cannot be compared to. Local-only, never journaled.
+    // Wall clock, as `mtime`s are wall-clock facts (actor §11 exception).
     #[allow(clippy::disallowed_methods)]
     let scan_start = SystemTime::now();
     let mut found: BTreeMap<String, (PathBuf, u64, Option<SystemTime>)> = BTreeMap::new();
@@ -552,9 +446,6 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
     let mut written = 0;
     for (path, (disk, len, mtime)) in &found {
         if let (Some(entry), Some(mtime)) = (index.get(path), mtime) {
-            // Prune: the disk says the file is untouched since the entry's
-            // capture, and the `mtime` is old enough that a same-granule write
-            // cannot hide behind it.
             let trusted = scan_start
                 .duration_since(*mtime)
                 .is_ok_and(|age| age >= STAT_TRUST_AGE);
@@ -570,8 +461,6 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
         if let Some(entry) = index.get_mut(path)
             && entry.hash == hash
         {
-            // Same committed content: refresh the local prune cache only
-            // (never a form change the journal would need to know about).
             entry.stat = stat;
             continue;
         }
@@ -597,9 +486,8 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
     })
 }
 
-/// Walk the durable subtree: regular files only, [`EXCLUDED`] names (and any
-/// non-UTF-8 name) skipped at every level, name-recursive so the collected
-/// relative paths are deterministic.
+/// Collect the durable tree's regular files, skipping [`EXCLUDED`] and
+/// non-UTF-8 names.
 fn walk(
     disk: &Path,
     rel: &str,
@@ -609,7 +497,7 @@ fn walk(
         let entry = entry.map_err(io_ws_err)?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
-            continue; // non-UTF-8 names are not workspace content the facet models
+            continue;
         };
         if EXCLUDED.contains(&name) {
             continue;
@@ -626,14 +514,12 @@ fn walk(
             let meta = entry.metadata().map_err(io_ws_err)?;
             out.insert(child, (entry.path(), meta.len(), meta.modified().ok()));
         }
-        // Symlinks and special files: not durable (files-only model, facets §5.1).
     }
     Ok(())
 }
 
-/// Resolve a journaled relative path under `root`, refusing anything that could
-/// escape it. Defensive: records are self-produced by `capture`, but a corrupt
-/// record must fail activation, never write outside the materialization.
+/// Resolve a recorded path under `root`. A corrupt record must fail the
+/// activation, never write outside the directory.
 fn rel_to_disk(root: &Path, rel: &str) -> Result<PathBuf, FacetError> {
     if rel.is_empty() {
         return Err(FacetError("ws: empty record path".into()));
@@ -646,6 +532,14 @@ fn rel_to_disk(root: &Path, rel: &str) -> Result<PathBuf, FacetError> {
         disk.push(component);
     }
     Ok(disk)
+}
+
+fn write_rel(root: &Path, rel: &str, bytes: &[u8]) -> Result<(), FacetError> {
+    let disk = rel_to_disk(root, rel)?;
+    if let Some(parent) = disk.parent() {
+        fs::create_dir_all(parent).map_err(io_facet_err("ws"))?;
+    }
+    fs::write(&disk, bytes).map_err(io_facet_err("ws"))
 }
 
 fn io_ws_err(e: std::io::Error) -> WsError {

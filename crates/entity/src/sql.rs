@@ -1,37 +1,11 @@
-//! The SQL facet (spec facets §5.3): a private, on-disk SQLite database per entity.
+//! The SQL facet (facets §5.3): a private SQLite database per entity.
 //!
-//! The first **physical facet** (facets §4): the handler runs ordinary SQL through
-//! [`EntityCtx::sql`](crate::EntityCtx::sql) against a local database file (the
-//! Durable Objects storage model), and durability comes from
-//! shipping each committed transaction's **WAL frames** as a tagged record in
-//! the command's atomic batch. Replication is physical, never re-execution, so
-//! nondeterministic SQL (`random()`, `datetime('now')`, autoincrement) is fine
-//! (F1 holds byte-for-byte on the frames).
-//!
-//! **One command, one transaction, one record.** The command's first statement
-//! opens `BEGIN IMMEDIATE` **lazily**; the handler's statements run inside it;
-//! [`Facet::seal`] commits locally and captures the transaction's frames by
-//! **WAL tailing** (autocheckpoint is off; the host owns checkpoint timing; a
-//! capture VFS is not implemented, status §7). A read-only transaction appends nothing
-//! to the WAL, so it produces no record and rides the §7 read path. A command
-//! that runs **no** SQL opens no transaction and no connection at all.
-//!
-//! **The physical discipline (E20/F4).** The database file mutates at local
-//! commit, before durability. On `Committed` the host keeps the
-//! materialization (the live fold is skipped: the delta is already applied);
-//! on any other outcome it [`Facet::discard`]s the files outright, and the next
-//! activation rematerializes from the composite snapshot plus committed frame
-//! records. The local file is a cache (§1), which is why
-//! `PRAGMA synchronous=OFF` is sound: durability is the quorum ack, never the
-//! local disk.
-//!
-//! **Checkpoints are the snapshot contribution.** At snapshot time the WAL is
-//! checkpointed (`TRUNCATE`) into the database file, the file is chunked into
-//! **page-aligned content-addressed blocks** stored as blobs (storage §10), and the
-//! contribution is a small manifest of their ids. Unchanged chunks hash to
-//! blobs already stored, so a checkpoint uploads only dirty regions. The
-//! manifests' chunk ids are the facet's blob roots (F3); storage §9 compaction then
-//! drops the frame records the checkpoint subsumes.
+//! A command's statements run in one transaction, opened lazily on the first
+//! statement. Seal commits it locally and ships the WAL frames it appended as one
+//! record, so replay copies pages and never re-executes SQL (F1). The file is a
+//! cache that a failed outcome discards (E20), which is why `synchronous=OFF` is
+//! sound. A snapshot checkpoints the WAL and stores the file as page-aligned
+//! chunks.
 
 use std::fs;
 use std::io::Read;
@@ -41,6 +15,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -54,30 +30,29 @@ use crate::facet::FacetCell;
 use crate::facet::FacetEnv;
 use crate::facet::FacetError;
 use crate::facet::HasFacet;
+use crate::facet::decode_payload;
+use crate::facet::encode_payload;
 use crate::facet::sealed::Sealed;
 use crate::facet_blobs::RootSet;
 use crate::facet_blobs::get_concat;
 use crate::facet_blobs::io_facet_err;
 use crate::facet_blobs::put_chunked;
 
-/// The standard SQLite page size the facet fixes for every entity database.
 const PAGE_SIZE: u32 = 4096;
-/// The SQLite WAL file header length.
 const WAL_HEADER: u64 = 32;
-/// The per-frame header length (page number, db size, salts, checksums).
 const FRAME_HEADER: u64 = 24;
-/// Checkpoint chunk size: 64 pages (256 KiB) per content-addressed block;
-/// page-aligned so an unchanged region hashes to a blob already stored.
 const CHUNK_BYTES: usize = (PAGE_SIZE as usize) * 64;
 
-/// The SQL facet marker (spec facets §5.3): declare `type Facets = (Sql, …)` and
-/// reach the database through [`EntityCtx::sql`](crate::EntityCtx::sql).
+/// The most rows one query returns. Statements run on the shard leader, so an
+/// unbounded result is a local-resource hazard.
+pub const MAX_QUERY_ROWS: usize = 10_000;
+
+/// The SQL facet. Reach it through [`EntityCtx::sql`](crate::EntityCtx::sql).
 pub struct Sql;
 
 impl Sealed for Sql {}
 
-/// A SQL statement failed: an *application-level* outcome the handler maps
-/// into its reply, distinct from a durability failure (§3.2).
+/// A statement failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqlError(pub String);
 
@@ -89,8 +64,7 @@ impl std::fmt::Display for SqlError {
 
 impl std::error::Error for SqlError {}
 
-/// One SQL value, in and out of the database (spec facets §5.3). Serializable so an
-/// entity can carry query results in its replies.
+/// One SQL value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SqlValue {
     Null,
@@ -127,41 +101,23 @@ impl From<rusqlite::types::ValueRef<'_>> for SqlValue {
     }
 }
 
-/// One row of a query result.
-pub type SqlRow = Vec<SqlValue>;
-
-/// A query result carrying its column names alongside the rows (spec facets §5.3),
-/// mirroring the Durable Objects SQL API's row-object shape: a caller can render
-/// `[{ "col": value, … }]` rather than positional arrays. Column order matches
-/// each row's value order.
+/// Rows with their column names, in the same order as each row's values.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueryResult {
     pub columns: Vec<String>,
-    pub rows: Vec<SqlRow>,
+    pub rows: Vec<Vec<SqlValue>>,
 }
 
-/// The most rows a single query returns through the handler/tool surface
-/// (spec facets §5.3): a memory bound on a statement whose predicate matches far more
-/// than a caller expects. The SQL runs synchronously on the shard leader, so an
-/// unbounded result set is a local-resource hazard; a query that needs more
-/// paginates.
-pub const MAX_QUERY_ROWS: usize = 10_000;
-
-/// The captured physical delta of one committed transaction (spec facets §5.3): the
-/// WAL frames (page number and page bytes) plus the database size after the
-/// commit. The facet's record payload, applied byte-deterministically on
-/// replay (F1).
+/// The record payload: one transaction's WAL frames, `(page number, page)`.
 #[derive(Serialize, Deserialize)]
 struct SqlDelta {
     page_size: u32,
-    /// Database size in pages after this transaction's commit frame.
+    /// The database size in pages after the commit.
     db_pages: u32,
     frames: Vec<(u32, Vec<u8>)>,
 }
 
-/// The checkpoint manifest (spec facets §5.3): the facet's composite-snapshot
-/// contribution. The database image at the snapshot seq, as page-aligned
-/// content-addressed chunks in the entity's blob area.
+/// The snapshot contribution: the database file as chunks.
 #[derive(Serialize, Deserialize)]
 struct SqlManifest {
     page_size: u32,
@@ -170,11 +126,8 @@ struct SqlManifest {
     chunks: Vec<BlobId>,
 }
 
-/// The transaction state of a [`SqlDb`] within one command (spec facets §5.3):
-/// `Idle` between commands; `Active` while a command runs but has touched no
-/// SQL; `Open` once the command's first statement opened `BEGIN IMMEDIATE`. SQL
-/// access through the handle is valid only when not `Idle`, and `seal` commits
-/// only from `Open`.
+/// `Idle` outside a command, `Active` in one that has run no SQL, `Open` once
+/// its first statement began the transaction.
 #[derive(Clone, Copy, PartialEq)]
 enum TxnState {
     Idle,
@@ -182,48 +135,27 @@ enum TxnState {
     Open,
 }
 
-/// The materialization handle: the database file path, the lazily-opened
-/// connection, the WAL capture cursor, and the live checkpoint-chunk roots.
-/// Shared by `Arc` so a forms clone (the host's snapshot path) sees the same
-/// materialization.
 struct SqlDb {
     path: PathBuf,
     conn: Mutex<Option<Connection>>,
-    /// This command's transaction state (spec facets §5.3). The transaction opens
-    /// lazily: a command that touches no SQL stays `Active` and pays nothing,
-    /// no connection, no transaction, no empty commit. See [`TxnState`].
     txn: Mutex<TxnState>,
-    /// Bytes of the WAL already captured into records.
+    /// WAL bytes already captured.
     tail: Mutex<u64>,
-    /// Gates the connection authorizer (spec facets §5.3). Clear for the facet's own
-    /// machinery: the setup pragmas, `BEGIN IMMEDIATE`/`COMMIT`, and the
-    /// checkpoint pragma, all trusted. Set around every statement a handler runs
-    /// through [`SqlHandle`], where it denies `ATTACH`, `DETACH`, `PRAGMA`, and
-    /// explicit transaction control: the file-write and pragma vectors that would
-    /// let a statement reach outside the entity's own database, and the
-    /// transaction verbs that would corrupt WAL tailing.
-    restrict: Arc<std::sync::atomic::AtomicBool>,
-    /// The live checkpoint-chunk roots (union-kept for F3; see [`RootSet`]).
+    /// Set only around a handler's statement, where the authorizer denies what
+    /// could reach outside this database or break the facet's transaction.
+    restrict: Arc<AtomicBool>,
     roots: Mutex<RootSet>,
 }
 
 impl SqlDb {
-    fn wal_path(&self) -> PathBuf {
+    fn sibling(&self, suffix: &str) -> PathBuf {
         let mut os = self.path.clone().into_os_string();
-        os.push("-wal");
+        os.push(suffix);
         PathBuf::from(os)
     }
 
-    fn shm_path(&self) -> PathBuf {
-        let mut os = self.path.clone().into_os_string();
-        os.push("-shm");
-        PathBuf::from(os)
-    }
-
-    /// Open the connection if not yet open, fixing the facet's pragmas: WAL
-    /// journaling (the capture substrate), `synchronous=OFF` (the local file is
-    /// a cache; durability is the quorum, facets §5.3), autocheckpoint off (the host
-    /// owns checkpoint timing).
+    /// Open the connection: WAL, as the capture substrate; no fsync, as the file
+    /// is a cache; no autocheckpoint, as the host times checkpoints.
     fn ensure_conn(&self) -> Result<(), FacetError> {
         let mut conn = self.conn.lock().expect("sql conn lock");
         if conn.is_some() {
@@ -245,24 +177,30 @@ impl SqlDb {
         let _autockpt: i64 = opened
             .query_row("PRAGMA wal_autocheckpoint=0", [], |row| row.get(0))
             .map_err(sql_facet_err)?;
-        // The authorizer (spec facets §5.3): installed after the setup pragmas so they
-        // run unrestricted, then live for the connection's life. It restricts
-        // only when `restrict` is set (around the handler/tool surface), and
-        // waves the facet's own machinery through.
+        // A denylist, so it fails open on a new action; extension loading is off
+        // at the C API, so nothing it misses can leave the database.
         let restrict = Arc::clone(&self.restrict);
         opened
             .authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
-                authorize(&restrict, &ctx.action)
+                use rusqlite::hooks::AuthAction;
+                use rusqlite::hooks::Authorization;
+                if !restrict.load(Ordering::Relaxed) {
+                    return Authorization::Allow;
+                }
+                match ctx.action {
+                    AuthAction::Attach { .. }
+                    | AuthAction::Detach { .. }
+                    | AuthAction::Pragma { .. }
+                    | AuthAction::Transaction { .. }
+                    | AuthAction::Savepoint { .. } => Authorization::Deny,
+                    _ => Authorization::Allow,
+                }
             }))
             .map_err(sql_facet_err)?;
         *conn = Some(opened);
         Ok(())
     }
 
-    /// The lazy `BEGIN IMMEDIATE` a statement triggers on first use (spec
-    /// facets §5.3), opening the connection too. Runs before the per-statement
-    /// authorizer restriction, so the facet's own `BEGIN` is not caught by the
-    /// transaction-control denial.
     fn ensure_txn(&self) -> Result<(), FacetError> {
         let mut txn = self.txn.lock().expect("sql txn lock");
         if *txn == TxnState::Open {
@@ -278,9 +216,7 @@ impl SqlDb {
         Ok(())
     }
 
-    /// Roll back a transaction a prior command left open and return to `Idle`:
-    /// the clean-slate guard `begin` runs (an abandoned command never seals,
-    /// facets §5.3). A no-op when nothing is open or no connection exists.
+    /// Roll back what an abandoned command, which never seals, left open.
     fn rollback_if_open(&self) {
         let mut txn = self.txn.lock().expect("sql txn lock");
         if *txn == TxnState::Open {
@@ -291,14 +227,13 @@ impl SqlDb {
         }
     }
 
-    /// Parse the WAL frames appended since the capture cursor (everything the
-    /// just-committed transaction wrote), and advance the cursor.
+    /// The WAL frames appended since the last capture.
     fn capture(&self) -> Result<Option<SqlDelta>, FacetError> {
-        let wal = self.wal_path();
+        let wal = self.sibling("-wal");
         let len = fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
         let mut tail = self.tail.lock().expect("sql tail lock");
         if len < *tail {
-            // The WAL restarted (a checkpoint truncated it); frames begin anew.
+            // A checkpoint truncated the WAL.
             *tail = 0;
         }
         let start = (*tail).max(WAL_HEADER);
@@ -308,16 +243,13 @@ impl SqlDb {
         let mut file = fs::File::open(&wal).map_err(io_facet_err("sql"))?;
         let mut header = [0u8; WAL_HEADER as usize];
         file.read_exact(&mut header).map_err(io_facet_err("sql"))?;
-        let raw_ps = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
-        let page_size = if raw_ps == 1 { 65536 } else { raw_ps };
+        let page_size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
         if page_size != PAGE_SIZE {
             return Err(FacetError(format!(
                 "sql: wal page size {page_size}, facet fixes {PAGE_SIZE}"
             )));
         }
         let frame_len = FRAME_HEADER + page_size as u64;
-        // Read every whole appended frame in one pass (a torn trailing partial
-        // frame waits for the next capture) rather than two syscalls per frame.
         let count = (len - start) / frame_len;
         if count == 0 {
             return Ok(None);
@@ -332,14 +264,13 @@ impl SqlDb {
             let pgno = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
             let after = u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]]);
             if after != 0 {
-                db_pages = after; // a commit frame carries the db size
+                db_pages = after; // only a commit frame carries the size
             }
             frames.push((pgno, frame[FRAME_HEADER as usize..].to_vec()));
         }
         *tail = start + count * frame_len;
         if db_pages == 0 {
-            // Frames with no commit frame after a COMMIT: a torn tail we must
-            // not ship (the record would not reproduce a committed state).
+            // A record without a commit frame would not reproduce a committed state.
             return Err(FacetError("sql: captured frames carry no commit".into()));
         }
         Ok(Some(SqlDelta {
@@ -349,13 +280,8 @@ impl SqlDb {
         }))
     }
 
-    /// Apply one captured delta to the database file, the replay fold (F1):
-    /// write each frame's page at its offset, in order, then fix the file
-    /// length to the committed page count. Byte-deterministic.
     fn apply_delta(&self, delta: &SqlDelta) -> Result<(), FacetError> {
-        // Replay never runs with a live connection (it is lazily opened on the
-        // first command); drop one defensively so no stale pager cache
-        // survives the direct file writes.
+        // No pager cache may survive the direct writes.
         drop(self.conn.lock().expect("sql conn lock").take());
         let mut file = fs::OpenOptions::new()
             .read(true)
@@ -377,8 +303,7 @@ impl SqlDb {
         Ok(())
     }
 
-    /// Fold the WAL into the database file (`TRUNCATE` checkpoint) so the file
-    /// alone is the committed image, and reset the capture cursor.
+    /// Fold the WAL into the file, so the file alone is the committed image.
     fn checkpoint(&self) -> Result<(), FacetError> {
         let conn = self.conn.lock().expect("sql conn lock");
         if let Some(conn) = conn.as_ref() {
@@ -395,20 +320,17 @@ impl SqlDb {
         Ok(())
     }
 
-    /// Delete the materialization: the discard of E20.
     fn delete_files(&self) {
         drop(self.conn.lock().expect("sql conn lock").take());
-        let _ = fs::remove_file(self.wal_path());
-        let _ = fs::remove_file(self.shm_path());
+        let _ = fs::remove_file(self.sibling("-wal"));
+        let _ = fs::remove_file(self.sibling("-shm"));
         let _ = fs::remove_file(&self.path);
         *self.tail.lock().expect("sql tail lock") = 0;
-        // The connection is gone, so any transaction it held is gone with it.
         *self.txn.lock().expect("sql txn lock") = TxnState::Idle;
     }
 }
 
-/// The committed form: `None` until [`Facet::restore`] materializes (the host
-/// always restores on rehydration, snapshot or not).
+/// `None` until restore materializes the database.
 #[derive(Clone, Default)]
 pub struct SqlForm(Option<Arc<SqlDb>>);
 
@@ -420,7 +342,6 @@ impl SqlForm {
     }
 }
 
-/// The per-command stage: the delta captured at seal, if the transaction wrote.
 #[derive(Default)]
 pub struct SqlStage {
     delta: Option<Vec<u8>>,
@@ -435,10 +356,6 @@ impl Facet for Sql {
 
     fn begin(form: &mut SqlForm, _stage: &mut SqlStage) -> Result<(), FacetError> {
         let db = form.db()?;
-        // Open nothing here (facets §5.3): the transaction opens lazily on the first
-        // statement. Defensively roll back any transaction a prior command left
-        // open (an abandoned command never reaches `seal`), so every command
-        // starts from a clean slate.
         db.rollback_if_open();
         *db.txn.lock().expect("sql txn lock") = TxnState::Active;
         Ok(())
@@ -446,16 +363,8 @@ impl Facet for Sql {
 
     fn seal(form: &mut SqlForm, stage: &mut SqlStage) -> Result<(), FacetError> {
         let db = form.db()?;
-        // Commit and capture only if this command actually opened a transaction;
-        // a command that ran no SQL has nothing to commit and produces no record.
-        // The command is ending, so return to `Idle` either way (the COMMIT below
-        // closes the transaction, so `Idle` is accurate).
-        let opened = {
-            let mut txn = db.txn.lock().expect("sql txn lock");
-            let opened = *txn == TxnState::Open;
-            *txn = TxnState::Idle;
-            opened
-        };
+        let opened = std::mem::replace(&mut *db.txn.lock().expect("sql txn lock"), TxnState::Idle)
+            == TxnState::Open;
         if opened {
             {
                 let conn = db.conn.lock().expect("sql conn lock");
@@ -465,7 +374,7 @@ impl Facet for Sql {
                 conn.execute_batch("COMMIT").map_err(sql_facet_err)?;
             }
             if let Some(delta) = db.capture()? {
-                stage.delta = Some(crate::facet::encode_payload(&delta));
+                stage.delta = Some(encode_payload(&delta));
             }
         }
         Ok(())
@@ -476,9 +385,7 @@ impl Facet for Sql {
     }
 
     fn fold(form: &mut SqlForm, payload: &[u8]) -> Result<(), FacetError> {
-        // Replay only: the live path skips physical facets (facets §4); the delta
-        // was applied by the local commit that captured it.
-        let delta: SqlDelta = crate::facet::decode_payload("sql record", payload)?;
+        let delta: SqlDelta = decode_payload("sql record", payload)?;
         form.db()?.apply_delta(&delta)
     }
 
@@ -492,49 +399,35 @@ impl Facet for Sql {
     async fn snapshot(form: &SqlForm, env: &FacetEnv) -> Result<Vec<u8>, FacetError> {
         let db = form.db()?;
         db.checkpoint()?;
-        // Read the checkpointed image in page-aligned chunks. No file yet means
-        // an empty database (no write ever ran).
+        // No file means no write ever ran: an empty database.
         let mut parts: Vec<Vec<u8>> = Vec::new();
-        let mut db_bytes = 0u64;
         match fs::File::open(&db.path) {
             Ok(mut file) => loop {
-                let mut chunk = vec![0u8; CHUNK_BYTES];
-                let mut filled = 0;
-                while filled < CHUNK_BYTES {
-                    let n = file
-                        .read(&mut chunk[filled..])
-                        .map_err(io_facet_err("sql"))?;
-                    if n == 0 {
-                        break;
-                    }
-                    filled += n;
-                }
-                if filled == 0 {
+                let mut chunk = Vec::with_capacity(CHUNK_BYTES);
+                (&mut file)
+                    .take(CHUNK_BYTES as u64)
+                    .read_to_end(&mut chunk)
+                    .map_err(io_facet_err("sql"))?;
+                if chunk.is_empty() {
                     break;
                 }
-                chunk.truncate(filled);
-                db_bytes += filled as u64;
                 parts.push(chunk);
-                if filled < CHUNK_BYTES {
-                    break;
-                }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io_facet_err("sql")(e)),
         }
+        let db_bytes = parts.iter().map(|part| part.len() as u64).sum();
         let chunks = put_chunked(env.blobs(), parts, "sql checkpoint").await?;
-        // Keep the new chunks alongside the prior roots ([`RootSet`]).
         db.roots
             .lock()
             .expect("sql roots lock")
             .extend(chunks.iter().copied());
-        let manifest = SqlManifest {
+        Ok(encode_payload(&SqlManifest {
             page_size: PAGE_SIZE,
             db_bytes,
             chunk_bytes: CHUNK_BYTES as u32,
             chunks,
-        };
-        Ok(crate::facet::encode_payload(&manifest))
+        }))
     }
 
     async fn restore(part: Option<&[u8]>, env: &FacetEnv) -> Result<SqlForm, FacetError> {
@@ -547,14 +440,13 @@ impl Facet for Sql {
             conn: Mutex::new(None),
             txn: Mutex::new(TxnState::Idle),
             tail: Mutex::new(0),
-            restrict: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            restrict: Arc::new(AtomicBool::new(false)),
             roots: Mutex::new(RootSet::default()),
         };
-        // Drop any stale local cache: the manifest plus committed frame records
-        // are the truth (§1); the prior activation's files are not trusted.
+        // The previous activation's files are not trusted.
         db.delete_files();
         if let Some(bytes) = part {
-            let manifest: SqlManifest = crate::facet::decode_payload("sql restore", bytes)?;
+            let manifest: SqlManifest = decode_payload("sql restore", bytes)?;
             if manifest.page_size != PAGE_SIZE {
                 return Err(FacetError(format!(
                     "sql: manifest page size {}, facet fixes {PAGE_SIZE}",
@@ -582,11 +474,8 @@ impl Facet for Sql {
     }
 }
 
-/// The handler-facing SQL accessor (spec facets §5.3), obtained from
-/// [`EntityCtx::sql`](crate::EntityCtx::sql). Statements run inside the command's
-/// implicit transaction: reads see the transaction's own writes, and the
-/// transaction's frames commit atomically with the rest of the command's batch
-/// (E19), or are discarded with the materialization (E20).
+/// The SQL accessor, from [`EntityCtx::sql`](crate::EntityCtx::sql). Statements
+/// run in the command's transaction and see its writes.
 pub struct SqlHandle<'a, G: Entity, I>
 where
     G::Facets: HasFacet<Sql, I>,
@@ -596,11 +485,7 @@ where
 }
 
 impl<G: Entity> EntityCtx<G> {
-    /// The entity's private SQLite database (spec facets §5.3). Compiles exactly when
-    /// the entity declares the [`Sql`] facet (`type Facets = (Sql, …)`): the
-    /// E10 discipline applied to storage. Valid only inside a command handler:
-    /// the per-command transaction is the only capture window, so out-of-command
-    /// statements are refused rather than silently un-journaled.
+    /// The entity's database. Compiles only when the entity declares [`Sql`].
     pub fn sql<I>(&self) -> SqlHandle<'_, G, I>
     where
         G::Facets: HasFacet<Sql, I>,
@@ -631,23 +516,17 @@ where
                         .into(),
                 ));
             }
-            // Open the command's transaction on first use: the lazy
-            // `BEGIN IMMEDIATE` (facets §5.3).
             db.ensure_txn().map_err(|e| SqlError(e.to_string()))?;
             let conn = db.conn.lock().expect("sql conn lock");
             let conn = conn
                 .as_ref()
                 .ok_or_else(|| SqlError("connection closed".into()))?;
-            // Restrict the authorizer for this one statement (facets §5.3): the facet's
-            // own machinery runs outside `with_conn` and is never restricted.
             let _restricted = Restricted::new(&db.restrict);
             run(conn)
         })
     }
 
-    /// Execute one statement (DDL or DML), returning the affected row count.
-    /// Runs inside the command's transaction; do not issue `BEGIN`/`COMMIT`
-    /// yourself (the facet owns the transaction boundary, facets §5.3).
+    /// Run one statement, returning the number of rows changed.
     pub fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<usize, SqlError> {
         self.with_conn(|conn| {
             conn.execute(sql, rusqlite::params_from_iter(params.iter()))
@@ -655,14 +534,11 @@ where
         })
     }
 
-    /// Run a query, returning all rows, capped at [`MAX_QUERY_ROWS`] (over the
-    /// cap is an error, not a truncation). Sees the transaction's own writes.
-    pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, SqlError> {
+    pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, SqlError> {
         Ok(self.select(sql, params)?.rows)
     }
 
-    /// Run a query expected to return exactly one row.
-    pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<SqlRow, SqlError> {
+    pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlValue>, SqlError> {
         let mut rows = self.query(sql, params)?;
         match (rows.len(), rows.pop()) {
             (1, Some(row)) => Ok(row),
@@ -670,11 +546,8 @@ where
         }
     }
 
-    /// Run a query, returning the rows **with their column names** (spec facets §5.3),
-    /// capped at [`MAX_QUERY_ROWS`]: a row-object shape a caller can serialize
-    /// directly. Over the cap is an error, not a truncation: a silently clipped
-    /// result would read as complete. The row-collecting body behind
-    /// [`query`](Self::query) too, which keeps only the rows.
+    /// The rows and their column names. Past [`MAX_QUERY_ROWS`] this is an
+    /// error: a clipped result would read as complete.
     pub fn select(&self, sql: &str, params: &[SqlValue]) -> Result<QueryResult, SqlError> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(sql).map_err(|e| SqlError(e.to_string()))?;
@@ -703,56 +576,20 @@ where
     }
 }
 
-/// The connection authorizer's decision (spec facets §5.3). When `restrict` is clear
-/// the facet's own trusted machinery is running: allow everything. When set, a
-/// handler/tool statement is running: deny the operations that would breach the
-/// execution model (it has no sandbox) or the facet's transaction ownership; `ATTACH`
-/// and `DETACH` (arbitrary file open/create), any `PRAGMA` (journal mode,
-/// checkpointing, and the rest the facet fixes), and explicit transaction or
-/// savepoint control (the facet owns one implicit transaction per command).
-/// Everything else (the CRUD and DDL a handler statement performs) is
-/// allowed. `load_extension` is not an authorizer action: it is disabled at the
-/// C API (the build enables no extension loading), so no SQL reaches it.
-///
-/// This is a denylist, so it fails *open*: a future `AuthAction` variant is
-/// allowed until named here. That holds because the file-write and pragma
-/// vectors that breach the entity's own database are enumerated and extension
-/// loading is off at the C API.
-fn authorize(
-    restrict: &std::sync::atomic::AtomicBool,
-    action: &rusqlite::hooks::AuthAction<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::AuthAction;
-    use rusqlite::hooks::Authorization;
-    if !restrict.load(std::sync::atomic::Ordering::Relaxed) {
-        return Authorization::Allow;
-    }
-    match action {
-        AuthAction::Attach { .. }
-        | AuthAction::Detach { .. }
-        | AuthAction::Pragma { .. }
-        | AuthAction::Transaction { .. }
-        | AuthAction::Savepoint { .. } => Authorization::Deny,
-        _ => Authorization::Allow,
-    }
-}
-
-/// Restrict the connection authorizer for the duration of one handler/tool
-/// statement, clearing the restriction on drop (including on an early `?` or a
-/// panic), correct because restriction never nests: the facet's machinery must
-/// always run unrestricted afterwards.
-struct Restricted<'a>(&'a std::sync::atomic::AtomicBool);
+/// Restricts the authorizer for one statement and lifts it on drop, a panic
+/// included, so the facet's own statements always run unrestricted.
+struct Restricted<'a>(&'a AtomicBool);
 
 impl<'a> Restricted<'a> {
-    fn new(flag: &'a std::sync::atomic::AtomicBool) -> Restricted<'a> {
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    fn new(flag: &'a AtomicBool) -> Restricted<'a> {
+        flag.store(true, Ordering::Relaxed);
         Restricted(flag)
     }
 }
 
 impl Drop for Restricted<'_> {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
