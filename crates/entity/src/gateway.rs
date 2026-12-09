@@ -29,10 +29,11 @@ use crate::alarm_index::AlarmIndex;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityName;
-use crate::entity::events_in_page;
 use crate::entity_ref::Entities;
 use crate::error::EntityError;
+use crate::facet::EVENT_TAG;
 use crate::facet::FacetCell;
+use crate::facet::split_record;
 use crate::host::Activation;
 use crate::host::CommittedCell;
 use crate::host::HEAD_UNPUBLISHED;
@@ -393,15 +394,30 @@ impl<G: Entity> Handler<ReadEvents<G>> for Gateway<G> {
             .load(&msg.name, msg.from, limit)
             .await
             .map_err(|e| EntityError::Unavailable(e.to_string()))?;
-        let (base, records, at_head) = crate::entity::committed_prefix(page, floor, limit);
-        let cursor = records.last().map(|(seq, _)| *seq).unwrap_or(msg.from);
-        let events =
-            events_in_page(records).map_err(|e| EntityError::Unavailable(e.to_string()))?;
+        // Records above the committed head may be an in-flight append's (§7.2).
+        let loaded = page.records.len();
+        let committed: Vec<(Seq, Vec<u8>)> = page
+            .records
+            .into_iter()
+            .take_while(|(seq, _)| *seq <= floor)
+            .collect();
+        let at_head = committed.len() < loaded || loaded < limit;
+        let cursor = committed.last().map_or(msg.from, |(seq, _)| *seq);
+        let mut events = Vec::new();
+        for (seq, mut bytes) in committed {
+            // A record that will not split is corruption, never skipped.
+            let (tag, _) = split_record(&bytes)
+                .map_err(|e| EntityError::Unavailable(format!("journal read failed: {e}")))?;
+            if tag == EVENT_TAG {
+                bytes.drain(..1);
+                events.push((seq, bytes));
+            }
+        }
         Ok(ReadReply::Page(EventPage {
             events,
             cursor,
             at_head,
-            base,
+            base: page.base,
         }))
     }
 }

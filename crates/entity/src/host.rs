@@ -267,7 +267,7 @@ impl<G: Entity> Host<G> {
             // Compaction never passes the newest snapshot, so a base above the
             // cursor is a gap the fold would silently skip.
             if batch.base > seq {
-                return Err(EntityJournalError::Unavailable(format!(
+                return Err(EntityJournalError(format!(
                     "records compacted past the loaded snapshot ({} > {seq})",
                     batch.base
                 ))
@@ -283,7 +283,7 @@ impl<G: Entity> Host<G> {
                     let event: G::Event = codec.decode(payload)?;
                     G::apply(&mut self.state, &event);
                 } else {
-                    self.activation.facets.fold_replay(tag, payload)?;
+                    self.activation.facets.fold(tag, payload, false)?;
                 }
                 seq = s;
                 replayed += 1;
@@ -428,7 +428,7 @@ impl<G: Entity> Host<G> {
                     G::apply(&mut self.state, event);
                 }
                 for (tag, payload) in &facet_records {
-                    if let Err(e) = self.activation.facets.fold_live(*tag, payload) {
+                    if let Err(e) = self.activation.facets.fold(*tag, payload, true) {
                         self.forced_step_down(ctx).await;
                         return Err(EntityError::Unavailable(format!("facet fold: {e}")));
                     }
@@ -515,7 +515,12 @@ impl<G: Entity> Host<G> {
         let Ok(facets) = G::Facets::snapshot(&forms, &env).await else {
             return;
         };
-        let Ok(bytes) = (CompositeSnapshot { state, facets }).encode(codec.name()) else {
+        let snapshot = CompositeSnapshot {
+            codec: codec.name().to_string(),
+            state,
+            facets,
+        };
+        let Ok(bytes) = snapshot.encode() else {
             return;
         };
         if let AppendOutcome::Committed(at) = self

@@ -77,12 +77,6 @@ pub trait ShardMapSource: Send + Sync + 'static {
         Box::pin(std::future::ready(0))
     }
 
-    /// Why this node stopped applying the map's log, or `None` while healthy.
-    /// One-way: a poisoned map answers from the prefix it applied.
-    fn poisoned(&self) -> Option<String> {
-        None
-    }
-
     /// Ask for a merge of `left` with the shard just above it (storage §8).
     /// Best-effort like [`request_split`](ShardMapSource::request_split).
     fn request_merge(&self, _left: u32) {}
@@ -245,7 +239,8 @@ struct Inner {
     /// Bumped per applied command, so the allocator can skip a sweep when
     /// neither this nor the voters moved.
     allocation_generation: u64,
-    /// Set once by [`apply_loop`] and never cleared.
+    /// Why [`apply_loop`] stopped. Set once and never cleared: a poisoned map
+    /// answers from the prefix it applied.
     poison: Option<String>,
 }
 
@@ -495,10 +490,6 @@ impl ShardMapSource for RaftShardMap {
 
     fn request_merge(&self, left: u32) {
         lock(&self.inner).merge_requests.insert(left);
-    }
-
-    fn poisoned(&self) -> Option<String> {
-        lock(&self.inner).poison.clone()
     }
 }
 
@@ -1436,18 +1427,9 @@ mod tests {
         inner.poison("the cause".into());
         inner.poison("a later symptom".into());
         assert_eq!(
-            map_over(inner).poisoned().as_deref(),
+            inner.poison.as_deref(),
             Some("the cause"),
             "the poison is not one-way: a later reason overwrote the cause",
-        );
-    }
-
-    #[test]
-    fn an_unpoisoned_map_reports_healthy() {
-        assert_eq!(
-            map_over(Inner::default()).poisoned(),
-            None,
-            "a map that has applied everything it saw reported a failure",
         );
     }
 

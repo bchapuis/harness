@@ -84,15 +84,11 @@ pub struct RecordPage {
 
 /// A local journal read that failed: I/O or corruption.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EntityJournalError {
-    Unavailable(String),
-}
+pub struct EntityJournalError(pub String);
 
 impl std::fmt::Display for EntityJournalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EntityJournalError::Unavailable(why) => write!(f, "journal read failed: {why}"),
-        }
+        write!(f, "journal read failed: {}", self.0)
     }
 }
 

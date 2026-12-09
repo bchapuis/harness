@@ -25,7 +25,6 @@ mod blocking;
 mod cdc;
 mod config;
 mod disk;
-mod election;
 mod entity;
 mod entity_ref;
 mod error;

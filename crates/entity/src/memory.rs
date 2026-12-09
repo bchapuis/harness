@@ -32,9 +32,7 @@ impl LocalEntityJournal {
     /// it, so its reads are refused rather than served empty.
     fn usable(&self) -> Result<(), EntityJournalError> {
         if self.store.failed() {
-            return Err(EntityJournalError::Unavailable(
-                "local store unusable".into(),
-            ));
+            return Err(EntityJournalError("local store unusable".into()));
         }
         Ok(())
     }
@@ -109,7 +107,7 @@ impl EntityJournal for LocalEntityJournal {
     ) -> Result<(), EntityJournalError> {
         match self.store.put_blob(self.shard, entity, id, bytes).await {
             BlobAck::Stored => Ok(()),
-            BlobAck::Failed => Err(EntityJournalError::Unavailable(
+            BlobAck::Failed => Err(EntityJournalError(
                 "local store could not persist the blob".into(),
             )),
         }
@@ -123,9 +121,7 @@ impl EntityJournal for LocalEntityJournal {
         // A single store still suffers bit-rot (B1).
         match self.store.get_blob(self.shard, entity, id) {
             Some(bytes) if id.verifies(&bytes) => Ok(Some(bytes)),
-            Some(_) => Err(EntityJournalError::Unavailable(format!(
-                "blob {id} failed verification"
-            ))),
+            Some(_) => Err(EntityJournalError(format!("blob {id} failed verification"))),
             None => Ok(None),
         }
     }
@@ -265,17 +261,14 @@ mod tests {
         ));
         assert!(store.failure().is_some(), "poisoned by the failed write");
 
-        assert!(matches!(
-            run(j.head(&entity)),
-            Err(EntityJournalError::Unavailable(_))
-        ));
+        assert!(matches!(run(j.head(&entity)), Err(EntityJournalError(_))));
         assert!(matches!(
             run(j.load(&entity, Seq::ZERO, 10)),
-            Err(EntityJournalError::Unavailable(_))
+            Err(EntityJournalError(_))
         ));
         assert!(matches!(
             run(j.load_snapshot(&entity)),
-            Err(EntityJournalError::Unavailable(_))
+            Err(EntityJournalError(_))
         ));
     }
 }

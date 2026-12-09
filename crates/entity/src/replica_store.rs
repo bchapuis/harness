@@ -38,15 +38,13 @@ use crate::store::WriteKind;
 /// The receptionist key of an entity type's replica store, `entity.replica/<type>`:
 /// distinct from the gateway's bare type name, which it would otherwise collide
 /// with. Interned, so each type leaks one string, once.
-pub(crate) fn replica_store_key<S: ActorSystem>(
-    entity_type: &'static str,
-) -> Key<ReplicaStore<S>> {
+pub(crate) fn replica_store_key<S: ActorSystem>(entity_type: &'static str) -> Key<ReplicaStore<S>> {
     static IDS: LazyLock<Mutex<HashMap<&'static str, &'static str>>> =
         LazyLock::new(Mutex::default);
     let mut ids = IDS.lock().expect("replica key cache poisoned");
-    let id: &'static str = ids.entry(entity_type).or_insert_with(|| {
-        Box::leak(format!("entity.replica/{entity_type}").into_boxed_str())
-    });
+    let id: &'static str = ids
+        .entry(entity_type)
+        .or_insert_with(|| Box::leak(format!("entity.replica/{entity_type}").into_boxed_str()));
     Key::new(id)
 }
 

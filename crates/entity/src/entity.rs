@@ -16,14 +16,11 @@ use serde::Serialize;
 
 use crate::blobs::EntityBlobs;
 use crate::entity_ref::EntityRef;
-use crate::facet::EVENT_TAG;
 use crate::facet::FacetCell;
 use crate::facet::FacetSet;
-use crate::facet::split_record;
 use crate::host::Activation;
 use crate::host::Host;
 use crate::host::RunTyped;
-use crate::journal::EntityJournalError;
 use crate::journal::Seq;
 use crate::system::EntitySystem;
 
@@ -149,42 +146,6 @@ pub trait EntityHandler<M: Message>: Entity {
 pub struct EventHistory<E> {
     pub base: Seq,
     pub events: Vec<(Seq, E)>,
-}
-
-/// A loaded page cut to the records at or below `floor`, the committed head
-/// (§7.2): `(base, records, at_head)`. Records above it may be an in-flight
-/// append's.
-pub(crate) fn committed_prefix(
-    page: crate::journal::RecordPage,
-    floor: Seq,
-    limit: usize,
-) -> (Seq, Vec<(Seq, Vec<u8>)>, bool) {
-    let base = page.base;
-    let loaded = page.records.len();
-    let records: Vec<(Seq, Vec<u8>)> = page
-        .records
-        .into_iter()
-        .take_while(|(seq, _)| *seq <= floor)
-        .collect();
-    let at_head = records.len() < loaded || loaded < limit;
-    (base, records, at_head)
-}
-
-/// The events among a page's records, facet records skipped, each stripped of its
-/// tag in place. A record that will not split is corruption, never skipped.
-pub(crate) fn events_in_page(
-    page: Vec<(Seq, Vec<u8>)>,
-) -> Result<Vec<(Seq, Vec<u8>)>, EntityJournalError> {
-    let mut events = Vec::new();
-    for (seq, mut bytes) in page {
-        let (tag, _) =
-            split_record(&bytes).map_err(|e| EntityJournalError::Unavailable(e.to_string()))?;
-        if tag == EVENT_TAG {
-            bytes.drain(..1);
-            events.push((seq, bytes));
-        }
-    }
-    Ok(events)
 }
 
 /// What a decision receives (§3.1). It offers no way to persist or mutate state.

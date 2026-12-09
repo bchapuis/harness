@@ -234,7 +234,7 @@ impl FileEntityStore {
         if segments.len() > self.segment_capacity {
             // Only a segment the map alone holds may close: dropping one a caller
             // holds would let the next access open a second `Wal` on the same file,
-            // and two appenders corrupt it. The map lock is the only way to clone one.
+            // and two writers corrupt it. The map lock is the only way to clone one.
             let excess = segments.len() - self.segment_capacity;
             let idle: Vec<(u32, EntityName)> = segments
                 .iter()

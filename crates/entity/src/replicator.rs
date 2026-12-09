@@ -20,7 +20,6 @@ use futures::stream::FuturesUnordered;
 
 use crate::blobs::BlobId;
 use crate::blocking::NodeStore;
-use crate::election::LeaderElection;
 use crate::entity::EntityName;
 use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
@@ -260,7 +259,11 @@ enum QuorumOutcome {
 /// replica, so it writes its own [`NodeStore`] and asks the others over the
 /// [`ReplicaTransport`].
 pub(crate) struct QuorumReplicator<R: RaftConsensus> {
-    election: LeaderElection<R>,
+    /// The shard's leader-election group: who may write, and the term that
+    /// fences every append (storage §6). `shardmap` reconfigures it; this
+    /// only reads it.
+    consensus: R,
+    group: GroupId,
     local: NodeStore,
     transport: Arc<dyn ReplicaTransport>,
     allocation: Arc<Mutex<Allocation>>,
@@ -281,7 +284,8 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     ) -> Arc<QuorumReplicator<R>> {
         let self_node = consensus.node();
         Arc::new(QuorumReplicator {
-            election: LeaderElection::new(consensus, group),
+            consensus,
+            group,
             local,
             transport,
             allocation,
@@ -300,12 +304,21 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             .sets()
     }
 
+    /// The redirect names the believed leader, else this node while an election
+    /// settles.
     fn not_leader(&self) -> AppendOutcome {
-        AppendOutcome::NotLeader(self.election.leader_hint())
+        AppendOutcome::NotLeader(
+            self.consensus
+                .group_leader(self.group)
+                .unwrap_or(self.self_node),
+        )
     }
 
     pub(crate) fn leadership_term(&self) -> Option<Term> {
-        self.election.term().filter(|_| self.election.is_leader())
+        self.consensus
+            .group_term(self.group)
+            .filter(|_| self.consensus.group_is_leader(self.group))
+            .map(Term::new)
     }
 
     fn peers_of(&self, sets: &ReplicaSets) -> Vec<NodeId> {
@@ -399,12 +412,12 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         require_quorum: bool,
     ) -> Result<Seq, EntityJournalError> {
         let Some(term) = self.leadership_term() else {
-            return Err(EntityJournalError::Unavailable("shard electing".into()));
+            return Err(EntityJournalError("shard electing".into()));
         };
         let sets = self.sets();
         let (replies, confirmed) = self.fence_read(entity, term, &sets).await?;
         if require_quorum && !confirmed {
-            return Err(EntityJournalError::Unavailable(
+            return Err(EntityJournalError(
                 "recovery did not reach a read quorum".into(),
             ));
         }
@@ -466,10 +479,8 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 self.drain(pending);
                 Ok(head)
             }
-            (QuorumOutcome::Fenced, _) => Err(EntityJournalError::Unavailable(
-                "fenced by a higher term".into(),
-            )),
-            _ => Err(EntityJournalError::Unavailable(
+            (QuorumOutcome::Fenced, _) => Err(EntityJournalError("fenced by a higher term".into())),
+            _ => Err(EntityJournalError(
                 "recovery write-back did not reach a quorum".into(),
             )),
         }
@@ -488,14 +499,14 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             // Our own fence above our term means it outran the shard's group, so no
             // leader of it can read again: unlike a peer's, worth both numbers.
             ReadOutcome::Fenced(fence) => {
-                return Err(EntityJournalError::Unavailable(format!(
+                return Err(EntityJournalError(format!(
                     "local store fenced shard {} at {fence:?}, above our {term:?}",
                     self.shard
                 )));
             }
             // A leader on a dead disk must not serve: the shard elects around it.
             ReadOutcome::Failed => {
-                return Err(EntityJournalError::Unavailable(format!(
+                return Err(EntityJournalError(format!(
                     "local store for shard {} is unusable",
                     self.shard
                 )));
@@ -523,9 +534,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     replies.push(reply);
                 }
                 Ok(ReadOutcome::Fenced(_)) => {
-                    return Err(EntityJournalError::Unavailable(
-                        "fenced by a higher term".into(),
-                    ));
+                    return Err(EntityJournalError("fenced by a higher term".into()));
                 }
                 // A failed store promised nothing, so it counts as unreachable.
                 Ok(ReadOutcome::Failed) | Err(_) => {}
@@ -537,7 +546,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// A failed store would answer a local read as an entity with no history.
     fn local_usable(&self) -> Result<(), EntityJournalError> {
         if self.local.failed() {
-            return Err(EntityJournalError::Unavailable(format!(
+            return Err(EntityJournalError(format!(
                 "local store for shard {} is unusable",
                 self.shard
             )));
@@ -586,7 +595,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             }
         }
         if corrupt {
-            Err(EntityJournalError::Unavailable(format!(
+            Err(EntityJournalError(format!(
                 "blob {id} failed verification on every reachable replica"
             )))
         } else {
@@ -678,7 +687,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         if count.current >= majority(sets.current.len()) {
             Ok(names.into_iter().collect())
         } else {
-            Err(EntityJournalError::Unavailable(
+            Err(EntityJournalError(
                 "entity enumeration did not reach a read quorum".into(),
             ))
         }
@@ -696,7 +705,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             && let AppendOutcome::NotLeader(_) | AppendOutcome::Unavailable(_) =
                 self.save_snapshot(entity, at, state).await
         {
-            return Err(EntityJournalError::Unavailable(
+            return Err(EntityJournalError(
                 "snapshot did not reach the joint quorum".into(),
             ));
         }
@@ -745,9 +754,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             self.drain(pending);
             Ok(())
         } else {
-            Err(EntityJournalError::Unavailable(
-                "seal did not reach a quorum".into(),
-            ))
+            Err(EntityJournalError("seal did not reach a quorum".into()))
         }
     }
 
@@ -806,7 +813,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 .transfer_to_majority(dest_replicas, local_stored, peers)
                 .await
             {
-                return Err(EntityJournalError::Unavailable(
+                return Err(EntityJournalError(
                     "transfer snapshot did not reach a majority of the destination".into(),
                 ));
             }
@@ -844,7 +851,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 .transfer_to_majority(dest_replicas, local_stored, peers)
                 .await
             {
-                return Err(EntityJournalError::Unavailable(
+                return Err(EntityJournalError(
                     "transfer records did not reach a majority of the destination".into(),
                 ));
             }
@@ -943,9 +950,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     Ok(list) => list.into_iter().collect(),
                     Err(_) => match on_unreachable {
                         OnUnreachable::Fail => {
-                            return Err(EntityJournalError::Unavailable(
-                                "target replica unreachable".into(),
-                            ));
+                            return Err(EntityJournalError("target replica unreachable".into()));
                         }
                         OnUnreachable::Skip => continue,
                     },
@@ -975,9 +980,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 {
                     match on_unreachable {
                         OnUnreachable::Fail => {
-                            return Err(EntityJournalError::Unavailable(
-                                "blob copy to target failed".into(),
-                            ));
+                            return Err(EntityJournalError("blob copy to target failed".into()));
                         }
                         OnUnreachable::Skip => break,
                     }
@@ -1202,7 +1205,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
             .collect();
         if self.local.put_blob(self.shard, entity, id, bytes).await == BlobAck::Failed {
             self.drain(pending);
-            return Err(EntityJournalError::Unavailable(
+            return Err(EntityJournalError(
                 "local store could not persist the blob".into(),
             ));
         }
@@ -1215,7 +1218,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
             self.drain(pending);
             Ok(())
         } else {
-            Err(EntityJournalError::Unavailable(
+            Err(EntityJournalError(
                 "blob did not reach a write quorum".into(),
             ))
         }
@@ -1542,7 +1545,7 @@ mod tests {
             .now_or_never()
             .expect("every peer answers immediately");
         assert!(
-            matches!(outcome, Err(EntityJournalError::Unavailable(_))),
+            matches!(outcome, Err(EntityJournalError(_))),
             "a pass whose joint read quorum was not confirmed completed: {outcome:?}",
         );
 

@@ -177,15 +177,6 @@ pub(crate) fn select_replicas_in(
     (voters, learners)
 }
 
-#[cfg(test)]
-fn select_replicas(
-    members: &[NodeId],
-    group: GroupId,
-    replicas: usize,
-) -> (Vec<NodeId>, Vec<NodeId>) {
-    select_replicas_in(members, group, replicas, None)
-}
-
 /// An [`ActorSystem`] that can host entities (spec §3.3).
 pub trait EntitySystem: ActorSystem {
     /// Emit an entity event onto the system's event stream (§11).
@@ -365,7 +356,7 @@ mod tests {
     #[test]
     fn select_replicas_bounds_voters_and_splits_the_rest_as_learners() {
         let members = nodes(&[1, 2, 3, 4, 5]);
-        let (voters, learners) = select_replicas(&members, GroupId(7), 3);
+        let (voters, learners) = select_replicas_in(&members, GroupId(7), 3, None);
         // Voter set is bounded to the replication factor; the rest are learners.
         assert_eq!(voters.len(), 3, "voters bounded to R, not the cluster size");
         assert_eq!(learners.len(), 2);
@@ -383,12 +374,12 @@ mod tests {
         // The split is a pure function of (members, group): every node computes the
         // identical voter/learner sets, so they form one consistent Raft group.
         let members = nodes(&[10, 20, 30, 40, 50]);
-        let a = select_replicas(&members, GroupId(42), 3);
-        let b = select_replicas(&members, GroupId(42), 3);
+        let a = select_replicas_in(&members, GroupId(42), 3, None);
+        let b = select_replicas_in(&members, GroupId(42), 3, None);
         assert_eq!(a, b);
         // A different shard (group) generally lands on a different voter set, so
         // shards spread their leadership/replication across the cluster.
-        let other = select_replicas(&members, GroupId(43), 3);
+        let other = select_replicas_in(&members, GroupId(43), 3, None);
         assert_eq!(other.0.len(), 3);
     }
 
@@ -407,7 +398,7 @@ mod tests {
                 entity_type: "bank.Account",
                 index,
             });
-            let (voters, _) = select_replicas(&members, group, 3);
+            let (voters, _) = select_replicas_in(&members, group, 3, None);
             for v in &voters {
                 covered.insert(*v);
             }
@@ -444,7 +435,7 @@ mod tests {
                 3,
                 "shard {shard}: voters {voters:?} must cover three zones, not {distinct:?}"
             );
-            let (blind, _) = select_replicas(&members, group, 3);
+            let (blind, _) = select_replicas_in(&members, group, 3, None);
             let blind_zones: std::collections::BTreeSet<u64> =
                 blind.iter().map(|&n| zones(n)).collect();
             if blind_zones.len() < 3 {
@@ -485,24 +476,10 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    /// No domains configured must behave exactly as before, so the default deployment
-    /// is unchanged.
-    #[test]
-    fn no_domains_is_the_domain_blind_split() {
-        let members: Vec<NodeId> = (1..=7).map(NodeId::new).collect();
-        for shard in 0..50u64 {
-            let group = GroupId(shard.max(1));
-            assert_eq!(
-                select_replicas_in(&members, group, 3, None),
-                select_replicas(&members, group, 3)
-            );
-        }
-    }
-
     #[test]
     fn select_replicas_clamps_when_replicas_exceeds_membership() {
         let members = nodes(&[1, 2, 3]);
-        let (voters, learners) = select_replicas(&members, GroupId(1), 5);
+        let (voters, learners) = select_replicas_in(&members, GroupId(1), 5, None);
         assert_eq!(voters.len(), 3, "cannot have more voters than members");
         assert!(learners.is_empty());
     }

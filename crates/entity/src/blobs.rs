@@ -16,7 +16,6 @@ use serde::Serialize;
 use crate::entity::EntityName;
 use crate::error::EntityError;
 use crate::journal::DynEntityJournal;
-use crate::journal::EntityJournalError;
 
 /// The BLAKE3 digest of a blob's bytes, displayed as lowercase hex.
 ///
@@ -155,7 +154,7 @@ impl EntityBlobs {
         self.journal
             .put_blob(&self.entity, id, bytes)
             .await
-            .map_err(into_entity_error)?;
+            .map_err(|e| EntityError::Unavailable(e.0))?;
         Ok(id)
     }
 
@@ -166,7 +165,7 @@ impl EntityBlobs {
             .journal
             .get_blob(&self.entity, id)
             .await
-            .map_err(into_entity_error)?
+            .map_err(|e| EntityError::Unavailable(e.0))?
             .ok_or_else(|| EntityError::Unavailable(format!("blob {id} not found")))?;
         Ok(match range {
             None => bytes,
@@ -185,7 +184,7 @@ impl EntityBlobs {
         self.journal
             .has_blob(&self.entity, id)
             .await
-            .map_err(into_entity_error)
+            .map_err(|e| EntityError::Unavailable(e.0))
     }
 
     /// Drop every blob not in `live`, the facets' roots, or this activation's
@@ -207,12 +206,6 @@ impl EntityBlobs {
 
     pub async fn destroy(&self) {
         self.journal.delete_blobs(&self.entity).await;
-    }
-}
-
-fn into_entity_error(err: EntityJournalError) -> EntityError {
-    match err {
-        EntityJournalError::Unavailable(why) => EntityError::Unavailable(why),
     }
 }
 

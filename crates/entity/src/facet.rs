@@ -128,15 +128,6 @@ pub(crate) fn decode_payload<T: serde::de::DeserializeOwned>(
 pub(crate) const SNAPSHOT: compat::Stamp =
     compat::Stamp::new(b"GRSNAP", compat::Format::new("entity.snapshot", 1));
 
-#[derive(Serialize, Deserialize)]
-struct SnapshotBody {
-    /// Facet 0's state is in the deployment's codec, unlike the `postcard` facet
-    /// payloads, so a codec change must read as one rather than as corruption.
-    codec: String,
-    state: StatePayload,
-    facets: Vec<(u8, Vec<u8>)>,
-}
-
 /// Facet 0's encoded state in a snapshot: inline, or past
 /// [`SNAPSHOT_INLINE_MAX`] as content-defined chunks in the blob area, so a
 /// snapshot of a state that grew a little puts only the chunks that changed.
@@ -214,20 +205,18 @@ impl StatePayload {
 
 /// The composite snapshot: facet 0's state plus one contribution per facet, in
 /// facet-set order, all at one `Seq`.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct CompositeSnapshot {
+    /// Facet 0's state is in the deployment's codec, unlike the `postcard` facet
+    /// payloads, so a codec change must read as one rather than as corruption.
+    pub codec: String,
     pub state: StatePayload,
     pub facets: Vec<(u8, Vec<u8>)>,
 }
 
 impl CompositeSnapshot {
-    /// Stamp and encode, recording the `codec` that encoded the state.
-    pub(crate) fn encode(self, codec: &str) -> Result<Vec<u8>, FacetError> {
-        let body = SnapshotBody {
-            codec: codec.to_string(),
-            state: self.state,
-            facets: self.facets,
-        };
-        postcard::to_allocvec(&body)
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, FacetError> {
+        postcard::to_allocvec(self)
             .map(|bytes| SNAPSHOT.stamp(&bytes))
             .map_err(|e| FacetError(format!("snapshot encode: {e}")))
     }
@@ -238,19 +227,16 @@ impl CompositeSnapshot {
         let body = SNAPSHOT
             .unstamp(bytes)
             .map_err(|e| FacetError(e.to_string()))?;
-        let body: SnapshotBody =
+        let snapshot: CompositeSnapshot =
             postcard::from_bytes(body).map_err(|e| FacetError(format!("snapshot decode: {e}")))?;
-        if body.codec != codec {
+        if snapshot.codec != codec {
             return Err(FacetError(format!(
                 "entity.snapshot: encoded with codec '{}', but this node runs '{codec}': \
                  facet 0's state is codec-encoded (§4.1), so it cannot be decoded here",
-                body.codec
+                snapshot.codec
             )));
         }
-        Ok(CompositeSnapshot {
-            state: body.state,
-            facets: body.facets,
-        })
+        Ok(snapshot)
     }
 }
 
@@ -442,7 +428,7 @@ impl FacetSet for () {
     fn stage_clear_alarm(_stages: &mut ()) {}
 }
 
-// One impl per arity, because a tuple index must be a literal token.
+// One `impl` per arity, because a tuple index must be a literal token.
 macro_rules! facet_set_tuple {
     ($(($T:ident, $i:tt)),+) => {
         impl<$($T: Facet),+> sealed::Sealed for ($($T,)+) {}
@@ -651,14 +637,15 @@ impl<FS: FacetSet> FacetCell<FS> {
         Ok(FS::drain(stage))
     }
 
-    pub(crate) fn fold_live(&self, tag: u8, payload: &[u8]) -> Result<(), FacetError> {
-        let mut forms = self.forms.lock().expect("facet forms lock");
-        FS::fold(&mut forms, tag, payload, true)
-    }
-
-    pub(crate) fn fold_replay(&self, tag: u8, payload: &[u8]) -> Result<(), FacetError> {
-        let mut forms = self.forms.lock().expect("facet forms lock");
-        FS::fold(&mut forms, tag, payload, false)
+    /// Fold one committed record: `live` after this activation's own commit,
+    /// else on replay.
+    pub(crate) fn fold(&self, tag: u8, payload: &[u8], live: bool) -> Result<(), FacetError> {
+        FS::fold(
+            &mut self.forms.lock().expect("facet forms lock"),
+            tag,
+            payload,
+            live,
+        )
     }
 
     pub(crate) fn install(&self, forms: FS::Forms) {
@@ -811,6 +798,7 @@ mod tests {
 
     fn composite() -> CompositeSnapshot {
         CompositeSnapshot {
+            codec: "json".into(),
             state: StatePayload::Inline(vec![9, 9]),
             facets: vec![(1, vec![4]), (2, vec![])],
         }
@@ -826,7 +814,7 @@ mod tests {
 
     #[test]
     fn composite_snapshot_round_trips() {
-        let bytes = composite().encode("json").unwrap();
+        let bytes = composite().encode().unwrap();
         assert!(bytes.starts_with(b"GRSNAP"), "the stamp leads the body");
         let back = CompositeSnapshot::decode(&bytes, "json").unwrap();
         assert_eq!(inline(back.state), vec![9, 9]);
@@ -837,13 +825,14 @@ mod tests {
     fn a_chunked_state_round_trips_as_a_manifest() {
         let ids = vec![BlobId::of(b"one"), BlobId::of(b"two")];
         let composite = CompositeSnapshot {
+            codec: "json".into(),
             state: StatePayload::Chunked(StateManifest {
                 bytes: 7,
                 chunks: ids.clone(),
             }),
             facets: vec![(1, vec![4])],
         };
-        let bytes = composite.encode("json").unwrap();
+        let bytes = composite.encode().unwrap();
         let back = CompositeSnapshot::decode(&bytes, "json").unwrap();
         assert_eq!(back.state.chunks(), ids);
         assert_eq!(back.facets, vec![(1, vec![4])]);
@@ -855,13 +844,14 @@ mod tests {
         // number of chunks, not the size of the state.
         let ids: Vec<BlobId> = (0u8..8).map(|i| BlobId::of(&[i])).collect();
         let chunked = CompositeSnapshot {
+            codec: "json".into(),
             state: StatePayload::Chunked(StateManifest {
                 bytes: 8 * 64 * 1024,
                 chunks: ids,
             }),
             facets: Vec::new(),
         }
-        .encode("json")
+        .encode()
         .unwrap();
         assert!(
             chunked.len() < 512,
@@ -872,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_from_another_version_is_refused_by_name() {
-        let mut bytes = composite().encode("json").unwrap();
+        let mut bytes = composite().encode().unwrap();
         // Another version, as another release would write.
         bytes[6..8].copy_from_slice(&9u16.to_le_bytes());
         let err = CompositeSnapshot::decode(&bytes, "json")
@@ -901,7 +891,7 @@ mod tests {
     fn a_codec_change_is_reported_as_a_codec_change() {
         // Facet 0's state is codec-encoded (§4.1), so a snapshot written under one
         // codec cannot be read under another.
-        let bytes = composite().encode("json").unwrap();
+        let bytes = composite().encode().unwrap();
         let err = CompositeSnapshot::decode(&bytes, "postcard")
             .err()
             .expect("a codec change must not decode");
