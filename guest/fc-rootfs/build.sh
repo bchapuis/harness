@@ -33,16 +33,20 @@ echo "building for $ARCH ($PLATFORM)"
 mkdir -p out
 
 echo "--- fc-agent: build + test (rust:alpine, static musl)"
+# An explicit --target keeps the crt-static RUSTFLAGS off proc-macros, which
+# cannot be built static. The whole repository is mounted because the agent
+# path-depends on crates/machine-proto.
 docker run --rm --platform "$PLATFORM" \
-  -v "$(cd ../fc-agent && pwd)":/src -w /src \
-  -e CARGO_TARGET_DIR=/src/target-linux-"$ARCH" \
+  -v "$(cd ../.. && pwd)":/repo -w /repo/guest/fc-agent \
+  -e CARGO_TARGET_DIR=/repo/guest/fc-agent/target-linux-"$ARCH" \
   -e RUSTFLAGS="-C target-feature=+crt-static" \
   rust:alpine sh -ec '
     apk add -q musl-dev
-    cargo test --release
-    cargo build --release
+    TARGET="$(uname -m)-unknown-linux-musl"
+    cargo test --release --target "$TARGET"
+    cargo build --release --target "$TARGET"
   '
-cp ../fc-agent/target-linux-"$ARCH"/release/fc-agent out/fc-agent
+cp ../fc-agent/target-linux-"$ARCH"/"$ARCH"-unknown-linux-musl/release/fc-agent out/fc-agent
 
 echo "--- rootfs.ext4: the alpine container is the minirootfs"
 docker run --rm --platform "$PLATFORM" \

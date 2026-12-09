@@ -190,6 +190,7 @@ dependencies = [
  "cap-std",
  "futures",
  "machine-host",
+ "machine-proto",
  "rustix 1.1.4",
  "serde_json",
  "spec",
@@ -1951,6 +1952,7 @@ name = "machine-host"
 version = "0.1.0"
 dependencies = [
  "cap-std",
+ "machine-proto",
  "serde_json",
  "tar",
  "tempfile",
@@ -1963,6 +1965,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -2,6 +2,10 @@
 //! host-side connection would carry (the agent fakes the muxer's handshake
 //! in this mode), against a real `/bin/sh`. Runs on any Unix: this is the
 //! test docker executes for the Linux build during `fc-rootfs/build.sh`.
+//!
+//! The host's half is written out here in literal bytes, not through
+//! `machine_proto`: built guest images speak version 1, and this suite is
+//! what holds the agent to it when the shared definition is edited.
 
 use std::io::Read;
 use std::io::Write;
@@ -218,7 +222,13 @@ fn a_fifo_is_skipped_not_opened_by_the_pull() {
     let names: Vec<String> = tar::Archive::new(&pulled[..])
         .entries()
         .expect("entries")
-        .map(|e| e.expect("entry").path().expect("path").display().to_string())
+        .map(|e| {
+            e.expect("entry")
+                .path()
+                .expect("path")
+                .display()
+                .to_string()
+        })
         .collect();
     assert!(
         names.contains(&"beside.txt".to_string()),

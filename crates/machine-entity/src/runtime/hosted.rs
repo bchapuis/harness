@@ -26,13 +26,10 @@ use machine_host::MachineHost;
 use machine_host::Tap;
 use machine_host::container::ContainerHost;
 use machine_host::microvm::MicroVmHost;
-use machine_host::vsock;
 use machine_host::ws_sync;
 use machine_proto::AGENT_PORT;
 use machine_proto::ChannelKind;
-use machine_proto::Frame;
-use machine_proto::MAX_FRAME;
-use machine_proto::MAX_TAR;
+use machine_proto::aio;
 
 use super::BootSpec;
 use super::MachineRuntime;
@@ -54,9 +51,6 @@ const READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The bound on one workspace exchange, several times what a full workspace
 /// needs over a slow channel.
 const AGENT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// A data frame's payload, well under [`MAX_FRAME`].
-const CHUNK: usize = 256 * 1024;
 
 /// Firecracker microVMs, from the VMM binary and a guest kernel.
 pub fn microvm_host(
@@ -92,8 +86,8 @@ pub async fn open_channel(
 ) -> Result<Box<dyn Duplex>, GuestError> {
     let key = guest_key(node, machine);
     let mut channel = host.connect_by_key(&key, AGENT_PORT).await?;
-    let sent = vsock::send_frame(&mut channel, &kind.header()).await;
-    sent.map_err(|e| GuestError::Host(format!("{machine}: channel header: {e}")))?;
+    let opened = aio::open(&mut channel, kind).await;
+    opened.map_err(|e| GuestError::Host(format!("{machine}: channel header: {e}")))?;
     Ok(channel)
 }
 
@@ -175,52 +169,26 @@ struct HostedRuntime {
 }
 
 impl HostedRuntime {
-    /// One exchange with the agent, within the timeout: open a channel of
-    /// `kind`, send `tar` if there is one, and read the reply to its exit
-    /// status. Returns the reply's data, which with its stderr may not exceed
-    /// [`MAX_TAR`].
-    async fn exchange(
+    /// One exchange with the agent, within the timeout: `call` gets a fresh
+    /// stream to it. `what` names the exchange in an error.
+    async fn agent<T, F>(
         &self,
-        kind: ChannelKind,
-        tar: Option<&[u8]>,
-    ) -> Result<Vec<u8>, RuntimeError> {
+        what: &str,
+        call: impl FnOnce(Box<dyn Duplex>) -> F,
+    ) -> Result<T, RuntimeError>
+    where
+        F: Future<Output = io::Result<T>>,
+    {
         let exchange = async {
             let connected = self.guest.connect(AGENT_PORT).await;
-            let mut channel = connected.map_err(|e| io::Error::other(e.to_string()))?;
-            vsock::send_frame(&mut channel, &kind.header()).await?;
-            if let Some(tar) = tar {
-                for chunk in tar.chunks(CHUNK) {
-                    vsock::send_frame(&mut channel, &Frame::Data(chunk.to_vec()).encode()).await?;
-                }
-                vsock::send_frame(&mut channel, &Frame::Eof.encode()).await?;
-            }
-            let (mut data, mut stderr) = (Vec::new(), Vec::new());
-            loop {
-                let body = vsock::recv_frame(&mut channel, MAX_FRAME).await?;
-                match Frame::decode(&body) {
-                    Some(Frame::Data(bytes)) => data.extend_from_slice(&bytes),
-                    Some(Frame::Stderr(bytes)) => stderr.extend_from_slice(&bytes),
-                    Some(Frame::Eof) => {}
-                    Some(Frame::ExitStatus(0)) => return Ok(data),
-                    Some(Frame::ExitStatus(code)) => {
-                        let stderr = String::from_utf8_lossy(&stderr);
-                        return Err(io::Error::other(format!("status {code}: {stderr}")));
-                    }
-                    _ => return Err(io::Error::other("unexpected frame")),
-                }
-                if data.len() + stderr.len() > MAX_TAR {
-                    return Err(io::Error::other(format!(
-                        "over the {MAX_TAR}-byte sync cap"
-                    )));
-                }
-            }
+            call(connected.map_err(|e| io::Error::other(e.to_string()))?).await
         };
         let timeout = self.agent_timeout;
         match tokio::time::timeout(timeout, exchange).await {
-            Ok(Ok(data)) => Ok(data),
-            Ok(Err(e)) => Err(RuntimeError(format!("guest agent, {kind:?}: {e}"))),
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(e)) => Err(RuntimeError(format!("guest agent, {what}: {e}"))),
             Err(_) => Err(RuntimeError(format!(
-                "guest agent, {kind:?}: did not finish within {timeout:?}"
+                "guest agent, {what}: did not finish within {timeout:?}"
             ))),
         }
     }
@@ -252,8 +220,8 @@ impl MachineRuntime for HostedRuntime {
         Box::pin(async move {
             let dir = Dir::open_ambient_dir(&ws, cap_std::ambient_authority())?;
             let tar = ws_sync::tar_workspace(&dir)?;
-            self.exchange(ChannelKind::WsPush, Some(&tar)).await?;
-            Ok(())
+            self.agent("workspace push", |agent| aio::ws_push(agent, &tar))
+                .await
         })
     }
 
@@ -261,8 +229,8 @@ impl MachineRuntime for HostedRuntime {
         Box::pin(async move {
             // Flush first, so the pause that follows the pull finds a clean
             // filesystem.
-            self.exchange(ChannelKind::Sync, None).await?;
-            let tar = self.exchange(ChannelKind::WsPull, None).await?;
+            self.agent("sync", aio::sync).await?;
+            let tar = self.agent("workspace pull", aio::ws_pull).await?;
             // The directory is touched only once the whole tar has arrived.
             let restored = ws_sync::restore_workspace(&ws, &tar);
             restored.map_err(|e| RuntimeError(format!("workspace restore: {e}")))
@@ -272,6 +240,9 @@ impl MachineRuntime for HostedRuntime {
 
 #[cfg(test)]
 mod tests {
+    use machine_proto::Frame;
+    use machine_proto::MAX_FRAME;
+    use machine_proto::MAX_TAR;
     use tokio::io::DuplexStream;
 
     use super::*;
@@ -293,9 +264,7 @@ mod tests {
             Box::pin(async move {
                 let (host, mut agent) = tokio::io::duplex(2 * MAX_TAR);
                 for frame in self.reply.map(|reply| reply()).unwrap_or_default() {
-                    vsock::send_frame(&mut agent, &frame.encode())
-                        .await
-                        .expect("reply");
+                    aio::send(&mut agent, &frame).await.expect("reply");
                 }
                 self.held.lock().unwrap().push(agent);
                 Ok(Box::new(host) as Box<dyn Duplex>)
@@ -347,9 +316,8 @@ mod tests {
     }
 
     #[test]
-    fn the_sync_caps_agree_across_the_crates() {
+    fn the_sync_cap_is_the_workspace_facets_tree_cap() {
         assert_eq!(MAX_TAR as u64, entity::facet::MAX_TREE_BYTES);
-        assert_eq!(MAX_TAR, ws_sync::MAX_TAR);
     }
 
     #[tokio::test]
@@ -361,21 +329,13 @@ mod tests {
             .expect("push");
 
         let mut channel = agent.held.lock().unwrap().pop().expect("a channel");
-        let header = vsock::recv_frame(&mut channel, MAX_FRAME)
-            .await
-            .expect("header");
-        assert_eq!(
-            ChannelKind::parse(&header).expect("kind"),
-            ChannelKind::WsPush
-        );
+        let kind = aio::accept(&mut channel).await.expect("header");
+        assert_eq!(kind, ChannelKind::WsPush);
         let mut sent = Vec::new();
         loop {
-            let body = vsock::recv_frame(&mut channel, MAX_FRAME)
-                .await
-                .expect("frame");
-            match Frame::decode(&body) {
-                Some(Frame::Data(bytes)) => sent.extend_from_slice(&bytes),
-                Some(Frame::Eof) => break,
+            match aio::recv(&mut channel).await.expect("frame") {
+                Frame::Data(bytes) => sent.extend_from_slice(&bytes),
+                Frame::Eof => break,
                 other => panic!("unexpected {other:?}"),
             }
         }

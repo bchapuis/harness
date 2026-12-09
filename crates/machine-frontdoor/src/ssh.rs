@@ -20,10 +20,8 @@ use russh::server::Session;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-use machine_host::vsock::recv_frame;
-use machine_host::vsock::send_frame;
 use machine_proto::Frame;
-use machine_proto::MAX_FRAME;
+use machine_proto::aio;
 
 use crate::ChannelBackend;
 use crate::ChannelKind;
@@ -124,7 +122,7 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
         let (tx, mut rx) = mpsc::channel::<Frame>(256);
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
-                if send_frame(&mut writer, &frame.encode()).await.is_err() {
+                if aio::send(&mut writer, &frame).await.is_err() {
                     break;
                 }
             }
@@ -133,8 +131,24 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
         let handle = session.handle();
         tokio::spawn(async move {
             loop {
-                let body = match recv_frame(&mut reader, MAX_FRAME).await {
-                    Ok(body) => body,
+                match aio::recv(&mut reader).await {
+                    Ok(Frame::Data(bytes)) => {
+                        let sent = handle.data(channel, bytes::Bytes::from(bytes)).await;
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Frame::Stderr(bytes)) => {
+                        let _ = handle
+                            .extended_data(channel, 1, bytes::Bytes::from(bytes))
+                            .await;
+                    }
+                    Ok(Frame::ExitStatus(code)) => {
+                        let _ = handle.exit_status_request(channel, code as u32).await;
+                        let _ = handle.close(channel).await;
+                        break;
+                    }
+                    Ok(_) => {}
                     Err(_) => {
                         // The guest went away without an exit status, and
                         // the client is waiting for one: 255 is what SSH
@@ -143,25 +157,6 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
                         let _ = handle.close(channel).await;
                         break;
                     }
-                };
-                match Frame::decode(&body) {
-                    Some(Frame::Data(bytes)) => {
-                        let sent = handle.data(channel, bytes::Bytes::from(bytes)).await;
-                        if sent.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Frame::Stderr(bytes)) => {
-                        let _ = handle
-                            .extended_data(channel, 1, bytes::Bytes::from(bytes))
-                            .await;
-                    }
-                    Some(Frame::ExitStatus(code)) => {
-                        let _ = handle.exit_status_request(channel, code as u32).await;
-                        let _ = handle.close(channel).await;
-                        break;
-                    }
-                    _ => {}
                 }
             }
         });

@@ -339,7 +339,7 @@ async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, Gu
         stderr: child.stderr.take().expect("piped stderr"),
         _child: child,
     };
-    let Err(e) = crate::vsock::handshake(&mut channel, port).await else {
+    let Err(e) = machine_proto::aio::dial(&mut channel, port).await else {
         return Ok(Box::new(channel));
     };
     // The relay could not reach the socket: no agent serves, so the guest is

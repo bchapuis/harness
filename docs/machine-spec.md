@@ -306,6 +306,8 @@ A header's payload is the kind's JSON encoding: the JSON string of its name for 
 | 4 | `Eof` | empty, either direction: no more data follows |
 | 5 | `ExitStatus` | a 32-bit little-endian signed exit code from the guest, 255 when a signal ended the process; ends the channel |
 
+A receiver MUST skip a frame whose tag is not in this table, or whose body is shorter than its row gives, and read on.
+
 ## 9. Invariants
 
 These add to E1–E21 and F1–F4.

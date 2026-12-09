@@ -4,8 +4,9 @@
 //! It ships in the machine's own rootfs and that rootfs's init starts it. It
 //! listens on vsock port 62, which only the host can reach, so it
 //! authenticates nothing. `--uds <path>` listens on a Unix socket instead and
-//! answers the `CONNECT 62\n` → `OK <port>\n` handshake Firecracker performs
-//! host-side: the container mechanism and the tests reach it that way.
+//! answers the handshake Firecracker performs host-side
+//! (`machine_proto::answer_dial`): the container mechanism and the tests
+//! reach it that way.
 
 mod tar_sync;
 
@@ -25,12 +26,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
 
-use machine_proto::recv_frame;
-use machine_proto::send_frame;
 use machine_proto::ChannelKind;
 use machine_proto::Frame;
 use machine_proto::AGENT_PORT;
-use machine_proto::MAX_FRAME;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -83,27 +81,11 @@ fn serve_uds(path: &str, workspace: PathBuf) -> ! {
             continue;
         };
         let workspace = workspace.clone();
-        thread::spawn(move || handshake(&mut stream).and_then(|()| serve(stream, &workspace)));
+        thread::spawn(move || {
+            machine_proto::answer_dial(&mut stream, AGENT_PORT)
+                .and_then(|()| serve(stream, &workspace))
+        });
     }
-}
-
-fn handshake(stream: &mut (impl Read + Write)) -> io::Result<()> {
-    let mut line = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        stream.read_exact(&mut byte)?;
-        if byte[0] == b'\n' {
-            break;
-        }
-        line.push(byte[0]);
-        if line.len() > 64 {
-            return Err(io::Error::other("oversized CONNECT line"));
-        }
-    }
-    if line != format!("CONNECT {AGENT_PORT}").as_bytes() {
-        return Err(io::Error::other("bad CONNECT line"));
-    }
-    stream.write_all(b"OK 1024\n")
 }
 
 /// Serve one channel: read the header, then do what its kind says.
@@ -111,8 +93,7 @@ fn serve<S: Read + Write + AsRawFd + Send + 'static>(
     mut stream: S,
     workspace: &Path,
 ) -> io::Result<()> {
-    let header = recv_frame(&mut stream, MAX_FRAME)?;
-    match ChannelKind::parse(&header)? {
+    match machine_proto::accept(&mut stream)? {
         ChannelKind::Sync => {
             unsafe { libc::sync() };
             report(&mut stream, Ok(()))
@@ -120,14 +101,14 @@ fn serve<S: Read + Write + AsRawFd + Send + 'static>(
         ChannelKind::WsPush => {
             // Received whole before the directory is touched, so an aborted
             // stream never half-clears the workspace.
-            let pushed =
-                tar_sync::recv_tar(&mut stream).and_then(|tar| tar_sync::unpack(workspace, &tar));
+            let pushed = machine_proto::recv_tar(&mut stream)
+                .and_then(|tar| tar_sync::unpack(workspace, &tar));
             report(&mut stream, pushed)
         }
         ChannelKind::WsPull => {
             let packed = tar_sync::pack(workspace);
             if let Ok(tar) = &packed {
-                tar_sync::send_tar(&mut stream, tar)?;
+                machine_proto::send_tar(&mut stream, tar)?;
             }
             report(&mut stream, packed.map(drop))
         }
@@ -146,12 +127,9 @@ fn serve<S: Read + Write + AsRawFd + Send + 'static>(
 /// and status 1.
 fn report(stream: &mut impl Write, outcome: io::Result<()>) -> io::Result<()> {
     if let Err(e) = &outcome {
-        send_frame(stream, &Frame::Stderr(e.to_string().into_bytes()).encode())?;
+        machine_proto::send(stream, &Frame::Stderr(e.to_string().into_bytes()))?;
     }
-    send_frame(
-        stream,
-        &Frame::ExitStatus(i32::from(outcome.is_err())).encode(),
-    )
+    machine_proto::send(stream, &Frame::ExitStatus(i32::from(outcome.is_err())))
 }
 
 /// Where OpenSSH ships `sftp-server`, by distribution. A rootfs without it
@@ -169,7 +147,7 @@ type Writer<S> = Arc<Mutex<S>>;
 
 fn write_frame<S: Write>(writer: &Writer<S>, frame: &Frame) -> io::Result<()> {
     let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
-    send_frame(&mut *stream, &frame.encode())
+    machine_proto::send(&mut *stream, frame)
 }
 
 /// Copy `source` to the host as frames until it ends.
@@ -217,7 +195,7 @@ fn serve_piped<S: Read + Write + AsRawFd + Send + 'static>(
     env: Vec<(String, String)>,
 ) -> io::Result<()> {
     let Some((program, args)) = argv.split_first() else {
-        return send_frame(&mut stream, &Frame::ExitStatus(255).encode());
+        return machine_proto::send(&mut stream, &Frame::ExitStatus(255));
     };
     let spawned = Command::new(program)
         .args(args)
@@ -229,7 +207,7 @@ fn serve_piped<S: Read + Write + AsRawFd + Send + 'static>(
         .process_group(0)
         .spawn();
     let Ok(mut child) = spawned else {
-        return send_frame(&mut stream, &Frame::ExitStatus(127).encode());
+        return machine_proto::send(&mut stream, &Frame::ExitStatus(127));
     };
     let pgid = child.id() as i32;
     let mut stdin = child.stdin.take();
@@ -258,9 +236,9 @@ fn serve_piped<S: Read + Write + AsRawFd + Send + 'static>(
         end_reads(conn);
     });
 
-    while let Ok(body) = recv_frame(&mut input, MAX_FRAME) {
-        match Frame::decode(&body) {
-            Some(Frame::Data(bytes)) => {
+    while let Ok(frame) = machine_proto::recv(&mut input) {
+        match frame {
+            Frame::Data(bytes) => {
                 if stdin
                     .as_mut()
                     .is_some_and(|pipe| pipe.write_all(&bytes).is_err())
@@ -268,8 +246,8 @@ fn serve_piped<S: Read + Write + AsRawFd + Send + 'static>(
                     break;
                 }
             }
-            Some(Frame::Eof) => stdin = None,
-            Some(Frame::Signal(name)) => signal_group(pgid, &name),
+            Frame::Eof => stdin = None,
+            Frame::Signal(name) => signal_group(pgid, &name),
             _ => {}
         }
     }
@@ -286,7 +264,7 @@ fn serve_pty<S: Read + Write + AsRawFd + Send + 'static>(
     argv: &[String],
 ) -> io::Result<()> {
     let Ok((mut master, pid)) = fork_pty(term, cols, rows, argv) else {
-        return send_frame(&mut stream, &Frame::ExitStatus(255).encode());
+        return machine_proto::send(&mut stream, &Frame::ExitStatus(255));
     };
     let mut input = dup(&stream);
     let conn = stream.as_raw_fd();
@@ -301,17 +279,17 @@ fn serve_pty<S: Read + Write + AsRawFd + Send + 'static>(
         end_reads(conn);
     });
 
-    while let Ok(body) = recv_frame(&mut input, MAX_FRAME) {
-        match Frame::decode(&body) {
-            Some(Frame::Data(bytes)) => {
+    while let Ok(frame) = machine_proto::recv(&mut input) {
+        match frame {
+            Frame::Data(bytes) => {
                 if master.write_all(&bytes).is_err() {
                     break;
                 }
             }
-            Some(Frame::WindowChange { cols, rows }) => unsafe {
+            Frame::WindowChange { cols, rows } => unsafe {
                 libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &winsize(cols, rows));
             },
-            Some(Frame::Signal(name)) => {
+            Frame::Signal(name) => {
                 // The terminal's foreground job, as an interrupt character
                 // would reach; the shell's group when no job holds the terminal.
                 let foreground = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
@@ -397,13 +375,8 @@ mod tests {
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .expect("read timeout");
-            stream
-                .write_all(format!("CONNECT {AGENT_PORT}\n").as_bytes())
-                .expect("connect line");
-            let mut reply = [0u8; 8];
-            stream.read_exact(&mut reply).expect("handshake reply");
-            assert_eq!(&reply, b"OK 1024\n");
-            send_frame(&mut stream, &kind.header()).expect("header");
+            machine_proto::dial(&mut stream, AGENT_PORT).expect("dial");
+            machine_proto::open(&mut stream, kind).expect("header");
             stream
         }
     }
@@ -412,8 +385,7 @@ mod tests {
     fn finish(stream: &mut UnixStream) -> (i32, Vec<u8>, Vec<u8>) {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         loop {
-            let body = recv_frame(stream, MAX_FRAME).expect("a frame before the host closes");
-            match Frame::decode(&body).expect("decode") {
+            match machine_proto::recv(stream).expect("a frame before the host closes") {
                 Frame::ExitStatus(code) => return (code, stdout, stderr),
                 Frame::Data(bytes) => stdout.extend(bytes),
                 Frame::Stderr(bytes) => stderr.extend(bytes),
@@ -460,7 +432,7 @@ mod tests {
         let tar = tar_sync::pack(source.path()).expect("pack");
 
         let mut stream = open(&ChannelKind::WsPush);
-        tar_sync::send_tar(&mut stream, &tar).expect("send tar");
+        machine_proto::send_tar(&mut stream, &tar).expect("send tar");
         let (code, _, stderr) = finish(&mut stream);
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
         assert!(!workspace.path().join("stale.txt").exists());
@@ -470,7 +442,7 @@ mod tests {
         );
 
         let mut stream = open(&ChannelKind::WsPull);
-        assert_eq!(tar_sync::recv_tar(&mut stream).expect("recv tar"), tar);
+        assert_eq!(machine_proto::recv_tar(&mut stream).expect("recv tar"), tar);
         assert_eq!(finish(&mut stream).0, 0);
     }
 
@@ -480,13 +452,13 @@ mod tests {
         std::fs::write(workspace.path().join("kept.txt"), b"kept").expect("seed");
         let mut stream = agent(workspace.path())(&ChannelKind::WsPush);
         // The agent refuses at the cap and may sever the stream mid-send.
-        let chunk = Frame::Data(vec![0u8; 512 * 1024]).encode();
+        let chunk = Frame::Data(vec![0u8; 512 * 1024]);
         for _ in 0..(machine_proto::MAX_TAR / (512 * 1024) + 2) {
-            if send_frame(&mut stream, &chunk).is_err() {
+            if machine_proto::send(&mut stream, &chunk).is_err() {
                 break;
             }
         }
-        let _ = send_frame(&mut stream, &Frame::Eof.encode());
+        let _ = machine_proto::send(&mut stream, &Frame::Eof);
         assert_eq!(finish(&mut stream).0, 1);
         assert!(workspace.path().join("kept.txt").exists());
     }

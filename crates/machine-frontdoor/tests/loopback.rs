@@ -13,8 +13,8 @@ use machine_frontdoor::FrontDoorError;
 use machine_frontdoor::MachineAuthority;
 use machine_frontdoor::host_key_from_seed;
 use machine_frontdoor::serve_connection;
-use machine_host::vsock::send_frame;
 use machine_proto::Frame;
+use machine_proto::aio;
 use russh::client::DisconnectReason;
 use russh::keys::HashAlg;
 use russh::keys::PrivateKey;
@@ -96,8 +96,8 @@ impl ChannelBackend for Guest {
         let (door, mut agent) = tokio::io::duplex(64 * 1024);
         if let (false, ChannelKind::Exec { argv, .. }) = (self.dead, kind) {
             let ran = format!("guest ran: {}\n", argv.join(" "));
-            send_frame(&mut agent, &Frame::Data(ran.into_bytes()).encode()).await?;
-            send_frame(&mut agent, &Frame::ExitStatus(0).encode()).await?;
+            aio::send(&mut agent, &Frame::Data(ran.into_bytes())).await?;
+            aio::send(&mut agent, &Frame::ExitStatus(0)).await?;
         }
         Ok(Box::new(door))
     }

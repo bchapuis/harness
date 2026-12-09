@@ -15,29 +15,19 @@
 //!
 //! The guest's other state lasts for the activation. What a background
 //! process writes after its command returns is pulled by a later call. Both
-//! directions are capped at [`MAX_TAR`]. Files, directories, relative
-//! symlinks, and the executable bit make the round trip; absolute symlinks,
-//! hard links, device and fifo nodes, and the `suid`, `sgid`, and sticky bits
-//! do not ([`machine_host::ws_sync`]).
+//! directions are capped at [`machine_proto::MAX_TAR`]. Files, directories,
+//! relative symlinks, and the executable bit make the round trip; absolute
+//! symlinks, hard links, device and fifo nodes, and the `suid`, `sgid`, and
+//! sticky bits do not ([`machine_host::ws_sync`]).
 //!
-//! # The wire protocol, version 1
+//! # The guest's agent
 //!
-//! `guest/fc-agent` is the other end. The host connects to the VM's vsock
-//! Unix socket and sends `CONNECT 52\n`, which the muxer answers `OK <port>\n`.
-//! Every message after that is a frame: a little-endian `u32` length, then
-//! that many bytes, JSON unless stated. A connection serves requests in
-//! sequence:
-//!
-//! - `{"op":"ping"}` → `{"ok":true}`
-//! - `{"op":"push"}`, then a tar frame → `{"ok":true}`
-//! - `{"op":"exec","command":s}` → `{"exit_code":n|null,"stdout":s,"stderr":s}`
-//! - `{"op":"pull"}` → `{"ok":true}`, then a tar frame
-//!
-//! Any reply may be `{"error":s}` instead: the agent could not honor the
-//! request, the call fails, and the VM is kept. A transport failure (a refused
-//! connection, a short read, a frame over its cap) is single-tier loss
-//! (sandbox §6.1): the VM is killed and forgotten, the call fails, and the next
-//! call boots another under the acquisition already journaled.
+//! `guest/fc-agent` is the other end, and [`machine_proto::sandbox`] is the
+//! protocol between the two. A call the agent refuses fails, and the VM is
+//! kept. A transport failure (a refused connection, a short read, a frame over
+//! its cap) is single-tier loss (sandbox §6.1): the VM is killed and
+//! forgotten, the call fails, and the next call boots another under the
+//! acquisition already journaled.
 //!
 //! As in a container, the runtime's timeout bounds the outcome, not the
 //! effect: the guest's process runs on until release.
@@ -77,20 +67,15 @@ use machine_host::microvm;
 use machine_host::microvm::MicroVm;
 use machine_host::vsock;
 use machine_host::ws_sync;
-use machine_host::ws_sync::MAX_TAR;
+use machine_proto::sandbox;
+use machine_proto::sandbox::CallError;
 use serde_json::Value;
 use serde_json::json;
 
 use crate::native::capped;
 
-/// The vsock port the guest agent listens on.
-const VSOCK_PORT: u32 = 52;
-
 /// Names this tier's control directories apart from the machine's.
 const CONTROL_PREFIX: &str = "agent-fc";
-
-/// Cap on a JSON frame, so that a frame header cannot size an allocation.
-const MAX_FRAME: usize = 1024 * 1024;
 
 /// How long a boot may take to answer a ping, and how often it is asked.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -185,10 +170,8 @@ impl FirecrackerTier {
         };
         match bracket(&self.dir, &self.workspace, &vsock, command).await {
             Ok(outcome) => Ok(outcome),
-            Err(BracketError::Agent(e)) => {
-                Err(ToolError::Sandbox(format!("firecracker: agent: {e}")))
-            }
-            Err(BracketError::Transport(e)) => {
+            Err(e @ CallError::Refused(_)) => Err(ToolError::Sandbox(format!("firecracker: {e}"))),
+            Err(e @ CallError::Transport(_)) => {
                 kill(&mut slot).await;
                 Err(ToolError::Sandbox(format!("firecracker: {e}")))
             }
@@ -238,78 +221,36 @@ async fn kill(slot: &mut Option<MicroVm>) {
     }
 }
 
-/// Why a bracket failed: the agent refused over a working transport, or the
-/// transport failed. Only the second is single-tier loss.
-#[derive(Debug)]
-enum BracketError {
-    Agent(String),
-    Transport(String),
-}
-
-impl From<std::io::Error> for BracketError {
-    fn from(e: std::io::Error) -> BracketError {
-        BracketError::Transport(e.to_string())
-    }
-}
-
-/// One call's push, exec, and pull, over one connection.
+/// One call's push, exec, and pull, over one connection. Only a
+/// [`CallError::Transport`] is single-tier loss.
 async fn bracket(
     dir: &Dir,
     workspace: &Path,
     vsock: &Path,
     command: &str,
-) -> Result<Value, BracketError> {
-    let tar =
-        ws_sync::tar_workspace(dir).map_err(|e| BracketError::Transport(format!("pack: {e}")))?;
-    let mut stream = vsock::connect(vsock, VSOCK_PORT).await?;
-    vsock::send_json(&mut stream, &json!({"op": "push"})).await?;
-    vsock::send_frame(&mut stream, &tar).await?;
-    expect_ok(vsock::recv_json(&mut stream, MAX_FRAME).await?)?;
-    vsock::send_json(&mut stream, &json!({"op": "exec", "command": command})).await?;
-    let outcome = vsock::recv_json(&mut stream, MAX_FRAME).await?;
-    if let Some(e) = outcome.get("error").and_then(Value::as_str) {
-        return Err(BracketError::Agent(e.to_string()));
-    }
-    vsock::send_json(&mut stream, &json!({"op": "pull"})).await?;
-    expect_ok(vsock::recv_json(&mut stream, MAX_FRAME).await?)?;
-    let tar = vsock::recv_frame(&mut stream, MAX_TAR).await?;
+) -> Result<Value, CallError> {
+    let transport = |what: &str, e: std::io::Error| {
+        CallError::Transport(std::io::Error::other(format!("{what}: {e}")))
+    };
+    let tar = ws_sync::tar_workspace(dir).map_err(|e| transport("pack", e))?;
+    let mut agent = vsock::connect(vsock, sandbox::PORT).await?;
+    sandbox::push(&mut agent, &tar).await?;
+    let outcome = sandbox::exec(&mut agent, command).await?;
+    let tar = sandbox::pull(&mut agent).await?;
     // Staged: the workspace is captured after every call, so a truncated tar
     // must leave it untouched, never half replaced.
-    ws_sync::restore_workspace(workspace, &tar)
-        .map_err(|e| BracketError::Transport(format!("unpack: {e}")))?;
-    let stream_of = |key| {
-        capped(
-            outcome
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .as_bytes(),
-        )
-    };
+    ws_sync::restore_workspace(workspace, &tar).map_err(|e| transport("unpack", e))?;
     // A nonzero exit is an outcome for the model, not an error.
     Ok(json!({
-        "exit_code": outcome.get("exit_code").cloned().unwrap_or(Value::Null),
-        "stdout": stream_of("stdout"),
-        "stderr": stream_of("stderr"),
+        "exit_code": outcome.exit_code,
+        "stdout": capped(outcome.stdout.as_bytes()),
+        "stderr": capped(outcome.stderr.as_bytes()),
     }))
 }
 
-fn expect_ok(reply: Value) -> Result<(), BracketError> {
-    if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-        return Ok(());
-    }
-    match reply.get("error").and_then(Value::as_str) {
-        Some(e) => Err(BracketError::Agent(e.to_string())),
-        None => Err(BracketError::Transport(format!(
-            "unexpected reply: {reply}"
-        ))),
-    }
-}
-
-async fn ping(vsock: &Path) -> Result<(), BracketError> {
-    let mut stream = vsock::connect(vsock, VSOCK_PORT).await?;
-    vsock::send_json(&mut stream, &json!({"op": "ping"})).await?;
-    expect_ok(vsock::recv_json(&mut stream, MAX_FRAME).await?)
+async fn ping(vsock: &Path) -> Result<(), CallError> {
+    let mut agent = vsock::connect(vsock, sandbox::PORT).await?;
+    sandbox::ping(&mut agent).await
 }
 
 #[cfg(test)]

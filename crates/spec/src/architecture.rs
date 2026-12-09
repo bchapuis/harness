@@ -93,6 +93,11 @@ pub const NOT_SEAMS: &[(&str, &str, &str)] = &[
         "seals the facet seam so only this crate implements `Facet`",
     ),
     (
+        "machine-proto",
+        "Guest",
+        "the three requests a sandbox guest agent answers, the callback half of `sandbox::serve`",
+    ),
+    (
         "machine-host",
         "Duplex",
         "names the byte stream a guest channel is, an alias over tokio's traits",

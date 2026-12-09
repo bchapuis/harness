@@ -4,12 +4,13 @@
 //! container), and the **agent** is the process inside the guest that answers
 //! a protocol. Two consumers hold guests: machines (`machine-entity`) and the
 //! agent sandbox's `Native` tier (`agent-sandbox`). Each ships its own agent
-//! and speaks its own protocol over [`MachineGuest::connect`].
+//! and speaks its own protocol over [`MachineGuest::connect`]; `machine_proto`
+//! defines both.
 //!
 //! [`MachineHost`] is a node's mechanism, chosen by the operator and never
 //! probed: [`microvm`] boots Firecracker, [`container`] drives the `docker`
-//! CLI. [`vsock`] is the handshake and framing both reach an agent with, and
-//! [`ws_sync`] (feature `ws`) the tar codec both move a workspace with.
+//! CLI. [`vsock`] dials a microVM's listener, and [`ws_sync`] (feature `ws`)
+//! is the tar codec both consumers move a workspace with.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -139,8 +140,8 @@ pub trait MachineHost: Send + Sync + 'static {
 pub trait MachineGuest: Send + Sync + 'static {
     fn alive(&self) -> BoxFuture<'_, bool>;
 
-    /// A stream to listener `port` inside the guest, past the `CONNECT <port>`
-    /// handshake ([`vsock::handshake`]) under either mechanism.
+    /// A stream to listener `port` inside the guest, past the dial
+    /// ([`machine_proto::aio::dial`]) under either mechanism.
     fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, GuestError>>;
 
     /// Once this resolves the guest writes nothing to its disk until
