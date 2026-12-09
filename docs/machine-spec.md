@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 ## 1. Scope
 
-A machine is a persistent, name-addressed lightweight VM that a person reaches over SSH and whose whole root filesystem survives disconnection, idle hibernation, migration, and node loss. It is an entity: its identity, fence, placement, activation, hibernation, and failover are the entity layer's (entity §1). It builds on the actor and entity specifications (entity, storage, facets), shares its guest mechanism with the agent sandbox's `Native` tier (sandbox §5.4), and only deployments and operator tools build on it.
+A machine is a persistent, name-addressed lightweight VM that a person reaches over SSH; its root filesystem survives disconnection, idle hibernation, migration, and node loss. It is an entity: identity, fence, placement, activation, hibernation, and failover are the entity layer's (entity §1). It builds on the entity, storage, and facets specifications and shares its guest mechanism with the agent sandbox's `Native` tier (sandbox §5.4); only deployments and operator tools build on it.
 
 ### 1.1 Non-goals
 
@@ -199,7 +199,7 @@ Every command but `machine.Detach` and `machine.Status` can answer an error inst
 
 ### 4.2 State and provisioning
 
-- **State is metadata:** a machine's state holds its owner, authorized key set, host-key seed, egress policy, sizing (vCPU count and memory), base image, checkpoint and lease intervals, and live attachments, never image or workspace bytes. Its idle window is the entity type's (entity §8).
+- **State is metadata:** a machine's state holds its owner, authorized key set, host-key seed, egress policy, sizing (vCPU count and memory), checkpoint and lease intervals, and live attachments, never image or workspace bytes. Its idle window is the entity type's (entity §8).
 - **Provisioning:** `machine.Provision` imports the base image as the disk's first manifest (facets §5.4) and journals `Provisioned` with a fresh host-key seed, which MUST be drawn from the actor system's randomness (actor §11.1). Until a provisioning commits, every command but `machine.Provision`, `machine.Status`, and `machine.Detach` answers `NotProvisioned`; a second provisioning answers `AlreadyProvisioned`.
 - **Access policy:** a key revocation takes effect at the next authentication (§5.1) and does not end a live connection.
 
@@ -210,8 +210,6 @@ Every command but `machine.Detach` and `machine.Status` can answer an error inst
 
 ## 5. The network seam
 
-The network seam has two halves: ingress through front doors (§5.1, M4) and egress from the guest (§5.2, M6).
-
 ### 5.1 Ingress: the front door
 
 A front door sits inside the cluster's trust boundary, as the HTTP edge does (edge §4.1). Each connection serves one machine, fixed before the SSH handshake, and its bridge is node-local (§3.4).
@@ -219,7 +217,7 @@ A front door sits inside the cluster's trust boundary, as the HTTP edge does (ed
 - **Authentication:** the door MUST authenticate by public key only, verifying possession itself, MUST NOT bridge a session for a key its authority does not authorize (§3.4), and MUST present the machine's host key, the same across hibernation, migration, and failover.
 - **Leadership:** a door whose node does not lead the machine MUST refuse during authentication, journaling and booting nothing, and SHOULD say so distinctly: a key refusal is a public-key failure, a leadership refusal a disconnect carrying the reason.
 - **Attribution:** the principal an attachment journals MUST derive from the authenticating key (its fingerprint); a client-asserted name can sit beside it.
-- **Attachments:** the door MUST journal the attachment before bridging any channel, SHOULD journal its end when the connection closes, and MUST open channels only to its own machine's guest. `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the guest if none runs, and start the capture cadence (§6.2); `machine.Detach` is idempotent.
+- **Attachments:** the door MUST journal the attachment before bridging any channel, SHOULD journal its end when the connection closes, and MUST open channels only to its own machine's guest. `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the guest if none runs, and start the capture cadence (§6.2).
 - **Holder liveness:** the machine MUST death-watch the front-door member of every live attachment (actor §10) and journal `Detached` with reason `FrontDoorLost` for one that terminates without detaching, so an attachment pins the activation only while its holder lives.
 - **Host-key material** MUST stay inside the cluster's trust boundary, never reaching the guest; only `machine.DoorPolicy` returns it.
 - **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`; the `sftp` subsystem opens `Sftp`, and other subsystems are refused. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of §8.2.
@@ -238,7 +236,7 @@ The guest's standing outbound path is governed by its journaled egress policy an
 
 ## 6. Durability: the session is the command
 
-A machine's disk is durable to its last committed capture. Between captures the guest writes the image in place; those writes are visible to whoever is attached, uncommitted, and discarded by any outcome but a commit (E20). This is the disk facet's declared departure from the physical discipline (facets §4.2, §5.4), bounded by M3.
+A machine's disk is durable to its last committed capture. Between captures the guest writes the image in place: writes visible to whoever is attached, and discarded by any outcome but a commit (E20). This is the disk facet's declared departure from the physical discipline (facets §4.2, §5.4), bounded by M3.
 
 ### 6.1 Capture
 
@@ -260,7 +258,6 @@ While attached, the activation MUST commit a fenced append at least once per lea
 ### 6.4 Windows
 
 - **The relaxed barrier:** a capture counts only once it commits on a quorum; only the frequency relaxes. Each capture is one term-fenced record (storage §6) in one batch (§6.1), so a crash falls back to a consistent prior capture, never a torn composite (F4, E19).
-- **Lost writes:** the window is the capture cadence (M3).
 - **Doomed sessions:** a deposed activation's window is the lease interval plus one bounded capture and the quorum deadline (storage §11, M5).
 - **Planned migration:** a cooperative handoff (storage §6.3) is a forced step-down, which stages nothing (facets §4.3): lossless for a machine already captured, M3's window for an attached machine with uncaptured writes.
 
@@ -272,7 +269,7 @@ While attached, the activation MUST commit a fenced append at least once per lea
 - **Crash and failover:** the new leader recovers the committed head from a write quorum (storage §6, E14) and boots the last captured image on the next attach; later writes are lost and the connection dropped, but the disk never forks or corrupts (storage §11, E11).
 - **The deposed side:** a deposed activation MUST stop its guest and sever its attachments within the lease interval (§6.3, M5); until then its guest can run beside the new leader's, unable to commit, and its image is discarded (E20).
 - **Routing:** each connection resolves the current leader; a leadership change severs it rather than moving it, and the client reconnects to the new leader's door.
-- **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (sandbox §6). A reconnect after a crash can see the disk rewound to the last capture (M3), never a mixture of histories (M1).
+- **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (sandbox §6).
 
 ## 8. Registries
 
@@ -327,6 +324,6 @@ The workspace adds no invariant: its delta commits in the disk's captures (§6.1
 ## 10. Security considerations
 
 - **Untrusted guests:** the image and guest agent are the owner's code, and a compromise persists in the image across hibernation and failover; the host defends as §3.3 requires. The shared-kernel grade runs the guest privileged and carries sandbox §5.4's caveats: a development mechanism, not a boundary for untrusted guests.
-- **Front doors** are cluster members that read the host-key seed and journal attachments; clients reach them only over SSH (§5.1, M4), and a revocation does not end a live connection (§4.2).
+- **Front doors** are cluster members that read the host-key seed and journal attachments; clients reach them only over SSH (§5.1, M4).
 - **No caller identity on commands:** the entity layer consults no authorizer (entity §13), so any cluster member that can address a machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (cluster §3.6) bound who that is.
 - **The host-key seed at rest** sits in the clear in the machine's journal and snapshots on every replica of its shard, as confidential as the cluster's storage.

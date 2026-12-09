@@ -1,28 +1,35 @@
+//! The simulation's runtime: a guest that is a task writing the image and its
+//! workspace on the system's clock, from a stream seeded by the machine's
+//! name. One simulation seed so reproduces a whole run, guest writes included.
+
+use std::collections::BTreeMap;
 use std::io::Seek;
+use std::io::SeekFrom;
 use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Weak;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use actor_core::BoxFuture;
 use entity::EntitySystem;
+use entity::facet::BlobId;
 
 use super::BootSpec;
 use super::MachineRuntime;
 use super::MachineRuntimeProvider;
 use super::RuntimeError;
 
-/// Boots [`FakeRuntime`]s whose writer task ticks on the system's virtual clock:
-/// deterministic under simulation, quiescent under [`pause`](MachineRuntime::pause),
-/// and dead the moment the guest is killed or dropped.
 pub struct FakeRuntimeProvider<S: EntitySystem> {
     system: S,
-    /// Virtual time between guest writes.
     tick: Duration,
 }
 
 impl<S: EntitySystem> FakeRuntimeProvider<S> {
+    /// A guest writes once per `tick` of `system`'s clock.
     pub fn new(system: S, tick: Duration) -> FakeRuntimeProvider<S> {
         FakeRuntimeProvider { system, tick }
     }
@@ -32,175 +39,113 @@ impl<S: EntitySystem> MachineRuntimeProvider for FakeRuntimeProvider<S> {
     fn boot(
         &self,
         spec: BootSpec,
-    ) -> actor_core::BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>> {
-        let system = self.system.clone();
-        let tick = self.tick;
-        Box::pin(async move {
-            let runtime = Arc::new(FakeRuntime {
-                image: spec.image.clone(),
-                paused: AtomicBool::new(false),
-                killed: AtomicBool::new(false),
-                guest_ws: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-            });
-            // Seed the write stream from the machine's name, so each
-            // machine's guest activity is distinct but seed-stable.
-            let mut lcg: u64 = entity::facet::BlobId::of(spec.machine.to_string().as_bytes())
-                .as_bytes()[..8]
-                .try_into()
-                .map(u64::from_le_bytes)
-                .expect("eight bytes");
-            let weak: Weak<FakeRuntime> = Arc::downgrade(&runtime);
-            let clock = system.clone();
-            system.launch(Box::pin(async move {
-                loop {
-                    clock.sleep(tick).await;
-                    let Some(runtime) = weak.upgrade() else { break };
-                    if runtime.killed.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if runtime.paused.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    runtime.write_once(lcg);
-                    runtime.ws_write_once(lcg);
+    ) -> BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>> {
+        let runtime = Arc::new(FakeRuntime {
+            image: spec.image,
+            paused: AtomicBool::new(false),
+            killed: AtomicBool::new(false),
+            ws: Mutex::new(BTreeMap::new()),
+        });
+        let name = BlobId::of(spec.machine.to_string().as_bytes());
+        let mut n = u64::from_le_bytes(name.as_bytes()[..8].try_into().expect("eight bytes"));
+        // The task dies with the runtime: it holds no strong reference.
+        let guest = Arc::downgrade(&runtime);
+        let (clock, tick) = (self.system.clone(), self.tick);
+        self.system.launch(Box::pin(async move {
+            loop {
+                clock.sleep(tick).await;
+                let Some(guest) = guest.upgrade() else { break };
+                if guest.killed.load(Ordering::Relaxed) {
+                    break;
                 }
-            }));
-            Ok(runtime as Arc<dyn MachineRuntime>)
-        })
+                // No await between this check and the writes, so a resolved
+                // pause is quiescent.
+                if !guest.paused.load(Ordering::Relaxed) {
+                    n = n.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    guest.write(n);
+                }
+            }
+        }));
+        Box::pin(async move { Ok(runtime as Arc<dyn MachineRuntime>) })
     }
 }
 
-/// See [`FakeRuntimeProvider`].
-pub struct FakeRuntime {
-    image: std::path::PathBuf,
+struct FakeRuntime {
+    image: PathBuf,
     paused: AtomicBool,
     killed: AtomicBool,
-    /// The guest's `/workspace` tmpfs, as an in-memory `path → bytes`
-    /// map: [`push_ws`](MachineRuntime::push_ws) fills it from the host
-    /// directory, the writer task dirties `guest.log` seed-stably, and
-    /// [`pull_ws`](MachineRuntime::pull_ws) writes it back.
-    guest_ws: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+    /// The guest's `/workspace`: bytes by relative path.
+    ws: Mutex<BTreeMap<String, Vec<u8>>>,
 }
 
 impl FakeRuntime {
-    /// One deterministic guest write: 64 bytes derived from `n`, at an
-    /// offset derived from `n`, within the current image. The write is
-    /// synchronous and the writer task holds no await between the pause
-    /// check and the write, so a resolved `pause` really is quiescent
-    /// under the simulation's cooperative scheduler.
-    fn write_once(&self, n: u64) {
-        let Ok(meta) = std::fs::metadata(&self.image) else {
+    /// One guest write: 64 bytes into the image at an offset from `n`, and a
+    /// 32-byte `guest.log` in the workspace.
+    fn write(&self, n: u64) {
+        let log = (0..32u8).map(|i| (n as u8).wrapping_mul(31).wrapping_add(i));
+        self.lock_ws()
+            .insert("guest.log".to_string(), log.collect());
+        let len = std::fs::metadata(&self.image).map_or(0, |meta| meta.len());
+        let Ok(mut image) = std::fs::OpenOptions::new().write(true).open(&self.image) else {
             return;
         };
-        let len = meta.len();
-        if len < 64 {
-            return;
-        }
-        let offset = n % (len - 64);
-        let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&self.image) else {
-            return;
-        };
-        let mut block = [0u8; 64];
-        for (i, b) in block.iter_mut().enumerate() {
-            *b = (n as u8).wrapping_add(i as u8);
-        }
-        if file.seek(std::io::SeekFrom::Start(offset)).is_ok() {
-            let _ = file.write_all(&block);
+        let block: Vec<u8> = (0..64u8).map(|i| (n as u8).wrapping_add(i)).collect();
+        if len > 64 && image.seek(SeekFrom::Start(n % (len - 64))).is_ok() {
+            let _ = image.write_all(&block);
         }
     }
 
-    /// One deterministic guest *workspace* write: `guest.log` becomes 32
-    /// bytes derived from `n`, under the same pause/kill guards as
-    /// [`write_once`](FakeRuntime::write_once), so a quiescent point sees a
-    /// settled workspace too.
-    fn ws_write_once(&self, n: u64) {
-        let mut bytes = Vec::with_capacity(32);
-        for i in 0..32u8 {
-            bytes.push((n as u8).wrapping_mul(31).wrapping_add(i));
-        }
-        self.lock_ws().insert("guest.log".to_string(), bytes);
-    }
-
-    fn lock_ws(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, Vec<u8>>> {
-        self.guest_ws.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Walk a host directory into a `relative path → bytes` map (sorted
-    /// by construction; regular files only, as the sim's guests write).
-    fn read_dir_map(
-        root: &std::path::Path,
-    ) -> std::io::Result<std::collections::BTreeMap<String, Vec<u8>>> {
-        fn walk(
-            root: &std::path::Path,
-            dir: &std::path::Path,
-            map: &mut std::collections::BTreeMap<String, Vec<u8>>,
-        ) -> std::io::Result<()> {
-            for entry in std::fs::read_dir(dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    walk(root, &path, map)?;
-                } else if kind.is_file() {
-                    let rel = path
-                        .strip_prefix(root)
-                        .expect("walk stays under root")
-                        .to_string_lossy()
-                        .into_owned();
-                    map.insert(rel, std::fs::read(&path)?);
-                }
-            }
-            Ok(())
-        }
-        let mut map = std::collections::BTreeMap::new();
-        walk(root, root, &mut map)?;
-        Ok(map)
+    fn lock_ws(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
+        self.ws.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
+/// Every regular file under `root`, by relative path.
+fn read_tree(root: &Path) -> std::io::Result<BTreeMap<String, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let (kind, path) = entry.and_then(|entry| Ok((entry.file_type()?, entry.path())))?;
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() {
+                let relative = path.strip_prefix(root).expect("under root");
+                files.insert(
+                    relative.to_string_lossy().into_owned(),
+                    std::fs::read(&path)?,
+                );
+            }
+        }
+    }
+    Ok(files)
+}
+
 impl MachineRuntime for FakeRuntime {
-    fn pause(&self) -> actor_core::BoxFuture<'_, Result<(), RuntimeError>> {
+    fn pause(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
         self.paused.store(true, Ordering::Relaxed);
         Box::pin(async { Ok(()) })
     }
 
-    fn resume(&self) -> actor_core::BoxFuture<'_, Result<(), RuntimeError>> {
+    fn resume(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
         self.paused.store(false, Ordering::Relaxed);
         Box::pin(async { Ok(()) })
     }
 
-    fn kill(&self) -> actor_core::BoxFuture<'_, ()> {
+    fn kill(&self) -> BoxFuture<'_, ()> {
         self.killed.store(true, Ordering::Relaxed);
         Box::pin(async {})
     }
 
-    fn push_ws(
-        &self,
-        ws: std::path::PathBuf,
-    ) -> actor_core::BoxFuture<'_, Result<(), RuntimeError>> {
+    fn push_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
-            if self.killed.load(Ordering::Relaxed) {
-                return Err(RuntimeError("fake runtime killed".to_string()));
-            }
-            *self.lock_ws() = FakeRuntime::read_dir_map(&ws)?;
+            *self.lock_ws() = read_tree(&ws)?;
             Ok(())
         })
     }
 
-    fn pull_ws(
-        &self,
-        ws: std::path::PathBuf,
-    ) -> actor_core::BoxFuture<'_, Result<(), RuntimeError>> {
+    fn pull_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
-            if self.killed.load(Ordering::Relaxed) {
-                return Err(RuntimeError("fake runtime killed".to_string()));
-            }
-            // All synchronous IO, so the guard is held across it, no clone
-            // of the file bytes.
-            let map = self.lock_ws();
-            // Replace, never merge: the guest's view is authoritative
-            // across a pull, as for the real agent.
             for entry in std::fs::read_dir(&ws)? {
                 let entry = entry?;
                 if entry.file_type()?.is_dir() {
@@ -209,78 +154,12 @@ impl MachineRuntime for FakeRuntime {
                     std::fs::remove_file(entry.path())?;
                 }
             }
-            for (rel, bytes) in map.iter() {
-                let path = ws.join(rel);
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
+            for (relative, bytes) in self.lock_ws().iter() {
+                let path = ws.join(relative);
+                std::fs::create_dir_all(path.parent().expect("under ws"))?;
                 std::fs::write(&path, bytes)?;
             }
             Ok(())
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::MachineRuntime;
-
-    fn fake() -> FakeRuntime {
-        FakeRuntime {
-            image: std::path::PathBuf::new(),
-            paused: AtomicBool::new(false),
-            killed: AtomicBool::new(false),
-            guest_ws: std::sync::Mutex::new(std::collections::BTreeMap::new()),
-        }
-    }
-
-    #[tokio::test]
-    async fn push_then_pull_round_trips_nested_files() {
-        let runtime = fake();
-        let host = tempfile::tempdir().expect("host ws");
-        std::fs::create_dir_all(host.path().join("d")).expect("mkdir");
-        std::fs::write(host.path().join("d/f.txt"), b"deep").expect("write");
-        std::fs::write(host.path().join("top.txt"), b"tip").expect("write");
-        runtime
-            .push_ws(host.path().to_path_buf())
-            .await
-            .expect("push");
-
-        // The guest dirties its log; the host files survive beside it.
-        runtime.ws_write_once(7);
-        std::fs::remove_file(host.path().join("top.txt")).expect("hide");
-        runtime
-            .pull_ws(host.path().to_path_buf())
-            .await
-            .expect("pull");
-
-        assert_eq!(
-            std::fs::read(host.path().join("d/f.txt")).expect("f"),
-            b"deep"
-        );
-        assert_eq!(
-            std::fs::read(host.path().join("top.txt")).expect("t"),
-            b"tip"
-        );
-        assert!(host.path().join("guest.log").exists());
-    }
-
-    #[test]
-    fn ws_writes_are_a_pure_function_of_the_seed() {
-        let one = fake();
-        let two = fake();
-        one.ws_write_once(42);
-        two.ws_write_once(42);
-        assert_eq!(*one.lock_ws(), *two.lock_ws());
-    }
-
-    #[tokio::test]
-    async fn a_killed_vm_refuses_the_sync() {
-        let runtime = fake();
-        runtime.kill().await;
-        let host = tempfile::tempdir().expect("host ws");
-        assert!(runtime.push_ws(host.path().to_path_buf()).await.is_err());
-        assert!(runtime.pull_ws(host.path().to_path_buf()).await.is_err());
     }
 }

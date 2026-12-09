@@ -1,18 +1,9 @@
-//! One node of the standalone machine deployment: the production runtime wired
-//! to the machine entity (machine spec).
+//! One node of the deployment: a cluster member that hosts machine entities
+//! and runs their SSH front doors in process.
 //!
-//! A node hosts machine entities, votes in Raft, and runs an **in-process SSH
-//! front door** (machine §5.1). The front door is in-process rather than a
-//! separate tier (the shape `agent-gateway` takes for sessions) for one
-//! reason: a bridged channel ends at a node-local vsock socket, and the
-//! cross-node relay that would let a detached door reach another node's guest
-//! is status §11's deferred work. So each node's door serves the machines that
-//! node currently leads, and a client reconnects (machine §7) when leadership
-//! moves.
-//!
-//! Every node is identical: same entity type, same seams, same runtime binding. A
-//! machine is an entity, so durability, placement, and the single-writer fence
-//! are entity's; this file only chooses the bindings and opens the ports.
+//! The door is in process because a bridged channel ends at a guest on the
+//! same node: each node's door serves the machines that node leads, and a
+//! client reconnects when leadership moves.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -34,76 +25,61 @@ use actor_runtime::Encryption;
 use actor_runtime::FileRaftWAL;
 use actor_runtime::JoinOptions;
 use actor_runtime::TcpCluster;
-use entity::cluster::AlarmIndex;
-use entity::EntityName;
 use entity::Entities;
 use entity::EntityConfig;
+use entity::EntityName;
+use entity::cluster::AlarmIndex;
 use entity::cluster::EntityNode;
-use machine_frontdoor::serve_connection;
 use machine_entity::EgressConfig;
 use machine_entity::MACHINE_TYPE;
 use machine_entity::Machine;
 use machine_entity::MachineRuntimeProvider;
 use machine_entity::fake::FakeRuntimeProvider;
+use machine_entity::hosted;
+use machine_frontdoor::serve_connection;
+use machine_host::MachineHost;
 
-use crate::authority::FrontDoor;
-use crate::authority::EntityAuthority;
-use crate::authority::NodeMachine;
-use crate::backend::LocalBackend;
+use crate::door::Door;
+use crate::door::FrontDoorMember;
+use crate::door::NodeMachine;
 
-/// Which kind of machine this node runs (see [`runtime_provider`]).
+/// What a node holds its guests with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineKind {
+    /// No guest at all: a task that writes the disk, for durability alone.
     Fake,
     Firecracker,
     Docker,
 }
 
-/// Everything `node` takes from the command line.
+/// What `node` takes from the command line.
 #[derive(Clone, Debug)]
 pub struct NodeOptions {
-    /// This node's id, `1..=nodes`.
+    /// `1..=nodes`.
     pub id: u64,
-    /// Roster size; every node must agree on it.
+    /// The roster's size, the same on every node.
     pub nodes: u64,
-    /// This node's own data directory (journal, disk-facet images, workspaces).
-    /// Nodes share nothing on disk: the journal replicates over the transport.
+    /// This node's own journal, images, and workspaces.
     pub data: PathBuf,
-    /// The local interface the transport port binds.
     pub bind_host: String,
-    /// Each node's reachable host, from `--peer <id>=<host>`.
+    /// Each peer's host, by id.
     pub peer_hosts: BTreeMap<u64, String>,
-    /// Where this node serves the admin socket the CLI uses (`--admin
-    /// <addr>`), or `None` for a node that takes no admin traffic. Loopback:
-    /// it carries no authentication (see `crate::admin`).
+    /// Where the admin socket listens, if it does.
     pub admin: Option<String>,
     /// Node `i`'s transport port is `port_base + i - 1`.
     pub port_base: u16,
-    /// The cluster secret peers must present (core §14).
     pub secret: String,
-    /// Shards the machine entity type is spread over; every node must agree, and
-    /// so must any cluster client (a name must hash to the same shard).
+    /// The same on every node: a name must hash to the same shard.
     pub shards: usize,
-    /// The kind of machine this node runs. No default: an operator who does not
-    /// say gets told, rather than silently getting the fake guest.
+    /// Required: nobody gets the fake guest by not saying.
     pub machine: Option<MachineKind>,
-    /// The firecracker executable, for `--machine firecracker`.
     pub fc_binary: String,
-    /// The `vmlinux` kernel, for `--machine firecracker`.
     pub fc_kernel: String,
-    /// The container CLI, for `--machine docker`. Podman's compatible CLI works
-    /// too.
     pub docker_cli: String,
-    /// The runner image `guest/machine-docker/build.sh` builds, for `--machine
-    /// docker`.
     pub docker_image: String,
-    /// SSH front doors to open: `port → machine name`, from `--door
-    /// <port>=<machine>`. One machine per port, because SSH fixes the host key
-    /// at KEX: before a username exists to name a machine with.
+    /// The machine each SSH port serves. One per port, because SSH presents
+    /// the host key before any user name could pick a machine.
     pub doors: BTreeMap<u16, String>,
-    /// This node's egress (machine §5.2, M6), from `--egress-uplink`,
-    /// `--egress-pool`, and `--cluster-cidr`. `None` boots every machine with
-    /// no NIC.
     pub egress: Option<EgressConfig>,
 }
 
@@ -130,41 +106,15 @@ impl Default for NodeOptions {
     }
 }
 
-/// How long a front-door command waits on the machine's leader.
-const DOOR_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The Raft election timeout every group on this node inherits
-/// (`RaftEngine::create_group`), shard groups included.
-///
-/// A spurious election deposes the activation owning the guest and kills a live
-/// SSH session, so this may only be as short as the node's own stalls allow. The
-/// disk facet's capture and import scans run on the blocking-I/O pool (storage
-/// §3.2, `disk.rs`) rather than the async worker, so a capture no longer costs
-/// the node its heartbeats. What remains to cover is ordinary scheduling jitter
-/// on a laptop running three debug nodes, which is what the library's own
-/// defaults are sized for.
-const RAFT_ELECTION_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// How often a leader heartbeats, and (because the driver checks election deadlines on
-/// the same tick) the granularity of every election decision on this node.
-///
-/// Well under the election timeout, so a healthy leader is never mistaken for a stopped
-/// one, and small enough that a cold start is not quantized into multi-second steps.
-const RAFT_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
-
-/// How long [`actor_runtime::wait_for_cluster`] waits for the cluster to be
-/// ready before serving anyway.
-///
-/// Readiness waits on two things, so the budget has to cover both: SWIM has to
-/// discover the peers (`probe_interval` below), and the control group has to
-/// elect (a pristine group campaigns a fraction of [`RAFT_ELECTION_TIMEOUT`]
-/// after it is built, cluster §5.4.3). Several times the larger of the two, so a
-/// slow start is absorbed rather than reported as a fault.
+/// How long the node waits for the cluster before serving anyway: several
+/// probe intervals and elections.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Boot the node, open its doors, and host machines until SIGTERM or SIGINT,
-/// then stop gracefully: hand off every shard this node leads (storage spec
-/// §6.3), announce the departure, and release the transport.
+/// How often the fake guest writes: enough for captures to hold something.
+const FAKE_WRITE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Join the cluster, open the doors, and host machines until SIGTERM or
+/// SIGINT; then hand off the shards this node leads and leave.
 pub async fn run(opts: NodeOptions) -> Result<(), String> {
     if opts.id < 1 || opts.id > opts.nodes {
         return Err(format!(
@@ -172,23 +122,23 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
             opts.nodes, opts.id
         ));
     }
-    // Resolved before any port is bound: a missing binding is a configuration
-    // error the operator fixes, not a half-booted node.
-    let machine_kind = opts.machine.ok_or(
-        "--machine is required: `firecracker` (a real microVM per machine; Linux + /dev/kvm), \
-         `docker` (the rootfs in a privileged container; any host with docker, shared-kernel \
-         isolation), or `fake` (no guest: durability only, machine §1.2)",
+    // Before any port is bound: a bad configuration is not a half-started node.
+    let kind = opts.machine.ok_or(
+        "--machine is required: `firecracker` (a microVM per machine; Linux with /dev/kvm), \
+         `docker` (the image in a privileged container; anywhere docker runs), or `fake` (no \
+         guest: durability only)",
     )?;
+    let host: Option<Arc<dyn MachineHost>> = match kind {
+        MachineKind::Fake => None,
+        MachineKind::Firecracker if opts.fc_kernel.is_empty() => {
+            return Err("--machine firecracker requires --fc-kernel \
+                        (guest/machine-rootfs/build.sh builds one)"
+                .to_string());
+        }
+        MachineKind::Firecracker => Some(hosted::microvm_host(&opts.fc_binary, &opts.fc_kernel)),
+        MachineKind::Docker => Some(hosted::container_host(&opts.docker_cli, &opts.docker_image)),
+    };
     let node = NodeId::new(opts.id);
-    // One codec value for the three places that must agree: the transport's
-    // framing, the message layer entity encodes records and snapshots with, and
-    // the entity store's stamp naming that codec (storage §3.2). Binary, not the
-    // library's JSON default: a machine's disk moves as 1 MiB blocks through the
-    // blob path, and a payload is encoded twice; once as the message, again as
-    // the frame field carrying it. Under JSON that pair costs ~10.7 MiB and over
-    // a second of CPU per copy, so a block's replication misses the quorum
-    // timeout on an unremarkable host and provisioning fails as `Unavailable`.
-    let codec = Codec::Postcard;
     let raft_dir = opts.data.join("raft");
     let system: TcpCluster = actor_runtime::join(JoinOptions {
         node: opts.id,
@@ -199,106 +149,81 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         advertise_host: None,
         port_base: opts.port_base,
         secret: opts.secret.clone(),
-        codec,
+        // Binary, not the JSON default: a disk moves as 1 MiB blocks, which
+        // JSON encodes too slowly to replicate within the quorum timeout.
+        codec: Codec::Postcard,
         events: Arc::new(StderrEvents { node }),
-        // Plaintext, guarded by the cluster secret: fine on loopback or a
-        // trusted cluster network. Note what this is *not* protecting: the SSH
-        // connection is terminated at the door and bridged over a node-local
-        // socket, so no session bytes cross this transport. See the note in
-        // `agent-standalone`: plaintext is a stated choice, valid only on a
-        // network the operator controls.
+        // Plaintext, guarded by the cluster secret: for a network the operator
+        // controls. No session bytes cross this transport.
         encryption: Encryption::PlaintextTrusted,
         membership: Box::new(move |roster| {
+            let mut raft = RaftConfig::new(roster.to_vec());
+            raft.storage = FileRaftWAL::factory(raft_dir);
+            // An election deposes the activation that owns a guest and ends
+            // its sessions, so both detectors are patient enough for three
+            // debug builds sharing one laptop.
+            raft.election_timeout = Duration::from_secs(2);
+            raft.heartbeat_interval = Duration::from_millis(250);
+            let swim = SwimConfig {
+                probe_interval: Duration::from_secs(2),
+                rtt: Duration::from_millis(500),
+                suspect_timeout: Duration::from_secs(10),
+                indirect_count: 2,
+            };
             MembershipMode::Leader(LeaderMode {
-                // A machine's shard leader is where its microVM runs, so a
-                // *spurious* election is not free here the way it is for a
-                // stateless service: it resigns the activation that owns the
-                // guest. That is why the SWIM side below stays more patient
-                // than the library defaults (3 s suspect): three debug builds
-                // sharing one host's CPU miss the tighter ones often enough to
-                // churn membership.
-                //
-                // The Raft side is not: its timings answer to the network (see
-                // the constants above), and failure detection stays well inside
-                // the machine's lease (M5).
-                swim: SwimConfig {
-                    probe_interval: Duration::from_secs(2),
-                    rtt: Duration::from_millis(500),
-                    suspect_timeout: Duration::from_secs(10),
-                    indirect_count: 2,
-                },
-                raft: {
-                    let mut raft = RaftConfig::new(roster.to_vec());
-                    raft.storage = FileRaftWAL::factory(raft_dir);
-                    // See the constants above.
-                    raft.election_timeout = RAFT_ELECTION_TIMEOUT;
-                    raft.heartbeat_interval = RAFT_HEARTBEAT_INTERVAL;
-                    raft
-                },
+                swim,
+                raft,
                 downing: DowningPolicy::Conservative,
             })
         }),
     })
     .await?;
 
-    // The mechanism this node holds guests with, built from `--machine` before
-    // anything durable starts: a mechanism the operator named but this build or
-    // host cannot supply is a configuration error, not a half-booted node.
-    let host = machine_host(&opts, machine_kind)?;
-    let provider = runtime_provider(&host, node, &system, opts.egress.clone());
-    // This node's durable store, I/O pool and metrics, shared by every type below
-    // (storage §3.2, entity §3.4). The pool matters most in this deployment: a machine's disk
-    // facet writes whole 1 MiB image blocks, so an inline fsync would stall the
-    // executor hardest here, and the node is also running Raft heartbeats on it.
-    let (entity_node, entity_store) =
-        EntityNode::durable(system.clone(), &opts.data);
-    let config = EntityConfig {
+    let provider: Arc<dyn MachineRuntimeProvider> = match &host {
+        None => Arc::new(FakeRuntimeProvider::new(
+            system.clone(),
+            FAKE_WRITE_INTERVAL,
+        )),
+        Some(host) => {
+            let (host, egress) = (Arc::clone(host), opts.egress.clone());
+            Arc::new(hosted::HostedRuntimeProvider::new(
+                host,
+                node.to_string(),
+                egress,
+            ))
+        }
+    };
+    let (entity_node, entity_store) = EntityNode::durable(system.clone(), &opts.data);
+    let config = |data_dir| EntityConfig {
         shards: opts.shards,
         entity_store: Some(entity_store.clone()),
-        // Where the disk facet materializes each machine's image and the
-        // workspace facet its files (facets §5.1, §5.4), under --data, so a
-        // restarted node finds its own.
-        data_dir: Some(opts.data.join("facets")),
+        data_dir,
         ..EntityConfig::default()
     };
-    // The node's alarm index (facets §5.5), which every type hosted after it
-    // that declares the `Alarm` facet fires through. The machine's checkpoint
-    // alarm is also its session lease (machine §6, M5), and a lease that only
-    // fired while the entity happened to be awake would not bound anything: the
-    // index is what re-activates a due machine after hibernation or failover.
-    let alarms: Entities<AlarmIndex<TcpCluster>> = entity_node.entities(EntityConfig {
-        entity_store: Some(entity_store),
-        shards: opts.shards,
-        ..EntityConfig::default()
-    });
+    // The alarm index wakes a machine whose alarm is due, so the session
+    // lease holds across hibernation and failover.
+    let alarms: Entities<AlarmIndex<TcpCluster>> = entity_node.entities(config(None));
     let entity_node = entity_node.alarm_index(alarms);
     let machines: Entities<NodeMachine> = entity_node.entities_named(
         MACHINE_TYPE,
-        config,
+        config(Some(opts.data.join("facets"))),
         Arc::new(move || Machine::new(Arc::clone(&provider))),
     );
 
-    // The grade, not just the flag: what confinement a machine actually gets is
-    // the one thing about the mechanism an operator should read at startup
-    // (sandbox §5.4; the two grades are not interchangeable).
-    let grade = match &host {
-        None => " (no guest: durability only)".to_string(),
-        Some(mechanism) => format!(" ({} grade)", mechanism.isolation()),
+    let isolation = match &host {
+        None => "no guest: durability only".to_string(),
+        Some(host) => format!("{} isolation", host.isolation()),
     };
     eprintln!(
-        "[{node}] joined (voter {}/{}), data {}, machine {machine_kind:?}{grade}",
+        "[{node}] joined (voter {}/{}), data {}, machine {kind:?} ({isolation})",
         opts.id,
         opts.nodes,
-        opts.data.display()
+        opts.data.display(),
     );
     if let Some(egress) = &opts.egress {
-        // Only a mechanism that takes a tap realizes egress; elsewhere the flags
-        // configure nothing, which belongs here rather than in a guest found
-        // with no network.
-        let unused = if host.as_ref().is_some_and(|h| h.accepts_tap()) {
-            ""
-        } else {
-            ", unused: this mechanism takes no tap"
+        let unused = match &host {
+            Some(host) if host.accepts_tap() => "",
+            _ => ", unused: these guests take no network device",
         };
         eprintln!(
             "[{node}] egress out {} for up to {} machines from {}{unused}",
@@ -308,56 +233,41 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     actor_runtime::wait_for_cluster(&system, opts.nodes as usize, READY_TIMEOUT).await;
 
     if let Some(addr) = &opts.admin {
-        let listener = tokio::net::TcpListener::bind(addr)
-            .await
-            .map_err(|e| format!("bind admin {addr}: {e}"))?;
+        let listener = tokio::net::TcpListener::bind(addr).await;
+        let listener = listener.map_err(|e| format!("bind admin {addr}: {e}"))?;
         eprintln!("[{node}] admin socket on {addr}");
         tokio::spawn(crate::admin::serve(listener, machines.clone()));
     }
 
-    // One front-door actor for this node: every attachment it takes names it,
-    // so a machine death-watches it and reaps the attachment if this process
-    // dies without detaching (machine §5.1).
-    let door = system.spawn(FrontDoor).id().clone();
-    let authority = Arc::new(EntityAuthority::new(machines.clone(), door, node, DOOR_TIMEOUT));
+    let door = Arc::new(Door {
+        machines,
+        member: system.spawn(FrontDoorMember).id().clone(),
+        node,
+        host,
+    });
     for (port, name) in &opts.doors {
         let addr: SocketAddr = format!("{}:{port}", opts.bind_host)
             .parse()
             .map_err(|e| format!("door {port}={name}: {e}"))?;
-        let listener = tokio::net::TcpListener::bind(addr)
-            .await
-            .map_err(|e| format!("bind door {addr}: {e}"))?;
+        let listener = tokio::net::TcpListener::bind(addr).await;
+        let listener = listener.map_err(|e| format!("bind door {addr}: {e}"))?;
         let machine = EntityName::new(MACHINE_TYPE, name.clone());
         eprintln!("[{node}] ssh front door for {machine} on {addr}");
-        tokio::spawn(serve_door(
-            listener,
-            machine,
-            Arc::clone(&authority),
-            node,
-            host.clone(),
-        ));
+        tokio::spawn(serve_door(listener, machine, Arc::clone(&door)));
     }
     if opts.doors.is_empty() {
         eprintln!("[{node}] no --door given: hosting machines with no ingress");
     }
     actor_runtime::shutdown_signal().await;
-    // Skipping the handoff is safe but turns a rolling restart into one failover
-    // per led shard, and here a failover deposes the activation owning a guest.
+    // Without the handoff a restart costs one failover per shard this node
+    // leads, and each failover ends a guest.
     actor_runtime::depart(&system, entity_node.hand_off_leadership()).await;
     Ok(())
 }
 
-/// Accept SSH connections for one machine until the process ends. Each
-/// connection is independent: `serve_connection` terminates SSH, authenticates
-/// against the machine's journaled keys, attaches, and bridges (machine §5.1).
-async fn serve_door(
-    listener: tokio::net::TcpListener,
-    machine: EntityName,
-    authority: Arc<EntityAuthority>,
-    node: NodeId,
-    host: Option<Arc<dyn machine_host::MachineHost>>,
-) {
-    let backend = Arc::new(LocalBackend::new(host, node.to_string()));
+/// Serve SSH connections to `machine` until the process ends.
+async fn serve_door(listener: tokio::net::TcpListener, machine: EntityName, door: Arc<Door>) {
+    let node = door.node;
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -366,95 +276,14 @@ async fn serve_door(
                 continue;
             }
         };
-        let machine = machine.clone();
-        let authority = Arc::clone(&authority);
-        let backend = Arc::clone(&backend);
+        let (machine, door) = (machine.clone(), Arc::clone(&door));
         tokio::spawn(async move {
-            if let Err(e) = serve_connection(stream, machine.clone(), authority, backend).await {
-                // Reported, never masked (machine §7): a refused key, a
-                // machine led by another node, a severed session.
+            let served = serve_connection(stream, machine.clone(), Arc::clone(&door), door).await;
+            if let Err(e) = served {
                 eprintln!("[{node}] door {machine} from {peer}: {e}");
             }
         });
     }
-}
-
-/// Bind the entity factory's provider to what this node holds guests with: the
-/// simulation's guest (machine §1.2) when no mechanism was named, else the real
-/// guest over whichever mechanism `--machine` selected (a Firecracker microVM or
-/// a container holding the same rootfs are one binding over
-/// `machine_host::MachineHost`; see [`machine_host()`]), with this node's egress.
-fn runtime_provider(
-    host: &Option<Arc<dyn machine_host::MachineHost>>,
-    node: NodeId,
-    system: &TcpCluster,
-    egress: Option<EgressConfig>,
-) -> Arc<dyn MachineRuntimeProvider> {
-    match host {
-        None => Arc::new(FakeRuntimeProvider::new(system.clone(), FAKE_WRITE_INTERVAL)),
-        #[cfg(feature = "host")]
-        Some(mechanism) => {
-            let mut config = machine_entity::hosted::HostedRuntimeConfig::new(node.to_string());
-            config.egress = egress;
-            Arc::new(machine_entity::hosted::HostedRuntimeProvider::new(
-                Arc::clone(mechanism),
-                config,
-            ))
-        }
-        // Unreachable: `machine_host` answers `None` for every mode this build
-        // can serve.
-        #[cfg(not(feature = "host"))]
-        Some(_) => {
-            let _ = (node, egress);
-            unreachable!("no mechanism is built without the `host` feature")
-        }
-    }
-}
-
-/// The same, for a build without the binding: only the fake guest remains, and
-/// naming any other mechanism is a configuration error rather than a silent
-/// downgrade to it.
-#[cfg(not(feature = "host"))]
-fn machine_host(
-    _opts: &NodeOptions,
-    mode: MachineKind,
-) -> Result<Option<Arc<dyn machine_host::MachineHost>>, String> {
-    match mode {
-        MachineKind::Fake => Ok(None),
-        other => Err(format!(
-            "--machine {other:?} needs the `host` feature; this binary was built without it"
-        )),
-    }
-}
-
-/// How fast the fake guest dirties blocks: fast enough that a demo's captures
-/// have real content, slow enough not to swamp a debug-build cluster.
-const FAKE_WRITE_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Build the mechanism this node holds guests with, from `--machine` and its assets.
-/// `None` is `--machine fake`: no mechanism, and no guest to reach.
-#[cfg(feature = "host")]
-fn machine_host(
-    opts: &NodeOptions,
-    mode: MachineKind,
-) -> Result<Option<Arc<dyn machine_host::MachineHost>>, String> {
-    let mechanism = match mode {
-        MachineKind::Fake => return Ok(None),
-        MachineKind::Firecracker => {
-            if opts.fc_kernel.is_empty() {
-                return Err(
-                    "--machine firecracker requires --fc-kernel (guest/machine-rootfs/build.sh \
-                     produces one)"
-                        .to_string(),
-                );
-            }
-            machine_entity::hosted::microvm_host(&opts.fc_binary, &opts.fc_kernel)
-        }
-        MachineKind::Docker => {
-            machine_entity::hosted::container_host(&opts.docker_cli, &opts.docker_image)
-        }
-    };
-    Ok(Some(mechanism))
 }
 
 /// The observability stream on stderr: membership and reachability

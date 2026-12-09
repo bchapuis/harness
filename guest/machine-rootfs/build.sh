@@ -1,28 +1,22 @@
 #!/bin/sh
-# Build the persistent machine's base image and VM assets (machine spec §5.1)
-# into guest/machine-rootfs/out/:
+# Build a machine's base image and VM assets (machine §2) into
+# guest/machine-rootfs/out/:
 #
-#   machine-agent   the guest channel broker (static musl), built + tested on Linux
-#   machine.ext4    alpine + openrc + machine-agent as a boot service + a
-#                   default user + openssh-sftp-server, assembled with mkfs.ext4 -d
-#   vmlinux         a firecracker-ci kernel (vsock-enabled)
+#   machine-agent   the guest agent (static musl), built and tested on Linux
+#   machine.ext4    alpine, openrc, the agent as a boot service, a default
+#                   user, and an SFTP server
+#   vmlinux         a firecracker-ci kernel, with vsock
 #   firecracker     the VMM release binary
 #
-# The last two are the Firecracker binding's; the docker binding (machine §2.1)
-# runs the same machine.ext4 under the host's own kernel, so a host that will
-# only ever run `--machine docker` can skip them with VMM_ASSETS=0.
+# The last two are for `--machine firecracker`; VMM_ASSETS=0 skips them for a
+# host that only runs `--machine docker`.
 #
-# Unlike guest/fc-rootfs (the sandbox's host-owned agent-as-init image), this
-# is the *user's own rootfs*: the agent is an ordinary service the rootfs's
-# own init (openrc) starts, not pid 1 (machine §2.1). The whole image persists
-# block-for-block as the disk facet (entity §7.15), so a machine provisioned
-# from it diverges by dirty blocks as its guest writes.
+# Unlike guest/fc-rootfs, where the agent is init, this is the user's own
+# rootfs: openrc starts the agent as an ordinary service.
 #
-# Docker is the only requirement, so this runs on macOS too, building needs
-# no KVM. *Running* the assets (crates/machine-entity/tests/hosted_e2e.rs) needs
-# Linux + /dev/kvm for the microVM half; the container half runs wherever docker does.
+# Needs only docker, so it builds on macOS too. Running a microVM needs Linux
+# with /dev/kvm.
 #
-# Knobs (env):
 #   ARCH        x86_64 | aarch64   (default: the docker engine's arch)
 #   ALPINE      alpine image tag                       (default 3.20)
 #   FC_VERSION  firecracker release tag                (default v1.10.1)
@@ -51,12 +45,9 @@ echo "building for $ARCH ($PLATFORM)"
 mkdir -p out
 
 echo "--- machine-agent: build + test (rust:alpine, static musl)"
-# An explicit --target keeps host artifacts (serde's proc-macro) off the
-# crt-static RUSTFLAGS: a proc-macro dylib cannot be built static-crt, and
-# cargo only separates host from target flags when a target is named.
-# The whole repository is mounted (read-write for the agent's own target
-# dir), because the agent path-depends on crates/machine-proto: the one
-# definition of the channel protocol it shares with the host.
+# An explicit --target keeps the crt-static RUSTFLAGS off proc-macros, which
+# cannot be built static. The whole repository is mounted because the agent
+# path-depends on crates/machine-proto.
 docker run --rm --platform "$PLATFORM" \
   -v "$(cd ../.. && pwd)":/repo -w /repo/guest/machine-agent \
   -e CARGO_TARGET_DIR=/repo/guest/machine-agent/target-linux-"$ARCH" \
@@ -80,19 +71,18 @@ docker run --rm --platform "$PLATFORM" \
     mkdir -p /rootfs/dev /rootfs/proc /rootfs/sys /rootfs/tmp /rootfs/run
     install -m 0755 /out/machine-agent /rootfs/usr/sbin/machine-agent
 
-    # /workspace: a tmpfs the host syncs via WsPush/WsPull (machine spec §3).
-    # The workspace facet is the durable truth; nothing here lands on the
-    # disk image. Sized past the 64 MiB sync cap for tar/fs headroom.
+    # /workspace is volatile (machine §3.3): the host pushes and pulls it.
+    # Sized past the 64 MiB sync cap, for headroom.
     mkdir -p /rootfs/workspace
     echo "tmpfs /workspace tmpfs rw,size=128m,mode=0777 0 0" >> /rootfs/etc/fstab
 
-    # A default unprivileged login user; the front door bridges to its shell.
+    # The login user whose shell the front door bridges to.
     chroot /rootfs sh -ec "adduser -D $USER_NAME && passwd -u $USER_NAME || true"
 
-    # The agent as an openrc service, started at boot (not pid 1, machine §2.1).
+    # The agent as an openrc service.
     cat > /rootfs/etc/init.d/machine-agent <<EOF
 #!/sbin/openrc-run
-description="Persistent machine guest agent (vsock channel broker)"
+description="Machine guest agent"
 command=/usr/sbin/machine-agent
 command_background=true
 pidfile=/run/machine-agent.pid
@@ -100,10 +90,9 @@ depend() { need localmount; after bootmisc; }
 EOF
     chmod +x /rootfs/etc/init.d/machine-agent
     chroot /rootfs rc-update add machine-agent default || true
-    # Bring up the default runlevel on boot.
     chroot /rootfs rc-update add devfs sysinit || true
     chroot /rootfs rc-update add procfs boot || true
-    # localmount honors fstab (the /workspace tmpfs); the agent needs it.
+    # localmount mounts /workspace from fstab.
     chroot /rootfs rc-update add localmount boot || true
 
     truncate -s "${MACHINE_MB}M" /out/machine.ext4.tmp
@@ -131,9 +120,8 @@ echo "--- firecracker $FC_VERSION"
 docker run --rm --platform "$PLATFORM" -v "$(pwd)/out":/out alpine:"$ALPINE" sh -ec '
   wget -q "https://github.com/firecracker-microvm/firecracker/releases/download/'"$FC_VERSION"'/firecracker-'"$FC_VERSION"'-'"$ARCH"'.tgz" -O /tmp/fc.tgz
   tar -xzf /tmp/fc.tgz -C /tmp
-  # Exact name: the release ships firecracker-<ver>-<arch> AND its .debug
-  # sibling; a bare glob matches both and busybox install writes the last
-  # match; the dynamically linked debug artifact, which segfaults at exec.
+  # The exact name: a glob would also match the .debug sibling, which busybox
+  # install would write last, and which segfaults at exec.
   install -m 0755 /tmp/release-*/firecracker-'"$FC_VERSION"'-'"$ARCH"' /out/firecracker
 '
 

@@ -1,218 +1,135 @@
-//! The machine guest-agent wire protocol: the **single definition** all three
-//! peers consume. The front door's channel relay (`machine-frontdoor`) and the
-//! machine's workspace-sync driver (`machine_entity::runtime`) speak it from the
-//! host; the guest agent (`guest/machine-agent`, which path-depends on this
-//! crate from its own workspace) answers it from inside the machine's rootfs.
+//! The machine guest-agent wire protocol (machine §3.3), defined once for its
+//! three peers: the front door's relay, the machine's workspace sync, and the
+//! guest agent (`guest/machine-agent`, a path dependency).
 //!
-//! The seam is the stream a mechanism hands back from
-//! `machine_host::MachineGuest::connect`. One stream carries one channel. After
-//! the mechanism's handshake the host sends a single **header** frame naming
-//! the [`ChannelKind`], then the two ends exchange [`Frame`]s: a `u32`
-//! little-endian length, then a one-byte tag, then the payload. Data and
-//! control (window change, signal, exit status) share the stream through the
-//! tag, so one channel's PTY resize never blocks another's bytes. The interop
-//! constants both ends must agree on are [`AGENT_PORT`], [`MAX_FRAME`], and
-//! [`MAX_TAR`]; the host enforces the caps before it allocates, because the
-//! agent is the user's own code.
-//!
-//! This crate carries the sync (std) realization of the framing, so the guest
-//! stays free of an async runtime; the host's async twin lives with its vsock
-//! transport (`machine_host::vsock`).
-//!
-//! Specified by `docs/machine-spec.md` (the guest-agent wire seam).
+//! One stream carries one channel: a header frame naming the [`ChannelKind`],
+//! then [`Frame`]s. Every frame is a `u32` little-endian length and a body.
+//! The framing here blocks, so the guest needs no async runtime;
+//! `machine_host::vsock` holds the async twin.
+
+use std::io;
 
 use serde::Deserialize;
 use serde::Serialize;
 
-/// The vsock port the agent listens on. Distinct from the sandbox agent's 52:
-/// the protocols differ, and a machine image running the wrong agent must not
-/// read as ready.
+/// The vsock port the agent listens on.
 pub const AGENT_PORT: u32 = 62;
 
-/// Cap on any single frame payload, mirroring the sandbox transport's 1 MiB
-/// (sandbox §5.2): a frame header's claim never becomes an unbounded
-/// allocation on either end.
+/// Cap on one frame body. The reader checks it before allocating.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
-/// Cap on one workspace tar stream, either direction, accumulated across its
-/// [`Frame::Data`] chunks (machine §6). Pinned to the workspace codec's
-/// budget (`machine_host::ws_sync::MAX_TAR`) and the `ws` facet's durable-tree cap
-/// (`entity::facet::MAX_TREE_BYTES`) by a test in the `machine-entity` crate, the one
-/// consumer that sees all three.
+/// Cap on one workspace tar stream, either direction, summed over its frames.
 pub const MAX_TAR: usize = 64 * 1024 * 1024;
 
-/// What one channel does. The header frame, sent once by the host before any
-/// data flows, as this type's JSON encoding.
+/// What one channel does: the header frame, as JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChannelKind {
-    /// An interactive session on a pseudo-terminal. `argv` empty means the
-    /// user's login shell.
+    /// An interactive session on a pseudo-terminal; an empty `argv` is the
+    /// login shell.
     Pty {
         term: String,
         cols: u16,
         rows: u16,
         argv: Vec<String>,
     },
-    /// A non-interactive command with piped stdio.
+    /// A command with piped stdio.
     Exec {
         argv: Vec<String>,
         env: Vec<(String, String)>,
     },
-    /// The SFTP subsystem: exec the rootfs's `sftp-server`, relay its stdio.
+    /// The rootfs's `sftp-server`, stdio relayed.
     Sftp,
-    /// Flush the guest's page cache to its block device (`sync(2)`). The host
-    /// issues it before a capture's `pause` so the quiescent image is
-    /// filesystem-clean, not merely crash-consistent (machine §3.3, M3). No
-    /// data follows; the agent replies with one [`Frame::ExitStatus`] `0`.
+    /// Flush the guest's filesystems; the reply is `ExitStatus(0)`.
     Sync,
-    /// Replace the guest's `/workspace` (a tmpfs, machine §4) with a tar
-    /// stream the host sends: [`Frame::Data`] chunks then [`Frame::Eof`],
-    /// accumulated under [`MAX_TAR`]. The agent clears the directory's
-    /// children (the mount survives), unpacks, and replies
-    /// [`Frame::ExitStatus`] `0`, or [`Frame::Stderr`] then `ExitStatus` 1.
+    /// Replace `/workspace` with the tar the host sends as `Data` frames then
+    /// `Eof`. The reply is `ExitStatus(0)`, or `Stderr` then `ExitStatus(1)`.
     WsPush,
-    /// Pack the guest's `/workspace` and send it to the host as
-    /// [`Frame::Data`] chunks then [`Frame::Eof`] then [`Frame::ExitStatus`]
-    /// `0`, the pack budgeted under [`MAX_TAR`], or [`Frame::Stderr`] then
-    /// `ExitStatus` 1 with no data.
+    /// Send `/workspace` as a tar: `Data` frames, `Eof`, `ExitStatus(0)`; or
+    /// `Stderr` then `ExitStatus(1)` and no data.
     WsPull,
 }
 
 impl ChannelKind {
-    /// The header frame's bytes: this kind's JSON encoding.
     pub fn header(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("a ChannelKind always encodes")
     }
 
-    /// Parse a header frame's bytes.
-    pub fn parse(bytes: &[u8]) -> Result<ChannelKind, std::io::Error> {
-        serde_json::from_slice(bytes)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    pub fn parse(header: &[u8]) -> io::Result<ChannelKind> {
+        serde_json::from_slice(header).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 
-/// One framed message after the header. The tag byte discriminates; the
-/// meaning of a tag is direction-dependent (host→guest input vs guest→host
-/// output).
+/// One message after the header: a tag byte, then the payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
-    /// Channel data. Host→guest: stdin / PTY input. Guest→host: stdout / PTY
-    /// output.
+    /// To the guest: stdin. To the host: stdout, or a terminal's output.
     Data(Vec<u8>),
-    /// Guest→host: stderr (SSH extended data). Never sent for a PTY (a
-    /// terminal merges the streams).
+    /// To the host: stderr. A terminal never sends it.
     Stderr(Vec<u8>),
-    /// Host→guest: the terminal resized (`cols`, `rows`); a PTY channel only.
+    /// To the guest: the terminal resized.
     WindowChange { cols: u16, rows: u16 },
-    /// Host→guest: deliver a signal to the process group by name (e.g.
-    /// `"TERM"`, `"INT"`), the SSH `signal` request.
+    /// To the guest: signal the process group, by name (`"TERM"`, `"INT"`).
     Signal(String),
-    /// Host→guest: no more input will follow (the peer closed its write half).
+    /// To the guest: no more input.
     Eof,
-    /// Guest→host: the process exited with this code (or 255 if killed by a
-    /// signal). Terminal for the channel.
+    /// To the host: the process's exit code, 255 for a signal death. The
+    /// channel's last frame.
     ExitStatus(i32),
 }
 
 impl Frame {
-    const DATA: u8 = 0;
-    const STDERR: u8 = 1;
-    const WINDOW_CHANGE: u8 = 2;
-    const SIGNAL: u8 = 3;
-    const EOF: u8 = 4;
-    const EXIT_STATUS: u8 = 5;
-
-    /// The tag byte plus payload of this frame (without the length prefix).
+    /// The frame's body: tag, then payload.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let body = |tag: u8, payload: &[u8]| [&[tag][..], payload].concat();
         match self {
-            Frame::Data(bytes) => {
-                out.push(Frame::DATA);
-                out.extend_from_slice(bytes);
-            }
-            Frame::Stderr(bytes) => {
-                out.push(Frame::STDERR);
-                out.extend_from_slice(bytes);
-            }
+            Frame::Data(bytes) => body(0, bytes),
+            Frame::Stderr(bytes) => body(1, bytes),
             Frame::WindowChange { cols, rows } => {
-                out.push(Frame::WINDOW_CHANGE);
-                out.extend_from_slice(&cols.to_le_bytes());
-                out.extend_from_slice(&rows.to_le_bytes());
+                body(2, &[cols.to_le_bytes(), rows.to_le_bytes()].concat())
             }
-            Frame::Signal(name) => {
-                out.push(Frame::SIGNAL);
-                out.extend_from_slice(name.as_bytes());
-            }
-            Frame::Eof => out.push(Frame::EOF),
-            Frame::ExitStatus(code) => {
-                out.push(Frame::EXIT_STATUS);
-                out.extend_from_slice(&code.to_le_bytes());
-            }
-        }
-        out
-    }
-
-    /// Encode a `Data` frame from a borrowed payload: one copy into an
-    /// exact-sized buffer, instead of two through an owning `Frame::Data(Vec)`.
-    pub fn encode_data(payload: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(1 + payload.len());
-        out.push(Frame::DATA);
-        out.extend_from_slice(payload);
-        out
-    }
-
-    /// The payload of a `Data` frame body, borrowed and not decoded, or `None` for
-    /// any other frame, so a bulk reader appends straight to its sink.
-    pub fn data_payload(body: &[u8]) -> Option<&[u8]> {
-        match body.split_first() {
-            Some((&Frame::DATA, rest)) => Some(rest),
-            _ => None,
+            Frame::Signal(name) => body(3, name.as_bytes()),
+            Frame::Eof => body(4, &[]),
+            Frame::ExitStatus(code) => body(5, &code.to_le_bytes()),
         }
     }
 
-    /// Parse a tag-plus-payload body (the length prefix already stripped).
+    /// `None` for an unknown tag or a short payload.
     pub fn decode(body: &[u8]) -> Option<Frame> {
         let (&tag, rest) = body.split_first()?;
-        match tag {
-            Frame::DATA => Some(Frame::Data(rest.to_vec())),
-            Frame::STDERR => Some(Frame::Stderr(rest.to_vec())),
-            Frame::WINDOW_CHANGE => {
-                let cols = u16::from_le_bytes(rest.get(0..2)?.try_into().ok()?);
-                let rows = u16::from_le_bytes(rest.get(2..4)?.try_into().ok()?);
-                Some(Frame::WindowChange { cols, rows })
-            }
-            Frame::SIGNAL => Some(Frame::Signal(String::from_utf8_lossy(rest).into_owned())),
-            Frame::EOF => Some(Frame::Eof),
-            Frame::EXIT_STATUS => Some(Frame::ExitStatus(i32::from_le_bytes(
-                rest.get(0..4)?.try_into().ok()?,
-            ))),
-            _ => None,
-        }
+        Some(match tag {
+            0 => Frame::Data(rest.to_vec()),
+            1 => Frame::Stderr(rest.to_vec()),
+            2 => Frame::WindowChange {
+                cols: u16::from_le_bytes(rest.get(0..2)?.try_into().ok()?),
+                rows: u16::from_le_bytes(rest.get(2..4)?.try_into().ok()?),
+            },
+            3 => Frame::Signal(String::from_utf8_lossy(rest).into_owned()),
+            4 => Frame::Eof,
+            5 => Frame::ExitStatus(i32::from_le_bytes(rest.get(0..4)?.try_into().ok()?)),
+            _ => return None,
+        })
     }
 }
 
-/// Write one length-prefixed frame body (sync; the host's async twin is
-/// `machine_host::vsock::send_frame`).
-pub fn send_frame(stream: &mut impl std::io::Write, body: &[u8]) -> std::io::Result<()> {
+pub fn send_frame(stream: &mut impl io::Write, body: &[u8]) -> io::Result<()> {
     stream.write_all(&(body.len() as u32).to_le_bytes())?;
     stream.write_all(body)?;
     stream.flush()
 }
 
-/// Read one length-prefixed frame body of at most `cap` bytes, refusing an
-/// oversized header before allocating.
-pub fn recv_frame(stream: &mut impl std::io::Read, cap: usize) -> std::io::Result<Vec<u8>> {
+/// Read one frame body of at most `cap` bytes.
+pub fn recv_frame(stream: &mut impl io::Read, cap: usize) -> io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     stream.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
     if len > cap {
-        return Err(std::io::Error::other(format!(
+        return Err(io::Error::other(format!(
             "frame of {len} bytes exceeds the {cap}-byte cap"
         )));
     }
-    let mut bytes = vec![0u8; len];
-    stream.read_exact(&mut bytes)?;
-    Ok(bytes)
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body)?;
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -220,39 +137,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frames_round_trip_through_encode_decode() {
-        let cases = [
-            Frame::Data(b"hello".to_vec()),
-            Frame::Stderr(b"oops".to_vec()),
-            Frame::WindowChange {
-                cols: 120,
-                rows: 40,
-            },
-            Frame::Signal("TERM".to_string()),
-            Frame::Eof,
-            Frame::ExitStatus(-1),
-            Frame::ExitStatus(0),
-        ];
-        for frame in cases {
-            assert_eq!(
-                Frame::decode(&frame.encode()),
-                Some(frame.clone()),
-                "{frame:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_unknown_tag_is_rejected() {
-        assert_eq!(Frame::decode(&[99, 1, 2, 3]), None);
-        assert_eq!(Frame::decode(&[]), None);
-    }
-
-    #[test]
-    fn the_header_round_trips_as_json() {
+    fn headers_and_frames_round_trip_and_unknown_tags_are_refused() {
         for kind in [
             ChannelKind::Pty {
-                term: "xterm-256color".to_string(),
+                term: "xterm".to_string(),
                 cols: 80,
                 rows: 24,
                 argv: vec![],
@@ -268,15 +156,29 @@ mod tests {
         ] {
             assert_eq!(ChannelKind::parse(&kind.header()).expect("parse"), kind);
         }
+        for frame in [
+            Frame::Data(b"hello".to_vec()),
+            Frame::Stderr(b"oops".to_vec()),
+            Frame::WindowChange {
+                cols: 120,
+                rows: 40,
+            },
+            Frame::Signal("TERM".to_string()),
+            Frame::Eof,
+            Frame::ExitStatus(-1),
+        ] {
+            assert_eq!(Frame::decode(&frame.encode()), Some(frame));
+        }
+        assert_eq!(Frame::decode(&[99, 1, 2, 3]), None);
+        assert_eq!(Frame::decode(&[]), None);
+        assert_eq!(Frame::decode(&[5, 0]), None, "a short exit status");
     }
 
     #[test]
-    fn framing_round_trips_and_caps_before_allocating() {
+    fn framing_round_trips_and_refuses_a_body_over_the_cap() {
         let mut wire = Vec::new();
         send_frame(&mut wire, b"payload").expect("send");
-        let mut reader = &wire[..];
-        assert_eq!(recv_frame(&mut reader, 1024).expect("recv"), b"payload");
-        let mut reader = &wire[..];
-        assert!(recv_frame(&mut reader, 3).is_err(), "cap refused");
+        assert_eq!(recv_frame(&mut &wire[..], 1024).expect("recv"), b"payload");
+        assert!(recv_frame(&mut &wire[..], 3).is_err());
     }
 }

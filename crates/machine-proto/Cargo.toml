@@ -1,6 +1,6 @@
 [package]
 name = "machine-proto"
-description = "The machine guest-agent channel protocol (machine spec §5.1): the one definition of the channel kinds, frame grammar, and caps shared by the front door, the machine's workspace-sync driver, and guest/machine-agent (a path dependency)."
+description = "The machine guest-agent wire protocol (machine spec §3.3), shared by the front door, the workspace sync, and guest/machine-agent."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

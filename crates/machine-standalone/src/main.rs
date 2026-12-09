@@ -1,50 +1,30 @@
-//! A standalone multi-process deployment of persistent machines: lightweight
-//! VMs you address by name, reach over SSH, and cannot lose. The runnable
-//! walkthrough is `./demo-machine.sh` at the repository root; this binary is
-//! what it drives.
+//! A standalone deployment of persistent machines (`docs/machine-spec.md`):
+//! lightweight VMs addressed by name and reached over SSH. `./demo-machine.sh`
+//! drives it.
 //!
-//! ```text
-//! machine-standalone node   --id 1 --machine firecracker --fc-kernel … \
-//!                           --door 2222=dev-box --admin 127.0.0.1:7701
-//! machine-standalone create dev-box --admin 127.0.0.1:7701 --base-image … \
-//!                           --key ~/.ssh/id_ed25519.pub
-//! machine-standalone status dev-box --admin 127.0.0.1:7701
-//! machine-standalone key    dev-box --admin 127.0.0.1:7701 --add ~/.ssh/other.pub
-//! machine-standalone egress dev-box --admin 127.0.0.1:7701 --allow 93.184.216.0/24
-//! ```
-//!
-//! `node` hosts machine entities on a TCP cluster and opens SSH front doors;
-//! `--help` lists every flag. The rest are one-shot commands issued through a
-//! node's admin socket (see [`admin`] for why they are not cluster members
-//! themselves); each becomes an ordinary journaled entity command, because
-//! provisioning and access policy *are* journal events (machine §4), not an
-//! administrative side channel.
-//!
-//! The deployment supplies every plug point the machine crates leave open:
-//! the runtime binding (`--machine firecracker|docker|fake` picks the
-//! `machine_host::MachineHost` behind the hosted binding, or the fake), the
-//! front door's two halves ([`authority`] answers `MachineAuthority` with the
-//! machine entity's commands on its leader and refuses machines this node does
-//! not lead; [`backend`] answers `ChannelBackend` from the node's own guests),
-//! and the node's `EgressConfig` from the `--egress-*` flags (feature `net`).
-//! [`node`] wires them into one cluster member with an in-process door.
-//!
-//! Specified by `docs/machine-spec.md`.
+//! `node` is a cluster member that hosts machines and their SSH front doors
+//! ([`node`], [`door`]). The other subcommands are one-shot: each sends one
+//! entity command through a node's admin socket ([`admin`]).
 
 mod admin;
-mod authority;
-mod backend;
+mod door;
 mod node;
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
+use machine_entity::AddKey;
 use machine_entity::EgressConfig;
 use machine_entity::EgressPolicy;
 use machine_entity::MachineError;
+use machine_entity::Provision;
+use machine_entity::RevokeKey;
+use machine_entity::SetEgress;
 
 use crate::admin::AdminReply;
 use crate::admin::AdminRequest;
+use crate::admin::Command;
 use crate::node::MachineKind;
 use crate::node::NodeOptions;
 
@@ -68,10 +48,10 @@ machine-standalone: persistent lightweight VMs as entities (machine spec)
 Every client subcommand takes one or more --admin ADDR (a node's admin socket);
 they are tried in turn, so a command still works after one node is killed.
 
-Egress (the `net` feature; Linux with CAP_NET_ADMIN; firecracker only) NATs
-each machine's tap out IFACE, giving each running machine one /30 of the pool;
---cluster-cidr adds the cluster's own ranges to what a guest may never reach.
-A machine's `egress` policy takes effect at its next boot.
+Egress (Linux with CAP_NET_ADMIN; firecracker only) NATs each machine's tap out
+IFACE, giving each running machine one /30 of the pool; --cluster-cidr adds the
+cluster's own ranges to what a guest may never reach. A machine's `egress`
+policy takes effect at its next boot.
 ";
 
 #[tokio::main]
@@ -143,19 +123,12 @@ async fn run_node(args: &[String]) -> Result<(), String> {
         }
     }
     opts.egress = egress_config(egress_uplink, egress_pool, cluster_cidrs)?;
-    #[cfg(not(feature = "net"))]
-    if opts.egress.is_some() {
-        return Err(
-            "--egress-uplink needs the `net` feature; this binary was built without it".to_string(),
-        );
-    }
     node::run(opts).await
 }
 
-/// The node's egress configuration (machine §5.2) from its three flags, or
-/// `None` when egress is off. An uplink turns it on and needs a pool beside it:
-/// nodes sharing a host must not carve guest addresses from one pool, so there
-/// is no default.
+/// The node's egress configuration from its three flags; `None` without
+/// them. The pool has no default, because nodes sharing a host must not share
+/// one.
 fn egress_config(
     uplink: Option<String>,
     pool: Option<String>,
@@ -172,8 +145,7 @@ fn egress_config(
             );
         }
     };
-    // Both are written into the nftables ruleset verbatim, so only an interface
-    // name and IPv4 ranges get that far.
+    // All three are written into the nftables ruleset verbatim.
     let is_name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     if uplink.is_empty() || uplink.len() > 15 || !uplink.chars().all(is_name_char) {
         return Err(format!("--egress-uplink `{uplink}`: not an interface name"));
@@ -182,8 +154,6 @@ fn egress_config(
         ipv4_cidr("--cluster-cidr", cidr)?;
     }
     let (base, prefix) = ipv4_cidr("--egress-pool", &pool)?;
-    // A running machine takes one /30: network, tap (its gateway), guest,
-    // broadcast.
     if prefix > 30 {
         return Err(format!(
             "--egress-pool `{pool}`: narrower than the /30 one machine takes"
@@ -213,12 +183,34 @@ fn ipv4_cidr(flag: &str, value: &str) -> Result<(Ipv4Addr, u8), String> {
     Ok((addr, prefix))
 }
 
-/// A client subcommand's parsed arguments: the machine it names, the admin
-/// sockets to try, and the subcommand's own flags left untouched.
+/// A one-shot subcommand's arguments: its machine, the admin sockets to try,
+/// and its own flags.
 struct Common {
     machine: String,
     admin: Vec<String>,
     rest: Vec<(String, String)>,
+}
+
+impl Common {
+    /// Send `command` to the machine. `what` names it in an error.
+    async fn call(&self, what: &str, command: Command) -> Result<AdminReply, String> {
+        let request = AdminRequest {
+            machine: self.machine.clone(),
+            command,
+        };
+        let reply = admin::call(&self.admin, request).await;
+        reply.map_err(|e| format!("{what} {}: {e}", self.machine))
+    }
+
+    /// The error for a reply that is not what `what` hoped for.
+    fn failed(&self, what: &str, reply: AdminReply) -> String {
+        let why = match reply {
+            AdminReply::Refused(reason) => format!("refused: {reason}"),
+            AdminReply::Unavailable(why) => why,
+            AdminReply::Done | AdminReply::Status(_) => "unexpected reply".to_string(),
+        };
+        format!("{what} {}: {why}", self.machine)
+    }
 }
 
 fn common(args: &[String]) -> Result<Common, String> {
@@ -284,41 +276,35 @@ async fn run_create(args: &[String]) -> Result<(), String> {
                 .to_string(),
         );
     }
-    // Absolute, because the path is opened by whichever node leads the machine:
-    // every node must see the base image at the same place.
+    // Absolute, because the machine's leader opens it, whichever node that is.
     let base_image = std::path::Path::new(&base_image)
         .canonicalize()
         .map_err(|e| format!("--base-image {base_image}: {e}"))?
         .to_string_lossy()
         .into_owned();
-    let reply = admin::call(
-        &common.admin,
-        AdminRequest::Provision {
-            machine: common.machine.clone(),
-            owner,
-            base_image,
-            vcpus,
-            mem_mib,
-            checkpoint_secs,
-            lease_secs,
-            authorized_keys,
-        },
-    )
-    .await
-    .map_err(|e| format!("provision {}: {e}", common.machine))?;
-    match reply {
+    let provision = Provision {
+        owner,
+        base_image,
+        vcpus,
+        mem_mib,
+        checkpoint: Duration::from_secs(checkpoint_secs),
+        lease: Duration::from_secs(lease_secs),
+        authorized_keys,
+    };
+    match common
+        .call("provision", Command::Provision(provision))
+        .await?
+    {
         AdminReply::Done => println!("machine `{}` provisioned", common.machine),
-        // A machine is a durable, named thing (machine §2): asking for one that
-        // exists is asking for the one that exists. Reported rather than failed,
-        // so a re-run of a demo, or a retried command whose first landing was
-        // lost, is a no-op instead of an error.
+        // Not an error: a rerun, or a retry whose first attempt landed, asks
+        // for the machine that exists.
         AdminReply::Refused(MachineError::AlreadyProvisioned) => {
             println!(
                 "machine `{}` already exists, leaving it as it is",
                 common.machine
             );
         }
-        other => return Err(format!("provision {}: {}", common.machine, describe(other))),
+        other => return Err(common.failed("provision", other)),
     }
     Ok(())
 }
@@ -328,16 +314,9 @@ async fn run_status(args: &[String]) -> Result<(), String> {
     if let Some((flag, _)) = common.rest.first() {
         return Err(format!("status: unknown flag `{flag}`"));
     }
-    let reply = admin::call(
-        &common.admin,
-        AdminRequest::Status {
-            machine: common.machine.clone(),
-        },
-    )
-    .await
-    .map_err(|e| format!("status {}: {e}", common.machine))?;
-    let AdminReply::Status(status) = reply else {
-        return Err(format!("status {}: {}", common.machine, describe(reply)));
+    let status = match common.call("status", Command::Status).await? {
+        AdminReply::Status(status) => status,
+        other => return Err(common.failed("status", other)),
     };
     println!("machine        {}", common.machine);
     println!("provisioned    {}", status.provisioned);
@@ -345,15 +324,8 @@ async fn run_status(args: &[String]) -> Result<(), String> {
     println!("egress         {:?}", status.egress);
     println!("running        {}", status.running);
     println!("image bytes    {}", status.image_bytes);
-    println!(
-        "image digest   {}",
-        status
-            .image_digest
-            .map(|d| d.to_string())
-            .unwrap_or_else(|| "-".to_string())
-    );
-    // The capture cadence is the durability grain (machine §6, M3): the last
-    // capture is the point a crash rewinds to.
+    let digest = status.image_digest.map(|digest| digest.to_string());
+    println!("image digest   {}", digest.as_deref().unwrap_or("-"));
     println!("captures       {}", status.captures);
     println!(
         "ws captures    {} ({} skipped)",
@@ -373,35 +345,23 @@ async fn run_key(args: &[String]) -> Result<(), String> {
     let common = common(args)?;
     let mut changed = 0;
     for (flag, value) in &common.rest {
-        let (request, done) = match flag.as_str() {
+        let (command, done) = match flag.as_str() {
             "--add" => {
                 let (fingerprint, key) = read_public_key(value)?;
                 let done = format!("authorized {fingerprint}");
-                (
-                    AdminRequest::AddKey {
-                        machine: common.machine.clone(),
-                        fingerprint,
-                        key,
-                    },
-                    done,
-                )
+                (Command::AddKey(AddKey { fingerprint, key }), done)
             }
-            "--revoke" => (
-                AdminRequest::RevokeKey {
-                    machine: common.machine.clone(),
-                    fingerprint: value.clone(),
-                },
-                // A revoked key stops authorizing the *next* attach; it does
-                // not tear down a live connection (machine §4).
-                format!("revoked {value} (live connections are unaffected)"),
-            ),
+            "--revoke" => {
+                let fingerprint = value.clone();
+                let done = format!("revoked {value} (live connections are unaffected)");
+                (Command::RevokeKey(RevokeKey { fingerprint }), done)
+            }
             other => return Err(format!("key: unknown flag `{other}`")),
         };
-        match admin::call(&common.admin, request).await? {
-            AdminReply::Done => {}
-            other => return Err(format!("key {}: {}", common.machine, describe(other))),
+        match common.call("key", command).await? {
+            AdminReply::Done => println!("{done}"),
+            other => return Err(common.failed("key", other)),
         }
-        println!("{done}");
         changed += 1;
     }
     if changed == 0 {
@@ -440,38 +400,21 @@ async fn run_egress(args: &[String]) -> Result<(), String> {
         }
     };
     let shown = format!("{policy:?}");
-    let reply = admin::call(
-        &common.admin,
-        AdminRequest::SetEgress {
-            machine: common.machine.clone(),
-            policy,
-        },
-    )
-    .await
-    .map_err(|e| format!("egress {}: {e}", common.machine))?;
-    match reply {
-        // Journaled now, realized when the machine next boots (machine §4).
+    match common
+        .call("egress", Command::SetEgress(SetEgress { policy }))
+        .await?
+    {
         AdminReply::Done => println!(
             "machine `{}` egress set to {shown}, effective from its next boot",
             common.machine
         ),
-        other => return Err(format!("egress {}: {}", common.machine, describe(other))),
+        other => return Err(common.failed("egress", other)),
     }
     Ok(())
 }
 
-fn describe(reply: AdminReply) -> String {
-    match reply {
-        AdminReply::Refused(reason) => format!("refused: {reason}"),
-        AdminReply::Unavailable(why) => why,
-        AdminReply::Done => "unexpected reply: done".to_string(),
-        AdminReply::Status(_) => "unexpected reply: status".to_string(),
-    }
-}
-
-/// Read an OpenSSH public key file into the `(fingerprint, key line)` pair the
-/// machine journals (machine §4). Parsed here so a malformed key fails at the
-/// CLI rather than silently authorizing nobody.
+/// An OpenSSH public key file's fingerprint and key line. Parsed here, so a
+/// malformed key fails now and does not authorize nobody.
 fn read_public_key(path: &str) -> Result<(String, String), String> {
     let line = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
     let line = line.trim().to_string();

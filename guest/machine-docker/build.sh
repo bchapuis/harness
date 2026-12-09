@@ -1,9 +1,8 @@
 #!/bin/sh
-# Build the container mechanism's runner image (machine spec §2.1). Docker is the
-# only requirement: the image carries no repository artifact, because the guest
-# agent ships inside the machine's own rootfs (guest/machine-rootfs/build.sh).
+# Build the container mechanism's runner image (machine §3.2). It needs only
+# docker: the guest agent ships in the machine's own rootfs
+# (guest/machine-rootfs/build.sh), not in this image.
 #
-# Knobs (env):
 #   MACHINE_RUNNER_IMAGE  tag to build (default harness-machine-runner:1)
 set -eu
 cd "$(dirname "$0")"

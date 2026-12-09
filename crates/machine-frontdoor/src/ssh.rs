@@ -1,21 +1,6 @@
-//! The SSH server: a `russh` handler that terminates SSH against the
-//! machine's journaled policy and bridges each channel to the guest agent
-//! (machine §5.1).
-//!
-//! Authentication is publickey-only, checked at [`Handler::auth_publickey`]
-//! against [`MachineAuthority::authorizes`] (M4). The attachment it journals
-//! names the authenticating key, not the client's word ([`principal`]). Two
-//! refusals stay distinguishable to the client: a key the policy does not
-//! authorize is an ordinary `publickey` failure, while a refusal by
-//! [`MachineAuthority::attach`] (this node does not lead the machine, the
-//! machine is unreachable) also disconnects with the authority's reason, so
-//! an authorized user is told where to go rather than "permission denied".
-//!
-//! A channel becomes live on its `exec`/`shell`/`subsystem` request: the
-//! handler opens a [`ChannelBackend`] stream, spawns a guest→host reader and a
-//! host→guest writer, and thereafter forwards
-//! `data`/`eof`/`window-change`/`signal` callbacks as
-//! [`proto`](machine_proto) frames. The guest's exit status closes the channel.
+//! The `russh` handler behind [`serve_connection`]: public-key
+//! authentication against the authority, then one reader and one writer task
+//! per channel, translating SSH callbacks to `machine_proto` frames and back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,9 +30,8 @@ use crate::ChannelKind;
 use crate::FrontDoorError;
 use crate::MachineAuthority;
 
-/// Terminate SSH on `stream` for `machine`, bridging channels to its guest
-/// agent (machine §5.1). Presents the machine's journaled host key at KEX and
-/// runs to connection close.
+/// Serve one SSH connection to `machine` on `stream`, to its close, and
+/// journal the detach on the way out.
 pub async fn serve_connection<A, B, S>(
     stream: S,
     machine: EntityName,
@@ -67,13 +51,10 @@ where
         keys: vec![host_key],
         ..Config::default()
     });
-    // The attachment id is shared with the handler so the entrypoint can
-    // journal the detach after the connection closes (the handler is consumed
-    // by `run_stream`, machine §5.1).
-    let attachment: Arc<std::sync::Mutex<Option<u64>>> = Arc::new(std::sync::Mutex::new(None));
-    // The session handle exists only once `run_stream` returns, after the
-    // handler has moved into the session, so it reaches the handler through a
-    // `oneshot` the handler awaits only when it has a refusal to deliver.
+    // `run_stream` consumes the handler, so the attachment id comes back
+    // through a shared slot, and the session's handle, which exists only
+    // once `run_stream` returns, goes in through a `oneshot`.
+    let attachment: Arc<std::sync::Mutex<Option<u64>>> = Arc::default();
     let (session_tx, session_rx) = oneshot::channel();
     let handler = FrontDoorHandler {
         machine: machine.clone(),
@@ -90,9 +71,7 @@ where
         .map_err(|e| FrontDoorError(format!("ssh handshake: {e}")))?;
     let _ = session_tx.send(session.handle());
     let outcome = session.await;
-    // The connection closed (cleanly or with an error): journal the detach.
-    // Take the id out from under the lock before awaiting, so no guard spans
-    // the await (the future must stay `Send`).
+    // Copied out first: a lock guard may not span the await.
     let id = *attachment.lock().expect("attachment lock");
     if let Some(id) = id {
         authority.detach(&machine, id).await;
@@ -101,19 +80,8 @@ where
     Ok(())
 }
 
-/// The pending pseudo-terminal parameters a `pty-req` sets before the
-/// `shell`/`exec` that consumes them.
-struct PtyParams {
-    term: String,
-    cols: u16,
-    rows: u16,
-}
-
-/// The principal an attachment journals for a connection authenticated by
-/// `key` (M4): the key's SHA-256 fingerprint, the form the machine's
-/// authorized-key set is keyed by, so the journal joins each attachment to the
-/// key that made it. The SSH user name is the client's own assertion and rides
-/// beside it, in parentheses, for the operator reading the journal; it never
+/// The principal journaled for a connection (M4): the authenticating key's
+/// SHA-256 fingerprint, then the user name in parentheses. The name never
 /// stands alone, because the client chooses it freely.
 fn principal(user: &str, key: &PublicKey) -> String {
     let fingerprint = key.fingerprint(HashAlg::Sha256);
@@ -129,19 +97,18 @@ struct FrontDoorHandler<A, B> {
     authority: Arc<A>,
     backend: Arc<B>,
     attachment: Arc<std::sync::Mutex<Option<u64>>>,
-    /// The connection's session handle, delivered once `run_stream` returns;
-    /// taken by the first refusal that disconnects with a reason.
+    /// The session's handle, taken by a refused attach to disconnect.
     session: Option<oneshot::Receiver<russh::server::Handle>>,
-    pty: Option<PtyParams>,
-    /// `env` requests accepted so far, consumed by the `exec` that follows.
+    /// A `pty-req`'s terminal, columns, and rows, for the request after it.
+    pty: Option<(String, u16, u16)>,
+    /// The `env` requests so far, for the `exec` after them.
     env: Vec<(String, String)>,
-    /// One host→guest frame queue per live channel.
+    /// Each live channel's queue of frames for the guest.
     channels: HashMap<ChannelId, mpsc::Sender<Frame>>,
 }
 
 impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
-    /// Open a backend channel of `kind`, wire it to `channel`, and remember
-    /// its frame queue. Shared by exec/shell/subsystem.
+    /// Open a backend channel of `kind` and bridge `channel` to it.
     async fn start_channel(
         &mut self,
         channel: ChannelId,
@@ -154,8 +121,6 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
             })?;
         let (mut reader, mut writer) = tokio::io::split(stream);
 
-        // host→guest: drain the frame queue to the backend. The `mpsc` receiver
-        // is the sole writer, so the write half needs no lock.
         let (tx, mut rx) = mpsc::channel::<Frame>(256);
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
@@ -165,19 +130,15 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
             }
         });
 
-        // guest→host: relay frames to the SSH channel via the session handle.
         let handle = session.handle();
         tokio::spawn(async move {
             loop {
                 let body = match recv_frame(&mut reader, MAX_FRAME).await {
                     Ok(body) => body,
                     Err(_) => {
-                        // The guest end went away without reporting an exit:
-                        // a killed guest, a crashed agent, a severed vsock. The
-                        // client is waiting on `exit-status` and would hang
-                        // until some unrelated timeout, so say what happened:
-                        // 255 is what SSH itself reports for a connection that
-                        // failed rather than a command that ran.
+                        // The guest went away without an exit status, and
+                        // the client is waiting for one: 255 is what SSH
+                        // reports for a connection that failed.
                         let _ = handle.exit_status_request(channel, 255).await;
                         let _ = handle.close(channel).await;
                         break;
@@ -210,15 +171,14 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
         Ok(())
     }
 
-    /// The [`ChannelKind`] a `shell`/`exec` request opens: a PTY when one was
-    /// requested (consuming the pending params), otherwise piped stdio with
-    /// the accepted `env` requests.
+    /// What a `shell` or `exec` request opens: a terminal if one was
+    /// requested, piped stdio otherwise.
     fn channel_kind(&mut self, argv: Vec<String>) -> ChannelKind {
         match self.pty.take() {
-            Some(p) => ChannelKind::Pty {
-                term: p.term,
-                cols: p.cols,
-                rows: p.rows,
+            Some((term, cols, rows)) => ChannelKind::Pty {
+                term,
+                cols,
+                rows,
                 argv,
             },
             None => ChannelKind::Exec {
@@ -243,9 +203,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         user: &str,
         public_key: &PublicKey,
     ) -> Result<Auth, Self::Error> {
-        // Possession is proven by `russh` (the signature); the front door
-        // checks *membership* against the machine's journaled set (M4). No
-        // key material enters the guest.
+        // `russh` has verified the signature; this checks membership (M4).
         if !self.authority.authorizes(&self.machine, public_key).await {
             return Ok(Auth::reject());
         }
@@ -256,10 +214,9 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
                 Ok(Auth::Accept)
             }
             Err(refusal) => {
-                // The key is authorized, so a bare rejection would tell its
-                // holder the wrong thing. Disconnect with the authority's
-                // reason after the rejection goes out. Spawned, because the
-                // session delivers the disconnect from the same loop that is
+                // The key is authorized, so a bare rejection would mislead:
+                // disconnect with the authority's reason. Spawned, because
+                // the session sends the disconnect from the loop that is
                 // awaiting this callback.
                 if let Some(session) = self.session.take() {
                     tokio::spawn(async move {
@@ -300,11 +257,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.pty = Some(PtyParams {
-            term: term.to_string(),
-            cols: col_width as u16,
-            rows: row_height as u16,
-        });
+        self.pty = Some((term.to_string(), col_width as u16, row_height as u16));
         let _ = session.channel_success(channel);
         Ok(())
     }
@@ -316,8 +269,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         variable_value: &str,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        // Accepted unfiltered: the key holder already has arbitrary exec on
-        // this machine, so an environment variable grants nothing it lacks.
+        // Unfiltered: the key's holder can already run anything here.
         self.env
             .push((variable_name.to_string(), variable_value.to_string()));
         let _ = session.channel_success(channel);
@@ -393,8 +345,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         channel: ChannelId,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        // The client closed stdin: forward it so the guest closes the child's
-        // stdin pipe; `echo x | ssh m wc -c` cannot finish without this.
+        // Without it `echo x | ssh m wc -c` never finishes.
         self.push(channel, Frame::Eof).await;
         Ok(())
     }

@@ -1,29 +1,13 @@
-//! The machine-readable M-catalogue, M1–M6 (machine spec §9).
-//!
-//! The machine's analogue of the core, utilities, agent, sandbox, and entity
-//! catalogues: one table linking each invariant to the code that verifies it,
-//! guarded by the drift test in `conformance_catalogue.rs`. `invariant: n` reads
-//! as "Mn".
-//!
-//! The machine's verification is spread across three sites in two crates: the
-//! entity's own suites here, the SSH front door's in `machine-frontdoor`, and the
-//! egress rule generator's unit tests in this crate's `src/net.rs`, so each entry
-//! names test functions, and the drift test resolves a name to its file by
-//! searching for the function's definition across `machine-entity`,
-//! `machine-frontdoor`, and `machine-host`. Without that, M4 and M6 would have to
-//! be recorded as prose.
+//! The machine's invariant catalogue, M1 to M6 (machine spec §9): each
+//! invariant, and the tests that verify it. `conformance_catalogue.rs` holds
+//! it equal to the spec's table and its test names to real functions.
 
 #![allow(dead_code)]
 
 use actor_simulation::CatalogueEntry;
 use actor_simulation::Verify;
 
-/// The machine invariant catalogue, M1–M6 (machine spec §9).
-pub fn m_catalogue() -> &'static [CatalogueEntry] {
-    M_CATALOGUE
-}
-
-const M_CATALOGUE: &[CatalogueEntry] = &[
+pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
         spec: "machine §6, §7; storage §6, facets §5.4",
@@ -54,7 +38,7 @@ const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 4,
         spec: "machine §5.1",
-        property: "Authenticated, attributable, isolated ingress: a session is bridged only on possession of a key the machine's journaled policy authorizes; each attachment and detachment is journaled with its principal; a bridged session reaches only its own machine's guest, by construction rather than by a test of its own",
+        property: "Authenticated, attributable, isolated ingress: a session is bridged only on possession of a key the machine's journaled policy authorizes; each attachment and detachment is journaled with its principal; a bridged session reaches only its own machine's guest",
         verify: &[Verify::TestFn(
             "an_authorized_key_attaches_and_bridges_an_exec_channel, \
              an_unauthorized_key_is_rejected, \

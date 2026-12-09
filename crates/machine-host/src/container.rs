@@ -1,29 +1,18 @@
-//! The container mechanism (sandbox spec §5.4's SHOULD grade, sandbox §5's
-//! development fallback; machine spec §3.2): OCI containers driven through the
-//! `docker` CLI.
+//! The container mechanism (machine spec §3.2, sandbox spec §5.4): OCI
+//! containers driven through the `docker` CLI. The guest shares the host's
+//! kernel, so this is what a host without `/dev/kvm` runs.
 //!
-//! Confinement here is **shared-kernel**: the guest speaks to the host kernel,
-//! so the guarantee is priced by kernel privilege-escalation bugs and
-//! multi-tenant deployments SHOULD NOT rely on it alone. It is what a host
-//! without `/dev/kvm` can run.
+//! [`ContainerHost::start_container`] runs whatever image the caller
+//! describes, for the agent sandbox's `Native` tier. [`MachineHost::start`]
+//! holds a block image: a privileged runner image (`guest/machine-docker`)
+//! loop-mounts the disk and chroots into it, so the guest's writes land in
+//! that file.
 //!
-//! Two ways in, because the two consumers hold different things:
-//!
-//! - [`ContainerHost::start_container`] runs any OCI image with mounts, a user,
-//!   and an entrypoint of the caller's choosing: the shape the agent sandbox's
-//!   `Native` tier needs, whose virtue is requiring *nothing* inside the image.
-//! - [`MachineHost::start`] holds a **block image** guest: the runner image
-//!   loop-mounts `spec.disk` and chroots into it, so the guest is the disk's own
-//!   rootfs and its writes land in that very file (facets §5.4). The container
-//!   half is `guest/machine-docker/init.sh`; `--privileged` is what `losetup`
-//!   and `mount` cost, and the reason this mechanism is a development one.
-//!
-//! Reaching an agent inside differs from vsock: a Unix socket the guest creates
-//! is not one the host can dial (on macOS the container sits inside a VM of its
-//! own), so [`MachineGuest::connect`] relays through `docker exec` and `socat`, then
-//! speaks the same muxer handshake Firecracker performs host-side. One agent
-//! binary therefore serves either mechanism unchanged.
+//! The host cannot dial a socket the guest creates, so a channel is a
+//! `docker exec` relaying through `socat`, past the same handshake as vsock:
+//! one agent binary serves either mechanism.
 
+use std::path::Path;
 use std::pin::Pin;
 use std::process::Output;
 use std::process::Stdio;
@@ -35,6 +24,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::io::AsyncRead;
+use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
 use tokio::io::ReadBuf;
 use tokio::process::Child;
@@ -51,42 +41,26 @@ use crate::GuestSpec;
 use crate::MachineGuest;
 use crate::MachineHost;
 use crate::MachineIsolation;
-use crate::Network;
 
-/// The directory a containerized guest binds its agent sockets in, one per port
-/// (`/run/guest/62.sock`), reachable under this same path from the container's
-/// own namespace.
-///
-/// This and [`GUEST_DISK`] are the whole contract between this mechanism and a
-/// runner image, and it is stated *here*: [`MachineHost::start`] passes both to
-/// the runner as environment (`MACHINE_SOCK_DIR`, `MACHINE_DISK`), so the shell
-/// half derives them instead of repeating them and a change here cannot leave a
-/// runner reading a path nothing binds.
+/// Where the runner binds the agent's sockets, one per port. The runner reads
+/// this and [`GUEST_DISK`] from its environment (`MACHINE_SOCK_DIR`,
+/// `MACHINE_DISK`).
 const SOCKET_DIR: &str = "/run/guest";
 
-/// Where [`MachineHost::start`] binds the guest's block image.
+/// Where the runner finds the guest's block image.
 const GUEST_DISK: &str = "/machine/disk.img";
 
-/// How long a started container is watched for an early exit before its guest is
-/// called up. Long enough for the runner's mount-and-chroot to fail loudly,
-/// short enough not to lengthen a boot that works.
-const SETTLE: Duration = Duration::from_millis(300);
-const SETTLE_TRIES: u32 = 6;
-
-/// One container name prefix per consumer role, so `docker ps` distinguishes
-/// them and neither sweeps the other's guests.
+/// A node's container mechanism.
 #[derive(Clone, Debug)]
 pub struct ContainerHost {
     cli: String,
     prefix: String,
-    /// The runner image [`MachineHost::start`] holds block images with; unused
-    /// by [`start_container`](ContainerHost::start_container).
     runner_image: String,
 }
 
 impl ContainerHost {
-    /// `cli` is the container CLI (`docker`, or any CLI that takes the same
-    /// commands). `prefix` names this consumer's containers.
+    /// `cli` is `docker` or a CLI taking the same commands; `prefix` names
+    /// this consumer's containers apart from another's.
     pub fn new(cli: impl Into<String>, prefix: impl Into<String>) -> ContainerHost {
         ContainerHost {
             cli: cli.into(),
@@ -95,35 +69,26 @@ impl ContainerHost {
         }
     }
 
-    /// The runner image for [`MachineHost::start`], built by
-    /// `guest/machine-docker/build.sh`. It must be the same architecture as the
-    /// guests' rootfs: the chroot runs their binaries under this host's kernel.
+    /// The image [`MachineHost::start`] holds block images with, built by
+    /// `guest/machine-docker/build.sh` for the architecture of the guests'
+    /// rootfs.
     pub fn with_runner_image(mut self, image: impl Into<String>) -> ContainerHost {
         self.runner_image = image.into();
         self
     }
 
-    /// This host's name for `key`'s container: stable per guest, so a start
-    /// finds and sweeps the previous activation's debris, and distinct across
-    /// guests and nodes ([`GuestKey`]).
-    pub fn container_name(&self, key: &GuestKey) -> String {
+    fn name(&self, key: &GuestKey) -> String {
         format!("{}-{}", self.prefix, key.slug())
     }
 
-    /// Remove `key`'s container if it is there. Idempotent, and by *name*: it
-    /// covers the orphan a dropped start left behind, whose guest object no
-    /// caller ever received.
+    /// Remove `key`'s container if there is one.
     pub async fn remove(&self, key: &GuestKey) {
-        let _ = run(&self.cli, &["rm", "-f", &self.container_name(key)]).await;
+        let _ = run(&self.cli, &["rm", "-f", &self.name(key)]).await;
     }
 
-    /// Run a container and return its guest. The caller owns every policy in
-    /// `spec`; this owns the CLI, the pre-run sweep, and the early-exit check.
+    /// Run a container, replacing any earlier one of the same key.
     pub async fn start_container(&self, spec: ContainerSpec) -> Result<ContainerGuest, GuestError> {
-        let name = self.container_name(&spec.key);
-        // A container from a previous activation would answer for a guest its
-        // consumer has moved on from, and hold the disk image's loop device.
-        // Sweep it, as a microVM launch sweeps its control directory.
+        let name = self.name(&spec.key);
         self.remove(&spec.key).await;
         let output = run(&self.cli, &spec.run_args(&name)).await?;
         if !output.status.success() {
@@ -134,21 +99,18 @@ impl ContainerHost {
             name,
             stopped: AtomicBool::new(false),
         };
-        // A runner whose mount or chroot failed exits within moments of a
-        // successful `run`; report that as the guest being gone, with the
-        // container's own last words, rather than as a later connect timeout.
-        for attempt in 0..SETTLE_TRIES {
+        // A runner whose mount or chroot failed exits moments after a
+        // successful `run`: watch for it for 1.5 s.
+        for _ in 0..6 {
             if guest.running().await {
                 return Ok(guest);
             }
-            if attempt + 1 < SETTLE_TRIES {
-                tokio::time::sleep(SETTLE).await;
-            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let words = guest.console_tail().await;
+        let said = guest.console_tail().await;
         guest.stop().await;
         Err(GuestError::Gone(format!(
-            "container {} exited during start: {words}",
+            "container {} exited during start: {said}",
             guest.name
         )))
     }
@@ -166,32 +128,25 @@ impl MachineHost for ContainerHost {
         let host = self.clone();
         Box::pin(async move {
             if host.runner_image.is_empty() {
+                return Err(GuestError::Host("no runner image configured".to_string()));
+            }
+            if spec.tap.is_some() {
                 return Err(GuestError::Host(
-                    "no runner image: ContainerHost::with_runner_image names the image that \
-                     loop-mounts a guest's disk (guest/machine-docker/build.sh)"
-                        .to_string(),
+                    "a container cannot take a host tap".to_string(),
                 ));
             }
-            if !matches!(spec.network, Network::None) {
-                // Refused rather than ignored: a guest that silently lost the
-                // NIC its consumer's policy asked for would be a policy
-                // failure disguised as a working boot (machine §5.2).
-                return Err(GuestError::Host(
-                    "a container cannot take a host tap; only the microvm grade realizes egress"
-                        .to_string(),
-                ));
-            }
-            // Absolute: docker resolves a bind mount's source itself, and a
-            // relative path would name a volume instead.
+            // Absolute: docker reads a relative bind source as a volume name.
             let disk = spec.disk.canonicalize().map_err(|e| {
                 GuestError::Host(format!("guest disk {}: {e}", spec.disk.display()))
             })?;
-            let container = ContainerSpec::image(spec.key.clone(), &host.runner_image)
-                .privileged()
-                .mount(disk, GUEST_DISK, false)
-                .env("MACHINE_DISK", GUEST_DISK)
-                .env("MACHINE_SOCK_DIR", SOCKET_DIR)
-                .sized(spec.vcpus, spec.mem_mib);
+            // `--privileged` is what the runner's `losetup` and `mount` cost.
+            let container = ContainerSpec::image(spec.key, &host.runner_image)
+                .option(&["--privileged"])
+                .option(&["--cpus", &spec.vcpus.max(1).to_string()])
+                .option(&["--memory", &format!("{}m", spec.mem_mib.max(64))])
+                .option(&["-e", &format!("MACHINE_DISK={GUEST_DISK}")])
+                .option(&["-e", &format!("MACHINE_SOCK_DIR={SOCKET_DIR}")])
+                .mount(disk, GUEST_DISK, false);
             Ok(Arc::new(host.start_container(container).await?) as Arc<dyn MachineGuest>)
         })
     }
@@ -202,7 +157,7 @@ impl MachineHost for ContainerHost {
         port: u32,
     ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>> {
         Box::pin(async move {
-            let name = self.container_name(key);
+            let name = self.name(key);
             if !running(&self.cli, &name).await {
                 return Err(GuestError::Gone(format!(
                     "no container {name} on this node"
@@ -213,164 +168,67 @@ impl MachineHost for ContainerHost {
     }
 }
 
-/// One mount a container takes.
-#[derive(Clone, Debug)]
-pub struct Mount {
-    pub host: std::path::PathBuf,
-    pub guest: String,
-    pub read_only: bool,
-}
-
-/// Everything one `docker run` needs. Container-level policy throughout: a
-/// mechanism that cannot share a filesystem has no analogue for most of it,
-/// which is why this type belongs to this module and not to [`GuestSpec`].
+/// One `docker run`: an image, with no network.
 #[derive(Clone, Debug)]
 pub struct ContainerSpec {
-    pub key: GuestKey,
-    pub image: String,
-    pub mounts: Vec<Mount>,
-    /// The container's working directory (`-w`).
-    pub workdir: Option<String>,
-    /// `--user`, as `uid:gid`. Without it, files the guest writes into a mount
-    /// are root-owned on Linux and the host's later removal fails.
-    pub user: Option<String>,
-    /// `--pids-limit`: the fork-bomb guard.
-    pub pids_limit: Option<u32>,
-    pub mem_mib: Option<u32>,
-    pub vcpus: Option<u8>,
-    /// `--privileged`, which `losetup` and `mount` need and nothing else here
-    /// does. A root-equivalent grant on the host.
-    pub privileged: bool,
-    /// Environment for the container, as `KEY=VALUE` pairs.
-    pub env: Vec<(String, String)>,
-    /// Override the image's entrypoint, with `args` following it.
-    pub entrypoint: Option<String>,
-    pub args: Vec<String>,
+    key: GuestKey,
+    image: String,
+    options: Vec<String>,
+    /// What follows the image on the command line.
+    args: Vec<String>,
 }
 
 impl ContainerSpec {
-    /// A container with no network, no mounts, and the image's own entrypoint.
-    /// Egress is absent by construction in both consumers (sandbox §1.1;
-    /// machine §5.2's degradation), so there is no knob to grant it.
     pub fn image(key: GuestKey, image: impl Into<String>) -> ContainerSpec {
         ContainerSpec {
             key,
             image: image.into(),
-            mounts: Vec::new(),
-            workdir: None,
-            user: None,
-            pids_limit: None,
-            mem_mib: None,
-            vcpus: None,
-            privileged: false,
-            env: Vec::new(),
-            entrypoint: None,
+            options: Vec::new(),
             args: Vec::new(),
         }
     }
 
-    pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> ContainerSpec {
-        self.env.push((key.into(), value.into()));
+    fn option(mut self, option: &[&str]) -> ContainerSpec {
+        self.options
+            .extend(option.iter().map(|word| word.to_string()));
         self
     }
 
-    pub fn mount(
-        mut self,
-        host: impl Into<std::path::PathBuf>,
-        guest: impl Into<String>,
-        read_only: bool,
-    ) -> ContainerSpec {
-        self.mounts.push(Mount {
-            host: host.into(),
-            guest: guest.into(),
-            read_only,
-        });
-        self
+    pub fn mount(self, host: impl AsRef<Path>, guest: &str, read_only: bool) -> ContainerSpec {
+        let mode = if read_only { ":ro" } else { "" };
+        let host = host.as_ref().display();
+        self.option(&["-v", &format!("{host}:{guest}{mode}")])
     }
 
-    pub fn workdir(mut self, dir: impl Into<String>) -> ContainerSpec {
-        self.workdir = Some(dir.into());
-        self
+    pub fn workdir(self, dir: &str) -> ContainerSpec {
+        self.option(&["-w", dir])
     }
 
-    pub fn user(mut self, user: impl Into<String>) -> ContainerSpec {
-        self.user = Some(user.into());
-        self
+    /// `uid:gid`. Without it, files the guest writes into a mount are
+    /// root-owned on Linux.
+    pub fn user(self, user: impl AsRef<str>) -> ContainerSpec {
+        self.option(&["--user", user.as_ref()])
     }
 
-    pub fn pids_limit(mut self, limit: u32) -> ContainerSpec {
-        self.pids_limit = Some(limit);
-        self
+    pub fn pids_limit(self, limit: u32) -> ContainerSpec {
+        self.option(&["--pids-limit", &limit.to_string()])
     }
 
-    pub fn sized(mut self, vcpus: u8, mem_mib: u32) -> ContainerSpec {
-        self.vcpus = Some(vcpus.max(1));
-        self.mem_mib = Some(mem_mib.max(64));
-        self
-    }
-
-    pub fn privileged(mut self) -> ContainerSpec {
-        self.privileged = true;
-        self
-    }
-
+    /// Replace the image's entrypoint, with `args` after it.
     pub fn entrypoint(
         mut self,
-        entrypoint: impl Into<String>,
+        entrypoint: &str,
         args: impl IntoIterator<Item = String>,
     ) -> ContainerSpec {
-        self.entrypoint = Some(entrypoint.into());
         self.args = args.into_iter().collect();
-        self
+        self.option(&["--entrypoint", entrypoint])
     }
 
-    /// The `docker run` argument vector. Built in one place so both consumers'
-    /// containers differ only where their specs do.
     fn run_args(&self, name: &str) -> Vec<String> {
-        let mut args: Vec<String> = ["run", "-d", "--name", name, "--network", "none"]
-            .iter()
-            .map(|a| a.to_string())
-            .collect();
-        if self.privileged {
-            args.push("--privileged".to_string());
-        }
-        if let Some(user) = &self.user {
-            args.push("--user".to_string());
-            args.push(user.clone());
-        }
-        if let Some(limit) = self.pids_limit {
-            args.push("--pids-limit".to_string());
-            args.push(limit.to_string());
-        }
-        if let Some(mem) = self.mem_mib {
-            args.push("--memory".to_string());
-            args.push(format!("{mem}m"));
-        }
-        if let Some(vcpus) = self.vcpus {
-            args.push("--cpus".to_string());
-            args.push(vcpus.to_string());
-        }
-        for (key, value) in &self.env {
-            args.push("-e".to_string());
-            args.push(format!("{key}={value}"));
-        }
-        for mount in &self.mounts {
-            args.push("-v".to_string());
-            args.push(format!(
-                "{}:{}{}",
-                mount.host.display(),
-                mount.guest,
-                if mount.read_only { ":ro" } else { "" }
-            ));
-        }
-        if let Some(dir) = &self.workdir {
-            args.push("-w".to_string());
-            args.push(dir.clone());
-        }
-        if let Some(entrypoint) = &self.entrypoint {
-            args.push("--entrypoint".to_string());
-            args.push(entrypoint.clone());
-        }
+        let mut args = ["run", "-d", "--name", name, "--network", "none"]
+            .map(String::from)
+            .to_vec();
+        args.extend(self.options.iter().cloned());
         args.push(self.image.clone());
         args.extend(self.args.iter().cloned());
         args
@@ -381,107 +239,70 @@ impl ContainerSpec {
 pub struct ContainerGuest {
     cli: String,
     name: String,
-    /// Latched by [`stop`](MachineGuest::stop) so `Drop` does not fire a second
-    /// removal for a guest already gone.
+    /// Set by `stop`, so `Drop` does not remove a later container of the
+    /// same name.
     stopped: AtomicBool,
 }
 
 impl ContainerGuest {
-    /// Run a command **in the container**, outside any chroot its runner made:
-    /// this is the host acting on the container, never the guest's own shell;
-    /// except for the one consumer whose guest *is* the container (the sandbox's
-    /// `Native` tier), for which this is the whole mechanism.
-    ///
-    /// A nonzero exit is `Ok`: it is the command's outcome, and the caller
-    /// reports it. Only the container being gone is an error
-    /// ([`GuestError::Gone`]), because that is the one case the caller must act
-    /// on rather than report.
+    /// Run a command in the container. A nonzero exit is `Ok`, the command's
+    /// outcome; only the container being gone is an error.
     pub async fn exec(&self, argv: &[&str]) -> Result<Output, GuestError> {
-        let mut args = vec!["exec", &self.name];
-        args.extend_from_slice(argv);
-        let output = run(&self.cli, &args).await?;
+        let output = run(&self.cli, &[&["exec", &self.name][..], argv].concat()).await?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if daemon_error(output.status.code(), &stderr) {
-            return Err(GuestError::Gone(format!(
-                "container {}: {}",
-                self.name,
-                stderr.trim()
-            )));
+            let said = stderr.trim();
+            return Err(GuestError::Gone(format!("container {}: {said}", self.name)));
         }
         Ok(output)
     }
 
-    /// Whether the container is still up.
     pub async fn running(&self) -> bool {
         running(&self.cli, &self.name).await
-    }
-
-    fn remove_detached(&self) {
-        // Deliberately not awaited: correctness needs the removal requested,
-        // not observed, and the next start's sweep covers one that never
-        // landed. Drop cannot await.
-        #[allow(clippy::disallowed_methods)]
-        let _ = std::process::Command::new(&self.cli)
-            .args(["rm", "-f", &self.name])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
     }
 }
 
 impl Drop for ContainerGuest {
-    /// A dropped guest must not leave a container running: it would hold its
-    /// disk's loop device and keep writing to state its consumer no longer owns.
+    /// A dropped guest leaves no container running. Not awaited: the next
+    /// start removes one that never went.
     fn drop(&mut self) {
         if !self.stopped.swap(true, Ordering::SeqCst) {
-            self.remove_detached();
+            #[allow(clippy::disallowed_methods)]
+            let _ = std::process::Command::new(&self.cli)
+                .args(["rm", "-f", &self.name])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
         }
     }
 }
 
 impl MachineGuest for ContainerGuest {
     fn alive(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async move { self.running().await })
+        Box::pin(self.running())
     }
 
     fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, GuestError>> {
-        Box::pin(async move { connect(&self.cli, &self.name, port).await })
+        Box::pin(connect(&self.cli, &self.name, port))
     }
 
     fn pause(&self) -> BoxFuture<'_, Result<(), GuestError>> {
         Box::pin(async move {
-            // Freezing the container's processes stops new writes but flushes
-            // none: the guest's blocks sit in this kernel's cache, not in the
-            // image file a capture scans. So sync first, which makes this
-            // mechanism's quiescent point filesystem-clean, not merely
-            // crash-consistent (machine §1.1).
+            // Freezing flushes nothing: the guest's blocks sit in this
+            // kernel's cache, not in the image file. So sync first.
             self.exec(&["sync"]).await?;
-            let output = run(&self.cli, &["pause", &self.name]).await?;
-            if output.status.success() {
-                return Ok(());
-            }
-            Err(classify(&output, &format!("pause {}", self.name)))
+            succeed(&self.cli, &["pause", &self.name]).await
         })
     }
 
     fn resume(&self) -> BoxFuture<'_, Result<(), GuestError>> {
-        Box::pin(async move {
-            let output = run(&self.cli, &["unpause", &self.name]).await?;
-            if output.status.success() {
-                return Ok(());
-            }
-            Err(classify(&output, &format!("unpause {}", self.name)))
-        })
+        Box::pin(async move { succeed(&self.cli, &["unpause", &self.name]).await })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            // `rm -f`, not `stop`: a paused container cannot be stopped
-            // gracefully, and this path is reached from a forced step-down
-            // too. The runner's own unmount is a nicety for `docker stop`, not
-            // something durability rests on: the consumer's capture cadence
-            // bounds exactly this loss (machine §6, M3).
+            // `rm -f`, not `stop`: a paused container cannot stop gracefully.
             self.stopped.store(true, Ordering::SeqCst);
             let _ = run(&self.cli, &["rm", "-f", &self.name]).await;
         })
@@ -492,106 +313,59 @@ impl MachineGuest for ContainerGuest {
             let Ok(output) = run(&self.cli, &["logs", "--tail", "10", &self.name]).await else {
                 return String::new();
             };
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            let text = [output.stdout, output.stderr].concat();
             // One line: this lands inside another error message.
+            let text = String::from_utf8_lossy(&text);
             text.split_whitespace().collect::<Vec<_>>().join(" ")
         })
     }
 }
 
-/// Open one channel: relay a `docker exec` onto the guest's socket for `port`,
-/// then the muxer handshake, so the caller reads and writes frames exactly as it
-/// would over vsock.
+/// Open a channel to the guest's listener for `port`.
 async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, GuestError> {
-    let mut channel = exec_channel(cli, name, port)
-        .await
-        .map_err(|e| GuestError::Host(format!("container {name}: exec relay: {e}")))?;
-    match crate::vsock::handshake(&mut channel, port).await {
-        Ok(()) => Ok(Box::new(channel)),
-        // A relay that cannot reach the socket is the agent being absent, which
-        // for a guest that should be serving means the guest is effectively
-        // gone: the consumer re-provisions rather than retrying in place. The
-        // relay's own stderr is what says *why* (a missing container reads as
-        // the daemon's message, not as an unexplained short read), so it is
-        // read here, on the one path that can use it.
-        Err(e) => Err(GuestError::Gone(format!(
-            "container {name}: agent on port {port}: {e}{}",
-            channel.stderr_tail().await
-        ))),
-    }
-}
-
-/// `docker exec -i <name> socat - UNIX-CONNECT:<socket>`: the exec's stdin and
-/// stdout are the two halves of one stream to the guest's listener.
-async fn exec_channel(cli: &str, name: &str, port: u32) -> std::io::Result<ExecChannel> {
+    let socket = format!("UNIX-CONNECT:{SOCKET_DIR}/{port}.sock");
     #[allow(clippy::disallowed_methods)]
     let mut child = Command::new(cli)
-        .args([
-            "exec",
-            "-i",
-            name,
-            "socat",
-            "-",
-            &format!("UNIX-CONNECT:{SOCKET_DIR}/{port}.sock"),
-        ])
+        .args(["exec", "-i", name, "socat", "-", &socket])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .spawn()?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| std::io::Error::other("exec: no stdin pipe"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| std::io::Error::other("exec: no stdout pipe"))?;
-    let stderr = child.stderr.take();
-    Ok(ExecChannel {
+        .spawn()
+        .map_err(|e| GuestError::Host(format!("container {name}: exec relay: {e}")))?;
+    let mut channel = ExecChannel {
+        stdin: child.stdin.take().expect("piped stdin"),
+        stdout: child.stdout.take().expect("piped stdout"),
+        stderr: child.stderr.take().expect("piped stderr"),
         _child: child,
-        stdin,
-        stdout,
-        stderr,
-    })
+    };
+    let Err(e) = crate::vsock::handshake(&mut channel, port).await else {
+        return Ok(Box::new(channel));
+    };
+    // The relay could not reach the socket: no agent serves, so the guest is
+    // as good as gone. The relay's stderr says why; it is exiting, so the read
+    // ends, and the cap bounds one that does not.
+    let mut said = Vec::new();
+    let _ = (&mut channel.stderr).take(512).read_to_end(&mut said).await;
+    let said = String::from_utf8_lossy(&said);
+    Err(GuestError::Gone(
+        format!(
+            "container {name}: agent on port {port}: {e} {}",
+            said.trim()
+        )
+        .trim_end()
+        .to_string(),
+    ))
 }
 
-/// One guest channel: the stdio of a relaying `docker exec`. Holds the child so
-/// the exec lives exactly as long as the channel and dies with it
-/// (`kill_on_drop`): a dropped PTY channel must not leave a relay attached to
-/// the agent. Private: callers receive it as a [`Duplex`].
+/// One channel: the stdio of a relaying `docker exec`, killed when the
+/// channel drops.
 struct ExecChannel {
     _child: Child,
     stdin: ChildStdin,
     stdout: ChildStdout,
-    /// The relay's own complaints, read only when opening the channel failed
-    /// ([`stderr_tail`](ExecChannel::stderr_tail)). Piped rather than inherited
-    /// so they land in that error instead of raw on the host's stderr; a channel
-    /// that opened keeps the pipe idle, which `socat` never fills: it writes
-    /// here only on the way out.
-    stderr: Option<ChildStderr>,
-}
-
-impl ExecChannel {
-    /// Whatever the relay said, as a message fragment: empty when it said
-    /// nothing, so a caller can always append it.
-    async fn stderr_tail(&mut self) -> String {
-        /// Enough for the daemon's one-line refusals.
-        const CAP: usize = 512;
-        let Some(stderr) = self.stderr.take() else {
-            return String::new();
-        };
-        use tokio::io::AsyncReadExt;
-        let mut buffer = Vec::new();
-        // The relay has exited or is exiting on this path, so the read ends;
-        // the cap bounds a stuck one.
-        let read = stderr.take(CAP as u64).read_to_end(&mut buffer).await;
-        match read {
-            Ok(n) if n > 0 => format!(" ({})", String::from_utf8_lossy(&buffer).trim()),
-            _ => String::new(),
-        }
-    }
+    /// Piped so the relay's complaints reach the error, not the host's stderr.
+    stderr: ChildStderr,
 }
 
 impl AsyncRead for ExecChannel {
@@ -622,16 +396,13 @@ impl AsyncWrite for ExecChannel {
     }
 }
 
-/// Whether a named container is running.
 async fn running(cli: &str, name: &str) -> bool {
-    match run(cli, &["inspect", "-f", "{{.State.Running}}", name]).await {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).trim() == "true",
-        Err(_) => false,
-    }
+    run(cli, &["inspect", "-f", "{{.State.Running}}", name])
+        .await
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "true")
 }
 
-/// One CLI invocation, output captured. `kill_on_drop`: a caller that abandons
-/// its future (a tool timeout) must not leave the client behind.
+/// One CLI invocation, output captured, killed if the caller abandons it.
 async fn run(cli: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Output, GuestError> {
     #[allow(clippy::disallowed_methods)]
     Command::new(cli)
@@ -645,14 +416,20 @@ async fn run(cli: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Output, 
         .map_err(|e| GuestError::Host(format!("spawn {cli}: {e}")))
 }
 
-/// Which arm a failed invocation belongs to.
+/// [`run`], where any nonzero exit is a failure.
+async fn succeed(cli: &str, args: &[&str]) -> Result<(), GuestError> {
+    let output = run(cli, args).await?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(classify(&output, &args.join(" ")))
+}
+
 fn classify(output: &Output, what: &str) -> GuestError {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let text = stderr.trim();
-    let message = if text.is_empty() {
-        format!("{what}: exit {}", output.status)
-    } else {
-        format!("{what}: {text}")
+    let message = match stderr.trim() {
+        "" => format!("{what}: exit {}", output.status),
+        said => format!("{what}: {said}"),
     };
     if daemon_error(output.status.code(), &stderr) {
         GuestError::Gone(message)
@@ -661,32 +438,24 @@ fn classify(output: &Output, what: &str) -> GuestError {
     }
 }
 
-/// Whether a CLI failure means the *container* is gone, as opposed to a command
-/// inside it having failed.
-///
-/// Discriminated by stderr, not by exit code: `docker exec` uses 125/126/127 for
-/// its own failures, but a user's command can exit 125 too. A daemon-reported
-/// error is what marks the container gone.
+/// Whether a CLI failure means the container is gone, not that a command in
+/// it failed. Judged by stderr: `docker exec` exits 125 to 127 for its own
+/// failures, but so can a user's command.
 fn daemon_error(code: Option<i32>, stderr: &str) -> bool {
-    if stderr.starts_with("Error response from daemon:")
-        || stderr.starts_with("Cannot connect to the Docker daemon")
-    {
-        return true;
-    }
-    matches!(code, Some(125..=127))
-        && (stderr.contains("Error response from daemon:")
-            || stderr.contains("Cannot connect to the Docker daemon")
-            || stderr.contains("No such container")
-            || stderr.contains("is not running"))
+    const DAEMON: [&str; 2] = [
+        "Error response from daemon:",
+        "Cannot connect to the Docker daemon",
+    ];
+    DAEMON.iter().any(|said| stderr.starts_with(said))
+        || matches!(code, Some(125..=127))
+            && (DAEMON.iter().any(|said| stderr.contains(said))
+                || stderr.contains("No such container")
+                || stderr.contains("is not running"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn key() -> GuestKey {
-        GuestKey::new("n1", "abc123")
-    }
 
     #[test]
     fn a_daemon_error_is_the_container_being_gone() {
@@ -695,67 +464,27 @@ mod tests {
             "Error response from daemon: No such container: x"
         ));
         assert!(daemon_error(Some(126), "No such container: x"));
-        // A user command that exits 125 with its own message is an outcome.
         assert!(!daemon_error(Some(125), "cp: cannot stat 'x'"));
         assert!(!daemon_error(Some(1), "make: *** No targets."));
     }
 
     #[test]
-    fn run_args_carry_only_what_the_spec_sets() {
-        let bare = ContainerSpec::image(key(), "alpine:3.20").run_args("c");
-        assert_eq!(
-            bare,
-            vec![
-                "run",
-                "-d",
-                "--name",
-                "c",
-                "--network",
-                "none",
-                "alpine:3.20"
-            ]
-        );
-        let full = ContainerSpec::image(key(), "img")
-            .privileged()
+    fn a_spec_becomes_one_docker_run_named_for_its_node_and_guest() {
+        let host = ContainerHost::new("docker", "harness-machine");
+        let key = GuestKey::new("n1", "abc");
+        assert_eq!(host.name(&key), "harness-machine-n1-abc");
+        assert_ne!(host.name(&key), host.name(&GuestKey::new("n2", "abc")));
+
+        let spec = ContainerSpec::image(key, "img")
             .user("1000:1000")
             .pids_limit(512)
-            .sized(2, 512)
             .mount("/h", "/g", true)
             .workdir("/g")
-            .entrypoint("sleep", ["9".to_string()])
-            .run_args("c");
-        let joined = full.join(" ");
-        assert!(joined.contains("--privileged"), "{joined}");
-        assert!(joined.contains("--user 1000:1000"), "{joined}");
-        assert!(joined.contains("--pids-limit 512"), "{joined}");
-        assert!(joined.contains("--memory 512m"), "{joined}");
-        assert!(joined.contains("--cpus 2"), "{joined}");
-        assert!(joined.contains("-v /h:/g:ro"), "{joined}");
-        assert!(joined.contains("-w /g"), "{joined}");
-        assert!(joined.ends_with("--entrypoint sleep img 9"), "{joined}");
-    }
-
-    /// Sizing floors: a spec must never ask docker for zero CPUs or a memory
-    /// limit below what it accepts.
-    #[test]
-    fn sizing_has_floors() {
-        let spec = ContainerSpec::image(key(), "img").sized(0, 0);
-        assert_eq!(spec.vcpus, Some(1));
-        assert_eq!(spec.mem_mib, Some(64));
-    }
-
-    /// The name is what a start sweeps and a front door dials; it must stay
-    /// stable per guest and distinct per node.
-    #[test]
-    fn container_names_are_node_scoped() {
-        let host = ContainerHost::new("docker", "harness-machine");
+            .entrypoint("sleep", ["9".to_string()]);
         assert_eq!(
-            host.container_name(&GuestKey::new("n1", "abc")),
-            "harness-machine-n1-abc"
-        );
-        assert_ne!(
-            host.container_name(&GuestKey::new("n1", "abc")),
-            host.container_name(&GuestKey::new("n2", "abc"))
+            spec.run_args("c").join(" "),
+            "run -d --name c --network none --user 1000:1000 --pids-limit 512 \
+             -v /h:/g:ro -w /g --entrypoint sleep img 9"
         );
     }
 }

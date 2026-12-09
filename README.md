@@ -82,10 +82,9 @@ authenticated form with opaque per-tenant tokens.
   extension that surfaces a session as an agent in the Agents window. Each lists
   a tenant's sessions, submits a prompt, and streams the run's records live.
 - **Persistent machines** (`crates/machine-entity`, `crates/machine-host`,
-  `crates/machine-frontdoor`): the agent's sibling. Same entity, different
-  consumer: a lightweight VM you address by name and reach over SSH, whose
-  *whole rootfs* is the durable state. Not an agent: no run loop, no model, no
-  autonomy, just a box that survives.
+  `crates/machine-frontdoor`): a lightweight VM you address by name and reach
+  over SSH, whose *whole rootfs* is the durable state. Not an agent: no run
+  loop and no model, just a box that survives.
 
 ## The other demo: a machine you SSH into
 
@@ -105,17 +104,15 @@ The failure drill is the same shape as the agent runtime's: kill the node
 holding your session, reconnect through another node's door, and find your
 files where you left them, rewound at most to the last capture, never forked.
 
-The node's `--machine` flag picks the mechanism that holds the guest, and the
-script fills it in (set `MACHINE_KIND` to choose yourself). A microVM per
-machine needs Linux with `/dev/kvm` and the assets
-`guest/machine-rootfs/build.sh` produces; elsewhere, macOS included,
-`--machine docker` holds the machine's *own* rootfs in a privileged container
-that loop-mounts the disk image and chroots into it, so the shell and the
-whole-rootfs persistence are real. It gives shared-kernel isolation rather than
-the microVM boundary, runs no init inside the rootfs, and has no network: a
-development mechanism, not one to put untrusted guests behind. With neither
-available the script picks `--machine fake` and says so: everything durable
-still runs, and only the shell is missing.
+The node's `--machine` flag picks what holds the guest, and the script fills it
+in (set `MACHINE_KIND` to choose yourself). `firecracker` is a microVM per
+machine, and needs Linux with `/dev/kvm` and the assets
+`guest/machine-rootfs/build.sh` builds. `docker` runs the machine's own rootfs
+in a privileged container, on macOS too: the shell and the persistence are
+real, but the kernel is shared, no init runs, and there is no network, so it is
+for development and not for untrusted guests. With neither, the script picks
+`fake` and says so: everything durable still runs, and only the shell is
+missing.
 
 ## Going deeper
 

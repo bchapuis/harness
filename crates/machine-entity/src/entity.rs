@@ -1,46 +1,20 @@
-//! The machine entity (machine spec §2, §4, §6, §7).
+//! The machine entity (machine spec §4, §6, §7).
 //!
-//! `Facets = (Disk, Alarm, Ws)`: the disk facet (facets §5.4) owns the rootfs
-//! image's capture, checkpoint, and rehydration; the alarm facet (facets
-//! §5.5) supplies the one timer machine §6 needs; the workspace facet (facets
-//! §5.1) is the machine's `/workspace` volume; a host-side directory the
-//! guest sees as a tmpfs, pushed at boot and pulled at every capture
-//! quiescent point, so the `ws` delta and the disk manifest commit in **one
-//! atomic batch** (E19). Facet-0 state is metadata only (machine §4): keys,
-//! host key, egress policy, sizing, intervals, and the live attachment set,
-//! never image or workspace bytes.
+//! Its state is metadata; the disk facet holds the image and the workspace
+//! facet the files. The guest writes the image between captures, so a machine
+//! is durable to its last capture.
 //!
-//! **File commands without a guest (machine §4).** [`WsWrite`], [`WsRead`],
-//! [`WsList`], and [`WsRemove`] operate on the workspace facet directly, and
-//! activating the entity activates *no* guest (boot is attach-driven). While
-//! a guest is live it owns `/workspace`, and all four refuse with
-//! [`MachineError::Running`]; the next boot's push delivers host-side writes.
-//!
-//! **The session is the command (machine §6).** Between captures the guest
-//! writes the image out of band; durability is capture-grained. The output
-//! gate holds a reply until its records are durable (entity §6), and a
-//! terminal cannot wait on a quorum per keystroke, so the unit a machine makes
-//! durable is the session, not the keystroke. A session needs a lease because
-//! a deposed activation that appends nothing never learns it is deposed (reads
-//! are read-your-leader, entity §7.1), and here it would keep serving a live
-//! terminal. The **checkpoint alarm** is the whole cadence: it fires every
-//! `min(checkpoint, lease)` while anything needs it, and captures when a full
-//! checkpoint interval has elapsed. Because a fired alarm always stages its
-//! consume/re-arm record, every fire is a **fenced append**, which makes the
-//! alarm the session lease too (M5): on a deposed or partitioned activation
-//! the append cannot commit, the host steps down, and `on_deactivate` kills the
-//! guest, bounding the doomed-session window to one alarm interval plus the
-//! append timeout.
-//!
-//! **Quiescent points (machine §6).** Mid-session the alarm pauses the guest,
-//! captures, resumes (M3's window is the checkpoint interval). When the last
-//! attachment detaches the alarm re-arms to fire immediately: the final fire
-//! stops the guest, runs the last capture, and leaves the entity clean, so
-//! `can_hibernate` (which refuses while attached or dirty) lets the entity §8 idle
-//! path hibernate a machine whose disk is fully durable (M2).
+//! One alarm drives everything timed. It fires every `min(checkpoint, lease)`
+//! while an attachment is live, and every fire stages a fenced append: that
+//! append is the session lease, so a deposed activation's next fire cannot
+//! commit and the host steps it down (M5). A fire captures once a checkpoint
+//! interval has passed, pausing the guest around the disk scan. When the last
+//! attachment goes the alarm fires at once for the final capture, which stops
+//! the guest and leaves the machine clean enough to hibernate (M2).
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -50,6 +24,7 @@ use actor_core::Instant;
 use actor_core::Manifest;
 use actor_core::Message;
 use actor_core::TerminationReason;
+use cap_std::fs::Dir;
 use entity::Entity;
 use entity::EntityCtx;
 use entity::EntityHandler;
@@ -66,24 +41,22 @@ use crate::runtime::BootSpec;
 use crate::runtime::MachineRuntime;
 use crate::runtime::MachineRuntimeProvider;
 
-/// The machine's stable entity type (machine §2: `MachineId` is an `EntityName`
-/// with this type and the machine's name as the key).
+/// The entity type; a machine's key is its name.
 pub const MACHINE_TYPE: &str = "machine";
 
-/// A machine operation failed: an application-level outcome carried in the
-/// reply, distinct from a durability failure (entity §3.2).
+/// Cap on the bytes one workspace file command carries, either way.
+pub const MAX_WS_FILE: usize = 1024 * 1024;
+
+/// Why a command was refused (machine §4.1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineError {
     AlreadyProvisioned,
     NotProvisioned,
     Disk(String),
     Runtime(String),
-    /// A workspace file command arrived while the machine is running: the
-    /// guest owns `/workspace` while live (machine §4), and a host write
-    /// would be clobbered by the next pull. Detach (or wait for hibernation)
-    /// and retry.
+    /// A workspace file command while a guest runs: the guest owns
+    /// `/workspace`, and the next pull would overwrite a host write.
     Running,
-    /// A workspace file operation failed (a bad path, a cap, an IO error).
     Ws(String),
 }
 
@@ -105,75 +78,55 @@ impl std::fmt::Display for MachineError {
     }
 }
 
-impl std::error::Error for MachineError {}
+fn ws_err(e: impl std::fmt::Display) -> MachineError {
+    MachineError::Ws(e.to_string())
+}
 
-/// The journaled egress policy (machine §5.2, M6). `Open` is the fresh
-/// machine's default: the development-machine posture; an owner MAY narrow
-/// it, and the provider realizes exactly what it grants.
+/// What the guest may reach (machine §5.2).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EgressPolicy {
     #[default]
     Open,
+    /// Destination addresses or prefixes.
     Allowlist(Vec<String>),
     None,
 }
 
-/// Why an attachment ended (machine §5.1, §7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DetachReason {
-    /// The connection closed and the front door detached it.
+    /// The front door detached it.
     Closed,
-    /// The front-door member holding it died; the death watch folded the
-    /// detach (machine §5.1's attachment liveness).
+    /// Its front-door member terminated without detaching.
     FrontDoorLost,
 }
 
-/// One live attachment (machine §5.1): who reached the machine, through which
-/// front-door member, when; the journaled, attributable half of M4.
+/// One live attachment (machine §5.1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
-    /// Who attached: the front door's attribution, derived from the
-    /// authenticating key (its fingerprint, with the client-asserted user
-    /// name beside it), never the client's word alone (machine §5.1, M4).
     pub principal: String,
-    /// The front-door actor holding the connection: the death-watch target.
+    /// The front-door member holding it, which the machine death-watches.
     pub front_door: ActorId,
-    pub at_nanos: u64,
 }
 
-/// Facet-0 state (machine §4): the machine's shape and policy, nothing bulk.
+/// The machine's state (machine §4.2).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MachineState {
     pub provisioned: bool,
     pub owner: String,
-    /// `fingerprint → public key` (machine §4): the front door authenticates
-    /// against the current folded set (M4).
+    /// Public keys by fingerprint.
     pub authorized_keys: BTreeMap<String, String>,
-    /// The machine's SSH host-key material (machine §4): the raw 32-byte
-    /// ed25519 seed drawn from system entropy at provisioning, which the
-    /// front door expands into the host key it presents at KEX (machine §5.1);
-    /// one identity across hibernation, migration, and failover.
+    /// The host-key seed: 32 bytes, an Ed25519 private key.
     pub host_key: Vec<u8>,
     pub egress: EgressPolicy,
     pub vcpus: u8,
     pub mem_mib: u32,
-    pub base_image: String,
-    /// The capture cadence while attached (machine §6, M3).
     pub checkpoint_nanos: u64,
-    /// The self-fence bound (machine §6, M5): the alarm (the activation's
-    /// fenced append) fires at least once per `min(checkpoint, lease)`.
     pub lease_nanos: u64,
     pub attachments: BTreeMap<u64, Attachment>,
     pub next_attachment: u64,
-    /// Committed captures folded so far (observability; the disk facet holds
-    /// the image itself).
+    /// Counts of the three capture events folded.
     pub captures: u64,
-    /// Committed workspace captures that staged a delta (observability; the
-    /// `ws` facet holds the files themselves).
     pub ws_captures: u64,
-    /// Quiescent points whose workspace pull failed (observability): a
-    /// climbing counter with flat `ws_captures` reads as a broken guest
-    /// agent.
     pub ws_capture_skips: u64,
 }
 
@@ -183,9 +136,7 @@ impl MachineState {
     }
 }
 
-/// The journal record (machine §4, §5.1): provisioning, policy, attachment,
-/// and capture history; an operator answers "who reached this machine, and
-/// when" from the journal alone (M4).
+/// The machine's journal (machine §8.1).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum MachineEvent {
     Provisioned {
@@ -219,47 +170,37 @@ pub enum MachineEvent {
         at_nanos: u64,
         reason: DetachReason,
     },
+    /// A disk capture that found changed blocks.
     Captured {
         at_nanos: u64,
         blocks: u32,
         bytes: u64,
     },
-    /// A workspace pull staged a delta into the same batch as its disk
-    /// capture (machine §6): the two commit together or not at all (E19).
+    /// A workspace delta, in the same batch as its disk capture.
     WsCaptured {
         at_nanos: u64,
         written: u32,
         removed: u32,
         tree_bytes: u64,
     },
-    /// A workspace pull (or its staging) failed at a quiescent point, so the
-    /// disk capture proceeded without a `ws` delta: machine §6's blessed
-    /// degrade, journaled so "who lost workspace cadence, and since when" is
-    /// answerable from the journal alone (M4).
+    /// A capture whose workspace pull failed: the disk capture went ahead.
     WsCaptureSkipped {
         at_nanos: u64,
         reason: String,
     },
 }
 
-/// Ephemeral activation state (machine §2: the live guest is one of the two
-/// disposable things). Reset on every activation (**E3**).
+/// What an activation holds and nothing durable does.
 #[derive(Default)]
 struct Activation {
     runtime: Option<Arc<dyn MachineRuntime>>,
-    /// The guest has run since the last committed capture, the conservative
-    /// dirty flag of facets §5.4: the host cannot observe guest block writes,
-    /// so "has run" over-approximates "has written", which is safe (an extra
-    /// capture, never a stranded dirty image).
+    /// A guest has run since the last committed capture. The host cannot see
+    /// guest writes, so "has run" stands in for "has written".
     dirty: bool,
-    /// When the last capture committed (activation clock), so the alarm (the
-    /// lease heartbeat) captures only once per checkpoint interval.
     last_capture: Option<Instant>,
 }
 
-/// The machine entity (machine §2). The provider is the node's runtime binding,
-/// injected per activation through the `entities_named` factory; `S` is the
-/// hosting system.
+/// The machine entity. `provider` is its node's runtime binding.
 pub struct Machine<S: EntitySystem> {
     provider: Arc<dyn MachineRuntimeProvider>,
     act: Mutex<Activation>,
@@ -279,12 +220,9 @@ impl<S: EntitySystem> Machine<S> {
         self.act.lock().expect("machine activation lock")
     }
 
-    /// Boot the guest if it is not running (machine §7: activation on
-    /// attach; boot touches no consensus), then push the workspace facet's
-    /// directory into the guest's `/workspace` (machine §6). A failed push is
-    /// hard: the guest must never serve against a silently stale workspace,
-    /// so the guest is killed and the command fails.
-    async fn ensure_vm(
+    /// Boot a guest if none runs, and push the workspace into it. A failed
+    /// push kills the guest: it must not serve a stale workspace.
+    async fn ensure_guest(
         &self,
         state: &MachineState,
         ctx: &EntityCtx<Self>,
@@ -296,22 +234,17 @@ impl<S: EntitySystem> Machine<S> {
             .disk()
             .path()
             .map_err(|e| MachineError::Disk(e.to_string()))?;
-        let ws_dir = ctx
-            .ws()
-            .dir_path()
-            .map_err(|e| MachineError::Ws(e.to_string()))?;
-        let runtime = self
-            .provider
-            .boot(BootSpec {
-                image,
-                vcpus: state.vcpus,
-                mem_mib: state.mem_mib,
-                machine: ctx.name().clone(),
-                egress: state.egress.clone(),
-            })
-            .await
-            .map_err(|e| MachineError::Runtime(e.to_string()))?;
-        if let Err(e) = runtime.push_ws(ws_dir).await {
+        let ws = ctx.ws().dir_path().map_err(ws_err)?;
+        let spec = BootSpec {
+            image,
+            vcpus: state.vcpus,
+            mem_mib: state.mem_mib,
+            machine: ctx.name().clone(),
+            egress: state.egress.clone(),
+        };
+        let booted = self.provider.boot(spec).await;
+        let runtime = booted.map_err(|e| MachineError::Runtime(e.to_string()))?;
+        if let Err(e) = runtime.push_ws(ws).await {
             runtime.kill().await;
             return Err(MachineError::Runtime(format!("workspace push: {e}")));
         }
@@ -321,151 +254,159 @@ impl<S: EntitySystem> Machine<S> {
         Ok(())
     }
 
-    /// Stop the guest (idempotent; machine §2: stopping it loses no
-    /// committed block).
-    async fn kill_vm(&self) {
+    async fn kill_guest(&self) {
         let runtime = self.lock().runtime.take();
         if let Some(runtime) = runtime {
             runtime.kill().await;
         }
     }
 
-    /// Death-watch the front-door member of every folded attachment (machine
-    /// §5.1). `on_activate` cannot see state, so a rehydrated machine
-    /// re-watches on its first state-bearing entry point: the pending alarm's
-    /// fire, or any command; watch-after-death then folds
-    /// `Detached { FrontDoorLost }` for holders that died while the entity was
-    /// down. Re-watching is idempotent: the host dedups watches by watcher id,
-    /// so a door yields at most one `Terminated` per activation.
+    /// Death-watch every live attachment's holder. Activation cannot see
+    /// state, so each state-bearing entry point repeats this; a watch on a
+    /// holder that died while the machine was down reports it at once.
     fn watch_attachments(&self, state: &MachineState, ctx: &EntityCtx<Self>) {
         for attachment in state.attachments.values() {
             ctx.watch(attachment.front_door.clone());
         }
     }
 
-    /// Record a committed capture (advance the capture clock) and map its
-    /// stats to the journal event: `None` for a clean image (entity §7).
-    fn capture_event(
+    /// Pull the guest's workspace and stage its delta into this command's
+    /// batch. A failure is journaled and costs only this capture's delta.
+    async fn capture_ws(
         &self,
-        stats: entity::facet::DiskCaptureStats,
-        now: Instant,
-    ) -> Option<MachineEvent> {
-        self.lock().last_capture = Some(now);
-        if stats.blocks == 0 {
-            None
-        } else {
-            Some(MachineEvent::Captured {
-                at_nanos: now.as_nanos(),
-                blocks: stats.blocks,
-                bytes: stats.bytes,
-            })
-        }
-    }
-
-    /// Pull the guest's `/workspace` into the facet's directory and stage the
-    /// delta into the *current* command's batch, so it commits atomically
-    /// with the disk manifest that follows (E19). Must run while the guest
-    /// can still answer: before pause or kill (machine §6).
-    ///
-    /// Degrades gracefully (machine §6): a failed pull, or a
-    /// [`entity::facet::WsError::TooLarge`], skips `ws` staging this cadence;
-    /// journaled as [`MachineEvent::WsCaptureSkipped`], and the disk capture
-    /// proceeds; the `ws` delta waits for the next quiescent point.
-    ///
-    /// Cost: a pull rewrites every workspace file (fresh `mtime`s), so the
-    /// capture's stat-prune never applies on this path; each checkpoint
-    /// re-hashes the full pulled tree, accepted at the facet's 64 MiB cap.
-    async fn pull_and_capture_ws(
-        &self,
-        runtime: Option<&Arc<dyn MachineRuntime>>,
+        runtime: &Arc<dyn MachineRuntime>,
         ctx: &EntityCtx<Self>,
-        now: Instant,
-    ) -> Vec<MachineEvent> {
-        let Some(runtime) = runtime else {
-            return vec![];
-        };
-        let skipped = |reason: String| {
-            vec![MachineEvent::WsCaptureSkipped {
-                at_nanos: now.as_nanos(),
-                reason,
-            }]
-        };
-        let ws_dir = match ctx.ws().dir_path() {
-            Ok(dir) => dir,
+        at_nanos: u64,
+    ) -> Option<MachineEvent> {
+        let skipped = |reason: String| Some(MachineEvent::WsCaptureSkipped { at_nanos, reason });
+        let ws = match ctx.ws().dir_path() {
+            Ok(ws) => ws,
             Err(e) => return skipped(format!("workspace facet: {e}")),
         };
-        if let Err(e) = runtime.pull_ws(ws_dir).await {
+        if let Err(e) = runtime.pull_ws(ws).await {
             return skipped(e.to_string());
         }
         match ctx.ws().capture() {
-            Ok(stats) if stats.written > 0 || stats.removed > 0 => {
-                vec![MachineEvent::WsCaptured {
-                    at_nanos: now.as_nanos(),
-                    written: stats.written as u32,
-                    removed: stats.removed as u32,
-                    tree_bytes: stats.tree_bytes,
-                }]
-            }
-            Ok(_) => vec![],
+            Ok(stats) if stats.written > 0 || stats.removed > 0 => Some(MachineEvent::WsCaptured {
+                at_nanos,
+                written: stats.written as u32,
+                removed: stats.removed as u32,
+                tree_bytes: stats.tree_bytes,
+            }),
+            Ok(_) => None,
             Err(e) => skipped(format!("workspace capture: {e}")),
         }
     }
 
-    /// The capture spine shared by the final and mid-session paths (machine
-    /// §6): pull the workspace while the guest can still answer, quiesce,
-    /// capture the disk facet in the same command's batch (E19), un-quiesce.
-    /// Returns the batch and whether the disk capture committed.
-    async fn run_capture(
+    /// One capture (machine §6.1): pull the workspace while the guest still
+    /// answers, quiesce the guest, capture the disk in the same batch. `stop`
+    /// is the final capture, which stops the guest; otherwise the guest is
+    /// paused and resumed. Returns the events and whether the disk capture
+    /// succeeded.
+    async fn capture(
         &self,
         ctx: &EntityCtx<Self>,
         now: Instant,
-        quiesce: Quiesce,
+        stop: bool,
     ) -> (Vec<MachineEvent>, bool) {
         let runtime = self.lock().runtime.clone();
-        let mut events = self.pull_and_capture_ws(runtime.as_ref(), ctx, now).await;
-        match quiesce {
-            Quiesce::Stop => self.kill_vm().await,
-            Quiesce::Pause => {
-                if let Some(runtime) = &runtime
-                    && runtime.pause().await.is_err()
-                {
-                    // Never capture a running guest's image (facets §5.4).
-                    // Treat the guest as lost; the image keeps its writes and
-                    // stays dirty until the next capture, the M3 window. The
-                    // staged `ws` delta still commits: it is real pulled bytes.
-                    self.kill_vm().await;
-                    return (events, false);
-                }
-            }
+        let mut events = Vec::new();
+        if let Some(runtime) = &runtime {
+            events.extend(self.capture_ws(runtime, ctx, now.as_nanos()).await);
         }
-        let out = ctx.disk().capture().await;
-        if quiesce == Quiesce::Pause
-            && let Some(runtime) = &runtime
+        let paused = match &runtime {
+            Some(runtime) if !stop => Some(runtime),
+            _ => None,
+        };
+        if stop {
+            self.kill_guest().await;
+        } else if let Some(runtime) = paused
+            && runtime.pause().await.is_err()
         {
+            // A running guest's image is never captured. The guest is lost,
+            // and the image keeps its writes for the next capture. The pulled
+            // workspace delta still commits.
+            self.kill_guest().await;
+            return (events, false);
+        }
+        let captured = ctx.disk().capture().await;
+        if let Some(runtime) = paused {
             let _ = runtime.resume().await;
         }
-        match out {
-            Ok(stats) => {
-                events.extend(self.capture_event(stats, now));
-                if runtime.is_none() {
-                    // No guest is writing, so the committed image is the
-                    // whole truth: nothing is left for a later capture.
-                    self.lock().dirty = false;
-                }
-                (events, true)
-            }
-            Err(_) => (events, false),
+        let Ok(stats) = captured else {
+            return (events, false);
+        };
+        let mut act = self.lock();
+        act.last_capture = Some(now);
+        if paused.is_none() {
+            // No guest is writing: the committed image is the whole truth.
+            act.dirty = false;
         }
+        if stats.blocks > 0 {
+            events.push(MachineEvent::Captured {
+                at_nanos: now.as_nanos(),
+                blocks: stats.blocks,
+                bytes: stats.bytes,
+            });
+        }
+        (events, true)
+    }
+
+    /// What every workspace file command checks first.
+    fn ws_guard(&self, state: &MachineState) -> Result<(), MachineError> {
+        if !state.provisioned {
+            return Err(MachineError::NotProvisioned);
+        }
+        if self.lock().runtime.is_some() {
+            return Err(MachineError::Running);
+        }
+        Ok(())
+    }
+
+    /// The workspace facet's directory, as a capability handle: a path
+    /// through it cannot leave the workspace.
+    fn ws_dir(&self, ctx: &EntityCtx<Self>) -> Result<Dir, MachineError> {
+        let root = ctx.ws().dir_path().map_err(ws_err)?;
+        Dir::open_ambient_dir(&root, cap_std::ambient_authority())
+            .map_err(|e| MachineError::Ws(format!("open workspace: {e}")))
+    }
+
+    /// Commit a file command's change in its own batch.
+    fn ws_stage(&self, ctx: &EntityCtx<Self>) -> Result<(), MachineError> {
+        ctx.ws().capture().map(drop).map_err(ws_err)
     }
 }
 
-/// How [`Machine::run_capture`] quiesces the guest (machine §6): the final
-/// capture stops it for good; a mid-session checkpoint pauses and resumes
-/// around the disk scan.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Quiesce {
-    Stop,
-    Pause,
+/// A workspace-relative path: non-empty, with no root, `.`, or `..`.
+fn ws_path(path: &str) -> Result<&Path, MachineError> {
+    let relative = Path::new(path);
+    let normal = |c| matches!(c, std::path::Component::Normal(_));
+    if path.is_empty() || !relative.components().all(normal) {
+        return Err(MachineError::Ws(format!(
+            "invalid workspace path: {path:?}"
+        )));
+    }
+    Ok(relative)
+}
+
+fn ws_cap(len: u64) -> Result<(), MachineError> {
+    if len > MAX_WS_FILE as u64 {
+        return Err(MachineError::Ws(format!(
+            "file is {len} bytes, over the {MAX_WS_FILE}-byte command cap"
+        )));
+    }
+    Ok(())
+}
+
+/// A policy command's outcome: `event`, once the machine is provisioned.
+fn journal(
+    state: &MachineState,
+    event: MachineEvent,
+) -> (Vec<MachineEvent>, Result<(), MachineError>) {
+    if !state.provisioned {
+        return (vec![], Err(MachineError::NotProvisioned));
+    }
+    (vec![event], Ok(()))
 }
 
 impl<S: EntitySystem> Entity for Machine<S> {
@@ -476,66 +417,52 @@ impl<S: EntitySystem> Entity for Machine<S> {
     const ENTITY_TYPE: &'static str = MACHINE_TYPE;
 
     fn apply(state: &mut MachineState, event: &MachineEvent) {
-        match event {
+        match event.clone() {
             MachineEvent::Provisioned {
                 owner,
-                base_image,
                 vcpus,
                 mem_mib,
                 checkpoint_nanos,
                 lease_nanos,
                 host_key,
                 authorized_keys,
+                ..
             } => {
                 state.provisioned = true;
-                state.owner = owner.clone();
-                state.base_image = base_image.clone();
-                state.vcpus = *vcpus;
-                state.mem_mib = *mem_mib;
-                state.checkpoint_nanos = *checkpoint_nanos;
-                state.lease_nanos = *lease_nanos;
-                state.host_key = host_key.clone();
-                state.authorized_keys = authorized_keys.clone();
+                state.owner = owner;
+                state.vcpus = vcpus;
+                state.mem_mib = mem_mib;
+                state.checkpoint_nanos = checkpoint_nanos;
+                state.lease_nanos = lease_nanos;
+                state.host_key = host_key;
+                state.authorized_keys = authorized_keys;
             }
             MachineEvent::KeyAdded { fingerprint, key } => {
-                state
-                    .authorized_keys
-                    .insert(fingerprint.clone(), key.clone());
+                state.authorized_keys.insert(fingerprint, key);
             }
             MachineEvent::KeyRevoked { fingerprint } => {
-                state.authorized_keys.remove(fingerprint);
+                state.authorized_keys.remove(&fingerprint);
             }
-            MachineEvent::EgressChanged { policy } => {
-                state.egress = policy.clone();
-            }
+            MachineEvent::EgressChanged { policy } => state.egress = policy,
             MachineEvent::Attached {
                 id,
                 principal,
                 front_door,
-                at_nanos,
+                ..
             } => {
-                state.attachments.insert(
-                    *id,
-                    Attachment {
-                        principal: principal.clone(),
-                        front_door: front_door.clone(),
-                        at_nanos: *at_nanos,
-                    },
-                );
-                state.next_attachment = state.next_attachment.max(*id + 1);
+                let attachment = Attachment {
+                    principal,
+                    front_door,
+                };
+                state.attachments.insert(id, attachment);
+                state.next_attachment = state.next_attachment.max(id + 1);
             }
             MachineEvent::Detached { id, .. } => {
-                state.attachments.remove(id);
+                state.attachments.remove(&id);
             }
-            MachineEvent::Captured { .. } => {
-                state.captures += 1;
-            }
-            MachineEvent::WsCaptured { .. } => {
-                state.ws_captures += 1;
-            }
-            MachineEvent::WsCaptureSkipped { .. } => {
-                state.ws_capture_skips += 1;
-            }
+            MachineEvent::Captured { .. } => state.captures += 1,
+            MachineEvent::WsCaptured { .. } => state.ws_captures += 1,
+            MachineEvent::WsCaptureSkipped { .. } => state.ws_capture_skips += 1,
         }
     }
 
@@ -555,75 +482,47 @@ impl<S: EntitySystem> Entity for Machine<S> {
     }
 
     async fn on_activate(&mut self, _ctx: &EntityCtx<Self>) -> Result<(), actor_core::BoxError> {
-        // The runtime and dirty flag are activation-local (E3): a fresh
-        // activation has a freshly rehydrated (clean) image and no guest.
         *self.lock() = Activation::default();
         Ok(())
     }
 
     fn can_hibernate(&self, state: &MachineState) -> bool {
-        // A live attachment pins the activation (machine §5.1), and an image
-        // holding uncaptured writes must not be stranded by the idle path
-        // (facets §5.4): the final capture command clears the flag first
-        // (machine §6, quiescent point 1).
-        let act = self.lock();
-        state.attachments.is_empty() && !act.dirty
+        state.attachments.is_empty() && !self.lock().dirty
     }
 
     async fn on_deactivate(&mut self, _ctx: &EntityCtx<Self>) {
-        // Every deactivation kills the guest: idle hibernation after the final
-        // capture, or the forced step-down of M5, whose guest must not outlive
-        // the activation.
-        self.kill_vm().await;
+        self.kill_guest().await;
     }
 
     async fn on_alarm(&self, state: &MachineState, ctx: &EntityCtx<Self>) -> Vec<MachineEvent> {
-        // A rehydrated machine's first alarm re-watches its folded
-        // attachments' holders (machine §5.1); a no-op otherwise.
         self.watch_attachments(state, ctx);
         let now = ctx.system().now();
         if state.attachments.is_empty() {
-            // Quiescent point 1 (machine §6): the final capture. Stop the
-            // guest, capture the settled image, and leave the entity clean so
-            // idle hibernation can proceed (M2). No re-arm on success: the
-            // alarm is consumed and `can_hibernate` now permits eviction.
-            let (events, committed) = self.run_capture(ctx, now, Quiesce::Stop).await;
-            if committed {
-                self.lock().dirty = false;
-            } else {
-                // The capture could not complete (blob quorum, IO): keep the
-                // dirty pin and retry on the next cadence tick.
+            // The final capture. Committed, it consumes the alarm and the
+            // machine may hibernate; failed, it is tried again.
+            let (events, committed) = self.capture(ctx, now, true).await;
+            if !committed {
                 ctx.alarm().set_after(state.alarm_cadence());
             }
             return events;
         }
-
-        // Quiescent point 2 (machine §6): the mid-session checkpoint. Every
-        // fire re-arms, which is the session lease's fenced append (M5), even
-        // when no capture is due.
+        // Every fire arms the next: the append that is the session lease.
         ctx.alarm().set_after(state.alarm_cadence());
-        let (checkpoint_due, idle) = {
+        let (due, idle) = {
             let act = self.lock();
-            let due = match act.last_capture {
-                Some(last) => {
-                    now.duration_since(last) >= Duration::from_nanos(state.checkpoint_nanos)
-                }
-                None => true,
-            };
+            let checkpoint = Duration::from_nanos(state.checkpoint_nanos);
+            let due = act
+                .last_capture
+                .is_none_or(|last| now.duration_since(last) >= checkpoint);
             (due, act.runtime.is_none() && !act.dirty)
         };
-        // An attached machine with no guest (attachments folded on a node that
-        // never booted one, as after a failover while the door lives on) has
-        // nothing to capture: a scan would hash the whole image to find no
-        // dirty block. The re-arm above is still the lease's append.
-        if !checkpoint_due || idle {
+        // An attached machine that booted no guest here, as after a failover,
+        // has nothing to capture: a scan would hash the whole image for
+        // nothing.
+        if !due || idle {
             return vec![];
         }
-        // Pause-and-resume around the capture; the `ws` delta is as-of-pull,
-        // the disk as-of-pause, the skew bounded by the pull duration
-        // (machine §6). The guest stays dirty: it keeps running.
-        let (events, _committed) = self.run_capture(ctx, now, Quiesce::Pause).await;
-        events
+        self.capture(ctx, now, false).await.0
     }
 
     async fn on_peer_terminated(
@@ -633,49 +532,37 @@ impl<S: EntitySystem> Entity for Machine<S> {
         peer: &ActorId,
         _reason: TerminationReason,
     ) -> Vec<MachineEvent> {
-        // A front-door member died without detaching (machine §5.1): fold
-        // `Detached { FrontDoorLost }` for its attachments, releasing their
-        // pin; the idle window then runs from this release.
-        let now_nanos = ctx.system().now().as_nanos();
-        let dropped: Vec<u64> = state
+        let at_nanos = ctx.system().now().as_nanos();
+        let lost: Vec<MachineEvent> = state
             .attachments
             .iter()
-            .filter(|(_, a)| &a.front_door == peer)
-            .map(|(id, _)| *id)
-            .collect();
-        if dropped.is_empty() {
-            return vec![];
-        }
-        if dropped.len() == state.attachments.len() {
-            // The last attachments are going: schedule the final capture
-            // (machine §6, quiescent point 1) immediately.
-            ctx.alarm().set_after(Duration::ZERO);
-        }
-        dropped
-            .into_iter()
-            .map(|id| MachineEvent::Detached {
-                id,
-                at_nanos: now_nanos,
+            .filter(|(_, attachment)| &attachment.front_door == peer)
+            .map(|(id, _)| MachineEvent::Detached {
+                id: *id,
+                at_nanos,
                 reason: DetachReason::FrontDoorLost,
             })
-            .collect()
+            .collect();
+        if !lost.is_empty() && lost.len() == state.attachments.len() {
+            // The last attachments go: run the final capture now.
+            ctx.alarm().set_after(Duration::ZERO);
+        }
+        lost
     }
 }
 
-// --- Commands -----------------------------------------------------------------
+// --- Commands (machine §4.1) --------------------------------------------------
 
-/// Provision the machine (machine §4): a journaled `Provisioned` event whose
-/// disk begins as the base image's full-coverage manifest (facets §5.4) and
-/// which carries the machine's freshly generated host key (machine §5.1).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Provision {
     pub owner: String,
-    /// Node-local path of the base image to import.
+    /// A path on the leader's node.
     pub base_image: String,
     pub vcpus: u8,
     pub mem_mib: u32,
     pub checkpoint: Duration,
     pub lease: Duration,
+    /// Public keys by fingerprint.
     pub authorized_keys: BTreeMap<String, String>,
 }
 
@@ -694,58 +581,39 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
         if state.provisioned {
             return (vec![], Err(MachineError::AlreadyProvisioned));
         }
-        if let Err(e) = ctx
-            .disk()
-            .import(std::path::Path::new(&msg.base_image))
-            .await
-        {
+        if let Err(e) = ctx.disk().import(Path::new(&msg.base_image)).await {
             return (vec![], Err(MachineError::Disk(e.to_string())));
         }
-        // The host key is born here and nowhere else: 32 bytes journaled as a
-        // raw ed25519 seed; any 32 bytes are a valid seed (RFC 8032). Drawing
-        // from the Entropy seam (actor §11.1) keeps both worlds right:
-        // production entropy is OS-seeded, so the key is fresh and secret; the
-        // simulator's is run-seeded, so a replayed seed reproduces the same
-        // key (actor §11).
-        let host_key: Vec<u8> = (0..4)
+        // Drawn from the system's randomness: secret in production, and
+        // reproduced by a replayed simulation seed.
+        let host_key = (0..4)
             .flat_map(|_| ctx.system().next_random().to_le_bytes())
             .collect();
-        (
-            vec![MachineEvent::Provisioned {
-                owner: msg.owner,
-                base_image: msg.base_image,
-                vcpus: msg.vcpus,
-                mem_mib: msg.mem_mib,
-                checkpoint_nanos: msg.checkpoint.as_nanos() as u64,
-                lease_nanos: msg.lease.as_nanos() as u64,
-                host_key,
-                authorized_keys: msg.authorized_keys,
-            }],
-            Ok(()),
-        )
+        let provisioned = MachineEvent::Provisioned {
+            owner: msg.owner,
+            base_image: msg.base_image,
+            vcpus: msg.vcpus,
+            mem_mib: msg.mem_mib,
+            checkpoint_nanos: msg.checkpoint.as_nanos() as u64,
+            lease_nanos: msg.lease.as_nanos() as u64,
+            host_key,
+            authorized_keys: msg.authorized_keys,
+        };
+        (vec![provisioned], Ok(()))
     }
 }
 
-/// What a successful [`Attach`] returns to the front door (machine §5.1). The
-/// host key is not here: the door already read it; SSH presents it at KEX,
-/// before any principal exists to attach ([`DoorPolicy`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachReply {
-    pub attachment: u64,
-}
-
-/// Attach a connection (machine §5.1): journaled with its principal (M4),
-/// boots the guest lazily, death-watches the holding front-door member, and
-/// starts the checkpoint/lease cadence (machine §6).
+/// Journal an attachment, booting the guest if none runs. The reply is the
+/// attachment's id.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Attach {
     pub principal: String,
-    /// The front-door actor holding this connection: the death-watch target.
+    /// The front-door member holding the connection.
     pub front_door: ActorId,
 }
 
 impl Message for Attach {
-    type Reply = Result<AttachReply, MachineError>;
+    type Reply = Result<u64, MachineError>;
     const MANIFEST: Manifest = Manifest::new("machine.Attach");
 }
 
@@ -755,35 +623,28 @@ impl<S: EntitySystem> EntityHandler<Attach> for Machine<S> {
         state: &MachineState,
         msg: Attach,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<AttachReply, MachineError>) {
+    ) -> (Vec<MachineEvent>, Result<u64, MachineError>) {
         if !state.provisioned {
             return (vec![], Err(MachineError::NotProvisioned));
         }
-        if let Err(e) = self.ensure_vm(state, ctx).await {
+        if let Err(e) = self.ensure_guest(state, ctx).await {
             return (vec![], Err(e));
         }
         self.watch_attachments(state, ctx);
         ctx.watch(msg.front_door.clone());
-        // Start the capture cadence, which is also the session lease (M5).
         ctx.alarm().set_after(state.alarm_cadence());
         let id = state.next_attachment;
-        (
-            vec![MachineEvent::Attached {
-                id,
-                principal: msg.principal,
-                front_door: msg.front_door,
-                at_nanos: ctx.system().now().as_nanos(),
-            }],
-            Ok(AttachReply { attachment: id }),
-        )
+        let attached = MachineEvent::Attached {
+            id,
+            principal: msg.principal,
+            front_door: msg.front_door,
+            at_nanos: ctx.system().now().as_nanos(),
+        };
+        (vec![attached], Ok(id))
     }
 }
 
-/// Detach a connection (machine §5.1): journaled; when the last attachment
-/// goes, the final capture is scheduled immediately (machine §6, quiescent
-/// point 1) so the idle path finds a clean disk. Idempotent, detaching an
-/// unknown or already-detached id is a no-op, so there is no failure to
-/// report and the reply is `()`.
+/// End an attachment. Idempotent: an id that is not live changes nothing.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Detach {
     pub attachment: u64,
@@ -805,23 +666,18 @@ impl<S: EntitySystem> EntityHandler<Detach> for Machine<S> {
             return (vec![], ());
         }
         if state.attachments.len() == 1 {
+            // The last attachment goes: run the final capture now.
             ctx.alarm().set_after(Duration::ZERO);
         }
-        (
-            vec![MachineEvent::Detached {
-                id: msg.attachment,
-                at_nanos: ctx.system().now().as_nanos(),
-                reason: DetachReason::Closed,
-            }],
-            (),
-        )
+        let detached = MachineEvent::Detached {
+            id: msg.attachment,
+            at_nanos: ctx.system().now().as_nanos(),
+            reason: DetachReason::Closed,
+        };
+        (vec![detached], ())
     }
 }
 
-/// Authorize a key (machine §4): an ordinary journaled event; the next attach
-/// sees the folded set (M4). Refused before `Provision` (machine §4): the
-/// `Provisioned` fold sets the key set whole, so an earlier `KeyAdded` would
-/// be journaled and then silently discarded.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AddKey {
     pub fingerprint: String,
@@ -840,22 +696,12 @@ impl<S: EntitySystem> EntityHandler<AddKey> for Machine<S> {
         msg: AddKey,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        if !state.provisioned {
-            return (vec![], Err(MachineError::NotProvisioned));
-        }
-        (
-            vec![MachineEvent::KeyAdded {
-                fingerprint: msg.fingerprint,
-                key: msg.key,
-            }],
-            Ok(()),
-        )
+        let AddKey { fingerprint, key } = msg;
+        journal(state, MachineEvent::KeyAdded { fingerprint, key })
     }
 }
 
-/// Revoke a key (machine §4): stops authorizing the next attach. It does not
-/// end a live connection, and no command does (status §11). Refused before
-/// `Provision`, like every policy command (machine §4).
+/// Revoke a key. A live connection it authenticated stays.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RevokeKey {
     pub fingerprint: String,
@@ -873,23 +719,12 @@ impl<S: EntitySystem> EntityHandler<RevokeKey> for Machine<S> {
         msg: RevokeKey,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        if !state.provisioned {
-            return (vec![], Err(MachineError::NotProvisioned));
-        }
-        (
-            vec![MachineEvent::KeyRevoked {
-                fingerprint: msg.fingerprint,
-            }],
-            Ok(()),
-        )
+        let fingerprint = msg.fingerprint;
+        journal(state, MachineEvent::KeyRevoked { fingerprint })
     }
 }
 
-/// Change the egress policy (machine §5.2): a journaled event, applied no
-/// later than the machine's next boot, because a provider realizes the policy
-/// from the [`BootSpec`] it boots with and a running guest keeps the policy it
-/// booted under. Refused before `Provision`, like every policy command
-/// (machine §4).
+/// Change the egress policy. A running guest keeps the one it booted under.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SetEgress {
     pub policy: EgressPolicy,
@@ -907,33 +742,19 @@ impl<S: EntitySystem> EntityHandler<SetEgress> for Machine<S> {
         msg: SetEgress,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        if !state.provisioned {
-            return (vec![], Err(MachineError::NotProvisioned));
-        }
-        (
-            vec![MachineEvent::EgressChanged { policy: msg.policy }],
-            Ok(()),
-        )
+        journal(state, MachineEvent::EgressChanged { policy: msg.policy })
     }
 }
 
-/// What the front door must know *before* it can serve a connection (machine
-/// §5.1), read in one command because SSH needs both at the same moment: the
-/// host key is presented at KEX, and the authorized-key set decides the
-/// `publickey` method that immediately follows; both before any `Attach`.
-///
-/// The reply carries the machine's private host-key material: a front door is
-/// a cluster member inside the trust boundary (machine §5.1), and no key
-/// material ever crosses into the guest. Reading the set per connection is
-/// what makes revocation take effect on the *next* attach (M4).
+/// What a front door needs before it serves a connection (machine §5.1).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DoorPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoorPolicyReply {
-    /// See [`MachineState::host_key`]: the raw 32-byte ed25519 seed.
+    /// The host-key seed.
     pub host_key: Vec<u8>,
-    /// `fingerprint → public key`, the current folded set (machine §4).
+    /// Public keys by fingerprint.
     pub authorized_keys: BTreeMap<String, String>,
 }
 
@@ -952,17 +773,14 @@ impl<S: EntitySystem> EntityHandler<DoorPolicy> for Machine<S> {
         if !state.provisioned {
             return (vec![], Err(MachineError::NotProvisioned));
         }
-        (
-            vec![],
-            Ok(DoorPolicyReply {
-                host_key: state.host_key.clone(),
-                authorized_keys: state.authorized_keys.clone(),
-            }),
-        )
+        let policy = DoorPolicyReply {
+            host_key: state.host_key.clone(),
+            authorized_keys: state.authorized_keys.clone(),
+        };
+        (vec![], Ok(policy))
     }
 }
 
-/// A read of the machine's shape (entity §7: commits nothing).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Status;
 
@@ -971,17 +789,16 @@ pub struct StatusReply {
     pub provisioned: bool,
     pub owner: String,
     pub egress: EgressPolicy,
+    /// Live attachments: id and principal.
     pub attachments: Vec<(u64, String)>,
     pub captures: u64,
     pub ws_captures: u64,
-    /// Quiescent points whose workspace pull failed (see
-    /// [`MachineEvent::WsCaptureSkipped`]).
     pub ws_capture_skips: u64,
     pub image_bytes: u64,
+    /// Whether a guest runs.
     pub running: bool,
-    /// The hash of the committed block index (the disk facet's
-    /// `content_digest`), no image read: the verification surface for tests
-    /// and operators. `None` before an import commits.
+    /// The committed image's digest, from its block index; `None` before
+    /// provisioning.
     pub image_digest: Option<BlobId>,
 }
 
@@ -998,36 +815,167 @@ impl<S: EntitySystem> EntityHandler<Status> for Machine<S> {
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, StatusReply) {
         let image_bytes = ctx.disk().image_bytes().unwrap_or(0);
-        // The committed-image digest, derived from the block index, no
-        // multi-MiB read on this read command (facets §5.4).
         let image_digest = ctx.disk().content_digest().ok().flatten();
-        (
-            vec![],
-            StatusReply {
-                provisioned: state.provisioned,
-                owner: state.owner.clone(),
-                egress: state.egress.clone(),
-                attachments: state
-                    .attachments
-                    .iter()
-                    .map(|(id, a)| (*id, a.principal.clone()))
-                    .collect(),
-                captures: state.captures,
-                ws_captures: state.ws_captures,
-                ws_capture_skips: state.ws_capture_skips,
-                image_bytes,
-                running: self.lock().runtime.is_some(),
-                image_digest,
-            },
-        )
+        let attachments = state.attachments.iter();
+        let status = StatusReply {
+            provisioned: state.provisioned,
+            owner: state.owner.clone(),
+            egress: state.egress.clone(),
+            attachments: attachments
+                .map(|(id, a)| (*id, a.principal.clone()))
+                .collect(),
+            captures: state.captures,
+            ws_captures: state.ws_captures,
+            ws_capture_skips: state.ws_capture_skips,
+            image_bytes,
+            running: self.lock().runtime.is_some(),
+            image_digest,
+        };
+        (vec![], status)
     }
 }
 
-mod ws_cmds;
+// --- Workspace file commands (machine §4.3) -----------------------------------
 
-pub use ws_cmds::MAX_WS_FILE;
-pub use ws_cmds::WsFileInfo;
-pub use ws_cmds::WsList;
-pub use ws_cmds::WsRead;
-pub use ws_cmds::WsRemove;
-pub use ws_cmds::WsWrite;
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WsWrite {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Message for WsWrite {
+    type Reply = Result<(), MachineError>;
+    const MANIFEST: Manifest = Manifest::new("machine.WsWrite");
+}
+
+impl<S: EntitySystem> EntityHandler<WsWrite> for Machine<S> {
+    async fn handle(
+        &self,
+        state: &MachineState,
+        msg: WsWrite,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
+        let outcome = (|| {
+            self.ws_guard(state)?;
+            ws_cap(msg.bytes.len() as u64)?;
+            let path = ws_path(&msg.path)?;
+            let dir = self.ws_dir(ctx)?;
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                dir.create_dir_all(parent).map_err(ws_err)?;
+            }
+            dir.write(path, &msg.bytes).map_err(ws_err)?;
+            self.ws_stage(ctx)
+        })();
+        (vec![], outcome)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WsRead {
+    pub path: String,
+}
+
+impl Message for WsRead {
+    type Reply = Result<Vec<u8>, MachineError>;
+    const MANIFEST: Manifest = Manifest::new("machine.WsRead");
+}
+
+impl<S: EntitySystem> EntityHandler<WsRead> for Machine<S> {
+    async fn handle(
+        &self,
+        state: &MachineState,
+        msg: WsRead,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<MachineEvent>, Result<Vec<u8>, MachineError>) {
+        let outcome = (|| {
+            self.ws_guard(state)?;
+            let path = ws_path(&msg.path)?;
+            let dir = self.ws_dir(ctx)?;
+            ws_cap(dir.metadata(path).map_err(ws_err)?.len())?;
+            dir.read(path).map_err(ws_err)
+        })();
+        (vec![], outcome)
+    }
+}
+
+/// One [`WsList`] entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsFileInfo {
+    pub name: String,
+    pub len: u64,
+    pub is_dir: bool,
+}
+
+/// List one directory level, sorted by name; an empty `path` is the root.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WsList {
+    pub path: String,
+}
+
+impl Message for WsList {
+    type Reply = Result<Vec<WsFileInfo>, MachineError>;
+    const MANIFEST: Manifest = Manifest::new("machine.WsList");
+}
+
+impl<S: EntitySystem> EntityHandler<WsList> for Machine<S> {
+    async fn handle(
+        &self,
+        state: &MachineState,
+        msg: WsList,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<MachineEvent>, Result<Vec<WsFileInfo>, MachineError>) {
+        let outcome = (|| {
+            self.ws_guard(state)?;
+            let mut dir = self.ws_dir(ctx)?;
+            if !msg.path.is_empty() {
+                dir = dir.open_dir(ws_path(&msg.path)?).map_err(ws_err)?;
+            }
+            let mut entries = Vec::new();
+            for entry in dir.entries().map_err(ws_err)? {
+                let entry = entry.map_err(ws_err)?;
+                let meta = entry.metadata().map_err(ws_err)?;
+                entries.push(WsFileInfo {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    len: meta.len(),
+                    is_dir: meta.is_dir(),
+                });
+            }
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(entries)
+        })();
+        (vec![], outcome)
+    }
+}
+
+/// Remove a file or a directory tree.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WsRemove {
+    pub path: String,
+}
+
+impl Message for WsRemove {
+    type Reply = Result<(), MachineError>;
+    const MANIFEST: Manifest = Manifest::new("machine.WsRemove");
+}
+
+impl<S: EntitySystem> EntityHandler<WsRemove> for Machine<S> {
+    async fn handle(
+        &self,
+        state: &MachineState,
+        msg: WsRemove,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
+        let outcome = (|| {
+            self.ws_guard(state)?;
+            let path = ws_path(&msg.path)?;
+            let dir = self.ws_dir(ctx)?;
+            if dir.metadata(path).map_err(ws_err)?.is_dir() {
+                dir.remove_dir_all(path).map_err(ws_err)?;
+            } else {
+                dir.remove_file(path).map_err(ws_err)?;
+            }
+            self.ws_stage(ctx)
+        })();
+        (vec![], outcome)
+    }
+}
