@@ -1,48 +1,30 @@
-//! The capabilities a **node** provides to every entity type it hosts (spec storage §3.2,
-//! facets §5.5, entity §11), as distinct from the per-type settings in [`EntityConfig`].
-//!
-//! Three things in this crate are scoped to the node rather than to an entity type:
-//! the blocking-I/O pool, which bounds *this node's* concurrent device work, the
-//! metrics registry, which an operator reads to judge *this node's* health, and the
-//! alarm index, which wakes this node's alarmed entities across hibernation and
-//! failover. Per-type copies would give a node hosting three types three pools, and
-//! a type that omitted one an inline pool rather than the node's, which stays
-//! invisible until a stalled device blocks the executor the pool was added to
-//! protect. The index fails the same silent way per type: a type with the `Alarm`
-//! facet hosted without it never fires across hibernation or failover, and a type
-//! without the facet given it runs a driver sweep for nothing. Set once on the node,
-//! it reaches exactly the types whose facet set declares `Alarm`.
-//!
-//! A deployment builds one [`EntityNode`], sets what it has, and hosts every type
-//! through it; the handles are resolved once, when the node is built. The node also
-//! remembers each type it hosted, so a graceful stop hands off every led shard in
-//! one call ([`EntityNode::hand_off_leadership`]).
+//! What a node gives every entity type it hosts (spec storage §3.2, facets §5.5):
+//! the blocking-I/O pool, the metrics sink, and the alarm index. They are set once
+//! on the node, not per type, because a type that omitted one would fail silently:
+//! an inline pool where the node had one, or alarms that never fire across
+//! hibernation.
 
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use crate::alarm_index::AlarmIndex;
+use crate::blocking::BlockingIo;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity_ref::Entities;
+use crate::metrics::EntityMetrics;
 use crate::shardmap::ShardMapSource;
 use crate::system::EntitySystem;
 
-/// The node-scoped handles every entity type on a node shares.
-///
-/// Cheap to clone (two `Arc`s) and resolved at construction, so a hot path reads a
-/// handle rather than building the default one again.
+/// The node-scoped handles every hosted type shares. The default runs store I/O
+/// inline and discards measurements, which the deterministic simulation requires.
 #[derive(Clone)]
 pub(crate) struct NodeCapabilities {
-    io: Arc<dyn crate::blocking::BlockingIo>,
-    metrics: Arc<dyn crate::metrics::EntityMetrics>,
+    io: Arc<dyn BlockingIo>,
+    metrics: Arc<dyn EntityMetrics>,
 }
 
 impl Default for NodeCapabilities {
-    /// The documented defaults: blocking store I/O runs inline on the calling async
-    /// worker, and measurements are discarded. Correct, and what the deterministic
-    /// simulation requires (§10); see `crate::blocking` for why the pool is a seam
-    /// rather than a default.
     fn default() -> NodeCapabilities {
         NodeCapabilities {
             io: Arc::new(crate::blocking::InlineIo),
@@ -52,49 +34,23 @@ impl Default for NodeCapabilities {
 }
 
 impl NodeCapabilities {
-    /// This node's blocking-I/O seam (storage §3.2).
-    pub(crate) fn blocking_io(&self) -> &Arc<dyn crate::blocking::BlockingIo> {
+    pub(crate) fn blocking_io(&self) -> &Arc<dyn BlockingIo> {
         &self.io
     }
 
-    /// This node's metrics sink (§3.4).
-    pub(crate) fn metrics(&self) -> &Arc<dyn crate::metrics::EntityMetrics> {
+    pub(crate) fn metrics(&self) -> &Arc<dyn EntityMetrics> {
         &self.metrics
     }
 }
 
-/// A node's entity hosting, carrying the capabilities every type it hosts shares
-/// (spec storage §3.2, facets §5.5, entity §11).
-///
-/// Obtained from [`EntityExt::entity_node`](crate::EntityExt::entity_node),
-/// configured once, and then used in place of the `system.entities(..)` calls:
-///
-/// ```ignore
-/// let node = system
-///     .entity_node()
-///     .blocking_io(Arc::new(ThreadPoolIo::sized_for_host()))
-///     .metrics(Arc::clone(&metrics));
-///
-/// let alarms: Entities<AlarmIndex<_>> = node.entities(alarm_config);
-/// let node = node.alarm_index(alarms);
-/// let machines: Entities<Machine> = node.entities_named(..., factory);
-///
-/// // At the graceful stop: every type hosted above, in one call.
-/// node.hand_off_leadership().await;
-/// ```
-///
-/// Hosting a type straight off the system (`system.entities(..)`) still works and takes
-/// the defaults; the shape every test and the `Local` tier want.
+/// A node's entity hosting: configure it once, then host every type through it so
+/// [`hand_off_leadership`](EntityNode::hand_off_leadership) reaches them all.
 #[derive(Clone)]
 pub struct EntityNode<S: EntitySystem> {
     system: S,
     capabilities: NodeCapabilities,
-    /// The per-shard alarm index (facets §5.5) wired into every type hosted from here on
-    /// whose facet set declares the `Alarm` facet.
     alarm_index: Option<Entities<AlarmIndex<S>>>,
-    /// The shard map of every type hosted through this node, shared by every clone
-    /// and every builder-method result, so the one registry
-    /// [`hand_off_leadership`](EntityNode::hand_off_leadership) reads sees them all.
+    /// Shared by every clone, so one handoff sees every type hosted through any.
     hosted: Arc<Mutex<Vec<Arc<dyn ShardMapSource>>>>,
 }
 
@@ -108,25 +64,10 @@ impl<S: EntitySystem> EntityNode<S> {
         }
     }
 
-    /// A production node over real storage under `data`: the durable entity store
-    /// every type it hosts shares (spec storage §3.2), the blocking-I/O pool, and the
-    /// operator metrics registry (§3.4), the three node-scoped choices a deployment
-    /// otherwise makes one by one. Returns the store factory beside the node because
-    /// hosting is per type ([`EntityConfig::entity_store`]) while the store is per
-    /// node: its factory caches per `(type, node)`, so each type hosted on the node
-    /// has one on-disk store of its own, keyed by shard and entity, and the fence of
-    /// one type never touches another's shards (storage §6).
-    ///
-    /// The store stamps the codec's name and refuses to open under another (storage §3.2),
-    /// and the codec is read off `system`, so the stamp cannot name a value other
-    /// than the one the messages are encoded with.
-    ///
-    /// The pool: without it every fsync runs on the async worker that is also
-    /// driving this node's Raft heartbeats and its shards' quorum waits, so a slow
-    /// disk becomes spurious elections and a rehydration storm rather than slow
-    /// writes. The metrics: commit latency by outcome, rehydration cost and the
-    /// resident count, the signals that say whether this node's shards are healthy,
-    /// distinct from the event stream the simulator's checkers read.
+    /// A production node: a file store under `data`, a thread pool for its I/O,
+    /// and an atomic metrics registry. The store factory comes back beside the node
+    /// because a store is per `(type, node)`, so one type's fence never touches
+    /// another's shards (storage §6).
     pub fn durable(
         system: S,
         data: &std::path::Path,
@@ -139,49 +80,32 @@ impl<S: EntitySystem> EntityNode<S> {
         (node, store)
     }
 
-    /// Where this node's blocking store I/O runs (spec storage §3.2).
-    ///
-    /// Without it every fsync runs on the async worker that is also driving this
-    /// node's Raft heartbeats and its other shards' quorum waits, so a slow device
-    /// becomes spurious elections and a rehydration storm rather than merely slow
-    /// writes. Supply [`ThreadPoolIo`](crate::blocking::ThreadPoolIo) on real storage; see
-    /// `crate::blocking` for why the case for it is the tail rather than the median.
+    /// Where blocking store I/O runs. Without a pool every fsync runs on the
+    /// worker that drives Raft heartbeats, and a slow disk becomes spurious
+    /// elections.
     #[must_use]
-    pub fn blocking_io(mut self, io: Arc<dyn crate::blocking::BlockingIo>) -> EntityNode<S> {
+    pub fn blocking_io(mut self, io: Arc<dyn BlockingIo>) -> EntityNode<S> {
         self.capabilities.io = io;
         self
     }
 
-    /// Where this node reports its operator-facing measurements (spec §3.4).
-    ///
-    /// Distinct from the event stream, which is the checker's interface: see
-    /// `crate::metrics` for why both exist.
+    /// Where operator measurements go (spec §3.4).
     #[must_use]
-    pub fn metrics(mut self, metrics: Arc<dyn crate::metrics::EntityMetrics>) -> EntityNode<S> {
+    pub fn metrics(mut self, metrics: Arc<dyn EntityMetrics>) -> EntityNode<S> {
         self.capabilities.metrics = metrics;
         self
     }
 
-    /// The per-shard alarm index this node's alarmed entities fire through (spec
-    /// facets §5.5): host one [`AlarmIndex`] type and hand its handle here, before hosting
-    /// the types that alarm.
-    ///
-    /// Wired into exactly the types hosted afterwards whose facet set declares the
-    /// [`Alarm`](crate::facet::Alarm) facet: each of their hosts registers its
-    /// pending deadline with the index, and a per-type driver re-activates due
-    /// entities on the shards this node leads, so an alarm fires across hibernation
-    /// and failover rather than only while its entity is resident. A type without
-    /// the facet gets neither. Without an index an alarm still fires, but its
-    /// pending deadline pins the entity resident.
+    /// The alarm index (spec facets §5.5), wired into the types hosted afterwards
+    /// that declare the `Alarm` facet. Without it a pending alarm pins its entity
+    /// resident.
     #[must_use]
     pub fn alarm_index(mut self, index: Entities<AlarmIndex<S>>) -> EntityNode<S> {
         self.alarm_index = Some(index);
         self
     }
 
-    /// Host entities of type `G` under its own `G::ENTITY_TYPE`, building each
-    /// activation with `G::default`: this node's form of
-    /// [`EntityExt::entities`](crate::EntityExt::entities).
+    /// Host `G` under `G::ENTITY_TYPE`, building each activation with `G::default`.
     pub fn entities<G>(&self, config: EntityConfig) -> Entities<G>
     where
         G: Entity<System = S> + Default,
@@ -189,18 +113,8 @@ impl<S: EntitySystem> EntityNode<S> {
         self.entities_named(G::ENTITY_TYPE, config, Arc::new(G::default))
     }
 
-    /// Host entities of type `G` under an explicit runtime **type name** (spec
-    /// §5.1), with a caller-supplied **factory** for each activation's behavior.
-    ///
-    /// Two extension points over [`entities`](EntityNode::entities), both for one
-    /// Rust entity that must be **many** entity types at runtime:
-    ///
-    /// - `entity_type` overrides `G::ENTITY_TYPE`, so the same `G` hosts under
-    ///   several names: distinct gateways, shard maps, and consensus groups. It
-    ///   MUST be stable cluster-wide and across runs, exactly as `G::ENTITY_TYPE`
-    ///   must be (§5.1); a `&'static str` makes that lifetime explicit.
-    /// - `factory` replaces `G::default`, so the runtime can inject per-node seam
-    ///   handles into each fresh activation (the entity needs no `Default`).
+    /// Host `G` under `entity_type`, which must be stable cluster-wide and across
+    /// runs (spec §5.1), building each activation with `factory`.
     pub fn entities_named<G>(
         &self,
         entity_type: &'static str,
@@ -225,27 +139,9 @@ impl<S: EntitySystem> EntityNode<S> {
         entities
     }
 
-    /// Hand every shard this node leads, across every type hosted through it, to
-    /// another of that shard's replicas before the node departs (spec storage §6.3),
-    /// returning how many were still led when the attempt gave up: `0` when they all
-    /// moved.
-    ///
-    /// Call this from a graceful shutdown, after the node stops accepting new work
-    /// and before the process exits. Skipping it is *safe* but expensive: each shard
-    /// this node led then waits a full leader-election timeout before its replicas
-    /// elect, and every entity on those shards rehydrates on the new leader, so a
-    /// rolling restart becomes one failover per led shard. The types hand off
-    /// concurrently, each bounded on its own.
-    ///
-    /// Best-effort: a shard whose other replicas are all lagging or unreachable keeps
-    /// its leader here and fails over the slow way. A non-zero return is information
-    /// for the operator, not an error to retry: the node is leaving regardless. A
-    /// no-op on the `Local` tier, which has no other replicas.
-    ///
-    /// Covers the types hosted through this node and its clones, and no others: a
-    /// type hosted straight off the system (`system.entities(..)`) goes through a
-    /// node of its own that nothing keeps, so a deployment that hands off hosts every
-    /// type through one `EntityNode`.
+    /// Hand every shard this node leads to another replica before it departs (spec
+    /// storage §6.3), returning how many it still led when it gave up. Best-effort:
+    /// skipping it is safe, but each led shard then waits out an election timeout.
     pub async fn hand_off_leadership(&self) -> usize {
         // Copied out so no handoff runs under the lock.
         let hosted = self
