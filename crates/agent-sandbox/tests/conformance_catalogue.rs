@@ -89,14 +89,8 @@ fn every_invariant_is_listed_once_and_points_at_real_suites() {
 
 #[test]
 fn the_specification_and_this_catalogue_agree() {
-    let site = catalogue::site("sandbox");
-    let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let documented = catalogue::documented(&root, site).expect("sandbox spec §7 parses");
-    let implemented: Vec<_> = S_CATALOGUE
-        .iter()
-        .map(|e| catalogue::Row::new(e.invariant, e.spec))
-        .collect();
-    let found = catalogue::compare(site, &documented, &implemented);
+    let found =
+        catalogue::disagreements("sandbox", S_CATALOGUE.iter().map(|e| (e.invariant, e.spec)));
     assert!(
         found.is_empty(),
         "spec §7 and S_CATALOGUE disagree: {found:?}"

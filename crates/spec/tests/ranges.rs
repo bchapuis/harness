@@ -1,73 +1,47 @@
-//! The invariant ranges the specs cite of each other resolve against the
-//! catalogues they name.
-//!
-//! `entity §N` (its invariants as **E1–E20**) is a citation: it points at entity's
-//! catalogue and says how far it runs. A catalogue that grows leaves every sibling
-//! stating its old extent describing a shorter document than the one on disk, each
-//! sentence still reading exactly right. `spec::ranges` documents why the two
-//! checks below are the pair that holds, and why the two more obvious ones do not.
+//! The invariant ranges the documents cite stay true to the catalogues they
+//! name. `spec::ranges` says why these two rules and not a stricter one.
 
-use std::path::Path;
-use std::path::PathBuf;
-
-use spec::catalogue::CATALOGUES;
-use spec::ranges::Owner;
+use spec::ranges::UNREGISTERED;
 use spec::ranges::extents;
-use spec::ranges::label_of;
-use spec::ranges::resolve;
 use spec::ranges::scan;
-use spec::ranges::unknown_labels;
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("crates/spec has a workspace root two levels up")
-        .to_path_buf()
-}
-
-/// Every label a document writes is a registered catalogue's or an
-/// `UNREGISTERED` one.
-///
-/// A range whose label resolves nowhere would otherwise be skipped in silence.
+/// A range whose label names nothing would otherwise be skipped in silence.
 #[test]
-fn every_range_names_a_known_catalogue() {
-    let scanned = scan(&root()).expect("scanning the document set");
-    let unknown = unknown_labels(&scanned);
+fn every_range_names_a_catalogue_or_an_unregistered_label() {
+    let extents = extents();
+    let unknown: Vec<String> = scan()
+        .iter()
+        .filter(|(_, range)| {
+            !extents.contains_key(range.label.as_str())
+                && !UNREGISTERED.iter().any(|(label, _)| *label == range.label)
+        })
+        .map(|(path, range)| format!("  {path}:{}: {range}", range.line))
+        .collect();
     assert!(
         unknown.is_empty(),
         "invariant ranges whose label names no catalogue and no `UNREGISTERED` entry:\n{}",
-        unknown
-            .iter()
-            .map(|u| format!("  {}: {} ({})", u.path, u.range, u.range.label))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        unknown.join("\n"),
     );
 }
 
-/// No citation names an invariant past the end of the catalogue it names.
-///
-/// A span may stop short of the end (`M1–M3` is a claim about three of six), but it
-/// may not run off the end, whatever the surrounding sentence meant by it.
+/// A range may stop short of the end (`M1–M3` is a claim about three of six),
+/// but it names no invariant the catalogue lacks.
 #[test]
 fn no_range_runs_past_its_catalogue() {
-    let root = root();
-    let extents = extents(&root).expect("reading the catalogues");
+    let extents = extents();
     let mut wrong = Vec::new();
-
-    for (path, range) in scan(&root).expect("scanning the document set") {
-        let Some(Owner::Catalogue(id)) = resolve(&range.label) else {
+    for (path, range) in scan() {
+        let label = range.label.as_str();
+        let Some(&(low, high)) = extents.get(label) else {
             continue;
         };
-        let (low, high) = extents[id];
         if range.low < low || range.high > high {
             wrong.push(format!(
-                "  {path}:{}: {range} names an invariant outside {}{low}–{}{high}",
-                range.line, range.label, range.label,
+                "  {path}:{}: {range} names an invariant outside {label}{low}–{label}{high}",
+                range.line,
             ));
         }
     }
-
     assert!(
         wrong.is_empty(),
         "invariant ranges reaching past the catalogue they name:\n{}",
@@ -75,66 +49,44 @@ fn no_range_runs_past_its_catalogue() {
     );
 }
 
-/// Some document names each catalogue's last invariant.
-///
-/// One spec's sub-span is another's full extent, so no single sentence can be held
-/// to state the whole range, but the union of them must reach the end, or the
-/// catalogue has grown past every description of it. This is the direction that
-/// catches a *new* invariant, and the one that catches a catalogue the index
-/// documents never mention at all.
+/// One spec's part is another's whole, so no single sentence is held to state
+/// the extent. Across the documents some range reaches the end, or the
+/// catalogue has grown past every description of it.
 #[test]
 fn every_catalogues_last_invariant_is_named_somewhere() {
-    let root = root();
-    let extents = extents(&root).expect("reading the catalogues");
-    let scanned = scan(&root).expect("scanning the document set");
-
+    let scanned = scan();
     let mut behind = Vec::new();
-    for site in CATALOGUES {
-        let label = label_of(site);
-        let (_, high) = extents[site.id];
-        let reached = scanned
-            .iter()
-            .filter(|(_, r)| r.label == label)
-            .map(|(_, r)| r.high)
-            .max();
+    for (label, (_, high)) in extents() {
+        let ranges = scanned.iter().filter(|(_, range)| range.label == label);
+        let reached = ranges.map(|(_, range)| range.high).max();
         if reached != Some(high) {
             behind.push(format!(
-                "  {}: the catalogue runs to {label}{high}, the document set reaches {}",
-                site.id,
+                "  the {label} catalogue runs to {label}{high}, the documents reach {}",
                 reached.map_or("no range at all".to_string(), |r| format!("{label}{r}")),
             ));
         }
     }
-
     assert!(
         behind.is_empty(),
-        "catalogues the documents describing them have fallen behind, or never \
-         named at all:\n{}",
+        "catalogues the documents have fallen behind, or never named:\n{}",
         behind.join("\n"),
     );
 }
 
-/// The unregistered labels are unregistered for a stated reason, and the reason is
-/// not empty. `F` and `V` name tables the catalogue gates cannot read; saying so
-/// here is what keeps them from looking checked.
+/// A reason is what keeps an unregistered table from looking checked.
 #[test]
 fn every_unregistered_label_says_why() {
-    for (label, reason) in spec::ranges::UNREGISTERED {
-        assert!(
-            reason.len() > 40,
-            "{label}: unregistered with no reason worth reading",
-        );
+    for (label, reason) in UNREGISTERED {
+        assert!(reason.len() > 40, "{label}: no reason worth reading");
     }
 }
 
-/// The gate has something to check. A scanner that stopped recognizing ranges
-/// would pass all three assertions above by finding nothing.
+/// A scanner that stopped recognizing ranges would pass by finding nothing.
 #[test]
 fn the_gate_still_has_something_to_check() {
-    let scanned = scan(&root()).expect("scanning the document set");
+    let found = scan().len();
     assert!(
-        scanned.len() >= 15,
-        "only {} invariant ranges found across the set; the scanner has regressed",
-        scanned.len(),
+        found >= 15,
+        "only {found} invariant ranges in the documents"
     );
 }

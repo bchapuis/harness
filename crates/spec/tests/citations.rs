@@ -1,134 +1,132 @@
-//! The spec↔spec drift gate: every `§` citation in the documentation set resolves
-//! to a section that exists.
+//! Every `§` citation, in the documents and in the code, names a section that
+//! exists.
 //!
-//! The `docs/` analogue of the per-crate catalogue drift tests. Those keep an
-//! invariant's "Verified by" column pointing at a real test; this keeps a spec's
-//! `entity §7.12` pointing at a real section. Both fail for the same reason:
-//! renaming or renumbering is a local edit whose citations are not local, and
-//! prose does not fail on its own.
-//!
-//! A failure here is fixed in one of two places. Usually the citation is stale and
-//! follows the section that moved. Occasionally the *convention* moved: a document
-//! started citing a spec it had not cited before, and its entry in `DOCUMENTS`
-//! needs to say so.
+//! A failure is usually a stale citation, which follows the section that
+//! moved. Sometimes the convention moved instead: a document or a crate started
+//! citing bare a spec its entry in `DOCUMENTS` or `CRATES` does not name.
 
-use std::path::Path;
-use std::path::PathBuf;
+use std::collections::BTreeSet;
 
+use spec::CRATES;
 use spec::DOCUMENTS;
-use spec::Unprefixed;
-use spec::citations::Registry;
+use spec::UNSCANNED_CRATES;
+use spec::citations;
 
-/// The workspace root: this crate sits at `crates/spec`.
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("crates/spec has a workspace root two levels up")
-        .to_path_buf()
-}
-
-fn registry() -> Registry {
-    Registry::load(&root()).expect("every document in DOCUMENTS is readable")
+/// The names of the entries of `dir`, relative to the workspace root, that
+/// `keep` accepts.
+fn entries(dir: &str, keep: impl Fn(&std::path::Path) -> bool) -> BTreeSet<String> {
+    std::fs::read_dir(spec::root().join(dir))
+        .unwrap_or_else(|e| panic!("reading {dir}: {e}"))
+        .map(|entry| entry.expect("a directory entry is readable").path())
+        .filter(|path| keep(path))
+        .filter_map(|path| Some(path.file_name()?.to_str()?.to_string()))
+        .collect()
 }
 
 #[test]
-fn every_citation_resolves() {
-    let registry = registry();
-    let unresolved = registry.unresolved();
+fn every_citation_in_the_documents_resolves() {
+    let (found, unresolved) = citations::in_docs();
     assert!(
         unresolved.is_empty(),
-        "{} of {} citations resolve to no section:\n\n{}\n",
+        "{} of {found} citations resolve to no section:\n\n{}\n",
         unresolved.len(),
-        registry.citation_count(),
-        unresolved
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n\n"),
+        unresolved.join("\n\n"),
     );
 }
 
-/// A document absent from `DOCUMENTS` is checked by nothing and cites into the
-/// dark. Adding a spec must therefore register it, the way adding an invariant
-/// must catalogue it.
 #[test]
-fn every_document_in_docs_is_registered() {
-    let root = root();
-    let mut unregistered: Vec<String> = std::fs::read_dir(root.join("docs"))
-        .expect("docs/ exists")
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md"))
-        .filter_map(|p| {
-            let relative = format!("docs/{}", p.file_name()?.to_str()?);
-            (!DOCUMENTS.iter().any(|d| d.path == relative)).then_some(relative)
-        })
-        .collect();
-    unregistered.sort();
+fn every_citation_in_the_code_resolves() {
+    let (found, unresolved) = citations::in_code();
     assert!(
-        unregistered.is_empty(),
-        "these documents are not in DOCUMENTS, so nothing checks their citations: {unregistered:?}",
+        unresolved.is_empty(),
+        "{} of {found} citations in code resolve to no section:\n\n{}\n",
+        unresolved.len(),
+        unresolved.join("\n\n"),
     );
 }
 
+/// A scanner that stopped recognizing citations or sections would pass the two
+/// tests above by finding nothing. The floors sit far below the real counts.
 #[test]
-fn every_registered_document_is_distinct_and_its_aliases_are_unique() {
-    let mut ids: Vec<&str> = DOCUMENTS.iter().map(|d| d.id).collect();
-    let count = ids.len();
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), count, "two entries share an id");
-
-    let mut aliases: Vec<String> = DOCUMENTS
-        .iter()
-        .flat_map(|d| d.aliases.iter().map(|a| a.to_ascii_lowercase()))
-        .collect();
-    let count = aliases.len();
-    aliases.sort();
-    aliases.dedup();
-    assert_eq!(aliases.len(), count, "two documents answer to one prefix");
-}
-
-/// Every `Unprefixed` target names a document that exists, so a fallback cannot
-/// point at a document that was renamed out of the table.
-#[test]
-fn every_unprefixed_fallback_names_a_registered_document() {
-    for doc in DOCUMENTS {
-        let fallbacks = match doc.unprefixed {
-            Unprefixed::Own => continue,
-            Unprefixed::Other(ids) => ids,
-        };
-        assert!(!fallbacks.is_empty(), "{}'s fallback list is empty", doc.id);
-        for target in fallbacks {
-            assert!(
-                DOCUMENTS.iter().any(|d| d.id == *target),
-                "{}'s unprefixed citations resolve against {target:?}, which is not registered",
-                doc.id,
-            );
-        }
+fn the_gate_still_has_something_to_check() {
+    let (in_docs, _) = citations::in_docs();
+    assert!(in_docs > 300, "only {in_docs} citations in the documents");
+    let (in_code, _) = citations::in_code();
+    assert!(in_code > 1_000, "only {in_code} citations in the code");
+    for doc in DOCUMENTS.iter().filter(|doc| doc.bare == doc.id) {
+        let anchors = citations::anchors(&spec::read(doc.path)).len();
+        assert!(
+            anchors >= 5,
+            "{} numbers its own sections and offers only {anchors}",
+            doc.id,
+        );
     }
 }
 
-/// A parser that silently stops recognizing citations would make this suite pass
-/// by finding nothing to check. The floors exist to catch a regression to zero,
-/// not to pin a figure: they sit far below any plausible count, so the set may
-/// shrink without tripping them.
+/// A document absent from `DOCUMENTS` is checked by nothing.
 #[test]
-fn the_gate_still_has_something_to_check() {
-    let registry = registry();
+fn every_document_in_docs_is_registered() {
+    let unregistered: Vec<String> =
+        entries("docs", |path| path.extension().is_some_and(|x| x == "md"))
+            .into_iter()
+            .map(|name| format!("docs/{name}"))
+            .filter(|path| !DOCUMENTS.iter().any(|doc| doc.path == path))
+            .collect();
     assert!(
-        registry.citation_count() > 300,
-        "only {} citations found across the set; the scanner has regressed",
-        registry.citation_count(),
+        unregistered.is_empty(),
+        "these documents are not in DOCUMENTS, so nothing checks them: {unregistered:?}",
     );
-    for doc in registry.documents() {
-        if matches!(doc.spec.unprefixed, Unprefixed::Own) {
+}
+
+#[test]
+fn every_document_has_its_own_id_and_aliases() {
+    let ids: BTreeSet<&str> = DOCUMENTS.iter().map(|doc| doc.id).collect();
+    assert_eq!(ids.len(), DOCUMENTS.len(), "two documents share an id");
+
+    let aliases = || DOCUMENTS.iter().flat_map(|doc| doc.aliases);
+    let distinct: BTreeSet<String> = aliases().map(|a| a.to_ascii_lowercase()).collect();
+    assert_eq!(
+        distinct.len(),
+        aliases().count(),
+        "two documents answer to one prefix"
+    );
+
+    for doc in DOCUMENTS {
+        assert!(
+            ids.contains(doc.bare),
+            "{}'s bare citations name {:?}, which is not registered",
+            doc.id,
+            doc.bare,
+        );
+    }
+}
+
+/// A crate absent from `CRATES` is read by nothing.
+#[test]
+fn every_crate_is_scanned_or_says_why_not() {
+    let on_disk = entries("crates", |path| path.join("Cargo.toml").exists());
+    let listed = CRATES.iter().map(|(name, _)| *name);
+    let listed: BTreeSet<String> = listed
+        .chain(UNSCANNED_CRATES.iter().map(|(name, _)| *name))
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        listed, on_disk,
+        "CRATES and UNSCANNED_CRATES together differ from crates/"
+    );
+    assert_eq!(
+        listed.len(),
+        CRATES.len() + UNSCANNED_CRATES.len(),
+        "a crate is listed twice"
+    );
+    for (name, reason) in UNSCANNED_CRATES {
+        assert!(!reason.is_empty(), "{name} is unscanned for no reason");
+    }
+    for (name, bare) in CRATES {
+        for id in *bare {
             assert!(
-                doc.anchors.len() >= 5,
-                "{} offers only {} anchors; its numbering is declared `Own`",
-                doc.spec.id,
-                doc.anchors.len(),
+                DOCUMENTS.iter().any(|doc| doc.id == *id),
+                "{name}'s bare citations name {id:?}, which is not registered",
             );
         }
     }

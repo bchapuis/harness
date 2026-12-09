@@ -1,50 +1,36 @@
-//! The architecture page's dependency table is the workspace's dependency graph,
-//! and it is written in an order every edge respects.
+//! The architecture page's dependency table is the workspace's dependency
+//! graph, written in an order every edge respects.
 //!
 //! A failure means a `Cargo.toml` and `docs/architecture.md` disagree. Usually
-//! the page follows the manifest; when the new edge points down the table, the
-//! layering it describes was broken, and that is the conversation to have first.
+//! the page follows the manifest. When the new edge points down the table, the
+//! layering the page describes was broken: settle that first.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use spec::architecture::NOT_SEAMS;
-use spec::architecture::documented;
 use spec::architecture::manifests;
 use spec::architecture::public_traits;
-
-fn root() -> PathBuf {
-    spec::workspace_root(env!("CARGO_MANIFEST_DIR"))
-}
+use spec::architecture::table;
 
 #[test]
 fn the_page_lists_every_crate_once() {
-    let rows = documented(&root()).expect("the architecture page is readable");
-    let listed: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    let unique: BTreeSet<&str> = listed.iter().copied().collect();
-    assert_eq!(
-        unique.len(),
-        listed.len(),
-        "a crate is listed twice: {listed:?}"
-    );
-    let crates: BTreeSet<String> = manifests(&root()).expect("manifests").into_keys().collect();
-    let listed: BTreeSet<String> = unique.iter().map(|s| s.to_string()).collect();
+    let table = table();
+    let listed: BTreeSet<&String> = table.iter().map(|(name, _)| name).collect();
+    assert_eq!(listed.len(), table.len(), "a crate is listed twice");
+    let manifests = manifests();
+    let crates: BTreeSet<&String> = manifests.keys().collect();
     assert_eq!(listed, crates, "the page's crates and crates/ differ");
 }
 
 #[test]
 fn each_crate_depends_on_what_the_page_says() {
-    let manifests = manifests(&root()).expect("manifests");
-    let mismatches: Vec<String> = documented(&root())
-        .expect("the architecture page is readable")
+    let manifests = manifests();
+    let mismatches: Vec<String> = table()
         .iter()
-        .filter_map(|row| {
-            let actual = manifests.get(&row.name)?;
-            (actual != &row.depends_on).then(|| {
-                format!(
-                    "{}: the page says {:?}, Cargo.toml says {:?}",
-                    row.name, row.depends_on, actual
-                )
+        .filter_map(|(name, depends_on)| {
+            let actual = manifests.get(name)?;
+            (actual != depends_on).then(|| {
+                format!("{name}: the page says {depends_on:?}, Cargo.toml says {actual:?}")
             })
         })
         .collect();
@@ -53,27 +39,26 @@ fn each_crate_depends_on_what_the_page_says() {
 
 #[test]
 fn every_dependency_points_up_the_table() {
-    let rows = documented(&root()).expect("the architecture page is readable");
-    let mut above: BTreeSet<&str> = BTreeSet::new();
+    let table = table();
+    let mut above = BTreeSet::new();
     let mut downward = Vec::new();
-    for row in &rows {
-        for dep in &row.depends_on {
-            let name = dep.trim_end_matches('?');
-            if !above.contains(name) {
-                downward.push(format!("{} depends on {name}, listed below it", row.name));
+    for (name, depends_on) in &table {
+        for dependency in depends_on {
+            let dependency = dependency.trim_end_matches('?');
+            if !above.contains(dependency) {
+                downward.push(format!("{name} depends on {dependency}, listed below it"));
             }
         }
-        above.insert(row.name.as_str());
+        above.insert(name.as_str());
     }
     assert!(downward.is_empty(), "\n{}\n", downward.join("\n"));
 }
 
-/// A public trait is a seam, and a seam's contract is written down somewhere a
-/// reader can be sent: its rustdoc cites the section. The citation gate then
-/// holds that section real.
+/// A public trait is a seam, and its rustdoc cites the section that states its
+/// contract. The citation gate then holds that section real.
 #[test]
 fn every_public_trait_cites_its_contract_or_says_why_not() {
-    let traits = public_traits(&root()).expect("sources are readable");
+    let traits = public_traits();
     let uncited: Vec<String> = traits
         .iter()
         .filter(|(krate, name, doc)| {

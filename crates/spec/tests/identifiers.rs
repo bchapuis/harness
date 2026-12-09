@@ -1,102 +1,60 @@
-//! The spec↔code identifier gate: every Rust name the specifications use is still
-//! declared somewhere under `crates/`.
+//! Every Rust name the documents use is still declared under `crates/`.
 //!
-//! The loosest of the four gates in this crate. The citation gate resolves `§`
-//! references exactly; the catalogue gate compares two tables field by field; the
-//! range gate holds a catalogue's cited extent against its real one. This one only
-//! asks whether a name still exists, because the index behind it is a scan rather
-//! than a compiler (see the module docs for why).
-//!
-//! A failure means one of three things, in rough order of likelihood: the code was
-//! renamed and the prose was not; the spec always meant something the tree does
-//! not define, and belongs in `EXEMPT` with its reason; or the scan does not
-//! recognize how the name is declared, and `harvest` needs to.
+//! A failure means one of three things, most likely first: the code was renamed
+//! and the prose was not; the document means something the tree does not
+//! declare, which belongs in `EXEMPT` with its reason; or the scan does not
+//! recognize how the name is declared.
+
+use std::collections::BTreeSet;
 
 use spec::identifiers::EXEMPT;
 use spec::identifiers::Index;
-use spec::identifiers::Why;
 use spec::identifiers::stale;
 use spec::identifiers::unknown;
-use spec::workspace_root;
-
-fn index() -> Index {
-    Index::build(&workspace_root(env!("CARGO_MANIFEST_DIR"))).expect("crates/ is readable")
-}
 
 #[test]
-fn every_identifier_the_specs_name_is_declared() {
-    let root = workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let index = index();
-    let found = unknown(&root, &index).expect("every scanned document is readable");
+fn every_identifier_the_documents_name_is_declared() {
+    let found = unknown(&Index::build());
     assert!(
         found.is_empty(),
-        "{} identifier{} in the specs name nothing in the tree:\n\n{}\n",
-        found.len(),
-        if found.len() == 1 { "" } else { "s" },
-        found
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n\n"),
+        "the documents name identifiers the tree does not declare:\n\n{}\n",
+        found.join("\n\n"),
     );
 }
 
-/// The exemption list is an assertion of absence, so it is checked that way. An
-/// entry the tree has started to define has outlived its reason and must go,
-/// which is what keeps the list from becoming a place to hide failures.
+/// An exemption asserts that the tree lacks a name. One the tree has started
+/// to declare must go, which keeps the list from hiding failures.
 #[test]
 fn no_exemption_has_outlived_its_reason() {
-    let found = stale(&index());
+    let found: Vec<String> = stale(&Index::build())
+        .iter()
+        .map(|(name, reason)| format!("  {name}, exempt because: {reason}"))
+        .collect();
     assert!(
         found.is_empty(),
         "these exemptions name things the tree now declares; delete them:\n{}",
-        found
-            .iter()
-            .map(|x| format!("  {}, was exempt because: {}", x.name, x.reason))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        found.join("\n"),
     );
 }
 
-/// An index that stopped finding declarations would make the gate above pass by
-/// knowing everything. The floor is far under the real count and exists to catch
-/// a scan that has broken, not to pin a figure.
+#[test]
+fn every_exemption_is_listed_once_and_says_why() {
+    let names: BTreeSet<&str> = EXEMPT.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names.len(), EXEMPT.len(), "an exemption is listed twice");
+    for (name, reason) in EXEMPT {
+        assert!(!reason.trim().is_empty(), "{name} has no reason");
+    }
+}
+
+/// An index that stopped finding declarations would fail loudly, but one that
+/// found too few could hide a stale exemption. The floor sits far below the
+/// real count.
 #[test]
 fn the_index_still_finds_the_tree() {
-    let index = index();
-    assert!(
-        index.len() > 2_000,
-        "only {} names indexed under crates/; the scan has regressed",
-        index.len(),
-    );
+    let index = Index::build();
+    let names = index.names();
+    assert!(names.len() > 2_000, "only {} names indexed", names.len());
     for name in ["EntityHandler", "EntityRef", "Verify", "CatalogueEntry"] {
-        assert!(index.contains(name), "{name} should be indexed");
-    }
-}
-
-/// Every kind of exemption is represented, and each says why. A `DeclaredAbsent`
-/// entry is the interesting one: it records that a spec names something in order
-/// to say the tree does not have it.
-#[test]
-fn the_exemptions_are_accounted_for() {
-    assert!(
-        EXEMPT.iter().any(|x| x.why == Why::DeclaredAbsent),
-        "the list should still carry the deliberate absences",
-    );
-    for x in EXEMPT {
-        assert!(!x.reason.trim().is_empty(), "{} has no reason", x.name);
-    }
-}
-
-/// Prints what the gate sees. Run with `--ignored --nocapture` when the scan
-/// changes.
-#[test]
-#[ignore = "diagnostic"]
-fn dump() {
-    let root = workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let index = index();
-    println!("indexed {} names", index.len());
-    for u in unknown(&root, &index).expect("readable") {
-        println!("{u}");
+        assert!(names.contains(name), "{name} should be indexed");
     }
 }

@@ -49,14 +49,12 @@ fn the_catalogue_lists_m1_to_m6_and_every_test_it_names_exists() {
 
 #[test]
 fn the_specification_and_this_catalogue_agree() {
-    let site = catalogue::site("machine");
-    let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let documented = catalogue::documented(&root, site).expect("machine spec §9 parses");
-    let implemented: Vec<catalogue::Row> = M_CATALOGUE
-        .iter()
-        .map(|entry| catalogue::Row::new(entry.invariant, entry.spec))
-        .collect();
-    let found = catalogue::compare(site, &documented, &implemented);
+    let found = catalogue::disagreements(
+        "machine",
+        M_CATALOGUE
+            .iter()
+            .map(|entry| (entry.invariant, entry.spec)),
+    );
     assert!(
         found.is_empty(),
         "machine spec §9 and the catalogue disagree: {found:?}"

@@ -1,301 +1,372 @@
-//! The identifiers the specifications name, checked against the tree.
+//! The identifiers the documents name, checked against the tree.
 //!
-//! The specs are written in terms of the code: `EntityHandler`, `ReadReply::head`,
-//! `load_snapshot()`. Three hundred-odd such names across the set, and a rename
-//! moves the code while the prose keeps the old one: the same failure the
-//! citation gate catches for sections, one level down.
+//! The index is a scan, not rustdoc: rustdoc's JSON output needs nightly, and
+//! `rust-toolchain.toml` pins a stable release. So the index knows that a name
+//! is declared somewhere under `crates/`, not where or as what. That is enough
+//! to catch a name that no longer exists.
 //!
-//! This module indexes every item name the tree declares and reports the names a
-//! spec uses that the index does not hold.
+//! In prose, a backticked token is checked when it has a shape the tree would
+//! own:
 //!
-//! # Why the index is a scan and not rustdoc
+//! - `Foo`, of two characters or more so a generic `T` is not a claim, and
+//!   `Foo<T>`, on `Foo`;
+//! - `Foo::bar`, `some_crate::Foo` and `some_crate::item()`, on the last
+//!   segment;
+//! - `foo_bar()`, on the name.
 //!
-//! `cargo rustdoc --output-format json` would resolve names properly (with
-//! types, paths, and visibility), but it needs nightly, and `rust-toolchain.toml`
-//! pins a stable release on purpose (the `trybuild` snapshots are byte-compared
-//! against one rustc). So the index is a scan, in the manner the `wal` catalogue's
-//! `every_named_test_exists` already uses: it knows a name exists somewhere, not
-//! where it lives or what it is. That is enough for the failure being guarded
-//! (a name that no longer exists at all), and no more.
+//! Any other backticked text (flags, paths, shell, JSON) is left alone, and so
+//! is a path of two types, `Foo::Bar`.
 //!
-//! # What is checked
+//! A `rust` fence is read as code. Its own declarations are in scope, and every
+//! other type-like name, `Foo::bar` path and `foo(...)` call in it is checked.
+//! Comments, string literals, attributes, macro names, lifetimes and method
+//! calls after a `.` are skipped. Any other fence is read as prose.
 //!
-//! Only backticked tokens of a shape the tree would own:
+//! A type declared only with restricted visibility is reported too: a spec
+//! names public seams, and a crate-private type is mechanism.
 //!
-//! - a type-like `Foo`, at least two characters, so a generic `T` is not a claim;
-//! - a generic `Foo<T>`, checked on its head;
-//! - `Foo::bar`, checked on the member;
-//! - `some_crate::Foo`, checked on the type;
-//! - `some_crate::item` or `some_crate::item()`, checked on the item;
-//! - `foo_bar()`, checked on the name.
-//!
-//! Everything else in backticks (flags, paths, shell, JSON, prose in code voice)
-//! is left alone.
-//!
-//! A fenced ```` ```rust ```` block is read as code rather than prose. Its
-//! own declarations are in scope (an example's `struct Account` is not a claim
-//! about the tree), and every other type-like name, `Foo::bar` path, and
-//! `foo(...)` call in it is held to the index the same way a backticked token
-//! is. Comments, string literals, attributes, macro names, and method calls
-//! after a `.` are skipped: the first three are prose, and the last two are
-//! mostly `std`'s. Other fence languages are diagrams and shell, and stay
-//! prose.
-//!
-//! # Why there is an exemption list, and why it cannot rot
-//!
-//! Some names a spec uses are correct and will never be in the index. They come in
-//! three kinds, and [`EXEMPT`] records each with its reason:
-//!
-//! - **Not this tree's**: `Option`, `HashMap`, `Serialize`.
-//! - **Not an identifier**: the `TODO` the docs promise you will not find.
-//! - **Named to say it does not exist**: the entity's `Quorum` durability tier,
-//!   which the code expresses by the hosting system type rather than a named
-//!   variant. This kind is the reason a plain "every name must resolve" rule
-//!   would be wrong: a specification says what a system does *not* have, in the
-//!   same voice it says what it does.
-//!
-//! An exemption is an assertion that a name is absent, so it is checked in that
-//! direction too: [`stale`] reports any exemption the tree has since started to
-//! define. The list cannot quietly outlive its reasons, which is what separates it
-//! from a suppression file.
+//! [`EXEMPT`] lists the names a spec uses that the tree does not declare. An
+//! exemption asserts an absence, so [`stale`] reports each one the tree has
+//! since declared, and the list cannot outlive its reasons.
 
 use std::collections::BTreeSet;
-use std::fmt;
-use std::io;
-use std::path::Path;
 
+use crate::CRATES;
 use crate::DOCUMENTS;
 use crate::markdown;
 use crate::markdown::Fence;
+use crate::read;
+use crate::rust_files;
 
-/// Why a name a spec uses is not in the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Why {
-    /// Owned by `std`, a dependency, or another system entirely.
-    Elsewhere,
-    /// Not a Rust identifier: a table column, a SQL keyword, an environment variable.
-    NotAnIdentifier,
-    /// The specification names it to say the tree does not have it.
-    DeclaredAbsent,
-}
+/// The one document whose names are not checked: it describes this crate,
+/// which the index leaves out.
+const UNSCANNED: &str = "docs/README.md";
 
-/// A name a specification uses that the tree does not define, and why that is
-/// right.
-#[derive(Debug, Clone, Copy)]
-pub struct Exempt {
-    /// The token as the specs write it.
-    pub name: &'static str,
-    /// Which kind of absence this is.
-    pub why: Why,
-    /// The reason, in enough words to judge whether it still holds.
-    pub reason: &'static str,
-}
-
-/// Every name the specs use that the tree does not define.
-///
-/// Checked in both directions: a name here that the tree *starts* defining fails
-/// [`stale`], so the list has to be revisited rather than accumulate.
-pub const EXEMPT: &[Exempt] = &[
+/// Every name the documents use that the tree does not declare, with the
+/// reason.
+pub const EXEMPT: &[(&str, &str)] = &[
     // Not this tree's. Only the ones no crate imports need listing: the index
     // reads `use` trees, so it already holds `String` and `Dir`.
-    e("Option", Why::Elsewhere, "std"),
-    e("Result", Why::Elsewhere, "std"),
-    e("HashMap", Why::Elsewhere, "std"),
-    e("Default", Why::Elsewhere, "std, a derive"),
-    e("Debug", Why::Elsewhere, "std, a derive"),
-    e("Eq", Why::Elsewhere, "std, a derive"),
-    e("Hash", Why::Elsewhere, "std, a derive"),
-    e("Send", Why::Elsewhere, "std, an auto trait"),
-    // The rest of `std` the rust fences spell out: bounds, closures, futures,
-    // and `Duration`'s constructors in the config examples.
-    e("Sized", Why::Elsewhere, "std, a bound in the trait fences"),
-    e("Ord", Why::Elsewhere, "std, a bound on a workflow key"),
-    e("Fn", Why::Elsewhere, "std, a closure bound"),
-    e("FnMut", Why::Elsewhere, "std, a closure bound"),
-    e("Future", Why::Elsewhere, "std, the seams' return type"),
-    e("Range", Why::Elsewhere, "std, a blob `get`'s byte range"),
-    e(
-        "Duration::from_secs",
-        Why::Elsewhere,
-        "std, in the config examples",
-    ),
-    e(
-        "Duration::from_millis",
-        Why::Elsewhere,
-        "std, in the config examples",
-    ),
-    e(
+    ("Option", "std"),
+    ("Result", "std"),
+    ("HashMap", "std"),
+    ("Default", "std, a derive"),
+    ("Debug", "std, a derive"),
+    ("Eq", "std, a derive"),
+    ("Hash", "std, a derive"),
+    ("Send", "std, an auto trait"),
+    ("Sized", "std, a bound in the trait fences"),
+    ("Ord", "std, a bound on a workflow key"),
+    ("Fn", "std, a closure bound"),
+    ("FnMut", "std, a closure bound"),
+    ("Future", "std, the seams' return type"),
+    ("Range", "std, a blob `get`'s byte range"),
+    ("Duration::from_secs", "std, in the config examples"),
+    ("Duration::from_millis", "std, in the config examples"),
+    (
         "DeserializeOwned",
-        Why::Elsewhere,
         "serde, the serialization requirement's bound",
     ),
-    e("Serialize", Why::Elsewhere, "serde, a derive"),
-    e("Deserialize", Why::Elsewhere, "serde, a derive"),
-    e(
-        "unwrap()",
-        Why::Elsewhere,
-        "std, cited as a thing not to write",
-    ),
+    ("Serialize", "serde, a derive"),
+    ("Deserialize", "serde, a derive"),
+    ("unwrap()", "std, cited as a thing not to write"),
     // Not identifiers.
-    e(
+    (
         "TODO",
-        Why::NotAnIdentifier,
         "docs/README promises a sweep finds none; the word is the subject",
     ),
-    e("FIXME", Why::NotAnIdentifier, "as TODO"),
-    e("HACK", Why::NotAnIdentifier, "as TODO"),
+    ("FIXME", "as TODO"),
+    ("HACK", "as TODO"),
     // Named to say the tree does not have it.
-    e(
+    (
         "Quorum",
-        Why::DeclaredAbsent,
         "the entity spec names the two durability tiers Local and Quorum; the code \
          distinguishes them by the system type that hosts the entity, not by a \
          named variant",
     ),
 ];
 
-const fn e(name: &'static str, why: Why, reason: &'static str) -> Exempt {
-    Exempt { name, why, reason }
-}
-
-/// A name a specification uses that neither the tree nor [`EXEMPT`] accounts for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unknown {
-    /// The [`crate::DocSpec::id`] of the citing document.
-    pub from: &'static str,
-    /// One-based line number.
-    pub line: usize,
-    /// The token as written, without its backticks.
-    pub token: String,
-    /// The part that was looked up.
-    pub looked_up: String,
-    /// Enough surrounding text to judge it.
-    pub quote: String,
-    /// Whether the name is declared, but only as a crate-private type, which a
-    /// specification must not name: it is the code's choice, not the contract.
-    pub private: bool,
-}
-
-impl fmt::Display for Unknown {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let what = if self.private {
-            "is declared only as a crate-private type"
-        } else {
-            "is declared nowhere in crates/"
-        };
-        write!(
-            f,
-            "{}:{}: `{}`: `{}` {what}\n    {}",
-            self.from, self.line, self.token, self.looked_up, self.quote,
-        )
-    }
-}
-
-/// Every item name declared anywhere under `crates/`.
-///
-/// Deliberately flat and deliberately generous: declarations, enum variants,
-/// struct fields, method names, macro-body bare identifiers, and the all-caps
-/// contents of string literals (a format magic like `GRSNAP` is a name a spec
-/// cites and the code writes as bytes). Over-inclusion costs a missed rename;
-/// under-inclusion costs a false alarm on every build, which is worse.
-///
-/// Beside the flat set it keeps which type names are declared with a restricted
-/// visibility only (`struct`, `enum`, `trait`, or a top-level `type`, never as
-/// `pub` and never as an enum variant or associated type of the same name). A
-/// specification names public seams; a crate-private type is mechanism, and a
-/// spec that names one is describing the implementation.
+/// Every name declared under `crates/`, by a generous reading: a missed
+/// rename costs less than a false alarm on every build.
 #[derive(Debug, Default)]
 pub struct Index {
     names: BTreeSet<String>,
+    /// Type names declared `pub`, or as an enum variant or associated type.
     public_types: BTreeSet<String>,
+    /// Type names declared with any narrower visibility.
     restricted_types: BTreeSet<String>,
 }
 
 impl Index {
-    /// Scan `crates/` under `root`, both `src/` and `tests/`.
-    ///
-    /// This crate is skipped. It is the tooling that reads the specifications
-    /// rather than anything they describe, and its fixtures name things precisely
-    /// because the tree does *not* have them, so indexing itself would answer its
-    /// own questions.
-    pub fn build(root: &Path) -> io::Result<Self> {
+    /// Scans `src/` and `tests/` of every crate in [`CRATES`].
+    pub fn build() -> Self {
         let mut index = Self::default();
-        for entry in std::fs::read_dir(root.join("crates"))? {
-            let dir = entry?.path();
-            if dir.file_name().is_some_and(|n| n == "spec") {
-                continue;
-            }
-            for sub in ["src", "tests"] {
-                collect(&dir.join(sub), &mut index)?;
+        for (krate, _) in CRATES {
+            for (_, source) in rust_files(krate, &["src", "tests"]) {
+                index.add(&source);
             }
         }
-        Ok(index)
+        index
     }
 
-    /// Whether anything under `crates/` declares this name.
-    pub fn contains(&self, name: &str) -> bool {
-        self.names.contains(name)
+    /// Every name the tree declares.
+    pub fn names(&self) -> &BTreeSet<String> {
+        &self.names
     }
 
-    /// Whether this name is declared only as a crate-private type.
-    pub fn is_private_type(&self, name: &str) -> bool {
+    fn add(&mut self, source: &str) {
+        harvest(source, &mut self.names);
+        visibilities(source, &mut self.public_types, &mut self.restricted_types);
+    }
+
+    /// Whether `name` is declared only as a type with restricted visibility.
+    fn is_private_type(&self, name: &str) -> bool {
         self.restricted_types.contains(name) && !self.public_types.contains(name)
     }
-
-    /// How many names were indexed.
-    pub fn len(&self) -> usize {
-        self.names.len()
-    }
-
-    /// Whether the index is empty, which for a real tree means the scan failed.
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
-    }
 }
 
-fn collect(dir: &Path, index: &mut Index) -> io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(()); // a crate need not have tests/
-    };
-    for entry in entries {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect(&path, index)?;
-        } else if path.extension().is_some_and(|x| x == "rs") {
-            let text = std::fs::read_to_string(&path)?;
-            harvest(&text, &mut index.names);
-            visibilities(&text, &mut index.public_types, &mut index.restricted_types);
+/// One message for each name a document uses that `index` does not hold, or
+/// holds only as a crate-private type, and that [`EXEMPT`] does not list.
+pub fn unknown(index: &Index) -> Vec<String> {
+    let exempt = |name: &str| EXEMPT.iter().any(|(exempt, _)| *exempt == name);
+    let mut out = Vec::new();
+    for doc in DOCUMENTS.iter().filter(|doc| doc.path != UNSCANNED) {
+        for claim in claims(&read(doc.path)) {
+            let (token, name) = (claim.token.as_str(), claim.name.as_str());
+            let private = index.is_private_type(name);
+            if exempt(token) || exempt(name) || (index.names.contains(name) && !private) {
+                continue;
+            }
+            let what = if private {
+                "is declared only as a crate-private type"
+            } else {
+                "is declared nowhere in crates/"
+            };
+            let at = claim.text.find(token).unwrap_or(0);
+            out.push(format!(
+                "{}:{}: `{token}`: `{name}` {what}\n    {}",
+                doc.id,
+                claim.line,
+                markdown::excerpt(claim.text, at, at + token.len(), 44),
+            ));
         }
     }
-    Ok(())
+    out
 }
 
-/// Every name one source file declares, by the loosest reading that stays a name.
-fn harvest(text: &str, names: &mut BTreeSet<String>) {
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
+/// The exemptions `index` holds, each with its reason: the tree has started to
+/// declare them, so the reason no longer stands.
+pub fn stale(index: &Index) -> Vec<(&'static str, &'static str)> {
+    EXEMPT
+        .iter()
+        .filter(|(name, _)| index.names.contains(claimed(name).unwrap_or(name)))
+        .copied()
+        .collect()
+}
 
-        // `pub struct Foo`, `fn bar`, `type Seq`, `const MAX`, wherever they sit.
+/// A name a document claims the tree declares.
+struct Claim<'a> {
+    /// One-based.
+    line: usize,
+    /// The line it sits on, for the failure message.
+    text: &'a str,
+    /// The token as written.
+    token: String,
+    /// The part of it that is looked up.
+    name: String,
+}
+
+/// Every claim in a document: its backticked tokens, and the names its rust
+/// fences use.
+fn claims(document: &str) -> Vec<Claim<'_>> {
+    let mut out = Vec::new();
+    // A rust fence is read whole when it closes: an example may use a name
+    // above the line that declares it.
+    let mut rust: Option<Vec<(usize, &str)>> = None;
+    for line in markdown::lines(document) {
+        match line.fence {
+            Fence::Opens("rust") => rust = Some(Vec::new()),
+            Fence::Opens(_) => {}
+            Fence::Closes => {
+                if let Some(block) = rust.take() {
+                    code_block(&block, &mut out);
+                }
+            }
+            Fence::Inside | Fence::Outside => match rust.as_mut() {
+                Some(block) => block.push((line.number, line.text)),
+                None => {
+                    for token in markdown::backticked(line.text) {
+                        if let Some(name) = claimed(token) {
+                            out.push(Claim {
+                                line: line.number,
+                                text: line.text,
+                                token: token.to_string(),
+                                name: name.to_string(),
+                            });
+                        }
+                    }
+                }
+            },
+        }
+    }
+    out
+}
+
+/// The claims of one rust fence: every name it uses and does not declare.
+fn code_block<'a>(lines: &[(usize, &'a str)], out: &mut Vec<Claim<'a>>) {
+    let source: Vec<&str> = lines.iter().map(|(_, text)| *text).collect();
+    let mut local = BTreeSet::new();
+    harvest(&source.join("\n"), &mut local);
+    let mut in_comment = false;
+    for &(line, text) in lines {
+        let code = code_only(text, &mut in_comment);
+        for (token, name) in code_claims(&code) {
+            if !local.contains(name) {
+                out.push(Claim {
+                    line,
+                    text,
+                    token: token.to_string(),
+                    name: name.to_string(),
+                });
+            }
+        }
+    }
+}
+
+/// The name a backticked token claims, if it claims one.
+fn claimed(token: &str) -> Option<&str> {
+    let lowercase = |text: &str| text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+    let capital = |text: &str| text.starts_with(|c: char| c.is_ascii_uppercase());
+    if let Some(name) = token.strip_suffix("()")
+        && is_ident(name)
+        && lowercase(name)
+    {
+        return Some(name);
+    }
+    // `Wal<T>`: the parameters are the citing document's own letters.
+    if let Some((head, _)) = token.split_once('<') {
+        return type_like(head).then_some(head);
+    }
+    if let Some((left, right)) = token.split_once("::") {
+        let right = right.trim_end_matches("()");
+        // `G::default` is a generic parameter's item, not this tree's.
+        let checked = is_ident(left)
+            && is_ident(right)
+            && left.len() >= 2
+            && !(capital(left) && capital(right));
+        return checked.then_some(right);
+    }
+    type_like(token).then_some(token)
+}
+
+/// `line` of code without its string literals, comments and attributes.
+/// `in_comment` carries a `/* */` comment across lines.
+fn code_only(line: &str, in_comment: &mut bool) -> String {
+    if line.trim_start().starts_with("#[") {
+        return String::new();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if *in_comment {
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                *in_comment = false;
+                out.push(' ');
+            }
+            continue;
+        }
+        match c {
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                *in_comment = true;
+            }
+            '/' if chars.peek() == Some(&'/') => break,
+            '"' => {
+                // To the closing quote, past any backslash escape.
+                while let Some(d) = chars.next() {
+                    if d == '\\' {
+                        chars.next();
+                    } else if d == '"' {
+                        break;
+                    }
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The names one line of code claims, each as the path it sits in and the
+/// segment that is looked up.
+///
+/// A path is a run of identifiers and `::`. Every type-like segment is
+/// claimed, and so is a lowercase segment that follows a type
+/// (`ReadReply::head`) or ends a call (`wal::checksum(`). A path after a `.`
+/// (a method), after a `'` (a lifetime) or before a `!` (a macro) is skipped.
+fn code_claims(code: &str) -> Vec<(&str, &str)> {
+    let mut claims = Vec::new();
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+                i += 1;
+            } else if code[i..].starts_with("::") {
+                i += 2;
+            } else {
+                break;
+            }
+        }
+        let path = code[start..i].trim_end_matches("::");
+        let before = code[..start].chars().next_back();
+        let after = code[i..].chars().next();
+        if matches!(before, Some('.' | '\'')) || after == Some('!') {
+            continue;
+        }
+        let segments: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
+        for (k, segment) in segments.iter().enumerate() {
+            let after_type = k > 0
+                && segments[k - 1].len() >= 2
+                && segments[k - 1].starts_with(|c: char| c.is_ascii_uppercase());
+            let called = k + 1 == segments.len() && after == Some('(');
+            let lowercase = segment.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+            if type_like(segment) || (lowercase && (after_type || called)) {
+                claims.push((path, *segment));
+            }
+        }
+    }
+    claims
+}
+
+/// Every name `source` declares, by the loosest reading that stays a name.
+fn harvest(source: &str, names: &mut BTreeSet<String>) {
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+
+        // `pub struct Foo`, `fn bar`, `type Seq`, `const MAX`, wherever they
+        // sit. The name is what the next word starts with: `shutdown(&self)`.
         let mut words = trimmed.split_whitespace().peekable();
         while let Some(word) = words.next() {
             if matches!(
                 word,
                 "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "union" | "mod"
-            ) && let Some(next) = words.peek()
+            ) && let Some(name) = words.peek().and_then(|next| leading_ident(next))
             {
-                // The name is what the word *starts* with: `EntityHandler<M>:` and
-                // `shutdown(&self)` both carry their name in front of the
-                // punctuation, not behind it.
-                if let Some(name) = leading_ident(next) {
-                    names.insert(name.to_string());
-                }
+                names.insert(name.to_string());
             }
         }
 
-        // An enum variant, or a name declared inside a macro body: indented,
-        // capitalised, and either alone on its line or followed by a delimiter.
-        if indent >= 2
+        // An enum variant, or a name declared in a macro body: indented,
+        // capitalised, and alone on its line or before a delimiter.
+        if line.len() - trimmed.len() >= 2
             && let Some(name) = leading_ident(trimmed)
             && name.starts_with(|c: char| c.is_ascii_uppercase())
         {
@@ -305,8 +376,7 @@ fn harvest(text: &str, names: &mut BTreeSet<String>) {
             }
         }
 
-        // A struct field: `pub head: Seq`, `name: String`. A lone `:` opens the
-        // type; a `::` opens a path, which is a use rather than a declaration.
+        // A struct field: `pub head: Seq`. A `::` opens a path, which is a use.
         let field = trimmed.strip_prefix("pub ").unwrap_or(trimmed);
         if let Some(name) = leading_ident(field) {
             let tail = &field[name.len()..];
@@ -316,10 +386,9 @@ fn harvest(text: &str, names: &mut BTreeSet<String>) {
         }
     }
 
-    // A format magic lives in the bytes, not in a declaration: `b"GRSNAP"`. Only
-    // byte strings count: an ordinary `"TRUNCATE"` is SQL a statement happens to
-    // contain, and indexing it would answer for a name the tree does not define.
-    let mut rest = text;
+    // A format magic is declared by its bytes: `b"GRSNAP"`. Only a byte string
+    // counts: a plain `"TRUNCATE"` is SQL, not a name the tree defines.
+    let mut rest = source;
     while let Some(open) = rest.find("b\"") {
         let after = &rest[open + 2..];
         let Some(close) = after.find('"') else { break };
@@ -335,11 +404,11 @@ fn harvest(text: &str, names: &mut BTreeSet<String>) {
     }
 }
 
-/// Sort one file's type declarations by visibility: a `pub` declaration, an
-/// enum variant, or an associated `type` makes a name public; any other
-/// `struct`, `enum`, `trait`, or `type` declares it restricted.
-fn visibilities(text: &str, public: &mut BTreeSet<String>, restricted: &mut BTreeSet<String>) {
-    for line in text.lines() {
+/// Sorts the type declarations of `source` by visibility. A `pub` declaration,
+/// an enum variant or an associated `type` makes a name public. Any other
+/// `struct`, `enum`, `trait` or `type` makes it restricted.
+fn visibilities(source: &str, public: &mut BTreeSet<String>, restricted: &mut BTreeSet<String>) {
+    for line in source.lines() {
         let trimmed = line.trim_start();
         let indented = trimmed.len() < line.len();
         // An enum variant: indented, capitalised, alone or before a delimiter.
@@ -362,21 +431,16 @@ fn visibilities(text: &str, public: &mut BTreeSet<String>, restricted: &mut BTre
         };
         if let Some(name) = leading_ident(next).filter(|n| type_like(n)) {
             match kind {
-                "struct" | "enum" | "trait" | "type" if visible => {
-                    public.insert(name.to_string());
-                }
-                "type" if indented => {
-                    public.insert(name.to_string());
-                }
-                "struct" | "enum" | "trait" | "type" => {
-                    restricted.insert(name.to_string());
-                }
-                _ => {}
-            }
+                "struct" | "enum" | "trait" | "type" if visible => public.insert(name.to_string()),
+                "type" if indented => public.insert(name.to_string()),
+                "struct" | "enum" | "trait" | "type" => restricted.insert(name.to_string()),
+                _ => false,
+            };
         }
     }
 }
 
+/// The identifier `text` starts with.
 fn leading_ident(text: &str) -> Option<&str> {
     let end = text
         .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -385,267 +449,15 @@ fn leading_ident(text: &str) -> Option<&str> {
 }
 
 fn is_ident(text: &str) -> bool {
-    !text.is_empty()
-        && !text.starts_with(|c: char| c.is_ascii_digit())
-        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    leading_ident(text) == Some(text)
 }
 
-/// The name a backticked token claims, if it claims one.
-///
-/// Returns the token's own text and the part to look up, which differ for a
-/// qualified path.
-pub fn claimed(token: &str) -> Option<(&str, &str)> {
-    if let Some(name) = token.strip_suffix("()")
-        && is_ident(name)
-        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-    {
-        return Some((token, name));
-    }
-    // A generic, `Wal<T>` or `ClusterSystem<C, E, S, T>`: the head is the claim,
-    // and the parameters are the citing spec's own letters.
-    if let Some((head, _)) = token.split_once('<') {
-        return type_like(head).then_some((token, head));
-    }
-    if let Some((left, right)) = token.split_once("::") {
-        let right = right.trim_end_matches("()");
-        if !is_ident(left) || !is_ident(right) {
-            return None;
-        }
-        // `G::default` is a generic parameter's associated item, not a claim about
-        // any type this tree declares.
-        if left.len() < 2 {
-            return None;
-        }
-        return match (
-            left.starts_with(|c: char| c.is_ascii_uppercase()),
-            right.starts_with(|c: char| c.is_ascii_uppercase()),
-        ) {
-            // `ReadReply::head`: the member is the part that moves.
-            (true, false) => Some((token, right)),
-            // `compat::Stamp`: a crate path; the type is the part that moves.
-            (false, true) => Some((token, right)),
-            // `entity::store`, `wal::checksum()`: a crate's module or function;
-            // the item is the part that moves.
-            (false, false) => Some((token, right)),
-            (true, true) => None,
-        };
-    }
-    type_like(token).then_some((token, token))
-}
-
-/// A type-like name: capitalised and at least two characters, so a generic
-/// parameter `T` is not a claim.
+/// Capitalised, alphanumeric, and of two characters or more: a generic
+/// parameter `T` is not a type the tree declares.
 fn type_like(text: &str) -> bool {
     text.len() >= 2
         && text.starts_with(|c: char| c.is_ascii_uppercase())
         && text.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-/// Every identifier the [`scanned`](crate::DocSpec::scanned) documents name that
-/// nothing declares.
-pub fn unknown(root: &Path, index: &Index) -> io::Result<Vec<Unknown>> {
-    let exempt: BTreeSet<&str> = EXEMPT.iter().map(|x| x.name).collect();
-    let mut out = Vec::new();
-
-    for doc in DOCUMENTS.iter().filter(|d| d.scanned) {
-        let path = root.join(doc.path);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| io::Error::new(e.kind(), format!("reading {}: {e}", path.display())))?;
-
-        // A rust fence is collected whole before it is checked, because an
-        // example may use a name above the line that declares it. Other fences
-        // are diagrams and shell, read as prose.
-        let mut rust_block: Option<Vec<(usize, &str)>> = None;
-        for line in markdown::lines(&text) {
-            match line.fence {
-                Fence::Opens(info) => {
-                    if info == "rust" {
-                        rust_block = Some(Vec::new());
-                    }
-                    continue;
-                }
-                Fence::Closes => {
-                    if let Some(block) = rust_block.take() {
-                        code_block(doc.id, &block, &exempt, index, &mut out);
-                    }
-                    continue;
-                }
-                Fence::Inside | Fence::Outside => {}
-            }
-            if let Some(block) = rust_block.as_mut() {
-                block.push((line.index + 1, line.text));
-                continue;
-            }
-            for token in markdown::backticked(line.text) {
-                let Some((token, name)) = claimed(token) else {
-                    continue;
-                };
-                if exempt.contains(token) || exempt.contains(name) {
-                    continue;
-                }
-                let private = index.is_private_type(name);
-                if index.contains(name) && !private {
-                    continue;
-                }
-                out.push(Unknown {
-                    from: doc.id,
-                    line: line.index + 1,
-                    token: token.to_string(),
-                    looked_up: name.to_string(),
-                    quote: quote_near(line.text, token),
-                    private,
-                });
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Check one ```` ```rust ```` block: every name it uses is one it declares
-/// itself, an exemption, or a name the tree declares.
-fn code_block(
-    from: &'static str,
-    lines: &[(usize, &str)],
-    exempt: &BTreeSet<&str>,
-    index: &Index,
-    out: &mut Vec<Unknown>,
-) {
-    let text = lines.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("\n");
-    let mut local = BTreeSet::new();
-    harvest(&text, &mut local);
-    let mut in_comment = false;
-    for (n, line) in lines {
-        let code = code_only(line, &mut in_comment);
-        for (token, name) in code_claims(&code) {
-            if local.contains(name) || exempt.contains(token) || exempt.contains(name) {
-                continue;
-            }
-            let private = index.is_private_type(name);
-            if index.contains(name) && !private {
-                continue;
-            }
-            out.push(Unknown {
-                from,
-                line: *n,
-                token: token.to_string(),
-                looked_up: name.to_string(),
-                quote: quote_near(line, token),
-                private,
-            });
-        }
-    }
-}
-
-/// `line` with its string literals, its comments, and any attribute removed:
-/// the parts of a code line that are prose, not names. `in_comment` carries a
-/// `/* … */` comment across lines.
-fn code_only(line: &str, in_comment: &mut bool) -> String {
-    if line.trim_start().starts_with("#[") {
-        return String::new();
-    }
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if *in_comment {
-            if c == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                *in_comment = false;
-                out.push(' ');
-            }
-            continue;
-        }
-        match c {
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                *in_comment = true;
-            }
-            '"' => {
-                // Skip to the closing quote, honouring a backslash escape.
-                while let Some(d) = chars.next() {
-                    if d == '\\' {
-                        chars.next();
-                    } else if d == '"' {
-                        break;
-                    }
-                }
-                out.push(' ');
-            }
-            '/' if chars.peek() == Some(&'/') => break,
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// The names one line of code claims: each `(token, looked up)` pair, in the
-/// vocabulary of [`claimed`].
-///
-/// A token is a maximal run of identifier characters and `::`. A method call
-/// (`x.foo(`) and a macro (`foo!`) are skipped; so is a lifetime. A path is
-/// checked segment by segment: each type-like segment on its own, and a
-/// lowercase segment that follows a type (`ReadReply::head`) or ends a call
-/// (`wal::checksum(`) as a member or a function.
-fn code_claims(code: &str) -> Vec<(&str, &str)> {
-    let mut claims = Vec::new();
-    let bytes = code.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
-        if !(c.is_ascii_alphabetic() || c == '_') {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < bytes.len() {
-            let c = bytes[i] as char;
-            if c.is_ascii_alphanumeric() || c == '_' {
-                i += 1;
-            } else if code[i..].starts_with("::") {
-                i += 2;
-            } else {
-                break;
-            }
-        }
-        let token = code[start..i].trim_end_matches("::");
-        let before = code[..start].chars().next_back();
-        let after = code[i..].chars().next();
-        if matches!(before, Some('.' | '\'')) || after == Some('!') {
-            continue;
-        }
-        let called = after == Some('(');
-        let segments: Vec<&str> = token.split("::").filter(|s| !s.is_empty()).collect();
-        for (k, segment) in segments.iter().enumerate() {
-            let type_like = segment.len() >= 2
-                && segment.starts_with(|c: char| c.is_ascii_uppercase())
-                && segment.chars().all(|c| c.is_ascii_alphanumeric());
-            let after_type = k > 0
-                && segments[k - 1].starts_with(|c: char| c.is_ascii_uppercase())
-                && segments[k - 1].len() >= 2;
-            let last = k + 1 == segments.len();
-            let lowercase = segment.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
-            if type_like || (lowercase && (after_type || (last && called))) {
-                claims.push((token, *segment));
-            }
-        }
-    }
-    claims
-}
-
-/// Exemptions the tree has started to define, so their reason no longer holds.
-pub fn stale(index: &Index) -> Vec<&'static Exempt> {
-    EXEMPT
-        .iter()
-        .filter(|x| {
-            let name = claimed(x.name).map_or(x.name, |(_, n)| n);
-            index.contains(name)
-        })
-        .collect()
-}
-
-/// Enough of `line` around `token` to judge the citation by eye.
-fn quote_near(line: &str, token: &str) -> String {
-    let at = line.find(token).unwrap_or(0);
-    markdown::excerpt(line, at, at + token.len(), 44)
 }
 
 #[cfg(test)]
@@ -654,133 +466,76 @@ mod tests {
 
     fn indexed(source: &str) -> Index {
         let mut index = Index::default();
-        harvest(source, &mut index.names);
-        visibilities(source, &mut index.public_types, &mut index.restricted_types);
+        index.add(source);
         index
     }
 
     #[test]
-    fn a_type_declared_only_crate_private_is_flagged() {
-        let index =
-            indexed("pub(crate) struct RecordSink;\nstruct Forwarder;\npub struct EntityRef;\n");
+    fn a_declaration_is_indexed_whatever_its_visibility() {
+        let index = indexed(
+            "pub struct ReadReply {\n    pub head: Seq,\n}\nfn fold(x: u8) {}\n\
+             pub(crate) type Seq = u64;\npub enum Outcome {\n    Committed { seq: u64 },\n    \
+             NotLeader,\n}\nid_type! {\n    /// A turn.\n    TurnId\n}\n\
+             const MAGIC: &[u8] = b\"GRSNAP\";\n",
+        );
+        for name in [
+            "ReadReply",
+            "head",
+            "fold",
+            "Seq",
+            "Outcome",
+            "Committed",
+            "NotLeader",
+            "TurnId",
+            "MAGIC",
+            "GRSNAP",
+        ] {
+            assert!(index.names().contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_type_with_no_public_declaration_is_private() {
+        let index = indexed(
+            "pub(crate) struct RecordSink;\nstruct Forwarder;\npub struct EntityRef;\n\
+             pub(crate) struct Envelope;\npub enum Frame {\n    Envelope { id: u8 },\n}\n\
+             pub trait Entity {\n    type State;\n}\nstruct State;\n",
+        );
         assert!(index.is_private_type("RecordSink"));
         assert!(index.is_private_type("Forwarder"));
         assert!(!index.is_private_type("EntityRef"));
-    }
-
-    #[test]
-    fn a_public_namesake_variant_or_associated_type_makes_a_name_public() {
-        let index = indexed(
-            "pub(crate) struct Envelope;\npub enum Frame {\n    Envelope { id: u8 },\n}\n\
-             pub trait Entity {\n    type State;\n}\nstruct State;\n",
-        );
+        assert!(!index.is_private_type("Envelope"), "a variant's namesake");
         assert!(
-            !index.is_private_type("Envelope"),
-            "a variant of a public enum"
-        );
-        assert!(!index.is_private_type("State"), "an associated type");
-    }
-
-    #[test]
-    fn a_declaration_is_indexed_whatever_its_visibility() {
-        let index =
-            indexed("pub struct EntityRef;\nfn fold(x: u8) {}\npub(crate) type Seq = u64;\n");
-        assert!(index.contains("EntityRef"));
-        assert!(index.contains("fold"));
-        assert!(index.contains("Seq"));
-    }
-
-    #[test]
-    fn an_enum_variant_is_indexed() {
-        let index = indexed("pub enum Outcome {\n    Committed { seq: u64 },\n    NotLeader,\n}\n");
-        assert!(index.contains("Committed"));
-        assert!(index.contains("NotLeader"));
-    }
-
-    #[test]
-    fn a_macro_declared_type_is_indexed() {
-        // `TurnId` is declared inside a macro body, alone on its line.
-        let index = indexed("id_type! {\n    /// A turn.\n    TurnId\n}\n");
-        assert!(index.contains("TurnId"), "macro bodies declare names too");
-    }
-
-    #[test]
-    fn a_struct_field_is_indexed() {
-        let index = indexed("pub struct ReadReply {\n    pub head: Seq,\n}\n");
-        assert!(index.contains("head"));
-    }
-
-    #[test]
-    fn a_format_magic_is_indexed_from_its_bytes() {
-        let index = indexed(r#"const MAGIC: &[u8] = b"GRSNAP";"#);
-        assert!(index.contains("GRSNAP"), "a magic is a name the specs cite");
-    }
-
-    #[test]
-    fn a_type_name_is_a_claim() {
-        assert_eq!(
-            claimed("EntityHandler"),
-            Some(("EntityHandler", "EntityHandler"))
+            !index.is_private_type("State"),
+            "an associated type's namesake"
         );
     }
 
     #[test]
-    fn a_single_letter_is_a_generic_parameter_not_a_claim() {
-        assert_eq!(claimed("T"), None);
-        assert_eq!(claimed("G::default"), None);
-    }
-
-    #[test]
-    fn a_member_path_is_checked_on_its_member() {
-        assert_eq!(
-            claimed("ReadReply::head"),
-            Some(("ReadReply::head", "head"))
-        );
-    }
-
-    #[test]
-    fn a_crate_path_is_checked_on_its_type() {
-        assert_eq!(claimed("compat::Stamp"), Some(("compat::Stamp", "Stamp")));
-    }
-
-    #[test]
-    fn a_crate_path_to_a_module_or_function_is_checked_on_the_item() {
-        assert_eq!(claimed("entity::store"), Some(("entity::store", "store")));
-        assert_eq!(
-            claimed("wal::checksum()"),
-            Some(("wal::checksum()", "checksum"))
-        );
-    }
-
-    #[test]
-    fn a_generic_is_checked_on_its_head() {
-        assert_eq!(claimed("Wal<T>"), Some(("Wal<T>", "Wal")));
-        assert_eq!(
-            claimed("ClusterSystem<C, E, S, T>"),
-            Some(("ClusterSystem<C, E, S, T>", "ClusterSystem"))
-        );
-        assert_eq!(claimed("T<U>"), None, "a one-letter head is a parameter");
-    }
-
-    #[test]
-    fn a_call_is_checked_on_its_name() {
-        assert_eq!(
-            claimed("load_snapshot()"),
-            Some(("load_snapshot()", "load_snapshot"))
-        );
-    }
-
-    #[test]
-    fn prose_in_code_voice_is_not_a_claim() {
-        for token in [
-            "--sandbox docker",
-            "alpine:3.20",
-            "127.0.0.1:8080",
-            "cargo build",
-            "text/event-stream",
-            "storage.setAlarm()",
+    fn a_backticked_token_claims_the_part_of_it_that_moves() {
+        for (token, name) in [
+            ("EntityHandler", Some("EntityHandler")),
+            ("Wal<T>", Some("Wal")),
+            ("ClusterSystem<C, E, S, T>", Some("ClusterSystem")),
+            ("ReadReply::head", Some("head")),
+            ("compat::Stamp", Some("Stamp")),
+            ("entity::store", Some("store")),
+            ("wal::checksum()", Some("checksum")),
+            ("load_snapshot()", Some("load_snapshot")),
+            // A single letter is a generic parameter.
+            ("T", None),
+            ("T<U>", None),
+            ("G::default", None),
+            ("Outcome::Committed", None),
+            // Prose in code voice.
+            ("--sandbox docker", None),
+            ("alpine:3.20", None),
+            ("127.0.0.1:8080", None),
+            ("cargo build", None),
+            ("text/event-stream", None),
+            ("storage.setAlarm()", None),
         ] {
-            assert_eq!(claimed(token), None, "{token:?} is not an identifier claim");
+            assert_eq!(claimed(token), name, "{token:?}");
         }
     }
 
@@ -794,8 +549,7 @@ mod tests {
         assert_eq!(code, "let id = BlobId::of(b ); ");
         assert!(code_only("#[derive(Debug, Clone)]", &mut in_comment).is_empty());
 
-        let code = code_only("x /* the SAME TurnId", &mut in_comment);
-        assert_eq!(code, "x ");
+        assert_eq!(code_only("x /* the SAME TurnId", &mut in_comment), "x ");
         assert!(in_comment);
         let code = code_only("across lines */ Seq::ZERO", &mut in_comment);
         assert_eq!(code, "  Seq::ZERO");
@@ -804,94 +558,82 @@ mod tests {
 
     #[test]
     fn a_code_line_claims_types_paths_and_calls() {
-        let claims = code_claims("fn fold(state: &mut Balance, e: &Ledger) -> Seq");
-        assert_eq!(
-            claims,
-            vec![
-                ("fold", "fold"),
-                ("Balance", "Balance"),
-                ("Ledger", "Ledger"),
-                ("Seq", "Seq")
-            ],
-        );
-        assert_eq!(
-            code_claims("ReadReply::head(Duration::from_secs(2))"),
-            vec![
-                ("ReadReply::head", "ReadReply"),
-                ("ReadReply::head", "head"),
-                ("Duration::from_secs", "Duration"),
-                ("Duration::from_secs", "from_secs"),
-            ],
-        );
-        assert_eq!(
-            code_claims("wal::checksum(&bytes)"),
-            vec![("wal::checksum", "checksum")]
-        );
-        assert_eq!(
-            code_claims("actor_core::Event::Undelivered"),
-            vec![
-                ("actor_core::Event::Undelivered", "Event"),
-                ("actor_core::Event::Undelivered", "Undelivered"),
-            ],
-        );
-    }
-
-    #[test]
-    fn a_code_line_skips_methods_macros_generics_and_lifetimes() {
-        assert_eq!(
-            code_claims("assert_eq!(x.clone().len(), 'a T)"),
-            Vec::<(&str, &str)>::new()
-        );
-        assert_eq!(code_claims("let bytes = ctx.blobs().get(&id)"), vec![]);
-        assert_eq!(
-            code_claims("impl<S: EntitySystem> Foo<S>"),
-            vec![("EntitySystem", "EntitySystem"), ("Foo", "Foo")]
-        );
-    }
-
-    #[test]
-    fn a_rust_fence_declares_its_own_names_and_claims_the_rest() {
-        let index = indexed("pub struct ClusterSystem;\n");
-        let exempt: BTreeSet<&str> = ["Option"].into_iter().collect();
-        let block = [
-            (1, "struct Account { cents: i64 }"),
-            (2, "impl Entity for Account {"),
-            (3, "    type System = ClusterSystem;"),
+        for (code, claims) in [
             (
-                4,
-                "    type State = Option<Balance>; // Balance is declared nowhere",
+                "fn fold(state: &mut Balance, e: &Ledger) -> Seq",
+                vec![
+                    ("fold", "fold"),
+                    ("Balance", "Balance"),
+                    ("Ledger", "Ledger"),
+                    ("Seq", "Seq"),
+                ],
             ),
-            (5, "}"),
-        ];
-        let mut out = Vec::new();
-        code_block("test", &block, &exempt, &index, &mut out);
-        let unknown: Vec<(usize, &str)> = out.iter().map(|u| (u.line, u.token.as_str())).collect();
-        assert_eq!(unknown, vec![(2, "Entity"), (4, "Balance")]);
-    }
-
-    #[test]
-    fn every_exemption_states_a_reason() {
-        for x in EXEMPT {
-            assert!(!x.reason.is_empty(), "{} has no reason", x.name);
+            (
+                "ReadReply::head(Duration::from_secs(2))",
+                vec![
+                    ("ReadReply::head", "ReadReply"),
+                    ("ReadReply::head", "head"),
+                    ("Duration::from_secs", "Duration"),
+                    ("Duration::from_secs", "from_secs"),
+                ],
+            ),
+            ("wal::checksum(&bytes)", vec![("wal::checksum", "checksum")]),
+            (
+                "actor_core::Event::Undelivered",
+                vec![
+                    ("actor_core::Event::Undelivered", "Event"),
+                    ("actor_core::Event::Undelivered", "Undelivered"),
+                ],
+            ),
+            (
+                "impl<S: EntitySystem> Foo<S>",
+                vec![("EntitySystem", "EntitySystem"), ("Foo", "Foo")],
+            ),
+            // Methods, macros, lifetimes and single letters.
+            ("assert_eq!(x.clone().len(), 'a T)", vec![]),
+            ("let bytes = ctx.blobs().get(&id)", vec![]),
+        ] {
+            assert_eq!(code_claims(code), claims, "{code:?}");
         }
     }
 
     #[test]
-    fn no_exemption_is_listed_twice() {
-        let mut names: Vec<&str> = EXEMPT.iter().map(|x| x.name).collect();
-        let count = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), count, "an exemption is listed twice");
+    fn a_document_claims_its_backticked_names_and_what_its_rust_fences_use() {
+        let document = "The `Wal<T>` and `cargo build`.\n\
+                        ```rust\n\
+                        impl Entity for Account {\n    \
+                            type State = Option<Balance>; // Missing\n\
+                        }\n\
+                        struct Account { cents: i64 }\n\
+                        ```\n\
+                        ```sh\n\
+                        cat `Shell`\n\
+                        ```\n";
+        let claims = claims(document);
+        let found: Vec<(usize, &str, &str)> = claims
+            .iter()
+            .map(|c| (c.line, c.token.as_str(), c.name.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (1, "Wal<T>", "Wal"),
+                (3, "Entity", "Entity"),
+                (4, "Option", "Option"),
+                (4, "Balance", "Balance"),
+                (9, "Shell", "Shell"),
+            ],
+            "`Account` and `State` are the fence's own",
+        );
     }
 
     #[test]
-    fn an_exemption_the_tree_defines_is_stale() {
-        let index = indexed("pub struct Quorum;\n");
-        let found = stale(&index);
-        assert!(
-            found.iter().any(|x| x.name == "Quorum"),
-            "an exemption must fail once its reason stops holding",
-        );
+    fn an_exemption_the_tree_declares_is_stale() {
+        assert!(stale(&Index::default()).is_empty());
+        let names: Vec<&str> = stale(&indexed("pub struct Quorum;\nfn unwrap() {}\n"))
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(names, ["unwrap()", "Quorum"]);
     }
 }

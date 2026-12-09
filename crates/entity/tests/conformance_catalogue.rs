@@ -11,22 +11,14 @@ use support::catalogue::e_catalogue;
 
 #[test]
 fn the_specification_and_this_catalogue_agree() {
-    let site = catalogue::site("entity");
-    let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let documented = catalogue::documented(&root, site).expect("entity §12 parses");
-    let implemented: Vec<catalogue::Row> = e_catalogue()
-        .iter()
-        .map(|e| catalogue::Row::new(e.invariant, e.spec))
-        .collect();
-    let found = catalogue::compare(site, &documented, &implemented);
+    let found = catalogue::disagreements(
+        "entity",
+        e_catalogue().iter().map(|e| (e.invariant, e.spec)),
+    );
     assert!(
         found.is_empty(),
         "entity spec §12 and e_catalogue() disagree:\n  {}\n",
-        found
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n  "),
+        found.join("\n  "),
     );
 }
 

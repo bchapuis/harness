@@ -201,23 +201,14 @@ fn invariant_20_is_verified_by_a_compile_fail_test() {
 /// the invariant and where it is defined, and names no tests.
 #[test]
 fn the_specification_and_the_core_catalogue_agree() {
-    let site = catalogue::site("core");
-    let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let documented = catalogue::documented(&root, site).expect("actor spec §13 parses");
-    let implemented: Vec<catalogue::Row> = core_catalogue()
-        .iter()
-        .map(|e| catalogue::Row::new(e.invariant, e.spec))
-        .collect();
-
-    let found = catalogue::compare(site, &documented, &implemented);
+    let found = catalogue::disagreements(
+        "actor",
+        core_catalogue().iter().map(|e| (e.invariant, e.spec)),
+    );
     assert!(
         found.is_empty(),
         "actor spec §13 and core_catalogue() disagree:\n  {}\n",
-        found
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n  "),
+        found.join("\n  "),
     );
 }
 
@@ -226,22 +217,13 @@ fn the_specification_and_the_core_catalogue_agree() {
 /// on the same terms.
 #[test]
 fn the_specification_and_the_utilities_catalogue_agree() {
-    let site = catalogue::site("utilities");
-    let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let documented = catalogue::documented(&root, site).expect("cluster-utilities spec §6 parses");
-    let implemented: Vec<catalogue::Row> = utilities_catalogue()
-        .iter()
-        .map(|e| catalogue::Row::new(e.invariant, e.spec))
-        .collect();
-
-    let found = catalogue::compare(site, &documented, &implemented);
+    let found = catalogue::disagreements(
+        "utilities",
+        utilities_catalogue().iter().map(|e| (e.invariant, e.spec)),
+    );
     assert!(
         found.is_empty(),
         "cluster-utilities spec §6 and utilities_catalogue() disagree:\n  {}\n",
-        found
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n  "),
+        found.join("\n  "),
     );
 }

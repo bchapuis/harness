@@ -61,14 +61,10 @@ fn the_checker_covers_exactly_the_catalogued_pairs() {
 
 #[test]
 fn the_specification_and_this_catalogue_agree() {
-    let site = catalogue::site("workflow");
-    let root = spec::workspace_root(env!("CARGO_MANIFEST_DIR"));
-    let documented = catalogue::documented(&root, site).expect("workflow spec §12 parses");
-    let implemented: Vec<_> = W_CATALOGUE
-        .iter()
-        .map(|e| catalogue::Row::new(e.invariant, e.spec))
-        .collect();
-    let found = catalogue::compare(site, &documented, &implemented);
+    let found = catalogue::disagreements(
+        "workflow",
+        W_CATALOGUE.iter().map(|e| (e.invariant, e.spec)),
+    );
     assert!(
         found.is_empty(),
         "spec §12 and W_CATALOGUE disagree: {found:?}"

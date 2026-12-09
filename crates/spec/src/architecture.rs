@@ -1,111 +1,76 @@
-//! The architecture page's dependency table, read against the manifests.
-//!
-//! `docs/architecture.md` lists every crate with the workspace crates it depends
-//! on, in an order where each depends only on crates above it. That table is the
-//! one-page answer to "what may this crate use", and it rots exactly like the
-//! prose around it: one `Cargo.toml` edit adds an edge the page does not show.
-//! This module reads both sides so `tests/architecture.rs` can hold them equal,
-//! and hold the order honest.
+//! The architecture page's dependency table and the manifests, read so
+//! `tests/architecture.rs` can hold them equal, and the public traits, read so
+//! it can hold each to a cited contract.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::io;
-use std::path::Path;
 
-use crate::markdown;
+use crate::CRATES;
+use crate::markdown::backticked;
+use crate::read;
+use crate::root;
+use crate::rust_files;
 
-/// The architecture page, relative to the repository root.
-pub const PAGE: &str = "docs/architecture.md";
-
-/// One row of the page's dependency table: a crate and what it depends on, each
-/// dependency written as its crate name with a trailing `?` when optional.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
-    /// The crate's directory name under `crates/`.
-    pub name: String,
-    /// Its normal dependencies on workspace crates.
-    pub depends_on: BTreeSet<String>,
-}
-
-/// The rows of the first table on the page whose header is `Crate` and
-/// `Depends on`, in page order.
-pub fn documented(root: &Path) -> io::Result<Vec<Row>> {
-    let text = std::fs::read_to_string(root.join(PAGE))?;
-    let mut lines = text
-        .lines()
+/// The rows of the first table in `docs/architecture.md` headed `Crate` and
+/// `Depends on`, in page order: each crate and its dependencies, an optional
+/// one written with a trailing `?`.
+pub fn table() -> Vec<(String, BTreeSet<String>)> {
+    let page = read("docs/architecture.md");
+    page.lines()
         .skip_while(|l| !(l.starts_with("| Crate |") && l.contains("Depends on")))
         .skip(1)
-        .skip_while(|l| l.starts_with("|---"));
-    let mut rows = Vec::new();
-    for line in lines.by_ref().take_while(|l| l.starts_with('|')) {
-        let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
-        let Some(name) = cells.first().and_then(|c| markdown::backticked(c).next()) else {
-            continue;
-        };
-        let depends_on = cells
-            .get(1)
-            .map(|c| markdown::backticked(c).map(str::to_string).collect())
-            .unwrap_or_default();
-        rows.push(Row {
-            name: name.to_string(),
-            depends_on,
-        });
-    }
-    Ok(rows)
+        .skip_while(|l| l.starts_with("|---"))
+        .take_while(|l| l.starts_with('|'))
+        .filter_map(|line| {
+            let mut cells = line.trim().trim_matches('|').split('|').map(backticked);
+            let name = cells.next()?.first()?.to_string();
+            let depends_on = cells.next().unwrap_or_default();
+            Some((name, depends_on.into_iter().map(String::from).collect()))
+        })
+        .collect()
 }
 
 /// Every crate under `crates/` with its normal dependencies on other workspace
-/// crates, read from its manifest's `[dependencies]` tables (target-specific ones
-/// included), optional ones marked with a trailing `?`.
-pub fn manifests(root: &Path) -> io::Result<BTreeMap<String, BTreeSet<String>>> {
+/// crates, as the page writes them. Target-specific tables count.
+pub fn manifests() -> BTreeMap<String, BTreeSet<String>> {
     let mut texts = BTreeMap::new();
-    for entry in std::fs::read_dir(root.join("crates"))? {
-        let path = entry?.path().join("Cargo.toml");
-        if let Ok(text) = std::fs::read_to_string(&path)
-            && let Some(name) = path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|n| n.to_str())
+    for entry in std::fs::read_dir(root().join("crates")).expect("crates/ is readable") {
+        let path = entry.expect("a directory entry is readable").path();
+        if let Ok(text) = std::fs::read_to_string(path.join("Cargo.toml"))
+            && let Some(name) = path.file_name().and_then(|name| name.to_str())
         {
             texts.insert(name.to_string(), text);
         }
     }
-    let workspace: BTreeSet<String> = texts.keys().cloned().collect();
-    Ok(texts
+    let workspace: BTreeSet<&str> = texts.keys().map(String::as_str).collect();
+    texts
         .iter()
         .map(|(name, text)| (name.clone(), normal_dependencies(text, &workspace)))
-        .collect())
+        .collect()
 }
 
-/// The workspace crates a manifest's normal dependency tables name.
-fn normal_dependencies(manifest: &str, workspace: &BTreeSet<String>) -> BTreeSet<String> {
+/// The `workspace` crates a manifest's normal dependency tables name.
+fn normal_dependencies(manifest: &str, workspace: &BTreeSet<&str>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut in_dependencies = false;
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
             in_dependencies = line == "[dependencies]"
                 || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
-            continue;
-        }
-        if !in_dependencies || line.starts_with('#') {
-            continue;
-        }
-        let key = line.split(['=', '.', ' ']).next().unwrap_or("").trim();
-        if workspace.contains(key) {
-            let optional = line.contains("optional = true");
-            out.insert(if optional {
-                format!("{key}?")
-            } else {
-                key.to_string()
-            });
+        } else if in_dependencies && !line.starts_with('#') {
+            let key = line.split(['=', '.', ' ']).next().unwrap_or("").trim();
+            if workspace.contains(key) {
+                let optional = line.contains("optional = true");
+                out.insert(format!("{key}{}", if optional { "?" } else { "" }));
+            }
         }
     }
     out
 }
 
-/// The public traits that are not seams, each with why. Every other `pub trait`
-/// in the workspace is a seam, and its rustdoc cites the section that states its
-/// contract (`tests/architecture.rs`).
+/// The public traits that are not seams, as `(crate, trait, reason)`. Every
+/// other `pub trait` is a seam, and its rustdoc cites the section that states
+/// its contract.
 pub const NOT_SEAMS: &[(&str, &str, &str)] = &[
     (
         "actor-simulation",
@@ -134,36 +99,32 @@ pub const NOT_SEAMS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Every `pub trait` declared under a crate's `src/`, with the doc comment above
-/// it: `(crate, trait, doc)`.
-pub fn public_traits(root: &Path) -> io::Result<Vec<(String, String, String)>> {
+/// Every `pub trait` under a crate's `src/`, as `(crate, trait, doc)`: `doc` is
+/// the run of doc comments and attributes above it.
+pub fn public_traits() -> Vec<(&'static str, String, String)> {
     let mut out = Vec::new();
-    for (krate, path, text) in crate::citations::rust_sources(root)? {
-        if !path.starts_with(root.join("crates").join(krate.name).join("src")) {
-            continue;
-        }
-        let lines: Vec<&str> = text.lines().collect();
-        for (i, line) in lines.iter().enumerate() {
-            let Some(rest) = line.trim_start().strip_prefix("pub trait ") else {
-                continue;
-            };
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            let doc: Vec<&str> = lines[..i]
-                .iter()
-                .rev()
-                .take_while(|l| {
-                    let t = l.trim_start();
-                    t.starts_with("///") || t.starts_with("#[")
-                })
-                .copied()
-                .collect();
-            out.push((krate.name.to_string(), name, doc.join("\n")));
+    for (krate, _) in CRATES {
+        for (_, text) in rust_files(krate, &["src"]) {
+            let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
+            for (i, line) in lines.iter().enumerate() {
+                let Some(rest) = line.strip_prefix("pub trait ") else {
+                    continue;
+                };
+                let name = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let doc: Vec<&str> = lines[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|l| l.starts_with("///") || l.starts_with("#["))
+                    .copied()
+                    .collect();
+                out.push((*krate, name, doc.join("\n")));
+            }
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
@@ -171,14 +132,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_manifest_yields_its_workspace_dependencies_only() {
-        let workspace: BTreeSet<String> = ["entity", "wal", "agent"].map(String::from).into();
+    fn a_manifest_gives_its_normal_workspace_dependencies() {
+        let workspace = ["entity", "wal", "agent", "compat"].into();
         let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nentity.workspace = true\n\
-                        serde.workspace = true\nwal = { workspace = true, optional = true }\n\n\
-                        [dev-dependencies]\nagent.workspace = true\n";
+                        serde.workspace = true\nwal = { workspace = true, optional = true }\n\
+                        # compat.workspace = true\n\n[dev-dependencies]\nagent.workspace = true\n\n\
+                        [target.'cfg(unix)'.dependencies]\ncompat = { workspace = true }\n";
         assert_eq!(
             normal_dependencies(manifest, &workspace),
-            ["entity".to_string(), "wal?".to_string()].into(),
+            ["compat", "entity", "wal?"].map(String::from).into(),
         );
     }
 }
