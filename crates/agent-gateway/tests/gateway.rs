@@ -187,7 +187,7 @@ async fn a_prompt_runs_its_session_under_its_principal() {
     assert_eq!((status, code(&body)), (409, json!("turn_conflict")));
 }
 
-/// Edge §8.1: the target a client writes for each route reaches it, and the
+/// Edge §7.1: the target a client writes for each route reaches it, and the
 /// reply reads back as the body the edge declares.
 #[tokio::test]
 async fn a_client_target_reaches_its_route() {
@@ -337,7 +337,7 @@ async fn a_follow_stream_ends_once_its_turn_has() {
     assert!(stream.starts_with("event: end"), "{stream}");
 }
 
-/// Edge §6, §8.1: once a snapshot subsumes a session's oldest records, a
+/// Edge §6, §7.1: once a snapshot subsumes a session's oldest records, a
 /// page reports the base and a stream says `truncated` before the records
 /// that survive; neither passes the gap off as the whole history.
 #[tokio::test]

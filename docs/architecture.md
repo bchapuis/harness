@@ -60,7 +60,7 @@ Four edges are worth knowing before changing one:
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through the cluster's consensus groups and implements the entity system for `ClusterSystem` itself, so the quorum tier is tied to `actor-cluster`, not to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent`, behind each crate's `testing` feature, so the crates above them can reuse their test support.
 - **`machine-host` and `machine-proto` are shared** by machines and by the agent's microVM and container tiers: `machine-host` is the guest layer under both products, and `machine-proto` the wire to each product's guest agent.
-- **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (edge §8), and no part of the cluster client.
+- **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (edge §7), and no part of the cluster client.
 
 ## 3. Seams
 

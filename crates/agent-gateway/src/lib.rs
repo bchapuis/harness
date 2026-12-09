@@ -2,7 +2,7 @@
 //!
 //! On a system that has joined the cluster transport as a client, [`connect`]
 //! resolves the kinds through discovery, and [`router`] serves the routes of
-//! edge §8.1 over them. Every session route verifies the bearer token, scopes
+//! edge §7.1 over them. Every session route verifies the bearer token, scopes
 //! the session id under its principal ([`auth`]), and calls the session's
 //! entity directly through the agent's client view (agent §3.4); a stream
 //! follows one turn there. The gateway
@@ -136,7 +136,7 @@ pub async fn connect<S: EntitySystem>(
     }
 }
 
-/// The routes of edge §8.1 over a connected gateway.
+/// The routes of edge §7.1 over a connected gateway.
 pub fn router<S: EntitySystem>(gateway: Arc<Gateway<S>>) -> Router {
     Router::new()
         .route(wire::PROMPT, post(prompt::<S>))
@@ -159,7 +159,7 @@ async fn readyz<S: EntitySystem>(State(gw): State<Arc<Gateway<S>>>) -> (StatusCo
 }
 
 /// One line per request, the probes excepted. The path never carries the
-/// token (edge §9), and latency is left out: time is read through the clock
+/// token (edge §8), and latency is left out: time is read through the clock
 /// seam only (actor §10).
 async fn log_request(req: Request, next: Next) -> Response {
     let method = req.method().clone();
@@ -171,8 +171,8 @@ async fn log_request(req: Request, next: Next) -> Response {
     resp
 }
 
-/// A failure as a front end sees it: the envelope of edge §8.1 and the codes
-/// of edge §8.3. A run that ran and failed is never one (edge §3.1).
+/// A failure as a front end sees it: the envelope of edge §7.1 and the codes
+/// of edge §7.3. A run that ran and failed is never one (edge §3.1).
 struct Error {
     status: StatusCode,
     code: &'static str,
@@ -497,7 +497,7 @@ mod tests {
         (e.status.as_u16(), e.code)
     }
 
-    /// The rows of edge §8.3 that an in-process cluster does not produce on
+    /// The rows of edge §7.3 that an in-process cluster does not produce on
     /// demand.
     #[test]
     fn a_failure_reaching_the_cluster_maps_to_its_registered_code() {

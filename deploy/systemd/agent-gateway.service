@@ -1,6 +1,6 @@
 # One agent-gateway: the deployment's only tenant-facing process. It joins the
 # cluster as a non-voting member hosting nothing and presents the cluster
-# secret, so it sits inside the trust boundary (edge §9). It holds no state and
+# secret, so it sits inside the trust boundary (edge §8). It holds no state and
 # can be restarted freely. Configuration: /etc/agent/gateway.env.
 
 [Unit]

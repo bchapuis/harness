@@ -74,7 +74,7 @@ impl TokenVerifier for StaticTokens {
 }
 
 /// The development verifier: the token is the principal, with no secret at
-/// all. The binary serves it on a loopback bind only (edge §9).
+/// all. The binary serves it on a loopback bind only (edge §8).
 pub struct InsecureTokens;
 
 impl TokenVerifier for InsecureTokens {

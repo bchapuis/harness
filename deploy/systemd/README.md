@@ -91,6 +91,6 @@ The same procedure applies to a node whose Raft log store failed a write: it sto
 
 ## TLS
 
-`agent-gateway` serves plain HTTP on `AGENT_HTTP_BIND`, and the bearer tokens in `/etc/agent/tenants` are credentials: terminate public TLS in front of it, with the gateway bound to loopback or a private address (edge §9).
+`agent-gateway` serves plain HTTP on `AGENT_HTTP_BIND`, and the bearer tokens in `/etc/agent/tenants` are credentials: terminate public TLS in front of it, with the gateway bound to loopback or a private address (edge §8).
 
 The actor transport is plaintext, guarded by the cluster secret, and expected to run on a private network. It supports mutual TLS (`Encryption::MutualTls`), but neither binary exposes a flag for it.

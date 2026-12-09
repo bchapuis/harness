@@ -92,7 +92,7 @@ curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
   -d '{"turn":"t-1","content":"Create a file named numbers.txt that holds 1..10, then tell me their sum."}'
 ```
 
-Without the `Accept: text/event-stream` header the request blocks and returns the final outcome as JSON. The routes are registered in edge §8.1, and [`agent-tui`](../crates/agent-tui/README.md) is a terminal client over them.
+Without the `Accept: text/event-stream` header the request blocks and returns the final outcome as JSON. The routes are registered in edge §7.1, and [`agent-tui`](../crates/agent-tui/README.md) is a terminal client over them.
 
 Re-issuing the same `turn` id is the resume primitive: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6). Prompt `demo` again days later, through any gateway replica and node, and it resumes the same transcript.
 

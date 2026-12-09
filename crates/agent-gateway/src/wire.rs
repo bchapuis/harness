@@ -1,4 +1,4 @@
-//! The edge's wire (edge §8): its routes, its JSON bodies, and its stream
+//! The edge's wire (edge §7): its routes, its JSON bodies, and its stream
 //! events, declared once for the gateway that serves them and the clients
 //! that call them.
 //!
@@ -28,7 +28,7 @@ pub use agent::ToolError;
 pub use agent::TurnId;
 pub use agent::Usage;
 
-/// The routes (edge §8.1), as the router matches them.
+/// The routes (edge §7.1), as the router matches them.
 pub const PROMPT: &str = "/v1/{kind}/{session}/prompt";
 pub const RECORDS: &str = "/v1/{kind}/{session}/records";
 pub const STREAM: &str = "/v1/{kind}/{session}/stream";
@@ -135,14 +135,14 @@ pub struct Envelope {
     pub error: Failure,
 }
 
-/// A failure: a code of edge §8.3, and a message for a person.
+/// A failure: a code of edge §7.3, and a message for a person.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub code: String,
     pub message: String,
 }
 
-/// One stream event (edge §8.2).
+/// One stream event (edge §7.2).
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
     Records(Vec<(Seq, Record)>),

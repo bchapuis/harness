@@ -120,7 +120,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let tokens: Arc<dyn TokenVerifier> = match &auth_tokens {
         Some(path) => Arc::new(load_tokens(path)?),
         // The token is taken as the tenant, unverified, so the bind must be
-        // loopback: an unauthenticated edge never faces the network (edge §9).
+        // loopback: an unauthenticated edge never faces the network (edge §8).
         None if !bind_is_loopback(&bind) => {
             return Err(format!(
                 "--auth-tokens is required when --bind is {bind} (not loopback): an \
@@ -148,7 +148,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         secret,
         codec: Codec::Json,
         events: Arc::new(MembershipLog(node)),
-        // The gateway sits inside the cluster's trust boundary (edge §9).
+        // The gateway sits inside the cluster's trust boundary (edge §8).
         encryption: Encryption::PlaintextTrusted,
         // `Static` without a detector observes membership and never drives
         // it: a client has nothing to elect and nothing to down.
