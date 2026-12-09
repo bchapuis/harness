@@ -1,27 +1,21 @@
-//! The guest half of agent-sandbox's Firecracker `Native` tier: PID 1 in
-//! the microVM, serving the wire protocol documented in
-//! `crates/agent-sandbox/src/firecracker.rs` (the host side; the two files
-//! must agree byte for byte on the protocol).
+//! The guest half of agent-sandbox's Firecracker `Native` tier: PID 1 in the
+//! microVM, serving the protocol `crates/agent-sandbox/src/firecracker.rs`
+//! documents. The two files must agree on it byte for byte.
 //!
 //! As init it mounts `/proc`, `/dev`, and `/tmp`, then listens on vsock port
-//! 52. Each connection serves sequential framed requests: `ping`, `push`
-//! (replace `/workspace` with a tar stream), `exec` (`/bin/sh -c`, working directory
-//! `/workspace`), `pull` (tar `/workspace` back). An op the agent cannot
-//! honor answers `{"error":…}` over the working transport; transport
-//! failures just drop the connection: the host treats those as single-tier
-//! loss and re-provisions.
+//! 52. A connection carries framed requests in turn: `ping`, `push` (replace
+//! `/workspace` with a tar stream), `exec` (`/bin/sh -c` in `/workspace`), and
+//! `pull` (tar `/workspace` back). An op the agent cannot honor answers
+//! `{"error":…}`. A transport failure drops the connection, and the host
+//! provisions the tier again.
 //!
-//! Connections are served on threads, one each: the host enforces tool
-//! timeouts by dropping its client, and a command that runs on regardless
-//! must wedge only its own connection, never the next call's. The pull walks
-//! the workspace manually (files, directories, and symlinks only) because
-//! a blanket archive would `open` whatever it finds, and opening a fifo a
-//! guest command left behind blocks forever.
+//! Each connection has its own thread. The host enforces a tool timeout by
+//! dropping its client, so a command that runs on must wedge only its own
+//! connection.
 //!
-//! `--uds <path>` listens on a Unix socket instead and *also* speaks the
-//! `CONNECT`/`OK` line handshake Firecracker's muxer would perform, so the
-//! host-side client exercises an identical byte stream in tests without a
-//! VM. `--workspace <dir>` overrides `/workspace` for the same reason.
+//! `--uds <path>` listens on a Unix socket and speaks the `CONNECT`/`OK`
+//! handshake Firecracker's muxer would perform, and `--workspace <dir>`
+//! replaces `/workspace`: together they let the tests run without a VM.
 
 use std::io::Read;
 use std::io::Write;
@@ -33,19 +27,18 @@ use std::sync::RwLock;
 use serde_json::json;
 use serde_json::Value;
 
-/// Coordinates `exec` with zombie reaping. As PID 1 the agent inherits every
-/// orphan, but a bare `waitpid(-1)` from one thread could steal the exit
-/// status `Command::output` is waiting on in another. `exec` holds the read
-/// side across spawn-to-wait; the reaper runs only when it can take the
-/// write side without blocking: a stuck command starves reaping (zombies
-/// accumulate, bounded by the guest's own PID space), never the other way.
+/// Keeps the reaper off a child `exec` is waiting on. As PID 1 the agent
+/// inherits every orphan, but `waitpid(-1)` could take the exit status
+/// `Command::output` waits for. `exec` holds the read side from spawn to wait,
+/// and the reaper runs only when it can take the write side at once. A stuck
+/// command therefore delays reaping, never the reverse.
 static EXEC_GATE: RwLock<()> = RwLock::new(());
 
-/// The protocol constants, mirrored from the host module.
+// The protocol's constants, as the host module has them.
 const PORT: u32 = 52;
 const MAX_TAR: usize = 64 * 1024 * 1024;
 const MAX_FRAME: usize = 1024 * 1024;
-/// Guest-side cap per captured stream; the host re-caps for the journal.
+/// Per captured stream. The host caps again for the journal.
 const OUTPUT_CAP: usize = 256 * 1024;
 
 fn main() {
@@ -67,8 +60,8 @@ fn main() {
     }
 }
 
-/// Mount the pseudo-filesystems a shell expects. Errors are ignored: a
-/// missing mount degrades some commands, it does not take the agent down.
+/// Mount what a shell expects. A failed mount degrades some commands and is
+/// ignored.
 fn setup_as_init() {
     for dir in ["/proc", "/dev", "/tmp"] {
         let _ = std::fs::create_dir_all(dir);
@@ -100,10 +93,8 @@ fn mount(source: &str, target: &str, fstype: &str) {
 #[cfg(not(target_os = "linux"))]
 fn mount(_source: &str, _target: &str, _fstype: &str) {}
 
-/// Orphans are adopted by PID 1 and become zombies on exit; reap them between
-/// requests. (`Command::output` waits for its own child, so blanket
-/// `SIGCHLD` ignoring would break it: explicit reaping instead, and only
-/// when no `exec` is mid-wait; see [`EXEC_GATE`].)
+/// Reap the orphans PID 1 adopted, unless an `exec` is waiting
+/// ([`EXEC_GATE`]). Ignoring `SIGCHLD` instead would break `Command::output`.
 fn reap_zombies() {
     #[cfg(target_os = "linux")]
     {
@@ -117,8 +108,8 @@ fn reap_zombies() {
     }
 }
 
-/// Production listener: vsock port 52, raw streams (Firecracker's muxer
-/// performs the host-side handshake; none of it reaches the guest).
+/// The production listener. Firecracker's muxer performs the handshake on the
+/// host side, and none of it reaches the guest.
 #[cfg(target_os = "linux")]
 fn serve_vsock(workspace: &Path) -> ! {
     use std::os::fd::FromRawFd;
@@ -142,9 +133,7 @@ fn serve_vsock(workspace: &Path) -> ! {
             if conn < 0 {
                 continue;
             }
-            // A socket descriptor reads and writes like any descriptor; File is the wrapper
-            // that closes it on drop. One thread per connection (module
-            // docs): a wedged command wedges only its own connection.
+            // `File` reads and writes the socket, and closes it on drop.
             let stream = std::fs::File::from_raw_fd(conn);
             let workspace = workspace.to_path_buf();
             std::thread::spawn(move || {
@@ -160,8 +149,8 @@ fn serve_vsock(_workspace: &Path) -> ! {
     std::process::exit(1);
 }
 
-/// Test listener: a Unix socket, with the muxer's line handshake faked so
-/// the host client speaks identical bytes (module docs).
+/// The test listener: a Unix socket, answering the muxer's handshake so the
+/// host client sends the same bytes.
 fn serve_uds(path: &str, workspace: &Path) -> ! {
     let _ = std::fs::remove_file(path);
     let listener = std::os::unix::net::UnixListener::bind(path).expect("bind uds");
@@ -212,7 +201,7 @@ fn serve(mut stream: impl Read + Write, workspace: &Path) -> std::io::Result<()>
         let request: Value = match recv_frame(&mut stream, MAX_FRAME) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
-            Err(_) => return Ok(()), // EOF or framing failure: connection done
+            Err(_) => return Ok(()), // end of stream, or a bad frame
         };
         let reply = match request["op"].as_str() {
             Some("ping") => json!({"ok": true}),
@@ -254,12 +243,10 @@ fn push(workspace: &Path, tar: &[u8]) -> std::io::Result<()> {
     tar::Archive::new(tar).unpack(workspace)
 }
 
-/// Tar the workspace back: a manual walk over files, directories, and
-/// symlinks, mirroring the host side. Symlinks are archived as symlinks
-/// (following them would copy whatever they point at *into* the stream), and
-/// everything else (fifos, sockets, devices) is skipped *before* any open:
-/// opening a fifo with no writer blocks forever, and one `mkfifo` must not
-/// wedge every later pull. The host drops what it cannot represent anyway.
+/// Tar the workspace back: files, directories, and symlinks, as the host
+/// packs them. A symlink is archived as a symlink, since following it would
+/// copy its target into the stream. Anything else is skipped before any open:
+/// opening a fifo with no writer blocks forever.
 fn pull(workspace: &Path) -> std::io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
     append_dir(&mut builder, workspace, Path::new(""))?;
@@ -283,7 +270,7 @@ fn append_dir(
     for entry in entries {
         let path = prefix.join(entry.file_name());
         let full = entry.path();
-        // symlink_metadata: classify without following, or opening.
+        // Classify without following or opening.
         let meta = std::fs::symlink_metadata(&full)?;
         let kind = meta.file_type();
         if kind.is_dir() {
@@ -316,8 +303,7 @@ fn append_dir(
 }
 
 fn exec(workspace: &Path, command: &str) -> Value {
-    // Read-held across spawn-to-wait so the reaper cannot steal this child's
-    // exit status (see EXEC_GATE).
+    // Held from spawn to wait (EXEC_GATE).
     let _spawned = EXEC_GATE.read().unwrap_or_else(|e| e.into_inner());
     match Command::new("/bin/sh")
         .args(["-c", command])

@@ -7,9 +7,8 @@
 #   vmlinux       a firecracker-ci kernel (vsock-enabled)
 #   firecracker   the VMM release binary
 #
-# Docker is the only requirement, so this runs on macOS too, building needs
-# no KVM. *Running* the assets (tests/firecracker.rs, --sandbox firecracker)
-# needs Linux with /dev/kvm.
+# Building needs only Docker. Running the assets (tests/firecracker.rs,
+# --sandbox firecracker) needs Linux with /dev/kvm.
 #
 # Knobs (env):
 #   ARCH        x86_64 | aarch64   (default: the docker engine's arch)
@@ -72,9 +71,8 @@ echo "--- firecracker $FC_VERSION"
 docker run --rm --platform "$PLATFORM" -v "$(pwd)/out":/out alpine:"$ALPINE" sh -ec '
   wget -q "https://github.com/firecracker-microvm/firecracker/releases/download/'"$FC_VERSION"'/firecracker-'"$FC_VERSION"'-'"$ARCH"'.tgz" -O /tmp/fc.tgz
   tar -xzf /tmp/fc.tgz -C /tmp
-  # Exact name: the release ships firecracker-<ver>-<arch> AND its .debug
-  # sibling; a bare glob matches both and busybox install writes the last
-  # match; the dynamically linked debug artifact, which segfaults at exec.
+  # The exact name: a glob would also match the .debug sibling, which busybox
+  # install would then write, and which segfaults at exec.
   install -m 0755 /tmp/release-*/firecracker-'"$FC_VERSION"'-'"$ARCH"' /out/firecracker
 '
 
