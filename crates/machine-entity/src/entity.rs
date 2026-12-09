@@ -37,6 +37,7 @@ use entity::facet::Ws;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::net::Cidr;
 use crate::runtime::BootSpec;
 use crate::runtime::MachineRuntime;
 use crate::runtime::MachineRuntimeProvider;
@@ -88,7 +89,7 @@ pub enum EgressPolicy {
     #[default]
     Open,
     /// Destination addresses or prefixes.
-    Allowlist(Vec<String>),
+    Allowlist(Vec<Cidr>),
     None,
 }
 

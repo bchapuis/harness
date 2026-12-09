@@ -200,10 +200,13 @@ fn the_checker_catches_a_non_linearizable_entity() {
 /// it overstates its snapshot's seq by that many slots.
 fn hibernate_and_reread(ahead: Option<u64>) -> (Result<i64, EntityError>, Recorder) {
     let (sim, recorder, system) = local(23);
-    let counters = system.entities::<CounterEntity>(EntityConfig {
+    let mut node = system.entity_node();
+    if let Some(ahead) = ahead {
+        node = node.store(SnapshotAheadOfHeadStore::factory(ahead));
+    }
+    let counters = node.entities::<CounterEntity>(EntityConfig {
         idle_after: Duration::from_millis(10),
         snapshot_every: 4,
-        entity_store: ahead.map(SnapshotAheadOfHeadStore::factory),
         ..EntityConfig::default()
     });
     let counter = counters.entity("counter/0");

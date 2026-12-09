@@ -10,7 +10,6 @@
 mod http;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,7 +32,6 @@ use actor_runtime::TokioClock;
 use agent::AgentEvent;
 use agent::Budget;
 use agent::EntityConfig;
-use agent::EntityStoreFactory;
 use agent::Harness;
 use agent::HarnessConfig;
 use agent::Kind;
@@ -249,8 +247,8 @@ async fn node(args: &[String]) -> Result<(), String> {
     );
     // Every entity type is hosted through `entity_node`, so the handoff at the
     // stop covers them all.
-    let (entity_node, entity_store) = EntityNode::durable(system.clone(), &data);
-    let kinds = kinds(&model_id, &sandboxes, profile, &data, entity_store.clone());
+    let entity_node = EntityNode::durable(system.clone(), &data);
+    let kinds = kinds(&model_id, &sandboxes, profile);
     let _harness = Harness::builder(system.clone(), &kinds)
         .entity_node(entity_node.clone())
         .config(HarnessConfig {
@@ -261,10 +259,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         })
         .host_all(Arc::new(model), Arc::new(sandboxes))
         .build();
-    let _directory: Entities<Directory<TcpCluster>> = entity_node.entities(EntityConfig {
-        entity_store: Some(entity_store),
-        ..EntityConfig::default()
-    });
+    let _directory: Entities<Directory<TcpCluster>> = entity_node.entities(EntityConfig::default());
 
     eprintln!(
         "[{node}] joined (voter {id}/{nodes}), data {}, model {model_id}",
@@ -292,13 +287,7 @@ where
 /// node must register the same definitions (agent §6.2): hence the same
 /// `--model` and sandbox flags cluster-wide. The tools are the provider's own
 /// declarations, so a kind cannot declare an environment the node lacks.
-fn kinds(
-    model: &str,
-    sandboxes: &TieredSandboxes,
-    profile: Option<SandboxProfile>,
-    data: &Path,
-    entity_store: EntityStoreFactory,
-) -> Kinds {
+fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfile>) -> Kinds {
     let guidance = if sandboxes.has_shell() {
         "Use the `shell` tool for anything you need to inspect, compute, or build; it runs in \
          your session's private workspace directory, which persists across your turns. To \
@@ -323,14 +312,7 @@ fn kinds(
             Some(profile) => kind.sandbox(profile.clone()),
             None => kind,
         };
-        // Without a store a session's journal is in memory and dies with the
-        // process: the Raft log carries elections and the shard map, never
-        // the records.
-        kind.budget(budget).entity(EntityConfig {
-            entity_store: Some(entity_store.clone()),
-            data_dir: Some(data.join("workspaces")),
-            ..EntityConfig::default()
-        })
+        kind.budget(budget)
     };
     let assistant = kind(
         format!(

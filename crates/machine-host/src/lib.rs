@@ -80,7 +80,7 @@ impl GuestKey {
         }
     }
 
-    pub fn slug(&self) -> String {
+    pub(crate) fn slug(&self) -> String {
         match self.node.as_str() {
             "" => self.guest.clone(),
             node => format!("{node}-{}", self.guest),

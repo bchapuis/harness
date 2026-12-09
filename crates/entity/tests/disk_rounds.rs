@@ -140,12 +140,14 @@ where
         replication_factor: 3,
         idle_after: Duration::from_secs(600),
         snapshot_every: 0,
-        data_dir: Some(scratch.to_path_buf()),
         quorum_timeout: Duration::from_secs(120),
         recover_timeout: Duration::from_secs(120),
         ..EntityConfig::default()
     };
-    let hosts: Vec<Entities<DiskBox>> = systems.iter().map(|s| s.entities(cfg.clone())).collect();
+    let hosts: Vec<Entities<DiskBox>> = systems
+        .iter()
+        .map(|s| s.entity_node().facets_dir(scratch).entities(cfg.clone()))
+        .collect();
     sim.run_for(Duration::from_secs(3)); // elect the shard group's leader
 
     // Read the clock where the future finishes, not where a settle window ends,

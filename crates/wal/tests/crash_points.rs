@@ -52,6 +52,13 @@ fn written(dir: &Path, records: &[Entry]) -> Vec<u8> {
     fs::read(&path).expect("read back")
 }
 
+/// A log's header width: the length of a log that holds no record.
+fn header_len(dir: &Path) -> usize {
+    let path = dir.join("empty.log");
+    drop(Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS).expect("open"));
+    fs::read(&path).expect("read back").len()
+}
+
 /// Writes `bytes` as a log file and opens it. Returns what recovery found, and the path.
 fn recover(dir: &Path, name: &str, bytes: &[u8]) -> (Vec<Entry>, PathBuf) {
     let path = dir.join(name);
@@ -136,12 +143,13 @@ fn every_single_byte_corruption_drops_that_record_and_the_rest() {
     let records = entries(5);
     let full = written(dir.path(), &records);
 
+    let header = header_len(dir.path());
     for pos in 0..full.len() {
         let mut corrupt = full.clone();
         // Flip the low bit.
         corrupt[pos] ^= 1;
 
-        if pos < wal::HEADER_LEN {
+        if pos < header {
             // A damaged header is refused: nothing says what the frames are.
             let path = dir.path().join(format!("hdr{pos}.log"));
             fs::write(&path, &corrupt).expect("write case");
@@ -176,7 +184,8 @@ fn a_length_header_claiming_more_than_the_file_holds_is_refused() {
 
     // Set the first frame's length to `MAX_RECORD + 1`. The scan must stop there,
     // not trust the length.
-    full[wal::HEADER_LEN..wal::HEADER_LEN + 4].copy_from_slice(&(MAX_RECORD + 1).to_le_bytes());
+    let header = header_len(dir.path());
+    full[header..header + 4].copy_from_slice(&(MAX_RECORD + 1).to_le_bytes());
     let (recovered, _) = recover(dir.path(), "oversized.log", &full);
     assert!(
         recovered.is_empty(),

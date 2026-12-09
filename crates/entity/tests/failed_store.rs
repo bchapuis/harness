@@ -40,13 +40,15 @@ fn a_failed_store_is_unavailable_not_empty() {
         .build();
     // Opened by hand, so the test keeps a handle to poison it with.
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open"));
+    let store = Arc::new(FileEntityStore::open(dir.path(), Codec::Json).expect("open"));
     let shared: Arc<dyn EntityStore> = store.clone();
-    let counters = system.entities::<CounterEntity>(EntityConfig {
-        idle_after: Duration::from_millis(10),
-        entity_store: Some(Arc::new(move |_, _| Arc::clone(&shared))),
-        ..EntityConfig::default()
-    });
+    let counters = system
+        .entity_node()
+        .store(Arc::new(move |_, _| Arc::clone(&shared)))
+        .entities::<CounterEntity>(EntityConfig {
+            idle_after: Duration::from_millis(10),
+            ..EntityConfig::default()
+        });
     let count = |pick: fn(&EntityEvent) -> bool| {
         recorder
             .events()

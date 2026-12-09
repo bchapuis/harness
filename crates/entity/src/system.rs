@@ -19,8 +19,9 @@ use actor_core::LocalSystem;
 use actor_core::NodeId;
 use actor_core::Spawner;
 
+use crate::config::EntityConfig;
 use crate::event::EntityEvent;
-use crate::replica_store::ReplicaTransport;
+use crate::replica_store::ActorReplicaTransport;
 use crate::replicator::Deadlines;
 use crate::shardmap::LocalShardMap;
 use crate::shardmap::RaftShardMap;
@@ -115,12 +116,11 @@ pub(crate) fn founding_index(hash: u64, shards: usize) -> u32 {
     ((hash as u128 * shards.max(1) as u128) >> 64) as u32
 }
 
-/// A shard's consensus group, forced nonzero so it never aliases
-/// [`GroupId::CONTROL`] (spec storage §4.2).
+/// A shard's consensus group (spec storage §4.2).
 pub(crate) fn group_id_for(shard: ShardId) -> GroupId {
     let id = fnv1a(shard.entity_type.as_bytes()).wrapping_mul(0x0000_0100_0000_01b3)
         ^ (shard.index as u64).wrapping_add(1);
-    GroupId(id.max(1))
+    GroupId::application(id)
 }
 
 /// Maps a node to its failure domain (rack, zone) so a shard's voters spread
@@ -144,7 +144,7 @@ pub(crate) fn select_replicas_in(
     domains: Option<&FailureDomains>,
 ) -> (Vec<NodeId>, Vec<NodeId>) {
     let domain = |node: NodeId| domains.map_or(0, |domains| domains(node));
-    let ranked = actor_cluster::placement::top(members, &group.0.to_le_bytes(), members.len());
+    let ranked = actor_cluster::placement::top(members, &group.get().to_le_bytes(), members.len());
     let voter_count = replicas.clamp(1, members.len());
     let distinct: BTreeSet<u64> = members.iter().map(|&n| domain(n)).collect();
     let per_domain = voter_count.div_ceil(distinct.len().max(1));
@@ -177,26 +177,29 @@ pub(crate) fn select_replicas_in(
     (voters, learners)
 }
 
-/// An [`ActorSystem`] that can host entities (spec §3.3).
-pub trait EntitySystem: ActorSystem {
+/// An [`ActorSystem`] that can host entities (spec §3.3). Its implementations
+/// are the two tiers, both in this crate: `LocalSystem`, where one node leads
+/// every shard, and `ClusterSystem`, where a quorum replicates each.
+pub trait EntitySystem: Tier {}
+
+impl<S: Tier> EntitySystem for S {}
+
+/// What a tier supplies the entity runtime (spec §3.3). Apart from
+/// [`EntitySystem`], and private to this crate, so the trait every entity and
+/// caller names carries none of the runtime's wiring.
+pub trait Tier: ActorSystem {
     /// Emit an entity event onto the system's event stream (§11).
     fn emit_entity_event(&self, event: EntityEvent) {
         self.emit(Event::app(event));
     }
 
-    /// Build the shard map for an entity type (spec storage §7). Called once,
-    /// from `entities()`.
-    #[allow(clippy::too_many_arguments)] // one call site, from `entities()`
+    /// Build the shard map for an entity type hosted under `config`, over this
+    /// node's store (spec storage §7).
     fn shard_map(
         &self,
         entity_type: &'static str,
-        shards: usize,
-        replicas: usize,
-        split_threshold_bytes: u64,
+        config: &EntityConfig,
         local: NodeStore,
-        transport: Arc<dyn ReplicaTransport>,
-        deadlines: Deadlines,
-        domains: Option<FailureDomains>,
     ) -> Arc<dyn ShardMapSource>;
 
     /// The node leading `shard` (§5.2), or `None` if this node does not
@@ -208,19 +211,14 @@ pub trait EntitySystem: ActorSystem {
 }
 
 /// The `Local` tier: one node replicates and leads every shard.
-impl<C: Clock, E: Entropy, S: Spawner> EntitySystem for LocalSystem<C, E, S> {
+impl<C: Clock, E: Entropy, S: Spawner> Tier for LocalSystem<C, E, S> {
     fn shard_map(
         &self,
         _entity_type: &'static str,
-        shards: usize,
-        _replicas: usize,
-        _split_threshold_bytes: u64,
+        config: &EntityConfig,
         local: NodeStore,
-        _transport: Arc<dyn ReplicaTransport>,
-        _deadlines: Deadlines,
-        _domains: Option<FailureDomains>,
     ) -> Arc<dyn ShardMapSource> {
-        Arc::new(LocalShardMap::new(self.node(), shards, local))
+        Arc::new(LocalShardMap::new(self.node(), config.shards.max(1), local))
     }
 
     fn shard_leader(&self, _shard: ShardId) -> Option<NodeId> {
@@ -233,7 +231,7 @@ impl<C: Clock, E: Entropy, S: Spawner> EntitySystem for LocalSystem<C, E, S> {
 }
 
 /// The `Quorum` tier: a Raft group per shard, allocated by a Raft shard map.
-impl<C, E, S, T> EntitySystem for ClusterSystem<C, E, S, T>
+impl<C, E, S, T> Tier for ClusterSystem<C, E, S, T>
 where
     C: Clock,
     E: Entropy,
@@ -243,25 +241,23 @@ where
     fn shard_map(
         &self,
         entity_type: &'static str,
-        shards: usize,
-        replicas: usize,
-        split_threshold_bytes: u64,
+        config: &EntityConfig,
         local: NodeStore,
-        transport: Arc<dyn ReplicaTransport>,
-        deadlines: Deadlines,
-        domains: Option<FailureDomains>,
     ) -> Arc<dyn ShardMapSource> {
         let system = self.clone();
         Arc::new(RaftShardMap::new(
             self.clone(),
             entity_type,
-            shards,
-            replicas,
-            split_threshold_bytes,
+            config.shards.max(1),
+            config.replication_factor.max(1),
+            config.split_threshold_bytes,
             local,
-            transport,
-            deadlines,
-            domains,
+            Arc::new(ActorReplicaTransport::new(self.clone(), entity_type)),
+            Deadlines {
+                quorum: config.quorum_timeout,
+                recover: config.recover_timeout,
+            },
+            config.failure_domains.clone(),
             Arc::new(move |event| system.emit_entity_event(event)),
         ))
     }
@@ -356,7 +352,7 @@ mod tests {
     #[test]
     fn select_replicas_bounds_voters_and_splits_the_rest_as_learners() {
         let members = nodes(&[1, 2, 3, 4, 5]);
-        let (voters, learners) = select_replicas_in(&members, GroupId(7), 3, None);
+        let (voters, learners) = select_replicas_in(&members, GroupId::application(7), 3, None);
         // Voter set is bounded to the replication factor; the rest are learners.
         assert_eq!(voters.len(), 3, "voters bounded to R, not the cluster size");
         assert_eq!(learners.len(), 2);
@@ -374,12 +370,12 @@ mod tests {
         // The split is a pure function of (members, group): every node computes the
         // identical voter/learner sets, so they form one consistent Raft group.
         let members = nodes(&[10, 20, 30, 40, 50]);
-        let a = select_replicas_in(&members, GroupId(42), 3, None);
-        let b = select_replicas_in(&members, GroupId(42), 3, None);
+        let a = select_replicas_in(&members, GroupId::application(42), 3, None);
+        let b = select_replicas_in(&members, GroupId::application(42), 3, None);
         assert_eq!(a, b);
         // A different shard (group) generally lands on a different voter set, so
         // shards spread their leadership/replication across the cluster.
-        let other = select_replicas_in(&members, GroupId(43), 3, None);
+        let other = select_replicas_in(&members, GroupId::application(43), 3, None);
         assert_eq!(other.0.len(), 3);
     }
 
@@ -426,7 +422,7 @@ mod tests {
         let zones: FailureDomains = Arc::new(|node: NodeId| (node.uid() - 1) % 3);
         let mut blind_concentrated = 0;
         for shard in 0..200u64 {
-            let group = GroupId(shard.max(1));
+            let group = GroupId::application(shard);
             let (voters, _) = select_replicas_in(&members, group, 3, Some(&zones));
             let distinct: std::collections::BTreeSet<u64> =
                 voters.iter().map(|&n| zones(n)).collect();
@@ -456,7 +452,8 @@ mod tests {
         // Four nodes in zone 0, one in zone 1: R=3 cannot be spread evenly.
         let zones: FailureDomains = Arc::new(|node: NodeId| u64::from(node.uid() == 5));
         for shard in 0..50u64 {
-            let (voters, _) = select_replicas_in(&members, GroupId(shard.max(1)), 3, Some(&zones));
+            let (voters, _) =
+                select_replicas_in(&members, GroupId::application(shard), 3, Some(&zones));
             assert_eq!(
                 voters.len(),
                 3,
@@ -471,15 +468,15 @@ mod tests {
     fn the_spread_is_deterministic() {
         let members: Vec<NodeId> = (1..=6).map(NodeId::new).collect();
         let zones: FailureDomains = Arc::new(|node: NodeId| node.uid() % 3);
-        let a = select_replicas_in(&members, GroupId(11), 3, Some(&zones));
-        let b = select_replicas_in(&members, GroupId(11), 3, Some(&zones));
+        let a = select_replicas_in(&members, GroupId::application(11), 3, Some(&zones));
+        let b = select_replicas_in(&members, GroupId::application(11), 3, Some(&zones));
         assert_eq!(a, b);
     }
 
     #[test]
     fn select_replicas_clamps_when_replicas_exceeds_membership() {
         let members = nodes(&[1, 2, 3]);
-        let (voters, learners) = select_replicas_in(&members, GroupId(1), 5, None);
+        let (voters, learners) = select_replicas_in(&members, GroupId::application(1), 5, None);
         assert_eq!(voters.len(), 3, "cannot have more voters than members");
         assert!(learners.is_empty());
     }

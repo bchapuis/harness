@@ -1,6 +1,7 @@
 //! The three-voter leader cluster the clustered suites run on.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use actor_cluster::DowningPolicy;
@@ -18,6 +19,7 @@ use entity::EntityConfig;
 use entity::EntityError;
 use entity::EntityExt;
 use entity::EntityHandler;
+use entity::store::EntityStoreFactory;
 
 pub const A: NodeId = NodeId::new(1);
 pub const B: NodeId = NodeId::new(2);
@@ -48,11 +50,31 @@ pub fn host<G>(
 where
     G: Entity<System = SimNode> + Default,
 {
+    host_on(sim, net, config, None)
+}
+
+/// [`host`], each node on a store from `store` when one is given.
+pub fn host_on<G>(
+    sim: &Simulation,
+    net: &SimNetwork,
+    config: EntityConfig,
+    store: Option<EntityStoreFactory>,
+) -> (Vec<SimNode>, Vec<Entities<G>>)
+where
+    G: Entity<System = SimNode> + Default,
+{
     let systems = vec![net.join(A), net.join(B), net.join(C)];
     sim.run_for(secs(2));
     let hosts = systems
         .iter()
-        .map(|s| s.entities::<G>(config.clone()))
+        .map(|s| {
+            let node = s.entity_node();
+            let node = match &store {
+                Some(store) => node.store(Arc::clone(store)),
+                None => node,
+            };
+            node.entities::<G>(config.clone())
+        })
         .collect();
     sim.run_for(secs(3));
     (systems, hosts)

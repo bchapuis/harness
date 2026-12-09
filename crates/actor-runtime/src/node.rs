@@ -17,6 +17,7 @@ use actor_cluster::ClusterConfig;
 use actor_cluster::ClusterSystem;
 use actor_cluster::MembershipMode;
 use actor_core::ActorSystem;
+use actor_core::Clock;
 use actor_core::EventSink;
 use actor_core::NodeId;
 use actor_serialization::Codec;
@@ -125,6 +126,10 @@ pub async fn join(opts: JoinOptions) -> Result<TcpCluster, String> {
             codec: opts.codec,
             events: opts.events,
             membership: (opts.membership)(&roster),
+            // No earlier process under this node id read the clock this late,
+            // so its ids fail as `DeadLetter` here and never reach whatever
+            // now holds their paths (spec §3.2).
+            incarnation: TokioClock.now().as_nanos(),
             ..ClusterConfig::default()
         },
     );

@@ -153,12 +153,14 @@ fn rig(
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
         .events(Arc::new(recorder.clone()))
         .build();
-    let boxes = system.entities::<DiskBox>(EntityConfig {
-        idle_after,
-        snapshot_every: 100,
-        data_dir: Some(scratch.to_path_buf()),
-        ..EntityConfig::default()
-    });
+    let boxes = system
+        .entity_node()
+        .facets_dir(scratch)
+        .entities::<DiskBox>(EntityConfig {
+            idle_after,
+            snapshot_every: 100,
+            ..EntityConfig::default()
+        });
     (sim, recorder, boxes)
 }
 

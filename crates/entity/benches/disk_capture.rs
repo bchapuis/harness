@@ -150,7 +150,7 @@ fn put_file(bencher: Bencher) {
     let dir = tempfile::tempdir().expect("scratch dir");
     put_cold(
         bencher,
-        FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open the store"),
+        FileEntityStore::open(dir.path(), Codec::Json).expect("open the store"),
     );
 }
 
@@ -159,7 +159,7 @@ fn put_file(bencher: Bencher) {
 #[divan::bench]
 fn put_file_present(bencher: Bencher) {
     let dir = tempfile::tempdir().expect("scratch dir");
-    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open the store");
+    let store = FileEntityStore::open(dir.path(), Codec::Json).expect("open the store");
     let entity = name();
     let bytes = block(0);
     let id = BlobId::of(&bytes);
@@ -258,11 +258,13 @@ fn disk_box(
     let config = EntityConfig {
         idle_after: Duration::from_secs(3600),
         snapshot_every: 0,
-        data_dir: Some(scratch.to_path_buf()),
-        entity_store: store,
         ..EntityConfig::default()
     };
-    system.entities::<DiskBox>(config).entity(key)
+    let mut node = system.entity_node().facets_dir(scratch);
+    if let Some(store) = store {
+        node = node.store(store);
+    }
+    node.entities::<DiskBox>(config).entity(key)
 }
 
 /// A `mib` MiB source image whose blocks all differ.

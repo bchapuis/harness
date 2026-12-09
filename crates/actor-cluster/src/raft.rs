@@ -17,12 +17,23 @@ use actor_core::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 
+/// Names one consensus group on every node of a cluster.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-pub struct GroupId(pub u64);
+pub struct GroupId(u64);
 
 impl GroupId {
     /// The membership control group.
     pub const CONTROL: GroupId = GroupId(0);
+
+    /// A group of a layer above, named by `id`. Never the control group: the id
+    /// that would name it names the next group instead.
+    pub const fn application(id: u64) -> GroupId {
+        GroupId(if id == 0 { 1 } else { id })
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
 }
 
 /// `group-N`: a stored group's directory name, so an on-disk format.
@@ -492,7 +503,13 @@ impl RaftGroup {
         self.lock().role == Role::Leader
     }
 
-    pub(crate) fn term(&self) -> u64 {
+    pub(crate) fn leading_term(&self) -> Option<u64> {
+        let state = self.lock();
+        (state.role == Role::Leader).then_some(state.term)
+    }
+
+    #[cfg(test)]
+    fn term(&self) -> u64 {
         self.lock().term
     }
 

@@ -94,14 +94,16 @@ impl Rig {
         let config = EntityConfig {
             idle_after: Duration::from_millis(200),
             snapshot_every: 100,
-            data_dir: Some(scratch.path().to_path_buf()),
             ..EntityConfig::default()
         };
-        let machines = system.entity_node().entities_named(
-            machine_entity::MACHINE_TYPE,
-            config,
-            Arc::new(move || Machine::new(Arc::clone(&provider))),
-        );
+        let machines = system
+            .entity_node()
+            .facets_dir(scratch.path())
+            .entities_named(
+                machine_entity::MACHINE_TYPE,
+                config,
+                Arc::new(move || Machine::new(Arc::clone(&provider))),
+            );
         Rig {
             scratch,
             sim,

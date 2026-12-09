@@ -1,11 +1,15 @@
 //! What a node gives every entity type it hosts (spec storage §3.2, facets §5.5):
-//! the blocking-I/O pool, the metrics sink, and the alarm index. They are set once
-//! on the node, not per type, because a type that omitted one would fail silently:
-//! an inline pool where the node had one, or alarms that never fire across
-//! hibernation.
+//! the durable store, the facets' directory, the blocking-I/O pool, the metrics
+//! sink, and the alarm index. They are set once on the node, not per type,
+//! because a type that omitted one would fail silently: records kept in memory
+//! on a node with a disk, an inline pool where the node had one, or alarms that
+//! never fire across hibernation.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use crate::alarm_index::AlarmIndex;
 use crate::blocking::BlockingIo;
@@ -14,19 +18,35 @@ use crate::entity::Entity;
 use crate::entity_ref::Entities;
 use crate::metrics::EntityMetrics;
 use crate::shardmap::ShardMapSource;
+use crate::store::EntityStore;
+use crate::store::EntityStoreFactory;
 use crate::system::EntitySystem;
 
-/// The node-scoped handles every hosted type shares. The default runs store I/O
-/// inline and discards measurements, which the deterministic simulation requires.
+/// The node-scoped handles every hosted type shares. The default keeps records
+/// in memory, runs store I/O inline, and discards measurements, which the
+/// deterministic simulation requires.
 #[derive(Clone)]
 pub(crate) struct NodeCapabilities {
+    store: Option<EntityStoreFactory>,
+    facets_dir: PathBuf,
     io: Arc<dyn BlockingIo>,
     metrics: Arc<dyn EntityMetrics>,
 }
 
 impl Default for NodeCapabilities {
+    /// The facets' directory is one no other node of this or another process
+    /// has: nodes that shared a default would overwrite each other's
+    /// materializations.
     fn default() -> NodeCapabilities {
+        static NODES: AtomicU64 = AtomicU64::new(0);
+        let scratch = format!(
+            "entity-{}-{}",
+            std::process::id(),
+            NODES.fetch_add(1, Ordering::Relaxed)
+        );
         NodeCapabilities {
+            store: None,
+            facets_dir: std::env::temp_dir().join(scratch),
             io: Arc::new(crate::blocking::InlineIo),
             metrics: Arc::new(()),
         }
@@ -34,6 +54,25 @@ impl Default for NodeCapabilities {
 }
 
 impl NodeCapabilities {
+    /// `entity_type`'s store on `node`. Per type as well as node: the store's
+    /// fence holds this type's terms, which another type's would fence out
+    /// (storage §4.2).
+    pub(crate) fn open_store(
+        &self,
+        entity_type: &str,
+        node: actor_core::NodeId,
+    ) -> Arc<dyn EntityStore> {
+        match &self.store {
+            Some(factory) => factory(entity_type, node),
+            None => Arc::new(crate::store::MemoryEntityStore::new()),
+        }
+    }
+
+    /// Where physical facets materialize.
+    pub(crate) fn facets_dir(&self) -> PathBuf {
+        self.facets_dir.clone()
+    }
+
     pub(crate) fn blocking_io(&self) -> &Arc<dyn BlockingIo> {
         &self.io
     }
@@ -64,20 +103,34 @@ impl<S: EntitySystem> EntityNode<S> {
         }
     }
 
-    /// A production node: a file store under `data`, a thread pool for its I/O,
-    /// and an atomic metrics registry. The store factory comes back beside the node
-    /// because a store is per `(type, node)`, so one type's fence never touches
-    /// another's shards (storage §6).
-    pub fn durable(
-        system: S,
-        data: &std::path::Path,
-    ) -> (EntityNode<S>, crate::store::EntityStoreFactory) {
+    /// A production node, keeping everything under `data`: a file store for
+    /// every type it hosts, the facets' directory, a thread pool for the store's
+    /// I/O, and an atomic metrics registry.
+    pub fn durable(system: S, data: &std::path::Path) -> EntityNode<S> {
         let store =
             crate::file_store::FileEntityStore::factory(data.join("entities"), system.codec());
-        let node = EntityNode::new(system)
+        EntityNode::new(system)
+            .store(store)
+            .facets_dir(data.join("facets"))
             .blocking_io(Arc::new(crate::blocking::ThreadPoolIo::sized_for_host()))
-            .metrics(Arc::new(crate::metrics::AtomicEntityMetrics::new()));
-        (node, store)
+            .metrics(Arc::new(crate::metrics::AtomicEntityMetrics::new()))
+    }
+
+    /// How each type hosted afterwards obtains its durable store. Without one,
+    /// a type's records are in memory and lost on restart.
+    #[must_use]
+    pub fn store(mut self, store: EntityStoreFactory) -> EntityNode<S> {
+        self.capabilities.store = Some(store);
+        self
+    }
+
+    /// Where physical facets materialize, as caches a node rebuilds from the
+    /// journal. Without one they go to a directory of this node's own under the
+    /// system temp directory.
+    #[must_use]
+    pub fn facets_dir(mut self, dir: impl Into<PathBuf>) -> EntityNode<S> {
+        self.capabilities.facets_dir = dir.into();
+        self
     }
 
     /// Where blocking store I/O runs. Without a pool every fsync runs on the

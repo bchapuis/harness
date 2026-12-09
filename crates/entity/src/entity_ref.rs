@@ -31,15 +31,11 @@ use crate::gateway::gateway_key;
 use crate::host::Host;
 use crate::host::RunTyped;
 use crate::journal::Seq;
-use crate::replica_store::ActorReplicaTransport;
 use crate::replica_store::ReplicaStore;
-use crate::replica_store::ReplicaTransport;
 use crate::replica_store::replica_store_key;
 use crate::shardmap::EmptyShardMap;
 use crate::shardmap::ShardMapSource;
 use crate::shardmap::resolve_shard;
-use crate::store::EntityStore;
-use crate::store::MemoryEntityStore;
 use crate::store::NodeStore;
 use crate::subscription::CloseSink;
 use crate::subscription::Follower;
@@ -49,6 +45,7 @@ use crate::subscription::Subscribe;
 use crate::subscription::Subscription;
 use crate::system::EntitySystem;
 use crate::system::ShardId;
+use crate::system::Tier;
 
 const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -663,33 +660,13 @@ where
 {
     let alarm_index = alarm_index.filter(|_| crate::alarm::declares_alarm::<G>());
     let shards = config.shards.max(1);
-    let replicas = config.replication_factor.max(1);
-    let store: Arc<dyn EntityStore> = match &config.entity_store {
-        // Per type as well as node: the store's fence holds this type's terms,
-        // which another type's would fence out (storage §4.2).
-        Some(factory) => factory(entity_type, system.node()),
-        None => Arc::new(MemoryEntityStore::new()),
-    };
+    let store = capabilities.open_store(entity_type, system.node());
     let store = NodeStore::new(store, Arc::clone(capabilities.blocking_io()));
     let replica_store = system.spawn(ReplicaStore::<S>::new(store.clone()));
     system
         .receptionist()
         .register(replica_store_key::<S>(entity_type), &replica_store);
-    let transport: Arc<dyn ReplicaTransport> =
-        Arc::new(ActorReplicaTransport::<S>::new(system.clone(), entity_type));
-    let shard_map = system.shard_map(
-        entity_type,
-        shards,
-        replicas,
-        config.split_threshold_bytes,
-        store,
-        transport,
-        crate::replicator::Deadlines {
-            quorum: config.quorum_timeout,
-            recover: config.recover_timeout,
-        },
-        config.failure_domains.clone(),
-    );
+    let shard_map = system.shard_map(entity_type, &config, store);
     let host_cache_capacity = config.host_cache_capacity;
     let gateway = system.spawn(Gateway::new(
         entity_type,

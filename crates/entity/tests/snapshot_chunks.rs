@@ -106,15 +106,17 @@ impl Fixture {
         let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
         let store = Arc::new(MemoryEntityStore::new());
         let shared = Arc::clone(&store);
-        let entities = system.entities::<Transcript>(EntityConfig {
-            shards: 1,
-            idle_after: Duration::from_millis(10),
-            snapshot_every,
-            entity_store: Some(Arc::new(move |_, _| {
+        let entities = system
+            .entity_node()
+            .store(Arc::new(move |_, _| {
                 Arc::clone(&shared) as Arc<dyn EntityStore>
-            })),
-            ..EntityConfig::default()
-        });
+            }))
+            .entities::<Transcript>(EntityConfig {
+                shards: 1,
+                idle_after: Duration::from_millis(10),
+                snapshot_every,
+                ..EntityConfig::default()
+            });
         Fixture {
             sim,
             store,

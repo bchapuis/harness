@@ -239,10 +239,7 @@ fn rig<G: Entity<System = SimSystem> + Default>(
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
         .events(Arc::new(recorder.clone()))
         .build();
-    let entities = system.entities::<G>(EntityConfig {
-        data_dir: Some(dir.to_path_buf()),
-        ..cfg
-    });
+    let entities = system.entity_node().facets_dir(dir).entities::<G>(cfg);
     (sim, recorder, entities)
 }
 

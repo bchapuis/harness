@@ -55,13 +55,12 @@ impl Actor for DoorStub {
     type System = SimNode;
 }
 
-fn config(dir: &Path) -> EntityConfig {
+fn config() -> EntityConfig {
     EntityConfig {
         shards: 2,
         replication_factor: 3,
         idle_after: Duration::from_secs(60),
         snapshot_every: 4,
-        data_dir: Some(dir.to_path_buf()),
         ..EntityConfig::default()
     }
 }
@@ -91,9 +90,9 @@ fn host(nodes: &[SimNode], dir: &Path) -> Vec<Entities<Machine<SimNode>>> {
         let tick = Duration::from_millis(50);
         let provider: Arc<dyn MachineRuntimeProvider> =
             Arc::new(FakeRuntimeProvider::new(node.clone(), tick));
-        node.entity_node().entities_named(
+        node.entity_node().facets_dir(dir).entities_named(
             machine_entity::MACHINE_TYPE,
-            config(dir),
+            config(),
             Arc::new(move || Machine::new(Arc::clone(&provider))),
         )
     };

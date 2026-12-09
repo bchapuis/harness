@@ -189,7 +189,9 @@ fn assert_split_safety(recorder: &Recorder) {
         }) = event.as_app::<EntityEvent>()
         {
             let entity = format!("{}/{}", name.entity_type(), name.key());
-            let prev = last.insert(entity.clone(), *seq).unwrap_or(0);
+            let prev = last
+                .insert(entity.clone(), *seq)
+                .unwrap_or(entity::Seq::ZERO);
             assert!(
                 *seq > prev,
                 "E15: {entity} committed seq {seq} at shard {shard} after {prev}"

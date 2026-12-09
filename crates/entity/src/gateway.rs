@@ -44,8 +44,8 @@ use crate::journal::Term;
 use crate::node::NodeCapabilities;
 use crate::shardmap::ShardMapSource;
 use crate::shardmap::resolve_shard;
-use crate::system::EntitySystem;
 use crate::system::ShardId;
+use crate::system::Tier;
 
 /// The receptionist key of a type's gateways (spec §5.3). Keyed by the runtime
 /// type name, so one Rust entity hosted under two names gets two keys.
@@ -247,7 +247,7 @@ impl<G: Entity> Gateway<G> {
                 shard_index,
                 activation,
                 config.clone(),
-                Arc::clone(capabilities.metrics()),
+                &capabilities,
                 alarm_index.clone(),
                 Arc::clone(&cell),
             )

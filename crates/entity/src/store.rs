@@ -6,11 +6,8 @@
 //! taken inside it, so an entity's write and its recovery `prepare` serialize.
 
 pub use crate::blocking::BlockingIo;
-pub use crate::blocking::NodeStore;
+pub(crate) use crate::blocking::NodeStore;
 pub use crate::file_store::FileEntityStore;
-pub use crate::journal::AppendOutcome;
-pub use crate::journal::EntityJournal;
-pub use crate::journal::EntityJournalError;
 pub use crate::journal::RecordPage;
 pub use crate::journal::Term;
 pub use crate::metrics::AtomicEntityMetrics;

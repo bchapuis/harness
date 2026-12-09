@@ -36,7 +36,9 @@ use entity::EntityHandler;
 use entity::EntityRef;
 use entity::EntityRegistry;
 use entity::EntitySystem;
+use entity::cluster::EntityNode;
 use entity::facet::BlobId;
+use entity::store::EntityStoreFactory;
 use entity::store::FileEntityStore;
 use serde::Deserialize;
 use serde::Serialize;
@@ -171,13 +173,24 @@ async fn contract<S: EntitySystem>(g: EntityRef<BlobEntity<S>>) {
     );
 }
 
-fn local(cfg: EntityConfig) -> (Simulation, Recorder, Entities<BlobEntity<SimSystem>>) {
+/// `system`'s node, on `store` when one is given.
+fn node<S: EntitySystem>(system: &S, store: Option<EntityStoreFactory>) -> EntityNode<S> {
+    match store {
+        Some(store) => system.entity_node().store(store),
+        None => system.entity_node(),
+    }
+}
+
+fn local(
+    store: Option<EntityStoreFactory>,
+    cfg: EntityConfig,
+) -> (Simulation, Recorder, Entities<BlobEntity<SimSystem>>) {
     let sim = Simulation::new(7);
     let recorder = Recorder::new();
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
         .events(Arc::new(recorder.clone()))
         .build();
-    let blobs = system.entities::<BlobEntity<SimSystem>>(cfg);
+    let blobs = node(&system, store).entities::<BlobEntity<SimSystem>>(cfg);
     (sim, recorder, blobs)
 }
 
@@ -200,10 +213,13 @@ fn cluster(
         replication_factor: 3,
         idle_after: Duration::from_secs(60),
         snapshot_every: 8,
-        entity_store: store.map(|dir| FileEntityStore::factory(dir, Codec::Json)),
         ..EntityConfig::default()
     };
-    let hosts = systems.iter().map(|s| s.entities(cfg.clone())).collect();
+    let store = store.map(|dir| FileEntityStore::factory(dir, Codec::Json));
+    let hosts = systems
+        .iter()
+        .map(|s| node(s, store.clone()).entities(cfg.clone()))
+        .collect();
     sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
     (sim, net, hosts)
 }
@@ -240,7 +256,7 @@ fn tamper(root: &Path, id: BlobId) -> usize {
 
 #[test]
 fn the_blob_contract_holds_on_the_local_tier() {
-    let (sim, _, blobs) = local(EntityConfig::default());
+    let (sim, _, blobs) = local(None, EntityConfig::default());
     sim.block_on(contract(blobs.entity("ws/0")));
 }
 
@@ -256,11 +272,12 @@ fn the_blob_contract_holds_through_the_quorum_from_any_node() {
 
 #[test]
 fn blobs_survive_hibernation() {
-    let (sim, recorder, blobs) = local(EntityConfig {
+    let hibernating = EntityConfig {
         idle_after: Duration::from_millis(10),
         snapshot_every: 1,
         ..EntityConfig::default()
-    });
+    };
+    let (sim, recorder, blobs) = local(None, hibernating);
     let g = blobs.entity("ws/0");
     let id = sim.block_on(async move { g.ask(Put(b"survives".to_vec())).await.unwrap().unwrap() });
     sim.run();
@@ -297,10 +314,8 @@ fn a_blob_survives_losing_a_minority_of_replicas() {
 #[test]
 fn a_corrupt_blob_is_detected_and_never_returned() {
     let dir = tempfile::tempdir().unwrap();
-    let (sim, _, blobs) = local(EntityConfig {
-        entity_store: Some(FileEntityStore::factory(dir.path(), Codec::Json)),
-        ..EntityConfig::default()
-    });
+    let store = FileEntityStore::factory(dir.path(), Codec::Json);
+    let (sim, _, blobs) = local(Some(store), EntityConfig::default());
     let g = blobs.entity("ws/0");
     let id = sim.block_on(async move {
         g.ask(Put(b"the real bytes".to_vec()))

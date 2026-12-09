@@ -127,13 +127,13 @@ pub struct FileEntityStore {
 impl FileEntityStore {
     /// Open (creating if needed) a node's store directory, refusing with
     /// [`io::ErrorKind::InvalidData`] one written by another codec or revision.
-    pub fn open(dir: impl Into<PathBuf>, codec: &str) -> io::Result<FileEntityStore> {
+    pub fn open(dir: impl Into<PathBuf>, codec: Codec) -> io::Result<FileEntityStore> {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
         let lock = acquire_lock(&dir)?;
         // Before anything is decoded, so a codec change is one refusal here rather
         // than a decode failure per entity.
-        admit_store_stamp(&dir, codec)?;
+        admit_store_stamp(&dir, codec.name())?;
         for sub in ["segments", "fences", "seals", "blobs"] {
             fs::create_dir_all(dir.join(sub))?;
         }
@@ -183,7 +183,6 @@ impl FileEntityStore {
     /// store cannot be opened: a replica without storage must not start.
     pub fn factory(root: impl Into<PathBuf>, codec: Codec) -> EntityStoreFactory {
         let root = root.into();
-        let codec = codec.name().to_string();
         let cache: Mutex<HashMap<(String, NodeId), Arc<FileEntityStore>>> = Mutex::default();
         Arc::new(move |entity_type: &str, node: NodeId| {
             let mut cache = cache.lock().expect("entity store cache poisoned");
@@ -191,7 +190,7 @@ impl FileEntityStore {
                 .entry((entity_type.to_string(), node))
                 .or_insert_with(|| {
                     let dir = root.join(entity_type).join(node.to_string());
-                    Arc::new(FileEntityStore::open(&dir, &codec).unwrap_or_else(|err| {
+                    Arc::new(FileEntityStore::open(&dir, codec).unwrap_or_else(|err| {
                         panic!("cannot open entity store at {}: {err}", dir.display())
                     }))
                 })
@@ -388,15 +387,13 @@ struct StoreBody {
 
 /// Fences and seals are stamped per file, since each is a durable byte sequence in
 /// its own right (**V1**), and as separate formats, since they evolve apart.
-const FENCE: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
-    b"GRFNCE",
-    compat::Format::new("entity.store.fence", 1),
-));
+const FENCE_STAMP: compat::Stamp =
+    compat::Stamp::new(b"GRFNCE", compat::Format::new("entity.store.fence", 1));
+const FENCE: wal::Sidecar = wal::Sidecar::new(FENCE_STAMP);
 
-const SEAL: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
-    b"GRSEAL",
-    compat::Format::new("entity.store.seal", 1),
-));
+const SEAL_STAMP: compat::Stamp =
+    compat::Stamp::new(b"GRSEAL", compat::Format::new("entity.store.seal", 1));
+const SEAL: wal::Sidecar = wal::Sidecar::new(SEAL_STAMP);
 
 /// Confirm `dir` holds records `codec` can read, stamping a fresh directory.
 fn admit_store_stamp(dir: &Path, codec: &str) -> io::Result<()> {
@@ -840,7 +837,7 @@ mod tests {
     /// everything below except the stamp's own tests: what matters is that a
     /// reopen uses the *same* one, since disagreeing is exactly what the stamp
     /// refuses.
-    const TEST_CODEC: &str = "json";
+    const TEST_CODEC: Codec = Codec::Json;
 
     fn name(key: &str) -> EntityName {
         EntityName::new("test.Entity", key)
@@ -865,7 +862,7 @@ mod tests {
         // The whole point: a swapped codec is *one* refusal here, not a corrupt-entity
         // abort per activation for every entity with records past its last snapshot.
         let dir = tempfile::tempdir().unwrap();
-        let store = FileEntityStore::open(dir.path(), "json").expect("open");
+        let store = FileEntityStore::open(dir.path(), Codec::Json).expect("open");
         let n = name("a");
         assert!(
             matches!(
@@ -884,7 +881,7 @@ mod tests {
         );
         drop(store);
 
-        let Err(err) = FileEntityStore::open(dir.path(), "postcard") else {
+        let Err(err) = FileEntityStore::open(dir.path(), Codec::Postcard) else {
             panic!("a store written under another codec must not open");
         };
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
@@ -957,7 +954,7 @@ mod tests {
     #[test]
     fn a_fence_this_build_cannot_read_is_refused_rather_than_read_as_no_fence() {
         let mut future = stamped_sidecar(&FENCE, 7);
-        let head = FENCE.0.magic().len();
+        let head = FENCE_STAMP.magic().len();
         future[head..head + 2].copy_from_slice(&9u16.to_le_bytes());
 
         let mut torn = stamped_sidecar(&FENCE, 7);
@@ -1005,10 +1002,9 @@ mod tests {
         store.seal_range(0, 99);
         drop(store);
 
-        for (kind, sidecar) in [("fences", &FENCE), ("seals", &SEAL)] {
+        for (kind, stamp) in [("fences", &FENCE_STAMP), ("seals", &SEAL_STAMP)] {
             let bytes = std::fs::read(dir.path().join(kind).join("0")).expect("read the sidecar");
-            sidecar
-                .0
+            stamp
                 .unstamp(&bytes)
                 .unwrap_or_else(|err| panic!("{kind} must be written stamped: {err}"));
         }

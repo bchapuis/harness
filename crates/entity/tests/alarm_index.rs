@@ -92,9 +92,12 @@ fn rig<G: Entity<System = SimSystem> + Default>(
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
         .events(Arc::new(recorder.clone()))
         .build();
-    let index = system.entities::<AlarmIndex<SimSystem>>(EntityConfig {
+    let mut index_node = system.entity_node();
+    if let Some(store) = index_store {
+        index_node = index_node.store(store);
+    }
+    let index = index_node.entities::<AlarmIndex<SimSystem>>(EntityConfig {
         shards: SHARDS,
-        entity_store: index_store,
         ..EntityConfig::default()
     });
     let hosted = system

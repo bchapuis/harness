@@ -193,7 +193,6 @@ impl DiskBoxSwarm {
             },
             // Checkpoint before the first hibernation, so restore starts from one.
             snapshot_every: if self.hibernating { 2 } else { 4 },
-            data_dir: Some(self.dir.path().to_path_buf()),
             ..EntityConfig::default()
         }
     }
@@ -230,8 +229,11 @@ impl ClusterWorkload for DiskBoxSwarm {
             return None;
         }
         let config = self.config();
+        let dir = self.dir.path().to_path_buf();
         Some(Arc::new(move |node: &SimNode| {
-            node.entities::<DiskBox>(config.clone());
+            node.entity_node()
+                .facets_dir(&dir)
+                .entities::<DiskBox>(config.clone());
         }))
     }
 
@@ -243,10 +245,15 @@ impl ClusterWorkload for DiskBoxSwarm {
         let restarting = self.restarting;
         let config = self.config();
         let base = self.base_image().to_string_lossy().into_owned();
+        let facets = self.dir.path().to_path_buf();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|s| s.entities::<DiskBox>(config.clone()))
+                .map(|s| {
+                    s.entity_node()
+                        .facets_dir(&facets)
+                        .entities::<DiskBox>(config.clone())
+                })
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();

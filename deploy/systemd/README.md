@@ -24,11 +24,11 @@ One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes s
 │   ├── term                         current term + vote
 │   ├── log                          framed, checksummed entries
 │   └── snapshot                     the compacted prefix
-└── workspaces/<node-id>/            per-session workspace directories, and any SQL
+└── facets/<node-id>/                per-session workspace directories, and any SQL
                                      database files or disk images beside them
 ```
 
-`entities/` and `raft/` are the source of truth. `workspaces/` is a cache: a node that lost only it rematerializes it from committed state on the next activation. A node that lost `entities/` or `raft/` has lost its replica: do not restart it on the empty directory. Restore the directory from the machine's own backup, or follow "Replacing a node".
+`entities/` and `raft/` are the source of truth. `facets/` is a cache: a node that lost only it rematerializes it from committed state on the next activation. A node that lost `entities/` or `raft/` has lost its replica: do not restart it on the empty directory. Restore the directory from the machine's own backup, or follow "Replacing a node".
 
 Do not put `/var/lib/agent` on network-attached block storage (hardware-envelope §6).
 

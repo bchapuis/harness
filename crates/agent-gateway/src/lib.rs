@@ -22,7 +22,6 @@ use agent::EntityError;
 use agent::Followed;
 use agent::Follower;
 use agent::Harness;
-use agent::HarnessSystem;
 use agent::PromptError;
 use agent::Record;
 use agent::RecordBody;
@@ -58,6 +57,7 @@ use entity::Entities;
 use entity::Entity;
 use entity::EntityExt;
 use entity::EntityName;
+use entity::EntitySystem;
 use futures::future::Either;
 use serde::Deserialize;
 use serde::Serialize;
@@ -87,7 +87,7 @@ impl Default for Limits {
 }
 
 /// The state every request shares.
-pub struct Gateway<S: HarnessSystem> {
+pub struct Gateway<S: EntitySystem> {
     harness: Harness<S>,
     directory: Entities<Directory<S>>,
     tokens: RwLock<Arc<dyn TokenVerifier>>,
@@ -95,7 +95,7 @@ pub struct Gateway<S: HarnessSystem> {
     ready: AtomicBool,
 }
 
-impl<S: HarnessSystem> Gateway<S> {
+impl<S: EntitySystem> Gateway<S> {
     /// Replace the token verifier while serving: a rotation drops no
     /// connection (edge §3.2).
     pub fn reload_tokens(&self, tokens: Arc<dyn TokenVerifier>) {
@@ -114,7 +114,7 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Wait until every kind in `kinds` and the directory have resolved through
 /// discovery (edge §4.1), then build the [`Gateway`].
-pub async fn connect<S: HarnessSystem>(
+pub async fn connect<S: EntitySystem>(
     system: S,
     kinds: &[String],
     tokens: Arc<dyn TokenVerifier>,
@@ -146,7 +146,7 @@ pub async fn connect<S: HarnessSystem>(
 }
 
 /// The routes of edge §5.1 over a connected gateway.
-pub fn router<S: HarnessSystem>(gateway: Arc<Gateway<S>>) -> Router {
+pub fn router<S: EntitySystem>(gateway: Arc<Gateway<S>>) -> Router {
     Router::new()
         .route("/v1/sessions", get(sessions::<S>))
         .route("/v1/{kind}/{session}/prompt", post(prompt::<S>))
@@ -160,7 +160,7 @@ pub fn router<S: HarnessSystem>(gateway: Arc<Gateway<S>>) -> Router {
         .with_state(gateway)
 }
 
-async fn readyz<S: HarnessSystem>(State(gw): State<Arc<Gateway<S>>>) -> (StatusCode, &'static str) {
+async fn readyz<S: EntitySystem>(State(gw): State<Arc<Gateway<S>>>) -> (StatusCode, &'static str) {
     if gw.ready.load(Ordering::Relaxed) {
         (StatusCode::OK, "ready")
     } else {
@@ -251,7 +251,7 @@ impl IntoResponse for Error {
 }
 
 /// The principal the request's bearer token proves (edge §4.2).
-fn authenticate<S: HarnessSystem>(
+fn authenticate<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
 ) -> Result<PrincipalId, Error> {
@@ -271,7 +271,7 @@ fn authenticate<S: HarnessSystem>(
 /// The preamble of every session route, in the order edge §4.2 and §4.3 fix:
 /// the token, then the session id, then the kind, all before any side effect.
 /// Yields the principal, the scoped session key, and the session it names.
-fn open<S: HarnessSystem>(
+fn open<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
     kind: &str,
@@ -345,7 +345,7 @@ struct SessionsQuery {
     kind: String,
 }
 
-async fn prompt<S: HarnessSystem>(
+async fn prompt<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
     Path((kind, id)): Path<(String, String)>,
     Query(q): Query<PromptQuery>,
@@ -387,7 +387,7 @@ async fn prompt<S: HarnessSystem>(
     }))
 }
 
-async fn records<S: HarnessSystem>(
+async fn records<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
     Path((kind, id)): Path<(String, String)>,
     Query(q): Query<RecordsQuery>,
@@ -398,7 +398,7 @@ async fn records<S: HarnessSystem>(
     Ok(Json(json!({ "records": page.events, "base": page.base })).into_response())
 }
 
-async fn cancel<S: HarnessSystem>(
+async fn cancel<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
     Path((kind, id)): Path<(String, String)>,
     Query(q): Query<CancelQuery>,
@@ -409,7 +409,7 @@ async fn cancel<S: HarnessSystem>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn sessions<S: HarnessSystem>(
+async fn sessions<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
     Query(q): Query<SessionsQuery>,
     headers: HeaderMap,
@@ -433,7 +433,7 @@ async fn sessions<S: HarnessSystem>(
     Ok(Json(json!({ "sessions": sessions })).into_response())
 }
 
-async fn stream<S: HarnessSystem>(
+async fn stream<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
     Path((kind, id)): Path<(String, String)>,
     Query(q): Query<StreamQuery>,
@@ -460,7 +460,7 @@ async fn stream<S: HarnessSystem>(
 
 /// One turn's stream (edge §4.6): record batches up to the one holding the
 /// turn's `RunEnded`, then the tail.
-struct Live<S: HarnessSystem> {
+struct Live<S: EntitySystem> {
     session: SessionRef<S>,
     follower: Follower<S>,
     /// The last sequence number delivered, or the cursor the stream began at.
@@ -480,13 +480,13 @@ enum Tail {
     Prompt(JoinHandle<Result<RunOutcome, PromptError>>),
 }
 
-fn sse<S: HarnessSystem>(live: Live<S>) -> Response {
+fn sse<S: EntitySystem>(live: Live<S>) -> Response {
     Sse::new(futures::stream::unfold(Some(live), next_event))
         .keep_alive(KeepAlive::default())
         .into_response()
 }
 
-async fn next_event<S: HarnessSystem>(
+async fn next_event<S: EntitySystem>(
     live: Option<Live<S>>,
 ) -> Option<(Result<Event, Infallible>, Option<Live<S>>)> {
     let mut live = live?;
@@ -567,11 +567,7 @@ fn prompt_event(joined: Result<Result<RunOutcome, PromptError>, JoinError>) -> E
 /// Whether `turn`'s `RunEnded` is committed after `cursor`, read page by
 /// page. A failed read answers `false`: the outcome is already in hand, and
 /// the client can page the records it missed.
-async fn ends_ahead<S: HarnessSystem>(
-    session: &SessionRef<S>,
-    mut cursor: Seq,
-    turn: &str,
-) -> bool {
+async fn ends_ahead<S: EntitySystem>(session: &SessionRef<S>, mut cursor: Seq, turn: &str) -> bool {
     loop {
         let Ok(page) = session.tail(cursor, agent::TAIL_PAGE).await else {
             return false;

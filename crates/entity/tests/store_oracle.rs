@@ -59,7 +59,7 @@ fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
 }
 
 fn open(dir: &std::path::Path) -> FileEntityStore {
-    FileEntityStore::open(dir, Codec::Json.name()).expect("open")
+    FileEntityStore::open(dir, Codec::Json).expect("open")
 }
 
 /// A small pool, so ids repeat and the dedup path (E18) runs.

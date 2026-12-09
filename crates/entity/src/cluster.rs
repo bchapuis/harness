@@ -3,26 +3,9 @@
 
 pub use crate::alarm_index::AlarmIndex;
 pub use crate::node::EntityNode;
-pub use crate::replica_store::ReplicaTransport;
-pub use crate::replicator::Deadlines;
-pub use crate::shardmap::ShardMapSource;
 pub use crate::system::FailureDomains;
 pub use crate::system::ShardId;
 pub use crate::system::shard_for;
-
-/// The replica-store messages, one per [`ReplicaTransport`] method.
-pub mod replica {
-    pub use crate::replica_store::GetBlob;
-    pub use crate::replica_store::HasBlob;
-    pub use crate::replica_store::ListBlobs;
-    pub use crate::replica_store::ListEntities;
-    pub use crate::replica_store::Prepare;
-    pub use crate::replica_store::PutBlob;
-    pub use crate::replica_store::SealRange;
-    pub use crate::replica_store::StoreRecord;
-    pub use crate::replica_store::StoreSnapshot;
-    pub use crate::replica_store::SweepBlobs;
-}
 
 /// The alarm index's entity type and commands (spec facets §5.5).
 pub mod alarm_index {

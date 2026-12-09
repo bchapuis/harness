@@ -194,7 +194,6 @@ impl SqlAccountSwarm {
             },
             // Checkpoint before the first hibernation, so restore starts from one.
             snapshot_every: if self.hibernating { 2 } else { 4 },
-            data_dir: Some(self.dir.path().to_path_buf()),
             ..EntityConfig::default()
         }
     }
@@ -224,8 +223,11 @@ impl ClusterWorkload for SqlAccountSwarm {
             return None;
         }
         let config = self.config();
+        let dir = self.dir.path().to_path_buf();
         Some(Arc::new(move |node: &SimNode| {
-            node.entities::<SqlAccount>(config.clone());
+            node.entity_node()
+                .facets_dir(&dir)
+                .entities::<SqlAccount>(config.clone());
         }))
     }
 
@@ -238,10 +240,15 @@ impl ClusterWorkload for SqlAccountSwarm {
         let hibernating = self.hibernating;
         let restarting = self.restarting;
         let config = self.config();
+        let facets = self.dir.path().to_path_buf();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|s| s.entities::<SqlAccount>(config.clone()))
+                .map(|s| {
+                    s.entity_node()
+                        .facets_dir(&facets)
+                        .entities::<SqlAccount>(config.clone())
+                })
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();
@@ -359,10 +366,10 @@ impl Workload for SqlSwarm {
         let random = self.random;
         let dir = self.dir.path().to_path_buf();
         Box::pin(async move {
-            let ledgers = system.entities::<Ledger>(EntityConfig {
+            let node = system.entity_node().facets_dir(dir);
+            let ledgers = node.entities::<Ledger>(EntityConfig {
                 idle_after: Duration::from_millis(50),
                 snapshot_every: 3,
-                data_dir: Some(dir),
                 ..EntityConfig::default()
             });
             let clock = system.clock().clone();

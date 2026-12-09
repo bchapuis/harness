@@ -315,10 +315,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     }
 
     pub(crate) fn leadership_term(&self) -> Option<Term> {
-        self.consensus
-            .group_term(self.group)
-            .filter(|_| self.consensus.group_is_leader(self.group))
-            .map(Term::new)
+        self.consensus.leading_term(self.group).map(Term::new)
     }
 
     fn peers_of(&self, sets: &ReplicaSets) -> Vec<NodeId> {
@@ -1386,7 +1383,7 @@ mod tests {
         fn group_is_leader(&self, _: GroupId) -> bool {
             true
         }
-        fn group_term(&self, _: GroupId) -> Option<u64> {
+        fn leading_term(&self, _: GroupId) -> Option<u64> {
             Some(3)
         }
         fn group_leader(&self, _: GroupId) -> Option<NodeId> {
@@ -1518,7 +1515,7 @@ mod tests {
         }));
         QuorumReplicator::for_shard(
             AlwaysLeading(a),
-            GroupId(7),
+            GroupId::application(7),
             0,
             allocation,
             stored_store(Arc::new(crate::blocking::InlineIo)),
@@ -1580,7 +1577,7 @@ mod tests {
         }));
         QuorumReplicator::for_shard(
             AlwaysLeading(a),
-            GroupId(7),
+            GroupId::application(7),
             0,
             allocation,
             NodeStore::new(

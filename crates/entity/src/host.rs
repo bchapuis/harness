@@ -56,7 +56,7 @@ use crate::subscription::RecordBatch;
 use crate::subscription::SUB_BUFFER;
 use crate::subscription::Subscribe;
 use crate::subscription::Subscribed;
-use crate::system::EntitySystem;
+use crate::system::Tier;
 
 const REPLAY_BATCH: usize = 256;
 
@@ -149,6 +149,8 @@ pub struct Host<G: Entity> {
     shard: u32,
     config: EntityConfig,
     metrics: Arc<dyn crate::metrics::EntityMetrics>,
+    /// The node's directory for physical facets.
+    facets_dir: std::path::PathBuf,
     /// The time of the last decision, not of a tick.
     last_active: actor_core::Instant,
     /// Dropped with the host, which ends every subscription (§7.3).
@@ -167,7 +169,7 @@ impl<G: Entity> Host<G> {
         shard: u32,
         activation: Arc<Activation<G>>,
         config: EntityConfig,
-        metrics: Arc<dyn crate::metrics::EntityMetrics>,
+        capabilities: &crate::node::NodeCapabilities,
         alarm_index: Option<Entities<AlarmIndex<G::System>>>,
         committed: CommittedCell,
     ) -> Host<G> {
@@ -179,7 +181,8 @@ impl<G: Entity> Host<G> {
             last_snapshot: Seq::ZERO,
             activation,
             shard,
-            metrics,
+            metrics: Arc::clone(capabilities.metrics()),
+            facets_dir: capabilities.facets_dir(),
             config,
             last_active: actor_core::Instant::ZERO,
             sinks: Vec::new(),
@@ -212,9 +215,7 @@ impl<G: Entity> Host<G> {
                 self.activation.name.clone(),
                 Arc::clone(self.activation.facets.pending_roots()),
             ),
-            self.config
-                .scratch_dir()
-                .join(ctx.system().node().to_string()),
+            self.facets_dir.join(ctx.system().node().to_string()),
         )
     }
 
@@ -440,7 +441,7 @@ impl<G: Entity> Host<G> {
                     node: ctx.system().node(),
                     name: self.activation.name.clone(),
                     shard: self.shard,
-                    seq: new_head.value(),
+                    seq: new_head,
                 });
                 // `try_send`: a full sink is dropped, never waited on (§7.3).
                 if let Some(bytes) = to_deliver {
@@ -533,7 +534,7 @@ impl<G: Entity> Host<G> {
             ctx.system().emit_entity_event(EntityEvent::Snapshotted {
                 node: ctx.system().node(),
                 name: self.activation.name.clone(),
-                at: at.value(),
+                at,
             });
         }
     }

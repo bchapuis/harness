@@ -783,8 +783,8 @@ where
         self.group(group).is_some_and(|g| g.is_leader())
     }
 
-    fn group_term(&self, group: GroupId) -> Option<u64> {
-        self.group(group).map(|g| g.term())
+    fn leading_term(&self, group: GroupId) -> Option<u64> {
+        self.group(group)?.leading_term()
     }
 
     fn group_leader(&self, group: GroupId) -> Option<NodeId> {
@@ -1073,7 +1073,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             self.inner.events.emit(Event::LeaderElected {
                 node: self.node(),
                 term,
-                group: group.0,
+                group: group.get(),
             });
         }
         if group == GroupId::CONTROL {

@@ -29,7 +29,7 @@ use support::cluster::A;
 use support::cluster::B;
 use support::cluster::C;
 use support::cluster::ask;
-use support::cluster::host;
+use support::cluster::host_on;
 use support::cluster::leader_net;
 use support::cluster::secs;
 use support::drive;
@@ -50,13 +50,12 @@ fn durable_stores() -> EntityStoreFactory {
     })
 }
 
-fn config(entity_store: EntityStoreFactory, snapshot_every: u64) -> EntityConfig {
+fn config(snapshot_every: u64) -> EntityConfig {
     EntityConfig {
         shards: 2,
         replication_factor: 3,
         idle_after: secs(60),
         snapshot_every,
-        entity_store: Some(entity_store),
         ..EntityConfig::default()
     }
 }
@@ -72,7 +71,7 @@ fn cold_restart(
     after: impl FnOnce() -> EntityStoreFactory,
 ) -> Entities<Account> {
     let net = leader_net(sim);
-    let (mut systems, hosts) = host::<Account>(sim, &net, config(before, snapshot_every));
+    let (mut systems, hosts) = host_on::<Account>(sim, &net, config(snapshot_every), Some(before));
     for &cents in deposits {
         let outcome = drive(
             sim,
@@ -89,7 +88,11 @@ fn cold_restart(
     let after = after();
     let hosts: Vec<Entities<Account>> = systems
         .iter()
-        .map(|s| s.entities(config(after.clone(), snapshot_every)))
+        .map(|s| {
+            s.entity_node()
+                .store(after.clone())
+                .entities(config(snapshot_every))
+        })
         .collect();
     sim.run_for(secs(3));
     hosts[0].clone()

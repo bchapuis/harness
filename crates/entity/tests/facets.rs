@@ -181,12 +181,14 @@ fn facets_commit_together_and_survive_hibernation() {
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
         .events(Arc::new(recorder.clone()))
         .build();
-    let projects = system.entities::<Project>(EntityConfig {
-        idle_after: Duration::from_millis(10),
-        snapshot_every: 2, // reactivation must seed from the composite snapshot
-        data_dir: Some(scratch.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
+    let projects = system
+        .entity_node()
+        .facets_dir(scratch.path())
+        .entities::<Project>(EntityConfig {
+            idle_after: Duration::from_millis(10),
+            snapshot_every: 2, // reactivation must seed from the composite snapshot
+            ..EntityConfig::default()
+        });
 
     let entity = projects.entity("project/0");
     let before = sim.block_on(async move {

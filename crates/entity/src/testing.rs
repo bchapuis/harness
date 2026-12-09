@@ -29,7 +29,7 @@ use crate::store::WriteKind;
 pub struct CommitMonotonic {
     label: &'static str,
     noun: &'static str,
-    last: BTreeMap<EntityName, u64>,
+    last: BTreeMap<EntityName, Seq>,
 }
 
 impl CommitMonotonic {
@@ -49,7 +49,7 @@ impl Invariant for CommitMonotonic {
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         if let Some(EntityEvent::Committed { name, seq, .. }) = event.as_app::<EntityEvent>() {
-            let prev = self.last.get(name).copied().unwrap_or(0);
+            let prev = self.last.get(name).copied().unwrap_or(Seq::ZERO);
             if *seq <= prev {
                 return Err(format!(
                     "{} {name} committed seq {seq} not after previous head {prev} (E3/E5)",

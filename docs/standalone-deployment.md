@@ -8,7 +8,7 @@ Each `node` process is a full cluster member: a TCP transport, a voter in the fi
 
 - **Model**: the Anthropic Messages API (`agent-anthropic`) over a small tokio/rustls HTTP client.
 - **Journal**: a file-backed store in the node's own `--data` directory, replicated and not shared: a record is appended to a quorum of its shard's replicas over the transport, fenced by the shard's term (storage §5, §6).
-- **Sandbox**: one private workspace directory per session under `--data/workspaces/<node-id>/`.
+- **Sandbox**: one private workspace directory per session under `--data/facets/<node-id>/`.
 
 A session's name hashes to a shard, and the session activates on the shard's current leader (agent §7.1). The gateway joins the transport as a non-voting client and routes each request to that leader.
 

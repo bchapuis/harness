@@ -55,12 +55,6 @@ use crate::session::SessionId;
 use crate::session::Turn;
 use crate::session::TurnId;
 
-/// The system a harness runs on: any system that hosts entities, since a
-/// session is one (§4.1).
-pub trait HarnessSystem: EntitySystem {}
-
-impl<S: EntitySystem> HarnessSystem for S {}
-
 /// Tuning (§7.1, §9.1), identical on every node.
 #[derive(Clone, Debug)]
 pub struct HarnessConfig {
@@ -92,7 +86,7 @@ impl Default for HarnessConfig {
 }
 
 /// What a node's harness and every session it hosts share.
-pub(crate) struct Shared<S: HarnessSystem> {
+pub(crate) struct Shared<S: EntitySystem> {
     pub(crate) kinds: Kinds,
     pub(crate) config: HarnessConfig,
     /// The directory (§6.2): how to address each kind's sessions. Set once,
@@ -100,7 +94,7 @@ pub(crate) struct Shared<S: HarnessSystem> {
     hosts: OnceLock<BTreeMap<KindId, Entities<Agent<S>>>>,
 }
 
-impl<S: HarnessSystem> Shared<S> {
+impl<S: EntitySystem> Shared<S> {
     fn entity(&self, kind: &KindId, session: &SessionId) -> Option<EntityRef<Agent<S>>> {
         let hosts = self.hosts.get().expect("the directory is set at build");
         Some(hosts.get(kind)?.entity(session.as_str()))
@@ -129,12 +123,12 @@ fn entity_type(kind: &KindId) -> &'static str {
 /// running their sessions on its model and sandbox seams, or routes to nodes
 /// that do.
 #[derive(Clone)]
-pub struct Harness<S: HarnessSystem> {
+pub struct Harness<S: EntitySystem> {
     shared: Arc<Shared<S>>,
     system: S,
 }
 
-impl<S: HarnessSystem> Harness<S> {
+impl<S: EntitySystem> Harness<S> {
     /// A node that hosts kinds of `kinds`, the registry every node shares
     /// (§6.2).
     pub fn builder(system: S, kinds: &Kinds) -> HarnessBuilder<S> {
@@ -212,7 +206,7 @@ pub enum PromptError {
 }
 
 /// Builds a node's [`Harness`].
-pub struct HarnessBuilder<S: HarnessSystem> {
+pub struct HarnessBuilder<S: EntitySystem> {
     system: S,
     node: EntityNode<S>,
     kinds: Kinds,
@@ -228,7 +222,7 @@ struct Hosted {
     sandbox: Arc<dyn SandboxProvider>,
 }
 
-impl<S: HarnessSystem> HarnessBuilder<S> {
+impl<S: EntitySystem> HarnessBuilder<S> {
     /// The node's blocking-I/O pool and metrics, shared by every hosted kind.
     /// Defaults to the system's own, which is what a simulation wants.
     pub fn entity_node(mut self, node: EntityNode<S>) -> Self {
@@ -329,14 +323,14 @@ impl<S: HarnessSystem> HarnessBuilder<S> {
 
 /// A handle to one session (§3.4).
 #[derive(Clone)]
-pub struct SessionRef<S: HarnessSystem> {
+pub struct SessionRef<S: EntitySystem> {
     entity: EntityRef<Agent<S>>,
     kind: KindId,
     system: S,
     submit_deadline: Duration,
 }
 
-impl<S: HarnessSystem> SessionRef<S> {
+impl<S: EntitySystem> SessionRef<S> {
     /// [`prompt_within`](Self::prompt_within) the configured
     /// `submit_deadline`.
     pub async fn prompt(&self, turn: Turn) -> Result<RunOutcome, PromptError> {
@@ -408,12 +402,12 @@ pub type Followed = entity::Followed<Record>;
 
 /// The reply-to of one submit attempt (§7.2): it hands the one
 /// [`RunCompleted`] it receives to its waiter, and stops.
-pub struct ReplyMailbox<S: HarnessSystem> {
+pub struct ReplyMailbox<S: EntitySystem> {
     tx: Option<oneshot::Sender<RunOutcome>>,
     system: PhantomData<S>,
 }
 
-impl<S: HarnessSystem> Actor for ReplyMailbox<S> {
+impl<S: EntitySystem> Actor for ReplyMailbox<S> {
     type System = S;
 
     /// `Discard` stays off the allowlist: no peer stops a caller's mailbox.
@@ -422,7 +416,7 @@ impl<S: HarnessSystem> Actor for ReplyMailbox<S> {
     }
 }
 
-impl<S: HarnessSystem> Handler<RunCompleted> for ReplyMailbox<S> {
+impl<S: EntitySystem> Handler<RunCompleted> for ReplyMailbox<S> {
     async fn handle(&mut self, msg: RunCompleted, ctx: &Ctx<Self>) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(msg.outcome);
@@ -440,7 +434,7 @@ impl Message for Discard {
     const MANIFEST: Manifest = Manifest::new("agent.ReplyDiscard");
 }
 
-impl<S: HarnessSystem> Handler<Discard> for ReplyMailbox<S> {
+impl<S: EntitySystem> Handler<Discard> for ReplyMailbox<S> {
     async fn handle(&mut self, _msg: Discard, ctx: &Ctx<Self>) {
         ctx.stop();
     }
@@ -448,12 +442,12 @@ impl<S: HarnessSystem> Handler<Discard> for ReplyMailbox<S> {
 
 /// Discards the mailbox it still holds when dropped, so no way out of an
 /// attempt leaks the actor, a caller dropping the future included.
-struct MailboxGuard<S: HarnessSystem> {
+struct MailboxGuard<S: EntitySystem> {
     system: S,
     mailbox: Option<ActorRef<ReplyMailbox<S>>>,
 }
 
-impl<S: HarnessSystem> Drop for MailboxGuard<S> {
+impl<S: EntitySystem> Drop for MailboxGuard<S> {
     fn drop(&mut self) {
         if let Some(mailbox) = self.mailbox.take() {
             self.system.launch(Box::pin(async move {
@@ -464,7 +458,7 @@ impl<S: HarnessSystem> Drop for MailboxGuard<S> {
 }
 
 /// What is left of a wait of `within` that began at `started`.
-fn left<S: HarnessSystem>(system: &S, started: Instant, within: Duration) -> Option<Duration> {
+fn left<S: EntitySystem>(system: &S, started: Instant, within: Duration) -> Option<Duration> {
     let elapsed = system.now().duration_since(started);
     within.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
@@ -472,7 +466,7 @@ fn left<S: HarnessSystem>(system: &S, started: Instant, within: Duration) -> Opt
 /// One submit carrying a new reply mailbox, and the wait for the run's
 /// outcome, each bounded by `within` (§7.2). `None` when the wait lapsed or
 /// the mailbox dropped: submitting the same turn again attaches again (A6).
-async fn attach<S: HarnessSystem>(
+async fn attach<S: EntitySystem>(
     system: &S,
     entity: &EntityRef<Agent<S>>,
     kind: &KindId,
@@ -518,7 +512,7 @@ const TRANSPORT_RETRIES: u32 = 32;
 /// again, on whatever activation now hosts the child (§7.3), until a wait
 /// scaled to the child's carved steps runs out. Giving up resolves the call
 /// for the parent only: the child runs on, bounded by its budget (§9.2 item 3).
-pub(crate) async fn run_child<S: HarnessSystem>(
+pub(crate) async fn run_child<S: EntitySystem>(
     system: &S,
     entity: EntityRef<Agent<S>>,
     child: ChildRef,

@@ -207,11 +207,11 @@ impl MicroVm {
 
     /// Stop the vCPUs: the guest writes nothing more to its drive. The guest's
     /// page cache is not flushed.
-    pub async fn pause(&self) -> Result<(), GuestError> {
+    async fn pause(&self) -> Result<(), GuestError> {
         self.patch_state("Paused").await
     }
 
-    pub async fn resume(&self) -> Result<(), GuestError> {
+    async fn resume(&self) -> Result<(), GuestError> {
         self.patch_state("Resumed").await
     }
 
@@ -350,7 +350,7 @@ impl MachineHost for MicroVmHost {
 }
 
 /// One live microVM.
-pub struct MicroVmGuest {
+struct MicroVmGuest {
     /// One lifecycle call at a time.
     vm: tokio::sync::Mutex<MicroVm>,
     /// Held beside the lock: a channel opens, and the console reads, while a

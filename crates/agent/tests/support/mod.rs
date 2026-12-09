@@ -38,7 +38,6 @@ use agent::EntityConfig;
 use agent::Entry;
 use agent::Harness;
 use agent::HarnessConfig;
-use agent::HarnessSystem;
 use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
@@ -61,6 +60,7 @@ use agent::ToolError;
 use agent::Turn;
 use agent::TurnId;
 use agent::Usage;
+use entity::EntitySystem;
 use serde_json::Value;
 use serde_json::json;
 
@@ -139,7 +139,7 @@ pub fn live_actors(events: &[Event]) -> BTreeSet<ActorId> {
 }
 
 /// A harness hosting every kind on `system` behind the two seams.
-pub fn harness<S: HarnessSystem>(
+pub fn harness<S: EntitySystem>(
     system: &S,
     kinds: &Kinds,
     model: ScriptedModel,
@@ -149,7 +149,7 @@ pub fn harness<S: HarnessSystem>(
 }
 
 /// As [`harness`], under `config`.
-pub fn harness_with<S: HarnessSystem>(
+pub fn harness_with<S: EntitySystem>(
     system: &S,
     kinds: &Kinds,
     config: HarnessConfig,
@@ -183,14 +183,10 @@ pub const CALM: Duration = Duration::from_secs(100_000);
 /// Time for deliveries behind a reply to land.
 pub const SETTLE: Duration = Duration::from_secs(10);
 
-/// Hibernate after `idle_after`, with a scratch directory of the config's own:
-/// the workspace facet materializes a real directory per session (facets
-/// §5.1), which parallel tests must not share. The directory is kept, since it
-/// has to outlive the config.
+/// Hibernate after `idle_after`.
 pub fn idle(idle_after: Duration) -> EntityConfig {
     EntityConfig {
         idle_after,
-        data_dir: Some(tempfile::tempdir().expect("scratch tempdir").keep()),
         ..EntityConfig::default()
     }
 }
@@ -482,7 +478,7 @@ impl Sandbox for ScriptedSandboxes {
 
 /// A session's journal, read through the client view's tail. Its sequence
 /// numbers are journal slots (§10.2), so they ascend.
-pub async fn journal<S: HarnessSystem>(session: &SessionRef<S>) -> Vec<RecordBody> {
+pub async fn journal<S: EntitySystem>(session: &SessionRef<S>) -> Vec<RecordBody> {
     let page = session.tail(Seq::ZERO, agent::TAIL_PAGE).await;
     let events = page.expect("tail").events;
     assert!(

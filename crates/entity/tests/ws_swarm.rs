@@ -240,7 +240,6 @@ impl WsSwarm {
                 RESIDENT
             },
             snapshot_every: if self.hibernating { 3 } else { 8 },
-            data_dir: Some(self.scratch.path().to_path_buf()),
             ..EntityConfig::default()
         }
     }
@@ -282,8 +281,11 @@ impl ClusterWorkload for WsSwarm {
         // The same scratch root: restore discards stale local files (a cache,
         // never truth, §1).
         let config = self.config();
+        let dir = self.scratch.path().to_path_buf();
         Some(Arc::new(move |node: &SimNode| {
-            node.entities::<Studio<SimNode>>(config.clone());
+            node.entity_node()
+                .facets_dir(&dir)
+                .entities::<Studio<SimNode>>(config.clone());
         }))
     }
 
@@ -298,10 +300,15 @@ impl ClusterWorkload for WsSwarm {
         let config = self.config();
         let stale = Arc::clone(&self.stale);
         let reads_verified = Arc::clone(&self.reads_verified);
+        let facets = self.scratch.path().to_path_buf();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|s| s.entities::<Studio<SimNode>>(config.clone()))
+                .map(|s| {
+                    s.entity_node()
+                        .facets_dir(&facets)
+                        .entities::<Studio<SimNode>>(config.clone())
+                })
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();

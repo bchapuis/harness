@@ -7,6 +7,7 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use actor_cluster::DowningPolicy;
@@ -32,6 +33,7 @@ use entity::NoEvent;
 use entity::facet::BlobId;
 use entity::facet::Ws;
 use entity::facet::WsError;
+use entity::store::EntityStoreFactory;
 use entity::store::FileEntityStore;
 use serde::Deserialize;
 use serde::Serialize;
@@ -119,20 +121,23 @@ impl EntityHandler<Get> for Studio {
     }
 }
 
-fn config(scratch: &Path) -> EntityConfig {
+fn config() -> EntityConfig {
     EntityConfig {
         shards: 2,
         replication_factor: 3,
         idle_after: Duration::from_secs(60),
         snapshot_every: 8,
-        data_dir: Some(scratch.to_path_buf()),
         ..EntityConfig::default()
     }
 }
 
+/// Three nodes hosting `Studio`, materializing under `scratch`, each on a
+/// store from `store` when one is given.
 fn cluster(
     sim: &Simulation,
     cfg: EntityConfig,
+    scratch: &Path,
+    store: Option<EntityStoreFactory>,
 ) -> (SimNetwork, [SimNode; 3], Vec<Entities<Studio>>) {
     let net = SimNetwork::new(sim).with_leader(
         swim_config(),
@@ -143,7 +148,14 @@ fn cluster(
     sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
     let hosts = systems
         .iter()
-        .map(|s| s.entities::<Studio>(cfg.clone()))
+        .map(|s| {
+            let node = s.entity_node().facets_dir(scratch);
+            let node = match &store {
+                Some(store) => node.store(Arc::clone(store)),
+                None => node,
+            };
+            node.entities::<Studio>(cfg.clone())
+        })
         .collect();
     sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
     (net, systems, hosts)
@@ -176,7 +188,7 @@ fn blob_on_node(root: &Path, node: NodeId, id: BlobId) -> bool {
 fn a_file_round_trips_through_the_cluster_from_any_node() {
     let scratch = tempfile::tempdir().unwrap();
     let sim = Simulation::new(1);
-    let (_net, _, hosts) = cluster(&sim, config(scratch.path()));
+    let (_net, _, hosts) = cluster(&sim, config(), scratch.path(), None);
     let (writer, reader) = (hosts[0].entity("ws/42"), hosts[2].entity("ws/42"));
     let (wrote, read) = drive(&sim, Duration::from_secs(8), async move {
         let wrote = writer
@@ -194,7 +206,7 @@ fn a_file_round_trips_through_the_cluster_from_any_node() {
 fn the_workspace_survives_losing_a_minority_replica() {
     let scratch = tempfile::tempdir().unwrap();
     let sim = Simulation::new(2);
-    let (net, _, hosts) = cluster(&sim, config(scratch.path()));
+    let (net, _, hosts) = cluster(&sim, config(), scratch.path(), None);
     let g = hosts[0].entity("ws/7");
     drive(&sim, Duration::from_secs(8), async move {
         g.ask(Put("f".into(), b"survives".to_vec()))
@@ -223,10 +235,10 @@ fn repair_re_replicates_a_chunk_a_partitioned_replica_missed() {
     let cfg = EntityConfig {
         idle_after: Duration::from_secs(1), // hibernate, to force a re-activation
         snapshot_every: 1,                  // checkpoint on every commit
-        entity_store: Some(FileEntityStore::factory(dir.path(), Codec::Json)),
-        ..config(scratch.path())
+        ..config()
     };
-    let (net, systems, hosts) = cluster(&sim, cfg);
+    let store = FileEntityStore::factory(dir.path(), Codec::Json);
+    let (net, systems, hosts) = cluster(&sim, cfg, scratch.path(), Some(store));
     let key = "ws/9";
     let content = b"a chunk one replica must catch up on".to_vec();
     // A whole small file is one checkpoint chunk.

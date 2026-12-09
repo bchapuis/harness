@@ -24,6 +24,7 @@ use entity::Entity;
 use entity::EntityCtx;
 use entity::EntityHandler;
 use entity::EntityRegistry;
+use entity::EntitySystem;
 use entity::facet::Ws;
 use entity::facet::WsError;
 use futures::future::Either;
@@ -43,7 +44,6 @@ use workflow::Subscribers;
 use workflow::Tick;
 use workflow::Workflow;
 
-use crate::client::HarnessSystem;
 use crate::client::ReplyMailbox;
 use crate::client::Shared;
 use crate::client::run_child;
@@ -81,14 +81,14 @@ use crate::session::turn_digest;
 /// the equality check.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
-pub struct Submit<S: HarnessSystem> {
+pub struct Submit<S: EntitySystem> {
     pub kind: KindId,
     pub turn: Turn,
     pub parent: Option<Lineage>,
     pub reply_to: Option<ActorRef<ReplyMailbox<S>>>,
 }
 
-impl<S: HarnessSystem> Message for Submit<S> {
+impl<S: EntitySystem> Message for Submit<S> {
     type Reply = Result<Accepted, SubmitReject>;
     const MANIFEST: Manifest = Manifest::new("agent.Submit");
 }
@@ -278,7 +278,7 @@ struct DelegateInput {
 
 /// What an activation holds beside the fold: never journaled, and gone with
 /// the activation.
-struct Activation<S: HarnessSystem> {
+struct Activation<S: EntitySystem> {
     /// At most one per activation (A7). The open's task fills it directly,
     /// because a sandbox handle cannot ride a message.
     sandbox: Binding<Arc<dyn Sandbox>>,
@@ -294,7 +294,7 @@ struct Activation<S: HarnessSystem> {
     subscribers: Subscribers<TurnId, ActorRef<ReplyMailbox<S>>>,
 }
 
-pub struct Agent<S: HarnessSystem> {
+pub struct Agent<S: EntitySystem> {
     shared: Arc<Shared<S>>,
     kind: Arc<Kind>,
     model: Arc<dyn Model>,
@@ -303,14 +303,14 @@ pub struct Agent<S: HarnessSystem> {
     act: Arc<Mutex<Activation<S>>>,
 }
 
-fn record<S: HarnessSystem>(ctx: &EntityCtx<Agent<S>>, body: RecordBody) -> Record {
+fn record<S: EntitySystem>(ctx: &EntityCtx<Agent<S>>, body: RecordBody) -> Record {
     Record {
         at_nanos: ctx.system().now().as_nanos(),
         body,
     }
 }
 
-impl<S: HarnessSystem> Agent<S> {
+impl<S: EntitySystem> Agent<S> {
     /// One per activation: the entity host builds a new behavior each time.
     pub(crate) fn new(
         shared: Arc<Shared<S>>,
@@ -742,7 +742,7 @@ impl<S: HarnessSystem> Agent<S> {
     }
 }
 
-impl<S: HarnessSystem> Entity for Agent<S> {
+impl<S: EntitySystem> Entity for Agent<S> {
     type System = S;
     type State = SessionState;
     type Event = Record;
@@ -792,7 +792,7 @@ impl<S: HarnessSystem> Entity for Agent<S> {
     }
 }
 
-impl<S: HarnessSystem> EntityHandler<Submit<S>> for Agent<S> {
+impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
     async fn handle(
         &self,
         state: &SessionState,
@@ -870,7 +870,7 @@ impl<S: HarnessSystem> EntityHandler<Submit<S>> for Agent<S> {
     }
 }
 
-impl<S: HarnessSystem> EntityHandler<Cancel> for Agent<S> {
+impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
     async fn handle(
         &self,
         state: &SessionState,
@@ -897,7 +897,7 @@ impl<S: HarnessSystem> EntityHandler<Cancel> for Agent<S> {
     }
 }
 
-impl<S: HarnessSystem> EntityHandler<TurnOutcome> for Agent<S> {
+impl<S: EntitySystem> EntityHandler<TurnOutcome> for Agent<S> {
     async fn handle(
         &self,
         state: &SessionState,
@@ -909,7 +909,7 @@ impl<S: HarnessSystem> EntityHandler<TurnOutcome> for Agent<S> {
     }
 }
 
-impl<S: HarnessSystem> EntityHandler<Tick> for Agent<S> {
+impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
     /// The cycle (§4.5), run after every committed batch: what the last
     /// commit owes its observers, then the next turn or the live run's gate,
     /// and only then the engine.
@@ -968,7 +968,7 @@ impl<S: HarnessSystem> EntityHandler<Tick> for Agent<S> {
     }
 }
 
-impl<S: HarnessSystem> EntityHandler<Settled<Self>> for Agent<S> {
+impl<S: EntitySystem> EntityHandler<Settled<Self>> for Agent<S> {
     async fn handle(
         &self,
         state: &SessionState,
@@ -979,7 +979,7 @@ impl<S: HarnessSystem> EntityHandler<Settled<Self>> for Agent<S> {
     }
 }
 
-impl<S: HarnessSystem> Workflow for Agent<S> {
+impl<S: EntitySystem> Workflow for Agent<S> {
     type Key = StepKey;
     type Effect = Effect;
     type Outcome = StepOutcome;

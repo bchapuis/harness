@@ -14,7 +14,6 @@
 //! - [`atomic_replace`]: replaces a file whole. [`Sidecar`]: a stamped `u64` file
 //!   built on it, such as a fence term or a seal bound.
 //! - [`sync_dir`]: the directory fsync, for a caller that creates directories.
-//!   [`HEADER_LEN`]: the header's width, for a test that edits a log's bytes.
 //!
 //! ## The file
 //!
@@ -208,7 +207,7 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// The body behind the stamp is `postcard`: a checksum of the value, then the
 /// value.
-pub struct Sidecar(pub compat::Stamp);
+pub struct Sidecar(compat::Stamp);
 
 /// The body behind a sidecar's stamp.
 #[derive(Serialize, Deserialize)]
@@ -218,6 +217,11 @@ struct SidecarBody {
 }
 
 impl Sidecar {
+    /// A sidecar whose files carry `stamp`.
+    pub const fn new(stamp: compat::Stamp) -> Sidecar {
+        Sidecar(stamp)
+    }
+
     /// Writes `value` to `path` with [`atomic_replace`].
     ///
     /// # Errors
@@ -288,9 +292,8 @@ const MAGIC_AS_LENGTH: u32 = u32::from_le_bytes([MAGIC[0], MAGIC[1], MAGIC[2], M
 /// The frame layout's format (compatibility spec §4).
 const FRAME: compat::Stamp = compat::Stamp::new(MAGIC, compat::Format::new("wal.frame", 1));
 
-/// The header's width: `[magic 8][frame version u16][record schema u16]`. Public
-/// for a test that edits a log's bytes.
-pub const HEADER_LEN: usize = MAGIC.len() + 2 * size_of::<u16>();
+/// The header's width: `[magic 8][frame version u16][record schema u16]`.
+const HEADER_LEN: usize = MAGIC.len() + 2 * size_of::<u16>();
 
 /// The header of a log whose records are at version `schema`.
 fn header(schema: u16) -> Vec<u8> {
@@ -789,7 +792,7 @@ mod tests {
     /// writes is refused, not read by its prefix.
     #[test]
     fn a_sidecar_round_trips_and_refuses_a_file_it_did_not_write() {
-        const SIDECAR: Sidecar = Sidecar(compat::Stamp::new(
+        const SIDECAR: Sidecar = Sidecar::new(compat::Stamp::new(
             b"WLSIDE",
             compat::Format::new("test.sidecar", 1),
         ));

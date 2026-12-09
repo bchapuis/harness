@@ -68,7 +68,7 @@ fn memory(bencher: Bencher, records: usize) {
 #[divan::bench(args = [1, 8, 64])]
 fn file(bencher: Bencher, records: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
-    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open the store");
+    let store = FileEntityStore::open(dir.path(), Codec::Json).expect("open the store");
     commit(bencher, store, records);
 }
 

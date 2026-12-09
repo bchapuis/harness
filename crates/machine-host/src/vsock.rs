@@ -21,7 +21,7 @@ pub async fn connect(uds: &Path, port: u32) -> io::Result<UnixStream> {
 
 /// The handshake alone, over any stream: the container mechanism reaches the
 /// same agent through a relayed pipe.
-pub async fn handshake(
+pub(crate) async fn handshake(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     port: u32,
 ) -> io::Result<()> {

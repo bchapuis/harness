@@ -60,7 +60,7 @@ pub struct BootSpec {
 
 pub enum EgressPolicy {
     Open,
-    Allowlist(Vec<String>),
+    Allowlist(Vec<Cidr>),
     None,
 }
 

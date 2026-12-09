@@ -1276,16 +1276,14 @@ async fn leader_watch_loop<R: RaftConsensus>(
             let shards: Vec<u32> = lock(&inner).allocation.keys().copied().collect();
             for shard in shards {
                 let group = shard_group_id(entity_type, shard);
-                if consensus.group_is_leader(group)
-                    && let Some(term) = consensus.group_term(group)
-                {
+                if let Some(term) = consensus.leading_term(group) {
                     let seen = lock(last).insert(shard, term);
                     if seen != Some(term) {
                         emit(EntityEvent::LeaderChanged {
                             node: self_node,
                             entity_type,
                             shard,
-                            term,
+                            term: crate::journal::Term::new(term),
                         });
                     }
                 }

@@ -49,8 +49,10 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
 
     fn group_is_leader(&self, group: GroupId) -> bool;
 
-    /// `group`'s term on this node: one leader per term, so a fencing token.
-    fn group_term(&self, group: GroupId) -> Option<u64>;
+    /// The term this node leads `group` in, `None` while it does not lead. One
+    /// leader per term, so a fencing token. Leadership and term are read at one
+    /// instant, so the term is never one this node did not win.
+    fn leading_term(&self, group: GroupId) -> Option<u64>;
 
     fn group_leader(&self, group: GroupId) -> Option<NodeId>;
 

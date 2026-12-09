@@ -131,7 +131,7 @@ fn append(store: &FileEntityStore, i: usize) -> StoreAck {
 #[divan::bench(args = THREADS)]
 fn store_first_write(bencher: Bencher, threads: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
-    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
+    let store = FileEntityStore::open(dir.path(), Codec::Json).expect("open");
     let next = AtomicU64::new(0);
 
     bencher.counter(ItemsCount::new(threads)).bench(|| {
@@ -148,7 +148,7 @@ fn store_first_write(bencher: Bencher, threads: usize) {
 #[divan::bench(args = THREADS)]
 fn store_warm_read(bencher: Bencher, threads: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
-    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
+    let store = FileEntityStore::open(dir.path(), Codec::Json).expect("open");
     for i in 0..NAMES {
         assert!(matches!(append(&store, i), StoreAck::Stored(_)));
     }

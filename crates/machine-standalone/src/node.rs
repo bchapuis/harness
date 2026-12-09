@@ -193,20 +193,18 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
             ))
         }
     };
-    let (entity_node, entity_store) = EntityNode::durable(system.clone(), &opts.data);
-    let config = |data_dir| EntityConfig {
+    let entity_node = EntityNode::durable(system.clone(), &opts.data);
+    let config = || EntityConfig {
         shards: opts.shards,
-        entity_store: Some(entity_store.clone()),
-        data_dir,
         ..EntityConfig::default()
     };
     // The alarm index wakes a machine whose alarm is due, so the session
     // lease holds across hibernation and failover.
-    let alarms: Entities<AlarmIndex<TcpCluster>> = entity_node.entities(config(None));
+    let alarms: Entities<AlarmIndex<TcpCluster>> = entity_node.entities(config());
     let entity_node = entity_node.alarm_index(alarms);
     let machines: Entities<NodeMachine> = entity_node.entities_named(
         MACHINE_TYPE,
-        config(Some(opts.data.join("facets"))),
+        config(),
         Arc::new(move || Machine::new(Arc::clone(&provider))),
     );
 
@@ -225,10 +223,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
             Some(host) if host.accepts_tap() => "",
             _ => ", unused: these guests take no network device",
         };
-        eprintln!(
-            "[{node}] egress out {} for up to {} machines from {}{unused}",
-            egress.uplink, egress.guest_pool_slots, egress.guest_pool_base
-        );
+        eprintln!("[{node}] egress {egress}{unused}");
     }
     actor_runtime::wait_for_cluster(&system, opts.nodes as usize, READY_TIMEOUT).await;
 

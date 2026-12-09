@@ -244,7 +244,9 @@ mod tests {
         use crate::file_store::FileEntityStore;
 
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(FileEntityStore::open(dir.path(), "json").expect("open"));
+        let store = Arc::new(
+            FileEntityStore::open(dir.path(), actor_serialization::Codec::Json).expect("open"),
+        );
         let j = LocalEntityJournal::over(NodeStore::new(store.clone(), Arc::new(InlineIo)), 0);
         let entity = name("served");
         assert_eq!(

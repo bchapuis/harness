@@ -11,10 +11,10 @@ mod door;
 mod node;
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use machine_entity::AddKey;
+use machine_entity::Cidr;
 use machine_entity::EgressConfig;
 use machine_entity::EgressPolicy;
 use machine_entity::MachineError;
@@ -145,42 +145,12 @@ fn egress_config(
             );
         }
     };
-    // All three are written into the nftables ruleset verbatim.
-    let is_name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    if uplink.is_empty() || uplink.len() > 15 || !uplink.chars().all(is_name_char) {
-        return Err(format!("--egress-uplink `{uplink}`: not an interface name"));
-    }
-    for cidr in &cluster_cidrs {
-        ipv4_cidr("--cluster-cidr", cidr)?;
-    }
-    let (base, prefix) = ipv4_cidr("--egress-pool", &pool)?;
-    if prefix > 30 {
-        return Err(format!(
-            "--egress-pool `{pool}`: narrower than the /30 one machine takes"
-        ));
-    }
-    if u32::from(base) & (u32::MAX >> prefix) != 0 {
-        return Err(format!(
-            "--egress-pool `{pool}`: {base} is not the range's network address"
-        ));
-    }
-    Ok(Some(EgressConfig {
-        cluster_cidrs,
-        uplink,
-        guest_pool_base: base,
-        guest_pool_slots: 1 << (30 - prefix),
-    }))
-}
-
-/// An IPv4 address or `address/prefix`, the forms nftables' `ip daddr` takes.
-fn ipv4_cidr(flag: &str, value: &str) -> Result<(Ipv4Addr, u8), String> {
-    let (addr, prefix) = value.split_once('/').unwrap_or((value, "32"));
-    let addr: Ipv4Addr = parse(flag, addr)?;
-    let prefix: u8 = parse(flag, prefix)?;
-    if prefix > 32 {
-        return Err(format!("{flag} `{value}`: an IPv4 prefix is at most /32"));
-    }
-    Ok((addr, prefix))
+    let cluster = cluster_cidrs
+        .iter()
+        .map(|cidr| parse("--cluster-cidr", cidr))
+        .collect::<Result<Vec<Cidr>, String>>()?;
+    let pool: Cidr = parse("--egress-pool", &pool)?;
+    EgressConfig::new(&uplink, pool, cluster).map(Some)
 }
 
 /// A one-shot subcommand's arguments: its machine, the admin sockets to try,
@@ -384,8 +354,7 @@ async fn run_egress(args: &[String]) -> Result<(), String> {
                 });
             }
             "--allow" => {
-                ipv4_cidr(flag, value)?;
-                allowed.push(value.clone());
+                allowed.push(parse::<Cidr>(flag, value)?);
             }
             other => return Err(format!("egress: unknown flag `{other}`")),
         }
@@ -469,17 +438,9 @@ mod tests {
     }
 
     #[test]
-    fn the_pool_cidr_sets_the_base_and_one_slot_per_thirty() {
-        let egress = flags(Some("eth0"), Some("172.31.0.0/24"), &["10.100.0.0/16"])
-            .unwrap()
-            .expect("egress on");
-        assert_eq!(egress.uplink, "eth0");
-        assert_eq!(egress.guest_pool_base, Ipv4Addr::new(172, 31, 0, 0));
-        assert_eq!(egress.guest_pool_slots, 64, "a /24 holds 64 /30s");
-        assert_eq!(egress.cluster_cidrs, ["10.100.0.0/16"]);
-
-        let one = flags(Some("eth0"), Some("172.31.0.4/30"), &[]).unwrap();
-        assert_eq!(one.expect("egress on").guest_pool_slots, 1);
+    fn the_three_flags_turn_egress_on() {
+        let egress = flags(Some("eth0"), Some("172.31.0.0/24"), &["10.100.0.0/16"]);
+        assert!(egress.unwrap().is_some());
     }
 
     #[test]
@@ -490,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn what_would_reach_the_ruleset_unchecked_is_refused() {
+    fn a_flag_the_egress_configuration_refuses_is_an_error() {
         for (uplink, pool, cidrs) in [
             ("eth0\" accept", "172.31.0.0/24", &[][..]),
             ("an-interface-name-too-long", "172.31.0.0/24", &[][..]),

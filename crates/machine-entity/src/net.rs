@@ -17,21 +17,108 @@ use std::sync::Mutex;
 
 use entity::EntityName;
 use entity::facet::BlobId;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::entity::EgressPolicy;
+
+/// An IPv4 address or prefix, written `a.b.c.d` or `a.b.c.d/len`: a
+/// destination a firewall rule names (machine §5.2). Parsing is the only way
+/// to make one, a decoded command's included, so every value is safe to write
+/// into the node's ruleset whichever way it arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Cidr {
+    addr: Ipv4Addr,
+    prefix: u8,
+}
+
+impl std::str::FromStr for Cidr {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Cidr, String> {
+        let (addr, prefix) = text.split_once('/').unwrap_or((text, "32"));
+        let refused = |why: &str| format!("`{text}` is not an IPv4 address or prefix: {why}");
+        let addr: Ipv4Addr = addr.parse().map_err(|_| refused("bad address"))?;
+        let prefix: u8 = prefix.parse().map_err(|_| refused("bad prefix length"))?;
+        if prefix > 32 {
+            return Err(refused("a prefix is at most /32"));
+        }
+        Ok(Cidr { addr, prefix })
+    }
+}
+
+impl TryFrom<String> for Cidr {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Cidr, String> {
+        text.parse()
+    }
+}
+
+impl From<Cidr> for String {
+    fn from(cidr: Cidr) -> String {
+        cidr.to_string()
+    }
+}
+
+impl std::fmt::Display for Cidr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.addr, self.prefix)
+    }
+}
 
 /// A node's egress configuration. Giving a node one is what turns egress on.
 #[derive(Clone, Debug)]
 pub struct EgressConfig {
-    /// The cluster's own address ranges, which no guest may reach.
-    pub cluster_cidrs: Vec<String>,
-    /// The interface guests' traffic leaves the node by.
-    pub uplink: String,
+    cluster: Vec<Cidr>,
+    uplink: String,
     /// Where the guests' subnets start. Each machine takes a /30: the tap's
     /// address, which is the guest's gateway, then the guest's.
-    pub guest_pool_base: Ipv4Addr,
+    pool_base: Ipv4Addr,
     /// How many machines may hold a subnet at once.
-    pub guest_pool_slots: u32,
+    pool_slots: u32,
+}
+
+impl EgressConfig {
+    /// Guests' traffic leaves the node by the interface `uplink`, each machine
+    /// takes its subnet from `pool`, and no guest reaches `cluster`, the
+    /// cluster's own address ranges. Refuses an `uplink` that is not an
+    /// interface name and a `pool` that is not a network of at least one
+    /// machine's subnet.
+    pub fn new(uplink: &str, pool: Cidr, cluster: Vec<Cidr>) -> Result<EgressConfig, String> {
+        let is_name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        if uplink.is_empty() || uplink.len() > 15 || !uplink.chars().all(is_name_char) {
+            return Err(format!("uplink `{uplink}`: not an interface name"));
+        }
+        if pool.prefix > 30 {
+            return Err(format!(
+                "pool `{pool}`: narrower than the /30 one machine takes"
+            ));
+        }
+        if u32::from(pool.addr) & (u32::MAX >> pool.prefix) != 0 {
+            return Err(format!(
+                "pool `{pool}`: {} is not the range's network address",
+                pool.addr
+            ));
+        }
+        Ok(EgressConfig {
+            cluster,
+            uplink: uplink.to_string(),
+            pool_base: pool.addr,
+            pool_slots: 1 << (30 - pool.prefix),
+        })
+    }
+}
+
+impl std::fmt::Display for EgressConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "out {} for up to {} machines from {}",
+            self.uplink, self.pool_slots, self.pool_base
+        )
+    }
 }
 
 /// Destinations no policy opens: private ranges, where other guests, sandbox
@@ -65,13 +152,13 @@ fn table_name(machine: &EntityName) -> String {
 fn nft_ruleset(
     machine: &EntityName,
     policy: &EgressPolicy,
-    cluster_cidrs: &[String],
+    cluster: &[Cidr],
     uplink: &str,
 ) -> String {
     let tap = tap_name(machine);
     let table = table_name(machine);
     let mut rules = String::new();
-    for cidr in cluster_cidrs {
+    for cidr in cluster {
         rules += &format!("    ip daddr {cidr} counter drop comment \"cluster-internal\"\n");
     }
     for cidr in FORBIDDEN_V4 {
@@ -155,12 +242,12 @@ impl Egress {
         let config = &self.config;
         let slot = {
             let mut used = self.used.lock().expect("guest pool");
-            let free = (0..config.guest_pool_slots).find(|slot| !used.contains(slot));
+            let free = (0..config.pool_slots).find(|slot| !used.contains(slot));
             let slot = free.ok_or_else(|| std::io::Error::other("guest pool exhausted"))?;
             used.insert(slot);
             slot
         };
-        let (host, guest) = addresses(config.guest_pool_base, slot);
+        let (host, guest) = addresses(config.pool_base, slot);
         let mac = name_hash(machine);
         let mac = mac.as_bytes();
         // Built before the install, so a failed install is removed like any
@@ -186,7 +273,7 @@ impl Egress {
         run("ip", &["link", "set", tap, "up"], "")?;
         // Without forwarding the kernel never consults the forward hook.
         run("sysctl", &["-w", "net.ipv4.ip_forward=1"], "")?;
-        let ruleset = nft_ruleset(machine, policy, &config.cluster_cidrs, &config.uplink);
+        let ruleset = nft_ruleset(machine, policy, &config.cluster, &config.uplink);
         run("nft", &["-f", "-"], &ruleset)?;
         Ok(wired)
     }
@@ -234,11 +321,59 @@ mod tests {
     }
 
     fn rules(policy: EgressPolicy) -> String {
-        nft_ruleset(&machine(), &policy, &["10.100.0.0/16".to_string()], "wan0")
+        nft_ruleset(&machine(), &policy, &[cidr("10.100.0.0/16")], "wan0")
+    }
+
+    fn cidr(text: &str) -> Cidr {
+        text.parse().expect("a prefix")
     }
 
     fn allowlist() -> EgressPolicy {
-        EgressPolicy::Allowlist(vec!["93.184.216.0/24".into()])
+        EgressPolicy::Allowlist(vec![cidr("93.184.216.0/24")])
+    }
+
+    fn config(uplink: &str, pool: &str) -> Result<EgressConfig, String> {
+        EgressConfig::new(uplink, pool.parse()?, Vec::new())
+    }
+
+    #[test]
+    fn the_pool_sets_the_base_and_one_slot_per_thirty() {
+        let egress = config("eth0", "172.31.0.0/24").expect("a pool");
+        assert_eq!(egress.pool_base, Ipv4Addr::new(172, 31, 0, 0));
+        assert_eq!(egress.pool_slots, 64, "a /24 holds 64 /30s");
+        assert_eq!(
+            config("eth0", "172.31.0.4/30").expect("a pool").pool_slots,
+            1
+        );
+    }
+
+    /// M6: nothing reaches the ruleset unchecked, a decoded command's
+    /// destinations included.
+    #[test]
+    fn what_would_reach_the_ruleset_unchecked_is_refused() {
+        for (uplink, pool) in [
+            ("eth0\" accept", "172.31.0.0/24"),
+            ("an-interface-name-too-long", "172.31.0.0/24"),
+            ("eth0", "172.31.0.0/31"),
+            ("eth0", "172.31.0.1/24"),
+            ("eth0", "172.31.0.0/33"),
+            ("eth0", "172.31.0.0"),
+        ] {
+            assert!(
+                config(uplink, pool).is_err(),
+                "{uplink} {pool} must be refused"
+            );
+        }
+        for text in ["10.0.0.0/8; accept", "fd00::/8", "10.0.0.0/8\n accept", ""] {
+            assert!(text.parse::<Cidr>().is_err(), "{text:?} must be refused");
+            // The conversion every decode goes through.
+            assert!(
+                Cidr::try_from(text.to_string()).is_err(),
+                "a decoded {text:?} must be refused"
+            );
+        }
+        let bare: Cidr = cidr("93.184.216.34");
+        assert_eq!(bare.to_string(), "93.184.216.34/32");
     }
 
     #[test]

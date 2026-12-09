@@ -157,7 +157,7 @@ pub trait Spawner: Send + Sync + 'static {
 }
 ```
 
-`Instant` is logical, so a virtual clock can produce it; `timeout` yields `None` when `within` passes first on this clock. What MUST come from these seams is §11.1.
+`Instant` is logical, so a virtual clock can produce it; `timeout` yields `None` when `within` passes first on this clock. The clocks of one deployment's nodes MUST read the same instant at the same moment, to within their skew, and across a restart, so that a deadline journaled on one node is due at the same moment on any other. What MUST come from these seams is §11.1.
 
 ### 3.6 Event stream
 

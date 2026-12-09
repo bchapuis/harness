@@ -12,8 +12,10 @@ use std::time::Duration;
 pub use futures::future::BoxFuture;
 use futures::future::Either;
 
-/// A logical point in time: nanoseconds since an unspecified epoch. Not
-/// [`std::time::Instant`], which a virtual clock cannot make or advance.
+/// A logical point in time: nanoseconds since an epoch the deployment's clocks
+/// share (spec §3.5), so an instant journaled on one node means the same on the
+/// node that reads it back. Not [`std::time::Instant`], which a virtual clock
+/// cannot make or advance, and which means nothing in another process.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Instant {
     nanos: u64,

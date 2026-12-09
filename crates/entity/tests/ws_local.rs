@@ -101,12 +101,14 @@ fn scenario(
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
         .events(std::sync::Arc::new(recorder.clone()))
         .build();
-    let studios = system.entities::<Studio>(EntityConfig {
-        idle_after: Duration::from_millis(10),
-        snapshot_every,
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
+    let studios = system
+        .entity_node()
+        .facets_dir(dir.path())
+        .entities::<Studio>(EntityConfig {
+            idle_after: Duration::from_millis(10),
+            snapshot_every,
+            ..EntityConfig::default()
+        });
     let count = |pred: fn(&EntityEvent) -> bool| {
         recorder
             .events()

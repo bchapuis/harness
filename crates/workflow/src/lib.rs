@@ -150,8 +150,8 @@ impl Message for Tick {
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
 pub struct Settled<D: Workflow> {
-    pub key: D::Key,
-    pub outcome: Result<D::Outcome, EffectError>,
+    pub(crate) key: D::Key,
+    pub(crate) outcome: Result<D::Outcome, EffectError>,
 }
 
 // By hand: a derive would demand `D: Clone` of the entity behavior.

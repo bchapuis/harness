@@ -2,10 +2,9 @@
 
 use std::time::Duration;
 
-use crate::store::EntityStoreFactory;
-
 /// An entity type's runtime configuration
-/// ([`EntityNode::entities`](crate::cluster::EntityNode::entities)).
+/// ([`EntityNode::entities`](crate::cluster::EntityNode::entities)). Where the
+/// type's records and facets are kept is the node's choice, not the type's.
 #[derive(Clone)]
 pub struct EntityConfig {
     /// The founding shard count; split and merge change it later (storage §8).
@@ -24,9 +23,6 @@ pub struct EntityConfig {
     /// High by default, since a snapshot goes to every replica while a replay
     /// reads the local store. Lower it for events large relative to state.
     pub snapshot_every: u64,
-    /// How each node obtains its durable store. `None` gives each node a fresh
-    /// in-memory store, lost on restart.
-    pub entity_store: Option<EntityStoreFactory>,
     /// The failure domains replicas spread across (storage §4.1). `None` makes
     /// every node its own domain. It MUST agree on every node.
     pub failure_domains: Option<crate::system::FailureDomains>,
@@ -39,17 +35,6 @@ pub struct EntityConfig {
     pub recover_timeout: Duration,
     /// Host handles cached per type (§5.4). The cache holds up to twice this.
     pub host_cache_capacity: usize,
-    /// Where physical facets materialize, as rebuildable caches. `None` uses the
-    /// system temp directory.
-    pub data_dir: Option<std::path::PathBuf>,
-}
-
-impl EntityConfig {
-    pub(crate) fn scratch_dir(&self) -> std::path::PathBuf {
-        self.data_dir
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("entity"))
-    }
 }
 
 impl Default for EntityConfig {
@@ -60,12 +45,10 @@ impl Default for EntityConfig {
             split_threshold_bytes: 0,
             idle_after: Duration::from_secs(300),
             snapshot_every: 4096,
-            entity_store: None,
             failure_domains: None,
             quorum_timeout: Duration::from_secs(2),
             recover_timeout: Duration::from_secs(2),
             host_cache_capacity: 65536,
-            data_dir: None,
         }
     }
 }
@@ -79,17 +62,12 @@ impl std::fmt::Debug for EntityConfig {
             .field("idle_after", &self.idle_after)
             .field("snapshot_every", &self.snapshot_every)
             .field(
-                "entity_store",
-                &self.entity_store.as_ref().map(|_| "<factory>"),
-            )
-            .field(
                 "failure_domains",
                 &self.failure_domains.as_ref().map(|_| "<map>"),
             )
             .field("quorum_timeout", &self.quorum_timeout)
             .field("recover_timeout", &self.recover_timeout)
             .field("host_cache_capacity", &self.host_cache_capacity)
-            .field("data_dir", &self.data_dir)
             .finish()
     }
 }

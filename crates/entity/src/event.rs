@@ -4,6 +4,8 @@
 use actor_core::NodeId;
 
 use crate::entity::EntityName;
+use crate::journal::Seq;
+use crate::journal::Term;
 
 /// An entity-lifecycle or shard event (spec §11). Each carries its node, which is
 /// what lets a checker tell a migrated activation from a second one (**E6**).
@@ -25,12 +27,12 @@ pub enum EntityEvent {
         node: NodeId,
         name: EntityName,
         shard: u32,
-        seq: u64,
+        seq: Seq,
     },
     Snapshotted {
         node: NodeId,
         name: EntityName,
-        at: u64,
+        at: Seq,
     },
     Deactivated {
         node: NodeId,
@@ -41,7 +43,7 @@ pub enum EntityEvent {
         node: NodeId,
         entity_type: &'static str,
         shard: u32,
-        term: u64,
+        term: Term,
     },
     /// From every node as it applies the split: `child` owns `[boundary, ..]`.
     ShardSplit {

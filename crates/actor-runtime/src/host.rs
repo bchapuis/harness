@@ -1,8 +1,9 @@
-//! The host environment (spec §3.5) on a real machine: monotonic time, OS-seeded
-//! randomness, and `tokio` tasks.
+//! The host environment (spec §3.5) on a real machine: time since the Unix
+//! epoch, OS-seeded randomness, and `tokio` tasks.
 
 use std::sync::LazyLock;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use actor_core::BoxFuture;
 use actor_core::Clock;
@@ -11,18 +12,33 @@ use actor_core::Instant;
 use actor_core::Spawner;
 use tokio::runtime::Handle;
 
-/// When this process first read the time. Every [`TokioClock`] counts from it,
-/// so instants from any two of them compare.
-static EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+/// The wall-clock time when this process first read the clock, in nanoseconds
+/// since the Unix epoch, and the monotonic reading taken with it.
+static START: LazyLock<(u64, std::time::Instant)> = LazyLock::new(|| {
+    let wall = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| saturating_nanos(since.as_nanos()));
+    (wall, std::time::Instant::now())
+});
 
-/// Monotonic time, with `tokio` timers for sleeps.
+/// Saturates in the year 2554.
+fn saturating_nanos(nanos: u128) -> u64 {
+    u64::try_from(nanos).unwrap_or(u64::MAX)
+}
+
+/// Time since the Unix epoch, with `tokio` timers for sleeps. The wall clock is
+/// read once, when the process first asks, and the monotonic clock advances it
+/// from there. So a reading never goes backwards within a process, and readings
+/// on two nodes, or before and after a restart, compare to within the skew of
+/// their wall clocks: a deadline journaled on one node is due at the same
+/// moment on the next (spec §3.5).
 #[derive(Clone, Copy)]
 pub struct TokioClock;
 
 impl Clock for TokioClock {
     fn now(&self) -> Instant {
-        // Saturates after about 585 years.
-        Instant::from_nanos(u64::try_from(EPOCH.elapsed().as_nanos()).unwrap_or(u64::MAX))
+        let (wall, started) = *START;
+        Instant::from_nanos(wall.saturating_add(saturating_nanos(started.elapsed().as_nanos())))
     }
 
     fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + Send {

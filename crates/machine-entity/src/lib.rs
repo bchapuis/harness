@@ -37,6 +37,7 @@ pub use entity::WsList;
 pub use entity::WsRead;
 pub use entity::WsRemove;
 pub use entity::WsWrite;
+pub use net::Cidr;
 pub use net::EgressConfig;
 pub use runtime::BootSpec;
 pub use runtime::MachineRuntime;
