@@ -8,9 +8,9 @@
 //!
 //! The interruption is driven, not waited for: the effect outlasts the idle
 //! window, so entities hibernate with a step in flight and the next read
-//! re-launches it. No alarm-backed sleep, and the pipeline is hosted with its
-//! alarms unwired: the index driver never quiesces (see `alarm_swarm.rs`), and
-//! write-once is decided by `fetch` alone.
+//! re-launches it. No alarm-backed sleep, and the pipeline is hosted through
+//! `unwired_alarms`: the index driver never quiesces (see `alarm_swarm.rs`),
+//! and write-once is decided by `fetch` alone.
 
 mod support;
 
