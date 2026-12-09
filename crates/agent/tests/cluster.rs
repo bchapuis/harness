@@ -866,7 +866,7 @@ fn assert_invariants(events: &[Event]) {
 /// cluster left in the default `Static` membership mode, no `.with_leader(...)`,
 /// hence no engine: must panic at construction (entity's guard), not hand back
 /// a harness whose every turn would loop on `NotLeader`. This is the deployment
-/// layer inheriting the guard `tests/requires_consensus.rs` checks in entity.
+/// layer inheriting the guard entity checks in `tests/clustered_entities.rs`.
 #[test]
 #[should_panic(expected = "leader-based consensus")]
 fn building_a_harness_without_consensus_panics() {

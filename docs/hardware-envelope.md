@@ -80,7 +80,7 @@ Defaults, each overridable by a measurement.
 
 ## 4. Where this already decided something
 
-The decisions this envelope settled (no group commit, `sync_all` over `sync_data`, whole-log verification on open, XXH3 and BLAKE3, chunked content-addressed blobs, the manifest held whole, local replay reads) carry their reasoning in the code that implements them. So do two it has *not* settled: compression on the replication path, measured in entity's `benches/compress.rs` (a bench-only `lz4_flex`; nothing on the wire compresses), and the entity store's manifest flush at `FileEntityStore::segment_id`.
+The decisions this envelope settled (no group commit, `sync_all` over `sync_data`, whole-log verification on open, XXH3 and BLAKE3, chunked content-addressed blobs, the manifest held whole, local replay reads) carry their reasoning in the code that implements them. So do two it has *not* settled: compression on the replication path (nothing on the wire compresses; the measurement is in the history of entity's benches), and the entity store's manifest flush at `FileEntityStore::segment_id`.
 
 ## 5. What this does not license
 
