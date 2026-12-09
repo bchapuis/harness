@@ -1,19 +1,23 @@
-//! End-to-end SQL facet tests on the `Local` tier (spec facets §5.3): WAL-frame
-//! records committing atomically with the command, zero-record reads, physical
-//! replay of nondeterministic SQL, and the checkpoint/rehydration round-trip.
+//! The SQL facet on the `Local` tier (facets §5.3): WAL frames commit with the
+//! command, a read or a command without SQL commits nothing, the handler's
+//! statements are guarded, an abandoned command rolls back, and the checkpoint
+//! plus frames replay nondeterministic SQL across hibernation (E12, E20).
 #![cfg(feature = "sql")]
 
+mod support;
+
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use actor_core::CallError;
-use actor_core::EventSink;
 use actor_core::LocalSystemBuilder;
 use actor_core::Manifest;
 use actor_core::Message;
 use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
+use entity::Entities;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityCtx;
@@ -28,57 +32,20 @@ use entity::facet::SqlValue;
 use serde::Deserialize;
 use serde::Serialize;
 
-mod support;
 use support::ledger::Add;
 use support::ledger::AddRandom;
 use support::ledger::Ledger;
 use support::ledger::Total;
 use support::ledger::ensure_schema;
 
-// --- Suite-specific messages over the shared `Ledger` fixture ----------------
-
-/// Probe the handler-surface guards (spec facets §5.3): a `select` returns its column
-/// names alongside the rows, and the connection authorizer denies `ATTACH` and
-/// `PRAGMA` on a handler statement while the facet's own machinery (the schema
-/// DDL and the insert above it) runs unrestricted.
-#[derive(Clone, Serialize, Deserialize)]
-struct Probe;
-impl Message for Probe {
-    type Reply = (Vec<String>, usize, bool, bool);
-    const MANIFEST: Manifest = Manifest::new("test.SqlProbe");
-}
-impl EntityHandler<Probe> for Ledger {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: Probe,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, (Vec<String>, usize, bool, bool)) {
-        ensure_schema(ctx);
-        let sql = ctx.sql();
-        sql.execute("INSERT INTO entries (name, cents) VALUES ('probe', 7)", &[])
-            .expect("insert");
-        let result = sql
-            .select("SELECT name, cents FROM entries", &[])
-            .expect("select");
-        let attach_denied = sql
-            .execute("ATTACH DATABASE 'side.db' AS side", &[])
-            .is_err();
-        let pragma_denied = sql.execute("PRAGMA journal_mode=DELETE", &[]).is_err();
-        (
-            vec![],
-            (
-                result.columns,
-                result.rows.len(),
-                attach_denied,
-                pragma_denied,
-            ),
-        )
+fn integer(row: Vec<SqlValue>) -> i64 {
+    match row[0] {
+        SqlValue::Integer(n) => n,
+        ref other => panic!("not an integer: {other:?}"),
     }
 }
 
-/// A command that never touches SQL, the lazy-transaction probe (spec facets §5.3):
-/// it must open neither a connection nor a transaction and commit no record.
+/// A command that never touches SQL.
 #[derive(Clone, Serialize, Deserialize)]
 struct Noop;
 impl Message for Noop {
@@ -91,29 +58,63 @@ impl EntityHandler<Noop> for Ledger {
     }
 }
 
-/// Run the full authorizer denial matrix on a handler statement (spec facets §5.3)
-/// (every file-write, pragma, and transaction-control verb) then write again.
-/// Replies with what misbehaved (a verb that ran, or failed for a reason other
-/// than authorization); empty means every verb was denied *by the authorizer*
-/// and the transaction stayed usable afterwards.
-#[derive(Clone, Serialize, Deserialize)]
-struct DenyVerbs;
-impl Message for DenyVerbs {
-    type Reply = Vec<String>;
-    const MANIFEST: Manifest = Manifest::new("test.SqlDenyVerbs");
+/// What the guards of the handler surface answered.
+#[derive(Debug, Serialize, Deserialize)]
+struct Guarded {
+    columns: Vec<String>,
+    one_of_zero: String,
+    one_of_two: String,
+    select_over_cap: String,
+    query_over_cap: String,
+    rows_at_cap: usize,
+    /// Verbs that ran, or failed other than by the authorizer.
+    misbehaviors: Vec<String>,
 }
-impl EntityHandler<DenyVerbs> for Ledger {
+
+/// Probe every guard of the handler surface inside one command, writing rows
+/// named `guard` before and after the denied statements.
+#[derive(Clone, Serialize, Deserialize)]
+struct Guards;
+impl Message for Guards {
+    type Reply = Guarded;
+    const MANIFEST: Manifest = Manifest::new("test.SqlGuards");
+}
+impl EntityHandler<Guards> for Ledger {
     async fn handle(
         &self,
         _state: &(),
-        _msg: DenyVerbs,
+        _msg: Guards,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Vec<String>) {
+    ) -> (Vec<NoEvent>, Guarded) {
         ensure_schema(ctx);
         let sql = ctx.sql();
-        sql.execute("INSERT INTO entries (name, cents) VALUES ('deny', 1)", &[])
-            .expect("insert before the denials");
-        let denied = [
+        let err = |q: &str| sql.query_one(q, &[]).expect_err(q).to_string();
+        sql.execute("INSERT INTO entries VALUES ('guard', 1), ('guard', 2)", &[])
+            .expect("insert");
+        let columns = sql
+            .select("SELECT name, cents FROM entries", &[])
+            .expect("select")
+            .columns;
+        let one_of_zero = err("SELECT cents FROM entries WHERE name = 'none'");
+        let one_of_two = err("SELECT cents FROM entries WHERE name = 'guard'");
+
+        sql.execute(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < ?1) \
+             INSERT INTO entries (name, cents) SELECT 'bulk', x FROM cnt",
+            &[SqlValue::Integer(MAX_QUERY_ROWS as i64 + 1)],
+        )
+        .expect("bulk insert");
+        let bulk = "SELECT cents FROM entries WHERE name = 'bulk'";
+        let select_over_cap = sql.select(bulk, &[]).expect_err("over the cap").to_string();
+        let query_over_cap = sql.query(bulk, &[]).expect_err("over the cap").to_string();
+        let rows_at_cap = sql
+            .select(&format!("{bulk} LIMIT {MAX_QUERY_ROWS}"), &[])
+            .expect("at the cap")
+            .rows
+            .len();
+
+        let mut misbehaviors = Vec::new();
+        for stmt in [
             "ATTACH DATABASE 'side.db' AS side",
             "DETACH DATABASE side",
             "PRAGMA journal_mode=DELETE",
@@ -124,139 +125,57 @@ impl EntityHandler<DenyVerbs> for Ledger {
             "ROLLBACK",
             "SAVEPOINT sp",
             "RELEASE sp",
-        ];
-        let mut misbehaviors = Vec::new();
-        for stmt in denied {
+        ] {
             match sql.execute(stmt, &[]) {
                 Ok(_) => misbehaviors.push(format!("{stmt}: ran")),
                 Err(e) if !e.to_string().contains("authorized") => {
-                    misbehaviors.push(format!("{stmt}: failed for the wrong reason: {e}"));
+                    misbehaviors.push(format!("{stmt}: {e}"));
                 }
                 Err(_) => {}
             }
         }
-        // The denials must not poison the command's transaction: a later write
-        // runs and commits with the batch (the `Restricted` guard restored the
-        // authorizer for the facet's own COMMIT at seal).
-        sql.execute("INSERT INTO entries (name, cents) VALUES ('deny', 2)", &[])
+        // The denials must not poison the transaction the facet commits at seal.
+        sql.execute("INSERT INTO entries VALUES ('guard', 3)", &[])
             .expect("insert after the denials");
-        (vec![], misbehaviors)
+        let guarded = Guarded {
+            columns,
+            one_of_zero,
+            one_of_two,
+            select_over_cap,
+            query_over_cap,
+            rows_at_cap,
+            misbehaviors,
+        };
+        (vec![], guarded)
     }
 }
 
-/// Count the rows a prior command committed under a name: the read-back probe.
+/// The rows a prior command committed under `guard`.
 #[derive(Clone, Serialize, Deserialize)]
-struct CountNamed(String);
-impl Message for CountNamed {
+struct CountGuard;
+impl Message for CountGuard {
     type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("test.SqlCountNamed");
+    const MANIFEST: Manifest = Manifest::new("test.SqlCountGuard");
 }
-impl EntityHandler<CountNamed> for Ledger {
+impl EntityHandler<CountGuard> for Ledger {
     async fn handle(
         &self,
         _state: &(),
-        msg: CountNamed,
+        _msg: CountGuard,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<NoEvent>, i64) {
-        ensure_schema(ctx);
         let row = ctx
             .sql()
-            .query_one(
-                "SELECT COUNT(*) FROM entries WHERE name = ?1",
-                &[SqlValue::Text(msg.0)],
-            )
+            .query_one("SELECT COUNT(*) FROM entries WHERE name = 'guard'", &[])
             .expect("count");
-        let SqlValue::Integer(count) = row[0] else {
-            panic!("count is an integer");
-        };
-        (vec![], count)
+        (vec![], integer(row))
     }
 }
 
-/// Probe the [`MAX_QUERY_ROWS`] cap (spec facets §5.3): bulk-insert one row past the
-/// cap, then reply with the over-cap `select` error, the row count `select`
-/// returns at exactly the cap, and the over-cap `query` error.
-#[derive(Clone, Serialize, Deserialize)]
-struct BulkSelect;
-impl Message for BulkSelect {
-    type Reply = (String, usize, String);
-    const MANIFEST: Manifest = Manifest::new("test.SqlBulkSelect");
-}
-impl EntityHandler<BulkSelect> for Ledger {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: BulkSelect,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, (String, usize, String)) {
-        ensure_schema(ctx);
-        let sql = ctx.sql();
-        sql.execute(
-            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < ?1) \
-             INSERT INTO entries (name, cents) SELECT 'bulk', x FROM cnt",
-            &[SqlValue::Integer(MAX_QUERY_ROWS as i64 + 1)],
-        )
-        .expect("bulk insert");
-        let over = sql
-            .select("SELECT cents FROM entries WHERE name = 'bulk'", &[])
-            .expect_err("one row past the cap must be an error, not a truncation")
-            .to_string();
-        let at_cap = sql
-            .select(
-                "SELECT cents FROM entries WHERE name = 'bulk' LIMIT ?1",
-                &[SqlValue::Integer(MAX_QUERY_ROWS as i64)],
-            )
-            .expect("exactly the cap is fine")
-            .rows
-            .len();
-        let over_query = sql
-            .query("SELECT cents FROM entries WHERE name = 'bulk'", &[])
-            .expect_err("query enforces the same cap as select")
-            .to_string();
-        (vec![], (over, at_cap, over_query))
-    }
-}
+// --- An entity whose event cannot encode: the abandoned-command path ------------
 
-/// Probe [`SqlHandle::query_one`]'s cardinality contract in-handler: reply with
-/// the error strings for a zero-row and a two-row query.
-#[derive(Clone, Serialize, Deserialize)]
-struct QueryOneProbe;
-impl Message for QueryOneProbe {
-    type Reply = (String, String);
-    const MANIFEST: Manifest = Manifest::new("test.SqlQueryOneProbe");
-}
-impl EntityHandler<QueryOneProbe> for Ledger {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: QueryOneProbe,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, (String, String)) {
-        ensure_schema(ctx);
-        let sql = ctx.sql();
-        sql.execute(
-            "INSERT INTO entries (name, cents) VALUES ('two', 1), ('two', 2)",
-            &[],
-        )
-        .expect("insert");
-        let zero = sql
-            .query_one("SELECT cents FROM entries WHERE name = 'none'", &[])
-            .expect_err("zero rows must error")
-            .to_string();
-        let two = sql
-            .query_one("SELECT cents FROM entries WHERE name = 'two'", &[])
-            .expect_err("two rows must error")
-            .to_string();
-        (vec![], (zero, two))
-    }
-}
-
-// --- An entity whose event encoding fails: the abandoned-command path ------------
-
-/// An event that refuses to encode, forcing the host's step-2 serialization
-/// failure: the command is abandoned *after* the handler ran its SQL, leaving
-/// the facet's transaction open for the next command's clean-slate rollback
-/// (spec facets §5.3; an abandoned command never reaches `seal`).
+/// Fails to encode, so the host abandons the command after its SQL ran and
+/// before `seal`, leaving the transaction open.
 #[derive(Clone, Debug)]
 struct Unencodable;
 
@@ -268,7 +187,7 @@ impl Serialize for Unencodable {
 
 impl<'de> Deserialize<'de> for Unencodable {
     fn deserialize<D: serde::Deserializer<'de>>(_d: D) -> Result<Unencodable, D::Error> {
-        Err(serde::de::Error::custom("never encoded, so never decoded"))
+        Err(serde::de::Error::custom("never encoded"))
     }
 }
 
@@ -287,14 +206,12 @@ impl Entity for Flaky {
     }
 }
 
-/// Insert one row; when `fail` is set, also emit the event whose encoding
-/// fails, so the host abandons the command after the insert ran.
+/// Insert a row, then emit an `Unencodable` if the flag is set; reply with the
+/// committed row count seen before the insert.
 #[derive(Clone, Serialize, Deserialize)]
-struct FlakyInsert {
-    fail: bool,
-}
+struct FlakyInsert(bool);
 impl Message for FlakyInsert {
-    type Reply = ();
+    type Reply = i64;
     const MANIFEST: Manifest = Manifest::new("test.SqlFlakyInsert");
 }
 impl EntityHandler<FlakyInsert> for Flaky {
@@ -303,312 +220,179 @@ impl EntityHandler<FlakyInsert> for Flaky {
         _state: &(),
         msg: FlakyInsert,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<Unencodable>, ()) {
-        let sql = ctx.sql();
-        sql.execute("CREATE TABLE IF NOT EXISTS t (x INTEGER)", &[])
-            .expect("ddl");
-        sql.execute("INSERT INTO t (x) VALUES (1)", &[])
-            .expect("insert");
-        let events = if msg.fail { vec![Unencodable] } else { vec![] };
-        (events, ())
-    }
-}
-
-/// Count the committed rows: the visibility probe for the rolled-back insert.
-#[derive(Clone, Serialize, Deserialize)]
-struct FlakyCount;
-impl Message for FlakyCount {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("test.SqlFlakyCount");
-}
-impl EntityHandler<FlakyCount> for Flaky {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: FlakyCount,
-        ctx: &EntityCtx<Self>,
     ) -> (Vec<Unencodable>, i64) {
         let sql = ctx.sql();
         sql.execute("CREATE TABLE IF NOT EXISTS t (x INTEGER)", &[])
             .expect("ddl");
-        let row = sql.query_one("SELECT COUNT(*) FROM t", &[]).expect("count");
-        let SqlValue::Integer(count) = row[0] else {
-            panic!("count is an integer");
-        };
-        (vec![], count)
+        let before = integer(sql.query_one("SELECT COUNT(*) FROM t", &[]).expect("count"));
+        sql.execute("INSERT INTO t (x) VALUES (1)", &[])
+            .expect("insert");
+        let events = if msg.0 { vec![Unencodable] } else { vec![] };
+        (events, before)
     }
 }
 
-fn committed_count(recorder: &Recorder) -> usize {
+fn rig<G: Entity<System = SimSystem> + Default>(
+    seed: u64,
+    dir: &Path,
+    cfg: EntityConfig,
+) -> (Simulation, Recorder, Entities<G>) {
+    let sim = Simulation::new(seed);
+    let recorder = Recorder::new();
+    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
+        .events(Arc::new(recorder.clone()))
+        .build();
+    let entities = system.entities::<G>(EntityConfig {
+        data_dir: Some(dir.to_path_buf()),
+        ..cfg
+    });
+    (sim, recorder, entities)
+}
+
+fn count(recorder: &Recorder, pred: fn(&EntityEvent) -> bool) -> usize {
     recorder
         .events()
         .iter()
-        .filter(|e| {
-            matches!(
-                e.as_app::<EntityEvent>(),
-                Some(EntityEvent::Committed { .. })
-            )
-        })
+        .filter(|e| e.as_app::<EntityEvent>().is_some_and(pred))
         .count()
 }
 
-/// Count the `*.db` materialization files under a scratch tree: the on-disk
-/// witness of whether the facet ever opened a connection.
-fn db_file_count(dir: &std::path::Path) -> usize {
-    let mut count = 0;
+fn committed(e: &EntityEvent) -> bool {
+    matches!(e, EntityEvent::Committed { .. })
+}
+
+/// The `*.db` files under `dir`: whether the facet ever opened a connection.
+fn db_files(dir: &Path) -> usize {
+    let mut found = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+        {
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e == "db") {
-                count += 1;
+                found += 1;
             }
         }
     }
-    count
+    found
 }
 
+/// No hibernation during the test.
+fn resident() -> EntityConfig {
+    EntityConfig {
+        idle_after: Duration::from_secs(60),
+        ..EntityConfig::default()
+    }
+}
+
+/// A command that runs no SQL opens no connection and commits no record; the
+/// next one that does opens the transaction as usual.
 #[test]
 fn a_command_that_runs_no_sql_opens_no_connection_and_commits_nothing() {
-    // The lazy-transaction contract (spec facets §5.3): an entity that carries the facet
-    // but whose command never touches SQL pays nothing, no connection (so no
-    // database file materializes), no BEGIN, no record, no `Committed`.
     let dir = tempfile::tempdir().expect("tempdir");
-    let sim = Simulation::new(7);
-    let recorder = Recorder::new();
-    let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(sink)
-        .build();
-    let ledgers = system.entities::<Ledger>(EntityConfig {
-        idle_after: Duration::from_secs(60),
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
+    let (sim, recorder, ledgers) = rig::<Ledger>(7, dir.path(), resident());
     let entity = ledgers.entity("lazy/0");
     sim.block_on(async move { entity.ask(Noop).await.expect("noop") });
-    assert_eq!(
-        committed_count(&recorder),
-        0,
-        "a no-SQL command commits no record"
-    );
-    assert_eq!(
-        db_file_count(dir.path()),
-        0,
-        "a no-SQL command must not even open the connection (facets §5.3)"
-    );
+    assert_eq!((count(&recorder, committed), db_files(dir.path())), (0, 0));
 
-    // The Active → Open transition still works after a no-SQL command: the next
-    // command's first statement opens the transaction and commits normally.
     let entity = ledgers.entity("lazy/0");
-    sim.block_on(async move {
-        assert_eq!(
-            entity
-                .ask(Add {
-                    name: "a".into(),
-                    cents: 1
-                })
-                .await
-                .expect("add"),
-            1
-        );
-    });
-    assert_eq!(committed_count(&recorder), 1);
+    let add = Add {
+        name: "a".into(),
+        cents: 1,
+    };
     assert_eq!(
-        db_file_count(dir.path()),
-        1,
-        "the first SQL statement is what materializes the database"
+        sim.block_on(async move { entity.ask(add).await.expect("add") }),
+        1
     );
+    assert_eq!((count(&recorder, committed), db_files(dir.path())), (1, 1));
 }
 
+/// `select` names its columns, `query_one` wants exactly one row, `select` and
+/// `query` error past the row cap instead of truncating, and the authorizer
+/// denies every file-escape, pragma, and transaction verb without poisoning
+/// the command's transaction.
 #[test]
-fn the_authorizer_denies_every_escape_verb_and_the_transaction_survives() {
-    // The full denial matrix (spec facets §5.3): ATTACH/DETACH (file escape), PRAGMA
-    // (facet-fixed modes), and BEGIN/COMMIT/ROLLBACK/SAVEPOINT/RELEASE (the
-    // facet owns the transaction boundary). Each must fail *as an authorization
-    // denial*, and the command's own transaction must stay usable and commit.
+fn the_handler_surface_is_guarded() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let sim = Simulation::new(11);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
-    let ledgers = system.entities::<Ledger>(EntityConfig {
-        idle_after: Duration::from_secs(60),
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
+    let (sim, _, ledgers) = rig::<Ledger>(11, dir.path(), resident());
+    let entity = ledgers.entity("guards/0");
+    let (guarded, rows) = sim.block_on(async move {
+        let guarded = entity.ask(Guards).await.expect("guards");
+        (guarded, entity.ask(CountGuard).await.expect("count"))
     });
-    let entity = ledgers.entity("deny/0");
-    let reader = ledgers.entity("deny/0");
-    sim.block_on(async move {
-        let misbehaviors = entity.ask(DenyVerbs).await.expect("deny probe");
-        assert!(
-            misbehaviors.is_empty(),
-            "every escape verb must be denied by the authorizer:\n{}",
-            misbehaviors.join("\n")
-        );
-        // Both writes (before and after the denials) committed with the batch:
-        // the denials neither rolled back nor poisoned the transaction.
-        assert_eq!(
-            reader
-                .ask(CountNamed("deny".into()))
-                .await
-                .expect("read back"),
-            2,
-            "writes around the denied statements commit (facets §5.3)"
-        );
-    });
+    assert_eq!(guarded.columns, ["name", "cents"]);
+    assert!(
+        guarded.one_of_zero.contains("expected one row, got 0"),
+        "{guarded:?}"
+    );
+    assert!(
+        guarded.one_of_two.contains("expected one row, got 2"),
+        "{guarded:?}"
+    );
+    assert!(guarded.select_over_cap.contains("more than"), "{guarded:?}");
+    assert!(guarded.query_over_cap.contains("more than"), "{guarded:?}");
+    assert_eq!(guarded.rows_at_cap, MAX_QUERY_ROWS);
+    assert!(
+        guarded.misbehaviors.is_empty(),
+        "{:#?}",
+        guarded.misbehaviors
+    );
+    assert_eq!(rows, 3, "the writes around the denials committed");
 }
 
-#[test]
-fn select_errors_past_the_row_cap_instead_of_truncating() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let sim = Simulation::new(13);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
-    let ledgers = system.entities::<Ledger>(EntityConfig {
-        idle_after: Duration::from_secs(60),
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
-    let entity = ledgers.entity("bulk/0");
-    let (over, at_cap, over_query) =
-        sim.block_on(async move { entity.ask(BulkSelect).await.expect("bulk probe") });
-    assert!(
-        over.contains("more than"),
-        "one row past the cap is an error, never a silent truncation (facets §5.3): {over}"
-    );
-    assert_eq!(at_cap, MAX_QUERY_ROWS, "exactly the cap succeeds");
-    assert!(
-        over_query.contains("more than"),
-        "`query` enforces the same cap as `select` (facets §5.3): {over_query}"
-    );
-}
-
+/// The next command's `begin` rolls back the transaction an abandoned command
+/// left open, so its insert is never visible, and the facet stays usable.
 #[test]
 fn an_abandoned_command_rolls_back_its_transaction_before_the_next_one() {
-    // The clean-slate guard (spec facets §5.3): a command abandoned after its SQL ran
-    // (here: its event fails to encode, so the host abandons the stage without
-    // sealing) leaves an open transaction; the next command's `begin` must roll
-    // it back (the un-journaled insert is invisible), and the facet must be
-    // fully usable afterwards.
     let dir = tempfile::tempdir().expect("tempdir");
-    let sim = Simulation::new(17);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
-    let flaky = system.entities::<Flaky>(EntityConfig {
-        idle_after: Duration::from_secs(60),
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
+    let (sim, _, flaky) = rig::<Flaky>(17, dir.path(), resident());
     let entity = flaky.entity("flaky/0");
     sim.block_on(async move {
-        entity
-            .ask(FlakyInsert { fail: false })
-            .await
-            .expect("a clean insert commits");
-        assert_eq!(entity.ask(FlakyCount).await.expect("count"), 1);
-
-        let err = entity
-            .ask(FlakyInsert { fail: true })
-            .await
-            .expect_err("an unencodable event must fail the command");
+        assert_eq!(entity.ask(FlakyInsert(false)).await, Ok(0));
+        let err = entity.ask(FlakyInsert(true)).await.expect_err("abandoned");
         assert!(
             matches!(err, EntityError::Call(CallError::Serialization(_))),
-            "the failure is the step-2 serialization abandon, got: {err:?}"
+            "{err:?}"
         );
-
         assert_eq!(
-            entity.ask(FlakyCount).await.expect("count after abandon"),
-            1,
-            "the abandoned command's insert was rolled back, never journaled (facets §5.3/E20)"
+            entity.ask(FlakyInsert(false)).await,
+            Ok(1),
+            "the abandoned insert rolled back"
         );
-        entity
-            .ask(FlakyInsert { fail: false })
-            .await
-            .expect("the facet is reusable after the rollback");
-        assert_eq!(entity.ask(FlakyCount).await.expect("final count"), 2);
+        assert_eq!(entity.ask(FlakyInsert(false)).await, Ok(2));
     });
 }
 
-#[test]
-fn query_one_rejects_zero_and_many_rows() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let sim = Simulation::new(19);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
-    let ledgers = system.entities::<Ledger>(EntityConfig {
-        idle_after: Duration::from_secs(60),
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
-    let entity = ledgers.entity("one/0");
-    let (zero, two) = sim.block_on(async move { entity.ask(QueryOneProbe).await.expect("probe") });
-    assert!(
-        zero.contains("expected one row, got 0"),
-        "query_one over zero rows errors: {zero}"
-    );
-    assert!(
-        two.contains("expected one row, got 2"),
-        "query_one over two rows errors: {two}"
-    );
-}
-
-#[test]
-fn select_names_columns_and_the_authorizer_denies_dangerous_statements() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let sim = Simulation::new(41);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
-    let ledgers = system.entities::<Ledger>(EntityConfig {
-        idle_after: Duration::from_millis(10),
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
-    let entity = ledgers.entity("probe/0");
-    let (columns, rows, attach_denied, pragma_denied) =
-        sim.block_on(async move { entity.ask(Probe).await.expect("probe") });
-    assert_eq!(
-        columns,
-        vec!["name".to_string(), "cents".to_string()],
-        "select carries column names"
-    );
-    assert!(rows >= 1, "select returns the inserted row");
-    assert!(
-        attach_denied,
-        "the authorizer denies ATTACH on a handler statement (facets §5.3)"
-    );
-    assert!(
-        pragma_denied,
-        "the authorizer denies PRAGMA on a handler statement (facets §5.3)"
-    );
-}
-
+/// Writes commit one record each and reads none (§7); after hibernation the
+/// database rematerializes byte for byte, including the row SQLite drew with
+/// `random()`, and takes new writes.
 #[test]
 fn sql_writes_survive_hibernation_and_reads_commit_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let sim = Simulation::new(23);
-    let recorder = Recorder::new();
-    let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(sink)
-        .build();
-    let ledgers = system.entities::<Ledger>(EntityConfig {
-        idle_after: Duration::from_millis(10),
-        snapshot_every: 2, // checkpoint early: rehydration exercises manifest + frames
-        data_dir: Some(dir.path().to_path_buf()),
-        ..EntityConfig::default()
-    });
-
+    let (sim, recorder, ledgers) = rig::<Ledger>(
+        23,
+        dir.path(),
+        EntityConfig {
+            idle_after: Duration::from_millis(10),
+            snapshot_every: 2, // rehydration exercises the checkpoint and the frames
+            ..EntityConfig::default()
+        },
+    );
     let entity = ledgers.entity("ledger/0");
-    let random_value = sim.block_on(async move {
+    let random = sim.block_on(async move {
         assert_eq!(
             entity
                 .ask(Add {
                     name: "a".into(),
                     cents: 250
                 })
-                .await
-                .expect("add"),
-            1
+                .await,
+            Ok(1)
         );
         assert_eq!(
             entity
@@ -616,63 +400,33 @@ fn sql_writes_survive_hibernation_and_reads_commit_nothing() {
                     name: "b".into(),
                     cents: 500
                 })
-                .await
-                .expect("add"),
-            2
+                .await,
+            Ok(2)
         );
-        let random_value = entity.ask(AddRandom).await.expect("add random");
-        assert_eq!(
-            entity.ask(Total).await.expect("total"),
-            750 + random_value,
-            "reads see all committed writes",
-        );
-
-        // A pure read commits nothing: no frames, no record (§7/facets §5.3).
-        let before = entity.ask(Total).await.expect("total");
-        let _ = entity.ask(Total).await.expect("total");
-        assert_eq!(before, 750 + random_value);
-        random_value
+        let random = entity.ask(AddRandom).await.expect("add random");
+        assert_eq!(entity.ask(Total).await, Ok(750 + random));
+        assert_eq!(entity.ask(Total).await, Ok(750 + random));
+        random
     });
-    let commits_after_writes = committed_count(&recorder);
-    assert_eq!(
-        commits_after_writes, 3,
-        "exactly the three writing commands committed; reads appended nothing",
-    );
+    assert_eq!(count(&recorder, committed), 3, "reads appended nothing");
 
-    // Hibernate: checkpoint chunks go to blobs, the manifest joins the
-    // composite snapshot, and the activation drops its materialization.
     sim.run();
-    assert!(
-        recorder.events().iter().any(|e| matches!(
-            e.as_app::<EntityEvent>(),
-            Some(EntityEvent::Deactivated { .. })
-        )),
-        "the idle entity must hibernate",
+    assert_eq!(
+        count(&recorder, |e| matches!(e, EntityEvent::Deactivated { .. })),
+        1
     );
 
-    // Reactivate: the database rematerializes from the checkpoint manifest plus
-    // replayed frame records, including the row SQLite drew with random(),
-    // byte-identical (F1 on frames, not on SQL).
-    let reread = ledgers.entity("ledger/0");
+    let entity = ledgers.entity("ledger/0");
     sim.block_on(async move {
+        assert_eq!(entity.ask(Total).await, Ok(750 + random));
         assert_eq!(
-            reread.ask(Total).await.expect("total after rehydrate"),
-            750 + random_value,
-            "acknowledged SQL writes survive hibernation (E12), \
-             nondeterministic values replay physically",
-        );
-        assert_eq!(
-            reread
+            entity
                 .ask(Add {
                     name: "c".into(),
                     cents: 1
                 })
-                .await
-                .expect("add"),
-            4,
-            "the rematerialized database accepts new transactions",
+                .await,
+            Ok(4)
         );
     });
 }
-
-// --- The seeded swarm (V&V checklist #4, #7) -----------------------------------

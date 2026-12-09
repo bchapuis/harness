@@ -1,16 +1,11 @@
-//! The workspace facet on the clustered `Quorum` tier (spec facets §5.1, entity §10).
-//!
-//! Exercises the cluster-only behavior: a file captured on one node's entity
-//! handle is readable from any node (E13), the workspace survives losing a
-//! minority of replicas (delta records ride the record quorum, E14), and
-//! **root-driven blob repair** (storage §10 `repair_facets`) re-replicates a
-//! checkpoint chunk to a replica that missed its write, restoring the
-//! durability margin.
+//! The workspace facet on the clustered `Quorum` tier (facets §5.1, entity §10):
+//! a file captured on one node reads back from any node (E13), survives the
+//! loss of a minority of replicas (E14), and root-driven repair (storage §10
+//! `repair_facets`) re-replicates a checkpoint chunk a replica missed.
 
 mod support;
 
-use actor_serialization::Codec;
-use std::marker::PhantomData;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,6 +15,7 @@ use actor_core::BoxError;
 use actor_core::Manifest;
 use actor_core::Message;
 use actor_core::NodeId;
+use actor_serialization::Codec;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
@@ -32,7 +28,6 @@ use entity::EntityCtx;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityRegistry;
-use entity::EntitySystem;
 use entity::NoEvent;
 use entity::facet::BlobId;
 use entity::facet::Ws;
@@ -46,18 +41,11 @@ const A: NodeId = NodeId::new(1);
 const B: NodeId = NodeId::new(2);
 const C: NodeId = NodeId::new(3);
 
-// --- An entity whose durable state is entirely its workspace directory ----------
+#[derive(Default)]
+struct Studio;
 
-struct Studio<S>(PhantomData<fn() -> S>);
-
-impl<S> Default for Studio<S> {
-    fn default() -> Self {
-        Studio(PhantomData)
-    }
-}
-
-impl<S: EntitySystem> Entity for Studio<S> {
-    type System = S;
+impl Entity for Studio {
+    type System = SimNode;
     type State = ();
     type Event = NoEvent;
     type Facets = (Ws,);
@@ -72,90 +60,64 @@ impl<S: EntitySystem> Entity for Studio<S> {
         r.accept::<Get>();
     }
 
-    fn on_activate(
-        &mut self,
-        ctx: &EntityCtx<Self>,
-    ) -> impl Future<Output = Result<(), BoxError>> + Send {
-        // Off the activation latency path: sweep chunks a prior activation
-        // orphaned and re-fan the live checkpoint chunks to the current
-        // replicas (storage §10 `repair_facets`), as the agent runtime does.
+    // Off the activation path, as the agent runtime does: sweep orphaned chunks
+    // and re-fan the live checkpoint chunks to the current replicas.
+    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
         let blobs = ctx.blobs();
-        let system = ctx.system().clone();
-        async move {
-            system.launch(Box::pin(async move {
-                blobs.gc(&std::collections::BTreeSet::new()).await;
-                blobs.repair_facets().await;
-            }));
-            Ok(())
-        }
+        ctx.system().launch(Box::pin(async move {
+            blobs.gc(&BTreeSet::new()).await;
+            blobs.repair_facets().await;
+        }));
+        Ok(())
     }
 }
 
-/// Write a file into the workspace directory and capture it (facets §5.1).
+/// Write a file into the workspace and capture it.
 #[derive(Clone, Serialize, Deserialize)]
-struct Put {
-    path: String,
-    content: Vec<u8>,
-}
+struct Put(String, Vec<u8>);
 impl Message for Put {
-    type Reply = Result<u64, WsError>;
+    type Reply = Result<(), WsError>;
     const MANIFEST: Manifest = Manifest::new("test.WsPut");
 }
-impl<S: EntitySystem> EntityHandler<Put> for Studio<S> {
+impl EntityHandler<Put> for Studio {
     async fn handle(
         &self,
         _state: &(),
-        msg: Put,
+        Put(path, bytes): Put,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<u64, WsError>) {
-        let dir = match ctx.ws().dir_path() {
-            Ok(dir) => dir,
-            Err(e) => return (vec![], Err(e)),
+    ) -> (Vec<NoEvent>, Result<(), WsError>) {
+        let write = || -> Result<(), WsError> {
+            let disk = ctx.ws().dir_path()?.join(path);
+            let io = |e: std::io::Error| WsError::Io(e.to_string());
+            std::fs::create_dir_all(disk.parent().expect("parent")).map_err(io)?;
+            std::fs::write(&disk, bytes).map_err(io)?;
+            ctx.ws().capture().map(drop)
         };
-        let disk = dir.join(&msg.path);
-        if let Some(parent) = disk.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            return (vec![], Err(WsError::Io(e.to_string())));
-        }
-        if let Err(e) = std::fs::write(&disk, &msg.content) {
-            return (vec![], Err(WsError::Io(e.to_string())));
-        }
-        match ctx.ws().capture() {
-            Ok(_) => (vec![], Ok(msg.content.len() as u64)),
-            Err(e) => (vec![], Err(e)),
-        }
+        (vec![], write())
     }
 }
 
-/// Read a file straight off the materialized directory: a pure read (§7).
+/// Read a file off the materialized directory: a pure read (§7).
 #[derive(Clone, Serialize, Deserialize)]
-struct Get {
-    path: String,
-}
+struct Get(String);
 impl Message for Get {
     type Reply = Result<Vec<u8>, WsError>;
     const MANIFEST: Manifest = Manifest::new("test.WsGet");
 }
-impl<S: EntitySystem> EntityHandler<Get> for Studio<S> {
+impl EntityHandler<Get> for Studio {
     async fn handle(
         &self,
         _state: &(),
         msg: Get,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<NoEvent>, Result<Vec<u8>, WsError>) {
-        let dir = match ctx.ws().dir_path() {
-            Ok(dir) => dir,
-            Err(e) => return (vec![], Err(e)),
-        };
-        let read = std::fs::read(dir.join(&msg.path)).map_err(|e| WsError::Io(e.to_string()));
+        let read = ctx
+            .ws()
+            .dir_path()
+            .and_then(|dir| std::fs::read(dir.join(msg.0)).map_err(|e| WsError::Io(e.to_string())));
         (vec![], read)
     }
 }
-
-// --- Cluster scaffolding (mirrors sql/kv clustered suites) --------------------
-
-type Studios = Entities<Studio<SimNode>>;
 
 fn config(scratch: &Path) -> EntityConfig {
     EntityConfig {
@@ -168,47 +130,44 @@ fn config(scratch: &Path) -> EntityConfig {
     }
 }
 
-fn cluster(sim: &Simulation, cfg: EntityConfig) -> (SimNetwork, Vec<SimNode>, Vec<Studios>) {
+fn cluster(
+    sim: &Simulation,
+    cfg: EntityConfig,
+) -> (SimNetwork, [SimNode; 3], Vec<Entities<Studio>>) {
     let net = SimNetwork::new(sim).with_leader(
         swim_config(),
         raft_config(vec![A, B, C]),
         DowningPolicy::Conservative,
     );
-    let systems = vec![net.join(A), net.join(B), net.join(C)];
+    let systems = [net.join(A), net.join(B), net.join(C)];
     sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let hosts: Vec<Studios> = systems
+    let hosts = systems
         .iter()
-        .map(|system| system.entities::<Studio<SimNode>>(cfg.clone()))
+        .map(|s| s.entities::<Studio>(cfg.clone()))
         .collect();
     sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
     (net, systems, hosts)
 }
 
-/// Whether node `node`'s on-disk store holds a blob named `id` (the file-store
-/// names a blob file by its content-hash hex). The store sits under the hosted entity
-/// type, then the node: one store per type, so its shard-keyed fence belongs to
-/// exactly one leader-election group (storage §4.2).
+/// Whether `node`'s store holds a file named for blob `id`. A store is per
+/// entity type, then per node (storage §4.2).
 fn blob_on_node(root: &Path, node: NodeId, id: BlobId) -> bool {
     fn walk(dir: &Path, name: &str) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if walk(&path, name) {
-                    return true;
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, name)
+                } else {
+                    path.file_name().and_then(|n| n.to_str()) == Some(name)
                 }
-            } else if path.file_name().and_then(|n| n.to_str()) == Some(name) {
-                return true;
-            }
-        }
-        false
+            })
     }
     walk(
-        &root
-            .join(Studio::<SimNode>::ENTITY_TYPE)
-            .join(node.to_string()),
+        &root.join(Studio::ENTITY_TYPE).join(node.to_string()),
         &id.to_string(),
     )
 }
@@ -217,174 +176,103 @@ fn blob_on_node(root: &Path, node: NodeId, id: BlobId) -> bool {
 fn a_file_round_trips_through_the_cluster_from_any_node() {
     let scratch = tempfile::tempdir().unwrap();
     let sim = Simulation::new(1);
-    let (_net, _systems, hosts) = cluster(&sim, config(scratch.path()));
-    let writer = hosts[0].clone();
-    let reader = hosts[2].clone();
-    let content = b"durable across the cluster".to_vec();
-
-    let (wrote, read) = drive(&sim, Duration::from_secs(8), {
-        let content = content.clone();
-        async move {
-            let wrote = writer
-                .entity("ws/42")
-                .ask(Put {
-                    path: "a/b.txt".into(),
-                    content: content.clone(),
-                })
-                .await
-                .unwrap();
-            // Read the same workspace from a different node: routes to the
-            // leader's materialization (E13).
-            let read = reader
-                .entity("ws/42")
-                .ask(Get {
-                    path: "a/b.txt".into(),
-                })
-                .await
-                .unwrap();
-            (wrote, read)
-        }
+    let (_net, _, hosts) = cluster(&sim, config(scratch.path()));
+    let (writer, reader) = (hosts[0].entity("ws/42"), hosts[2].entity("ws/42"));
+    let (wrote, read) = drive(&sim, Duration::from_secs(8), async move {
+        let wrote = writer
+            .ask(Put("a/b.txt".into(), b"durable".to_vec()))
+            .await
+            .unwrap();
+        let read = reader.ask(Get("a/b.txt".into())).await.unwrap();
+        (wrote, read)
     });
-    assert_eq!(wrote, Ok(content.len() as u64));
-    assert_eq!(read, Ok(content));
+    assert_eq!(wrote, Ok(()));
+    assert_eq!(read, Ok(b"durable".to_vec()));
 }
 
 #[test]
 fn the_workspace_survives_losing_a_minority_replica() {
     let scratch = tempfile::tempdir().unwrap();
     let sim = Simulation::new(2);
-    let (net, systems, hosts) = cluster(&sim, config(scratch.path()));
-    let content = b"survives a replica loss".to_vec();
-
-    drive(&sim, Duration::from_secs(8), {
-        let g = hosts[0].clone();
-        let content = content.clone();
-        async move {
-            g.entity("ws/7")
-                .ask(Put {
-                    path: "f".into(),
-                    content,
-                })
-                .await
-                .unwrap()
-                .unwrap();
-        }
+    let (net, _, hosts) = cluster(&sim, config(scratch.path()));
+    let g = hosts[0].entity("ws/7");
+    drive(&sim, Duration::from_secs(8), async move {
+        g.ask(Put("f".into(), b"survives".to_vec()))
+            .await
+            .unwrap()
+            .unwrap();
     });
 
-    // Crash one node; a quorum of the shard's replicas survives, holding the
-    // captured delta records.
-    net.crash(systems[2].node());
+    net.crash(C);
     sim.run_for(Duration::from_secs(2));
 
-    let read = drive(&sim, Duration::from_secs(8), {
-        let g = hosts[1].clone();
-        async move {
-            g.entity("ws/7")
-                .ask(Get { path: "f".into() })
-                .await
-                .unwrap()
-        }
+    let g = hosts[1].entity("ws/7");
+    let read = drive(&sim, Duration::from_secs(8), async move {
+        g.ask(Get("f".into())).await.unwrap()
     });
-    assert_eq!(read, Ok(content));
+    assert_eq!(read, Ok(b"survives".to_vec()));
 }
 
+/// A replica partitioned during a checkpoint misses its chunk; after the heal,
+/// the re-activation's repair re-fans the chunk to it.
 #[test]
 fn repair_re_replicates_a_chunk_a_partitioned_replica_missed() {
-    // A replica partitioned during a checkpoint misses the chunk blobs; after
-    // the partition heals, the entity's re-activation runs root-driven repair
-    // (storage §10 `repair_facets`), which re-fans the live checkpoint chunks to the current
-    // replicas, restoring the copy on the node that missed them.
     let sim = Simulation::new(3);
     let dir = tempfile::tempdir().unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let cfg = EntityConfig {
-        idle_after: Duration::from_secs(1), // hibernate when idle, to force a re-activation
-        snapshot_every: 1,                  // checkpoint (and put chunks) on every commit
+        idle_after: Duration::from_secs(1), // hibernate, to force a re-activation
+        snapshot_every: 1,                  // checkpoint on every commit
         entity_store: Some(FileEntityStore::factory(dir.path(), Codec::Json)),
         ..config(scratch.path())
     };
     let (net, systems, hosts) = cluster(&sim, cfg);
-
     let key = "ws/9";
     let content = b"a chunk one replica must catch up on".to_vec();
-    // A whole small file is one checkpoint chunk, so its id is its content id.
+    // A whole small file is one checkpoint chunk.
     let id = BlobId::of(&content);
 
-    // The entity activates on its shard leader; partition a NON-leader replica
-    // that is also NOT the caller node A (isolating the caller would hang its
-    // own asks), so the write still reaches a quorum (leader + the third node)
-    // while the victim misses it.
+    // Partition a replica that neither leads the shard nor is the caller A, so
+    // the write still reaches a quorum.
     let leader = hosts[0].leader(key).expect("the shard elected a leader");
-    let victim = [B, C]
-        .into_iter()
-        .find(|&n| n != leader)
-        .expect("a non-leader, non-caller");
-    net.partition(
-        &[victim],
-        &[A, B, C]
-            .iter()
-            .copied()
-            .filter(|&n| n != victim)
-            .collect::<Vec<_>>(),
-    );
-    sim.run_for(Duration::from_secs(3)); // SWIM marks the victim unreachable; groups settle
+    let victim = [B, C].into_iter().find(|&n| n != leader).expect("a victim");
+    let rest: Vec<NodeId> = [A, B, C].into_iter().filter(|&n| n != victim).collect();
+    net.partition(&[victim], &rest);
+    sim.run_for(Duration::from_secs(3));
 
-    // The write goes to the majority side and acks at W=2 there; retries absorb
-    // any routing churn the partition caused. The snapshot after the commit
-    // checkpoints the file into chunk blobs, also at W=2: the victim has none.
+    // Retries absorb the routing churn of the partition.
+    let (g, system) = (hosts[0].clone(), systems[0].clone());
     drive(&sim, Duration::from_secs(30), {
-        let g = hosts[0].clone();
-        let sys = systems[0].clone();
         let content = content.clone();
         async move {
             for _ in 0..30 {
-                let r = g
-                    .entity(key)
-                    .ask_timeout(
-                        Put {
-                            path: "data".into(),
-                            content: content.clone(),
-                        },
-                        Duration::from_secs(3),
-                    )
-                    .await;
-                if matches!(r, Ok(Ok(_))) {
+                let put = Put("data".into(), content.clone());
+                if let Ok(Ok(())) = g.entity(key).ask_timeout(put, Duration::from_secs(3)).await {
                     return;
                 }
-                sys.sleep(Duration::from_millis(500)).await;
+                system.sleep(Duration::from_millis(500)).await;
             }
             panic!("the write never reached the majority side");
         }
     });
-    sim.run_for(Duration::from_secs(3)); // let the checkpoint land on the majority
+    sim.run_for(Duration::from_secs(3)); // let the checkpoint land
     assert!(
         !blob_on_node(dir.path(), victim, id),
-        "the partitioned victim must have missed the checkpoint chunk",
+        "the victim missed the chunk"
     );
 
-    // Heal; the idle entity hibernates, and the next access re-activates it,
-    // whose on_activate repair re-fans the live chunk set (storage §10 `repair_facets`).
     net.heal();
     sim.run_for(Duration::from_secs(5));
-    let read = drive(&sim, Duration::from_secs(20), {
-        let g = hosts[0].clone();
-        async move {
-            g.entity(key)
-                .ask_timeout(
-                    Get {
-                        path: "data".into(),
-                    },
-                    Duration::from_secs(5),
-                )
-                .await
-                .unwrap()
-        }
+    let g = hosts[0].entity(key);
+    let read = drive(&sim, Duration::from_secs(20), async move {
+        g.ask_timeout(Get("data".into()), Duration::from_secs(5))
+            .await
+            .unwrap()
     });
     assert_eq!(read, Ok(content));
     sim.run_for(Duration::from_secs(10)); // let the background repair drain
-
     assert!(
         blob_on_node(dir.path(), victim, id),
-        "repair must re-replicate the live chunk to the healed replica (storage §10 `repair_facets`)",
+        "repair re-replicated the chunk"
     );
 }

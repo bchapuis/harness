@@ -1,13 +1,6 @@
-//! Durable alarms across a **real node failover** on the clustered `Quorum` tier
-//! (facets §5.5): an alarm fires with no caller present after the leader that armed
-//! it has crashed.
-//!
-//! The Local-tier tests (`alarm_index.rs`) prove each mechanism on its own: the
-//! index entity, the host registering as it arms, the driver re-activating an
-//! indexed entity. This test composes them under an actual shard-leader crash and
-//! observes the result through the *index* (a different entity, so reading it never
-//! re-activates the timer): a fired alarm consumes itself and the host clears its
-//! index entry, so the entry's disappearance means the entity fired callerlessly.
+//! Durable alarms on the clustered `Quorum` tier (facets §5.5): an alarm fires
+//! with no caller after the leader that armed it crashes, and after a split
+//! moves its entity. `alarm_index.rs` covers each mechanism alone.
 
 mod support;
 
@@ -16,6 +9,7 @@ use std::time::Duration;
 
 use actor_cluster::DowningPolicy;
 use actor_core::NodeId;
+use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
@@ -25,6 +19,7 @@ use actor_simulation::sweep_seeds;
 use actor_simulation::swim_config;
 use entity::Entities;
 use entity::EntityConfig;
+use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityName;
 use entity::cluster::AlarmIndex;
@@ -38,182 +33,39 @@ use support::timer::Arm;
 use support::timer::ReadFired;
 use support::timer::TIMER_TYPE;
 
-/// The `Timer` at this suite's tier.
 type Timer = support::timer::Timer<SimNode>;
+type Indexes = Vec<Entities<AlarmIndex<SimNode>>>;
 
 const A: NodeId = NodeId::new(1);
 const B: NodeId = NodeId::new(2);
 const C: NodeId = NodeId::new(3);
 
-const SHARDS: usize = 2;
-
-// --- Cluster harness (mirrors clustered_entities.rs) ----------------------------
-
-fn config() -> EntityConfig {
-    EntityConfig {
-        shards: SHARDS,
-        idle_after: Duration::from_secs(600),
-        snapshot_every: 8,
-        ..EntityConfig::default()
-    }
-}
-
-type Indexes = Vec<Entities<AlarmIndex<SimNode>>>;
-
-/// Bring up a 3-node leader cluster hosting the shared `AlarmIndex` and the `Timer`
-/// type wired to it (`EntityNode::alarm_index`) on every node.
-fn cluster(sim: &Simulation) -> (SimNetwork, Vec<Entities<Timer>>, Indexes) {
-    let net = SimNetwork::new(sim).with_leader(
-        swim_config(),
-        raft_config(vec![A, B, C]),
-        DowningPolicy::Conservative,
-    );
-    let systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let indexes: Vec<Entities<AlarmIndex<SimNode>>> = systems
-        .iter()
-        .map(|s| s.entities::<AlarmIndex<SimNode>>(config()))
-        .collect();
-    let timers: Vec<Entities<Timer>> = systems
-        .iter()
-        .zip(&indexes)
-        .map(|(s, idx)| {
-            s.entity_node()
-                .alarm_index(idx.clone())
-                .entities::<Timer>(config())
-        })
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
-    (net, timers, indexes)
-}
-
-/// The `AlarmIndex` entity holding `key`'s registration, on any node's handle.
-fn index_for(
-    indexes: &[Entities<AlarmIndex<SimNode>>],
-    node: usize,
-    timer_key: &str,
-) -> entity::EntityRef<AlarmIndex<SimNode>> {
-    let shard = shard_for(TIMER_TYPE, timer_key, SHARDS).index as usize;
-    indexes[node].entity(index_key(TIMER_TYPE, shard))
-}
-
-// --- The test -----------------------------------------------------------------
-
-#[test]
-fn alarm_fires_callerlessly_after_a_leader_crash() {
-    // Several seeds, with one generous post-crash window absorbing them all: which
-    // node leads the shard, which survivor wins the re-election, and how the
-    // deadline falls relative to the driver's sweep are all seed-dependent, and
-    // the callerless re-activation has to hold for every combination.
-    scenario_sweep("alarm-cluster/leader-crash", sweep_seeds(0..24), |seed| {
-        run_failover(seed);
-    });
-}
-
-fn run_failover(seed: u64) {
-    let sim = Simulation::new(seed);
-    let (net, timers, indexes) = cluster(&sim);
-    let key = "t/7";
-    let target = EntityName::new(TIMER_TYPE, key);
-
-    // Arm a far-future alarm through the entity's leader. Arming registers the
-    // deadline in the shard's index (a durable, quorum-replicated entity).
-    drive(&sim, Duration::from_secs(5), {
-        let g = timers[0].entity(key);
-        async move { g.ask(Arm { after_ms: 30_000 }).await.expect("arm commits") }
-    });
-
-    // The registration is visible in the index, and the entity has not fired.
-    let pending = drive(&sim, Duration::from_secs(3), {
-        let idx = index_for(&indexes, 1, key);
-        async move { idx.ask(AllPending).await.expect("index read") }
-    });
-    assert!(
-        pending.iter().any(|(n, _)| *n == target),
-        "arming registered the entity in its shard's index: {pending:?}",
-    );
-
-    // Crash the entity's shard leader before the deadline; a survivor re-elects.
-    let leader = timers[0].leader(key).expect("the shard elected a leader");
-    let survivor = [A, B, C]
-        .iter()
-        .position(|&n| n != leader)
-        .expect("a survivor");
-    net.crash(leader);
-
-    // Advance well past re-election AND past the 30s deadline, with NO caller ever
-    // touching the timer entity. Its only path back to life is the driver.
-    sim.run_for(Duration::from_secs(45));
-
-    // Proof, observed through the index (never re-activating the timer): the entry is
-    // gone, which only a fire-and-consume clears, so the entity fired callerlessly on
-    // the new leader.
-    let after = drive(&sim, Duration::from_secs(3), {
-        let idx = index_for(&indexes, survivor, key);
-        async move {
-            idx.ask(DueBefore { before: u64::MAX })
-                .await
-                .expect("index read")
-        }
-    });
-    assert!(
-        !after.contains(&target),
-        "the alarm fired and cleared its index entry with no caller after the crash: still {after:?}",
-    );
-
-    // Corroboration: a read (the first caller since the crash) sees the durable fire.
-    let fired = drive(&sim, Duration::from_secs(6), {
-        let g = timers[survivor].entity(key);
-        async move {
-            g.ask_timeout(ReadFired, Duration::from_secs(5))
-                .await
-                .expect("read")
-        }
-    });
-    assert_eq!(
-        fired, 1,
-        "the alarm fired exactly once, callerlessly, after failover"
-    );
-}
-
-// --- Alarm reconciliation across a shard split (storage §8, facets §5.5) ------------------
-
-#[test]
-fn an_alarm_fires_after_a_split_moves_its_entity() {
-    // §5.5 across storage §8: alarms armed on one shard's entities must still fire after
-    // a split moves roughly half of them to a fresh child, with no caller touching
-    // any timer. The child's driver picks a moved entity up from the child's index
-    // (it re-registered there on the split's re-activation), and the parent's
-    // driver must clear the stale entries it inherited rather than churn on them
-    // forever. A recorder observes the committed `ShardSplit`, so a green run
-    // cannot come from alarms firing trivially on shard 0.
-    use actor_core::EventSink;
-    use actor_simulation::Recorder;
-    use entity::EntityEvent;
-
-    let sim = Simulation::new(7);
+/// Three nodes, each hosting the `AlarmIndex` and the `Timer` wired to it.
+fn cluster(
+    sim: &Simulation,
+    shards: usize,
+) -> (SimNetwork, Vec<Entities<Timer>>, Indexes, Recorder) {
     let recorder = Recorder::new();
-    let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    let net = SimNetwork::new(&sim)
+    let net = SimNetwork::new(sim)
         .with_leader(
             swim_config(),
             raft_config(vec![A, B, C]),
             DowningPolicy::Conservative,
         )
-        .with_events(sink);
+        .with_events(Arc::new(recorder.clone()));
     let systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2));
+    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
     let cfg = EntityConfig {
-        shards: 1,
+        shards,
         idle_after: Duration::from_secs(600),
         snapshot_every: 8,
         ..EntityConfig::default()
     };
-    let indexes: Vec<Entities<AlarmIndex<SimNode>>> = systems
+    let indexes: Indexes = systems
         .iter()
         .map(|s| s.entities::<AlarmIndex<SimNode>>(cfg.clone()))
         .collect();
-    let timers: Vec<Entities<Timer>> = systems
+    let timers = systems
         .iter()
         .zip(&indexes)
         .map(|(s, idx)| {
@@ -222,21 +74,92 @@ fn an_alarm_fires_after_a_split_moves_its_entity() {
                 .entities::<Timer>(cfg.clone())
         })
         .collect();
-    sim.run_for(Duration::from_secs(3));
+    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
+    (net, timers, indexes, recorder)
+}
 
-    let keys: Vec<String> = (0..16).map(|i| format!("t/{i}")).collect();
+fn arm(sim: &Simulation, timers: &Entities<Timer>, key: &str) {
+    let g = timers.entity(key);
+    drive(sim, Duration::from_secs(5), async move {
+        g.ask(Arm { after_ms: 30_000 }).await.expect("arm commits")
+    });
+}
 
-    // Arm a far-future alarm on each entity (registers it in shard 0's index).
-    for key in &keys {
-        drive(&sim, Duration::from_secs(5), {
-            let g = timers[0].entity(key.clone());
-            async move { g.ask(Arm { after_ms: 30_000 }).await.expect("arm commits") }
+/// The committed fires, read within `timeout` under a `settle` window.
+fn fired(
+    sim: &Simulation,
+    timers: &Entities<Timer>,
+    key: &str,
+    (settle, timeout): (u64, u64),
+) -> u64 {
+    let g = timers.entity(key);
+    drive(sim, Duration::from_secs(settle), async move {
+        g.ask_timeout(ReadFired, Duration::from_secs(timeout))
+            .await
+            .expect("read")
+    })
+}
+
+/// Which survivor wins the re-election and where the deadline falls against
+/// the driver's sweep are seed-dependent; the fire must hold for each.
+#[test]
+fn alarm_fires_callerlessly_after_a_leader_crash() {
+    const SHARDS: usize = 2;
+    scenario_sweep("alarm-cluster/leader-crash", sweep_seeds(0..24), |seed| {
+        let sim = Simulation::new(seed);
+        let (net, timers, indexes, _) = cluster(&sim, SHARDS);
+        let key = "t/7";
+        let target = EntityName::new(TIMER_TYPE, key);
+        let index_on = |node: usize| {
+            let shard = shard_for(TIMER_TYPE, key, SHARDS).index as usize;
+            indexes[node].entity(index_key(TIMER_TYPE, shard))
+        };
+
+        arm(&sim, &timers[0], key);
+        let pending = drive(&sim, Duration::from_secs(3), {
+            let idx = index_on(1);
+            async move { idx.ask(AllPending).await.expect("index read") }
         });
+        assert!(pending.iter().any(|(n, _)| *n == target), "{pending:?}");
+
+        let leader = timers[0].leader(key).expect("the shard elected a leader");
+        let survivor = [A, B, C]
+            .iter()
+            .position(|&n| n != leader)
+            .expect("a survivor");
+        net.crash(leader);
+        // Past re-election and the 30s deadline, with no caller.
+        sim.run_for(Duration::from_secs(45));
+
+        // Read through the index, which never re-activates the timer: only a
+        // fire-and-consume clears the entry.
+        let after = drive(&sim, Duration::from_secs(3), {
+            let idx = index_on(survivor);
+            async move {
+                idx.ask(DueBefore { before: u64::MAX })
+                    .await
+                    .expect("index read")
+            }
+        });
+        assert!(!after.contains(&target), "still indexed: {after:?}");
+        assert_eq!(fired(&sim, &timers[survivor], key, (6, 5)), 1);
+    });
+}
+
+/// Storage §8: after a split moves about half the entities to a child, the
+/// child's driver fires them from its index, and the parent's clears the stale
+/// entries it inherited.
+#[test]
+fn an_alarm_fires_after_a_split_moves_its_entity() {
+    let sim = Simulation::new(7);
+    let (_net, timers, _, recorder) = cluster(&sim, 1);
+    let keys: Vec<String> = (0..16).map(|i| format!("t/{i}")).collect();
+    for key in &keys {
+        arm(&sim, &timers[0], key);
     }
 
-    // Split shard 0; wait for the committed `ShardSplit` on the stream.
     timers[0].split_shard(0);
-    let split = |recorder: &Recorder| {
+    let split = || {
         recorder.events().iter().any(|e| {
             matches!(
                 e.as_app::<EntityEvent>(),
@@ -244,36 +167,16 @@ fn an_alarm_fires_after_a_split_moves_its_entity() {
             )
         })
     };
-    let mut moved = false;
     for _ in 0..60 {
-        sim.run_for(Duration::from_millis(500));
-        if split(&recorder) {
-            moved = true;
+        if split() {
             break;
         }
+        sim.run_for(Duration::from_millis(500));
     }
-    assert!(
-        moved,
-        "the split committed and moved some entities off shard 0"
-    );
+    assert!(split(), "the split committed");
 
-    // Advance past the 30s deadline with no caller ever touching a timer: only
-    // the drivers (parent and child) can re-activate them.
     sim.run_for(Duration::from_secs(45));
-
-    // Every entity fired exactly once, callerlessly: whichever shard owns it now.
     for key in &keys {
-        let fired = drive(&sim, Duration::from_secs(8), {
-            let g = timers[1].entity(key.clone());
-            async move {
-                g.ask_timeout(ReadFired, Duration::from_secs(6))
-                    .await
-                    .expect("read")
-            }
-        });
-        assert_eq!(
-            fired, 1,
-            "{key}: alarm fired once callerlessly across the split"
-        );
+        assert_eq!(fired(&sim, &timers[1], key, (8, 6)), 1, "{key}");
     }
 }

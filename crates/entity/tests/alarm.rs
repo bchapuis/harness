@@ -1,22 +1,20 @@
-//! Durable-alarm tests under deterministic simulation (facets §5.5).
-//!
-//! Drives the [`Alarm`] facet and the [`on_alarm`](Entity::on_alarm) seam through
-//! the public API on the single-node `Local` tier: an armed deadline fires exactly
-//! once with no caller present, is consumed on fire, honours cancel and re-arm, and
-//! keeps its entity resident until it fires (no alarm index is wired here, so the
-//! hibernation veto is unconditional; `alarm_index.rs` covers hibernation under an
-//! acked registration).
+//! The durable alarm on the `Local` tier with no alarm index wired (facets
+//! §5.5): an armed deadline fires once with no caller, is consumed on fire,
+//! honours cancel and re-arm, and pins its entity resident until it fires.
+//! `alarm_index.rs` covers hibernation under an acked registration.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_core::EventSink;
+use actor_core::BoxError;
 use actor_core::LocalSystemBuilder;
 use actor_core::Manifest;
 use actor_core::Message;
+use actor_core::Spawner;
 use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
+use entity::Entities;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityCtx;
@@ -27,15 +25,8 @@ use entity::facet::Alarm;
 use serde::Deserialize;
 use serde::Serialize;
 
-// --- An entity whose only state is how many times its alarm has fired -----------
-
 #[derive(Default)]
 struct AlarmEntity;
-
-#[derive(Default, Serialize, Deserialize)]
-struct AlarmState {
-    fired: u64,
-}
 
 #[derive(Serialize, Deserialize)]
 enum AlarmEvent {
@@ -44,122 +35,68 @@ enum AlarmEvent {
 
 impl Entity for AlarmEntity {
     type System = SimSystem;
-    type State = AlarmState;
+    type State = u64;
     type Event = AlarmEvent;
     type Facets = (Alarm,);
     const ENTITY_TYPE: &'static str = "test.Alarm";
 
-    fn apply(state: &mut AlarmState, event: &AlarmEvent) {
-        match event {
-            AlarmEvent::Fired => state.fired += 1,
-        }
+    fn apply(fired: &mut u64, _event: &AlarmEvent) {
+        *fired += 1;
     }
 
-    fn register(r: &mut entity::EntityRegistry<Self>) {
-        r.accept::<Arm>();
-        r.accept::<Clear>();
-        r.accept::<ReadFired>();
-        r.accept::<ReadPending>();
-    }
-
-    // Fire once; return no re-arm, so the consume-on-fire cancel stands and the
-    // alarm does not repeat (spec facets §5.5).
-    async fn on_alarm(&self, _state: &AlarmState, _ctx: &EntityCtx<Self>) -> Vec<AlarmEvent> {
+    // No re-arm, so the consume-on-fire cancel stands.
+    async fn on_alarm(&self, _fired: &u64, _ctx: &EntityCtx<Self>) -> Vec<AlarmEvent> {
         vec![AlarmEvent::Fired]
     }
 
-    // Regression net: activation has no command stage armed, so this read must
-    // answer from the committed form rather than panic about command scope
-    // (facets §5.5).
-    fn on_activate(
-        &mut self,
-        ctx: &EntityCtx<Self>,
-    ) -> impl std::future::Future<Output = Result<(), actor_core::BoxError>> + Send {
+    // Activation has no command stage, so this read must answer from the
+    // committed form rather than panic about command scope.
+    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
         let _ = ctx.alarm().pending();
-        async { Ok(()) }
+        Ok(())
     }
 }
 
+/// Arm `Some(ms)` from now, or clear on `None`.
 #[derive(Clone, Serialize, Deserialize)]
-struct Arm {
-    after_ms: u64,
-}
-impl Message for Arm {
+struct Set(Option<u64>);
+impl Message for Set {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("test.Arm");
+    const MANIFEST: Manifest = Manifest::new("test.AlarmSet");
 }
-impl EntityHandler<Arm> for AlarmEntity {
-    async fn handle(
-        &self,
-        _state: &AlarmState,
-        msg: Arm,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<AlarmEvent>, ()) {
-        ctx.alarm().set_after(Duration::from_millis(msg.after_ms));
+impl EntityHandler<Set> for AlarmEntity {
+    async fn handle(&self, _fired: &u64, msg: Set, ctx: &EntityCtx<Self>) -> (Vec<AlarmEvent>, ()) {
+        match msg.0 {
+            Some(ms) => ctx.alarm().set_after(Duration::from_millis(ms)),
+            None => ctx.alarm().clear(),
+        }
         (vec![], ())
     }
 }
 
+/// How many fires committed, and whether a deadline is still pending.
 #[derive(Clone, Serialize, Deserialize)]
-struct Clear;
-impl Message for Clear {
-    type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("test.Clear");
+struct Status;
+impl Message for Status {
+    type Reply = (u64, bool);
+    const MANIFEST: Manifest = Manifest::new("test.AlarmStatus");
 }
-impl EntityHandler<Clear> for AlarmEntity {
+impl EntityHandler<Status> for AlarmEntity {
     async fn handle(
         &self,
-        _state: &AlarmState,
-        _msg: Clear,
+        fired: &u64,
+        _msg: Status,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<AlarmEvent>, ()) {
-        ctx.alarm().clear();
-        (vec![], ())
+    ) -> (Vec<AlarmEvent>, (u64, bool)) {
+        (vec![], (*fired, ctx.alarm().pending().is_some()))
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct ReadFired;
-impl Message for ReadFired {
-    type Reply = u64;
-    const MANIFEST: Manifest = Manifest::new("test.ReadFired");
-}
-impl EntityHandler<ReadFired> for AlarmEntity {
-    async fn handle(
-        &self,
-        state: &AlarmState,
-        _msg: ReadFired,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<AlarmEvent>, u64) {
-        (vec![], state.fired)
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ReadPending;
-impl Message for ReadPending {
-    type Reply = bool;
-    const MANIFEST: Manifest = Manifest::new("test.ReadPending");
-}
-impl EntityHandler<ReadPending> for AlarmEntity {
-    async fn handle(
-        &self,
-        _state: &AlarmState,
-        _msg: ReadPending,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<AlarmEvent>, bool) {
-        (vec![], ctx.alarm().pending().is_some())
-    }
-}
-
-// --- Test rig -----------------------------------------------------------------
-
-fn rig(seed: u64, idle_after: Duration) -> (Simulation, Recorder, entity::Entities<AlarmEntity>) {
+fn rig(seed: u64, idle_after: Duration) -> (Simulation, Recorder, Entities<AlarmEntity>) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
     let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(sink)
+        .events(Arc::new(recorder.clone()))
         .build();
     let entities = system.entities::<AlarmEntity>(EntityConfig {
         idle_after,
@@ -168,107 +105,45 @@ fn rig(seed: u64, idle_after: Duration) -> (Simulation, Recorder, entity::Entiti
     (sim, recorder, entities)
 }
 
-fn hibernated(recorder: &Recorder) -> bool {
-    recorder.events().iter().any(|e| {
-        matches!(
-            e.as_app::<EntityEvent>(),
-            Some(EntityEvent::Deactivated { .. })
-        )
-    })
-}
-
-fn activated(recorder: &Recorder) -> bool {
-    recorder.events().iter().any(|e| {
-        matches!(
-            e.as_app::<EntityEvent>(),
-            Some(EntityEvent::Activated { .. })
-        )
-    })
-}
-
-// --- Tests --------------------------------------------------------------------
-
+/// E21: each sequence, committed at t=0, ends with this many fires and nothing
+/// pending. A superseded timer is voided by the epoch guard.
 #[test]
-fn alarm_fires_once_past_due() {
-    // A generous idle window so the entity does not hibernate before the alarm,
-    // though the veto would prevent it anyway.
-    let (sim, _rec, entities) = rig(1, Duration::from_secs(10));
-    let g = entities.entity("a/0");
-    sim.block_on(async move {
-        g.ask(Arm { after_ms: 100 }).await.expect("arm commits");
-    });
-
-    // Advance virtual time past the deadline; the callerless timer delivers.
-    sim.run();
-
-    let g = entities.entity("a/0");
-    let (fired, pending) = sim.block_on(async move {
-        let fired = g.ask(ReadFired).await.expect("read");
-        let pending = g.ask(ReadPending).await.expect("read");
-        (fired, pending)
-    });
-    assert_eq!(
-        fired, 1,
-        "the alarm fires exactly once with no caller present"
-    );
-    assert!(!pending, "firing consumes the alarm (spec facets §5.5)");
+fn an_armed_alarm_fires_at_most_once() {
+    let cases: [(&[Option<u64>], u64); 3] = [
+        (&[Some(100)], 1),
+        (&[Some(100), None], 0),
+        (&[Some(100), Some(300)], 1),
+    ];
+    for (seed, (sets, fired)) in (1..).zip(cases) {
+        let (sim, _, entities) = rig(seed, Duration::from_secs(10));
+        let g = entities.entity("a/0");
+        sim.block_on(async move {
+            for set in sets {
+                g.ask(Set(*set)).await.expect("set commits");
+            }
+        });
+        sim.run();
+        let g = entities.entity("a/0");
+        let status = sim.block_on(async move { g.ask(Status).await.expect("read") });
+        assert_eq!(status, (fired, false), "{sets:?}");
+    }
 }
 
-#[test]
-fn cleared_alarm_does_not_fire() {
-    let (sim, _rec, entities) = rig(2, Duration::from_secs(10));
-    let g = entities.entity("a/0");
-    sim.block_on(async move {
-        g.ask(Arm { after_ms: 100 }).await.expect("arm");
-        g.ask(Clear).await.expect("clear"); // both commit at t=0, before the deadline
-    });
-
-    sim.run();
-
-    let g = entities.entity("a/0");
-    let fired = sim.block_on(async move { g.ask(ReadFired).await.expect("read") });
-    assert_eq!(fired, 0, "a cancelled alarm never fires");
-}
-
-#[test]
-fn re_arm_fires_latest_only() {
-    let (sim, _rec, entities) = rig(3, Duration::from_secs(10));
-    let g = entities.entity("a/0");
-    sim.block_on(async move {
-        g.ask(Arm { after_ms: 100 }).await.expect("arm");
-        g.ask(Arm { after_ms: 300 }).await.expect("re-arm"); // supersedes the 100ms timer
-    });
-
-    sim.run();
-
-    let g = entities.entity("a/0");
-    let fired = sim.block_on(async move { g.ask(ReadFired).await.expect("read") });
-    assert_eq!(
-        fired, 1,
-        "the superseded timer is ignored by the epoch guard; the alarm fires once",
-    );
-}
-
+/// With no index to wake it, a pending alarm vetoes idle hibernation.
 #[test]
 fn pending_alarm_vetoes_hibernation() {
-    use actor_core::Spawner;
-
-    // Aggressive idle window, far-future alarm, and NO alarm index wired: with
-    // nothing to wake it, the entity must stay resident so the in-activation timer
-    // survives to fire it (the unconditional half of the veto, spec facets §5.5). Drive
-    // with `launch` + `run_for`, not `block_on`: a vetoing entity never quiesces,
-    // so `block_on` would run to the deadline instead of stopping at the bound.
     let (sim, recorder, entities) = rig(4, Duration::from_millis(10));
+    // `run_for`, not `block_on`: a vetoing entity never quiesces.
     sim.spawner().launch(Box::pin(async move {
-        let _ = entities.entity("a/0").ask(Arm { after_ms: 10_000 }).await;
+        let _ = entities.entity("a/0").ask(Set(Some(10_000))).await;
     }));
-
-    // Bounded run well past many idle windows but before the 10s deadline.
     sim.run_for(Duration::from_secs(1));
-
-    assert!(activated(&recorder), "the entity activated");
-    assert!(
-        !hibernated(&recorder),
-        "a pending alarm must veto idle hibernation until it fires",
-    );
+    let seen = |pred: fn(&EntityEvent) -> bool| {
+        recorder
+            .events()
+            .iter()
+            .any(|e| e.as_app::<EntityEvent>().is_some_and(pred))
+    };
+    assert!(seen(|e| matches!(e, EntityEvent::Activated { .. })));
+    assert!(!seen(|e| matches!(e, EntityEvent::Deactivated { .. })));
 }
