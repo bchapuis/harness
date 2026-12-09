@@ -28,6 +28,7 @@ pub use membership::LeaderMode;
 pub use membership::MemberStatus;
 pub use membership::Membership;
 pub use membership::MembershipCommand;
+pub use membership::MembershipError;
 pub use membership::MembershipMode;
 pub use membership::Reachability;
 pub use membership::RegistryMode;

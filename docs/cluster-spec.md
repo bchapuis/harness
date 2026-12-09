@@ -27,7 +27,7 @@ A **clustered system** conforms by meeting the actor system's class (actor §1.2
 - **Control plane** (or **mode**): who holds the authoritative member set, how members learn it, and who is allowed to declare a member down. There are four: static, registry-based, leader-based, and gossip-based (§5.4).
 - **Down authority:** the role a mode allows to declare a member down. The **downing policy** is the rule it applies to an unreachable member: **conservative** never downs automatically; **timeout** downs a member unreachable for a configured time.
 - **Detector:** the failure detector that maintains each member's reachability (§6).
-- **Consensus group:** an independent Raft instance with its own log, leadership, and terms. **Voters** elect leaders and form quorums; **learners** replicate without voting. The **control group** carries membership in leader-based mode.
+- **Consensus group:** an independent Raft instance with its own log, leadership, and terms. **Voters** elect leaders and form quorums. A group's **committed stream** is its log as one node applies it: each committed entry in commit order, and each snapshot in the place of the entries it subsumes. The **control group** carries membership in leader-based mode.
 
 ## 3. Seams
 
@@ -105,21 +105,21 @@ Consensus beyond membership, a boundary, live in leader-based mode and inert in 
 
 | Operation | Takes | Yields |
 |---|---|---|
-| create group | a group id, voters, learners | nothing |
+| open group | a group id, voters | the group's committed stream |
 | reconfigure group | a group id, voters | nothing |
 | remove group | a group id | nothing |
 | propose | a group id, a command | nothing; the commit is observed on the committed stream |
-| subscribe | a group id | the group's committed stream |
 | leadership | a group id | whether this node leads it, its leader, its current term |
 | transfer leadership | a group id, a voter | whether the transfer started |
 | configured voters | nothing | the founding voter set |
 | current voters | nothing | the control group's current voter set |
 
 - Each group MUST provide election safety, log matching, and leader completeness. The control group is created by the cluster itself.
-- A group MUST deliver to each subscriber every entry committed after it subscribed, exactly once and in commit order, on one stream that also carries snapshot installs, so an install never reorders with later commands. There is no replay from an index: a subscriber that needs the whole log subscribes right after creating the group.
+- Opening a group starts it on this node from whatever its store holds and yields its committed stream from the start of its log: the snapshot the store held, if any, then every entry committed past it, exactly once and in commit order. A snapshot installed later arrives on the same stream, so an install never reorders with later commands. There is no replay from an index.
+- A group has one committed stream per opening. Opening a group again restarts it from its store and ends the earlier stream; removing it ends the stream; where no group can run, the stream ends at once.
 - A group's term never decreases on a node and has at most one leader, so a leader's term serves a layer above as a single-writer fencing token.
 - A proposal goes to the leader; a non-leader forwards it and never applies it. The proposer learns of the commit from the committed stream and bounds its own wait.
-- The configured voters are identical on every node and seed every new group. Learners replicate but never vote.
+- The configured voters are identical on every node and seed every new group.
 - Transferring leadership follows §5.4.3 item 8.
 
 ### 3.6 Authorization
@@ -177,7 +177,7 @@ Reachability is outside this merge: the detector orders suspicion and refutation
 
 ### 5.3 Joining and leaving
 
-A node starts as a founding member or a joiner. A joiner handshakes an existing member (a configured seed, or one learned from the registry); a leaver announces leaving and drains; a detector, where one runs, confirms a crash unreachable. Each transition that changes the member set needs the authority its mode names (§5.4.1 to §5.4.4). Announcing leaving decides nothing: it starts the drain and advises peers.
+A node starts as a founding member or a joiner. A joiner handshakes an existing member (a configured seed, or one learned from the registry); a leaver announces leaving and drains; a detector, where one runs, confirms a crash unreachable. Each transition that changes the member set needs the authority its mode names (§5.4.1 to §5.4.4). Announcing leaving decides nothing: it starts the drain and advises peers. A leave has spread, and the leaver can stop, once the leaver observes its own down. A leaver MUST bound that wait, since its mode's authority can be unavailable, and where no member finalizes a leave (static and registry-based modes) it MUST NOT wait beyond telling its peers.
 
 ### 5.4 Control-plane modes
 

@@ -541,7 +541,7 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
     .await;
 
     // Commit a transition, and stop B once it has applied it.
-    assert!(a.drain(C).await);
+    assert_eq!(a.drain(C).await, Ok(()));
     wait_until("B to see C draining", || {
         b.membership().status(C) == Some(MemberStatus::Draining)
     })
@@ -574,7 +574,7 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
     })
     .await;
     // A second try covers an election still settling, if B led before.
-    assert!(b.resume(C).await || b.resume(C).await);
+    assert!(b.resume(C).await.is_ok() || b.resume(C).await.is_ok());
     wait_until("every node to see C up", || {
         a.membership().status(C) == Some(MemberStatus::Up)
             && b.membership().status(C) == Some(MemberStatus::Up)

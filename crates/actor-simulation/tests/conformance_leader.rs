@@ -16,8 +16,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use actor_cluster::Committed;
 use actor_cluster::DowningPolicy;
+use actor_cluster::GroupId;
 use actor_cluster::MemberStatus;
+use actor_cluster::MembershipError;
+use actor_cluster::RaftConsensus;
 use actor_core::ActorRef;
 use actor_core::ActorSystem;
 use actor_core::CallError;
@@ -161,7 +165,7 @@ fn drain_and_resume_are_committed_entries_even_from_a_non_leader() {
     let drained = drive(&sim, Duration::from_secs(5), async move {
         proposer.drain(C).await
     });
-    assert!(drained, "the forwarded drain committed");
+    assert_eq!(drained, Ok(()), "the forwarded drain committed");
     for (who, sys) in [("A", &a), ("B", &b)] {
         assert_eq!(
             sys.membership().status(C),
@@ -175,7 +179,7 @@ fn drain_and_resume_are_committed_entries_even_from_a_non_leader() {
     let resumed = drive(&sim, Duration::from_secs(5), async move {
         proposer.resume(C).await
     });
-    assert!(resumed, "the forwarded resume committed");
+    assert_eq!(resumed, Ok(()), "the forwarded resume committed");
     assert_eq!(a.membership().status(C), Some(MemberStatus::Up));
     assert_eq!(c.membership().self_status(), MemberStatus::Up);
 }
@@ -203,7 +207,7 @@ fn the_cluster_elects_a_new_leader_when_the_leader_crashes() {
     let drained = drive(&sim, Duration::from_secs(5), async move {
         proposer.drain(target).await
     });
-    assert!(drained, "a drain committed under the old leader");
+    assert_eq!(drained, Ok(()), "a drain committed under the old leader");
 
     net.crash(old_leader);
     sim.run_for(Duration::from_secs(5)); // a new election among the survivors
@@ -225,7 +229,7 @@ fn the_cluster_elects_a_new_leader_when_the_leader_crashes() {
     let resumed = drive(&sim, Duration::from_secs(5), async move {
         proposer.resume(target).await
     });
-    assert!(resumed, "a transition commits after failover");
+    assert_eq!(resumed, Ok(()), "a transition commits after failover");
     assert_eq!(first.membership().status(target), Some(MemberStatus::Up));
 }
 
@@ -357,8 +361,9 @@ fn quorum_loss_pauses_the_control_plane_but_not_the_data_plane() {
     let drained = drive(&sim, Duration::from_secs(8), async move {
         proposer.drain(D).await
     });
-    assert!(
-        !drained,
+    assert_eq!(
+        drained,
+        Err(MembershipError::Unavailable),
         "no transition commits without a quorum (spec cluster §5.4.3 #5)"
     );
     assert_eq!(
@@ -407,7 +412,7 @@ fn a_committed_voter_change_takes_effect() {
     let added = drive(&sim, Duration::from_secs(5), async move {
         proposer.add_voter(D).await
     });
-    assert!(added, "the voter change committed on the leader");
+    assert_eq!(added, Ok(()), "the voter change committed on the leader");
     sim.run_for(Duration::from_secs(2)); // replicate the config to all, incl. D
 
     // Crash one original voter that is not the leader.
@@ -429,8 +434,9 @@ fn a_committed_voter_change_takes_effect() {
     let drained = drive(&sim, Duration::from_secs(8), async move {
         proposer.drain(target).await
     });
-    assert!(
+    assert_eq!(
         drained,
+        Ok(()),
         "the cluster still commits over the enlarged voter set: D is a real voter",
     );
 }
@@ -447,8 +453,14 @@ fn a_graceful_leave_is_committed_at_the_departing_nodes_request() {
     sim.run_for(Duration::from_secs(2));
     let _ = &c;
 
-    b.leave();
-    sim.run_for(Duration::from_secs(5)); // gossip the announcement; commit the finalization
+    // The leave returns once B has seen its own down: announced and committed.
+    let leaver = b.clone();
+    drive(
+        &sim,
+        Duration::from_secs(5),
+        async move { leaver.leave().await },
+    );
+    assert_eq!(b.membership().self_status(), MemberStatus::Down);
 
     assert!(a.membership().is_down(B), "the leave was finalized to down");
     assert!(
@@ -508,8 +520,9 @@ fn a_voter_removed_during_a_partition_commits_consistently() {
             l.remove_voter(victim).await
         })
     };
-    assert!(
+    assert_eq!(
         removed,
+        Ok(()),
         "the voter removal committed on the majority during the partition"
     );
 
@@ -523,8 +536,9 @@ fn a_voter_removed_during_a_partition_commits_consistently() {
             async move { l.drain(keep).await },
         )
     };
-    assert!(
+    assert_eq!(
         drained,
+        Ok(()),
         "the cluster commits over the reduced voter set (the removal took effect)"
     );
 
@@ -623,8 +637,9 @@ fn a_leader_that_cannot_send_is_deposed_when_it_hears_the_new_term() {
     let committed = drive(&sim, Duration::from_secs(10), async move {
         new_sys.drain(old_leader).await
     });
-    assert!(
+    assert_eq!(
         committed,
+        Ok(()),
         "the new leader commits a transition while the old leader is deposed"
     );
 
@@ -687,8 +702,9 @@ fn a_send_only_leader_is_a_zombie_that_stalls_the_control_plane() {
             l.drain(victim).await
         })
     };
-    assert!(
-        !stalled,
+    assert_eq!(
+        stalled,
+        Err(MembershipError::Unavailable),
         "the zombie leader cannot commit: the control plane is stalled, not progressing"
     );
     assert_ne!(
@@ -712,7 +728,11 @@ fn a_send_only_leader_is_a_zombie_that_stalls_the_control_plane() {
             l.drain(victim).await
         })
     };
-    assert!(recovered, "after heal the control plane commits again");
+    assert_eq!(
+        recovered,
+        Ok(()),
+        "after heal the control plane commits again"
+    );
 }
 
 // --- A frozen (paused) leader: GC-stall / VM-freeze (spec cluster §7, actor §13) ---------
@@ -784,8 +804,9 @@ fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
             new_sys.drain(old_leader).await
         })
     };
-    assert!(
+    assert_eq!(
         committed,
+        Ok(()),
         "the cluster commits through the new leader while the old one is frozen"
     );
 
@@ -822,4 +843,186 @@ fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
         term_after_election,
         "the woken leader forced no re-election: a clean step-down on rejoin (cluster §7)",
     );
+}
+
+// --- Operator commands answer what a caller can act on (spec cluster §5.4.3) -------------
+
+#[test]
+fn a_command_that_already_holds_succeeds_and_one_that_cannot_says_why() {
+    let sim = Simulation::new(31);
+    let net = leader_net(&sim, DowningPolicy::Conservative);
+    let a = net.join(A);
+    let b = net.join(B);
+    let c = net.join(C);
+    sim.run_for(Duration::from_secs(2));
+    let nodes = [&a, &b, &c];
+    let leader = elected_leader(&nodes).clone();
+    let followers: Vec<SimNode> = nodes
+        .iter()
+        .filter(|n| n.node() != leader.node())
+        .map(|n| (*n).clone())
+        .collect();
+    let (follower, victim) = (followers[0].clone(), followers[1].node());
+
+    // A node cordons itself through the log, and a repeat is already done.
+    let me = follower.node();
+    let node = follower.clone();
+    let cordon = drive(&sim, Duration::from_secs(5), async move {
+        (
+            node.drain(me).await,
+            node.drain(me).await,
+            node.resume(me).await,
+            node.resume(me).await,
+            node.drain(D).await,
+        )
+    });
+    assert_eq!(
+        cordon,
+        (
+            Ok(()),
+            Ok(()),
+            Ok(()),
+            Ok(()),
+            Err(MembershipError::UnknownNode)
+        ),
+        "D was never a member, so there is nothing to cordon",
+    );
+
+    // Only the leader changes voters; a follower names it. A voter set that
+    // already holds is not an error.
+    let (asked, leading) = (follower.clone(), leader.clone());
+    let voters = drive(&sim, Duration::from_secs(5), async move {
+        (
+            asked.add_voter(D).await,
+            leading.add_voter(B).await,
+            leading.remove_voter(D).await,
+        )
+    });
+    assert_eq!(
+        voters,
+        (
+            Err(MembershipError::NotLeader {
+                leader: Some(leader.node())
+            }),
+            Ok(()),
+            Ok(()),
+        ),
+    );
+
+    // Down is terminal: decommissioning twice is done, and nothing else lands.
+    let operator = leader.clone();
+    let downed = drive(&sim, Duration::from_secs(5), async move {
+        (
+            operator.decommission(victim).await,
+            operator.decommission(victim).await,
+            operator.drain(victim).await,
+            operator.admit(victim).await,
+        )
+    });
+    assert_eq!(
+        downed,
+        (
+            Ok(()),
+            Ok(()),
+            Err(MembershipError::NodeDown),
+            Err(MembershipError::NodeDown),
+        ),
+    );
+}
+
+// --- Leaving (spec cluster §5.3) --------------------------------------------------------
+
+#[test]
+fn a_leaving_leader_commits_its_own_departure() {
+    // The leader is the authority that finalizes a leave, its own included: it
+    // does not wait for a successor to be elected after it is gone.
+    let sim = Simulation::new(32);
+    let net = leader_net(&sim, DowningPolicy::Conservative);
+    let a = net.join(A);
+    let b = net.join(B);
+    let c = net.join(C);
+    sim.run_for(Duration::from_secs(2));
+    let nodes = [&a, &b, &c];
+    let leader = elected_leader(&nodes).clone();
+
+    let leaver = leader.clone();
+    drive(
+        &sim,
+        Duration::from_secs(1),
+        async move { leaver.leave().await },
+    );
+
+    assert_eq!(leader.membership().self_status(), MemberStatus::Down);
+    for peer in nodes.iter().filter(|n| n.node() != leader.node()) {
+        assert!(
+            peer.membership().stamp(leader.node()).unwrap_or(0) > 0,
+            "the departure is a committed, stamped entry",
+        );
+    }
+}
+
+#[test]
+fn a_leave_nobody_can_finalize_still_returns() {
+    // Without a quorum the leave cannot commit. The wait is the cluster's to
+    // bound, and the leaver stays leaving: it never declares its own down.
+    let sim = Simulation::new(33);
+    let net = leader_net(&sim, DowningPolicy::Conservative);
+    let a = net.join(A);
+    let _b = net.join(B);
+    let _c = net.join(C);
+    sim.run_for(Duration::from_secs(2));
+    net.crash(B);
+    net.crash(C);
+
+    let leaver = a.clone();
+    drive(
+        &sim,
+        Duration::from_secs(2),
+        async move { leaver.leave().await },
+    );
+    assert_eq!(a.membership().self_status(), MemberStatus::Leaving);
+}
+
+// --- Consensus groups (spec cluster §3.5) -----------------------------------------------
+
+/// What `stream` holds now, as text.
+fn commands(stream: &async_channel::Receiver<Committed>) -> Vec<String> {
+    std::iter::from_fn(|| stream.try_recv().ok())
+        .map(|observation| match observation {
+            Committed::Apply { command, .. } => String::from_utf8_lossy(&command).into_owned(),
+            Committed::Snapshot { index, .. } => format!("snapshot through {index}"),
+        })
+        .collect()
+}
+
+#[test]
+fn an_opened_group_streams_its_whole_log_in_order() {
+    let sim = Simulation::new(34);
+    let net = leader_net(&sim, DowningPolicy::Conservative);
+    let a = net.join(A);
+    let b = net.join(B);
+    let c = net.join(C);
+    let group = GroupId::application(7);
+    let open = |node: &SimNode| node.open_group(group, vec![A, B, C]);
+    let (on_a, on_b, on_c) = (open(&a), open(&b), open(&c));
+    sim.run_for(Duration::from_secs(2));
+
+    let proposer = a.clone();
+    drive(&sim, Duration::from_secs(2), async move {
+        proposer.propose_to(group, b"one".to_vec()).await;
+        proposer.propose_to(group, b"two".to_vec()).await;
+    });
+    for stream in [&on_a, &on_b, &on_c] {
+        assert_eq!(commands(stream), ["one", "two"]);
+    }
+
+    // Opening it again restarts it from its store: the earlier stream ends,
+    // and the new one starts over at the first entry.
+    let reopened = open(&b);
+    sim.run_for(Duration::from_secs(3));
+    assert!(on_b.is_closed(), "one stream per opening");
+    assert_eq!(commands(&reopened), ["one", "two"]);
+
+    c.remove_group(group);
+    assert!(on_c.is_closed(), "a removed group's stream ends");
 }

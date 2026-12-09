@@ -233,18 +233,28 @@ impl MultiRaft {
         self.groups.lock().expect("raft groups poisoned")
     }
 
-    /// Create or replace `group`, reloading its store. The first arm of the
-    /// election timer draws no entropy, so the draw order does not depend on
-    /// how many groups exist.
+    /// Create or replace `group`, reloading its store. Returns it with the
+    /// snapshot it reloaded: the engine never re-emits applied state, so whoever
+    /// follows the group's commits needs the compacted prefix from here. The
+    /// first arm of the election timer draws no entropy, so the draw order does
+    /// not depend on how many groups exist.
     pub(crate) fn create_group(
         &self,
         group: GroupId,
         voters: Vec<NodeId>,
         learners: Vec<NodeId>,
         now: Instant,
-    ) -> Arc<RaftGroup> {
+    ) -> (Arc<RaftGroup>, Option<Committed>) {
         let storage = (self.storage)(group, self.node);
         let persisted = storage.load();
+        let reloaded = persisted
+            .snapshot
+            .clone()
+            .filter(|_| persisted.snapshot_index > 0)
+            .map(|snapshot| Committed::Snapshot {
+                index: persisted.snapshot_index,
+                snapshot,
+            });
         let (voters, learners) = normalize(voters, learners);
         let pristine =
             persisted.term == 0 && persisted.log.is_empty() && persisted.snapshot_index == 0;
@@ -285,7 +295,7 @@ impl MultiRaft {
             state: Mutex::new(state),
         });
         self.groups().insert(group, Arc::clone(&raft));
-        raft
+        (raft, reloaded)
     }
 
     pub(crate) fn group(&self, group: GroupId) -> Option<Arc<RaftGroup>> {
@@ -353,7 +363,7 @@ enum Role {
     Leader,
 }
 
-/// What a group hands its subscribers, in commit order.
+/// One item of a group's committed stream, in commit order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Committed {
     /// The command committed at this 1-based index.
@@ -516,20 +526,6 @@ impl RaftGroup {
     /// This node itself when leading, else the sender of the last accepted append.
     pub(crate) fn leader_hint(&self) -> Option<NodeId> {
         self.lock().leader
-    }
-
-    /// The snapshot this group reloaded, for a new subscriber: the engine never
-    /// re-emits applied state, so without it the subscriber would miss the
-    /// compacted prefix.
-    pub(crate) fn snapshot_observation(&self) -> Option<Committed> {
-        let state = self.lock();
-        if state.snapshot_index == 0 {
-            return None;
-        }
-        state.snapshot.clone().map(|snapshot| Committed::Snapshot {
-            index: state.snapshot_index,
-            snapshot,
-        })
     }
 
     /// Persist term and vote. The caller MUST NOT announce them on `Failed`.
@@ -1204,12 +1200,9 @@ mod tests {
         config.election_timeout = timeout;
         config.heartbeat_interval = timeout / 4;
         config.storage = Arc::new(move |_, _| Arc::clone(&wal));
-        MultiRaft::new(node, &config).create_group(
-            group,
-            voters.to_vec(),
-            learners.to_vec(),
-            Instant::ZERO,
-        )
+        MultiRaft::new(node, &config)
+            .create_group(group, voters.to_vec(), learners.to_vec(), Instant::ZERO)
+            .0
     }
 
     fn broken_on(voters: &[NodeId]) -> (Arc<RaftGroup>, Arc<BreakingWAL>) {
@@ -1458,6 +1451,30 @@ mod tests {
         net.propose(G, &["missed"]);
         net.round();
         assert!(!leader.transfer_leadership(lagging).0, "a lagging voter");
+    }
+
+    /// A group opened over a compacted store hands back the snapshot: its
+    /// commits resume past it, so a new follower of them needs the prefix.
+    #[test]
+    fn a_group_created_over_a_snapshot_returns_it() {
+        let wal = Arc::new(InMemoryRaftWAL::new());
+        let mut config = RaftConfig::new(Vec::new());
+        let store = Arc::clone(&wal);
+        config.storage = Arc::new(move |_, _| Arc::clone(&store) as Arc<dyn RaftWAL>);
+        let engine = MultiRaft::new(N1, &config);
+
+        let (_, pristine) = engine.create_group(G, vec![N1], Vec::new(), Instant::ZERO);
+        assert_eq!(pristine, None);
+
+        assert!(wal.save_snapshot(3, 1, b"state").persisted());
+        let (_, reloaded) = engine.create_group(G, vec![N1], Vec::new(), Instant::ZERO);
+        assert_eq!(
+            reloaded,
+            Some(Committed::Snapshot {
+                index: 3,
+                snapshot: b"state".to_vec(),
+            }),
+        );
     }
 
     #[test]

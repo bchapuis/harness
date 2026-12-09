@@ -32,6 +32,7 @@ use actor_simulation::Simulation;
 use actor_simulation::swim_config;
 use serde::Deserialize;
 use serde::Serialize;
+use support::drive;
 
 const A: NodeId = NodeId::new(1);
 const B: NodeId = NodeId::new(2);
@@ -207,8 +208,12 @@ fn the_coordinator_role_falls_over_when_the_coordinator_leaves() {
     assert_eq!(c.leader(), Some(A), "every node agrees on the coordinator");
 
     // The coordinator leaves gracefully; the role passes to the next-lowest id.
-    a.leave();
-    sim.run_for(Duration::from_secs(2));
+    let leaver = a.clone();
+    drive(
+        &sim,
+        Duration::from_secs(2),
+        async move { leaver.leave().await },
+    );
 
     assert_eq!(
         b.leader(),
