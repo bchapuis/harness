@@ -29,7 +29,6 @@ pub use agent::TurnId;
 pub use agent::Usage;
 
 /// The routes (edge §8.1), as the router matches them.
-pub const SESSIONS: &str = "/v1/sessions";
 pub const PROMPT: &str = "/v1/{kind}/{session}/prompt";
 pub const RECORDS: &str = "/v1/{kind}/{session}/records";
 pub const STREAM: &str = "/v1/{kind}/{session}/stream";
@@ -44,13 +43,8 @@ pub mod target {
     use super::KindId;
     use super::PROMPT;
     use super::RECORDS;
-    use super::SESSIONS;
     use super::Seq;
     use super::TurnId;
-
-    pub fn sessions(kind: &KindId) -> String {
-        format!("{SESSIONS}?kind={}", encode(kind.as_str()))
-    }
 
     pub fn prompt(kind: &KindId, session: &str, from: Seq) -> String {
         format!("{}?from={}", path(PROMPT, kind, session), from.value())
@@ -133,19 +127,6 @@ pub struct Outcome {
 pub struct Records {
     pub base: Seq,
     pub records: Vec<(Seq, Record)>,
-}
-
-/// A principal's root sessions of one kind (edge §7).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Sessions {
-    pub sessions: Vec<SessionEntry>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SessionEntry {
-    pub label: String,
-    /// The client session id.
-    pub session: String,
 }
 
 /// The envelope every failure answers with (edge §3.1).
@@ -615,16 +596,6 @@ mod tests {
             serde_json::to_string(&page).unwrap(),
             r#"{"base":3,"records":[[4,{"at_nanos":7,"body":"WorkspaceReset"}]]}"#
         );
-        let sessions = Sessions {
-            sessions: vec![SessionEntry {
-                label: "Demo".into(),
-                session: "demo".into(),
-            }],
-        };
-        assert_eq!(
-            serde_json::to_string(&sessions).unwrap(),
-            r#"{"sessions":[{"label":"Demo","session":"demo"}]}"#
-        );
         let envelope = Envelope {
             error: Failure {
                 code: "timeout".into(),
@@ -688,7 +659,10 @@ mod tests {
     #[test]
     fn a_target_fills_its_route_percent_encoded() {
         let kind = KindId::new("assist ant");
-        assert_eq!(target::sessions(&kind), "/v1/sessions?kind=assist%20ant");
+        assert_eq!(
+            target::prompt(&kind, "demo", Seq::ZERO),
+            "/v1/assist%20ant/demo/prompt?from=0"
+        );
         let kind = KindId::new("assistant");
         assert_eq!(
             target::records(&kind, "de mo/é", Seq::ZERO),

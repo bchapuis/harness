@@ -1,6 +1,6 @@
 [package]
 name = "agent-tui"
-description = "A terminal client of an agent-gateway: list a tenant's sessions, open one, send a turn, watch its records stream, and cancel"
+description = "A terminal client of an agent-gateway: open a session, send a turn, watch its records stream, and cancel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

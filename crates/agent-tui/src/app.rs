@@ -17,9 +17,7 @@ const PAGE: usize = 10;
 
 /// What a gateway call reports back.
 pub enum Update {
-    Sessions(Vec<String>),
     Loaded {
-        session: String,
         base: Seq,
         records: Vec<(Seq, Record)>,
     },
@@ -32,10 +30,8 @@ pub enum Update {
 pub struct App {
     gateway: Gateway,
     updates: Sender<Update>,
-    /// The open session. It is always in `sessions`: the gateway lists a
-    /// session only once its first prompt has recorded it (edge §7).
+    /// The session this client opened. Its first prompt creates it.
     pub session: String,
-    pub sessions: Vec<String>,
     pub input: String,
     /// The open session's records after `base`, in order.
     pub records: Vec<(Seq, Record)>,
@@ -50,23 +46,21 @@ pub struct App {
 }
 
 impl App {
-    /// Open `session` and list the principal's sessions.
+    /// Open `session`.
     pub fn new(gateway: Gateway, updates: Sender<Update>, session: String) -> App {
-        let mut app = App {
+        let app = App {
+            status: format!("loading {session}…"),
             gateway,
             updates,
-            session: session.clone(),
-            sessions: vec![session.clone()],
+            session,
             input: String::new(),
             records: Vec::new(),
             base: Seq::ZERO,
             running: None,
             turns: 0,
-            status: String::new(),
             scroll_back: 0,
         };
-        app.list();
-        app.open(session);
+        app.load();
         app
     }
 
@@ -76,8 +70,6 @@ impl App {
             KeyCode::Backspace => drop(self.input.pop()),
             KeyCode::Enter => self.submit(),
             KeyCode::Esc => self.cancel(),
-            KeyCode::Up => self.step(-1),
-            KeyCode::Down => self.step(1),
             KeyCode::PageUp => self.scroll_back += PAGE,
             KeyCode::PageDown => self.scroll_back = self.scroll_back.saturating_sub(PAGE),
             _ => {}
@@ -86,22 +78,11 @@ impl App {
 
     pub fn apply(&mut self, update: Update) {
         match update {
-            Update::Sessions(sessions) => {
-                self.sessions = sessions;
-                if !self.sessions.contains(&self.session) {
-                    self.sessions.insert(0, self.session.clone());
-                }
-            }
-            // A load for a session since left is stale. One that lands during
-            // a run would overwrite what the run has streamed, and is not
-            // needed: a run submitted before its session loaded streams the
-            // session from the start.
-            Update::Loaded {
-                session,
-                base,
-                records,
-            } => {
-                if session == self.session && self.running.is_none() {
+            // A load that lands during a run would overwrite what the run has
+            // streamed, and is not needed: a run submitted before its session
+            // loaded streams the session from the start.
+            Update::Loaded { base, records } => {
+                if self.running.is_none() {
                     (self.base, self.records) = (base, records);
                     self.status.clear();
                 }
@@ -119,51 +100,21 @@ impl App {
                     Ok(Err(e)) => e.to_string(),
                     Err(e) => format!("error: {e}"),
                 };
-                self.list();
             }
             Update::Status(status) => self.status = status,
         }
     }
 
-    fn list(&self) {
+    /// Read the session's first page of records.
+    fn load(&self) {
         let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
-        tokio::spawn(async move {
-            let _ = updates.send(match gateway.sessions().await {
-                Ok(sessions) => Update::Sessions(sessions),
-                Err(e) => Update::Status(format!("sessions: {e}")),
-            });
-        });
-    }
-
-    fn open(&mut self, session: String) {
-        self.session = session.clone();
-        self.records.clear();
-        self.base = Seq::ZERO;
-        self.scroll_back = 0;
-        self.status = format!("loading {session}…");
-        let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
+        let session = self.session.clone();
         tokio::spawn(async move {
             let _ = updates.send(match gateway.records(&session).await {
-                Ok((base, records)) => Update::Loaded {
-                    session,
-                    base,
-                    records,
-                },
+                Ok((base, records)) => Update::Loaded { base, records },
                 Err(e) => Update::Status(format!("load {session}: {e}")),
             });
         });
-    }
-
-    /// Open the session `delta` places down the list, wrapping around. Not
-    /// during a run: its stream feeds the open transcript.
-    fn step(&mut self, delta: isize) {
-        if self.running.is_some() {
-            return;
-        }
-        let len = self.sessions.len() as isize;
-        let at = self.sessions.iter().position(|s| *s == self.session);
-        let next = (at.unwrap_or(0) as isize + delta).rem_euclid(len);
-        self.open(self.sessions[next as usize].clone());
     }
 
     fn submit(&mut self) {
@@ -233,27 +184,18 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_open_session_is_listed_and_only_its_load_lands() {
+    async fn the_session_opens_and_its_load_lands() {
         let (mut app, _calls) = offline();
-        assert_eq!(app.sessions, ["demo"]);
-        app.apply(Update::Sessions(vec!["notes".into(), "plans".into()]));
-        assert_eq!(app.sessions, ["demo", "notes", "plans"]);
-
-        app.key(KeyCode::Up);
-        assert_eq!(app.session, "plans", "the list wraps around");
-        app.key(KeyCode::Down);
-        app.key(KeyCode::Down);
-        assert_eq!(app.session, "notes");
-
-        let load = |session: &str, seq| Update::Loaded {
-            session: session.to_string(),
-            base: Seq::new(seq - 1),
-            records: vec![record(seq, "WorkspaceReset".into())],
-        };
-        app.apply(load("plans", 9));
-        assert!(app.records.is_empty(), "a load for a session since left");
-        app.apply(load("notes", 4));
+        assert_eq!(
+            (app.session.as_str(), app.status.as_str()),
+            ("demo", "loading demo…")
+        );
+        app.apply(Update::Loaded {
+            base: Seq::new(3),
+            records: vec![record(4, "WorkspaceReset".into())],
+        });
         assert_eq!((app.base, seqs(&app)), (Seq::new(3), vec![4]));
+        assert_eq!(app.status, "");
     }
 
     #[tokio::test]
@@ -269,7 +211,6 @@ pub mod tests {
         assert_eq!(app.input, "");
 
         app.apply(Update::Loaded {
-            session: "demo".to_string(),
             base: Seq::ZERO,
             records: vec![record(1, "WorkspaceReset".into())],
         });
@@ -288,11 +229,9 @@ pub mod tests {
         )])));
         assert_eq!((app.base, seqs(&app)), (Seq::new(5), vec![6]));
 
-        app.key(KeyCode::Down);
         app.key(KeyCode::Char('x'));
         app.key(KeyCode::Enter);
-        assert_eq!(app.session, "demo", "no other session opens during a run");
-        assert_eq!(app.running.as_ref(), Some(&first), "nor a second run");
+        assert_eq!(app.running.as_ref(), Some(&first), "no second run");
         app.key(KeyCode::Esc);
         assert_eq!(app.status, format!("cancelling {first}…"));
 

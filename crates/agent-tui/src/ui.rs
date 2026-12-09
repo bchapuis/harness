@@ -1,5 +1,5 @@
-//! The screen: the sessions beside the open one's transcript, the prompt
-//! under it, and a status line.
+//! The screen: the session's transcript, the prompt under it, and a status
+//! line.
 
 use agent_gateway::wire::Record;
 use agent_gateway::wire::RecordBody;
@@ -8,13 +8,11 @@ use ratatui::Frame;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::widgets::Block;
-use ratatui::widgets::List;
-use ratatui::widgets::ListState;
 use ratatui::widgets::Paragraph;
 
 use crate::app::App;
 
-const KEYS: &str = "Enter send · Esc cancel · ↑/↓ session · PgUp/PgDn scroll · Ctrl-C quit";
+const KEYS: &str = "Enter send · Esc cancel · PgUp/PgDn scroll · Ctrl-C quit";
 
 /// The longest a tool's input or result runs in the transcript, in characters.
 const TOOL_TEXT: usize = 160;
@@ -23,20 +21,8 @@ const TOOL_TEXT: usize = 160;
 pub fn render(frame: &mut Frame, app: &mut App) {
     let [body, status] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(frame.area());
-    let [sessions, session] =
-        Layout::horizontal([Constraint::Length(26), Constraint::Min(20)]).areas(body);
     let [transcript, prompt] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).areas(session);
-
-    let open = app.sessions.iter().position(|s| *s == app.session);
-    let list = List::new(app.sessions.iter().map(String::as_str))
-        .block(Block::bordered().title("sessions"))
-        .highlight_symbol("> ");
-    frame.render_stateful_widget(
-        list,
-        sessions,
-        &mut ListState::default().with_selected(open),
-    );
+        Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).areas(body);
 
     let mut text = String::new();
     if app.base > Seq::ZERO {
@@ -189,11 +175,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn draws_the_sessions_the_transcript_tail_and_the_prompt() {
+    async fn draws_the_transcript_tail_and_the_prompt() {
         let (mut app, _calls) = offline();
-        app.apply(Update::Sessions(vec!["notes".to_string()]));
         app.apply(Update::Loaded {
-            session: "demo".to_string(),
             base: Seq::new(1),
             records: vec![
                 record(
@@ -230,20 +214,20 @@ mod tests {
 
         let rows = screen(&mut app, 70, 14);
         let expected = [
-            "┌sessions────────────────┐┌demo──────────────────────────────────────┐",
-            "│> demo                  ││— the records up to seq-1 were compacted  │",
-            "│  notes                 ││away                                      │",
-            "│                        ││                                          │",
-            "│                        ││you ▸ list the files                      │",
-            "│                        ││assistant ▸ Looking.                      │",
-            "│                        ││  ⚙ list_dir {\"path\":\".\"}                 │",
-            "│                        ││    ✓ a.txt b.txt                         │",
-            "│                        ││— run ended: 15 tokens                    │",
-            "│                        │└──────────────────────────────────────────┘",
-            "│                        │┌prompt────────────────────────────────────┐",
-            "│                        ││next                                      │",
-            "└────────────────────────┘└──────────────────────────────────────────┘",
-            " done: 15 tokens · Enter send · Esc cancel · ↑/↓ session · PgUp/PgDn s",
+            "┌demo────────────────────────────────────────────────────────────────┐",
+            "│— the records up to seq-1 were compacted away                       │",
+            "│                                                                    │",
+            "│you ▸ list the files                                                │",
+            "│assistant ▸ Looking.                                                │",
+            "│  ⚙ list_dir {\"path\":\".\"}                                           │",
+            "│    ✓ a.txt b.txt                                                   │",
+            "│— run ended: 15 tokens                                              │",
+            "│                                                                    │",
+            "└────────────────────────────────────────────────────────────────────┘",
+            "┌prompt──────────────────────────────────────────────────────────────┐",
+            "│next                                                                │",
+            "└────────────────────────────────────────────────────────────────────┘",
+            " done: 15 tokens · Enter send · Esc cancel · PgUp/PgDn scroll · Ctrl-C",
         ];
         assert_eq!(rows, expected, "\n{}", rows.join("\n"));
 
@@ -253,7 +237,7 @@ mod tests {
         assert!(rows[2].contains("✓ a.txt b.txt") && rows[3].contains("run ended"));
         app.scroll_back = 1000;
         let rows = screen(&mut app, 70, 9);
-        assert_eq!(app.scroll_back, 5);
-        assert!(rows[0].contains("demo · ↑5") && rows[1].contains("the records up to seq-1"));
+        assert_eq!(app.scroll_back, 4);
+        assert!(rows[0].contains("demo · ↑4") && rows[1].contains("the records up to seq-1"));
     }
 }

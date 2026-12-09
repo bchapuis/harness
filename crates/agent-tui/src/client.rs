@@ -1,4 +1,4 @@
-//! The four calls the client makes on the gateway's HTTP/SSE surface
+//! The three calls the client makes on the gateway's HTTP/SSE surface
 //! (edge §8.1), as one principal and for one agent kind. The requests and
 //! the replies are the gateway's own declarations, [`agent_gateway::wire`].
 
@@ -41,14 +41,6 @@ impl Gateway {
             authorization: format!("Bearer {token}"),
             kind: KindId::new(kind),
         })
-    }
-
-    /// The principal's sessions.
-    pub async fn sessions(&self) -> Result<Vec<String>, String> {
-        let target = wire::target::sessions(&self.kind);
-        let reply = self.call("GET", &target).await?;
-        let reply: wire::Sessions = serde_json::from_slice(&reply).map_err(undecodable)?;
-        Ok(reply.sessions.into_iter().map(|e| e.session).collect())
     }
 
     /// The first page of a session's records, and its compaction base: the
@@ -189,27 +181,13 @@ mod tests {
     const AUTH: &str = "authorization: Bearer alice\r\ncontent-type: application/json\r\n";
 
     #[tokio::test]
-    async fn lists_reads_and_cancels_with_the_edges_requests() {
-        let (url, served) = serve(&[&json_reply(
-            "200 OK",
-            r#"{"sessions":[{"label":"demo","session":"demo"},{"label":"n","session":"notes"}]}"#,
-        )])
-        .await;
-        let gateway = Gateway::new(&url, "alice", "assist ant").unwrap();
-        assert_eq!(gateway.sessions().await.unwrap(), ["demo", "notes"]);
-        assert_eq!(
-            served.await.unwrap(),
-            format!(
-                "GET /v1/sessions?kind=assist%20ant HTTP/1.1\r\n{HEAD}content-length: 0\r\n{AUTH}\r\n"
-            )
-        );
-
+    async fn reads_and_cancels_with_the_edges_requests() {
         let (url, served) = serve(&[&json_reply(
             "200 OK",
             r#"{"base":3,"records":[[4,{"at_nanos":7,"body":"WorkspaceReset"}]]}"#,
         )])
         .await;
-        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        let gateway = Gateway::new(&url, "alice", "assist ant").unwrap();
         let (base, records) = gateway.records("de mo/é").await.unwrap();
         assert_eq!(
             (base, records.len(), records[0].0),
@@ -218,7 +196,7 @@ mod tests {
         assert_eq!(
             served.await.unwrap(),
             format!(
-                "GET /v1/assistant/de%20mo/%C3%A9/records?from=0 HTTP/1.1\r\n{HEAD}content-length: 0\r\n{AUTH}\r\n"
+                "GET /v1/assist%20ant/de%20mo/%C3%A9/records?from=0 HTTP/1.1\r\n{HEAD}content-length: 0\r\n{AUTH}\r\n"
             )
         );
 
@@ -238,7 +216,7 @@ mod tests {
         )])
         .await;
         let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
-        let refused = gateway.sessions().await.unwrap_err();
+        let refused = gateway.records("demo").await.unwrap_err();
         assert!(refused.starts_with("gateway returned 401: "), "{refused}");
     }
 
