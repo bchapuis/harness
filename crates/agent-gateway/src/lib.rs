@@ -1,11 +1,11 @@
 //! The HTTP/SSE edge of an agent cluster, specified by `docs/edge-spec.md`.
 //!
 //! On a system that has joined the cluster transport as a client, [`connect`]
-//! resolves the kinds and the tenancy directory through discovery, and
-//! [`router`] serves the routes of edge §8.1 over them. Every session route
-//! verifies the bearer token, scopes the session id under its principal
-//! ([`auth`]), and calls the session's entity directly through the agent's
-//! client view (agent §3.4); a stream follows one turn there. The gateway
+//! resolves the kinds through discovery, and [`router`] serves the routes of
+//! edge §8.1 over them. Every session route verifies the bearer token, scopes
+//! the session id under its principal ([`auth`]), and calls the session's
+//! entity directly through the agent's client view (agent §3.4); a stream
+//! follows one turn there. The gateway
 //! hosts no entity and holds no durable state. What it puts on the wire is
 //! declared in [`wire`], for it and for its clients.
 
@@ -54,13 +54,9 @@ use axum::response::sse::Event;
 use axum::response::sse::KeepAlive;
 use axum::routing::get;
 use axum::routing::post;
-use entity::Entities;
-use entity::Entity;
-use entity::EntityExt;
 use entity::EntitySystem;
 use futures::future::Either;
 use serde::Deserialize;
-use tenancy::Directory;
 use tokio::task::JoinError;
 use tokio::task::JoinHandle;
 
@@ -88,7 +84,6 @@ impl Default for Limits {
 /// The state every request shares.
 pub struct Gateway<S: EntitySystem> {
     harness: Harness<S>,
-    directory: Entities<Directory<S>>,
     tokens: RwLock<Arc<dyn TokenVerifier>>,
     limits: Limits,
     ready: AtomicBool,
@@ -111,8 +106,8 @@ impl<S: EntitySystem> Gateway<S> {
 /// How long [`connect`] waits for discovery.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Wait until every kind in `kinds` and the directory have resolved through
-/// discovery (edge §4), then build the [`Gateway`].
+/// Wait until every kind in `kinds` has resolved through discovery (edge §4),
+/// then build the [`Gateway`].
 pub async fn connect<S: EntitySystem>(
     system: S,
     kinds: &[KindId],
@@ -121,12 +116,9 @@ pub async fn connect<S: EntitySystem>(
 ) -> Result<Arc<Gateway<S>>, String> {
     let deadline = system.now() + DISCOVERY_TIMEOUT;
     loop {
-        let harness = Harness::client(system.clone(), kinds);
-        let directory = system.entities_client(<Directory<S> as Entity>::ENTITY_TYPE);
-        if let (Some(harness), Some(directory)) = (harness, directory) {
+        if let Some(harness) = Harness::client(system.clone(), kinds) {
             return Ok(Arc::new(Gateway {
                 harness,
-                directory,
                 tokens: RwLock::new(tokens),
                 limits,
                 ready: AtomicBool::new(true),
@@ -147,7 +139,6 @@ pub async fn connect<S: EntitySystem>(
 /// The routes of edge §8.1 over a connected gateway.
 pub fn router<S: EntitySystem>(gateway: Arc<Gateway<S>>) -> Router {
     Router::new()
-        .route(wire::SESSIONS, get(sessions::<S>))
         .route(wire::PROMPT, post(prompt::<S>))
         .route(wire::RECORDS, get(records::<S>))
         .route(wire::STREAM, get(stream::<S>))
@@ -270,13 +261,13 @@ fn authenticate<S: EntitySystem>(
 
 /// The preamble of every session route, in the order edge §5 fixes:
 /// the token, then the session id, then the kind, all before any side effect.
-/// Yields the principal and the session its scoped key names.
+/// Yields the session the scoped key names.
 fn open<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
     kind: KindId,
     id: &str,
-) -> Result<(PrincipalId, SessionRef<S>), Error> {
+) -> Result<SessionRef<S>, Error> {
     let principal = authenticate(gw, headers)?;
     let key = principal.scope(id).ok_or_else(|| {
         Error::bad_request("session id must be non-empty and must not contain '/'")
@@ -285,7 +276,7 @@ fn open<S: EntitySystem>(
         .harness
         .session(kind, SessionId::new(key))
         .map_err(|e| Error::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
-    Ok((principal, session))
+    Ok(session)
 }
 
 /// The cursor a stream resumes after: `Last-Event-ID` when it is a number,
@@ -328,11 +319,6 @@ struct CancelQuery {
     turn: TurnId,
 }
 
-#[derive(Deserialize)]
-struct SessionsQuery {
-    kind: KindId,
-}
-
 async fn prompt<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
     Path((kind, id)): Path<(KindId, String)>,
@@ -340,20 +326,10 @@ async fn prompt<S: EntitySystem>(
     headers: HeaderMap,
     body: Result<Json<wire::Prompt>, JsonRejection>,
 ) -> Result<Response, Error> {
-    let (principal, session) = open(&gw, &headers, kind, &id)?;
+    let session = open(&gw, &headers, kind, &id)?;
     let Json(body) = body.map_err(|e| Error::bad_request(e.body_text()))?;
     let turn = Turn::new(body.turn, body.content);
     let wait = Duration::from_secs(body.within_secs.min(gw.limits.max_within_secs));
-    // Best-effort (edge §7): the run proceeds without the record, and the
-    // next prompt records the session again.
-    let name = session.name().clone();
-    let record = tenancy::Record {
-        name: name.clone(),
-        label: id,
-    };
-    if let Err(e) = gw.directory.entity(principal.as_str()).ask(record).await {
-        eprintln!("[tenancy] record {name} failed (will retry next turn): {e:?}");
-    }
     let wants_stream = headers
         .get(ACCEPT)
         .and_then(|v| v.to_str().ok())
@@ -381,7 +357,7 @@ async fn records<S: EntitySystem>(
     Query(q): Query<RecordsQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let (_, session) = open(&gw, &headers, kind, &id)?;
+    let session = open(&gw, &headers, kind, &id)?;
     let page = session.tail(Seq::new(q.from), q.limit).await?;
     let page = wire::Records {
         base: page.base,
@@ -396,35 +372,9 @@ async fn cancel<S: EntitySystem>(
     Query(q): Query<CancelQuery>,
     headers: HeaderMap,
 ) -> Result<StatusCode, Error> {
-    let (_, session) = open(&gw, &headers, kind, &id)?;
+    let session = open(&gw, &headers, kind, &id)?;
     session.cancel(&q.turn).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn sessions<S: EntitySystem>(
-    State(gw): State<Arc<Gateway<S>>>,
-    Query(q): Query<SessionsQuery>,
-    headers: HeaderMap,
-) -> Result<Response, Error> {
-    let principal = authenticate(&gw, &headers)?;
-    // A kind's name is its sessions' entity type (agent §2).
-    let entries = gw
-        .directory
-        .entity(principal.as_str())
-        .ask(tenancy::ListByType {
-            entity_type: q.kind.to_string(),
-        })
-        .await?;
-    // An entry outside the principal's prefix is dropped (edge §7).
-    let sessions = entries
-        .into_iter()
-        .filter_map(|entry| {
-            let session = principal.unscope(entry.name.key())?.to_string();
-            let label = entry.label;
-            Some(wire::SessionEntry { label, session })
-        })
-        .collect();
-    Ok(Json(wire::Sessions { sessions }).into_response())
 }
 
 async fn stream<S: EntitySystem>(
@@ -433,7 +383,7 @@ async fn stream<S: EntitySystem>(
     Query(q): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let (_, session) = open(&gw, &headers, kind, &id)?;
+    let session = open(&gw, &headers, kind, &id)?;
     let cursor = resume_from(&headers, q.from);
     Ok(sse(Live {
         records: session.follow_turn(&q.turn, cursor),

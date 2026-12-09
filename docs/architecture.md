@@ -50,7 +50,7 @@ Every crate depends only on crates listed above it, and a row lists its dependen
 | `agent-sandbox` | `agent`, `machine-proto?`, `machine-host?` |
 | `machine-entity` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` |
 | `machine-frontdoor` | `entity`, `machine-proto`, `machine-host` |
-| `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `tenancy`, `agent` |
+| `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent` |
 | `agent-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `tenancy`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
 | `agent-tui` | `agent-http`, `agent-gateway` |
 | `machine-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-frontdoor` |

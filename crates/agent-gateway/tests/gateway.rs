@@ -1,7 +1,7 @@
 //! The edge's obligations (`docs/edge-spec.md`), driven through the router
-//! with no socket. One `LocalSystem` both hosts the session and directory
-//! entities and serves as the gateway's client system: the single-node
-//! analogue of nodes that host and a gateway that routes.
+//! with no socket. One `LocalSystem` both hosts the session entities and
+//! serves as the gateway's client system: the single-node analogue of nodes
+//! that host and a gateway that routes.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,12 +36,9 @@ use agent_gateway::wire;
 use axum::body::Body;
 use axum::body::to_bytes;
 use axum::http::Request;
-use entity::Entities;
 use entity::EntityConfig;
-use entity::EntityExt;
 use serde_json::Value;
 use serde_json::json;
-use tenancy::Directory;
 use tower::ServiceExt;
 
 type Sys = LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
@@ -76,7 +73,7 @@ impl SandboxProvider for NoSandbox {
     }
 }
 
-/// A gateway over a system hosting two kinds and the directory. `worker`
+/// A gateway over a system hosting two kinds. `worker`
 /// snapshots every six records, so four turns compact its journal.
 async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
     let kind = |entity: EntityConfig| {
@@ -104,7 +101,6 @@ async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
         Arc::new(DoneModel),
         Arc::new(NoSandbox),
     );
-    let _directory: Entities<Directory<Sys>> = system.entities(EntityConfig::default());
     let kinds = [KindId::new("assistant"), KindId::new("worker")];
     agent_gateway::connect(system, &kinds, Arc::new(InsecureTokens), limits)
         .await
@@ -172,8 +168,8 @@ fn code(body: &str) -> Value {
     serde_json::from_str::<Value>(body).unwrap()["error"]["code"].take()
 }
 
-/// Edge §5, §7, §3.1: a prompt runs under the scoped key and records its
-/// root session, and another principal reaches neither.
+/// Edge §5, §3.1: a prompt runs under the scoped key, and another principal
+/// does not reach it.
 #[tokio::test]
 async fn a_prompt_runs_its_session_under_its_principal() {
     let gw = gateway(Limits::default()).await;
@@ -182,13 +178,6 @@ async fn a_prompt_runs_its_session_under_its_principal() {
     let outcome: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(outcome["outcome"]["Ok"]["content"], "done", "{body}");
 
-    let listing = get(&gw, "/v1/sessions?kind=assistant", &[ALICE]).await;
-    assert_eq!(
-        listing,
-        json!({ "sessions": [{ "session": "demo", "label": "demo" }] })
-    );
-    let listing = get(&gw, "/v1/sessions?kind=assistant", &[BOB]).await;
-    assert_eq!(listing, json!({ "sessions": [] }));
     let theirs = get(&gw, "/v1/assistant/demo/records", &[BOB]).await;
     assert_eq!(theirs, json!({ "records": [], "base": 0 }));
 
@@ -219,15 +208,6 @@ async fn a_client_target_reaches_its_route() {
 
     let target = wire::target::cancel(&kind, "de mo", &turn);
     assert_eq!(send(&gw, "POST", &target, &[ALICE], "").await.0, 204);
-
-    let target = wire::target::sessions(&kind);
-    let (_, _, listing) = send(&gw, "GET", &target, &[ALICE], "").await;
-    let listing: wire::Sessions = serde_json::from_str(&listing).unwrap();
-    let entry = wire::SessionEntry {
-        label: "de mo".to_string(),
-        session: "de mo".to_string(),
-    };
-    assert_eq!(listing.sessions, [entry]);
 }
 
 /// Edge §3.1, §5: no route under `/v1` answers without a verified token.
@@ -239,7 +219,6 @@ async fn every_v1_route_requires_a_token() {
         ("GET", "/v1/assistant/demo/records"),
         ("GET", "/v1/assistant/demo/stream?turn=t-1"),
         ("POST", "/v1/assistant/demo/cancel?turn=t-1"),
-        ("GET", "/v1/sessions?kind=assistant"),
     ];
     let rejected = ("authorization", "Bearer not/a/principal");
     for (method, uri) in routes {
@@ -251,10 +230,10 @@ async fn every_v1_route_requires_a_token() {
             assert_eq!(code(&body), "unauthorized", "{method} {uri}");
         }
     }
-    let listing = get(&gw, "/v1/sessions?kind=assistant", &[ALICE]).await;
+    let records = get(&gw, "/v1/assistant/demo/records", &[ALICE]).await;
     assert_eq!(
-        listing,
-        json!({ "sessions": [] }),
+        records,
+        json!({ "records": [], "base": 0 }),
         "a refusal has no effect"
     );
 }
@@ -278,8 +257,8 @@ async fn a_malformed_or_unknown_request_records_nothing() {
         let (got, _, body) = send(&gw, "POST", uri, &[ALICE], body).await;
         assert_eq!((got, code(&body)), (status, json!(expected)), "{uri}");
     }
-    let listing = get(&gw, "/v1/sessions?kind=assistant", &[ALICE]).await;
-    assert_eq!(listing, json!({ "sessions": [] }));
+    let records = get(&gw, "/v1/assistant/demo/records", &[ALICE]).await;
+    assert_eq!(records, json!({ "records": [], "base": 0 }));
 }
 
 /// Edge §6: a requested wait is clamped to the ceiling, and the body is

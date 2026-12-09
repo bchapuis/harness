@@ -164,7 +164,6 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
- "tenancy",
  "tokio",
  "tower",
 ]

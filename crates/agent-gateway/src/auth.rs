@@ -19,10 +19,6 @@ impl PrincipalId {
         ok.then(|| PrincipalId(s.to_string()))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-
     /// The scoped key for a client session id, or `None` for a malformed id:
     /// an empty one, or one holding `/`. The edge always supplies the prefix,
     /// so a client names only keys under its own principal. A delegated
@@ -31,12 +27,6 @@ impl PrincipalId {
     pub(crate) fn scope(&self, session: &str) -> Option<String> {
         let ok = !session.is_empty() && !session.contains('/');
         ok.then(|| format!("{}/{session}", self.0))
-    }
-
-    /// The session id under this principal's prefix, or `None` for a key
-    /// outside it.
-    pub(crate) fn unscope<'a>(&self, key: &'a str) -> Option<&'a str> {
-        key.strip_prefix(&self.0)?.strip_prefix('/')
     }
 }
 
@@ -121,20 +111,21 @@ mod tests {
     }
 
     #[test]
-    fn a_scoped_key_splits_back_into_principal_and_session() {
+    fn a_scoped_key_is_the_principal_then_the_session() {
         let alice = principal("alice");
         assert_eq!(
             alice.scope("demo-1.2_3").as_deref(),
             Some("alice/demo-1.2_3")
         );
-        assert_eq!(alice.unscope("alice/demo"), Some("demo"));
         for bad in ["", "demo/t-1"] {
             assert_eq!(alice.scope(bad), None, "{bad:?}");
         }
-        // Another principal's key, or a near-miss prefix, is not hers.
-        for other in ["bob/demo", "alicia/demo", "alice"] {
-            assert_eq!(alice.unscope(other), None, "{other:?}");
-        }
+        // Another principal, or a near-miss name, names another key.
+        assert_eq!(principal("bob").scope("demo").as_deref(), Some("bob/demo"));
+        assert_eq!(
+            principal("alicia").scope("demo").as_deref(),
+            Some("alicia/demo")
+        );
     }
 
     /// Edge §5, on the shape agent §7 derives under the parent key
@@ -142,10 +133,9 @@ mod tests {
     #[test]
     fn a_child_key_is_addressable_by_no_principal() {
         let child = "10:alice/demo/3:t-1/5:tu_42";
-        // No principal owns it: its first segment is no principal id, and it
-        // is not under `alice`, though her name appears inside it.
+        // No principal owns it: its first segment is no principal id, though
+        // `alice` appears inside it.
         assert!(PrincipalId::parse(child.split('/').next().unwrap()).is_none());
-        assert_eq!(principal("alice").unscope(child), None);
         // And no client can send it.
         assert_eq!(principal("alice").scope(child), None);
     }
