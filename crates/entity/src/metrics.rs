@@ -1,66 +1,29 @@
-//! What a deployment measures about a node's entities (spec §3.4).
-//!
-//! The [`Event`](actor_core::Event) stream (§11) is the *checker's* interface: it
-//! carries one structured record per lifecycle transition so the simulator can assert
-//! invariants over an exact history. That is the wrong shape for production. It emits
-//! per message, its volume scales with traffic, and answering "is commit latency
-//! rising?" from it means reconstructing a distribution from a firehose.
-//!
-//! This is the operator's interface: a fixed, small set of aggregates that cost O(1)
-//! per operation and answer the questions an on-call engineer actually has; are
-//! commits landing, how long are they taking, what does a cold access cost, how much
-//! is resident.
-//!
-//! Leadership changes, splits and merges are deliberately absent. They are
-//! transitions, not rates: the event stream carries each exactly once, with the term
-//! or the boundary attached, and a counter beside it would restate the same fact less
-//! precisely.
-//!
-//! The vocabulary is closed on purpose. An open `incr(name, labels)` surface invites
-//! unbounded label cardinality, which is the standard way a metrics pipeline falls
-//! over; every metric here is either a counter or a fixed-bucket histogram, keyed by
-//! nothing wider than an entity type. Not by shard: shard count is this substrate's
-//! elasticity knob (storage §8), so a per-shard key is unbounded by design.
+//! What an operator measures about a node's entities (spec §3.4): a closed set of
+//! O(1) aggregates keyed by entity type, never by shard, whose count is unbounded.
+//! The event stream is the checker's interface; this is the operator's.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-/// How a commit ended (§6 steps 4–6): the label on every commit measurement.
-///
-/// A latency number without this is misleading: a fast `Unavailable` and a fast
-/// `Committed` mean opposite things, and averaging them hides both.
+/// How an append ended (§6): the label on every commit measurement, since a fast
+/// failure and a fast commit mean opposite things.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommitOutcome {
-    /// Durable on a quorum; the entity folded and replied (§6 step 4).
     Committed,
-    /// Leadership moved off this node mid-append (§6 step 5).
     NotLeader,
-    /// No quorum, or the commit timed out: the ambiguous outcome (§6 step 6, storage §11).
     Unavailable,
 }
 
 impl CommitOutcome {
-    /// Every outcome, in slot order: the one place the outcome→slot mapping
-    /// lives, so a recorder and both render loops cannot disagree on which
-    /// counter an outcome owns.
+    /// In slot order: `outcome as usize` indexes the per-outcome arrays.
     const ALL: [CommitOutcome; 3] = [
         CommitOutcome::Committed,
         CommitOutcome::NotLeader,
         CommitOutcome::Unavailable,
     ];
 
-    /// This outcome's slot in [`ALL`](CommitOutcome::ALL)-ordered arrays.
-    fn index(self) -> usize {
-        match self {
-            CommitOutcome::Committed => 0,
-            CommitOutcome::NotLeader => 1,
-            CommitOutcome::Unavailable => 2,
-        }
-    }
-
-    /// The label text used when rendering.
     fn as_str(self) -> &'static str {
         match self {
             CommitOutcome::Committed => "committed",
@@ -70,23 +33,12 @@ impl CommitOutcome {
     }
 }
 
-/// The operator-facing measurements an entity node reports (spec §3.4).
-///
-/// Implemented for `()` as a no-op, matching [`EventSink`](actor_core::EventSink), so
-/// a system runs with no metrics wired up and pays only a virtual call.
+/// The metrics sink a node reports to (spec §3.4). `()` discards everything.
 pub trait EntityMetrics: Send + Sync + 'static {
-    /// One command's durability round completed, with how long the append took and
-    /// how it ended. The single most important signal an entity node produces: it is
-    /// the latency the caller actually waited and the outcome the caller actually got.
     fn commit(&self, entity_type: &'static str, outcome: CommitOutcome, took: Duration);
 
-    /// One activation rehydrated (storage §9): the quorum head recovery plus snapshot and
-    /// replay. Separate from `commit` because it is the cost of a *cold* access, which
-    /// is what hibernation tuning (§8) trades against memory.
     fn rehydrated(&self, entity_type: &'static str, took: Duration, replayed: u64);
 
-    /// An entity activated (`+1`) or deactivated (`-1`) on this node: the resident
-    /// working set (storage §4.2), the thing hibernation is meant to bound.
     fn activation_delta(&self, entity_type: &'static str, delta: i64);
 }
 
@@ -96,32 +48,25 @@ impl EntityMetrics for () {
     fn activation_delta(&self, _: &'static str, _: i64) {}
 }
 
-/// Latency bucket upper bounds, in microseconds.
-///
-/// Chosen around what the numbers mean rather than as a round decade ladder: a local
-/// fsync lands in the low hundreds of microseconds, a healthy same-zone quorum in the
-/// low milliseconds, a cross-zone one in the tens, and anything past a second is
-/// heading for the quorum deadline (storage §11). The buckets are dense where the decisions
-/// are.
+/// Latency bucket upper bounds in microseconds, dense where the decisions are.
 const BUCKETS_US: [u64; 11] = [
-    100,       // in-memory / page cache
-    500,       // a local fsync on good storage
-    1_000,     //
-    5_000,     // a healthy same-zone quorum
-    10_000,    //
-    50_000,    // cross-zone, or a loaded device
-    100_000,   //
-    500_000,   //
+    100, // in-memory / page cache
+    500, // a local fsync on good storage
+    1_000,
+    5_000, // a healthy same-zone quorum
+    10_000,
+    50_000, // cross-zone, or a loaded device
+    100_000,
+    500_000,
     1_000_000, // a second: something is wrong
     2_000_000, // at the default append timeout
-    u64::MAX,  // beyond it
+    u64::MAX,
 ];
 
-/// A cumulative histogram plus its sum and count: the three things a rate/quantile
-/// query needs, in the shape Prometheus expects.
+/// A Prometheus histogram. The buckets are stored per bucket; rendering
+/// accumulates them.
 #[derive(Default)]
 struct Histogram {
-    /// `le` buckets, **not** cumulative in storage; rendering accumulates them.
     buckets: [AtomicU64; BUCKETS_US.len()],
     sum_us: AtomicU64,
     count: AtomicU64,
@@ -136,7 +81,7 @@ impl Histogram {
         self.count.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `(le, cumulative_count)` pairs, plus the sum and total.
+    /// `(le, cumulative count)` pairs, the sum, and the count.
     fn snapshot(&self) -> (Vec<(u64, u64)>, u64, u64) {
         let mut running = 0;
         let points = BUCKETS_US
@@ -155,12 +100,7 @@ impl Histogram {
     }
 }
 
-/// One histogram in Prometheus exposition form: the cumulative `le` buckets, then the
-/// `_sum` and `_count` lines.
-///
-/// `labels` is the label set every line carries, already formatted and without braces
-/// (`entity_type="x",outcome="y"`); `le` is appended last, so the caller's labels and
-/// the bucket label compose in the order they always had.
+/// One histogram in exposition form. `labels` comes formatted, without braces.
 fn render_histogram(out: &mut String, metric: &str, labels: &str, hist: &Histogram) {
     let (points, sum_us, count) = hist.snapshot();
     for (le, cumulative) in points {
@@ -179,49 +119,30 @@ fn render_histogram(out: &mut String, metric: &str, labels: &str, hist: &Histogr
     ));
 }
 
-/// One entity type's measurements.
 #[derive(Default)]
 struct TypeMetrics {
     commit_latency: [Histogram; 3],
     rehydrate_latency: Histogram,
     replayed: AtomicU64,
-    /// Signed, but held unsigned: the difference is never negative, since a
-    /// deactivation follows an activation of the same entity (§8).
     active: AtomicU64,
 }
 
-/// A dependency-free [`EntityMetrics`] a deployment can scrape.
+/// An [`EntityMetrics`] of atomics, rendered as Prometheus text.
 ///
-/// No metrics library: the whole surface is a handful of atomics and a text renderer,
-/// which keeps the build offline-clean and costs one relaxed add per operation once
-/// the type's entry is in hand.
-///
-/// **Getting that entry is the part worth being careful about.** There is one of these
-/// per *node*, and every commit, rehydrate and activation looks its entity type up
-/// here, from as many threads as the box has cores. The map is effectively fixed: a
-/// type's entry is created by its first metric and never changes, so after that every
-/// lookup is a pure read. An [`RwLock`](std::sync::RwLock) is what makes that read
-/// shared; a `Mutex` would serialize every core through one lock to read a map that is
-/// no longer being written.
+/// Every report looks its type up from every core, and the map is written once
+/// per type, so it sits behind an `RwLock` rather than a `Mutex`.
 #[derive(Default)]
 pub struct AtomicEntityMetrics {
     types: std::sync::RwLock<std::collections::BTreeMap<&'static str, Arc<TypeMetrics>>>,
 }
 
 impl AtomicEntityMetrics {
-    /// An empty registry.
     pub fn new() -> AtomicEntityMetrics {
         AtomicEntityMetrics::default()
     }
 
-    /// This entity type's counters, creating them on the first metric it reports.
-    ///
-    /// Read-locked first and write-locked only on a miss, which happens once per entity
-    /// type for the life of the node. The miss path re-checks under the write lock
-    /// rather than assuming the entry is still absent: two threads can both miss the
-    /// read and both take the write, and `or_default` on the second must find the
-    /// first's entry rather than replace it; a replaced entry would silently reset
-    /// counters and drop whatever the other thread had already recorded into its `Arc`.
+    /// The type's counters. A miss re-checks under the write lock: two threads can
+    /// both miss, and replacing the first's entry would lose its counts.
     fn entry(&self, entity_type: &'static str) -> Arc<TypeMetrics> {
         if let Some(metrics) = self
             .types
@@ -240,14 +161,10 @@ impl AtomicEntityMetrics {
         )
     }
 
-    /// Render every metric in the Prometheus text exposition format, ready to serve
-    /// from a `/metrics` endpoint.
-    ///
-    /// Rendering takes a consistent view per metric but not across metrics; a scrape
-    /// is a sample, not a transaction, and Prometheus already assumes as much.
+    /// Every metric in the Prometheus text format. A scrape is a sample, not a
+    /// transaction.
     pub fn render(&self) -> String {
         let types: Vec<(&'static str, Arc<TypeMetrics>)> = {
-            // A read lock: a scrape must not stand between a commit and its counter.
             let guard = self.types.read().expect("entity metrics poisoned");
             guard.iter().map(|(&k, v)| (k, Arc::clone(v))).collect()
         };
@@ -262,7 +179,7 @@ impl AtomicEntityMetrics {
                     &mut out,
                     "entity_commit_seconds",
                     &format!("entity_type=\"{name}\",outcome=\"{}\"", outcome.as_str()),
-                    &m.commit_latency[outcome.index()],
+                    &m.commit_latency[outcome as usize],
                 );
             }
         }
@@ -272,13 +189,11 @@ impl AtomicEntityMetrics {
         );
         for (name, m) in &types {
             for outcome in CommitOutcome::ALL {
-                // The histogram's own count: a commit and its latency observation are
-                // one event, so the counter is read off the histogram rather than
-                // kept in a second atomic that could only agree or drift.
+                // The histogram's count, so the two cannot drift.
                 out.push_str(&format!(
                     "entity_commits_total{{entity_type=\"{name}\",outcome=\"{}\"}} {}\n",
                     outcome.as_str(),
-                    m.commit_latency[outcome.index()]
+                    m.commit_latency[outcome as usize]
                         .count
                         .load(Ordering::Relaxed)
                 ));
@@ -322,7 +237,7 @@ impl AtomicEntityMetrics {
 
 impl EntityMetrics for AtomicEntityMetrics {
     fn commit(&self, entity_type: &'static str, outcome: CommitOutcome, took: Duration) {
-        self.entry(entity_type).commit_latency[outcome.index()].observe(took);
+        self.entry(entity_type).commit_latency[outcome as usize].observe(took);
     }
 
     fn rehydrated(&self, entity_type: &'static str, took: Duration, replayed: u64) {
@@ -336,9 +251,7 @@ impl EntityMetrics for AtomicEntityMetrics {
         if delta >= 0 {
             m.active.fetch_add(delta.unsigned_abs(), Ordering::Relaxed);
         } else {
-            // Saturating, not wrapping: a deactivation without a matching activation
-            // is a bug in the caller, and a gauge that wraps to u64::MAX turns that
-            // bug into a page.
+            // Saturating: an unmatched deactivation is a bug, not a reason to page.
             let _ = m
                 .active
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {

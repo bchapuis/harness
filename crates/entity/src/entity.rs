@@ -1,9 +1,8 @@
-//! The entity model: identity, behavior, the decide/apply split, and the dispatch
-//! allowlist (spec §2, §4, §5.5).
+//! The entity model: identity, behavior, the decide/apply split, and the command
+//! allowlist (spec §3.1, §4, §5.5).
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use actor_core::ActorId;
@@ -28,10 +27,7 @@ use crate::journal::EntityJournalError;
 use crate::journal::Seq;
 use crate::system::EntitySystem;
 
-/// The stable, cluster-wide identity of an entity (spec §2): a `(entity type, key)`
-/// pair, where `key` is an arbitrary application string (`"account/42"`, a UUID,
-/// a tenant id). Unlike an `ActorId`, an `EntityName` names a logical object, not a
-/// node: it is not locality-classifiable on its own (§5.1).
+/// An entity's cluster-wide identity: its type name and an application key (§5.1).
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct EntityName {
     entity_type: String,
@@ -46,7 +42,6 @@ impl EntityName {
         }
     }
 
-    /// The `ENTITY_TYPE` of the [`Entity`] implementation (§4).
     pub fn entity_type(&self) -> &str {
         &self.entity_type
     }
@@ -62,64 +57,42 @@ impl std::fmt::Display for EntityName {
     }
 }
 
-/// The uninhabited event type for an entity whose durable state lives entirely in
-/// its facets (spec facets §4): `type Event = NoEvent` declares that facet 0 journals
-/// nothing, and `apply` is the empty match. The workspace entity (facets §5.1) is the
-/// canonical user.
+/// The event type of an entity whose durable state lives entirely in its facets.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum NoEvent {}
 
 impl NoEvent {
-    /// The `apply` body for a facet-only entity: a `NoEvent` cannot exist.
+    /// The `apply` body for a facet-only entity.
     pub fn unreachable(&self) -> ! {
         match *self {}
     }
 }
 
-/// A virtual, durable, single-activation object (spec §3.1, §4.1).
-///
-/// The implementing type is the **behavior**: immutable configuration. The
-/// runtime supplies identity, durability, the gates, and the lifecycle.
-///
-/// `Self::System` must be an [`EntitySystem`]: a system that can host entities
-/// (`Local` [`LocalSystem`](actor_core::LocalSystem), or a `Quorum` shard-hosting
-/// clustered system).
+/// A virtual, durable, single-activation object (spec §3.1). The implementing
+/// value is the behavior; the runtime supplies identity, durability, and lifecycle.
 pub trait Entity: Sized + Send + 'static {
     type System: EntitySystem;
 
-    /// The folded state and snapshot payload. Rebuilt from the journal on
-    /// activation; `Default` is the empty state at `Seq::ZERO`.
+    /// The folded state; `Default` is the state at the empty head.
     type State: SerializationRequirement + Default;
 
-    /// The journal record type: the unit of durable change.
     type Event: SerializationRequirement;
 
-    /// The entity's declared facet set (spec facets §4): `()` for none, or a tuple of
-    /// built-in facets, e.g. `(Kv,)`, `(Kv, Ws)`. Each declared facet
-    /// surfaces a compile-time-gated [`EntityCtx`] accessor, contributes tagged
-    /// records to the same atomic per-command batch (E19), joins the composite
-    /// snapshot, and adds its blob roots to the entity's unioned live set.
+    /// `()` for none, or a tuple of built-in facets such as `(Kv, Ws)`.
     type Facets: FacetSet;
 
-    /// The entity type's stable identity: the namespace tag in every
-    /// [`EntityName`] of this type and the key the gateway is discovered under
-    /// (§5.3). An explicit constant (e.g. `"bank.Account"`) is REQUIRED (there is
-    /// no default): deriving one from `type_name` would not be rename-stable.
+    /// The type name. Explicit because a derived one would not survive a rename.
     const ENTITY_TYPE: &'static str;
 
-    /// Apply one event to state (spec §4.1). MUST be pure and deterministic: it
-    /// runs on the live commit path AND on replay/rehydration, and the two MUST
-    /// agree (invariant **E2**). It MUST NOT perform I/O, read the clock, or use
-    /// entropy.
+    /// The fold: pure and deterministic, since replay must agree with the live
+    /// path (**E2**).
     fn apply(state: &mut Self::State, event: &Self::Event);
 
-    /// List the command messages this entity accepts over the network (§5.5).
-    /// Mirrors `Actor::register`; the default registers nothing (an entity reached
-    /// only locally, as in the `Local` tier).
+    /// The commands this entity accepts over the network (§5.5).
     fn register(_registry: &mut EntityRegistry<Self>) {}
 
-    /// Called once after the activation has rehydrated, before the first command
-    /// (§8). Returning `Err` aborts activation.
+    /// Runs after rehydration, before the first command; `Err` aborts the
+    /// activation.
     fn on_activate(
         &mut self,
         _ctx: &EntityCtx<Self>,
@@ -127,33 +100,17 @@ pub trait Entity: Sized + Send + 'static {
         async { Ok(()) }
     }
 
-    /// Called once before the activation deactivates: idle eviction, handoff, or
-    /// a forced step-down (§8). Safe even when the journal cannot be written, because
-    /// it cannot persist ([`EntityCtx`] exposes no `persist`); use it to release
-    /// non-durable per-activation resources.
+    /// Runs on every deactivation path, even when the journal cannot be written.
     fn on_deactivate(&mut self, _ctx: &EntityCtx<Self>) -> impl Future<Output = ()> + Send {
         async {}
     }
 
-    /// Whether the activation can idle-hibernate now (§8). Consulted only on idle
-    /// eviction; a forced step-down (leadership move, quorum loss) is involuntary
-    /// and ignores it. The default always permits hibernation. An entity with
-    /// **autonomous** work that is not yet journaled (agent §7.1) overrides this
-    /// to veto eviction until the work settles; the host then reschedules the idle
-    /// check rather than evicting.
+    /// The hibernation veto, consulted only on idle eviction (§8).
     fn can_hibernate(&self, _state: &Self::State) -> bool {
         true
     }
 
-    /// Called when the entity's durable alarm fires (spec facets §5.5), with no caller
-    /// present. Like an [`EntityHandler`] minus the reply: a **decision** returning
-    /// the events to journal, and it MAY re-arm or cancel the alarm through
-    /// [`ctx.alarm()`](EntityCtx::alarm) (staged into the same atomic batch).
-    /// Delivered only while a deadline armed through the [`Alarm`] facet is due.
-    /// Same durability barrier as a command (§6): its events and staged alarm
-    /// change commit before any effect they imply.
-    ///
-    /// [`Alarm`]: crate::alarm::Alarm
+    /// The callerless decision run when the durable alarm is due (§4.3).
     fn on_alarm(
         &self,
         _state: &Self::State,
@@ -162,11 +119,7 @@ pub trait Entity: Sized + Send + 'static {
         async { Vec::new() }
     }
 
-    /// Called when an actor this entity watched through
-    /// [`EntityCtx::watch`] terminates (actor §10), including its node going
-    /// down. Like [`on_alarm`](Entity::on_alarm), a callerless **decision**
-    /// through the same §6 barrier: return the events to journal (an empty
-    /// result commits nothing, §7). The default ignores the signal.
+    /// The callerless decision run when a watched actor terminates (§4.3).
     fn on_peer_terminated(
         &self,
         _state: &Self::State,
@@ -178,15 +131,9 @@ pub trait Entity: Sized + Send + 'static {
     }
 }
 
-/// An entity's handler for one command type (spec §3.1, §4.2): the **decide** half of the
-/// decide/apply split.
-///
-/// `handle` is a *decision*, not a mutation: it MUST NOT mutate state
-/// directly (state changes only through [`Entity::apply`]) and MUST NOT perform
-/// durable I/O (the host owns persistence, §6). A read-only command returns no
-/// events: `(vec![], reply)`, which commits nothing (§7).
+/// The decision for one command type (spec §3.1, §4.2): the events to commit
+/// and the reply. A read-only command returns no events.
 pub trait EntityHandler<M: Message>: Entity {
-    /// Decide the outcome of a command (spec §4.2).
     fn handle(
         &self,
         state: &Self::State,
@@ -195,30 +142,18 @@ pub trait EntityHandler<M: Message>: Entity {
     ) -> impl Future<Output = (Vec<Self::Event>, M::Reply)> + Send;
 }
 
-/// A completed event read ([`EntityRef::events`](crate::EntityRef::events)):
-/// the decoded events, plus the highest compaction
-/// **base** the read observed (storage §9). A slot at `Seq <= base` that is absent from
-/// `events` is truncated history (compacted away, subsumed by the entity's
-/// snapshot), not one of the interleaved records the projection skips (facets §4).
-/// Every page carries the base because compaction is not bounded by any reader's
-/// cursor (a snapshot at the head can outrun a slow pager), so a multi-page read
-/// reports the highest it saw.
+/// A completed event read (§7.2): the events at their journal slots, and the
+/// highest compaction base any page carried. An absent slot at or below `base`
+/// is truncated history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventHistory<E> {
-    /// The compaction base: absent slots at or below it are truncation, and
-    /// `base > from` means the read's own history starts truncated.
     pub base: Seq,
-    /// The committed events after `from`, decoded, at the journal's real slots.
     pub events: Vec<(Seq, E)>,
 }
 
-/// One loaded journal page clamped to the committed prefix (§7), with the
-/// at-head verdict derived from the clamp: slots above `floor` are an
-/// in-flight append's tentative writes (or undecided leftovers), served only
-/// once a commit or recovery raises the floor, and a page is at head exactly
-/// when the clamp cut it short or the store ran out before `limit`. Returns
-/// `(base, committed records, at_head)`. Paired with [`events_in_page`] under
-/// the gateway's non-activating read.
+/// A loaded page cut to the records at or below `floor`, the committed head
+/// (§7.2): `(base, records, at_head)`. Records above it may be an in-flight
+/// append's.
 pub(crate) fn committed_prefix(
     page: crate::journal::RecordPage,
     floor: Seq,
@@ -235,13 +170,8 @@ pub(crate) fn committed_prefix(
     (base, records, at_head)
 }
 
-/// The events among one loaded journal page, the record-to-event projection
-/// (spec §7.3) applied to a `load` page: each record split into facet tag and
-/// payload, facet records (facets §4) skipped, the events returned at the journal's
-/// real slots, the gateway's non-activating read (§7). A record that will not
-/// split is corruption: an error, never silently skipped.
-/// Consumes the page and strips each event's one-byte envelope in place, so
-/// the serial gateway pays a `memmove` per event, never a second allocation.
+/// The events among a page's records, facet records skipped, each stripped of its
+/// tag in place. A record that will not split is corruption, never skipped.
 pub(crate) fn events_in_page(
     page: Vec<(Seq, Vec<u8>)>,
 ) -> Result<Vec<(Seq, Vec<u8>)>, EntityJournalError> {
@@ -257,13 +187,7 @@ pub(crate) fn events_in_page(
     Ok(events)
 }
 
-/// The handler/lifecycle context (spec §3.2). It deliberately exposes **no**
-/// `persist` method and no state mutation: state changes only through events
-/// folded by [`Entity::apply`] (§4.2).
-///
-/// A handle to the host's [`Activation`]: the identity and seams every command
-/// reads are shared with the host rather than copied per command, so building a
-/// context is one reference-count bump.
+/// What a decision receives (§3.1). It offers no way to persist or mutate state.
 pub struct EntityCtx<G: Entity> {
     activation: Arc<Activation<G>>,
     system: G::System,
@@ -274,13 +198,9 @@ impl<G: Entity> EntityCtx<G> {
         EntityCtx { activation, system }
     }
 
-    /// Death-watch `target` (actor §10): when it terminates for any reason
-    /// (including its node going down) the entity's
-    /// [`on_peer_terminated`](Entity::on_peer_terminated) runs through the
-    /// ordinary §6 barrier. The registration is queued here and installed by the
-    /// host after the current handler (or lifecycle hook) completes; it lives
-    /// with the activation, so a rehydrated entity re-watches from its folded
-    /// state in `on_activate` (watch-after-death fires immediately, actor §10).
+    /// Run [`on_peer_terminated`](Entity::on_peer_terminated) when `target`
+    /// terminates (§4.3). Installed after the current decision; it lasts as long
+    /// as the activation.
     pub fn watch(&self, target: ActorId) {
         self.activation
             .watches
@@ -293,13 +213,8 @@ impl<G: Entity> EntityCtx<G> {
         &self.activation.facets
     }
 
-    /// This node's blocking-I/O pool (spec storage §3.2), for a **physical facet** whose work
-    /// is bulk device I/O and hashing rather than coordination: the disk facet's
-    /// capture scans and hashes a whole image, which on the async worker stalls this
-    /// node's Raft heartbeats for as long as it runs. The default is
-    /// [`InlineIo`](crate::blocking::InlineIo), which runs the work inline: what a
-    /// deployment that has not opted into a pool gets, and what the deterministic
-    /// simulation requires.
+    /// The node's blocking-I/O pool, so a physical facet's scan stays off the
+    /// executor that drives Raft.
     pub(crate) fn blocking_io(&self) -> &Arc<dyn crate::blocking::BlockingIo> {
         &self.activation.blocking_io
     }
@@ -308,15 +223,9 @@ impl<G: Entity> EntityCtx<G> {
         &self.activation.name
     }
 
-    /// A handle to this entity's **colocated content-addressed blob area**:
-    /// immutable bulk bytes the entity stores by content and references by
-    /// [`BlobId`](crate::blobs::BlobId) from its small foldable state. They sit beside,
-    /// not in, the journal, on the entity's own shard replicas, and the entity
-    /// drives their reclamation from its own live id set
-    /// ([`EntityBlobs::gc`](crate::blobs::EntityBlobs::gc)).
+    /// The entity's content-addressed blob area, on its shard's replicas.
     pub fn blobs(&self) -> EntityBlobs {
-        // Every sweep through this handle unions the facets' live roots (spec
-        // facets §4), so neither the entity nor the host can drop the other's bytes.
+        // A sweep unions the facets' live roots, so the entity cannot drop theirs.
         let cell = Arc::clone(&self.activation.facets);
         EntityBlobs::new(
             Arc::clone(&self.activation.journal),
@@ -326,8 +235,7 @@ impl<G: Entity> EntityCtx<G> {
         .with_facet_roots(Arc::new(move || cell.roots()))
     }
 
-    /// A shareable self-reference (spec §3.2). It resolves through the gateway on
-    /// each call, with no host cache.
+    /// A self-reference. It has no host cache.
     pub fn this(&self) -> EntityRef<G> {
         EntityRef::new(
             self.activation.entity_type,
@@ -343,24 +251,10 @@ impl<G: Entity> EntityCtx<G> {
     }
 }
 
-/// Register `RunTyped<M>` on the host (spec §5.5): a free function (no captured state)
-/// so it can be stored as a plain `fn` pointer in [`EntityRegistry`].
-fn register_run_typed<G, M>(registry: &mut HandlerRegistry<Host<G>>)
-where
-    G: EntityHandler<M>,
-    M: Message,
-{
-    registry.accept::<RunTyped<M>>();
-}
-
-/// Maps the commands an entity accepts to its deserialization allowlist (spec
-/// §5.5), the entity analogue of `HandlerRegistry`. `Entity::register` fills it via
-/// `r.accept::<M>()`. A name-addressed command whose manifest is unregistered
-/// surfaces from the transport as `EntityError::Call(CallError::Unhandled)`.
+/// The commands an entity accepts: its deserialization allowlist (§5.5).
 pub struct EntityRegistry<G: Entity> {
     accepted: BTreeSet<&'static str>,
     host_entries: Vec<fn(&mut HandlerRegistry<Host<G>>)>,
-    _marker: PhantomData<fn() -> G>,
 }
 
 impl<G: Entity> EntityRegistry<G> {
@@ -368,29 +262,25 @@ impl<G: Entity> EntityRegistry<G> {
         EntityRegistry {
             accepted: BTreeSet::new(),
             host_entries: Vec::new(),
-            _marker: PhantomData,
         }
     }
 
-    /// Accept command type `M` (spec §5.5).
     pub fn accept<M>(&mut self)
     where
         G: EntityHandler<M>,
         M: Message,
     {
         self.accepted.insert(M::MANIFEST.as_str());
-        self.host_entries.push(register_run_typed::<G, M>);
+        self.host_entries
+            .push(|registry| registry.accept::<RunTyped<M>>());
     }
 
-    /// The host-registration thunks, replayed by [`Host::register`](actor_core::Actor::register) to build the
-    /// host's network dispatch table.
     pub(crate) fn host_entries(&self) -> &[fn(&mut HandlerRegistry<Host<G>>)] {
         &self.host_entries
     }
 }
 
-/// The set of command manifests an entity type accepts (spec §5.5): the
-/// deserialization allowlist, obtained by running [`Entity::register`].
+/// The command manifests an entity type accepts (§5.5).
 pub fn accepted_manifests<G: Entity>() -> BTreeSet<&'static str> {
     let mut registry = EntityRegistry::<G>::new();
     G::register(&mut registry);

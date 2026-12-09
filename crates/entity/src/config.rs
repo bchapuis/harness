@@ -1,132 +1,48 @@
-//! Deployment configuration for an entity type: the per-type settings chosen when
-//! the type is hosted.
+//! The per-type settings chosen when an entity type is hosted.
 
 use std::time::Duration;
 
 use crate::store::EntityStoreFactory;
 
-/// Per-entity-type runtime configuration, given when the type is hosted
+/// An entity type's runtime configuration
 /// ([`EntityNode::entities`](crate::cluster::EntityNode::entities)).
 #[derive(Clone)]
 pub struct EntityConfig {
-    /// The number of shards this entity type's namespace is **initially**
-    /// partitioned into (storage §4.1): `entities()` founds this many equal key ranges.
-    /// Each shard is one consensus group; a name maps to a shard by a stable
-    /// hash onto the range partition. The partition then grows and shrinks with
-    /// load through split/merge (storage §8).
+    /// The founding shard count; split and merge change it later (storage §8).
     pub shards: usize,
-    /// Replicas per shard (storage §4.1): the allocator bounds each shard's voter set to
-    /// this many nodes by rendezvous hashing, and the reconcile loop reconfigures
-    /// the group as membership changes (storage §7). **No-op on the `Local` tier**
-    /// (one local store).
+    /// Replicas per shard. Ignored on the local tier.
     pub replication_factor: usize,
-    /// Auto-split a shard once its durable footprint grows past this many bytes
-    /// (storage §8): the shard leader measures its local store and requests a split,
-    /// which divides the shard's key range in two. **`0` (the default) disables
-    /// the size trigger**, since a good threshold depends on how large a type's
-    /// entities are individually. Split and merge remain available explicitly
-    /// ([`Entities::split_shard`](crate::Entities::split_shard) /
-    /// [`Entities::merge_shards`](crate::Entities::merge_shards)). **No-op on the
-    /// `Local` tier** (split/merge is `Quorum` elasticity).
+    /// Split a shard whose store grows past this many bytes; `0` disables it,
+    /// since a good threshold depends on the type (storage §8).
     pub shard_target_bytes: u64,
-    /// Hibernate an entity after this idle interval (§8).
-    ///
-    /// The mechanism comes from Durable Objects; the *number* does not. That
-    /// platform evicts after ten seconds because it multiplexes tenants onto shared
-    /// hosts and prices resident memory. On a dedicated node, eviction reclaims kilobytes
-    /// against a machine sized in the hundreds of gigabytes, and costs a quorum
-    /// head-recovery round trip on the next touch, plus a snapshot on the way out if
-    /// enough has accumulated (storage §9). Memory is abundant here and the round trip is
-    /// scarce, so the window is long enough that an entity in intermittent use stays
-    /// resident between touches (`docs/hardware-envelope.md` §3.1, §3.2).
-    ///
-    /// Shorten it for a type with many rarely-touched entities and large state;
-    /// lengthen it for one whose entities are touched in bursts minutes apart: an
-    /// agent session between turns is exactly that shape.
+    /// Hibernate after this long idle (§8). Long by default: memory is abundant
+    /// here and a cold activation costs a quorum round trip.
     pub idle_after: Duration,
-    /// Persist a snapshot every this many committed events (storage §9). `0` disables
-    /// snapshotting (every activation replays the full log).
-    ///
-    /// The trigger for **both** snapshot paths, the write path and idle hibernation
-    /// (§8), so this one number decides how often an entity pays what a snapshot
-    /// costs, and on the `Quorum` tier that cost lands on every replica (storage §3.1),
-    /// billed R−1 times to the uplink (`docs/hardware-envelope.md` §3.9). It is no
-    /// longer O(state): past 64 KiB facet 0's state travels as content-defined
-    /// chunks and only the chunks that changed are sent (storage §9), so a snapshot is
-    /// roughly O(delta) plus a manifest. What it buys is a shorter replay, and
-    /// replay reads are **local** (storage §9). The default stays high because chunking
-    /// lowers bytes, not round trips: every snapshot is still a round of blob puts plus
-    /// a record. The penalty for lowering it is far smaller for an entity whose state
-    /// grows by accretion.
-    ///
-    /// The counter-pressure is failover, not steady state: a new leader recovers the
-    /// records above the last snapshot from a quorum (storage §6), so a larger gap means a
-    /// larger one-off recovery read per entity, once per leadership change against a
-    /// broadcast every threshold. A type whose events are large relative to its state
-    /// should lower it.
+    /// Snapshot every this many records; `0` disables snapshots (storage §9).
+    /// High by default, since a snapshot goes to every replica while a replay
+    /// reads the local store. Lower it for events large relative to state.
     pub snapshot_every: u64,
-    /// How each node obtains its durable [`EntityStore`](crate::store::EntityStore)
-    /// (spec storage §3.2). `None` (the default) gives every node a fresh in-memory store,
-    /// lost on restart. A deployment that must survive a full-cluster cold restart
-    /// supplies a factory that caches per node and outlives a restart: the entity
-    /// analogue of the Raft WAL storage seam (cluster §5.4.3).
+    /// How each node obtains its durable store. `None` gives each node a fresh
+    /// in-memory store, lost on restart.
     pub entity_store: Option<EntityStoreFactory>,
-    /// How this deployment groups nodes into failure domains: racks, zones,
-    /// whatever fails together (spec storage §4.1). `None` (the default) treats every node as
-    /// its own domain: replicas spread across the cluster but nothing stops all R of a
-    /// shard landing in one zone, so a single zone loss can take shards below quorum
-    /// while the cluster looks healthy.
-    ///
-    /// Supplying it makes the allocator take at most `ceil(R / domains)` replicas per
-    /// domain. The mapping MUST agree on every node; see
-    /// [`FailureDomains`](crate::system::FailureDomains).
+    /// The failure domains replicas spread across (storage §4.1). `None` makes
+    /// every node its own domain. It MUST agree on every node.
     pub failure_domains: Option<crate::system::FailureDomains>,
-    /// How long a per-entity quorum append, snapshot, or blob put waits before
-    /// reporting `Unavailable` (spec storage §11).
-    ///
-    /// Configurable because the right value is a property of the deployment's
-    /// network and storage, not of the code, and the spread is two orders of
-    /// magnitude: a cluster inside one datacenter park commits in single-digit
-    /// milliseconds, one spanning two parks adds a few more per round trip, and one
-    /// spanning regions is in the hundreds. `docs/standalone-deployment.md` carries
-    /// the per-topology table; `docs/hardware-envelope.md` §2 carries the round-trip
-    /// numbers it is derived from. Set it well above the p99.9 commit latency you
-    /// actually observe, never against a median (hw §3.7). The cost of setting it too
-    /// low is not a slow write but a *false* one: every timeout is ambiguous (the
-    /// append can still commit later, storage §5), so it steps the activation down and
-    /// forces a full rehydration, turning transient slowness into activation churn.
+    /// How long a quorum append, snapshot, or blob put waits before answering
+    /// `Unavailable` (storage §11). Set it well above the observed p99.9: a timeout
+    /// is ambiguous, so it ends the activation.
     pub quorum_timeout: Duration,
-    /// How long a recovery read quorum waits before falling back to local state
-    /// (§7, read-your-leader) or reporting `Unavailable` (spec storage §6, §11).
-    ///
-    /// Kept separate from [`quorum_timeout`](EntityConfig::quorum_timeout) because
-    /// the two fail differently: a slow append is a stalled write, while a slow
-    /// recovery is an entity that cannot activate at all, and after a failover every
-    /// entity on the shard pays it at once.
+    /// How long a recovery read waits for a quorum (storage §6). Separate because
+    /// after a failover every entity on the shard pays it at once.
     pub recover_timeout: Duration,
-    /// How many resolved host handles a node caches per entity type (spec §5.4).
-    ///
-    /// The cache is what keeps a repeat call off the serial gateway, so it wants to
-    /// be large; it is also per *name*, and a long-lived client (the gateway fronts
-    /// every tenant) would otherwise grow one entry for every name it has ever
-    /// addressed. A miss is not an error, only one gateway round-trip, so the bound is
-    /// set by what the entries cost (a handle and a name, tens of megabytes at this
-    /// size) rather than by how many are expected to be live
-    /// (`docs/hardware-envelope.md` §3.1, §3.2). The cache holds up to twice this many
-    /// entries while an older generation ages out.
+    /// Host handles cached per type (§5.4). The cache holds up to twice this.
     pub host_cache_capacity: usize,
-    /// The node-local scratch directory every **physical facet** materializes
-    /// under (spec facets §4): the workspace tree (facets §5.1), the SQL database files
-    /// (facets §5.3) and the disk image (facets §5.4) live here, keyed by node and entity.
-    /// Rebuildable caches only, never a source of truth (§1); safe to wipe between
-    /// runs. `None` (the default) uses the system temp directory.
+    /// Where physical facets materialize, as rebuildable caches. `None` uses the
+    /// system temp directory.
     pub data_dir: Option<std::path::PathBuf>,
 }
 
 impl EntityConfig {
-    /// The resolved physical-facet scratch directory:
-    /// [`data_dir`](EntityConfig::data_dir), or its documented system-temp
-    /// default.
     pub(crate) fn scratch_dir(&self) -> std::path::PathBuf {
         self.data_dir
             .clone()
@@ -139,20 +55,13 @@ impl Default for EntityConfig {
         EntityConfig {
             shards: 4,
             replication_factor: 3,
-            shard_target_bytes: 0, // auto-split off by default; opt in per type
-            // Five minutes, not the ten seconds Durable Objects evicts at: memory is
-            // not the resource under pressure here (see the field docs).
+            shard_target_bytes: 0,
             idle_after: Duration::from_secs(300),
-            // Bias hard toward replaying: a replay is local (see the field docs).
             snapshot_every: 4096,
             entity_store: None,
             failure_domains: None,
-            // Comfortably above a healthy quorum round-trip (milliseconds) yet short
-            // enough that a write to an unreachable shard fails fast rather than
-            // pinning the host's serial executor.
             quorum_timeout: Duration::from_secs(2),
             recover_timeout: Duration::from_secs(2),
-            // Sized by what the entries cost, not by the working set (field docs).
             host_cache_capacity: 65536,
             data_dir: None,
         }
