@@ -140,6 +140,7 @@ impl<G: Entity, I> KvHandle<'_, G, I>
 where
     G::Facets: HasFacet<Kv, I>,
 {
+    /// `key`'s value, reading a spilled one back from the blob area.
     pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, EntityError> {
         let value = self.cell.with_overlay::<Kv, I, _>(|form, stage| {
             match stage.and_then(|s| s.overlay.get(key)) {
@@ -171,6 +172,7 @@ where
         Ok(())
     }
 
+    /// Stage the removal of `key`; removing an absent key is not an error.
     pub fn delete(&self, key: impl Into<String>) {
         let key = key.into();
         self.cell.with_stage::<Kv, I, _>(|stage| {
@@ -199,10 +201,12 @@ where
         })
     }
 
+    /// The keys starting with `prefix`, in byte order, without reading values.
     pub fn keys(&self, prefix: &str) -> Vec<String> {
         self.merged(prefix, |_| ()).into_keys().collect()
     }
 
+    /// The entries starting with `prefix`, in byte order, spilled values read back.
     pub async fn list(&self, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, EntityError> {
         let entries = self.merged(prefix, KvValue::clone);
         join_all_results(entries.into_iter().map(|(key, value)| async move {

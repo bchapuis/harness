@@ -175,6 +175,8 @@ A hosting node replicates its allocated shards (storage §7). A node MAY host on
 
 A node MUST share one blocking-I/O pool (storage §3.4), one metrics sink (§3.4), and one alarm index (facets §5.5) across every type it hosts.
 
+A hosting node can request a split of a shard by index, or a merge of a shard with the shard whose range starts just above its own (storage §8). A request is best-effort: it waits while the shard is busy, is dropped when the shard is gone, already changing, or cannot change that way, and is lost if the node stops first. Its only outcome is the `ShardSplit` or `ShardMerged` event (§11) as the change commits. On a routing-only client or the local durability tier (storage §2) a request does nothing.
+
 ---
 
 ## 6. The gates and the per-command protocol

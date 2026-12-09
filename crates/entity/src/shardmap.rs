@@ -66,9 +66,14 @@ pub trait ShardMapSource: Send + Sync + 'static {
     /// The committed shard indices, in order.
     fn shard_indices(&self) -> Vec<u32>;
 
-    /// Ask for a split of `shard` at its midpoint (storage §8). Best-effort:
-    /// dropped if committed state forbids it. A no-op without a Raft map.
+    /// Queue a split of `shard` (storage §8), with the contract of
+    /// [`Entities::split_shard`](crate::Entities::split_shard). A no-op without
+    /// a Raft map.
     fn request_split(&self, _shard: u32) {}
+
+    /// Queue a merge of `left` with the shard above it, with the contract of
+    /// [`Entities::merge_shards`](crate::Entities::merge_shards).
+    fn request_merge(&self, _left: u32) {}
 
     /// Hand each shard this node leads to a caught-up replica, so a planned
     /// departure costs a round trip, not an election timeout. Returns how many
@@ -76,10 +81,6 @@ pub trait ShardMapSource: Send + Sync + 'static {
     fn hand_off_leadership(&self) -> BoxFuture<'_, usize> {
         Box::pin(std::future::ready(0))
     }
-
-    /// Ask for a merge of `left` with the shard just above it (storage §8).
-    /// Best-effort like [`request_split`](ShardMapSource::request_split).
-    fn request_merge(&self, _left: u32) {}
 }
 
 /// An entity key's shard (spec §5.1): the committed map, else the founding
@@ -301,7 +302,7 @@ impl RaftShardMap {
         entity_type: &'static str,
         shards: usize,
         replicas: usize,
-        split_target_bytes: u64,
+        split_threshold_bytes: u64,
         local: NodeStore,
         transport: Arc<dyn ReplicaTransport>,
         deadlines: Deadlines,
@@ -387,11 +388,11 @@ impl RaftShardMap {
             Arc::downgrade(&inner),
             emit,
         )));
-        if split_target_bytes > 0 {
+        if split_threshold_bytes > 0 {
             consensus.launch(Box::pin(split_trigger_loop(
                 consensus.clone(),
                 entity_type,
-                split_target_bytes,
+                split_threshold_bytes,
                 local,
                 Arc::downgrade(&inner),
             )));
@@ -1218,11 +1219,11 @@ async fn merge_loop<R: RaftConsensus>(
 const SPLIT_TRIGGER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// On each idle shard this node leads, request a split once its local
-/// footprint passes `target_bytes` (spec storage §8).
+/// footprint passes `threshold_bytes` (spec storage §8).
 async fn split_trigger_loop<R: RaftConsensus>(
     consensus: R,
     entity_type: &'static str,
-    target_bytes: u64,
+    threshold_bytes: u64,
     local: NodeStore,
     inner: Weak<Mutex<Inner>>,
 ) {
@@ -1244,7 +1245,7 @@ async fn split_trigger_loop<R: RaftConsensus>(
                 if !consensus.group_is_leader(shard_group_id(entity_type, shard)) {
                     continue;
                 }
-                if local.shard_bytes(shard) > target_bytes {
+                if local.shard_bytes(shard) > threshold_bytes {
                     lock(&inner).split_requests.insert(shard);
                 }
             }

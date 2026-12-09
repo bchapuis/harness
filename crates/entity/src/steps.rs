@@ -67,7 +67,8 @@ impl Facet for Steps {
 
     fn fold(form: &mut StepsForm, payload: &[u8]) -> Result<(), FacetError> {
         let rec: StepRecord = decode_payload("steps record", payload)?;
-        form.steps.insert(rec.id, rec.bytes);
+        // First wins, so a duplicate record cannot rewrite a committed result.
+        form.steps.entry(rec.id).or_insert(rec.bytes);
         Ok(())
     }
 
@@ -137,19 +138,30 @@ where
         })
     }
 
-    /// Stage step `id`'s result.
-    pub fn record<T: Serialize>(&self, id: StepId, value: &T) {
-        self.stage(id, encode_payload(value));
+    /// Stage step `id`'s result unless the step is done, so the first result
+    /// wins. Returns whether it staged.
+    pub fn record<T: Serialize>(&self, id: StepId, value: &T) -> bool {
+        self.stage_once(id, encode_payload(value))
     }
 
-    fn stage(&self, id: StepId, bytes: Vec<u8>) {
+    /// [`record`](Self::record) for a result returned as a [`StepDone`]: the
+    /// whole body of an entity's `StepDone` handler, which yields no events.
+    pub fn complete(&self, done: StepDone) -> bool {
+        self.stage_once(done.id, done.bytes)
+    }
+
+    fn stage_once(&self, id: StepId, bytes: Vec<u8>) -> bool {
+        if self.is_done(id) {
+            return false;
+        }
         self.cell
             .with_stage::<Steps, I, _>(|stage| stage.staged.insert(id, bytes));
+        true
     }
 }
 
 /// A step's encoded result, told back to its entity by the step's effect. The
-/// entity's handler for it calls [`complete_step`].
+/// entity's handler for it calls [`StepsHandle::complete`].
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StepDone {
     pub id: StepId,
@@ -168,20 +180,6 @@ impl StepDone {
 impl Message for StepDone {
     type Reply = ();
     const MANIFEST: Manifest = Manifest::new("entity.StepDone");
-}
-
-/// The body of an entity's `StepDone` handler: stage the result unless the step
-/// already has one, so the first committed result wins. Returns no events.
-pub fn complete_step<G, I>(ctx: &EntityCtx<G>, msg: StepDone) -> Vec<G::Event>
-where
-    G: Entity,
-    G::Facets: HasFacet<Steps, I>,
-{
-    let steps = ctx.steps::<I>();
-    if !steps.is_done(msg.id) {
-        steps.stage(msg.id, msg.bytes);
-    }
-    Vec::new()
 }
 
 /// The steps this activation has launched, so an in-flight step is not launched
@@ -216,5 +214,20 @@ impl<K: Ord> LaunchGuard<K> {
 
     pub fn reset(&mut self) {
         self.launched.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_duplicate_record_keeps_the_first_result() {
+        let mut form = StepsForm::default();
+        for bytes in [vec![1], vec![2]] {
+            let rec = encode_payload(&StepRecord { id: 7, bytes });
+            Steps::fold(&mut form, &rec).unwrap();
+        }
+        assert_eq!(form.steps.get(&7), Some(&vec![1]));
     }
 }

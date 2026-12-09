@@ -127,9 +127,8 @@ A private database in the SQLite dialect; every operation returns failure as an 
 | Operation | Takes | Yields |
 |---|---|---|
 | execute | statement, parameters | the number of rows changed |
-| query | statement, parameters | the rows |
+| query | statement, parameters | the column names and the rows |
 | query one | statement, parameters | the one row, or an error if the query yields any other number |
-| select | statement, parameters | the column names and the rows |
 
 - A decision's statements run in one implicit transaction. At its local commit, before the append (**E20**), the host MUST capture exactly the pages it wrote, in order, as one record (**E19**).
 - Replay applies the recorded pages (**F1**), so a statement MAY be nondeterministic.
@@ -179,13 +178,13 @@ A **step** is an external effect, named by a **step id**, whose result returns a
 |---|---|---|
 | result | step id | the decoded result, none if not completed, or an error if it does not decode |
 | is done | step id | whether the step has completed |
-| record | step id, result | stages the result |
-| complete | a step-completion command | stages its result unless the step has completed |
+| record | step id, result | stages the result unless the step has completed |
+| complete | a step-completion command | records its result |
 
 The root set is empty. A **launch guard**, never journaled, records the steps this activation launched: claim a step (true only the first time), test a claim, test for none, and forget all.
 
 - A step MUST get the same id on every re-drive and replay.
-- A re-activation can re-launch a step whose result has not committed. The first committed result MUST win; a later completion commits nothing.
+- A re-activation can re-launch a step whose result has not committed. The first committed result MUST win: a later record commits nothing, and replay keeps the first of two records for one step.
 - An entity whose step results are already its events MUST NOT memoize them again; it uses only the launch guard.
 
 ---

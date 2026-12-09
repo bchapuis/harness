@@ -100,7 +100,7 @@ fn steps_run_sleep_and_finish() {
 
 /// The write-once rule, pinned on one seed with no faults: the entity hibernates
 /// with `fetch` in flight, a second touch re-activates it and launches a second
-/// effect, and `complete_step` refuses the later result.
+/// effect, and `complete` refuses the later result.
 #[test]
 fn a_relaunched_step_does_not_overwrite_the_memo() {
     let fx = Effects::default();

@@ -571,14 +571,24 @@ impl<G: Entity> Entities<G> {
             .contains(&EntityName::new(self.cache.entity_type, key))
     }
 
-    /// Ask for shard `index` to split at its midpoint (storage §8). Best-effort; a
-    /// no-op where there is no shard map.
+    /// Ask for shard `index` to split at the midpoint of its hash range
+    /// (storage §8). The founding shards are `0..shards`; a split's child is
+    /// named by [`EntityEvent::ShardSplit`](crate::EntityEvent::ShardSplit),
+    /// which every replica emits as the split commits.
+    ///
+    /// Best-effort: the request waits on this node while the shard is busy,
+    /// and is dropped if the shard is gone, already splitting, or one hash
+    /// wide, or if this node stops first. A no-op on the local tier and on a
+    /// routing-only client, which have no shard map to change.
     pub fn split_shard(&self, index: u32) {
         self.cache.shard_map.request_split(index);
     }
 
-    /// Ask for shard `left` to merge with its right neighbour (storage §8).
-    /// Best-effort, like [`split_shard`](Entities::split_shard).
+    /// Ask for shard `left` to absorb the shard whose range starts just above
+    /// its own (storage §8). Completion is
+    /// [`EntityEvent::ShardMerged`](crate::EntityEvent::ShardMerged). As
+    /// best-effort as [`split_shard`](Entities::split_shard), and also dropped
+    /// when nothing lies above `left`.
     pub fn merge_shards(&self, left: u32) {
         self.cache.shard_map.request_merge(left);
     }
@@ -671,7 +681,7 @@ where
         entity_type,
         shards,
         replicas,
-        config.shard_target_bytes,
+        config.split_threshold_bytes,
         store,
         transport,
         crate::replicator::Deadlines {

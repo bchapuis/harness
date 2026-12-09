@@ -373,7 +373,7 @@ fn the_size_trigger_splits_a_shard_and_its_blobs_move() {
     // verified.
     let sim = Simulation::new(41);
     let cfg = EntityConfig {
-        shard_target_bytes: 5000,
+        split_threshold_bytes: 5000,
         ..config(1)
     };
     let (recorder, _systems, hosts) = cluster::<BlobEntity>(&sim, cfg);

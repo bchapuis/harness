@@ -27,7 +27,6 @@ use entity::facet::LaunchGuard;
 use entity::facet::StepDone;
 use entity::facet::StepId;
 use entity::facet::Steps;
-use entity::facet::complete_step;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -304,9 +303,9 @@ impl<S: EntitySystem> EntityHandler<StepDone> for Pipeline<S> {
         ctx: &EntityCtx<Self>,
     ) -> (Vec<PipelineEvent>, ()) {
         // The write-once gate: a step already recorded keeps its result.
-        let events = complete_step(ctx, msg);
+        ctx.steps().complete(msg);
         self.schedule_drive(ctx);
-        (events, ())
+        (Vec::new(), ())
     }
 }
 

@@ -12,9 +12,11 @@ pub struct EntityConfig {
     pub shards: usize,
     /// Replicas per shard. Ignored on the local tier.
     pub replication_factor: usize,
-    /// Split a shard whose store grows past this many bytes; `0` disables it,
-    /// since a good threshold depends on the type (storage §8).
-    pub shard_target_bytes: u64,
+    /// The shard leader requests a split, as
+    /// [`Entities::split_shard`](crate::Entities::split_shard) does, once the
+    /// shard's local store passes this many bytes. `0`, the default, disables
+    /// it, since a good threshold depends on the type (storage §8).
+    pub split_threshold_bytes: u64,
     /// Hibernate after this long idle (§8). Long by default: memory is abundant
     /// here and a cold activation costs a quorum round trip.
     pub idle_after: Duration,
@@ -55,7 +57,7 @@ impl Default for EntityConfig {
         EntityConfig {
             shards: 4,
             replication_factor: 3,
-            shard_target_bytes: 0,
+            split_threshold_bytes: 0,
             idle_after: Duration::from_secs(300),
             snapshot_every: 4096,
             entity_store: None,
@@ -73,7 +75,7 @@ impl std::fmt::Debug for EntityConfig {
         f.debug_struct("EntityConfig")
             .field("shards", &self.shards)
             .field("replication_factor", &self.replication_factor)
-            .field("shard_target_bytes", &self.shard_target_bytes)
+            .field("split_threshold_bytes", &self.split_threshold_bytes)
             .field("idle_after", &self.idle_after)
             .field("snapshot_every", &self.snapshot_every)
             .field(

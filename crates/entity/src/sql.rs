@@ -512,7 +512,7 @@ where
                 .ok_or_else(|| SqlError("database not materialized".into()))?;
             if *db.txn.lock().expect("sql txn lock") == TxnState::Idle {
                 return Err(SqlError(
-                    "sql statements are only valid inside a command handler (spec facets §5.3)"
+                    "sql statements are only valid inside a command handler (spec facets §4.3)"
                         .into(),
                 ));
             }
@@ -534,12 +534,9 @@ where
         })
     }
 
-    pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, SqlError> {
-        Ok(self.select(sql, params)?.rows)
-    }
-
+    /// The one row a query yields; any other count is an error.
     pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlValue>, SqlError> {
-        let mut rows = self.query(sql, params)?;
+        let mut rows = self.query(sql, params)?.rows;
         match (rows.len(), rows.pop()) {
             (1, Some(row)) => Ok(row),
             (n, _) => Err(SqlError(format!("expected one row, got {n}"))),
@@ -548,7 +545,7 @@ where
 
     /// The rows and their column names. Past [`MAX_QUERY_ROWS`] this is an
     /// error: a clipped result would read as complete.
-    pub fn select(&self, sql: &str, params: &[SqlValue]) -> Result<QueryResult, SqlError> {
+    pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<QueryResult, SqlError> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(sql).map_err(|e| SqlError(e.to_string()))?;
             let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();

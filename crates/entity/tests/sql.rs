@@ -64,8 +64,7 @@ struct Guarded {
     columns: Vec<String>,
     one_of_zero: String,
     one_of_two: String,
-    select_over_cap: String,
-    query_over_cap: String,
+    over_cap: String,
     rows_at_cap: usize,
     /// Verbs that ran, or failed other than by the authorizer.
     misbehaviors: Vec<String>,
@@ -92,8 +91,8 @@ impl EntityHandler<Guards> for Ledger {
         sql.execute("INSERT INTO entries VALUES ('guard', 1), ('guard', 2)", &[])
             .expect("insert");
         let columns = sql
-            .select("SELECT name, cents FROM entries", &[])
-            .expect("select")
+            .query("SELECT name, cents FROM entries", &[])
+            .expect("query")
             .columns;
         let one_of_zero = err("SELECT cents FROM entries WHERE name = 'none'");
         let one_of_two = err("SELECT cents FROM entries WHERE name = 'guard'");
@@ -105,10 +104,9 @@ impl EntityHandler<Guards> for Ledger {
         )
         .expect("bulk insert");
         let bulk = "SELECT cents FROM entries WHERE name = 'bulk'";
-        let select_over_cap = sql.select(bulk, &[]).expect_err("over the cap").to_string();
-        let query_over_cap = sql.query(bulk, &[]).expect_err("over the cap").to_string();
+        let over_cap = sql.query(bulk, &[]).expect_err("over the cap").to_string();
         let rows_at_cap = sql
-            .select(&format!("{bulk} LIMIT {MAX_QUERY_ROWS}"), &[])
+            .query(&format!("{bulk} LIMIT {MAX_QUERY_ROWS}"), &[])
             .expect("at the cap")
             .rows
             .len();
@@ -141,8 +139,7 @@ impl EntityHandler<Guards> for Ledger {
             columns,
             one_of_zero,
             one_of_two,
-            select_over_cap,
-            query_over_cap,
+            over_cap,
             rows_at_cap,
             misbehaviors,
         };
@@ -334,8 +331,7 @@ fn the_handler_surface_is_guarded() {
         guarded.one_of_two.contains("expected one row, got 2"),
         "{guarded:?}"
     );
-    assert!(guarded.select_over_cap.contains("more than"), "{guarded:?}");
-    assert!(guarded.query_over_cap.contains("more than"), "{guarded:?}");
+    assert!(guarded.over_cap.contains("more than"), "{guarded:?}");
     assert_eq!(guarded.rows_at_cap, MAX_QUERY_ROWS);
     assert!(
         guarded.misbehaviors.is_empty(),

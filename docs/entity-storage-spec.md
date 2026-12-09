@@ -190,7 +190,7 @@ A split moves the high half of a shard's range to a new child shard on the paren
 
 A merge, the left of two adjacent shards absorbing the right, runs the same steps over the whole right range, driven by its leader (**E7**). No write is lost or duplicated, and no entity is writable in two shards at once (**E15**). An unfinished step is re-driven, and a shard runs one split, merge, or migration at a time.
 
-A split or merge is requested through the entity API (entity §3.2); a deployment MAY also enable a size trigger, under which a shard's leader requests a split once the shard's stored bytes pass a deployment-chosen threshold.
+A split or merge is requested through the entity API (entity §5.6); a deployment MAY also enable a size trigger, under which a shard's leader requests a split once the shard's stored bytes pass a deployment-chosen threshold.
 
 ---
 

@@ -47,7 +47,6 @@ pub use crate::steps::StepDone;
 pub use crate::steps::StepId;
 pub use crate::steps::Steps;
 pub use crate::steps::StepsHandle;
-pub use crate::steps::complete_step;
 pub use crate::ws::MAX_TREE_BYTES;
 pub use crate::ws::Ws;
 pub use crate::ws::WsCapture;
