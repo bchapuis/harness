@@ -15,7 +15,7 @@ quickjs = ["dep:wasmtime"]
 # The Native tier (sandbox spec §5.4): `shell` in an OCI container or a
 # Firecracker microVM, both through `machine-host`. Optional because its calls
 # need a `tokio` runtime, which the other tiers do not.
-native = ["dep:tokio", "dep:rustix", "dep:machine-host"]
+native = ["dep:tokio", "dep:rustix", "dep:machine-host", "dep:machine-proto"]
 # An alias of `native`, for the builds that name it.
 firecracker = ["native"]
 
@@ -26,6 +26,8 @@ cap-std.workspace = true
 wasmtime = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs"] }
 machine-host = { workspace = true, optional = true, features = ["ws"] }
+# The microVM tier's guest protocol.
+machine-proto = { workspace = true, optional = true, features = ["tokio"] }
 # uid/gid for the container's `--user`.
 rustix = { workspace = true, optional = true }
 

@@ -329,9 +329,9 @@ impl MachineHost for MicroVmHost {
         config.vcpus = spec.vcpus.max(1) as u32;
         config.mem_mib = spec.mem_mib;
         config.tap = spec.tap;
-        let (prefix, key) = (self.prefix.clone(), spec.key.slug());
+        let (prefix, key) = (self.prefix.clone(), spec.key);
         Box::pin(async move {
-            let control = control_dir(&prefix, &key).await?;
+            let control = control_dir(&prefix, key.slug()).await?;
             let vm = MicroVm::launch(&config, &control).await?;
             Ok(Arc::new(MicroVmGuest {
                 vm: tokio::sync::Mutex::new(vm),
@@ -345,7 +345,7 @@ impl MachineHost for MicroVmHost {
         key: &'a GuestKey,
         port: u32,
     ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>> {
-        Box::pin(dial(control_path(&self.prefix, &key.slug()), port))
+        Box::pin(dial(control_path(&self.prefix, key.slug()), port))
     }
 }
 

@@ -46,8 +46,8 @@ Every crate depends only on crates listed above it. The `spec` crate checks this
 | `agent` | `actor-core`, `actor-simulation?`, `entity`, `workflow` |
 | `agent-anthropic` | `agent` |
 | `machine-proto` | |
-| `machine-host` | |
-| `agent-sandbox` | `agent`, `machine-host?` |
+| `machine-host` | `machine-proto` |
+| `agent-sandbox` | `agent`, `machine-host?`, `machine-proto?` |
 | `machine-entity` | `actor-core`, `entity`, `machine-host?`, `machine-proto?` |
 | `machine-frontdoor` | `entity`, `machine-host`, `machine-proto` |
 | `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `tenancy`, `agent` |
@@ -60,7 +60,7 @@ Four edges are worth knowing before changing one:
 
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through actor-cluster's consensus groups (`RaftConsensus`) and implements `EntitySystem` for `ClusterSystem` itself, so the quorum tier is tied to actor-cluster rather than to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent`, behind each crate's `testing` feature, so their test support can be reused by the crates above them.
-- **`machine-host` is shared** by machines and by the agent's microVM and container tiers: it is the guest layer under both products.
+- **`machine-host` and `machine-proto` are shared** by machines and by the agent's microVM and container tiers: `machine-host` is the guest layer under both products, and `machine-proto` the wire to each product's guest agent, which the guest agents under `guest/` build against too.
 - **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for its `wire` module: the routes, bodies, and stream events the edge serves (edge §5), and no part of the cluster client.
 
 ## 3. Seams

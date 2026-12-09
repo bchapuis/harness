@@ -10,7 +10,6 @@ use russh::Channel;
 use russh::ChannelId;
 use russh::Disconnect;
 use russh::Sig;
-use russh::keys::HashAlg;
 use russh::keys::PublicKey;
 use russh::server::Auth;
 use russh::server::Config;
@@ -20,15 +19,14 @@ use russh::server::Session;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-use machine_host::vsock::recv_frame;
-use machine_host::vsock::send_frame;
 use machine_proto::Frame;
-use machine_proto::MAX_FRAME;
+use machine_proto::aio;
 
 use crate::ChannelBackend;
 use crate::ChannelKind;
 use crate::FrontDoorError;
 use crate::MachineAuthority;
+use crate::keys;
 
 /// Serve one SSH connection to `machine` on `stream`, to its close, and
 /// journal the detach on the way out.
@@ -43,7 +41,7 @@ where
     B: ChannelBackend,
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let host_key = authority.host_key(&machine).await?;
+    let host_key = keys::host_key(&authority.keys(&machine).await?.host_key_seed)?;
     let mut methods = russh::MethodSet::empty();
     methods.push(russh::MethodKind::PublicKey);
     let config = Arc::new(Config {
@@ -80,18 +78,6 @@ where
     Ok(())
 }
 
-/// The principal journaled for a connection (M4): the authenticating key's
-/// SHA-256 fingerprint, then the user name in parentheses. The name never
-/// stands alone, because the client chooses it freely.
-fn principal(user: &str, key: &PublicKey) -> String {
-    let fingerprint = key.fingerprint(HashAlg::Sha256);
-    if user.is_empty() {
-        fingerprint.to_string()
-    } else {
-        format!("{fingerprint} ({user})")
-    }
-}
-
 struct FrontDoorHandler<A, B> {
     machine: EntityName,
     authority: Arc<A>,
@@ -124,7 +110,7 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
         let (tx, mut rx) = mpsc::channel::<Frame>(256);
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
-                if send_frame(&mut writer, &frame.encode()).await.is_err() {
+                if aio::send(&mut writer, &frame).await.is_err() {
                     break;
                 }
             }
@@ -133,8 +119,24 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
         let handle = session.handle();
         tokio::spawn(async move {
             loop {
-                let body = match recv_frame(&mut reader, MAX_FRAME).await {
-                    Ok(body) => body,
+                match aio::recv(&mut reader).await {
+                    Ok(Frame::Data(bytes)) => {
+                        let sent = handle.data(channel, bytes::Bytes::from(bytes)).await;
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Frame::Stderr(bytes)) => {
+                        let _ = handle
+                            .extended_data(channel, 1, bytes::Bytes::from(bytes))
+                            .await;
+                    }
+                    Ok(Frame::ExitStatus(code)) => {
+                        let _ = handle.exit_status_request(channel, code as u32).await;
+                        let _ = handle.close(channel).await;
+                        break;
+                    }
+                    Ok(_) => {}
                     Err(_) => {
                         // The guest went away without an exit status, and
                         // the client is waiting for one: 255 is what SSH
@@ -143,25 +145,6 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
                         let _ = handle.close(channel).await;
                         break;
                     }
-                };
-                match Frame::decode(&body) {
-                    Some(Frame::Data(bytes)) => {
-                        let sent = handle.data(channel, bytes::Bytes::from(bytes)).await;
-                        if sent.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Frame::Stderr(bytes)) => {
-                        let _ = handle
-                            .extended_data(channel, 1, bytes::Bytes::from(bytes))
-                            .await;
-                    }
-                    Some(Frame::ExitStatus(code)) => {
-                        let _ = handle.exit_status_request(channel, code as u32).await;
-                        let _ = handle.close(channel).await;
-                        break;
-                    }
-                    _ => {}
                 }
             }
         });
@@ -203,11 +186,14 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         user: &str,
         public_key: &PublicKey,
     ) -> Result<Auth, Self::Error> {
-        // `russh` has verified the signature; this checks membership (M4).
-        if !self.authority.authorizes(&self.machine, public_key).await {
+        // `russh` has verified the signature; this checks membership (M4),
+        // against the set as it is now. An unreachable machine authorizes
+        // nothing.
+        let keys = self.authority.keys(&self.machine).await;
+        if !keys.is_ok_and(|keys| keys::is_authorized(public_key, &keys.authorized)) {
             return Ok(Auth::reject());
         }
-        let principal = principal(user, public_key);
+        let principal = keys::principal(user, public_key);
         match self.authority.attach(&self.machine, &principal).await {
             Ok(attachment) => {
                 *self.attachment.lock().expect("attachment lock") = Some(attachment);

@@ -18,9 +18,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use cap_std::fs::Permissions;
 use cap_std::fs::PermissionsExt;
-
-/// Cap on one tar stream, either direction.
-pub const MAX_TAR: usize = 64 * 1024 * 1024;
+use machine_proto::MAX_TAR;
 
 /// What an entry costs beyond its contents: header, name extensions, and
 /// padding. Without it a million empty files would pack unmetered.

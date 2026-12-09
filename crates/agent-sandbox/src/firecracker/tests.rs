@@ -1,9 +1,8 @@
-//! The bracket against a fake guest, with no KVM: a thread serves the wire
-//! protocol of the module docs over a Unix socket, muxer handshake included,
-//! and runs `/bin/sh` in a directory of its own. The VM's lifecycle is in
-//! `tests/firecracker.rs`.
+//! The bracket against a fake guest, with no KVM: a thread serves the sandbox
+//! protocol over a Unix socket as `guest/fc-agent` does, muxer handshake
+//! included, and runs `/bin/sh` in a directory of its own. The VM's lifecycle
+//! is in `tests/firecracker.rs`.
 
-use std::io::Read;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 
@@ -39,83 +38,63 @@ impl FakeGuest {
     }
 }
 
+/// Answer the muxer's handshake, then serve the connection as a guest does.
 fn serve(mut stream: UnixStream, workspace: &Path) -> std::io::Result<()> {
-    let mut line = Vec::new();
-    loop {
-        let mut byte = [0u8; 1];
-        stream.read_exact(&mut byte)?;
-        if byte[0] == b'\n' {
-            break;
-        }
-        line.push(byte[0]);
-    }
-    assert_eq!(line, format!("CONNECT {VSOCK_PORT}").as_bytes());
-    stream.write_all(b"OK 1024\n")?;
-    let ok = json!({"ok": true}).to_string();
-    while let Ok(request) = read_frame(&mut stream) {
-        let request: Value = serde_json::from_slice(&request).expect("json request");
-        match request["op"].as_str() {
-            Some("ping") => write_frame(&mut stream, ok.as_bytes())?,
-            Some("push") => {
-                let tar = read_frame(&mut stream)?;
-                for entry in std::fs::read_dir(workspace)? {
-                    let entry = entry?;
-                    if entry.file_type()?.is_dir() {
-                        std::fs::remove_dir_all(entry.path())?;
-                    } else {
-                        std::fs::remove_file(entry.path())?;
-                    }
-                }
-                tar::Archive::new(&tar[..]).unpack(workspace)?;
-                write_frame(&mut stream, ok.as_bytes())?;
-            }
-            Some("exec") => match request["command"].as_str().expect("command") {
-                // What no command can make a guest do: refuse, and send a
-                // frame header that lies about its size.
-                "@error" => {
-                    let refusal = json!({"error": "refused for the test"}).to_string();
-                    write_frame(&mut stream, refusal.as_bytes())?;
-                }
-                "@hugeframe" => stream.write_all(&u32::MAX.to_le_bytes())?,
-                command => {
-                    let output = std::process::Command::new("/bin/sh")
-                        .args(["-c", command])
-                        .current_dir(workspace)
-                        .output()?;
-                    let outcome = json!({
-                        "exit_code": output.status.code(),
-                        "stdout": String::from_utf8_lossy(&output.stdout),
-                        "stderr": String::from_utf8_lossy(&output.stderr),
-                    });
-                    write_frame(&mut stream, outcome.to_string().as_bytes())?;
-                }
-            },
-            Some("pull") => {
-                let mut builder = tar::Builder::new(Vec::new());
-                // As the real agent does: following a symlink would copy its
-                // target into the stream.
-                builder.follow_symlinks(false);
-                builder.append_dir_all("", workspace)?;
-                write_frame(&mut stream, ok.as_bytes())?;
-                write_frame(&mut stream, &builder.into_inner()?)?;
-            }
-            other => panic!("unexpected op {other:?}"),
-        }
-    }
-    Ok(())
+    machine_proto::answer_dial(&mut stream, sandbox::PORT)?;
+    let raw = stream.try_clone()?;
+    sandbox::serve(stream, &mut FakeAgent { workspace, raw })
 }
 
-fn read_frame(stream: &mut UnixStream) -> std::io::Result<Vec<u8>> {
-    let mut len = [0u8; 4];
-    stream.read_exact(&mut len)?;
-    let mut bytes = vec![0u8; u32::from_le_bytes(len) as usize];
-    stream.read_exact(&mut bytes)?;
-    Ok(bytes)
+/// What `guest/fc-agent` does, in a directory, with two commands of its own
+/// for what no command can make a guest do.
+struct FakeAgent<'a> {
+    workspace: &'a Path,
+    /// The connection, for writing what the protocol never would.
+    raw: UnixStream,
 }
 
-fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> std::io::Result<()> {
-    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    stream.write_all(bytes)
+impl sandbox::Guest for FakeAgent<'_> {
+    fn push(&mut self, tar: &[u8]) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(self.workspace)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        tar::Archive::new(tar).unpack(self.workspace)
+    }
+
+    fn exec(&mut self, command: &str) -> std::io::Result<sandbox::ExecOutcome> {
+        let command = match command {
+            "@error" => return Err(std::io::Error::other("refused for the test")),
+            // A frame prefix that lies about its size, ahead of the reply.
+            "@hugeframe" => {
+                self.raw.write_all(&u32::MAX.to_le_bytes())?;
+                "true"
+            }
+            command => command,
+        };
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", command])
+            .current_dir(self.workspace)
+            .output()?;
+        Ok(sandbox::ExecOutcome {
+            exit_code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    fn pull(&mut self) -> std::io::Result<Vec<u8>> {
+        let mut builder = tar::Builder::new(Vec::new());
+        // As the real agent does: following a symlink would copy its target
+        // into the stream.
+        builder.follow_symlinks(false);
+        builder.append_dir_all("", self.workspace)?;
+        builder.into_inner()
+    }
 }
 
 /// A host workspace, and one bracket on it against `guest`.
@@ -131,7 +110,7 @@ impl Host {
         Host { root, dir }
     }
 
-    async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, BracketError> {
+    async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, CallError> {
         bracket(&self.dir, self.root.path(), &guest.sock, command).await
     }
 }
@@ -202,18 +181,18 @@ async fn only_a_transport_failure_is_loss() {
     let host = Host::new();
     let refused = host.run(&guest, "@error").await;
     assert!(
-        matches!(&refused, Err(BracketError::Agent(e)) if e.contains("refused")),
+        matches!(&refused, Err(CallError::Refused(e)) if e.contains("refused")),
         "{refused:?}"
     );
     // Refused by the cap, before anything is allocated.
     let huge = host.run(&guest, "@hugeframe").await;
     assert!(
-        matches!(&huge, Err(BracketError::Transport(e)) if e.contains("cap")),
+        matches!(&huge, Err(CallError::Transport(e)) if e.to_string().contains("cap")),
         "{huge:?}"
     );
     let no_socket = host.root.path().join("no-such.sock");
     let dead = bracket(&host.dir, host.root.path(), &no_socket, "true").await;
-    assert!(matches!(dead, Err(BracketError::Transport(_))), "{dead:?}");
+    assert!(matches!(dead, Err(CallError::Transport(_))), "{dead:?}");
 }
 
 #[test]

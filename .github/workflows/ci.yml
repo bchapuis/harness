@@ -111,7 +111,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: guest/fc-rootfs/out
-          key: fc-assets-${{ runner.os }}-${{ hashFiles('guest/fc-rootfs/build.sh', 'guest/fc-agent/**') }}
+          key: fc-assets-${{ runner.os }}-${{ hashFiles('guest/fc-rootfs/build.sh', 'guest/fc-agent/src/**', 'guest/fc-agent/tests/**', 'guest/fc-agent/Cargo.*', 'crates/machine-proto/**') }}
 
       - name: Cache the machine microVM assets
         id: machine-assets

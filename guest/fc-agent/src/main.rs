@@ -1,13 +1,12 @@
 //! The guest half of agent-sandbox's Firecracker `Native` tier: PID 1 in the
-//! microVM, serving the protocol `crates/agent-sandbox/src/firecracker.rs`
-//! documents. The two files must agree on it byte for byte.
+//! microVM, serving the sandbox protocol (`machine_proto::sandbox`, shared
+//! with the host by path).
 //!
-//! As init it mounts `/proc`, `/dev`, and `/tmp`, then listens on vsock port
-//! 52. A connection carries framed requests in turn: `ping`, `push` (replace
-//! `/workspace` with a tar stream), `exec` (`/bin/sh -c` in `/workspace`), and
-//! `pull` (tar `/workspace` back). An op the agent cannot honor answers
-//! `{"error":…}`. A transport failure drops the connection, and the host
-//! provisions the tier again.
+//! As init it mounts `/proc`, `/dev`, and `/tmp`, then listens on the
+//! protocol's vsock port. A connection carries requests in turn: a push
+//! replaces `/workspace` with a tar, an exec runs `/bin/sh -c` in
+//! `/workspace`, and a pull tars `/workspace` back. A transport failure drops
+//! the connection, and the host provisions the tier again.
 //!
 //! Each connection has its own thread. The host enforces a tool timeout by
 //! dropping its client, so a command that runs on must wedge only its own
@@ -17,15 +16,14 @@
 //! handshake Firecracker's muxer would perform, and `--workspace <dir>`
 //! replaces `/workspace`: together they let the tests run without a VM.
 
-use std::io::Read;
-use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::RwLock;
 
-use serde_json::json;
-use serde_json::Value;
+use machine_proto::sandbox;
+use machine_proto::sandbox::ExecOutcome;
+use machine_proto::sandbox::PORT;
 
 /// Keeps the reaper off a child `exec` is waiting on. As PID 1 the agent
 /// inherits every orphan, but `waitpid(-1)` could take the exit status
@@ -34,11 +32,8 @@ use serde_json::Value;
 /// command therefore delays reaping, never the reverse.
 static EXEC_GATE: RwLock<()> = RwLock::new(());
 
-// The protocol's constants, as the host module has them.
-const PORT: u32 = 52;
-const MAX_TAR: usize = 64 * 1024 * 1024;
-const MAX_FRAME: usize = 1024 * 1024;
-/// Per captured stream. The host caps again for the journal.
+/// Per captured stream, which keeps a reply inside one frame. The host caps
+/// again for the journal.
 const OUTPUT_CAP: usize = 256 * 1024;
 
 fn main() {
@@ -137,7 +132,7 @@ fn serve_vsock(workspace: &Path) -> ! {
             let stream = std::fs::File::from_raw_fd(conn);
             let workspace = workspace.to_path_buf();
             std::thread::spawn(move || {
-                let _ = serve(&stream, &workspace);
+                let _ = sandbox::serve(&stream, &mut Workspace(&workspace));
             });
         }
     }
@@ -161,72 +156,30 @@ fn serve_uds(path: &str, workspace: &Path) -> ! {
         };
         let workspace = workspace.to_path_buf();
         std::thread::spawn(move || {
-            if handshake(&mut stream).is_ok() {
-                let _ = serve(&stream, &workspace);
+            if machine_proto::answer_dial(&mut stream, PORT).is_ok() {
+                let _ = sandbox::serve(&stream, &mut Workspace(&workspace));
             }
         });
     }
 }
 
-fn handshake(stream: &mut (impl Read + Write)) -> std::io::Result<()> {
-    let mut line = Vec::new();
-    loop {
-        let mut byte = [0u8; 1];
-        stream.read_exact(&mut byte)?;
-        if byte[0] == b'\n' {
-            break;
-        }
-        line.push(byte[0]);
-        if line.len() > 64 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "oversized CONNECT line",
-            ));
-        }
-    }
-    if line == format!("CONNECT {PORT}").as_bytes() {
-        stream.write_all(b"OK 1024\n")
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "bad CONNECT line",
-        ))
-    }
-}
+/// The guest's `/workspace`, as one connection's requests reach it.
+struct Workspace<'a>(&'a Path);
 
-/// Serve framed requests on one connection until EOF.
-fn serve(mut stream: impl Read + Write, workspace: &Path) -> std::io::Result<()> {
-    loop {
+impl sandbox::Guest for Workspace<'_> {
+    fn push(&mut self, tar: &[u8]) -> std::io::Result<()> {
         reap_zombies();
-        let request: Value = match recv_frame(&mut stream, MAX_FRAME) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
-            Err(_) => return Ok(()), // end of stream, or a bad frame
-        };
-        let reply = match request["op"].as_str() {
-            Some("ping") => json!({"ok": true}),
-            Some("push") => {
-                let tar = recv_frame(&mut stream, MAX_TAR)?;
-                match push(workspace, &tar) {
-                    Ok(()) => json!({"ok": true}),
-                    Err(e) => json!({"error": format!("push: {e}")}),
-                }
-            }
-            Some("exec") => match request["command"].as_str() {
-                Some(command) => exec(workspace, command),
-                None => json!({"error": "exec: `command` must be a string"}),
-            },
-            Some("pull") => match pull(workspace) {
-                Ok(tar) => {
-                    send_json(&mut stream, &json!({"ok": true}))?;
-                    send_frame(&mut stream, &tar)?;
-                    continue;
-                }
-                Err(e) => json!({"error": format!("pull: {e}")}),
-            },
-            other => json!({"error": format!("unknown op {other:?}")}),
-        };
-        send_json(&mut stream, &reply)?;
+        push(self.0, tar)
+    }
+
+    fn exec(&mut self, command: &str) -> std::io::Result<ExecOutcome> {
+        reap_zombies();
+        exec(self.0, command)
+    }
+
+    fn pull(&mut self) -> std::io::Result<Vec<u8>> {
+        reap_zombies();
+        pull(self.0)
     }
 }
 
@@ -250,14 +203,7 @@ fn push(workspace: &Path, tar: &[u8]) -> std::io::Result<()> {
 fn pull(workspace: &Path) -> std::io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
     append_dir(&mut builder, workspace, Path::new(""))?;
-    let tar = builder.into_inner()?;
-    if tar.len() > MAX_TAR {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("workspace exceeds the {MAX_TAR}-byte sync cap"),
-        ));
-    }
-    Ok(tar)
+    builder.into_inner()
 }
 
 fn append_dir(
@@ -302,21 +248,18 @@ fn append_dir(
     Ok(())
 }
 
-fn exec(workspace: &Path, command: &str) -> Value {
+fn exec(workspace: &Path, command: &str) -> std::io::Result<ExecOutcome> {
     // Held from spawn to wait (EXEC_GATE).
     let _spawned = EXEC_GATE.read().unwrap_or_else(|e| e.into_inner());
-    match Command::new("/bin/sh")
+    let output = Command::new("/bin/sh")
         .args(["-c", command])
         .current_dir(workspace)
-        .output()
-    {
-        Ok(output) => json!({
-            "exit_code": output.status.code(),
-            "stdout": capped(&output.stdout),
-            "stderr": capped(&output.stderr),
-        }),
-        Err(e) => json!({"error": format!("exec: {e}")}),
-    }
+        .output()?;
+    Ok(ExecOutcome {
+        exit_code: output.status.code(),
+        stdout: capped(&output.stdout),
+        stderr: capped(&output.stderr),
+    })
 }
 
 fn capped(bytes: &[u8]) -> String {
@@ -329,29 +272,4 @@ fn capped(bytes: &[u8]) -> String {
         end -= 1;
     }
     format!("{}… [truncated {} bytes]", &text[..end], text.len() - end)
-}
-
-fn send_frame(stream: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
-    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    stream.write_all(bytes)?;
-    stream.flush()
-}
-
-fn send_json(stream: &mut impl Write, value: &Value) -> std::io::Result<()> {
-    send_frame(stream, value.to_string().as_bytes())
-}
-
-fn recv_frame(stream: &mut impl Read, cap: usize) -> std::io::Result<Vec<u8>> {
-    let mut len = [0u8; 4];
-    stream.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if len > cap {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("frame of {len} bytes exceeds the {cap}-byte cap"),
-        ));
-    }
-    let mut bytes = vec![0u8; len];
-    stream.read_exact(&mut bytes)?;
-    Ok(bytes)
 }

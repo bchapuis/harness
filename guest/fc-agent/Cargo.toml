@@ -11,11 +11,14 @@ publish = false
 
 [dependencies]
 libc = "0.2"
-serde_json = "1"
+# The wire protocol, shared with the host by path.
+machine-proto = { path = "../../crates/machine-proto" }
 # The same major as the host's `tar`: both ends exchange one stream.
 tar = "0.4"
 
 [dev-dependencies]
+# tests/uds.rs writes the protocol's JSON by hand.
+serde_json = "1"
 tempfile = "3"
 
 [profile.release]

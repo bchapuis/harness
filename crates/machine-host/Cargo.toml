@@ -17,6 +17,8 @@ workspace = true
 ws = ["dep:tar", "dep:cap-std"]
 
 [dependencies]
+# The handshake a guest listener is dialed with, and the workspace tar's cap.
+machine-proto = { workspace = true, features = ["tokio"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["process", "net", "io-util", "time", "fs"] }
 tar = { workspace = true, optional = true }

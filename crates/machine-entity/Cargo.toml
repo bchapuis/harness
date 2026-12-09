@@ -21,7 +21,7 @@ entity.workspace = true
 serde = { workspace = true }
 cap-std.workspace = true
 machine-host = { workspace = true, optional = true }
-machine-proto = { workspace = true, optional = true }
+machine-proto = { workspace = true, optional = true, features = ["tokio"] }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]

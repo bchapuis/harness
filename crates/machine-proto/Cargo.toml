@@ -1,6 +1,6 @@
 [package]
 name = "machine-proto"
-description = "The machine guest-agent wire protocol (machine spec §3.3), shared by the front door, the workspace sync, and guest/machine-agent."
+description = "The wire between a host and the agent inside a guest: the machine's guest-agent protocol (machine spec §3.3) and the sandbox microVM tier's, shared by every host and by the guest agents under guest/."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,15 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The host's half, async over `tokio` (`aio`, and the sandbox protocol's
+# calls). Off by default: a guest agent blocks and links no runtime.
+tokio = ["dep:tokio"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json.workspace = true
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }

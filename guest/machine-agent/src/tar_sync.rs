@@ -4,15 +4,9 @@
 //! symlink; fifos, sockets, and devices are skipped before any open.
 
 use std::io;
-use std::io::Read;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use machine_proto::recv_frame;
-use machine_proto::send_frame;
-use machine_proto::Frame;
-use machine_proto::MAX_FRAME;
 use machine_proto::MAX_TAR;
 
 /// Replace the workspace's children with `tar`; the directory itself is a
@@ -84,25 +78,4 @@ fn append_dir(
         }
     }
     Ok(())
-}
-
-/// Receive a tar as `Data` frames ended by `Eof`, at most [`MAX_TAR`] bytes.
-pub fn recv_tar(stream: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut tar = Vec::new();
-    loop {
-        match Frame::decode(&recv_frame(stream, MAX_FRAME)?) {
-            Some(Frame::Data(bytes)) if tar.len() + bytes.len() <= MAX_TAR => tar.extend(bytes),
-            Some(Frame::Data(_)) => return Err(over_cap()),
-            Some(Frame::Eof) => return Ok(tar),
-            _ => return Err(io::Error::other("unexpected frame in a workspace stream")),
-        }
-    }
-}
-
-/// Send a tar as `Data` frames ended by `Eof`.
-pub fn send_tar(stream: &mut impl Write, tar: &[u8]) -> io::Result<()> {
-    for chunk in tar.chunks(256 * 1024) {
-        send_frame(stream, &Frame::Data(chunk.to_vec()).encode())?;
-    }
-    send_frame(stream, &Frame::Eof.encode())
 }

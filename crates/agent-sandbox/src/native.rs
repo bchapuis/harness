@@ -199,24 +199,14 @@ pub(crate) struct ContainerTier {
 
 impl ContainerTier {
     fn new(cli: String, image: String, workspace: &Path, session: &str) -> ContainerTier {
-        let readable: String = session
-            .chars()
-            .take(NAME_PREFIX)
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
+        let readable: String = session.chars().take(NAME_PREFIX).collect();
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
         ContainerTier {
             host: ContainerHost::new(cli, CONTAINER_PREFIX),
             image,
             workspace: workspace.to_path_buf(),
             // No node scope: the workspace path is already local to the node.
-            key: GuestKey::new("", format!("{readable}-{digest:016x}")),
+            key: GuestKey::unscoped(&format!("{readable}-{digest:016x}")),
             container: tokio::sync::Mutex::new(None),
             attempted: AtomicBool::new(false),
         }

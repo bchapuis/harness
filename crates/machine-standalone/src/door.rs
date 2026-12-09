@@ -13,18 +13,15 @@ use entity::EntityName;
 use machine_entity::Attach;
 use machine_entity::Detach;
 use machine_entity::DoorPolicy;
-use machine_entity::DoorPolicyReply;
 use machine_entity::Machine;
+use machine_entity::hosted::HostedRuntimeProvider;
 use machine_frontdoor::ChannelBackend;
 use machine_frontdoor::ChannelKind;
+use machine_frontdoor::DoorKeys;
 use machine_frontdoor::Duplex;
 use machine_frontdoor::FrontDoorError;
 use machine_frontdoor::MachineAuthority;
-use machine_frontdoor::host_key_from_seed;
 use machine_host::GuestError;
-use machine_host::MachineHost;
-use russh::keys::PrivateKey;
-use russh::keys::PublicKey;
 
 pub type NodeMachine = Machine<TcpCluster>;
 
@@ -46,38 +43,23 @@ pub struct Door {
     pub machines: Entities<NodeMachine>,
     pub member: ActorId,
     pub node: NodeId,
-    /// `None` on a node with fake guests.
-    pub host: Option<Arc<dyn MachineHost>>,
-}
-
-impl Door {
-    /// Read per connection, so a revoked key stops authorizing at once.
-    async fn policy(&self, machine: &EntityName) -> Result<DoorPolicyReply, FrontDoorError> {
-        let refused = |e: String| FrontDoorError(format!("{machine}: {e}"));
-        let entity = self.machines.entity(machine.key());
-        let asked = entity.ask_timeout(DoorPolicy, TIMEOUT).await;
-        asked
-            .map_err(|e| refused(e.to_string()))?
-            .map_err(|e| refused(e.to_string()))
-    }
+    /// What boots this node's guests, so a channel finds the guest a boot
+    /// named. `None` on a node with fake guests.
+    pub guests: Option<Arc<HostedRuntimeProvider>>,
 }
 
 impl MachineAuthority for Door {
-    async fn host_key(&self, machine: &EntityName) -> Result<PrivateKey, FrontDoorError> {
-        host_key_from_seed(&self.policy(machine).await?.host_key)
-    }
-
-    async fn authorizes(&self, machine: &EntityName, key: &PublicKey) -> bool {
-        // An unreachable machine authorizes nothing.
-        let Ok(policy) = self.policy(machine).await else {
-            return false;
-        };
-        // Key data, not the whole key: a journaled line carries a comment
-        // the key on the wire does not.
-        let same = |line: &String| {
-            PublicKey::from_openssh(line).is_ok_and(|known| known.key_data() == key.key_data())
-        };
-        policy.authorized_keys.values().any(same)
+    async fn keys(&self, machine: &EntityName) -> Result<DoorKeys, FrontDoorError> {
+        let refused = |e: String| FrontDoorError(format!("{machine}: {e}"));
+        let entity = self.machines.entity(machine.key());
+        let asked = entity.ask_timeout(DoorPolicy, TIMEOUT).await;
+        let policy = asked
+            .map_err(|e| refused(e.to_string()))?
+            .map_err(|e| refused(e.to_string()))?;
+        Ok(DoorKeys {
+            host_key_seed: policy.host_key,
+            authorized: policy.authorized_keys.into_values().collect(),
+        })
     }
 
     async fn attach(&self, machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError> {
@@ -118,14 +100,13 @@ impl ChannelBackend for Door {
         kind: ChannelKind,
     ) -> std::io::Result<Box<dyn Duplex>> {
         let not_found = |why: String| std::io::Error::new(std::io::ErrorKind::NotFound, why);
-        let Some(host) = self.host.as_deref() else {
+        let Some(guests) = self.guests.as_deref() else {
             return Err(not_found(format!(
                 "{machine}: this node runs --machine fake, which has no guest to reach. Run \
                  --machine docker or --machine firecracker for a real one."
             )));
         };
-        let node = self.node.to_string();
-        let opened = machine_entity::hosted::open_channel(host, &node, machine, &kind).await;
+        let opened = guests.open_channel(machine, &kind).await;
         opened.map_err(|e| match e {
             GuestError::Gone(e) => not_found(format!(
                 "{machine}: {e}; its guest runs on another node. Reconnect to the leader's door."

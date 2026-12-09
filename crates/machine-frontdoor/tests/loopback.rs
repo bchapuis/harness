@@ -3,23 +3,26 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use entity::EntityName;
 use machine_frontdoor::ChannelBackend;
 use machine_frontdoor::ChannelKind;
+use machine_frontdoor::DoorKeys;
 use machine_frontdoor::Duplex;
 use machine_frontdoor::FrontDoorError;
 use machine_frontdoor::MachineAuthority;
-use machine_frontdoor::host_key_from_seed;
 use machine_frontdoor::serve_connection;
-use machine_host::vsock::send_frame;
 use machine_proto::Frame;
+use machine_proto::aio;
 use russh::client::DisconnectReason;
 use russh::keys::HashAlg;
 use russh::keys::PrivateKey;
 use russh::keys::PrivateKeyWithHashAlg;
 use russh::keys::PublicKey;
+use russh::keys::ssh_key::private::Ed25519Keypair;
 
 /// The one key the machine authorizes.
 const AUTHORIZED_KEY: &str = "\
@@ -49,22 +52,30 @@ fn key(openssh: &str) -> PrivateKey {
     PrivateKey::from_openssh(openssh).expect("a key")
 }
 
-/// Authorizes [`AUTHORIZED_KEY`] and records what it journals. With a
-/// `refusal`, every attach fails with it.
+/// Holds [`AUTHORIZED_KEY`] as the one authorized line, as a journal would
+/// (comment included), and records what it journals. With a `refusal`, every
+/// attach fails with it.
 #[derive(Default)]
 struct Authority {
     refusal: Option<&'static str>,
+    /// The machine answers the read that gives the host key, and no later
+    /// one.
+    lost_after_the_handshake: bool,
+    reads: AtomicUsize,
     attached: Mutex<Vec<String>>,
     detached: Mutex<Vec<u64>>,
 }
 
 impl MachineAuthority for Authority {
-    async fn host_key(&self, _machine: &EntityName) -> Result<PrivateKey, FrontDoorError> {
-        host_key_from_seed(&HOST_KEY_SEED)
-    }
-
-    async fn authorizes(&self, _machine: &EntityName, offered: &PublicKey) -> bool {
-        offered.key_data() == key(AUTHORIZED_KEY).public_key().key_data()
+    async fn keys(&self, _machine: &EntityName) -> Result<DoorKeys, FrontDoorError> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) > 0 && self.lost_after_the_handshake {
+            return Err(FrontDoorError("machine/dev-box: no leader".to_string()));
+        }
+        let line = key(AUTHORIZED_KEY).public_key().to_openssh();
+        Ok(DoorKeys {
+            host_key_seed: HOST_KEY_SEED.to_vec(),
+            authorized: vec![line.expect("a public key line")],
+        })
     }
 
     async fn attach(&self, _machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError> {
@@ -96,8 +107,8 @@ impl ChannelBackend for Guest {
         let (door, mut agent) = tokio::io::duplex(64 * 1024);
         if let (false, ChannelKind::Exec { argv, .. }) = (self.dead, kind) {
             let ran = format!("guest ran: {}\n", argv.join(" "));
-            send_frame(&mut agent, &Frame::Data(ran.into_bytes()).encode()).await?;
-            send_frame(&mut agent, &Frame::ExitStatus(0).encode()).await?;
+            aio::send(&mut agent, &Frame::Data(ran.into_bytes())).await?;
+            aio::send(&mut agent, &Frame::ExitStatus(0)).await?;
         }
         Ok(Box::new(door))
     }
@@ -191,18 +202,25 @@ async fn an_authorized_key_attaches_and_bridges_an_exec_channel() {
         connect(&authority, Guest { dead: false }, AUTHORIZED_KEY).await;
     assert!(authenticated);
 
-    let host_key = host_key_from_seed(&HOST_KEY_SEED).expect("host key");
+    // The Ed25519 key with the seed as its private key (machine §2).
+    let host_key = Ed25519Keypair::from_seed(&HOST_KEY_SEED).public;
     let presented = client.host_key.lock().unwrap().clone().expect("a host key");
-    assert_eq!(presented.key_data(), host_key.public_key().key_data());
+    assert_eq!(presented.key_data().ed25519(), Some(&host_key));
 
     let (stdout, status) = exec(&session).await;
     assert_eq!(stdout, "guest ran: /bin/sh -c echo hi\n");
     assert_eq!(status, Some(0));
 
-    // Journaled under the key's fingerprint, and detached at the close.
+    // Journaled under the key's fingerprint, the one the door gives for its
+    // line, and detached at the close.
+    let line = key(AUTHORIZED_KEY).public_key().to_openssh().expect("line");
     let fingerprint = key(AUTHORIZED_KEY)
         .public_key()
         .fingerprint(HashAlg::Sha256);
+    assert_eq!(
+        machine_frontdoor::fingerprint(&line).expect("fingerprint"),
+        fingerprint.to_string()
+    );
     assert_eq!(
         *authority.attached.lock().unwrap(),
         [format!("{fingerprint} (alice)")]
@@ -219,6 +237,18 @@ async fn an_unauthorized_key_is_rejected() {
     assert!(!authenticated);
     assert!(authority.attached.lock().unwrap().is_empty());
     assert_eq!(*client.disconnect.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_machine_that_cannot_be_reached_authorizes_nothing() {
+    let authority = Arc::new(Authority {
+        lost_after_the_handshake: true,
+        ..Authority::default()
+    });
+    let (_client, _session, authenticated) =
+        connect(&authority, Guest { dead: false }, AUTHORIZED_KEY).await;
+    assert!(!authenticated);
+    assert!(authority.attached.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
