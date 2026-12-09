@@ -1,21 +1,8 @@
-//! The steps facet (spec facets §5.6): durable **step memoization** for the
-//! Cloudflare-Workflows-style `step`/`sleep`/`retry` pattern, layered on the event
-//! fold, the [`Alarm`](crate::alarm::Alarm) facet, and an entity's self-driving loop.
+//! The steps facet (spec facets §5.6): a write-once memo of step results, so a
+//! re-drive or replay resolves a completed step instead of re-running it.
 //!
-//! **The durable core is memoization.** A steps consumer is a re-entrant decision
-//! the entity re-drives after every commit. Each **step** runs an external effect;
-//! its result is journaled under the steps tag and folded into a
-//! `step id → bytes` map. On replay (a later drive, a re-activation, a failover)
-//! a completed step resolves from the map instead of re-running. The memo is
-//! write-once, not the effect: a re-activation may re-launch a step whose result
-//! has not committed, and the first committed result wins. `sleep` is a step
-//! whose effect is a durable [`Alarm`](crate::alarm::Alarm); `retry` is a step
-//! that re-launches after an alarm-backed backoff.
-//!
-//! **What the entity still wires.** Launching a step's effect off the command path
-//! and self-`tell`ing its result back is entity-specific (the effect's type is), so
-//! the facet supplies only the durable half. Not implemented: a linear `async` DSL
-//! over these (status §7).
+//! The entity launches each step's effect itself and returns its result as a
+//! [`StepDone`]; the facet supplies only the durable half.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -39,34 +26,26 @@ use crate::facet::decode_payload;
 use crate::facet::encode_payload;
 use crate::facet::sealed::Sealed;
 
-/// A step's identity: its stable call-site ordinal within the consumer's step
-/// sequence (spec facets §5.6). Must be assigned deterministically across re-drives and
-/// replay, so a completed step resolves to the same memoized result every time.
+/// A step's stable call-site ordinal: the same on every re-drive and replay.
 pub type StepId = u32;
 
-/// The steps facet marker (spec facets §5.6): declare `type Facets = (Steps, Alarm, …)`
-/// and reach the memoized steps through [`EntityCtx::steps`](crate::EntityCtx::steps).
+/// The steps facet marker: declare `type Facets = (Steps, …)` and use
+/// [`EntityCtx::steps`](crate::EntityCtx::steps).
 pub struct Steps;
 
 impl Sealed for Steps {}
 
-/// One steps record (spec facets §5.6): a step's memoized result under the steps tag.
-/// `bytes` is the caller's `postcard`-encoded step output: opaque to the facet.
 #[derive(Serialize, Deserialize)]
 struct StepRecord {
     id: StepId,
     bytes: Vec<u8>,
 }
 
-/// The committed form: each completed step's memoized result.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct StepsForm {
     steps: BTreeMap<StepId, Vec<u8>>,
 }
 
-/// The per-command stage (spec facets §4): the step results recorded this command,
-/// draining to one record each. A step recorded twice in one command keeps the last
-/// (a re-drive within a command should not happen, but last-write matches the fold).
 #[derive(Default)]
 pub struct StepsStage {
     staged: BTreeMap<StepId, Vec<u8>>,
@@ -108,8 +87,7 @@ impl Facet for Steps {
     }
 }
 
-/// The handler-facing step-memo accessor (spec facets §5.6), obtained from
-/// [`EntityCtx::steps`](crate::EntityCtx::steps).
+/// The step memo accessor: reads see committed plus staged results.
 pub struct StepsHandle<'a, G: Entity, I>
 where
     G::Facets: HasFacet<Steps, I>,
@@ -119,9 +97,7 @@ where
 }
 
 impl<G: Entity> EntityCtx<G> {
-    /// The entity's step memo (spec facets §5.6). Compiles exactly when the entity
-    /// declares the [`Steps`] facet (`type Facets = (Steps, …)`). Recording is
-    /// valid only inside a command handler (facets §4); reads are valid anywhere.
+    /// The entity's step memo. Compiles only when the entity declares [`Steps`].
     pub fn steps<I>(&self) -> StepsHandle<'_, G, I>
     where
         G::Facets: HasFacet<Steps, I>,
@@ -137,10 +113,7 @@ impl<G: Entity, I> StepsHandle<'_, G, I>
 where
     G::Facets: HasFacet<Steps, I>,
 {
-    /// The memoized result of step `id`, decoded, or `None` if the step has not yet
-    /// completed. Resolves a result recorded earlier this command over the committed
-    /// map (read-your-staged-writes, facets §4). A completed step returns `Some` on every
-    /// re-drive and after any replay.
+    /// Step `id`'s decoded result, or `None` if it has not completed.
     pub fn result<T: DeserializeOwned>(&self, id: StepId) -> Result<Option<T>, EntityError> {
         let bytes = self.cell.with_overlay::<Steps, I, _>(|form, stage| {
             stage
@@ -158,43 +131,32 @@ where
         }
     }
 
-    /// Whether step `id` has completed (committed or staged this command).
     pub fn is_done(&self, id: StepId) -> bool {
         self.cell.with_overlay::<Steps, I, _>(|form, stage| {
             stage.is_some_and(|s| s.staged.contains_key(&id)) || form.steps.contains_key(&id)
         })
     }
 
-    /// Record step `id`'s result, staged into this command's atomic batch (facets §4).
-    /// Called from the handler that receives a step effect's outcome (typically the
-    /// [`StepDone`] handler via [`complete_step`]).
+    /// Stage step `id`'s result.
     pub fn record<T: Serialize>(&self, id: StepId, value: &T) {
-        self.record_bytes(id, encode_payload(value));
+        self.stage(id, encode_payload(value));
     }
 
-    /// Record a step's already-encoded result bytes (the generic path, when the
-    /// value arrived as opaque `postcard` bytes over a [`StepDone`]).
-    pub fn record_bytes(&self, id: StepId, bytes: Vec<u8>) {
+    fn stage(&self, id: StepId, bytes: Vec<u8>) {
         self.cell
             .with_stage::<Steps, I, _>(|stage| stage.staged.insert(id, bytes));
     }
 }
 
-/// The generic command a step's off-path effect self-`tell`s back with its encoded
-/// result (spec facets §5.6). The entity accepts it (`r.accept::<StepDone>()`) and its
-/// handler calls [`complete_step`] to journal the result, after which a re-drive
-/// resolves the step from the memo. A local self-`tell`, like the alarm and idle
-/// ticks.
+/// A step's encoded result, told back to its entity by the step's effect. The
+/// entity's handler for it calls [`complete_step`].
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StepDone {
     pub id: StepId,
-    /// The step's `postcard`-encoded output (see [`StepsHandle::record`]).
     pub bytes: Vec<u8>,
 }
 
 impl StepDone {
-    /// Build a `StepDone` from a step id and its result value, `postcard`-encoding
-    /// the value the same way [`StepsHandle::result`] decodes it.
     pub fn new<T: Serialize>(id: StepId, value: &T) -> StepDone {
         StepDone {
             id,
@@ -208,36 +170,27 @@ impl Message for StepDone {
     const MANIFEST: Manifest = Manifest::new("entity.StepDone");
 }
 
-/// Journal a returned step result: the body of an entity's `EntityHandler<StepDone>`.
-/// Stages the memo record so the step resolves on the next drive, unless it is
-/// already recorded (a duplicate `StepDone` after a re-launch commits nothing, the
-/// idempotency §7 gives for free). Returns the empty event list the handler
-/// journals: the steps facet carries the durable change.
+/// The body of an entity's `StepDone` handler: stage the result unless the step
+/// already has one, so the first committed result wins. Returns no events.
 pub fn complete_step<G, I>(ctx: &EntityCtx<G>, msg: StepDone) -> Vec<G::Event>
 where
     G: Entity,
     G::Facets: HasFacet<Steps, I>,
 {
-    if !ctx.steps::<I>().is_done(msg.id) {
-        ctx.steps::<I>().record_bytes(msg.id, msg.bytes);
+    let steps = ctx.steps::<I>();
+    if !steps.is_done(msg.id) {
+        steps.stage(msg.id, msg.bytes);
     }
     Vec::new()
 }
 
-/// An ephemeral, per-activation guard tracking which steps this activation has
-/// already launched (spec facets §5.6), the launch-once half of the step pattern.
-/// Never journaled: a re-activation rebuilds it and re-launches any step still
-/// unresolved in the memo (the memo stays write-once because the *result*, not
-/// the launch, is the durable fact).
-///
-/// `K` is the consumer's step key. The default [`StepId`] fits ordinal steps;
-/// an entity whose steps carry richer identity substitutes its own `Ord` key.
+/// The steps this activation has launched, so an in-flight step is not launched
+/// twice. Never journaled: a re-activation re-launches unresolved steps.
 pub struct LaunchGuard<K: Ord = StepId> {
     launched: BTreeSet<K>,
 }
 
-// Hand-written rather than `#[derive(Default)]`: deriving would impose a
-// spurious `K: Default` bound, which a claim key never needs.
+// Derived `Default` would demand `K: Default`.
 impl<K: Ord> Default for LaunchGuard<K> {
     fn default() -> Self {
         LaunchGuard {
@@ -247,29 +200,20 @@ impl<K: Ord> Default for LaunchGuard<K> {
 }
 
 impl<K: Ord> LaunchGuard<K> {
-    /// Claim the right to launch step `id` this activation. Returns `true` the first
-    /// time (the caller then spawns the effect), `false` if already launched, so an
-    /// in-flight step is not launched twice while its `StepDone` is outstanding.
+    /// Claim step `id`: `true` the first time only.
     pub fn claim(&mut self, id: K) -> bool {
         self.launched.insert(id)
     }
 
-    /// Whether step `id` is already claimed, without claiming it, for a drive that
-    /// scans its incomplete steps and must skip the in-flight ones.
     pub fn is_claimed(&self, id: &K) -> bool {
         self.launched.contains(id)
     }
 
-    /// Whether no claim is outstanding: nothing launched since the last
-    /// [`reset`](LaunchGuard::reset). The deactivation veto reads this: an
-    /// activation holding a claim not yet swept may still receive its effect's
-    /// outcome and must not hibernate under it.
+    /// Whether no claim is held; an activation holding one must not hibernate.
     pub fn is_idle(&self) -> bool {
         self.launched.is_empty()
     }
 
-    /// Forget every claim: a fresh activation starts clean, and a failed step's
-    /// retry path resets so the next drive re-launches it.
     pub fn reset(&mut self) {
         self.launched.clear();
     }

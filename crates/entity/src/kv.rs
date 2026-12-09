@@ -1,27 +1,7 @@
 //! The KV facet (spec facets §5.2): an ordered map of small values on the entity.
 //!
-//! The smallest **logical facet** (facets §4): its records are `Put`/`Delete`
-//! operations under the `kv` tag, folded into an ordered map; its
-//! composite-snapshot contribution is the encoded map; its blob roots are the
-//! ids of **spilled** values. An entity declares it with `type Facets = (Kv, …)`
-//! and reaches it through [`EntityCtx::kv`](crate::EntityCtx::kv).
-//!
-//! **Staging (facets §4).** Writes stage in a per-command overlay: reads through the
-//! handle see committed-plus-staged (read-your-staged-writes), and the staged
-//! operations become the command's tagged records; committed atomically with
-//! the entity's events and every other facet's records (E19), or dropped for
-//! free.
-//!
-//! **Transparent spill.** A value above [`INLINE_MAX`] is stored in the entity's
-//! blob area (durable on a write quorum *before* the map references it, the
-//! storage §10 discipline) and the map keeps only its [`BlobId`]; `get` fetches it
-//! back, verified by content (E17). Spilled ids are the facet's root set (F3),
-//! so a deleted or overwritten key's spilled bytes become orphans reclaimed by
-//! the next [`EntityBlobs::gc`](crate::blobs::EntityBlobs::gc) sweep, which unions the
-//! facet roots so a sweep can never drop a *live* spilled value.
-//!
-//! Native rather than sugar over SQL (facets §5.2): no C dependency, the form lives in
-//! memory, and it runs unchanged under deterministic simulation (§10).
+//! A value above [`INLINE_MAX`] spills to the blob area before the map names it,
+//! and the spilled ids are the facet's roots (F3).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -45,43 +25,34 @@ use crate::facet::encode_payload;
 use crate::facet::sealed::Sealed;
 use crate::facet_blobs::join_all_results;
 
-/// Values at or below this many bytes are stored inline in the map; larger
-/// values spill to the entity's blob area (spec facets §5.2). The bound keeps the
-/// composite snapshot small (the map is re-encoded whole at every snapshot)
-/// while sparing small values a blob round-trip.
-pub const INLINE_MAX: usize = 64 << 10; // 64 KiB
+/// The largest value stored inline. The map is re-encoded whole at every
+/// snapshot, so larger values spill to the blob area.
+pub const INLINE_MAX: usize = 64 << 10;
 
-/// The KV facet marker (spec facets §5.2): declare `type Facets = (Kv, …)` and reach
-/// the map through [`EntityCtx::kv`](crate::EntityCtx::kv).
+/// The KV facet marker: declare `type Facets = (Kv, …)` and use
+/// [`EntityCtx::kv`](crate::EntityCtx::kv).
 pub struct Kv;
 
 impl Sealed for Kv {}
 
-/// One stored value: inline bytes, or a content id of spilled bytes plus their
-/// length (recorded at spill time; part of the stable record shape).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum KvValue {
     Inline(Vec<u8>),
     Spilled { id: BlobId, len: u64 },
 }
 
-/// One `kv` record (spec facets §5.2): the unit of durable change under the `kv` tag.
 #[derive(Serialize, Deserialize)]
 enum KvOp {
     Put { key: String, value: KvValue },
     Delete { key: String },
 }
 
-/// The committed form: the folded ordered map.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct KvForm {
     map: BTreeMap<String, KvValue>,
 }
 
-/// The per-command stage (spec facets §4): the staged writes as an overlay
-/// (`Some` = staged put, `None` = staged delete) giving the handler
-/// read-your-staged-writes. It drains into one record per touched key (last
-/// write to a key wins, exactly as the fold would resolve the sequence).
+/// The staged writes: `Some` is a put, `None` a delete.
 #[derive(Default)]
 pub struct KvStage {
     overlay: BTreeMap<String, Option<KvValue>>,
@@ -141,9 +112,7 @@ impl Facet for Kv {
     }
 }
 
-/// The handler-facing `kv` accessor (spec facets §5.2), obtained from
-/// [`EntityCtx::kv`](crate::EntityCtx::kv). Reads see committed-plus-staged;
-/// writes stage into the current command's atomic batch (facets §4).
+/// The KV accessor: reads see committed plus staged writes.
 pub struct KvHandle<'a, G: Entity, I>
 where
     G::Facets: HasFacet<Kv, I>,
@@ -154,9 +123,7 @@ where
 }
 
 impl<G: Entity> EntityCtx<G> {
-    /// The entity's KV map (spec facets §5.2). Compiles exactly when the entity declares
-    /// the [`Kv`] facet (`type Facets = (Kv, …)`): the E10 discipline applied
-    /// to storage. Writes are valid only inside a command handler (facets §4).
+    /// The entity's KV map. Compiles only when the entity declares [`Kv`].
     pub fn kv<I>(&self) -> KvHandle<'_, G, I>
     where
         G::Facets: HasFacet<Kv, I>,
@@ -173,32 +140,22 @@ impl<G: Entity, I> KvHandle<'_, G, I>
 where
     G::Facets: HasFacet<Kv, I>,
 {
-    /// Resolve `key`'s current value through the overlay: a staged put or
-    /// delete wins over the committed map (read-your-staged-writes, facets §4),
-    /// and reduce it with `read`, without cloning the stored bytes.
-    fn resolve<R>(&self, key: &str, read: impl FnOnce(Option<&KvValue>) -> R) -> R {
-        self.cell.with_overlay::<Kv, I, _>(|form, stage| {
-            match stage.and_then(|s| s.overlay.get(key)) {
-                Some(staged) => read(staged.as_ref()), // staged put (Some) or delete (None)
-                None => read(form.map.get(key)),       // fall through to committed
-            }
-        })
-    }
-
-    /// The value at `key`, or `None`. A spilled value is fetched from the blob
-    /// area and verified by content (E17).
     pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, EntityError> {
-        match self.resolve(key, |value| value.cloned()) {
+        let value = self.cell.with_overlay::<Kv, I, _>(|form, stage| {
+            match stage.and_then(|s| s.overlay.get(key)) {
+                Some(staged) => staged.clone(),
+                None => form.map.get(key).cloned(),
+            }
+        });
+        match value {
             None => Ok(None),
             Some(KvValue::Inline(bytes)) => Ok(Some(bytes)),
             Some(KvValue::Spilled { id, .. }) => Ok(Some(self.blobs.get(id, None).await?)),
         }
     }
 
-    /// Stage `key = value` into the current command's batch (facets §4). A value
-    /// above [`INLINE_MAX`] spills to the entity's blob area first: durable on a
-    /// write quorum before the map references it (storage §10); if the command later
-    /// fails, the spilled bytes are an orphan the next sweep reclaims.
+    /// Stage `key = value`. A large value is put in the blob area first, so the
+    /// map never names bytes that are not durable.
     pub async fn put(&self, key: impl Into<String>, value: Vec<u8>) -> Result<(), EntityError> {
         let stored = if value.len() > INLINE_MAX {
             let len = value.len() as u64;
@@ -214,8 +171,6 @@ where
         Ok(())
     }
 
-    /// Stage the removal of `key`. A spilled value's bytes become an orphan the
-    /// next sweep reclaims (its id leaves the facet roots at commit).
     pub fn delete(&self, key: impl Into<String>) {
         let key = key.into();
         self.cell.with_stage::<Kv, I, _>(|stage| {
@@ -223,11 +178,8 @@ where
         });
     }
 
-    /// The committed keys with `prefix` overlaid with this command's staged
-    /// puts and deletes, in key order, each projected through `project`: the
-    /// one implementation of the prefix walk (read-your-staged-writes, facets §4);
-    /// a staged `Some` wins over the committed value, a staged `None` deletes.
-    /// `project` decides what a hit costs: the value itself, or nothing.
+    /// The entries under `prefix`, committed overlaid with staged, each mapped by
+    /// `project` so `keys` never clones a value.
     fn merged<V>(&self, prefix: &str, project: impl Fn(&KvValue) -> V) -> BTreeMap<String, V> {
         self.cell.with_overlay::<Kv, I, _>(|form, stage| {
             let mut entries: BTreeMap<String, V> = form
@@ -236,38 +188,23 @@ where
                 .take_while(|(k, _)| k.starts_with(prefix))
                 .map(|(k, v)| (k.clone(), project(v)))
                 .collect();
-            if let Some(stage) = stage {
-                for (key, staged) in &stage.overlay {
-                    if !key.starts_with(prefix) {
-                        continue;
-                    }
-                    match staged {
-                        Some(value) => {
-                            entries.insert(key.clone(), project(value));
-                        }
-                        None => {
-                            entries.remove(key);
-                        }
-                    }
-                }
+            let staged = stage.into_iter().flat_map(|s| &s.overlay);
+            for (key, staged) in staged.filter(|(k, _)| k.starts_with(prefix)) {
+                match staged {
+                    Some(value) => entries.insert(key.clone(), project(value)),
+                    None => entries.remove(key),
+                };
             }
             entries
         })
     }
 
-    /// The keys with `prefix`, in order, through the overlay (facets §5.2). Projects
-    /// to `()`: it never touches the values, so a large inline payload under
-    /// the prefix costs nothing here (unlike [`list`](Self::list)).
     pub fn keys(&self, prefix: &str) -> Vec<String> {
         self.merged(prefix, |_| ()).into_keys().collect()
     }
 
-    /// The `(key, value)` pairs with `prefix`, in key order, through the overlay.
-    /// Spilled values are fetched concurrently and verified (E17).
     pub async fn list(&self, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, EntityError> {
         let entries = self.merged(prefix, KvValue::clone);
-        // `join_all_results`, not `try_join_all`: a short-circuiting join drops
-        // the fetches still in flight and abandons their asks (core spec §13 #1).
         join_all_results(entries.into_iter().map(|(key, value)| async move {
             Ok(match value {
                 KvValue::Inline(bytes) => (key, bytes),

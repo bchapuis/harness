@@ -1,35 +1,10 @@
-//! The per-shard alarm index (spec facets §5.5): a durable directory of the pending
-//! [`Alarm`](crate::alarm::Alarm) deadlines of one entity type's entities, so a node that
-//! acquires a shard's leadership can re-activate the entities that owe a callerless
-//! wake; **without** scanning every entity or holding them all resident.
+//! The per-shard alarm index (spec facets §5.5): the pending deadlines of one
+//! entity type's entities in one shard, so a new shard leader can wake them
+//! without scanning every entity.
 //!
-//! # Why it exists
-//!
-//! An alarm fires from an in-activation timer, so a resident entity always fires on
-//! time. The gap is every **deactivation**: a failover deactivates a shard's entities
-//! (a forced step-down, §11), and idle hibernation would otherwise pin an alarmed
-//! entity resident forever, in either case an alarm with no caller would sleep
-//! until the entity is next touched. Each [`Host`](crate::host::Host) registers its
-//! entity's pending deadline here on every alarm change; the alarm **driver** reads
-//! the index for the shards its node leads and re-activates each pending entity,
-//! whose host re-arms the timer from the folded deadline as rehydration ends (**E3**).
-//! The index is a *hint* (the entity's own alarm facet is the source of truth), so a
-//! stale entry is reconciled on the next activation, never a lost or double fire. The
-//! one place a *missing* entry would be unrecoverable is a voluntarily hibernated
-//! entity, which is why the host hibernates an alarmed entity only after its
-//! registration is **acked** (host.rs).
-//!
-//! # Shape
-//!
-//! One index entity per **(target entity type, shard)**, keyed
-//! [`index_key`]-style, holding an `EntityName → due-nanos` map: a small
-//! event-sourced map with a pure fold, mirroring
-//! [`tenancy::Directory`](../../tenancy/index.html). Reads
-//! (`due_before`) serve locally from the activation (§7); registration is
-//! idempotent (§7), so a re-register of an unchanged deadline commits nothing.
-//! Registration is an **acknowledged** `ask`: the reply releases only after this
-//! entity's commit (the output gate, §6), which is what lets a host treat an acked
-//! deadline as durably indexed and hibernate with its alarm pending (host.rs).
+//! The index is a hint; each entity's own alarm facet decides whether it fires.
+//! Registration is acknowledged only after commit, which is what lets a host
+//! hibernate an entity whose alarm is pending.
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -48,76 +23,35 @@ use crate::system::EntitySystem;
 
 pub const ALARM_INDEX_TYPE: &str = "entity.AlarmIndex";
 
-/// The index entity key for one target entity type and shard index.
+/// The index entity key for one target entity type and shard.
 pub fn index_key(target_type: &str, shard: usize) -> String {
     format!("{target_type}/{shard}")
 }
 
-/// One registered entity's state: its pending deadline and the **journal head** of
-/// the target entity at the commit that last changed it. The head totally orders an
-/// entity's own alarm changes (it advances by every commit and never regresses, even
-/// across activations), so the index resolves an out-of-order pair of updates (the
-/// register and clear a single activation may emit as independently launched
-/// asks) by keeping the higher head.
+/// An entity's deadline and the target's journal head when it last changed. One
+/// activation's register and clear race as separate asks; the higher head wins.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Slot {
     due: u64,
     head: u64,
 }
 
-/// The index's journal record: the unit of durable change (entity §4.1). The fold
-/// is pure (no clock, no I/O), so live commit and replay agree (**E2**).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change {
-    /// The entity's alarm is pending for this deadline (nanoseconds), as of this journal head.
+    /// Entity, deadline in nanoseconds, journal head.
     Set(EntityName, u64, u64),
-    /// The entity has no pending alarm (cleared at this journal head).
     Cleared(EntityName),
 }
 
-/// The folded state: the pending deadline of each registered entity.
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct Pending {
     slots: BTreeMap<EntityName, Slot>,
 }
 
-impl Pending {
-    /// The registered entities whose deadline is at or before `before` (nanoseconds),
-    /// in stable name order: the driver's due set for one sweep.
-    pub fn due_before(&self, before: u64) -> Vec<EntityName> {
-        self.slots
-            .iter()
-            .filter(|&(_, slot)| slot.due <= before)
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-
-    /// Every registered entity and its deadline, in stable order.
-    pub fn all(&self) -> Vec<(EntityName, u64)> {
-        self.slots
-            .iter()
-            .map(|(n, slot)| (n.clone(), slot.due))
-            .collect()
-    }
-
-    /// The registered deadline of one entity, if any.
-    pub fn get(&self, name: &EntityName) -> Option<u64> {
-        self.slots.get(name).map(|slot| slot.due)
-    }
-
-    fn head_of(&self, name: &EntityName) -> Option<u64> {
-        self.slots.get(name).map(|slot| slot.head)
-    }
-}
-
-/// A per-shard alarm index for one target entity type: a durable `EntityName → due`
-/// directory (spec facets §5.5). Generic over the hosting system so it runs on either
-/// durability tier; the activation's state is the folded [`Pending`] map, rebuilt
-/// from the journal (entity §1).
+/// One target type's index for one shard, on either durability tier.
 pub struct AlarmIndex<S>(PhantomData<fn() -> S>);
 
-// Manual `Default` (not derived): the entity holds only `PhantomData`, so it is
-// `Default` for every `S`, whereas the derive would demand `S: Default`.
+// Derived `Default` would demand `S: Default`.
 impl<S> Default for AlarmIndex<S> {
     fn default() -> Self {
         AlarmIndex(PhantomData)
@@ -155,11 +89,8 @@ impl<S: EntitySystem> Entity for AlarmIndex<S> {
     }
 }
 
-/// Sync an entity's alarm state into the index at a journal head (spec facets §5.5). `due` is
-/// `Some(ns)` while an alarm is pending, `None` once it clears. Applied only if
-/// `head` is at least the entry's last head, so an out-of-order pair from one
-/// activation resolves to the higher head (see `Slot`). Idempotent: an
-/// unchanged `(due, head)` commits nothing (§7).
+/// An entity's deadline (`None` once cleared) as of journal head `head`. Ignored
+/// when older than the entry, and idempotent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Sync {
     pub entity: EntityName,
@@ -177,28 +108,22 @@ impl<S: EntitySystem> EntityHandler<Sync> for AlarmIndex<S> {
         msg: Sync,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, ()) {
-        let last_head = state.head_of(&msg.entity);
-        match msg.due {
+        let slot = state.slots.get(&msg.entity);
+        let change = match msg.due {
             Some(due) => {
-                let stale = last_head.is_some_and(|h| msg.head < h);
-                let unchanged = state.get(&msg.entity) == Some(due) && last_head == Some(msg.head);
-                if stale || unchanged {
-                    return (vec![], ());
-                }
-                (vec![Change::Set(msg.entity, due, msg.head)], ())
+                let stale = slot.is_some_and(|s| msg.head < s.head);
+                let unchanged = slot.is_some_and(|s| s.due == due && s.head == msg.head);
+                (!stale && !unchanged).then_some(Change::Set(msg.entity, due, msg.head))
             }
-            // Clear: remove only when the entry is no newer than this clear, so a
-            // stale low-head clear cannot drop a live higher-head register.
-            None => match last_head {
-                Some(h) if msg.head >= h => (vec![Change::Cleared(msg.entity)], ()),
-                _ => (vec![], ()),
-            },
-        }
+            None => slot
+                .is_some_and(|s| msg.head >= s.head)
+                .then_some(Change::Cleared(msg.entity)),
+        };
+        (change.into_iter().collect(), ())
     }
 }
 
-/// The registered entities due at or before `before` (nanoseconds): the driver's
-/// sweep query. A read; emits no events (§7).
+/// The registered entities due at or before `before` nanoseconds, in name order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DueBefore {
     pub before: u64,
@@ -214,11 +139,15 @@ impl<S: EntitySystem> EntityHandler<DueBefore> for AlarmIndex<S> {
         msg: DueBefore,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, Vec<EntityName>) {
-        (vec![], state.due_before(msg.before))
+        let due = state
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.due <= msg.before);
+        (vec![], due.map(|(name, _)| name.clone()).collect())
     }
 }
 
-/// Every registered entity and its deadline, for tests and diagnostics. A read.
+/// Every registered entity and its deadline.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AllPending;
 impl Message for AllPending {
@@ -232,6 +161,10 @@ impl<S: EntitySystem> EntityHandler<AllPending> for AlarmIndex<S> {
         _msg: AllPending,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, Vec<(EntityName, u64)>) {
-        (vec![], state.all())
+        let all = state
+            .slots
+            .iter()
+            .map(|(name, slot)| (name.clone(), slot.due));
+        (vec![], all.collect())
     }
 }
