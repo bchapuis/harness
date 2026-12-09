@@ -240,7 +240,7 @@ A graceful leave (§5.3) and an operator's decommission reach down and these con
 
 ## 6. Failure detection
 
-A node MUST run the detector in every mode but static, where a deployment MAY enable it (§5.4.1). The detector behaves alike in every mode.
+A node MUST run the detector in every mode but static, where a deployment can enable it (§5.4.1). The detector behaves alike in every mode.
 
 1. **Direct probing.** Every `T_probe`, a node probes one member, chosen through the entropy source, with a `Ping`; a probed node MUST answer with an `Ack` carrying its incarnation.
 2. **Indirect probing.** On a missed `Ack` within `T_rtt`, the probing member SHOULD ask `k` other members to probe the target (`PingReq`); a helper that hears the target's `Ack` MUST relay an `IndirectAck` carrying the target's incarnation.
