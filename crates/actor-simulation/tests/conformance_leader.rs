@@ -561,7 +561,7 @@ fn a_voter_removed_during_a_partition_commits_consistently() {
     );
 }
 
-// --- Asymmetric (one-way) partitions: the cases symmetric partition can't make -
+// --- Asymmetric (one-way) partitions: the cases symmetric partition cannot make -
 
 #[test]
 fn a_leader_that_cannot_send_is_deposed_when_it_hears_the_new_term() {

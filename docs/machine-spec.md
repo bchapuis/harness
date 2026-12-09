@@ -37,9 +37,9 @@ Each class conforms by meeting:
 - **Checkpoint interval** and **lease interval:** durations fixed at provisioning (§6.2, §6.3).
 - **Front door:** a cluster member that terminates SSH for a machine (§5.1). Its **front-door member** is the actor it names as holder of its attachments.
 - **Attachment:** a journaled record that a **principal** is connected through a front-door member, live from its `Attached` event to its `Detached` event.
-- **Authorized key set:** the public keys that may attach, keyed by fingerprint.
+- **Authorized key set:** the public keys allowed to attach, keyed by fingerprint.
 - **Host-key seed:** 32 random bytes drawn at provisioning; the SSH host key is the Ed25519 key with the seed as private key (RFC 8032).
-- **Egress policy:** what the guest may reach: open (the default), an allowlist of destination addresses or prefixes, or none.
+- **Egress policy:** what the guest can reach: open (the default), an allowlist of destination addresses or prefixes, or none.
 
 ## 3. Seams
 
@@ -123,7 +123,7 @@ pub trait MachineGuest {
 }
 ```
 
-`MicroVm` is the hardware-virtualized isolation grade, `Container` the shared-kernel one (sandbox §5.4). `GuestError::Gone` means the guest is absent, `GuestError::Host` that the mechanism failed and the guest may be live. `start` resolves once the guest is up, not once its agent serves; `console_tail` is the guest's diagnostic output. The mechanism's side:
+`MicroVm` is the hardware-virtualized isolation grade, `Container` the shared-kernel one (sandbox §5.4). `GuestError::Gone` means the guest is absent, `GuestError::Host` that the mechanism failed and the guest might be live. `start` resolves once the guest is up, not once its agent serves; `console_tail` is the guest's diagnostic output. The mechanism's side:
 
 - It MUST run the guest on `GuestSpec::disk` in place.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism, so one guest agent serves them all.
@@ -248,7 +248,7 @@ A machine's disk is durable to its last committed capture. Between captures the 
 
 ### 6.2 Quiescent points
 
-1. **The final capture:** when the last attachment ends, a capture runs at once with the guest stopped, retried on each later alarm fire until it commits; then the machine may hibernate (entity §8).
+1. **The final capture:** when the last attachment ends, a capture runs at once with the guest stopped, retried on each later alarm fire until it commits; then the machine can hibernate (entity §8).
 2. **Checkpoints:** from the first attach, the machine periodically pauses the guest, captures, and resumes; the period is its **capture cadence**. A machine SHOULD checkpoint once per checkpoint interval while attached; without checkpoints, M3's window is the whole session.
 
 ### 6.3 The session lease
@@ -264,7 +264,7 @@ While attached, the activation MUST commit a fenced append at least once per lea
 ## 7. Lifecycle and failure
 
 - **Activation:** activating a machine MUST NOT boot a guest. An attach to a hibernated machine activates it on its shard leader, paying at most one quorum head recovery (storage §9, entity §8, E8), and boots a guest on the rehydrated image.
-- **Hibernation:** the machine MUST refuse idle hibernation while an attachment is live or the image may hold uncaptured writes (facets §5.4).
+- **Hibernation:** the machine MUST refuse idle hibernation while an attachment is live or the image might hold uncaptured writes (facets §5.4).
 - **Deactivation:** every end of an activation MUST stop the guest.
 - **Crash and failover:** the new leader recovers the committed head from a write quorum (storage §6, E14) and boots the last captured image on the next attach; later writes are lost and the connection dropped, but the disk never forks or corrupts (storage §11, E11).
 - **The deposed side:** a deposed activation MUST stop its guest and sever its attachments within the lease interval (§6.3, M5); until then its guest can run beside the new leader's, unable to commit, and its image is discarded (E20).

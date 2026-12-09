@@ -90,7 +90,9 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
         previous = recovered.len();
 
         // 3. Durable.
-        let again = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS).expect("reopen").1;
+        let again = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS)
+            .expect("reopen")
+            .1;
         assert_eq!(
             again, recovered,
             "reopening the log recovered at {cut} produced a different history: \
@@ -98,7 +100,9 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
         );
 
         // 4. Usable.
-        let mut wal = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS).expect("reopen").0;
+        let mut wal = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS)
+            .expect("reopen")
+            .0;
         let extra = Entry {
             seq: 999,
             body: "after".into(),

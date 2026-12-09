@@ -38,7 +38,7 @@ A narrative too specific for a workload sweeps under a name with `scenario_sweep
 
 ## Files, seeds, and the corpus
 
-Sweeps live in files named `*swarm.rs` (or `*determinism.rs` for reproducibility), scenarios elsewhere; a test enforces it, and the default nextest profile skips sweeps by that name. Pair each invariant sweep with a reproducibility sweep of the same workload, under a name unique across the workspace.
+Sweeps live in files named `*swarm.rs` (or `*determinism.rs` for reproducibility), scenarios elsewhere; a test enforces it, and the default `nextest` profile skips sweeps by that name. Pair each invariant sweep with a reproducibility sweep of the same workload, under a name unique across the workspace.
 
 A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `coverage_seeds`), and the run sizes it: a few seeds locally, the declared width in CI (`--profile ci`), many from a fresh base in a soak. A failing seed goes in `corpus.txt` under its workload's name and replays on every run. A corpus seed guards a bug only while the code draws entropy the same way, so once the bug is understood, write the scenario that reproduces it and keep the line as a backstop.
 

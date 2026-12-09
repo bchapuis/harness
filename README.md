@@ -115,7 +115,7 @@ missing.
 
 ## Going deeper
 
-[docs/README.md](docs/README.md) indexes everything: the eleven specifications,
+[docs/README.md](docs/README.md) indexes everything: the twelve specifications,
 the guides, and the testing conventions. The paths worth taking first:
 
 - [docs/architecture.md](docs/architecture.md): the map. The components, the
@@ -129,7 +129,8 @@ the guides, and the testing conventions. The paths worth taking first:
 - [k8s/README.md](k8s/README.md): the cluster as a Kubernetes StatefulSet of
   silos, with the gateway joining it as a cluster client.
 - [docs/agent-spec.md](docs/agent-spec.md): why the journal
-  is the session.
+  is the session. It is one policy over
+  [docs/workflow-spec.md](docs/workflow-spec.md), the autonomous entity.
 - [docs/entity-spec.md](docs/entity-spec.md): the substrate under all of it:
   what an entity is, its gates and lifecycle. Its two companions are
   [docs/entity-storage-spec.md](docs/entity-storage-spec.md) (the fenced
@@ -141,7 +142,8 @@ the guides, and the testing conventions. The paths worth taking first:
   capture cadence, the self-fencing lease, and the SSH front door.
 - [docs/sandbox-spec.md](docs/sandbox-spec.md): the execution tiers a tool call
   runs at, what each grants and withholds, and what a provider must guarantee.
-- [docs/distributed-actor-spec.md](docs/distributed-actor-spec.md) and
+- [docs/distributed-actor-spec.md](docs/distributed-actor-spec.md),
+  [docs/cluster-spec.md](docs/cluster-spec.md), and
   [docs/cluster-utilities-spec.md](docs/cluster-utilities-spec.md): the framework
   underneath.
 - [docs/compatibility-spec.md](docs/compatibility-spec.md): how a format says

@@ -393,7 +393,7 @@ fn membership_converges_after_a_partition_heals() {
 
     net.partition(&[A], &[B, C]);
     sim.run_for(Duration::from_secs(2));
-    // A and {B,C} can't see each other across the partition.
+    // A and {B,C} cannot see each other across the partition.
     assert_eq!(
         a.membership().reachability(B),
         Some(Reachability::Unreachable),
