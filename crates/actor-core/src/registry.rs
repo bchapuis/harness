@@ -17,7 +17,7 @@ use crate::reply::ReplyHandle;
 
 /// Decodes one message type and enqueues it on `mailbox`. On failure it
 /// answers `reply` with the error it returns.
-pub type DispatchFn<A> = fn(
+type DispatchFn<A> = fn(
     codec: Codec,
     payload: &[u8],
     reply: ReplyHandle,
@@ -69,12 +69,28 @@ impl<A: Actor> HandlerRegistry<A> {
         }
     }
 
-    /// The entry for a manifest claimed on the wire, or `None` when this actor
-    /// type does not accept it.
-    pub fn dispatch(&self, manifest: &str) -> Option<DispatchFn<A>> {
-        self.entries
+    /// Decodes `payload` as the message type registered under `manifest`, a
+    /// name claimed on the wire, and enqueues it on `mailbox`. A manifest this
+    /// actor type does not accept is `Unhandled`, and nothing is decoded. On
+    /// any failure it answers `reply` with the error it returns.
+    pub(crate) fn dispatch(
+        &self,
+        manifest: &str,
+        codec: Codec,
+        payload: &[u8],
+        reply: ReplyHandle,
+        mailbox: &Mailbox<A>,
+    ) -> Result<(), CallError> {
+        let entry = self
+            .entries
             .iter()
-            .find(|(accepted, _)| accepted.as_str() == manifest)
-            .map(|(_, entry)| *entry)
+            .find(|(accepted, _)| accepted.as_str() == manifest);
+        match entry {
+            Some((_, dispatch)) => dispatch(codec, payload, reply, mailbox),
+            None => {
+                reply.fail(CallError::Unhandled);
+                Err(CallError::Unhandled)
+            }
+        }
     }
 }

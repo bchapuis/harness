@@ -21,6 +21,7 @@ use actor_core::Handler;
 use actor_core::HandlerRegistry;
 use actor_core::Manifest;
 use actor_core::Message;
+use actor_core::NodeId;
 use actor_runtime::Encryption;
 use actor_runtime::JoinOptions;
 use actor_runtime::TcpCluster;
@@ -77,7 +78,7 @@ fn tls() -> TlsConfig {
 /// Voter `id` of three, listening on `127.0.0.1:7000 + id - 1`.
 async fn node(id: u64, tls: TlsConfig) -> Result<TcpCluster, String> {
     actor_runtime::join(JoinOptions {
-        node: id,
+        node: NodeId::new(id),
         voters: 3,
         peer_hosts: BTreeMap::new(),
         clients: BTreeMap::new(),
@@ -108,7 +109,7 @@ async fn main() -> Result<(), String> {
     for id in 1..=3 {
         nodes.push(node(id, tls.clone()).await?);
     }
-    actor_runtime::wait_for_cluster(&nodes[0], 3, Duration::from_secs(15)).await;
+    actor_runtime::wait_for_cluster(&nodes[0], Duration::from_secs(15)).await;
 
     // The same call whether the greeter is local or, as here, on another node.
     let greeter = nodes[2].spawn(Greeter);

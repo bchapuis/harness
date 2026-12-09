@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use async_channel::Sender;
 use futures::Stream;
 use futures::StreamExt;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::actor::Actor;
 use crate::host::WatchDelivery;
@@ -45,6 +47,27 @@ impl<A> Clone for Key<A> {
 }
 
 impl<A> Copy for Key<A> {}
+
+/// One registration: an actor under a key, tagged with the node that
+/// registered it. A system carries it between nodes whole and never takes it
+/// apart: it reads only which actor is registered, to drop one whose node is
+/// down.
+///
+/// Its encoding is part of a cluster's wire format: three fields in this
+/// order, under these names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registration {
+    key: String,
+    origin: NodeId,
+    actor: ActorId,
+}
+
+impl Registration {
+    /// The registered actor.
+    pub fn actor(&self) -> &ActorId {
+        &self.actor
+    }
+}
 
 /// One key's registrations, each tagged with its registering node, and the
 /// subscribers to them.
@@ -79,16 +102,17 @@ impl ReceptionistState {
         self.keys.lock().expect("receptionist mutex poisoned")
     }
 
-    /// Every `(key, registering node, actor)` this node knows, in order: what
-    /// a node sends a peer to reconcile lost registrations.
-    pub fn digest(&self) -> Vec<(String, NodeId, ActorId)> {
+    /// Every registration this node knows, in order: what a node sends a
+    /// peer to reconcile lost registrations.
+    pub fn digest(&self) -> Vec<Registration> {
         self.keys()
             .iter()
             .flat_map(|(key, entry)| {
-                entry
-                    .registered
-                    .iter()
-                    .map(|(origin, id)| (key.clone(), *origin, id.clone()))
+                entry.registered.iter().map(|(origin, actor)| Registration {
+                    key: key.clone(),
+                    origin: *origin,
+                    actor: actor.clone(),
+                })
             })
             .collect()
     }
@@ -114,18 +138,26 @@ pub struct Receptionist<S: ActorSystem> {
 impl<S: ActorSystem> Receptionist<S> {
     /// Registers `who` under `key`, on every node.
     pub fn register<A: Actor<System = S>>(&self, key: Key<A>, who: &ActorRef<A>) {
-        let node = self.system.node();
-        self.record(key.id, node, who.id().clone());
-        self.system
-            .replicate_registration(key.id, node, who.id().clone());
+        let registration = Registration {
+            key: key.id.to_string(),
+            origin: self.system.node(),
+            actor: who.id().clone(),
+        };
+        self.record(registration.clone());
+        self.system.replicate_registration(&registration);
     }
 
     /// Records a registration on this node only: what a system does with one
     /// a peer sent. Recording it again changes nothing.
-    pub fn record(&self, key: &str, origin: NodeId, id: ActorId) {
+    pub fn record(&self, registration: Registration) {
+        let Registration {
+            key,
+            origin,
+            actor: id,
+        } = registration;
         {
             let mut keys = self.state.keys();
-            let entry = keys.entry(key.to_string()).or_default();
+            let entry = keys.entry(key).or_default();
             if !entry.registered.insert((origin, id.clone())) {
                 return;
             }

@@ -13,6 +13,7 @@ mod node;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use actor_core::NodeId;
 use machine_entity::AddKey;
 use machine_entity::Cidr;
 use machine_entity::EgressConfig;
@@ -113,7 +114,7 @@ async fn run_node(args: &[String]) -> Result<(), String> {
             }
             "--peer" => {
                 let (id, host) = split_pair(&next(&mut rest, flag)?, flag)?;
-                opts.peer_hosts.insert(parse(flag, &id)?, host);
+                opts.peer_hosts.insert(NodeId::new(parse(flag, &id)?), host);
             }
             "--door" => {
                 let (port, name) = split_pair(&next(&mut rest, flag)?, flag)?;

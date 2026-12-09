@@ -63,7 +63,7 @@ pub struct NodeOptions {
     pub data: PathBuf,
     pub bind_host: String,
     /// Each peer's host, by id.
-    pub peer_hosts: BTreeMap<u64, String>,
+    pub peer_hosts: BTreeMap<NodeId, String>,
     /// Where the admin socket listens, if it does.
     pub admin: Option<String>,
     /// Node `i`'s transport port is `port_base + i - 1`.
@@ -141,7 +141,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     let node = NodeId::new(opts.id);
     let raft_dir = opts.data.join("raft");
     let system: TcpCluster = actor_runtime::join(JoinOptions {
-        node: opts.id,
+        node,
         voters: opts.nodes,
         peer_hosts: opts.peer_hosts.clone(),
         clients: BTreeMap::new(),
@@ -225,7 +225,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         };
         eprintln!("[{node}] egress {egress}{unused}");
     }
-    actor_runtime::wait_for_cluster(&system, opts.nodes as usize, READY_TIMEOUT).await;
+    actor_runtime::wait_for_cluster(&system, READY_TIMEOUT).await;
 
     if let Some(addr) = &opts.admin {
         let listener = tokio::net::TcpListener::bind(addr).await;

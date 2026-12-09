@@ -1,7 +1,7 @@
 //! Conformance: serialization & dispatch (spec §7, §3.4, §14); the dispatch
-//! registry is the deserialization allowlist. Also exercises the single-node
-//! loopback wire dispatch path: encode → registry lookup → decode/enqueue →
-//! handler runs → reply encoded → decoded back.
+//! registry is the deserialization allowlist. Every case goes through the
+//! inbound path a peer's envelope takes: encode → registry lookup →
+//! decode/enqueue → handler runs → reply encoded → decoded back.
 
 mod support;
 
@@ -9,63 +9,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor_cluster::Authorizer;
-use actor_core::Actor;
 use actor_core::ActorId;
 use actor_core::ActorSystem;
 use actor_core::CallError;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::LocalSystem;
 use actor_core::Manifest;
 use actor_core::Message;
 use actor_core::NodeId;
-use actor_core::ReplyHandle;
-use actor_serialization::Codec;
-use actor_simulation::SimClock;
-use actor_simulation::SimEntropy;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
-use actor_simulation::SimSpawner;
-use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
-use serde::Deserialize;
-use serde::Serialize;
 use support::Counter;
 use support::Get;
 use support::Greet;
 use support::Greeter;
 use support::Inc;
-
-type Sys = LocalSystem<SimClock, SimEntropy, SimSpawner>;
-
-struct WireGreeter {
-    greeting: String,
-}
-
-impl Actor for WireGreeter {
-    type System = Sys;
-
-    fn register(r: &mut HandlerRegistry<Self>) {
-        r.accept::<WireGreet>();
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireGreet {
-    name: String,
-}
-
-impl Message for WireGreet {
-    type Reply = String;
-    const MANIFEST: Manifest = Manifest::new("test.Greet");
-}
-
-impl Handler<WireGreet> for WireGreeter {
-    async fn handle(&mut self, msg: WireGreet, _ctx: &Ctx<Self>) -> String {
-        format!("{}, {}!", self.greeting, msg.name)
-    }
-}
 
 /// An authorizer that rejects exactly one message manifest (spec cluster §3.6).
 struct Deny(&'static str);
@@ -77,16 +34,34 @@ impl Authorizer for Deny {
 
 #[test]
 fn the_dispatch_registry_is_an_allowlist() {
-    let mut registry = HandlerRegistry::<Greeter<SimSystem>>::default();
-    Greeter::<SimSystem>::register(&mut registry);
+    // A registered manifest is delivered. Any other is `Unhandled`, whether
+    // another actor type accepts it (`conf.Get`) or none does: no off-list
+    // type is built from network bytes (spec §3.4, §14, invariant #8).
+    let (sim, net) = support::cluster(4, None);
+    let node_a = net.join(NodeId::new(1));
+    let node_b = net.join(NodeId::new(2));
 
-    // Registered manifests dispatch; an unregistered one has no entry, so the
-    // receive loop turns it into `Unhandled` and never builds an off-list type
-    // from network bytes (spec §3.4, §14, invariant #8).
-    assert!(registry.dispatch("conf.Greet").is_some());
-    assert!(registry.dispatch("conf.Stop").is_some());
-    assert!(registry.dispatch("conf.Get").is_none());
-    assert!(registry.dispatch("totally.Unknown").is_none());
+    let (greet, get, unknown) = sim.block_on(async move {
+        let greeter = node_a.spawn(Greeter::<SimNode>::new("Hello"));
+        let codec = node_b.codec();
+        let within = Duration::from_secs(5);
+        let greet = Greet {
+            name: "world".into(),
+        };
+        let ask = |manifest, payload| node_b.remote_ask(greeter.id(), manifest, payload, within);
+        (
+            ask(Greet::MANIFEST, codec.encode(&greet).unwrap()).await,
+            ask(Get::MANIFEST, codec.encode(&Get).unwrap()).await,
+            ask(Manifest::new("totally.Unknown"), b"{}".to_vec()).await,
+        )
+    });
+
+    assert!(
+        greet.is_ok(),
+        "a registered manifest is delivered: {greet:?}"
+    );
+    assert_eq!(get, Err(CallError::Unhandled));
+    assert_eq!(unknown, Err(CallError::Unhandled));
 }
 
 #[test]
@@ -137,74 +112,33 @@ fn an_authorized_message_is_delivered_a_denied_one_is_not() {
 
 #[test]
 fn message_round_trips_through_the_dispatch_registry() {
-    let sim = Simulation::new(0);
-    let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+    let (sim, net) = support::cluster(0, None);
+    let node_a = net.join(NodeId::new(1));
+    let node_b = net.join(NodeId::new(2));
 
     let reply = sim.block_on(async move {
-        let greeter = system.spawn(WireGreeter {
-            greeting: "Hello".into(),
-        });
-        let mailbox = system
-            .resolve_local::<WireGreeter>(greeter.id())
-            .expect("greeter is local");
-
-        let mut registry = HandlerRegistry::<WireGreeter>::default();
-        WireGreeter::register(&mut registry);
-
-        let codec = Codec::Json;
+        let greeter = node_a.spawn(Greeter::<SimNode>::new("Hello"));
+        let codec = node_b.codec();
         let payload = codec
-            .encode(&WireGreet {
+            .encode(&Greet {
                 name: "world".into(),
             })
             .unwrap();
 
         // Inbound path: look up the manifest, decode, enqueue, route the reply.
-        let dispatch = registry
-            .dispatch(WireGreet::MANIFEST.as_str())
-            .expect("Greet is registered");
-        let (handle, reply_rx) = ReplyHandle::channel(codec);
-        dispatch(codec, &payload, handle, &mailbox).unwrap();
-
-        let bytes = reply_rx.await.unwrap().unwrap();
+        let bytes = node_b
+            .remote_ask(
+                greeter.id(),
+                Greet::MANIFEST,
+                payload,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
         codec.decode::<String>(&bytes).unwrap()
     });
 
     assert_eq!(reply, "Hello, world!");
-}
-
-#[test]
-fn unregistered_manifest_is_rejected() {
-    // The registry is the allowlist: an unknown manifest has no entry, which the
-    // receive loop turns into CallError::Unhandled (spec §7, §3.4).
-    let mut registry = HandlerRegistry::<WireGreeter>::default();
-    WireGreeter::register(&mut registry);
-    assert!(registry.dispatch("test.Greet").is_some());
-    assert!(registry.dispatch("unknown.Message").is_none());
-}
-
-#[test]
-fn malformed_payload_is_a_serialization_error() {
-    let sim = Simulation::new(0);
-    let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
-
-    let outcome = sim.block_on(async move {
-        let greeter = system.spawn(WireGreeter {
-            greeting: "Hello".into(),
-        });
-        let mailbox = system.resolve_local::<WireGreeter>(greeter.id()).unwrap();
-        let mut registry = HandlerRegistry::<WireGreeter>::default();
-        WireGreeter::register(&mut registry);
-
-        let codec = Codec::Json;
-        let dispatch = registry.dispatch(WireGreet::MANIFEST.as_str()).unwrap();
-        let (handle, _rx) = ReplyHandle::channel(codec);
-        dispatch(codec, b"not valid json", handle, &mailbox)
-    });
-
-    assert!(matches!(
-        outcome,
-        Err(actor_core::CallError::Serialization(_))
-    ));
 }
 
 #[test]

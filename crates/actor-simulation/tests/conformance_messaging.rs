@@ -566,14 +566,6 @@ mod local_model {
         assert_eq!(reply, Ok("Hello, world!".to_string()));
     }
 
-    #[test]
-    fn registration_captures_the_accepted_manifest() {
-        let mut registry = HandlerRegistry::<Greeter>::default();
-        Greeter::register(&mut registry);
-        assert!(registry.dispatch("test.Greet").is_some());
-        assert!(registry.dispatch("test.Unknown").is_none());
-    }
-
     // --- Per-sender FIFO (spec §6, invariant #3) ----------------------------------
 
     struct Log {

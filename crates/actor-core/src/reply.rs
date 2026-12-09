@@ -11,7 +11,10 @@ pub type ReplyResult = Result<Vec<u8>, CallError>;
 
 /// Answers one inbound ask, exactly once: [`send`](ReplyHandle::send) and
 /// [`fail`](ReplyHandle::fail) both consume the handle. Neither waits.
-pub struct ReplyHandle {
+///
+/// Private to the crate: [`LocalHost::deliver`](crate::host::LocalHost::deliver)
+/// makes the handle and gives its caller the outcome.
+pub(crate) struct ReplyHandle {
     codec: Codec,
     tx: oneshot::Sender<ReplyResult>,
 }
@@ -19,7 +22,7 @@ pub struct ReplyHandle {
 impl ReplyHandle {
     /// A handle, and the receiver of its one outcome. A tell drops the
     /// receiver.
-    pub fn channel(codec: Codec) -> (ReplyHandle, oneshot::Receiver<ReplyResult>) {
+    pub(crate) fn channel(codec: Codec) -> (ReplyHandle, oneshot::Receiver<ReplyResult>) {
         let (tx, rx) = oneshot::channel();
         (ReplyHandle { codec, tx }, rx)
     }

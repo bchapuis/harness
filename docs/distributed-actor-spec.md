@@ -116,7 +116,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery);
     fn unwatch(&self, target: &ActorId, watcher: &ActorId);
     fn receptionist_state(&self) -> Arc<ReceptionistState>;
-    fn replicate_registration(&self, key: &str, origin: NodeId, id: ActorId);
+    fn replicate_registration(&self, registration: &Registration);
 }
 ```
 
@@ -125,7 +125,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
 - `in_rotation` MUST be `false` exactly when this system holds the node out of rotation (§3.7). By default every node is in rotation.
 - `remote_ask` and `remote_tell` carry an encoded payload under the message's manifest. `remote_ask` MUST resolve to the encoded reply or a call error within `within` (§8).
 - `watch` MUST report a target already terminated, or on a node already down, at once, and MUST NOT block on the watcher's own mailbox.
-- `replicate_registration` MUST carry a registration to every other node (§3.7).
+- `replicate_registration` MUST carry a registration to every other node (§3.7). A `Registration` is one actor under one key, tagged with the node that registered it; a system carries it whole and reads only which actor it registers.
 - A single-node system conforms by answering every remote send `Unreachable`; it has no node to replicate to.
 
 ### 3.4 Codec

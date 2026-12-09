@@ -5,6 +5,10 @@
 //! one executor per actor over a bounded mailbox, applies supervision there,
 //! delivers inbound envelopes, and keeps the node's death watches.
 //!
+//! An inbound envelope is one call, [`LocalHost::deliver`]. The host finds
+//! the recipient, holds the manifest to the actor type's registry, decodes,
+//! enqueues, and owns the channel the reply comes back on.
+//!
 //! Death watch is shared with the system. The host notifies the watchers on
 //! its own node, when a local actor ends and when the system reports a node
 //! down ([`LocalHost::synthesize_node_down`]). Carrying a signal between nodes
@@ -15,6 +19,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -48,6 +53,7 @@ pub use crate::receptionist::ReceptionistState;
 use crate::refs::ActorRef;
 use crate::registry::HandlerRegistry;
 use crate::reply::ReplyHandle;
+use crate::reply::ReplyResult;
 use crate::runtime::BoxFuture;
 use crate::runtime::Clock;
 use crate::runtime::Instant;
@@ -109,13 +115,8 @@ impl<A: Actor> AnyActor for ActorEntry<A> {
         payload: &[u8],
         reply: ReplyHandle,
     ) -> Result<(), CallError> {
-        match self.registry.dispatch(manifest) {
-            Some(dispatch) => dispatch(codec, payload, reply, &self.mailbox),
-            None => {
-                reply.fail(CallError::Unhandled);
-                Err(CallError::Unhandled)
-            }
-        }
+        self.registry
+            .dispatch(manifest, codec, payload, reply, &self.mailbox)
     }
 
     fn escalate(&self) {
@@ -243,23 +244,31 @@ impl LocalHost {
         Some(entry.downcast_ref::<ActorEntry<A>>()?.mailbox.clone())
     }
 
-    /// Delivers an inbound envelope to its local recipient, or refuses it
-    /// (spec §7): `DeadLetter` when no live actor holds the id, `Unhandled`
-    /// when its type does not accept the manifest, `Serialization` when the
-    /// payload does not decode, `MailboxFull` when the mailbox is full. A
-    /// refusal answers `reply` and emits [`Event::Undelivered`], a tell's only
-    /// trace.
+    /// Delivers an envelope that arrived from outside the node to its local
+    /// recipient, and resolves to what goes back to the caller (spec §7).
     ///
-    /// The message decodes under `system`, so a reference inside it binds
-    /// there. This never waits.
+    /// The delivery happens during the call, which never waits: two
+    /// envelopes reach a mailbox in the order they were delivered. The future
+    /// only awaits the reply. An ask awaits it; a tell drops it, and the reply
+    /// is then never encoded.
+    ///
+    /// A refused envelope resolves to its error and emits
+    /// [`Event::Undelivered`], a tell's only trace: `DeadLetter` when no live
+    /// actor holds the id, `Unhandled` when its type does not accept the
+    /// manifest, which is settled before any byte is decoded, `Serialization`
+    /// when the payload does not decode, `MailboxFull` when the mailbox is
+    /// full. An actor that ends before it answers resolves to `DeadLetter`.
+    ///
+    /// The message decodes under `system`, with its codec, so a reference
+    /// inside it binds there.
     pub fn deliver<S: ActorSystem>(
         &self,
         system: &S,
         recipient: &ActorId,
         manifest: &str,
         payload: &[u8],
-        reply: ReplyHandle,
-    ) {
+    ) -> impl Future<Output = ReplyResult> + Send + 'static + use<S> {
+        let (reply, outcome) = ReplyHandle::channel(system.codec());
         let entry = self.actors().get(recipient).cloned();
         let refused = match entry {
             Some(entry) => with_decoding_system(system, || {
@@ -277,22 +286,23 @@ impl LocalHost {
                 error,
             });
         }
+        // A dropped handle: the actor ended with the message still queued.
+        async move { outcome.await.unwrap_or(Err(CallError::DeadLetter)) }
     }
 
     /// Registers `watcher`'s watch of a local `target`. When the target has
-    /// already ended, registers nothing and returns the delivery of its
-    /// signal.
+    /// already ended, registers nothing and signals the watcher at once.
     ///
-    /// The caller launches that future and does not await it: delivery can
-    /// wait for mailbox space, and a watcher calling from its own handler
-    /// would wait on itself.
-    #[must_use = "launch the delivery, or the watcher never learns the target is gone"]
-    pub fn watch(
+    /// That signal is launched on `system`, never awaited: delivery can wait
+    /// for mailbox space, and a watcher calling from its own handler would
+    /// wait on itself.
+    pub fn watch<S: ActorSystem>(
         &self,
+        system: &S,
         target: ActorId,
         watcher: ActorId,
         deliver: WatchDelivery,
-    ) -> Option<BoxFuture<'static, ()>> {
+    ) {
         {
             // Held while the watch is added, so a target ending at this
             // moment still finds it: an actor leaves this map before its
@@ -300,7 +310,7 @@ impl LocalHost {
             let actors = self.actors();
             if actors.contains_key(&target) {
                 self.add_watch(target, watcher, deliver);
-                return None;
+                return;
             }
         }
         let reason = self
@@ -311,7 +321,7 @@ impl LocalHost {
             .iter()
             .find(|(id, _)| *id == target)
             .map_or(TerminationReason::Stopped, |(_, reason)| *reason);
-        Some(deliver(Terminated { id: target, reason }))
+        system.launch(deliver(Terminated { id: target, reason }));
     }
 
     /// Registers a watch without asking whether `target` is alive: for a

@@ -117,11 +117,12 @@ async fn node(args: &[String]) -> Result<(), String> {
         let value = pair
             .get(1)
             .ok_or_else(|| format!("{flag} requires a value"))?;
-        let place = |hosts: &mut BTreeMap<u64, String>| {
+        let place = |hosts: &mut BTreeMap<NodeId, String>| {
             let (id, host) = value
                 .split_once('=')
                 .ok_or_else(|| format!("{flag} expects <id>=<host>, got {value}"))?;
-            hosts.insert(parse(&format!("{flag} <id>"), id)?, host.to_string());
+            let id = NodeId::new(parse(&format!("{flag} <id>"), id)?);
+            hosts.insert(id, host.to_string());
             Ok::<_, String>(())
         };
         match flag {
@@ -208,7 +209,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     let node = NodeId::new(id);
     let raft_dir = data.join("raft");
     let system: TcpCluster = actor_runtime::join(JoinOptions {
-        node: id,
+        node,
         voters: nodes,
         peer_hosts,
         clients,
@@ -265,7 +266,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         "[{node}] joined (voter {id}/{nodes}), data {}, model {model_id}",
         data.display()
     );
-    actor_runtime::wait_for_cluster(&system, nodes as usize, Duration::from_secs(15)).await;
+    actor_runtime::wait_for_cluster(&system, Duration::from_secs(15)).await;
     eprintln!(
         "[{node}] hosting entities; the public edge is agent-gateway (a cluster client). \
          No client-facing listener on this node."

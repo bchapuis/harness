@@ -22,6 +22,7 @@ use crate::mailbox::Mailbox;
 use crate::message::Manifest;
 use crate::receptionist::Receptionist;
 use crate::receptionist::ReceptionistState;
+use crate::receptionist::Registration;
 use crate::refs::ActorRef;
 use crate::runtime::BoxFuture;
 use crate::runtime::Clock;
@@ -32,9 +33,17 @@ use crate::runtime::Spawner;
 /// The runtime an actor runs on (spec §3.3). A clone is another handle to the
 /// same system.
 ///
-/// The provided methods are what a layer above calls. It takes its identity,
-/// time, randomness, tasks, and events from them and never from the host
-/// (spec §11.1). The required methods are what an implementation supplies.
+/// The trait has two callers. A layer above spawns and resolves actors
+/// through it, and takes its identity, time, randomness, tasks, and events
+/// from it, never from the host (spec §11.1). [`ActorRef`],
+/// [`Ctx`](crate::Ctx), and [`Receptionist`] call the rest, to route sends,
+/// watches, and registrations.
+///
+/// An implementation writes every method that has no body here, most of them
+/// over a [`LocalHost`]. The bodies mark neither caller's methods. They are
+/// what every system shares (`spawn`, `spawn_with`, `resolve`,
+/// `receptionist`, `now`, `sleep`) and what a single-node system answers
+/// (`in_rotation`, `replicate_registration`).
 pub trait ActorSystem: Clone + Send + Sync + 'static {
     /// Spawns a root actor from a value. It cannot be restarted.
     fn spawn<A: Actor<System = Self>>(&self, actor: A) -> ActorRef<A> {
@@ -142,8 +151,9 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     /// The registrations behind [`receptionist`](Self::receptionist).
     fn receptionist_state(&self) -> Arc<ReceptionistState>;
 
-    /// Carries a registration to every other node (spec §3.7).
-    fn replicate_registration(&self, _key: &str, _origin: NodeId, _id: ActorId) {}
+    /// Carries a registration to every other node (spec §3.7). A system with
+    /// one node has none to carry it to.
+    fn replicate_registration(&self, _registration: &Registration) {}
 }
 
 /// A single-node actor system. Every remote send is `Unreachable`.
@@ -295,9 +305,7 @@ impl<C: Clock, E: Entropy, S: Spawner> ActorSystem for LocalSystem<C, E, S> {
     }
 
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery) {
-        if let Some(gone) = self.inner.host.watch(target, watcher, deliver) {
-            self.inner.spawner.launch(gone);
-        }
+        self.inner.host.watch(self, target, watcher, deliver);
     }
 
     fn unwatch(&self, target: &ActorId, watcher: &ActorId) {

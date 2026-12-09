@@ -29,7 +29,7 @@ use actor_core::EventSink;
 use actor_core::Mailbox;
 use actor_core::Manifest;
 use actor_core::NodeId;
-use actor_core::ReplyHandle;
+use actor_core::Registration;
 use actor_core::ReplyResult;
 use actor_core::Spawner;
 use actor_core::Terminated;
@@ -54,7 +54,6 @@ use crate::protocol::CallId;
 use crate::protocol::Frame;
 use crate::protocol::RaftBeat;
 use crate::protocol::RaftBeatReply;
-use crate::protocol::ReceptionistEntry;
 use crate::protocol::Transport;
 use crate::raft::Committed;
 use crate::raft::EntryPayload;
@@ -624,9 +623,7 @@ where
     /// watcher's mailbox, which may be the caller's own.
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery) {
         if self.is_local(&target) {
-            if let Some(immediate) = self.inner.host.watch(target, watcher, deliver) {
-                self.inner.spawner.launch(immediate);
-            }
+            self.inner.host.watch(self, target, watcher, deliver);
             return;
         }
         if self.inner.membership.is_down(target.node()) {
@@ -683,14 +680,9 @@ where
     }
 
     /// Broadcast to every peer; a missed frame is repaired by anti-entropy.
-    fn replicate_registration(&self, key: &str, origin: NodeId, id: ActorId) {
+    fn replicate_registration(&self, registration: &Registration) {
         for peer in self.inner.membership.members() {
-            let frame = Frame::Receptionist {
-                key: key.to_string(),
-                origin,
-                actor: id.clone(),
-            };
-            self.send_later(peer, frame);
+            self.send_later(peer, Frame::Receptionist(registration.clone()));
         }
     }
 }
@@ -866,7 +858,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
                 incarnation,
                 digest,
             } => self.complete_probe(target, seq, incarnation, digest).await,
-            Frame::Watch { target, watcher } => self.handle_watch(target, watcher).await,
+            Frame::Watch { target, watcher } => self.handle_watch(target, watcher),
             Frame::Unwatch { target, watcher } => self.inner.host.remove_watch(&target, &watcher),
             // Addressed to one watcher: fanning it out to every watcher of `target`
             // would hand one that re-watches a second signal (invariant #11).
@@ -880,12 +872,10 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
                     .deliver_terminated_to(&target, &watcher, reason)
                     .await
             }
-            Frame::Receptionist { key, origin, actor } => {
-                self.record_registration(ReceptionistEntry { key, origin, actor })
-            }
+            Frame::Receptionist(registration) => self.record_registration(registration),
             Frame::ReceptionistSync { entries } => {
-                for entry in entries {
-                    self.record_registration(entry);
+                for registration in entries {
+                    self.record_registration(registration);
                 }
             }
             Frame::Raft { group, message } => {
@@ -1017,17 +1007,16 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             }
             return;
         }
-        let (reply, reply_rx) = ReplyHandle::channel(self.codec());
-        self.inner
+        let reply = self
+            .inner
             .host
-            .deliver(self, &recipient, &manifest, &payload, reply);
+            .deliver(self, &recipient, &manifest, &payload);
         if let Some(correlation) = correlation {
             let transport = self.inner.transport.clone();
             self.inner.spawner.launch(Box::pin(async move {
-                let outcome = reply_rx.await.unwrap_or(Err(CallError::DeadLetter));
                 let frame = Frame::Reply {
                     correlation,
-                    outcome,
+                    outcome: reply.await,
                 };
                 let _ = transport.send(from, frame).await;
             }));
@@ -1037,7 +1026,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
     /// A remote watcher's interest in a local actor, answered at once if it is
     /// gone. The delivery holds the system weakly: system, host, closure, system
     /// would be a cycle.
-    async fn handle_watch(&self, target: ActorId, watcher: ActorId) {
+    fn handle_watch(&self, target: ActorId, watcher: ActorId) {
         let weak: Weak<Inner<C, E, S, T>> = Arc::downgrade(&self.inner);
         let watcher_id = watcher.clone();
         let deliver: WatchDelivery = Arc::new(move |signal: Terminated| {
@@ -1051,17 +1040,14 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             }
             Box::pin(async {}) as BoxFuture<'static, ()>
         });
-        if let Some(immediate) = self.inner.host.watch(target, watcher, deliver) {
-            immediate.await;
-        }
+        self.inner.host.watch(self, target, watcher, deliver);
     }
 
     /// Record a peer's registration, unless its actor lives on a node already
     /// down: a broadcast racing the down must not resurrect it (cluster §7 step 5).
-    fn record_registration(&self, entry: ReceptionistEntry) {
-        if !self.inner.membership.is_down(entry.actor.node()) {
-            self.receptionist()
-                .record(&entry.key, entry.origin, entry.actor);
+    fn record_registration(&self, registration: Registration) {
+        if !self.inner.membership.is_down(registration.actor().node()) {
+            self.receptionist().record(registration);
         }
     }
 
@@ -1328,14 +1314,8 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             }
             self.repair_watches(turn).await;
             turn = turn.wrapping_add(1);
-            let entries: Vec<ReceptionistEntry> = self
-                .inner
-                .receptionist
-                .digest()
-                .into_iter()
-                .filter(|(_, _, actor)| !membership.is_down(actor.node()))
-                .map(|(key, origin, actor)| ReceptionistEntry { key, origin, actor })
-                .collect();
+            let mut entries = self.inner.receptionist.digest();
+            entries.retain(|registration| !membership.is_down(registration.actor().node()));
             if entries.is_empty() {
                 continue;
             }
