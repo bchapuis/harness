@@ -72,14 +72,14 @@ jobs:
           SWARM_SEEDS: ${{ steps.seeds.outputs.sim }}
         run: cargo test -p actor-simulation --no-fail-fast
 
-      - name: Soak entity and tenancy
+      - name: Soak entity
         if: ${{ !cancelled() }}
         env:
           SWARM_SEED_BASE: ${{ steps.seeds.outputs.base }}
           SWARM_SEEDS: ${{ steps.seeds.outputs.store }}
         # The SQL facet is off by default, and its suites compile to nothing
         # without the feature.
-        run: cargo test -p entity --features sql -p tenancy --no-fail-fast
+        run: cargo test -p entity --features sql --no-fail-fast
 
       - name: Soak agent and machine (expensive seeds)
         if: ${{ !cancelled() }}

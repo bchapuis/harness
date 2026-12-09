@@ -18,7 +18,7 @@ PAGE = open(os.path.join(ROOT, "docs/architecture.md")).read().splitlines()
 
 # The only hand-kept input: the products, and the crates left out for now.
 PRODUCTS = [("Agentic Harness", "agent-", "agentic-harness"), ("Compute Service", "machine-", "compute-service")]
-EXCLUDE = {"tenancy"}
+EXCLUDE = set()
 
 INK, MID, TINT, PAPER, GRID = "#4a43e0", "#b9b6f3", "#e7e6fb", "#fbfbfb", "#eeeef6"
 FONT = "'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace"

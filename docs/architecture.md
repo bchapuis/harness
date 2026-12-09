@@ -21,7 +21,7 @@ Six layers, each built only on the ones above it in this table.
 | Products | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-frontdoor` | [machine](machine-spec.md) |
-| Edge and deployment | The HTTP/SSE edge, bearer-token identity, and the tenancy directory | `agent-gateway`, `tenancy` | [edge](edge-spec.md) |
+| Edge and deployment | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-standalone`, `agent-gateway`, `machine-standalone`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 
 The `spec` crate is tooling: it holds these documents to the tree. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
@@ -40,7 +40,6 @@ Every crate depends only on crates listed above it, and a row lists its dependen
 | `actor-simulation` | `actor-core`, `actor-cluster` |
 | `actor-runtime` | `actor-serialization`, `compat`, `wal`, `actor-core`, `actor-cluster` |
 | `entity` | `actor-serialization`, `compat`, `wal`, `actor-core`, `actor-cluster`, `actor-simulation?` |
-| `tenancy` | `actor-core`, `entity` |
 | `workflow` | `actor-serialization`, `actor-core`, `actor-simulation?`, `entity` |
 | `agent-http` | |
 | `agent` | `actor-core`, `actor-simulation?`, `entity`, `workflow` |
@@ -85,7 +84,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Router`, `SingletonProxy` | `actor-cluster` | `actor-cluster` | layers needing placement or one instance | boundary | utilities §3.1, §3.2 |
 | `Wal` | `wal` | `wal` | file-backed entity stores and Raft logs | boundary | the `wal` crate docs |
 | `Format`, `Stamp` | `compat` | `compat` | every persisted or wire format and its reader | boundary | compatibility §3 |
-| `Entity`, `EntityHandler` | `entity` | agents, machines, the tenancy directory | the entity runtime | plug point | entity §3.1 |
+| `Entity`, `EntityHandler` | `entity` | agents, machines | the entity runtime | plug point | entity §3.1 |
 | `EntityRef` | `entity` | `entity` | callers of an entity | boundary | entity §3.2 |
 | `EntitySystem` | `entity` | `entity`, over `LocalSystem` and `ClusterSystem` | the entity runtime | boundary | entity §3.3 |
 | `EntityMetrics` | `entity` | a deployment's metrics sink | the entity runtime | plug point | entity §3.4 |
@@ -107,7 +106,6 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `MachineAuthority`, `ChannelBackend` | `machine-frontdoor` | `machine-standalone` | the SSH front door | plug point | machine §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | edge §3.1 |
 | `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | edge §3.2 |
-| `Directory` | `tenancy` | `tenancy` | the edge | boundary | edge §3.3 |
 
 A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and `Invariant` ([simulation-testing](simulation-testing.md)).
 

@@ -44,6 +44,3 @@ entity-account-swarm 41000332
 
 # A workspace read judged against an `Unavailable` write, which may commit.
 entity-ws-swarm 6
-
-# A stale actor ref delivering to another actor after a restart reused its id.
-tenancy-directory-swarm 9300730
