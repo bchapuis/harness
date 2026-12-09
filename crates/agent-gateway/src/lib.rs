@@ -360,10 +360,7 @@ async fn prompt<S: HarnessSystem>(
     // next prompt records the session again.
     let record = tenancy::Record {
         name: EntityName::new(kind.clone(), key.clone()),
-        meta: tenancy::Meta {
-            label: Some(id),
-            ..tenancy::Meta::default()
-        },
+        label: id,
     };
     if let Err(e) = gw.directory.entity(principal.as_str()).ask(record).await {
         eprintln!("[tenancy] record {kind}/{key} failed (will retry next turn): {e:?}");
@@ -430,7 +427,7 @@ async fn sessions<S: HarnessSystem>(
         .iter()
         .filter_map(|entry| {
             let session = principal.unscope(entry.name.key())?;
-            Some(json!({ "session": session, "label": entry.meta.label }))
+            Some(json!({ "session": session, "label": entry.label }))
         })
         .collect();
     Ok(Json(json!({ "sessions": sessions })).into_response())

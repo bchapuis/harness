@@ -27,7 +27,7 @@ Per-tenant budgets and quotas, a budget bounding a run (agent §9.1); session de
 - **Root session**: a session a front end names. A **child session** is one a delegation derived (agent §8.1).
 - **Cursor**: a journal sequence number (agent §10.2). A read or a stream yields only records strictly after it, and none at or below the **compaction base**.
 - **Wait**: how long a prompt holds its caller for the run's outcome.
-- **Tenancy directory**: one entity per principal, keyed by the principal id, that indexes the entity names the principal owns (§3.3). Each **entry** is a name with its **metadata**: a display label, a creation time, and free-form string attributes.
+- **Tenancy directory**: one entity per principal, keyed by the principal id, that indexes the entity names the principal owns (§3.3). Each **entry** is a name with a display **label**.
 
 ## 3. Seams
 
@@ -57,15 +57,12 @@ A boundary between the edge and the directory (§2), whose journal records the p
 
 | Command | Reply | Commits |
 |---|---|---|
-| record (a name and metadata) | created, updated, or unchanged | the entry, unless the name is already held with identical metadata |
+| record (a name and a label) | created, updated, or unchanged | the entry, unless the name is already held under that label |
 | forget (a name) | whether an entry was removed | the removal, if any |
-| clear | the number of entries removed | every removal in one commit, if any |
-| get (a name) | its metadata, if held | nothing |
-| list | every entry | nothing |
-| list by type (an entity type) | every entry of that type | nothing |
+| list by type (an entity type) | every entry of that type, in key order | nothing |
 
-- The directory is an index, not an authorization boundary: it never reaches into the entities it names, reads no clock (every metadata field, the creation time included, is the caller's), and a reference to it is an in-cluster capability, never a tenant credential.
-- A caller MUST NOT record metadata that mirrors the named entity's live state.
+- The directory is an index, not an authorization boundary: it never reaches into the entities it names, and a reference to it is an in-cluster capability, never a tenant credential.
+- A caller MUST NOT record a label that mirrors the named entity's live state.
 
 ## 4. Semantics
 
@@ -173,9 +170,6 @@ The directory's entity type is `tenancy.Directory`. Its commands (§3.3):
 |---|---|
 | record | `tenancy.Record` |
 | forget | `tenancy.Forget` |
-| clear | `tenancy.Clear` |
-| get | `tenancy.Get` |
-| list | `tenancy.List` |
 | list by type | `tenancy.ListByType` |
 
 ## 6. Security considerations

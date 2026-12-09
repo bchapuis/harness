@@ -1,6 +1,6 @@
 [package]
 name = "tenancy"
-description = "An ownership-index entity: principals own and enumerate their entities, layered on entity"
+description = "The tenancy directory: an entity per principal that records and lists the entities it owns"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,10 +17,8 @@ serde.workspace = true
 actor-cluster.workspace = true
 actor-simulation.workspace = true
 futures.workspace = true
-# `testing` for the shared E3/E5 and E6 checkers the swarm attaches: test
-# support, never shipped in a production build (docs/simulation-testing.md).
+# The E3, E5, and E6 checkers the swarm attaches.
 entity = { workspace = true, features = ["testing"] }
-serde.workspace = true
 
 [lints]
 workspace = true

@@ -1,47 +1,23 @@
-//! The directory entity under the cluster fault swarm (entity §10).
+//! The directory under the cluster fault swarm (entity §10): a leader-based
+//! cluster swept over seeds while the nemesis partitions, freezes, crashes, and
+//! restarts nodes.
 //!
-//! `tests/directory.rs` drives the ownership contract on the single-node `Local`
-//! tier, where nothing is lost, duplicated, or delayed. This file puts the same
-//! entity on a leader-based cluster and sweeps seeds while the nemesis partitions,
-//! freezes, crashes, and restarts nodes under it, with the §11 event stream
-//! watched live.
+//! The sweep claims what the directory inherits from entity: an acknowledged
+//! `Record` survives failover (E14), commits are monotonic (E3, E5), and an
+//! entity is activated at most once per live node (E6).
 //!
-//! # What the sweep can and cannot claim
+//! The wire can duplicate and delay a request (actor §8.1), and the directory's
+//! commands carry no idempotency key, so a late duplicate of a `Forget` can undo
+//! a later `Record`. The names are therefore split in two:
 //!
-//! The directory is an ordinary entity, so the guarantees it inherits are
-//! entity's: a `Record` that *acknowledges* is committed and survives failover
-//! (E14), the journal's `Seq`s advance and never land twice on a slot (E3/E5), and
-//! an entity is activated at most once per live node (E6). Those are what this
-//! sweep asserts, plus the actor safety core.
+//! - A keep name is only ever recorded. Recording twice leaves the same entry,
+//!   so every keep name whose `Record` was acknowledged must be held at the end.
+//! - A churn name is recorded and then forgotten. It exercises removal, and
+//!   nothing is claimed about where it ends up.
 //!
-//! What it deliberately does **not** assert is any end state a *re-delivered
-//! mutation* could change. The wire is at-most-once and may duplicate a request
-//! frame and delay it (actor §8.1, §13), so a duplicate of an earlier `Forget`
-//! can arrive **after** a later `Record` and undo it. Nothing in the directory
-//! rejects that: its mutating operations carry no idempotency key, so a re-applied
-//! one is indistinguishable from a fresh one.
-//!
-//! That is the framework's contract rather than a defect in it: spec storage §5 puts
-//! exactly-once out of scope, "built atop this layer with explicit idempotency
-//! keys".
-//!
-//! (Expectations are per run and live in `drive`, never on the *workload*, which
-//! a sweep shares across every seed; see "A workload outlives its runs" in
-//! `docs/simulation-testing.md`.)
-//!
-//! So the names are split by what can be claimed about them:
-//!
-//! - **Keep names** are only ever recorded, never forgotten. `Record` is
-//!   effect-idempotent (applying it twice leaves the same entry), so no amount
-//!   of duplication, delay, or reordering changes where they end up. Every one
-//!   whose `Record` acknowledged **must** be in the index at the end, and that is
-//!   a real E14 claim: it is the acknowledged-write-survives-failover property.
-//! - **Churn names** are recorded and forgotten in turn. They exercise the
-//!   removal path, the fold, and the invariants, but carry **no** end-state
-//!   assertion, because a delayed duplicate of either operation can legitimately
-//!   decide their fate. A consumer that needs them decided supplies the key.
+//! Corpus seed 9300730 replays this traffic: change what the clients send, or
+//! the order they draw entropy in, and it no longer guards its bug.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -74,24 +50,17 @@ use entity::testing::ActivationSingletonPerNode;
 use entity::testing::CommitMonotonic;
 use tenancy::Directory;
 use tenancy::Forget;
-use tenancy::Meta;
 use tenancy::Record;
 use tenancy::Recorded;
 
-/// Short enough that clients idle past it, so a principal's index is hibernated
-/// and rebuilt from its journal mid-run (E12 crossed with E14).
+/// Shorter than a client's idle, so an index hibernates and is rebuilt from its
+/// journal mid-run.
 const IDLE_AFTER: Duration = Duration::from_millis(200);
-/// A client's idle, comfortably past [`IDLE_AFTER`].
 const IDLE_FOR: Duration = Duration::from_millis(500);
-/// How long the whole end-of-run verification may take.
-///
-/// It has to be bounded, and bounded *in total* rather than per name. Each probe
-/// is a real quorum write that can sit out its own timeout, so a per-name retry
-/// budget multiplies by however many names the run acknowledged: enough, on a
-/// cluster still recovering, to overrun the driver's own time budget and fail the
-/// seed for liveness rather than for anything it observed. When this runs out the
-/// remaining names go unchecked: a seed that makes no claim is better than one
-/// that makes a false one.
+const CALL_DEADLINE: Duration = Duration::from_secs(2);
+/// The whole end-of-run check, not each name: a probe is a quorum write that
+/// can sit out its own deadline, and a budget per name could outrun the
+/// driver's. Names left when it runs out go unchecked.
 const VERIFY_BUDGET: Duration = Duration::from_secs(30);
 
 fn config() -> EntityConfig {
@@ -104,71 +73,32 @@ fn config() -> EntityConfig {
     }
 }
 
-fn meta(label: &str) -> Meta {
-    Meta {
-        label: Some(label.to_string()),
-        created_at: Some(0),
-        attrs: BTreeMap::new(),
+fn record(kind: &str, client: usize, slot: u64, label: &str) -> Record {
+    Record {
+        name: EntityName::new("app.Session", format!("{kind}-c{client}-{slot}")),
+        label: label.into(),
     }
 }
 
-/// A name this client only ever records. Its presence at the end is decidable.
-fn keep(client: usize, n: u64) -> EntityName {
-    EntityName::new("app.Session", format!("keep-c{client}-{n}"))
-}
-
-/// A name this client records and forgets in turn. Its fate is not decidable
-/// without an idempotency key, so nothing is claimed about it.
-fn churn(client: usize, n: u64) -> EntityName {
-    EntityName::new("app.Session", format!("churn-c{client}-{n}"))
-}
-
-/// The keep names whose `Record` was acknowledged, per principal. A call that
-/// failed says nothing either way: the record may sit on a replica minority and
-/// be adopted by a later recovery (storage §5, §11), so it is not tracked.
-#[derive(Default)]
-struct Acked {
-    recorded: BTreeSet<(String, EntityName)>,
-}
-
-/// Record-and-forget traffic against a handful of principals' directories,
-/// driven through the public `EntityRef` API only (docs/simulation-testing.md).
 struct DirectorySwarm {
-    nodes: usize,
     clients: usize,
     ops: u64,
-    /// Names checked against a final index, tallied across the whole sweep so a
-    /// green run is not one where every call happened to fail. Cumulative on
-    /// purpose, unlike the per-run expectations, which live in [`drive`] and
-    /// must not be workload state.
-    ///
-    /// [`drive`]: ClusterWorkload::drive
-    verified: Arc<AtomicUsize>,
-    /// Whether to hold the final index to what was acknowledged.
-    ///
-    /// Off for the reproducibility and coverage sweeps: they are about the
-    /// *traffic* (that a seed replays byte-identically, and that the faults it
-    /// configures actually fire), and the end check costs them a heal, a quiesce,
-    /// and a settle they have no reason to pay for.
+    /// Whether to hold the final index to what was acknowledged. The
+    /// reproducibility and coverage sweeps are about the traffic, and skip the
+    /// heal and settle the check costs.
     check_index: bool,
+    /// Names checked across the sweep, so a green run is not one where every
+    /// call failed.
+    verified: Arc<AtomicUsize>,
 }
 
 impl DirectorySwarm {
-    fn new(nodes: usize, clients: usize, ops: u64) -> DirectorySwarm {
+    fn new(clients: usize, ops: u64, check_index: bool) -> DirectorySwarm {
         DirectorySwarm {
-            nodes,
             clients,
             ops,
-            verified: Arc::new(AtomicUsize::new(0)),
-            check_index: false,
-        }
-    }
-
-    /// The same traffic, with the end-state index claim turned on.
-    fn checking_index(nodes: usize, clients: usize, ops: u64) -> DirectorySwarm {
-        DirectorySwarm {
-            check_index: true,
-            ..DirectorySwarm::new(nodes, clients, ops)
+            check_index,
+            verified: Arc::default(),
         }
     }
 }
@@ -179,13 +109,12 @@ impl ClusterWorkload for DirectorySwarm {
     }
 
     fn node_count(&self) -> usize {
-        self.nodes
+        3
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        // The entity layer requires the leader-based control plane to host the shard map
-        // (storage §7); every node is a control voter so the map group can form.
-        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
+        // Every node votes, so the shard map's group can form (storage §7).
+        ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
 
     fn rehost(&self) -> Option<Rehost> {
@@ -198,159 +127,90 @@ impl ClusterWorkload for DirectorySwarm {
 
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
         let nodes: Vec<SimNode> = ctx.nodes().to_vec();
-        let clients = self.clients;
-        let ops = self.ops;
+        let (clients, ops, check_index) = (self.clients, self.ops, self.check_index);
         let verified = Arc::clone(&self.verified);
-        let check_index = self.check_index;
         let net = ctx.net().clone();
         Box::pin(async move {
-            // Per **run**, not per workload. A sweep drives every seed through the
-            // same `&self`, so a field here would carry seed N's acknowledged names
-            // into seed N+1's freshly empty entities and report them as lost writes.
-            let acked: Arc<Mutex<Acked>> = Arc::new(Mutex::new(Acked::default()));
+            // The acknowledged keep names, per principal. Per run: a sweep
+            // drives every seed through the same workload. A failed call is
+            // not tracked, since its record can still commit (storage §5).
+            let acked: Arc<Mutex<BTreeSet<(String, EntityName)>>> = Arc::default();
             let hosts: Vec<_> = nodes
                 .iter()
                 .map(|s| s.entities::<Directory<SimNode>>(config()))
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();
-            clock.sleep(Duration::from_secs(3)).await;
+            clock.sleep(Duration::from_secs(3)).await; // elections
 
-            // Node 1's gateway only: the nemesis may restart any other node, and a
-            // handle for a restarted one points at a shut-down system. Location
-            // transparency (E13) keeps the coverage.
+            // Everything goes through the first node, which the nemesis spares.
             let entities = hosts[0].clone();
 
-            let mut tasks = Vec::new();
-            for c in 0..clients {
+            let tasks = (0..clients).map(|c| {
                 let entities = entities.clone();
                 let clock = clock.clone();
                 let entropy = entropy.clone();
                 let acked = Arc::clone(&acked);
-                tasks.push(async move {
+                async move {
                     for op in 0..ops {
-                        // A small principal space, so several directories share
-                        // each shard and some collide across clients.
+                        // Few principals, so directories share shards. Names
+                        // are private to a client, so no two clients race one.
                         let principal = format!("p{}", entropy.next_u64() % 3);
                         let dir = entities.entity(&principal);
-                        // Name spaces are private per client, so two clients never
-                        // race one name and every claim below stays decidable.
                         let slot = entropy.next_u64() % 3;
 
                         if entropy.next_u64().is_multiple_of(3) {
-                            // CHURN: record then forget. No end-state claim: a
-                            // delayed duplicate of either call can decide it.
-                            let name = churn(c, slot);
-                            let _ = dir
-                                .ask_timeout(
-                                    Record {
-                                        name: name.clone(),
-                                        meta: meta("churn"),
-                                    },
-                                    Duration::from_secs(2),
-                                )
-                                .await;
-                            let _ = dir
-                                .ask_timeout(Forget { name }, Duration::from_secs(2))
-                                .await;
+                            let churn = record("churn", c, slot, "churn");
+                            let name = churn.name.clone();
+                            let _ = dir.ask_timeout(churn, CALL_DEADLINE).await;
+                            let _ = dir.ask_timeout(Forget { name }, CALL_DEADLINE).await;
                         } else {
-                            // KEEP: record only. Any acknowledged outcome
-                            // (`Created`, `Updated`, or `Unchanged`) means the name
-                            // is owned once the call returns, and nothing in this
-                            // run ever removes it, so it must still be owned at the
-                            // end however the wire behaved.
-                            let name = keep(c, slot);
-                            let outcome = dir
-                                .ask_timeout(
-                                    Record {
-                                        name: name.clone(),
-                                        meta: meta("keep"),
-                                    },
-                                    Duration::from_secs(2),
-                                )
-                                .await;
-                            if matches!(outcome, Ok(Recorded::Created | Recorded::Updated)) {
-                                let mut acked = acked.lock().expect("acked mutex");
-                                acked.recorded.insert((principal.clone(), name));
+                            let keep = record("keep", c, slot, "keep");
+                            let name = keep.name.clone();
+                            // `Unchanged` committed nothing, so it is no
+                            // acknowledgement of a write.
+                            if matches!(
+                                dir.ask_timeout(keep, CALL_DEADLINE).await,
+                                Ok(Recorded::Created | Recorded::Updated)
+                            ) {
+                                acked.lock().unwrap().insert((principal, name));
                             }
                         }
 
-                        // Idle past the activation lifetime, so the index
-                        // hibernates and the next call rebuilds it from a quorum.
                         if op % 2 == 1 {
                             clock.sleep(IDLE_FOR).await;
                         }
                     }
-                });
-            }
+                }
+            });
             futures::future::join_all(tasks).await;
             if !check_index {
                 return;
             }
 
-            // Put the cluster somewhere a read can be *judged* before reading
-            // anything back. `heal()` clears the nemesis's partitions but leaves
-            // the wire's seeded loss running, and a detector fed lossy probes keeps
-            // flipping peers in and out of every node's view, so the shard map
-            // never settles and a read can be served by a node that is no longer
-            // the leader. `quiesce()` is the other half, and the settle that
-            // follows is what makes "the index does not hold it" mean the index
-            // (docs/simulation-testing.md, "Asserting at quiescence").
+            // Heal the partitions and stop the seeded loss, then let the shard
+            // map settle, so that an answer is the index's
+            // (docs/simulation-testing.md).
             net.heal();
             net.quiesce();
             clock.sleep(Duration::from_secs(5)).await;
 
-            // Read each principal's index back and hold it to what was
-            // acknowledged. Snapshot out of the mutex first: a `MutexGuard` held
-            // across an await would make this future non-`Send`.
-            let recorded = {
-                let acked = acked.lock().expect("acked mutex");
-                acked.recorded.clone()
-            };
-            // Ask about each name with a *writing* command, not `List`.
-            //
-            // `List` is a query, and a query commits nothing, so §7 serves it
-            // from the activation: "read-your-leader (relaxed), not linearizable
-            // under partition"; a deposed-but-unfenced leader may answer from
-            // stale state, and a quorum-less recovery may have seeded that state
-            // with an uncommitted record. Asserting a durability property against
-            // it asks the wrong question, and a `List`-based version of this check
-            // failed about one seed in eight hundred for exactly that reason.
-            //
-            // The spec names the construction in the same paragraph: issue a
-            // trivial writing command, which rides the §6 output gate and so
-            // "commits through the shard leader and reflects committed state, or
-            // fails". `Record` with *different* metadata is one: it commits either
-            // way, and its reply is the committed answer to the question asked;
-            // `Updated` iff the name was already owned, `Created` iff it was not.
+            // Probe each name with a write, not a listing. A listing commits
+            // nothing, so a deposed leader can serve it from stale state
+            // (entity §7). Recording under another label commits either way,
+            // and replies `Created` only if the name was absent.
+            let recorded = acked.lock().unwrap().clone();
             let verify_by = clock.now() + VERIFY_BUDGET;
-            for (principal, name) in &recorded {
-                if clock.now() >= verify_by {
-                    break;
-                }
-                let dir = entities.entity(principal);
-                let probe = Meta {
-                    label: Some("probe".into()),
-                    created_at: Some(1),
-                    attrs: BTreeMap::new(),
-                };
-                // A failed probe says nothing about the index, so retry; if it
-                // never commits, this seed makes no claim rather than a false one.
+            for (principal, name) in recorded {
+                let dir = entities.entity(&principal);
+                // A failed probe says nothing, so retry it within the budget.
                 let mut answer = None;
                 while clock.now() < verify_by {
-                    match dir
-                        .ask_timeout(
-                            Record {
-                                name: name.clone(),
-                                meta: probe.clone(),
-                            },
-                            Duration::from_secs(2),
-                        )
-                        .await
-                    {
-                        // `Unchanged` cannot come from a first delivery here (the
-                        // metadata differs), only from a duplicate of a probe that
-                        // already landed, which itself proves the name is owned.
+                    let probe = Record {
+                        name: name.clone(),
+                        label: "probe".into(),
+                    };
+                    match dir.ask_timeout(probe, CALL_DEADLINE).await {
                         Ok(outcome) => {
                             answer = Some(outcome);
                             break;
@@ -362,9 +222,7 @@ impl ClusterWorkload for DirectorySwarm {
                 assert_ne!(
                     answer,
                     Recorded::Created,
-                    "{principal} acknowledged Record({name}): a name nothing in \
-                     this run ever forgets, and a committed probe found it absent: \
-                     an acknowledged write was lost (E14)",
+                    "{principal} acknowledged Record({name}), which nothing forgets,                      and a committed probe found it absent (E14)",
                 );
                 verified.fetch_add(1, Ordering::Relaxed);
             }
@@ -387,7 +245,7 @@ impl ClusterWorkload for DirectorySwarm {
 
 #[test]
 fn the_directory_index_survives_the_cluster_swarm() {
-    let workload = DirectorySwarm::checking_index(3, 3, 6);
+    let workload = DirectorySwarm::new(3, 6, true);
     if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..24)) {
         panic!("{failure}");
     }
@@ -400,7 +258,7 @@ fn the_directory_index_survives_the_cluster_swarm() {
 
 #[test]
 fn the_directory_swarm_is_reproducible() {
-    let workload = DirectorySwarm::new(3, 2, 5);
+    let workload = DirectorySwarm::new(2, 5, false);
     if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..12)) {
         panic!("{divergence}");
     }
@@ -408,7 +266,7 @@ fn the_directory_swarm_is_reproducible() {
 
 #[test]
 fn the_directory_swarm_actually_fires_each_fault_type() {
-    let workload = DirectorySwarm::new(3, 3, 6);
+    let workload = DirectorySwarm::new(3, 6, false);
     let stats = match run_cluster_swarm_coverage(&workload, coverage_seeds(0..16)) {
         Ok(stats) => stats,
         Err(failure) => panic!("{failure}"),
