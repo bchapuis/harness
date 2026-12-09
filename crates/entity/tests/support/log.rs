@@ -1,16 +1,10 @@
-//! An append-only log entity and the reference subscription reconciler.
+//! An append-only log entity and the reference subscription reconciler, shared
+//! by `subscription_faults.rs` and `subscription_swarm.rs` so the two cannot
+//! drift into agreeing with the code.
 //!
-//! Shared because two suites drive the same object and the same reconciliation
-//! rule: `subscription_faults.rs` scripts individual §10 fault cases against it,
-//! and `subscription_swarm.rs` sweeps it under the nemesis. An independently
-//! maintained second copy of a reconciler drifts into agreeing with whatever the
-//! code does (docs/simulation-testing.md).
-//!
-//! [`collect`] is the contract `entity::Follower` implements: subscribe,
-//! backfill the gap by `load`, take live batches, and re-check the journal when
-//! the stream goes quiet. Everything it does is forced by **E16**: push is a
-//! latency optimization and correctness rests on the journal, so a sink that
-//! trusted delivery would be asserting the wrong thing.
+//! [`collect`] is the contract `entity::Follower` implements. Push is only a
+//! latency optimization and the journal is the truth (E16), so it backfills by
+//! `load` and re-checks the journal whenever the stream goes quiet.
 
 use actor_core::ActorSystem;
 use std::time::Duration;
@@ -29,10 +23,8 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// How long a caught-up collector waits for a live record before re-checking the
-/// journal: the liveness net that detects a silent leader move.
+/// journal, which detects a silent leader move.
 pub const RESYNC: Duration = Duration::from_millis(400);
-
-// --- An entity whose records are an append-only log, readable by seq ------------
 
 #[derive(Default)]
 pub struct LogEntity;
@@ -74,8 +66,7 @@ impl EntityHandler<Append> for LogEntity {
     }
 }
 
-/// The backfill read (the storage §3.1 `load` a subscriber reconciles against): records
-/// after `from`, as `(seq, value)`.
+/// The backfill read (storage §3.1 `load`): records after `from`, as `(seq, value)`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ReadFrom {
     pub from: u64,
@@ -98,23 +89,14 @@ impl EntityHandler<ReadFrom> for LogEntity {
     }
 }
 
-// --- The reference reconciler (the contract `entity::Follower` implements) ---
-
-/// Collect the entity's records up to `target` by reconciling a subscription with
-/// journal backfill: subscribe, backfill the gap, take live batches, and on a
-/// silent move re-check the journal after [`RESYNC`]. The returned values are the
-/// reconstructed committed sequence.
+/// The entity's committed sequence up to `target` records, reconciled from a
+/// subscription and journal backfill.
 pub async fn collect(system: SimNode, entity: EntityRef<LogEntity>, target: usize) -> Vec<i64> {
     collect_until(system, entity, |out| out.len() >= target).await
 }
 
-/// [`collect`], with the stopping condition given as a predicate over what has
-/// been reconstructed so far.
-///
-/// A sweep cannot use a fixed `target` the way a scripted test can: under a
-/// nemesis some appends never commit, so the number of records that will *ever*
-/// exist is not known when the collector starts. It stops on a deadline instead
-/// and is judged against the journal's actual head.
+/// [`collect`] until `done` holds of what it has. Under a nemesis a sweep cannot
+/// know how many appends will commit, so it stops on a deadline instead.
 pub async fn collect_until(
     system: SimNode,
     entity: EntityRef<LogEntity>,
@@ -133,7 +115,6 @@ pub async fn collect_until(
                 }
             }
         }
-        // Backfill from the journal until caught up to the head.
         match entity.ask(ReadFrom { from: last }).await {
             Ok(recs) if !recs.is_empty() => {
                 for (seq, v) in recs {
@@ -144,9 +125,9 @@ pub async fn collect_until(
                 }
                 continue;
             }
-            Ok(_) => {} // at the head
+            Ok(_) => {}
             Err(_) => {
-                sub = None; // leader moved; re-subscribe + backfill
+                sub = None; // the leader moved
                 system.sleep(RESYNC).await;
                 continue;
             }
@@ -167,10 +148,8 @@ pub async fn collect_until(
                     }
                 }
             }
-            // Stream closed: re-subscribe.
             futures::future::Either::Left((Err(_), _)) => sub = None,
-            // Timer won: the backfill at the loop top recovers any post-move
-            // records the dead push path never delivered.
+            // The backfill at the top recovers what a dead push path dropped.
             futures::future::Either::Right(_) => {}
         }
     }

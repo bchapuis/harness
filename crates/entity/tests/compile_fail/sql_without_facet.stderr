@@ -1,8 +1,8 @@
 error[E0277]: the trait bound `(): HasFacet<Sql, _>` is not satisfied
-  --> tests/compile_fail/sql_without_facet.rs:48:21
+  --> tests/compile_fail/sql_without_facet.rs:23:17
    |
-48 |         let _ = ctx.sql(); // ERROR: `()` does not contain the Sql facet
-   |                     ^^^ the trait `HasFacet<Sql, _>` is not implemented for `()`
+23 |     let _ = ctx.sql();
+   |                 ^^^ the trait `HasFacet<Sql, _>` is not implemented for `()`
    |
    = help: the following other types implement trait `HasFacet<F, I>`:
              `(A, B)` implements `HasFacet<A, Here>`

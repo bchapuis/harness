@@ -1,8 +1,8 @@
 error[E0277]: the trait bound `(): HasFacet<Kv, _>` is not satisfied
-  --> tests/compile_fail/kv_without_facet.rs:48:21
+  --> tests/compile_fail/kv_without_facet.rs:23:17
    |
-48 |         let _ = ctx.kv(); // ERROR: `()` does not contain the Kv facet
-   |                     ^^ the trait `HasFacet<Kv, _>` is not implemented for `()`
+23 |     let _ = ctx.kv();
+   |                 ^^ the trait `HasFacet<Kv, _>` is not implemented for `()`
    |
    = help: the following other types implement trait `HasFacet<F, I>`:
              `(A, B)` implements `HasFacet<A, Here>`

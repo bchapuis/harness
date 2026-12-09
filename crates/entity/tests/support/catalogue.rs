@@ -1,24 +1,10 @@
-//! The machine-readable E-catalogue, E1–E21 (entity spec §12).
-//!
-//! The entity analogue of the core, utilities, agent, and sandbox catalogues:
-//! one table linking each invariant to the code that verifies it, guarded by the
-//! drift test in `conformance_catalogue.rs`. `invariant: n` reads as "En".
-//!
-//! It exists because the spec's "Verified by" column is prose, and prose rots
-//! silently: a renamed or deleted suite leaves the column pointing at nothing, and
-//! nothing fails. Recording the pointers here makes the column mechanically true:
-//! a rename that misses this table fails the build.
-//!
-//! `SimTest` pointers name files under this crate's `tests/` directory;
-//! `CompileFail` names a path relative to `crates/`, as the core catalogue does.
-//! No entry claims a `Verify::Checker`; `conformance_catalogue.rs` says why.
-
-#![allow(dead_code)]
+//! The E-catalogue, E1–E21 (entity spec §12), held to the spec and to the files
+//! it names by `conformance_catalogue.rs`. `SimTest` names files under this
+//! crate's `tests/`; `CompileFail` names a path relative to `crates/`.
 
 use actor_simulation::CatalogueEntry;
 use actor_simulation::Verify;
 
-/// The entity invariant catalogue, E1–E21 (entity spec §12).
 pub fn e_catalogue() -> &'static [CatalogueEntry] {
     E_CATALOGUE
 }

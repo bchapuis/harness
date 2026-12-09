@@ -1,15 +1,8 @@
 //! Facet 0's state through the blob area (storage §9).
 //!
-//! A composite snapshot used to carry the entity's whole encoded `State` inline, so
-//! a snapshot cost what the entity had accumulated, and on the `Quorum` tier that
-//! whole payload went to every replica each time the threshold came round
-//! (`docs/hardware-envelope.md` §3.9). Past a threshold the state now goes through
-//! the same content-addressed chunking the checkpointing facets use, and the record
-//! carries a manifest of ids.
-//!
-//! These tests assert what makes that a win rather than a rearrangement: the round
-//! trip is lossless, the snapshot *record* stops growing with the state, and a
-//! snapshot after a small append stores only the chunks the append touched.
+//! Past a threshold a composite snapshot stores the encoded `State` as
+//! content-defined chunks and carries only their manifest, so the record a
+//! `Quorum` snapshot sends to every replica stops growing with the state.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +12,7 @@ use actor_core::Manifest;
 use actor_core::Message;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
+use entity::Entities;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityCtx;
@@ -30,34 +24,23 @@ use entity::store::MemoryEntityStore;
 use serde::Deserialize;
 use serde::Serialize;
 
-// --- An entity whose state grows, the shape facet-0 chunking exists for ---------
-
-/// A folded transcript: state grows by an entry per command and is never
-/// rewritten. The agent entity's shape (agent §7), reduced to what matters here.
+/// A transcript that grows by an entry per command and is never rewritten, the
+/// agent entity's shape (agent §7).
 #[derive(Default)]
 struct Transcript;
 
 #[derive(Default, Serialize, Deserialize)]
-struct TranscriptState {
-    entries: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-enum TranscriptEvent {
-    Appended(String),
-}
+struct Entries(Vec<String>);
 
 impl Entity for Transcript {
     type System = SimSystem;
-    type State = TranscriptState;
-    type Event = TranscriptEvent;
+    type State = Entries;
+    type Event = String;
     type Facets = ();
     const ENTITY_TYPE: &'static str = "test.Transcript";
 
-    fn apply(state: &mut TranscriptState, event: &TranscriptEvent) {
-        match event {
-            TranscriptEvent::Appended(entry) => state.entries.push(entry.clone()),
-        }
+    fn apply(state: &mut Entries, entry: &String) {
+        state.0.push(entry.clone());
     }
 
     fn register(r: &mut entity::EntityRegistry<Self>) {
@@ -66,59 +49,37 @@ impl Entity for Transcript {
     }
 }
 
-/// Append an entry of `bytes` filler, distinct per call so nothing dedups by
-/// accident.
+/// Append the `nth` entry, `bytes` long.
 #[derive(Clone, Serialize, Deserialize)]
 struct Append {
     nth: usize,
     bytes: usize,
 }
-
 impl Message for Append {
-    type Reply = usize; // the post-command entry count
+    type Reply = ();
     const MANIFEST: Manifest = Manifest::new("test.Append");
 }
-
 impl EntityHandler<Append> for Transcript {
-    async fn handle(
-        &self,
-        state: &TranscriptState,
-        msg: Append,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<TranscriptEvent>, usize) {
-        let entry = filler(msg.nth, msg.bytes);
-        (
-            vec![TranscriptEvent::Appended(entry)],
-            state.entries.len() + 1,
-        )
+    async fn handle(&self, _: &Entries, msg: Append, _: &EntityCtx<Self>) -> (Vec<String>, ()) {
+        (vec![filler(msg.nth, msg.bytes)], ())
     }
 }
 
-/// The total encoded length of the transcript.
+/// The transcript's total length in bytes.
 #[derive(Clone, Serialize, Deserialize)]
 struct Len;
-
 impl Message for Len {
     type Reply = usize;
     const MANIFEST: Manifest = Manifest::new("test.Len");
 }
-
 impl EntityHandler<Len> for Transcript {
-    async fn handle(
-        &self,
-        state: &TranscriptState,
-        _msg: Len,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<TranscriptEvent>, usize) {
-        (Vec::new(), state.entries.iter().map(String::len).sum())
+    async fn handle(&self, state: &Entries, _: Len, _: &EntityCtx<Self>) -> (Vec<String>, usize) {
+        (vec![], state.0.iter().map(String::len).sum())
     }
 }
 
-/// `bytes` of deterministic, high-entropy filler, distinct for each `nth`.
-///
-/// Entropy matters: the rolling hash finds boundaries in varied content, and a run
-/// of one repeated byte would cut only at the maximum chunk size, the degenerate
-/// case rather than the one under test.
+/// `bytes` of filler distinct for each `nth`. Varied, since a run of one byte
+/// would cut only at the maximum chunk size, which is not the case under test.
 fn filler(nth: usize, bytes: usize) -> String {
     let mut out = String::with_capacity(bytes);
     let mut z = (nth as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -132,169 +93,130 @@ fn filler(nth: usize, bytes: usize) -> String {
     out
 }
 
-// --- The fixture --------------------------------------------------------------
-
-/// A single-node deployment over a store the test keeps a handle on, so it can
-/// read back the snapshot record and the blob area the entity actually wrote.
+/// One shard on a `Local` node, over a store the test reads back.
 struct Fixture {
     sim: Simulation,
     store: Arc<MemoryEntityStore>,
-    entities: entity::Entities<Transcript>,
-}
-
-fn fixture(snapshot_every: u64) -> Fixture {
-    let sim = Simulation::new(7);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
-    let store = Arc::new(MemoryEntityStore::new());
-    let shared = Arc::clone(&store);
-    let entities = system.entities::<Transcript>(EntityConfig {
-        // One shard, so the test's own store lookups need no name-to-shard hash.
-        shards: 1,
-        idle_after: Duration::from_millis(10),
-        snapshot_every,
-        entity_store: Some(Arc::new(move |_ty, _node| {
-            Arc::clone(&shared) as Arc<dyn EntityStore>
-        })),
-        ..EntityConfig::default()
-    });
-    Fixture {
-        sim,
-        store,
-        entities,
-    }
+    entities: Entities<Transcript>,
 }
 
 impl Fixture {
-    fn append(&self, name: &str, nth: usize, bytes: usize) -> usize {
-        let entity = self.entities.entity(name);
-        self.sim.block_on(async move {
-            entity
-                .ask(Append { nth, bytes })
-                .await
-                .expect("append commits")
-        })
+    fn new(snapshot_every: u64) -> Fixture {
+        let sim = Simulation::new(7);
+        let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
+        let store = Arc::new(MemoryEntityStore::new());
+        let shared = Arc::clone(&store);
+        let entities = system.entities::<Transcript>(EntityConfig {
+            shards: 1,
+            idle_after: Duration::from_millis(10),
+            snapshot_every,
+            entity_store: Some(Arc::new(move |_, _| {
+                Arc::clone(&shared) as Arc<dyn EntityStore>
+            })),
+            ..EntityConfig::default()
+        });
+        Fixture {
+            sim,
+            store,
+            entities,
+        }
+    }
+
+    /// Append entries `nths` of 32 KiB each.
+    fn append(&self, name: &str, nths: impl IntoIterator<Item = usize>) {
+        for nth in nths {
+            let entity = self.entities.entity(name);
+            let append = Append {
+                nth,
+                bytes: 32 * 1024,
+            };
+            self.sim
+                .block_on(async move { entity.ask(append).await.expect("append commits") });
+        }
     }
 
     fn len(&self, name: &str) -> usize {
         let entity = self.entities.entity(name);
         self.sim
-            .block_on(async move { entity.ask(Len).await.expect("read commits") })
+            .block_on(async move { entity.ask(Len).await.expect("read") })
     }
 
-    /// The durable snapshot record's size in bytes, or 0 if none was written.
+    /// The snapshot record's size in bytes, or 0 without one.
     fn snapshot_bytes(&self, name: &str) -> usize {
+        let name = EntityName::new(Transcript::ENTITY_TYPE, name);
         self.store
-            .snapshot(0, &EntityName::new(Transcript::ENTITY_TYPE, name))
-            .map(|(_seq, bytes)| bytes.len())
-            .unwrap_or(0)
+            .snapshot(0, &name)
+            .map_or(0, |(_, bytes)| bytes.len())
     }
 
-    /// How many blobs the entity's area holds.
     fn blob_count(&self, name: &str) -> usize {
-        self.store
-            .blob_ids(0, &EntityName::new(Transcript::ENTITY_TYPE, name))
-            .len()
+        let name = EntityName::new(Transcript::ENTITY_TYPE, name);
+        self.store.blob_ids(0, &name).len()
     }
-}
-
-// --- The tests -----------------------------------------------------------------
-
-#[test]
-fn a_large_state_survives_the_blob_round_trip() {
-    // 24 entries of 32 KiB is ~768 KiB of state, well past the inline threshold.
-    let f = fixture(4);
-    for nth in 0..24 {
-        f.append("t/0", nth, 32 * 1024);
-    }
-    let before = f.len("t/0");
-
-    // Drive past the idle window: the entity snapshots and hibernates.
-    f.sim.run();
-    assert!(
-        f.blob_count("t/0") > 1,
-        "a state this size must have gone through the blob area"
-    );
-
-    // A fresh activation rebuilds from the manifest plus its chunks (E12).
-    assert_eq!(
-        f.len("t/0"),
-        before,
-        "rehydration from a chunked snapshot must reproduce the state exactly"
-    );
 }
 
 #[test]
 fn a_small_state_stays_inline_and_touches_no_blob() {
-    // Under the threshold the state still rides inline: no chunk puts, no roots
-    // to keep, no blobs to fetch on the way back.
-    let f = fixture(4);
+    let f = Fixture::new(4);
     for nth in 0..8 {
-        f.append("t/1", nth, 512);
+        let entity = f.entities.entity("t/1");
+        f.sim.block_on(async move {
+            entity
+                .ask(Append { nth, bytes: 512 })
+                .await
+                .expect("append")
+        });
     }
     let before = f.len("t/1");
     f.sim.run();
-
     assert_eq!(
         f.blob_count("t/1"),
         0,
-        "a small state must not reach the blob area"
+        "a small state stays out of the blob area"
     );
     assert!(f.snapshot_bytes("t/1") > before, "the state rode inline");
     assert_eq!(f.len("t/1"), before);
 }
 
 #[test]
-fn the_snapshot_record_stops_growing_with_the_state() {
-    // The record is what a `Quorum` snapshot broadcasts to every replica, so its
-    // size is the per-snapshot wire cost. Once the state is chunked, the record
-    // holds a manifest: it grows with the *number of chunks*, at 32 bytes an id,
-    // not with the state.
-    let f = fixture(4);
-    for nth in 0..64 {
-        f.append("t/2", nth, 32 * 1024);
-    }
+fn a_large_state_snapshots_as_a_manifest_and_round_trips() {
+    // The record grows with the number of chunks, 32 bytes an id, not with the
+    // state; a fresh activation rebuilds the state exactly from it (E12).
+    let f = Fixture::new(4);
+    f.append("t/2", 0..64);
+    let before = f.len("t/2");
+    assert!(before >= 2 * 1024 * 1024, "the fixture builds a big state");
     f.sim.run();
 
-    let state = f.len("t/2");
+    assert!(
+        f.blob_count("t/2") > 1,
+        "the state went through the blob area"
+    );
     let record = f.snapshot_bytes("t/2");
     assert!(
-        state >= 2 * 1024 * 1024,
-        "the fixture must build a big state"
+        record * 50 < before,
+        "a {record}-byte record for {before} bytes of state"
     );
-    assert!(
-        record * 50 < state,
-        "the snapshot record is {record} bytes for {state} bytes of state: \
-         it should be a manifest, not the state"
-    );
+    assert_eq!(f.len("t/2"), before, "rehydration reproduces the state");
 }
 
 #[test]
 fn a_small_append_stores_only_the_chunks_it_disturbed() {
-    // A snapshot after one more entry must add a couple of blobs, not re-store the
-    // whole transcript. Content-defined boundaries make this true: cut at fixed
-    // offsets, the length prefix ahead of the appended entry would shift every
-    // chunk after it.
-    let f = fixture(1);
-    for nth in 0..48 {
-        f.append("t/3", nth, 32 * 1024);
-    }
+    // Content-defined boundaries: cut at fixed offsets, the length prefix ahead of
+    // a new entry would shift every chunk after it.
+    let f = Fixture::new(1);
+    f.append("t/3", 0..48);
     f.sim.run();
     let settled = f.blob_count("t/3");
-    assert!(settled > 8, "the transcript must be many chunks: {settled}");
+    assert!(settled > 8, "the transcript spans many chunks: {settled}");
 
-    // One more entry, then another snapshot.
-    f.append("t/3", 100, 32 * 1024);
+    f.append("t/3", [100]);
     f.sim.run();
-    let after = f.blob_count("t/3");
-
-    let added = after - settled;
-    assert!(
-        added <= 3,
-        "an append re-stored {added} chunks; only the disturbed tail should be new"
-    );
+    let added = f.blob_count("t/3") - settled;
+    assert!(added <= 3, "an append re-stored {added} chunks");
     assert_eq!(
         f.len("t/3"),
         49 * 32 * 1024,
-        "and the state still rehydrates whole"
+        "the state still rehydrates whole"
     );
 }

@@ -1,10 +1,5 @@
-//! The `Ledger` entity: the shared SQL-facet fixture (spec facets §5.3).
-//!
-//! An entity whose durable state is entirely its SQLite database, plus the three
-//! messages both SQL suites drive it with. Shared by `sql.rs` (scenarios) and
-//! `sql_swarm.rs` (sweeps).
-//!
-//! Suite-specific messages stay with their suite; only what both need lives here.
+//! The `Ledger` entity, whose durable state is all its SQLite database
+//! (facets §5.3), and the messages both SQL suites send it.
 
 use actor_core::Manifest;
 use actor_core::Message;
@@ -33,9 +28,8 @@ impl Entity for Ledger {
     }
 }
 
-/// Idempotent DDL at the top of the writing command (spec facets §5.3: schema setup
-/// is a journaled write like any other; `IF NOT EXISTS` makes it a no-op after
-/// the first commit and on every replayed materialization).
+/// Schema setup is a journaled write like any other (facets §5.3); `IF NOT
+/// EXISTS` makes it a no-op after the first commit and on every replay.
 pub fn ensure_schema(ctx: &EntityCtx<Ledger>) {
     ctx.sql()
         .execute(
@@ -45,8 +39,7 @@ pub fn ensure_schema(ctx: &EntityCtx<Ledger>) {
         .expect("ddl");
 }
 
-/// Insert one entry; reply with the row count after the insert; read-your-own
-/// (transactional) writes inside the command.
+/// Insert one entry and reply with the row count, reading the command's own write.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Add {
     pub name: String,
@@ -75,9 +68,8 @@ impl EntityHandler<Add> for Ledger {
     }
 }
 
-/// Insert a row whose value SQLite itself draws with `random()`, and reply with
-/// it: nondeterministic SQL, fine under physical replication (facets §5.3, F1 holds
-/// on the frames, not the SQL).
+/// Insert and reply with a value SQLite draws with `random()`: nondeterministic
+/// SQL is fine under physical replication (facets §5.3; F1 holds on the frames).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AddRandom;
 impl Message for AddRandom {
@@ -111,7 +103,7 @@ impl EntityHandler<AddRandom> for Ledger {
     }
 }
 
-/// The sum of all entries, a pure read: no frames, no record, no commit (§7).
+/// The sum of all entries: a read, so no frames and no commit (§7).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Total;
 impl Message for Total {

@@ -1,145 +1,45 @@
-//! Durable recovery of the clustered `Quorum` journal under deterministic
-//! simulation (entity §10), focused on the case the per-entity quorum substrate
-//! makes hard: **a full-cluster cold restart**.
+//! A full-cluster cold restart on the `Quorum` tier (entity §10, E14).
 //!
-//! In the `Quorum` tier an entity's records live off the leader-election group's Raft
-//! log, in each replica's [`EntityStore`](entity::store::EntityStore) (storage §5). Unlike a
-//! shared-log design, surviving a simultaneous restart of every replica needs the
-//! store itself to be durable: injected through [`EntityConfig::entity_store`] and
-//! preserved across the restart (the entity analogue of the Raft WAL, storage §3.2). These
-//! tests inject a per-node store that outlives `net.restart`, commit, cold-restart
-//! the whole cluster, and assert each entity recovers its committed state from a
-//! quorum of the reloaded stores (**E14**). The healthy-path quorum behaviors
-//! (append visible on every replica, follower fenced, quorum loss → `Unavailable`)
-//! live in `tests/clustered_entities.rs` and `tests/partition_safety.rs`.
+//! An entity's records live in each replica's `EntityStore`, not in a Raft log
+//! (storage §5), so surviving a restart of every replica at once needs a store
+//! that outlives it (storage §3.2). Each entity then recovers its committed head
+//! from a quorum of the reloaded stores.
 
 mod support;
 
-use actor_serialization::Codec;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Duration;
 
-use actor_cluster::DowningPolicy;
-use actor_core::Manifest;
-use actor_core::Message;
 use actor_core::NodeId;
-use actor_simulation::SimNetwork;
-use actor_simulation::SimNode;
+use actor_serialization::Codec;
 use actor_simulation::Simulation;
-use actor_simulation::raft_config;
-use actor_simulation::swim_config;
 use entity::Entities;
-use entity::Entity;
 use entity::EntityConfig;
-use entity::EntityCtx;
+use entity::EntityError;
 use entity::EntityExt;
-use entity::EntityHandler;
 use entity::store::EntityStore;
 use entity::store::EntityStoreFactory;
 use entity::store::FileEntityStore;
 use entity::store::MemoryEntityStore;
-use serde::Deserialize;
-use serde::Serialize;
+use support::account::Account;
+use support::account::Deposit;
+use support::account::ReadBalance;
+use support::cluster::A;
+use support::cluster::B;
+use support::cluster::C;
+use support::cluster::ask;
+use support::cluster::host;
+use support::cluster::leader_net;
+use support::cluster::secs;
 use support::drive;
 
-const A: NodeId = NodeId::new(1);
-const B: NodeId = NodeId::new(2);
-const C: NodeId = NodeId::new(3);
-
-// --- A minimal counter entity ---------------------------------------------------
-
-#[derive(Default)]
-struct Account;
-
-#[derive(Default, Serialize, Deserialize)]
-struct Balance {
-    cents: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-enum Ledger {
-    Deposited(u64),
-}
-
-impl Entity for Account {
-    type System = SimNode;
-    type State = Balance;
-    type Event = Ledger;
-    type Facets = ();
-    const ENTITY_TYPE: &'static str = "bank.Account";
-
-    fn apply(state: &mut Balance, event: &Ledger) {
-        match event {
-            Ledger::Deposited(n) => state.cents += *n as i64,
-        }
-    }
-
-    fn register(r: &mut entity::EntityRegistry<Self>) {
-        r.accept::<Deposit>();
-        r.accept::<ReadBalance>();
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Deposit {
-    cents: u64,
-}
-impl Message for Deposit {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("bank.Deposit");
-}
-impl EntityHandler<Deposit> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        msg: Deposit,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (
-            vec![Ledger::Deposited(msg.cents)],
-            state.cents + msg.cents as i64,
-        )
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ReadBalance;
-impl Message for ReadBalance {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("bank.ReadBalance");
-}
-impl EntityHandler<ReadBalance> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        _msg: ReadBalance,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (vec![], state.cents)
-    }
-}
-
-// --- Harness -------------------------------------------------------------------
-
-fn leader_net(sim: &Simulation) -> SimNetwork {
-    SimNetwork::new(sim).with_leader(
-        swim_config(),
-        raft_config(vec![A, B, C]),
-        DowningPolicy::Conservative,
-    )
-}
-
-/// A per-`(entity_type, node)` entity store that **survives a restart**: the factory
-/// hands a restarted node the same store it had before (the WAL-storage analogue,
-/// storage §3.2). Without this, a full-cluster cold restart would lose every entity's records.
-/// Keyed by type as well as node, like every real factory: a shard index names a
-/// different leader-election group under each type, so its fence cannot be shared
-/// (storage §4.2).
+/// In-memory stores that a restarted node gets back, one per entity type and
+/// node: a shard index names a different group under each type, so its fence
+/// cannot be shared (storage §4.2).
 fn durable_stores() -> EntityStoreFactory {
     type Stores = Mutex<HashMap<(String, NodeId), Arc<MemoryEntityStore>>>;
-    let stores: Arc<Stores> = Arc::new(Mutex::new(HashMap::new()));
+    let stores: Arc<Stores> = Arc::default();
     Arc::new(move |entity_type: &str, node: NodeId| {
         let mut stores = stores.lock().expect("store map poisoned");
         let store = stores
@@ -154,251 +54,98 @@ fn config(entity_store: EntityStoreFactory, snapshot_every: u64) -> EntityConfig
     EntityConfig {
         shards: 2,
         replication_factor: 3,
-        idle_after: Duration::from_secs(60),
+        idle_after: secs(60),
         snapshot_every,
         entity_store: Some(entity_store),
         ..EntityConfig::default()
     }
 }
 
-/// Commit `deposits` to `key` through the cluster, returning the final balance.
-fn deposit_each(
+/// Commit `deposits` to `key` on stores from `before`, drop every handle on
+/// them, restart all three nodes, and host again on stores from `after`.
+fn cold_restart(
     sim: &Simulation,
-    entities: &Entities<Account>,
     key: &'static str,
     deposits: &[u64],
-) {
+    snapshot_every: u64,
+    before: EntityStoreFactory,
+    after: impl FnOnce() -> EntityStoreFactory,
+) -> Entities<Account> {
+    let net = leader_net(sim);
+    let (mut systems, hosts) = host::<Account>(sim, &net, config(before, snapshot_every));
     for &cents in deposits {
-        let g = entities.clone();
-        let outcome = drive(sim, Duration::from_secs(5), async move {
-            g.entity(key).ask(Deposit { cents }).await
-        });
+        let outcome = drive(
+            sim,
+            secs(5),
+            ask(&hosts[0], key, Deposit { cents }, secs(5)),
+        );
         assert!(outcome.is_ok(), "deposit committed: {outcome:?}");
     }
+    drop(hosts);
+    for (i, node) in [A, B, C].into_iter().enumerate() {
+        systems[i] = net.restart(node);
+    }
+    sim.run_for(secs(3));
+    let after = after();
+    let hosts: Vec<Entities<Account>> = systems
+        .iter()
+        .map(|s| s.entities(config(after.clone(), snapshot_every)))
+        .collect();
+    sim.run_for(secs(3));
+    hosts[0].clone()
+}
+
+fn read(sim: &Simulation, g: &Entities<Account>, key: &'static str) -> Result<i64, EntityError> {
+    drive(sim, secs(8), ask(g, key, ReadBalance, secs(7)))
 }
 
 #[test]
 fn committed_writes_survive_a_full_cluster_cold_restart() {
-    // The whole cluster goes down and comes back: no survivor keeps a leader or any
-    // in-memory state, so every entity must recover its head from a quorum of the
-    // replicas' *reloaded* stores (storage §6, E14). The injected store outlives the restart;
-    // the records do not live in any Raft log.
     let sim = Simulation::new(1);
-    let net = leader_net(&sim);
-    let factory = durable_stores();
-    let mut systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2));
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(factory.clone(), 0)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
+    let stores = durable_stores();
     let key = "account/1";
-    deposit_each(&sim, &hosts[0], key, &[10, 20, 30, 40, 50]);
-
-    // Cold-restart EVERY node, then re-host the entity type with the SAME store
-    // factory, so each restarted node reattaches to its persisted store.
-    for (idx, node) in [A, B, C].into_iter().enumerate() {
-        systems[idx] = net.restart(node);
-    }
-    sim.run_for(Duration::from_secs(3));
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(factory.clone(), 0)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
-    // The entity recovers its committed balance from a quorum of reloaded stores.
-    let balance = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(7))
-                .await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(150),
-        "every committed deposit survives the cold restart"
-    );
-
-    // A fresh write lands contiguously on the recovered head, no gap, no loss.
-    let after = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key)
-                .ask_timeout(Deposit { cents: 5 }, Duration::from_secs(7))
-                .await
-        })
-    };
-    assert_eq!(
-        after,
-        Ok(155),
-        "a re-elected leader commits the next event from the recovered head"
-    );
+    let g = cold_restart(&sim, key, &[10, 20, 30, 40, 50], 0, stores.clone(), || {
+        stores
+    });
+    assert_eq!(read(&sim, &g, key), Ok(150));
+    // The next write lands contiguously on the recovered head.
+    let next = drive(&sim, secs(8), ask(&g, key, Deposit { cents: 5 }, secs(7)));
+    assert_eq!(next, Ok(155));
 }
 
 #[test]
 fn committed_writes_survive_a_full_cluster_cold_restart_with_a_file_store() {
-    // The same total cold restart as above, but through the *production* durable
-    // store: a file-backed [`FileEntityStore`] under a real directory (storage §3.2). To prove
-    // recovery comes from disk and not a retained handle, the old factory (its
-    // per-node cache and open append files) is dropped before the restart and a fresh
-    // one opened at the SAME path afterward, as a process restart does.
+    // The production store. The old factory, with its cache and open files, is
+    // gone before the restart, and a fresh one opens the same directory.
     let dir = tempfile::tempdir().expect("tempdir");
     let sim = Simulation::new(7);
-    let net = leader_net(&sim);
-    let factory = FileEntityStore::factory(dir.path(), Codec::Json);
-    let mut systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2));
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(factory.clone(), 0)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
     let key = "account/file";
-    deposit_each(&sim, &hosts[0], key, &[10, 20, 30, 40, 50]);
-
-    // Drop everything that holds the store open, then cold-restart every node and
-    // re-host with a FRESH factory at the same path: nothing but the files survives.
-    drop(hosts);
-    drop(factory);
-    for (idx, node) in [A, B, C].into_iter().enumerate() {
-        systems[idx] = net.restart(node);
-    }
-    sim.run_for(Duration::from_secs(3));
-    let factory = FileEntityStore::factory(dir.path(), Codec::Json);
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(factory.clone(), 0)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
-    let balance = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(7))
-                .await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(150),
-        "every committed deposit survives the cold restart from disk"
-    );
-
-    // A fresh write lands contiguously on the head recovered from the reloaded files.
-    let after = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key)
-                .ask_timeout(Deposit { cents: 5 }, Duration::from_secs(7))
-                .await
-        })
-    };
-    assert_eq!(
-        after,
-        Ok(155),
-        "a re-elected leader commits the next event from the recovered head"
-    );
+    let before = FileEntityStore::factory(dir.path(), Codec::Json);
+    let after = || FileEntityStore::factory(dir.path(), Codec::Json);
+    let g = cold_restart(&sim, key, &[10, 20, 30, 40, 50], 0, before, after);
+    assert_eq!(read(&sim, &g, key), Ok(150), "recovered from disk");
+    let next = drive(&sim, secs(8), ask(&g, key, Deposit { cents: 5 }, secs(7)));
+    assert_eq!(next, Ok(155));
 }
 
 #[test]
 fn a_compacted_entity_survives_a_full_cluster_cold_restart() {
-    // Like the cold restart above, but snapshots are taken (`snapshot_every`), so a
-    // recovering leader reloads each replica's snapshot plus the tail rather than the
-    // whole history: the snapshot-recovery path of storage §9, exercised across a total
-    // restart where there is no peer to install a snapshot from.
+    // storage §9: with snapshots, recovery reloads each replica's snapshot plus its
+    // tail, with no peer left to install a snapshot from.
     let sim = Simulation::new(2);
-    let net = leader_net(&sim);
-    let factory = durable_stores();
-    let mut systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2));
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(factory.clone(), 8)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
+    let stores = durable_stores();
     let key = "account/snap";
-    let deposits: Vec<u64> = (1..=20).collect(); // crosses snapshot_every several times
-    deposit_each(&sim, &hosts[0], key, &deposits);
-    let expected: i64 = deposits.iter().map(|&c| c as i64).sum();
-
-    for (idx, node) in [A, B, C].into_iter().enumerate() {
-        systems[idx] = net.restart(node);
-    }
-    sim.run_for(Duration::from_secs(3));
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(factory.clone(), 8)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
-    let balance = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(7))
-                .await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(expected),
-        "the snapshot + tail rebuild the full history across a compacted cold restart",
-    );
+    let deposits: Vec<u64> = (1..=20).collect();
+    let g = cold_restart(&sim, key, &deposits, 8, stores.clone(), || stores);
+    assert_eq!(read(&sim, &g, key), Ok(210));
 }
 
 #[test]
 fn an_ephemeral_store_loses_state_on_a_full_cluster_cold_restart() {
-    // The contrast: with the *default* (ephemeral) store, a full-cluster cold restart
-    // cannot recover; the records were only in memory. The entity comes back empty (or
-    // the call fails); it never returns the pre-restart value. (Partial failover,
-    // where a quorum stays up, still survives: that is `clustered_entities`.)
+    // The contrast: stores that do not outlive the restart cannot recover. A
+    // partial failover, where a quorum stays up, still does (clustered_entities).
     let sim = Simulation::new(3);
-    let net = leader_net(&sim);
-    let factory = durable_stores();
-    let mut systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2));
-    // A fresh ephemeral factory per `entity` call: nothing survives a restart.
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(factory.clone(), 0)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
     let key = "account/eph";
-    deposit_each(&sim, &hosts[0], key, &[100]);
-
-    // Cold-restart every node and re-host with a BRAND-NEW ephemeral factory, so no
-    // restarted node reattaches to its old store.
-    let ephemeral = durable_stores();
-    for (idx, node) in [A, B, C].into_iter().enumerate() {
-        systems[idx] = net.restart(node);
-    }
-    sim.run_for(Duration::from_secs(3));
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(config(ephemeral.clone(), 0)))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
-    let balance = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(7))
-                .await
-        })
-    };
-    assert_ne!(
-        balance,
-        Ok(100),
-        "an ephemeral store cannot survive a total cold restart"
-    );
+    let g = cold_restart(&sim, key, &[100], 0, durable_stores(), durable_stores);
+    assert_ne!(read(&sim, &g, key), Ok(100));
 }

@@ -1,15 +1,9 @@
-//! The alarm-bearing `Timer` entity, shared by the alarm suites
-//! (docs/simulation-testing.md).
+//! The alarm-bearing `Timer`, generic over the hosting system so the alarm
+//! suites run it on both tiers.
 //!
-//! One durable deadline, one callerless `on_alarm` that journals a `Fired` event
-//! and stops. It makes a fire countable: `fired` is folded from committed events,
-//! so a caller asking [`ReadFired`] learns how many times the alarm's effect
-//! actually committed, not how many times the host invoked the handler, which
-//! under faults is a different and much larger number (facets §5.5).
-//!
-//! Generic over the hosting system, like [`entity::cluster::AlarmIndex`] itself, so the
-//! same entity runs on the `Local` tier in `alarm_index.rs` and on the clustered
-//! `Quorum` tier in `alarm_cluster.rs` and `alarm_loss.rs`.
+//! Its alarm journals one `Fired` and does not re-arm, so `fired` counts the
+//! fires that committed, not the handler invocations, which under faults are
+//! many more (facets §5.5).
 
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -24,15 +18,11 @@ use entity::facet::Alarm;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// The entity type name the alarm index and the driver key on.
 pub const TIMER_TYPE: &str = "test.Timer";
 
-/// An entity whose only state is how many times its alarm has fired.
 pub struct Timer<S>(PhantomData<fn() -> S>);
 
-// Manual `Default` (not derived), for the reason `AlarmIndex`'s is manual: the
-// entity holds only `PhantomData`, so it is `Default` for every `S`, whereas the
-// derive would demand `S: Default`.
+// Not derived: the derive would demand `S: Default`.
 impl<S> Default for Timer<S> {
     fn default() -> Self {
         Timer(PhantomData)
@@ -41,10 +31,8 @@ impl<S> Default for Timer<S> {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct TimerState {
-    /// Committed fires. Incremented by folding [`TimerEvent::Fired`], so it counts
-    /// what reached the journal through the output gate: an `on_alarm` whose
-    /// commit failed leaves this untouched and the deadline still pending, which
-    /// is at-most-once behaving correctly rather than a miss.
+    /// Committed fires. A fire whose commit failed leaves this and the deadline
+    /// as they were: at-most-once, not a miss.
     pub fired: u64,
 }
 
@@ -72,13 +60,11 @@ impl<S: EntitySystem> Entity for Timer<S> {
     }
 
     async fn on_alarm(&self, _s: &TimerState, _ctx: &EntityCtx<Self>) -> Vec<TimerEvent> {
-        // Does not re-arm: the fired deadline's `Clear` is already staged, so this
-        // entity's alarm consumes itself and the count can only rise once per arm.
         vec![TimerEvent::Fired]
     }
 }
 
-/// Arm the entity's alarm `after_ms` from the activation's logical clock.
+/// Arm the alarm `after_ms` from the activation's clock.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Arm {
     pub after_ms: u64,
@@ -101,7 +87,6 @@ impl<S: EntitySystem> EntityHandler<Arm> for Timer<S> {
     }
 }
 
-/// How many times this entity's alarm has committed a fire.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ReadFired;
 

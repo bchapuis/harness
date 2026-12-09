@@ -1,206 +1,51 @@
-//! Shard split under deterministic simulation (spec storage §8, invariant **E15**).
-//!
-//! A shard that grows too large or too hot splits: the parent keeps the low
-//! half of its key range in place, a fresh child shard takes the high half on
-//! the same replicas, and the committed shard map flips before either side
-//! serves the moved range. These tests drive the whole protocol (seal,
-//! transfer, commit, re-route) through the public API on a 3-node cluster and
-//! check the E15 contract from the event stream: an entity is writable in
-//! exactly one shard at any time, and a split loses or duplicates no write.
-//! The cases: the required split-under-concurrent-writes fault, the
-//! crash-the-driver re-drive, compacted (snapshot-only) entities, and blob
-//! areas.
+//! Shard split and merge on a three-node cluster (storage §8, **E15**): an
+//! entity is writable in exactly one shard at any time, and moving a key range
+//! loses or duplicates no write, through the public API and under faults.
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_cluster::DowningPolicy;
 use actor_core::ActorSystem;
 use actor_core::Clock;
-use actor_core::Entropy;
 use actor_core::EventSink;
 use actor_core::Manifest;
 use actor_core::Message;
-use actor_core::NodeId;
 use actor_core::Spawner;
-use actor_simulation::Counter;
-use actor_simulation::CounterOp;
-use actor_simulation::CounterRet;
 use actor_simulation::History;
 use actor_simulation::Recorder;
-use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
 use actor_simulation::check_linearizable;
-use actor_simulation::raft_config;
 use actor_simulation::scenario_sweep;
 use actor_simulation::sweep_seeds;
-use actor_simulation::swim_config;
 use entity::Entities;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityCtx;
 use entity::EntityError;
 use entity::EntityEvent;
-use entity::EntityExt;
 use entity::EntityHandler;
 use entity::facet::BlobId;
 use serde::Deserialize;
 use serde::Serialize;
+use support::NodeCounter;
+use support::account::Account;
+use support::account::Deposit;
+use support::account::ReadBalance;
+use support::cluster::A;
+use support::cluster::B;
+use support::cluster::C;
+use support::cluster::ask;
+use support::cluster::host;
+use support::cluster::leader_net;
+use support::cluster::secs;
+use support::counter_client;
 use support::drive;
 
-const A: NodeId = NodeId::new(1);
-const B: NodeId = NodeId::new(2);
-const C: NodeId = NodeId::new(3);
-
-// --- Entities under test --------------------------------------------------------
-
-#[derive(Default)]
-struct Account;
-
-#[derive(Default, Serialize, Deserialize)]
-struct Balance {
-    cents: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-enum Ledger {
-    Deposited(u64),
-}
-
-impl Entity for Account {
-    type System = SimNode;
-    type State = Balance;
-    type Event = Ledger;
-    type Facets = ();
-    const ENTITY_TYPE: &'static str = "bank.Account";
-
-    fn apply(state: &mut Balance, event: &Ledger) {
-        match event {
-            Ledger::Deposited(n) => state.cents += *n as i64,
-        }
-    }
-
-    fn register(r: &mut entity::EntityRegistry<Self>) {
-        r.accept::<Deposit>();
-        r.accept::<ReadBalance>();
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Deposit {
-    cents: u64,
-}
-impl Message for Deposit {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("bank.Deposit");
-}
-
-impl EntityHandler<Deposit> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        msg: Deposit,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (
-            vec![Ledger::Deposited(msg.cents)],
-            state.cents + msg.cents as i64,
-        )
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ReadBalance;
-impl Message for ReadBalance {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("bank.ReadBalance");
-}
-
-impl EntityHandler<ReadBalance> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        _msg: ReadBalance,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (vec![], state.cents)
-    }
-}
-
-#[derive(Default)]
-struct CounterEntity;
-
-#[derive(Default, Serialize, Deserialize)]
-struct CounterState {
-    value: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-enum CounterEvent {
-    Added(i64),
-}
-
-impl Entity for CounterEntity {
-    type System = SimNode;
-    type State = CounterState;
-    type Event = CounterEvent;
-    type Facets = ();
-    const ENTITY_TYPE: &'static str = "test.Counter";
-
-    fn apply(state: &mut CounterState, event: &CounterEvent) {
-        match event {
-            CounterEvent::Added(d) => state.value += *d,
-        }
-    }
-
-    fn register(r: &mut entity::EntityRegistry<Self>) {
-        r.accept::<Add>();
-        r.accept::<ReadCount>();
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Add(i64);
-impl Message for Add {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("test.Add");
-}
-
-impl EntityHandler<Add> for CounterEntity {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        msg: Add,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        // Non-idempotent: a double-fold shows up as a wrong Read the checker flags.
-        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ReadCount;
-impl Message for ReadCount {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("test.ReadCount");
-}
-
-impl EntityHandler<ReadCount> for CounterEntity {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        _msg: ReadCount,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![], state.value)
-    }
-}
-
-/// Stores bulk bytes in its colocated blob area (storage §10): the split must move
-/// the blob area with the entity.
+/// Stores bulk bytes in its blob area (storage §10), which must move with it.
 #[derive(Default)]
 struct BlobEntity;
 
@@ -209,22 +54,15 @@ struct Stored {
     ids: Vec<BlobId>,
 }
 
-#[derive(Serialize, Deserialize)]
-enum Recorded {
-    Put(BlobId),
-}
-
 impl Entity for BlobEntity {
     type System = SimNode;
     type State = Stored;
-    type Event = Recorded;
+    type Event = BlobId;
     type Facets = ();
     const ENTITY_TYPE: &'static str = "test.BlobEntity";
 
-    fn apply(state: &mut Stored, event: &Recorded) {
-        match event {
-            Recorded::Put(id) => state.ids.push(*id),
-        }
+    fn apply(state: &mut Stored, id: &BlobId) {
+        state.ids.push(*id);
     }
 
     fn register(r: &mut entity::EntityRegistry<Self>) {
@@ -242,12 +80,12 @@ impl Message for Put {
 impl EntityHandler<Put> for BlobEntity {
     async fn handle(
         &self,
-        _state: &Stored,
+        _: &Stored,
         msg: Put,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<Recorded>, Result<BlobId, String>) {
+    ) -> (Vec<BlobId>, Result<BlobId, String>) {
         match ctx.blobs().put(msg.0).await {
-            Ok(id) => (vec![Recorded::Put(id)], Ok(id)),
+            Ok(id) => (vec![id], Ok(id)),
             Err(e) => (vec![], Err(e.to_string())),
         }
     }
@@ -256,235 +94,202 @@ impl EntityHandler<Put> for BlobEntity {
 #[derive(Clone, Serialize, Deserialize)]
 struct Fetch(BlobId);
 impl Message for Fetch {
-    type Reply = Result<Option<Vec<u8>>, String>;
+    type Reply = Result<Vec<u8>, String>;
     const MANIFEST: Manifest = Manifest::new("test.blob.Fetch");
 }
 impl EntityHandler<Fetch> for BlobEntity {
     async fn handle(
         &self,
-        _state: &Stored,
+        _: &Stored,
         msg: Fetch,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<Recorded>, Result<Option<Vec<u8>>, String>) {
-        match ctx.blobs().get(msg.0, None).await {
-            Ok(bytes) => (vec![], Ok(Some(bytes))),
-            Err(e) => (vec![], Err(e.to_string())),
-        }
+    ) -> (Vec<BlobId>, Result<Vec<u8>, String>) {
+        (
+            vec![],
+            ctx.blobs()
+                .get(msg.0, None)
+                .await
+                .map_err(|e| e.to_string()),
+        )
     }
 }
 
-// --- Harness (mirrors tests/clustered_entities.rs, plus a recorder) -------------
-
-/// A 3-node leader network with the recorder attached, so the shard events and
-/// per-commit shard stamps (§11) are observable for the E15 checker.
-fn recorded_net(sim: &Simulation) -> (SimNetwork, Recorder) {
-    let recorder = Recorder::new();
-    let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    let net = SimNetwork::new(sim)
-        .with_leader(
-            swim_config(),
-            raft_config(vec![A, B, C]),
-            DowningPolicy::Conservative,
-        )
-        .with_events(sink);
-    (net, recorder)
-}
-
-/// One shard, so the whole namespace starts in shard 0 and the split under test
-/// is the only partition change. Snapshots every few commits, so a split moves
-/// compacted (snapshot-only-prefix) entities too.
-fn one_shard_config() -> EntityConfig {
+/// `shards` founding shards, snapshotting every few commits so a move carries
+/// compacted entities too.
+fn config(shards: usize) -> EntityConfig {
     EntityConfig {
-        shards: 1,
-        idle_after: Duration::from_secs(60),
+        shards,
+        idle_after: secs(60),
         snapshot_every: 4,
         ..EntityConfig::default()
     }
 }
 
-/// The committed splits observed on the stream, deduplicated to the
-/// `(parent, child, boundary)` tuples (every node emits one as it applies).
-fn splits_of(recorder: &Recorder) -> std::collections::BTreeSet<(u32, u32, u64)> {
+/// A cluster hosting `G` whose events, shard stamps included, are recorded.
+fn cluster<G>(sim: &Simulation, config: EntityConfig) -> (Recorder, Vec<SimNode>, Vec<Entities<G>>)
+where
+    G: Entity<System = SimNode> + Default,
+{
+    let recorder = Recorder::new();
+    let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
+    let net = leader_net(sim).with_events(sink);
+    let (systems, hosts) = host(sim, &net, config);
+    (recorder, systems, hosts)
+}
+
+/// Committed splits as `(parent, child, boundary)`, deduplicated across nodes.
+fn splits(recorder: &Recorder) -> BTreeSet<(u32, u32, u64)> {
     recorder
         .events()
         .iter()
-        .filter_map(|event| match event.as_app::<EntityEvent>() {
-            Some(EntityEvent::ShardSplit {
+        .filter_map(|event| match event.as_app::<EntityEvent>()? {
+            EntityEvent::ShardSplit {
                 parent,
                 child,
                 boundary,
                 ..
-            }) => Some((*parent, *child, *boundary)),
+            } => Some((*parent, *child, *boundary)),
             _ => None,
         })
         .collect()
 }
 
-/// The committed merges observed on the stream, deduplicated to `(left, right)`.
-fn merges_of(recorder: &Recorder) -> std::collections::BTreeSet<(u32, u32)> {
+/// Committed merges as `(left, right)`, deduplicated across nodes.
+fn merges(recorder: &Recorder) -> BTreeSet<(u32, u32)> {
     recorder
         .events()
         .iter()
-        .filter_map(|event| match event.as_app::<EntityEvent>() {
-            Some(EntityEvent::ShardMerged { left, right, .. }) => Some((*left, *right)),
+        .filter_map(|event| match event.as_app::<EntityEvent>()? {
+            EntityEvent::ShardMerged { left, right, .. } => Some((*left, *right)),
             _ => None,
         })
         .collect()
 }
 
-/// Run the simulation until a committed merge is observable, bounded.
-fn await_merge(sim: &Simulation, recorder: &Recorder) -> (u32, u32) {
+/// Run until `committed` observes something. The bound is generous: a re-drive
+/// after a crash waits out a quorum timeout at every step.
+fn await_first<T: Copy>(sim: &Simulation, committed: impl Fn() -> BTreeSet<T>) -> T {
     for _ in 0..120 {
-        if let Some(&merge) = merges_of(recorder).iter().next() {
-            return merge;
+        if let Some(&first) = committed().iter().next() {
+            return first;
         }
         sim.run_for(Duration::from_millis(500));
     }
-    panic!("no committed merge observed within the deadline");
+    panic!("nothing committed within the deadline");
 }
 
-/// Run the simulation until a committed split is observable, bounded. The bound
-/// is generous: a re-drive after a crash fans every recovery and transfer to the
-/// isolated node too, and each waits out its quorum timeout.
-fn await_split(sim: &Simulation, recorder: &Recorder) -> (u32, u32, u64) {
-    for _ in 0..120 {
-        if let Some(&split) = splits_of(recorder).iter().next() {
-            return split;
-        }
-        sim.run_for(Duration::from_millis(500));
-    }
-    panic!("no committed split observed within the deadline");
-}
-
-/// The **E15 continuous checker** over the recorded stream: per entity name,
-/// the committed seq is strictly increasing across its whole life, whichever
-/// shard the commit came from. An entity moves parent → child on a split and
-/// right → left on a merge; at each move the new owner recovers the committed
-/// head and continues, so the seq only advances. A *duplicated* write (e.g. a
-/// moved-range append that committed on both sides) repeats a seq, and a
-/// *lost* acknowledged write leaves the next activation recovering a lower
-/// head: both surface here as a non-increasing seq. Covers every entity type
-/// on the stream. (The "writable in exactly one shard at a time" half is
-/// exercised by the linearizability tests, where two concurrent write streams
-/// for one entity could not produce a linearizable history.)
+/// The E15 checker: each entity's committed seq strictly increases across its
+/// whole life, whichever shard committed it. A write duplicated across a move
+/// repeats a seq; a lost one leaves the next owner recovering a lower head.
 fn assert_split_safety(recorder: &Recorder) {
-    let mut per_entity: std::collections::BTreeMap<String, Vec<(u32, u64)>> =
-        std::collections::BTreeMap::new();
+    let mut last = std::collections::BTreeMap::new();
     for event in recorder.events() {
         if let Some(EntityEvent::Committed {
             name, shard, seq, ..
         }) = event.as_app::<EntityEvent>()
         {
-            per_entity
-                .entry(format!("{}/{}", name.entity_type(), name.key()))
-                .or_default()
-                .push((*shard, *seq));
-        }
-    }
-    for (entity, commits) in per_entity {
-        let mut last_seq = 0u64;
-        for (shard, seq) in commits {
+            let entity = format!("{}/{}", name.entity_type(), name.key());
+            let prev = last.insert(entity.clone(), *seq).unwrap_or(0);
             assert!(
-                seq > last_seq,
-                "E15: {entity} committed seq {seq} at shard {shard} after seq {last_seq}; \
-                 a lost or duplicated write across a split/merge boundary"
+                *seq > prev,
+                "E15: {entity} committed seq {seq} at shard {shard} after {prev}"
             );
-            last_seq = seq;
         }
     }
 }
 
-/// Bring up the 3-node cluster hosting `G` on every node with `config`.
-fn cluster_of<G>(
-    sim: &Simulation,
-    config: EntityConfig,
-) -> (SimNetwork, Recorder, Vec<SimNode>, Vec<Entities<G>>)
-where
-    G: Entity<System = SimNode> + Default,
-{
-    let (net, recorder) = recorded_net(sim);
-    let systems = vec![net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // control-plane leader
-    let hosts: Vec<Entities<G>> = systems
-        .iter()
-        .map(|s| s.entities::<G>(config.clone()))
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // shard-group leaders
-    (net, recorder, systems, hosts)
+fn keys(prefix: &str, n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("{prefix}/{i}")).collect()
 }
 
-// --- Tests --------------------------------------------------------------------
+/// Deposit `cents` to every key through `g`.
+fn deposit_all(sim: &Simulation, g: &Entities<Account>, keys: &[String], cents: u64) {
+    for key in keys {
+        let deposit = ask(g, key.clone(), Deposit { cents }, secs(5));
+        assert_eq!(drive(sim, secs(8), deposit), Ok(cents as i64), "{key}");
+    }
+}
+
+/// Every key reads `balance` through `g` and takes one more cent.
+fn assert_serves(sim: &Simulation, g: &Entities<Account>, keys: &[String], balance: i64) {
+    for key in keys {
+        let acct = g.entity(key.clone());
+        let after = drive(sim, secs(10), async move {
+            let read = acct.ask_timeout(ReadBalance, secs(8)).await?;
+            let write = acct.ask_timeout(Deposit { cents: 1 }, secs(8)).await?;
+            Ok::<_, EntityError>((read, write))
+        });
+        assert_eq!(after, Ok((balance, balance + 1)), "{key}");
+    }
+}
+
+/// Counter clients on two nodes per key while the third runs `change` 400 ms
+/// in; every key's history must stay linearizable, which catches an append
+/// that slipped through the seal and was dropped or was applied on both sides.
+fn linearizable_under(
+    seed: u64,
+    shards: usize,
+    keys: &[&str],
+    change: fn(&Entities<NodeCounter>),
+) -> Recorder {
+    let sim = Simulation::new(seed);
+    let (recorder, systems, hosts) = cluster::<NodeCounter>(&sim, config(shards));
+    let histories: Vec<History<_>> = keys.iter().map(|_| History::new()).collect();
+    for (key, history) in keys.iter().zip(&histories) {
+        for g in &hosts[..2] {
+            let entropy = systems[0].entropy().clone();
+            let client = counter_client(g.entity(*key), history.clone(), entropy, secs(8));
+            sim.spawner().launch(Box::pin(client));
+        }
+    }
+    let (changer, clock) = (hosts[2].clone(), systems[0].clock().clone());
+    sim.spawner().launch(Box::pin(async move {
+        clock.sleep(Duration::from_millis(400)).await;
+        change(&changer);
+    }));
+    sim.run_for(secs(40));
+    for (key, history) in keys.iter().zip(&histories) {
+        if let Err(verdict) = check_linearizable(history) {
+            panic!("seed {seed}: {key} not linearizable: {verdict}");
+        }
+    }
+    assert_split_safety(&recorder);
+    recorder
+}
 
 #[test]
 fn a_split_moves_entities_to_a_child_and_loses_no_write() {
-    // The storage §8 sequence: commit state across many entities of one shard,
-    // split it, and prove every committed write survives (including compacted
-    // entities whose prefix exists only in their snapshot), and that the same
-    // pre-split refs (with their now-stale host caches) keep working against
-    // whichever side owns each key. The map changed exactly once.
+    // Twenty entities past `snapshot_every`, so the split carries snapshots as well
+    // as records. Pre-split refs, with stale caches, reach whichever side owns
+    // each key, the moved half commits only under the child, and the map changed
+    // once.
     let sim = Simulation::new(11);
-    let (_net, recorder, _systems, hosts) = cluster_of::<Account>(&sim, one_shard_config());
-    let keys: Vec<String> = (0..20).map(|i| format!("account/{i}")).collect();
-
-    // Ten deposits per entity: past `snapshot_every`, so entities compact and the
-    // split must carry snapshots, not just records.
+    let (recorder, _systems, hosts) = cluster::<Account>(&sim, config(1));
+    let keys = keys("account", 20);
     for key in &keys {
-        let committed = {
-            let g = hosts[0].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                let acct = g.entity(key);
-                let mut last = 0;
-                for _ in 0..10 {
-                    last = acct.ask(Deposit { cents: 10 }).await?;
-                }
-                Ok::<i64, EntityError>(last)
-            })
-        };
-        assert_eq!(committed, Ok(100), "{key} deposits committed pre-split");
+        let acct = hosts[0].entity(key.clone());
+        let committed = drive(&sim, secs(8), async move {
+            let mut last = 0;
+            for _ in 0..10 {
+                last = acct.ask(Deposit { cents: 10 }).await?;
+            }
+            Ok::<i64, EntityError>(last)
+        });
+        assert_eq!(committed, Ok(100), "{key}");
     }
 
     hosts[0].split_shard(0);
-    let (parent, child, _boundary) = await_split(&sim, &recorder);
+    let (parent, child, _) = await_first(&sim, || splits(&recorder));
     assert_eq!(parent, 0);
     assert_ne!(child, 0, "the child is a fresh index");
+    assert_serves(&sim, &hosts[1], &keys, 100);
 
-    // Every entity reads back its full committed balance and takes further
-    // writes, through the SAME pre-split handles (stale caches self-heal).
-    for key in &keys {
-        let after = {
-            let g = hosts[1].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(10), async move {
-                let acct = g.entity(key);
-                let read = acct
-                    .ask_timeout(ReadBalance, Duration::from_secs(8))
-                    .await?;
-                let write = acct
-                    .ask_timeout(Deposit { cents: 1 }, Duration::from_secs(8))
-                    .await?;
-                Ok::<(i64, i64), EntityError>((read, write))
-            })
-        };
-        assert_eq!(
-            after,
-            Ok((100, 101)),
-            "{key}: committed state survived the split and the owner accepts writes"
-        );
-    }
-
-    // The partition changed exactly once, and the moved half actually moved:
-    // some post-split commit landed under the child shard, some stayed home.
-    assert_eq!(
-        splits_of(&recorder).len(),
-        1,
-        "exactly one committed split (deduped across nodes)"
-    );
-    let post_split_shards: std::collections::BTreeSet<u32> = recorder
+    assert_eq!(splits(&recorder).len(), 1, "exactly one committed split");
+    let moved: BTreeSet<u32> = recorder
         .events()
         .iter()
-        .filter_map(|event| match event.as_app::<EntityEvent>() {
-            Some(EntityEvent::Committed { name, shard, .. })
+        .filter_map(|event| match event.as_app::<EntityEvent>()? {
+            EntityEvent::Committed { name, shard, .. }
                 if name.entity_type() == Account::ENTITY_TYPE && *shard != 0 =>
             {
                 Some(*shard)
@@ -493,467 +298,161 @@ fn a_split_moves_entities_to_a_child_and_loses_no_write() {
         })
         .collect();
     assert_eq!(
-        post_split_shards,
-        std::collections::BTreeSet::from([child]),
-        "moved entities commit under the child shard (and only there)"
+        moved,
+        BTreeSet::from([child]),
+        "moved entities commit under the child"
     );
     assert_split_safety(&recorder);
 }
 
 #[test]
 fn a_split_under_concurrent_writes_is_linearizable() {
-    // The required fault case: a shard split under concurrent writes.
-    // Three counter entities span the boundary; clients on two nodes keep
-    // writing and reading through the whole seal → transfer → commit window.
-    // Every observed history must stay linearizable: the checker catches an
-    // append that slipped through the seal and was then dropped (lost write),
-    // or retried onto the child after committing on the parent (double apply).
-    // Ops that fail in the split window are recorded pending, which the
-    // checker may place or drop: the §1.1 ambiguity contract.
     scenario_sweep("shard-split/split-writes", sweep_seeds(0..8), |seed| {
-        let sim = Simulation::new(seed);
-        let (_net, recorder, systems, hosts) =
-            cluster_of::<CounterEntity>(&sim, one_shard_config());
         let keys = ["counter/0", "counter/1", "counter/2"];
-        let histories: Vec<History<Counter>> = keys.iter().map(|_| History::new()).collect();
-
-        for (key, history) in keys.iter().zip(&histories) {
-            for entities in hosts.iter().take(2) {
-                let entities = entities.clone();
-                let history = history.clone();
-                let entropy = systems[0].entropy().clone();
-                let key = key.to_string();
-                sim.spawner().launch(Box::pin(async move {
-                    let counter = entities.entity(key);
-                    for _ in 0..8 {
-                        if entropy.next_u64().is_multiple_of(2) {
-                            let delta = 1 + (entropy.next_u64() % 3) as i64;
-                            let id = history.invoke(CounterOp::Add(delta));
-                            match counter
-                                .ask_timeout(Add(delta), Duration::from_secs(8))
-                                .await
-                            {
-                                Ok(_) => history.ok(id, CounterRet::AddOk),
-                                Err(_) => history.info(id), // unknown outcome: pending
-                            }
-                        } else {
-                            let id = history.invoke(CounterOp::Read);
-                            match counter.ask_timeout(ReadCount, Duration::from_secs(8)).await {
-                                Ok(value) => history.ok(id, CounterRet::Read(value)),
-                                Err(_) => history.info(id),
-                            }
-                        }
-                    }
-                }));
-            }
-        }
-
-        // Fire the split while the traffic is in flight.
-        let splitter = hosts[2].clone();
-        let clock = systems[0].clock().clone();
-        sim.spawner().launch(Box::pin(async move {
-            clock.sleep(Duration::from_millis(400)).await;
-            splitter.split_shard(0);
-        }));
-
-        sim.run_for(Duration::from_secs(40));
+        let recorder = linearizable_under(seed, 1, &keys, |g| g.split_shard(0));
         assert_eq!(
-            splits_of(&recorder).len(),
+            splits(&recorder).len(),
             1,
-            "seed {seed}: the split committed under the concurrent load"
+            "seed {seed}: the split committed"
         );
-        for (key, history) in keys.iter().zip(&histories) {
-            if let Err(verdict) = check_linearizable(history) {
-                panic!("seed {seed}: {key} history not linearizable across the split: {verdict}");
-            }
-        }
-        assert_split_safety(&recorder);
+    });
+}
+
+#[test]
+fn a_merge_under_concurrent_writes_is_linearizable() {
+    scenario_sweep("shard-split/merge-writes", sweep_seeds(0..6), |seed| {
+        let keys = ["counter/0", "counter/1", "counter/2", "counter/3"];
+        let recorder = linearizable_under(seed, 2, &keys, |g| g.merge_shards(0));
+        assert_eq!(
+            merges(&recorder).len(),
+            1,
+            "seed {seed}: the merge committed"
+        );
     });
 }
 
 #[test]
 fn a_crashed_parent_leader_re_drives_the_split() {
-    // Crash-recovery of the driver itself: the parent leader starts the split
-    // (seal fanned, transfer possibly mid-pass) and crashes. The new leader's
-    // split loop finds the committed plan and re-drives (every step is
-    // idempotent), so the split still commits and every committed write reads
-    // back from the survivors.
+    // The parent leader starts the split and crashes mid-flight; the new leader
+    // finds the committed plan and re-drives it, every step being idempotent.
+    // Few keys, since the re-drive waits out a quorum timeout per moved entity.
     let sim = Simulation::new(23);
-    let (net, recorder, _systems, hosts) = cluster_of::<Account>(&sim, one_shard_config());
-    // A handful of entities: after the crash the re-drive fans every recovery
-    // and transfer to the isolated node too, and each op waits out its quorum
-    // timeout, so the moved set stays small enough that the re-drive fits the
-    // deadline while still moving real data.
-    let keys: Vec<String> = (0..4).map(|i| format!("account/{i}")).collect();
+    let (recorder, _systems, hosts) = cluster::<Account>(&sim, config(1));
+    let net = leader_net(&sim);
+    let keys = keys("account", 4);
+    deposit_all(&sim, &hosts[0], &keys, 700);
 
-    for key in &keys {
-        let committed = {
-            let g = hosts[0].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                g.entity(key).ask(Deposit { cents: 700 }).await
-            })
-        };
-        assert_eq!(committed, Ok(700), "{key} deposit committed pre-split");
-    }
-
-    // Everything lives in shard 0; its leader is the split driver. Request the
-    // split on EVERY node, so the request (which queues node-locally until it
-    // commits as `SplitStarted`) is not lost with the crashed driver: a
-    // survivor's proposer still carries it. Give the driver a moment to start
-    // sealing/transferring, then kill it mid-flight; a survivor re-drives.
-    let driver = hosts[0]
-        .leader(keys[0].clone())
-        .expect("shard 0 elected a leader");
+    // Requested on every node, since a request queues node-locally until it
+    // commits and must not die with the driver.
+    let driver = hosts[0].leader(keys[0].clone()).expect("a leader");
     for g in &hosts {
         g.split_shard(0);
     }
     sim.run_for(Duration::from_millis(300));
     net.crash(driver);
 
-    let (parent, _child, _boundary) = await_split(&sim, &recorder);
+    let (parent, _, _) = await_first(&sim, || splits(&recorder));
     assert_eq!(parent, 0);
-
-    // Every write survives on the survivors, both halves keep serving. The
-    // hosts are indexed by node position (0→A, 1→B, 2→C), so a survivor is
-    // any index whose node is not the crashed driver.
-    let survivor = [A, B, C]
-        .iter()
-        .position(|&node| node != driver)
-        .expect("two nodes survive");
+    let survivor = [A, B, C].iter().position(|&n| n != driver).unwrap();
     for key in &keys {
-        let balance = {
-            let g = hosts[survivor].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(12), async move {
-                g.entity(key)
-                    .ask_timeout(ReadBalance, Duration::from_secs(10))
-                    .await
-            })
-        };
-        assert_eq!(
-            balance,
-            Ok(700),
-            "{key}: the committed write survived the driver crash and the re-driven split"
+        let balance = drive(
+            &sim,
+            secs(12),
+            ask(&hosts[survivor], key.clone(), ReadBalance, secs(10)),
         );
+        assert_eq!(balance, Ok(700), "{key} survived the re-driven split");
     }
     assert_split_safety(&recorder);
 }
 
 #[test]
-fn the_size_trigger_splits_a_shard_that_grows_past_its_target() {
-    // storage §8 elasticity: with a `shard_target_bytes` the shard leader auto-splits
-    // once its durable footprint grows past it, no explicit `split_shard` call.
-    // Blob entities give a controllable size: 16 entities × a 512-byte blob ≈ 8 KiB
-    // in one shard, past the 5 KiB target, so the trigger fires; each ≈4 KiB
-    // half then sits under it, so the split converges instead of cascading.
+fn the_size_trigger_splits_a_shard_and_its_blobs_move() {
+    // storage §8, §10: sixteen 512-byte blobs put the shard past a 5 KB target, so
+    // its leader splits it unasked; each half then sits under the target, so the
+    // split does not cascade. Every blob area moves with its entity and reads back
+    // verified.
     let sim = Simulation::new(41);
-    let config = EntityConfig {
-        shards: 1,
+    let cfg = EntityConfig {
         shard_target_bytes: 5000,
-        idle_after: Duration::from_secs(60),
-        snapshot_every: 4,
-        ..EntityConfig::default()
+        ..config(1)
     };
-    let (_net, recorder, _systems, hosts) = cluster_of::<BlobEntity>(&sim, config);
-    let keys: Vec<String> = (0..16).map(|i| format!("ws/{i}")).collect();
-
+    let (recorder, _systems, hosts) = cluster::<BlobEntity>(&sim, cfg);
     let mut stored = Vec::new();
-    for key in &keys {
-        let bytes = vec![b'z'; 512];
-        let id = {
-            let g = hosts[0].clone();
-            let key = key.clone();
-            let bytes = bytes.clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                g.entity(key).ask(Put(bytes)).await
-            })
-        };
-        let id = id.expect("put reached the entity").expect("blob stored");
-        stored.push((key.clone(), id, bytes));
+    for key in keys("ws", 16) {
+        let put = ask(&hosts[0], key.clone(), Put(vec![b'z'; 512]), secs(5));
+        let id = drive(&sim, secs(8), put)
+            .expect("put reached the entity")
+            .expect("stored");
+        stored.push((key, id));
     }
 
-    // No explicit split request: the size trigger must fire it on its own.
-    let (parent, child, _boundary) = await_split(&sim, &recorder);
-    assert_eq!(parent, 0);
-    assert_ne!(child, 0);
-
-    // Every entity's blob still reads back verified after the auto-split.
-    for (key, id, bytes) in stored {
-        let fetched = {
-            let g = hosts[1].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(10), async move {
-                g.entity(key)
-                    .ask_timeout(Fetch(id), Duration::from_secs(8))
-                    .await
-            })
-        };
-        assert_eq!(
-            fetched,
-            Ok(Ok(Some(bytes))),
-            "{key}: survived the size-triggered split"
+    let (parent, child, _) = await_first(&sim, || splits(&recorder));
+    assert_eq!((parent == 0, child != 0), (true, true));
+    for (key, id) in stored {
+        let fetched = drive(
+            &sim,
+            secs(10),
+            ask(&hosts[1], key.clone(), Fetch(id), secs(8)),
         );
+        assert_eq!(fetched, Ok(Ok(vec![b'z'; 512])), "{key}");
     }
     assert_split_safety(&recorder);
-}
-
-#[test]
-fn blobs_move_with_their_entities_across_a_split() {
-    // storage §10 across storage §8: an entity's content-addressed blob area rides the split
-    // with it; after the flip, the owning side serves a verified read of every
-    // pre-split blob.
-    let sim = Simulation::new(31);
-    let (_net, recorder, _systems, hosts) = cluster_of::<BlobEntity>(&sim, one_shard_config());
-    let keys: Vec<String> = (0..6).map(|i| format!("ws/{i}")).collect();
-
-    let mut ids = Vec::new();
-    for key in &keys {
-        let bytes = format!("bulk bytes of {key}").into_bytes();
-        let id = {
-            let g = hosts[0].clone();
-            let key = key.clone();
-            let bytes = bytes.clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                g.entity(key).ask(Put(bytes)).await
-            })
-        };
-        let id = id.expect("put reached the entity").expect("blob stored");
-        ids.push((key.clone(), id, bytes));
-    }
-
-    hosts[0].split_shard(0);
-    await_split(&sim, &recorder);
-
-    for (key, id, bytes) in ids {
-        let fetched = {
-            let g = hosts[1].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(10), async move {
-                g.entity(key)
-                    .ask_timeout(Fetch(id), Duration::from_secs(8))
-                    .await
-            })
-        };
-        assert_eq!(
-            fetched,
-            Ok(Ok(Some(bytes))),
-            "{key}: the blob area moved with the entity and reads back verified"
-        );
-    }
-    assert_split_safety(&recorder);
-}
-
-// --- Merge (the mirror of split) ----------------------------------------------
-
-/// Two founding shards, so an adjacent pair exists to merge from the start.
-fn two_shard_config() -> EntityConfig {
-    EntityConfig {
-        shards: 2,
-        idle_after: Duration::from_secs(60),
-        snapshot_every: 4,
-        ..EntityConfig::default()
-    }
 }
 
 #[test]
 fn a_merge_folds_a_shard_into_its_neighbour_and_loses_no_write() {
-    // The storage §8 merge sequence: commit state across two adjacent founding shards,
-    // merge shard 0 with its right neighbour (shard 1), and prove every committed
-    // write survives under the extended left shard, which keeps serving; the
-    // retired shard's group is gone (E7). The map changed exactly once.
+    // Merge shard 0 with shard 1: every entity of both reads back and takes writes
+    // under the extended left shard, and the map changed once.
     let sim = Simulation::new(53);
-    let (_net, recorder, _systems, hosts) = cluster_of::<Account>(&sim, two_shard_config());
-    let keys: Vec<String> = (0..24).map(|i| format!("account/{i}")).collect();
-
-    for key in &keys {
-        let committed = {
-            let g = hosts[0].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                g.entity(key).ask(Deposit { cents: 300 }).await
-            })
-        };
-        assert_eq!(committed, Ok(300), "{key} deposit committed pre-merge");
-    }
-    // Both founding shards must actually hold entities, or the merge is trivial.
-    let before: std::collections::BTreeSet<u32> = keys
-        .iter()
-        .flat_map(|k| {
-            hosts[0]
-                .replicas(k.clone())
-                .is_empty()
-                .then_some(())
-                .map(|_| 0)
-        })
-        .collect();
-    assert!(before.is_empty(), "every entity has a committed allocation");
+    let (recorder, _systems, hosts) = cluster::<Account>(&sim, config(2));
+    let keys = keys("account", 24);
+    deposit_all(&sim, &hosts[0], &keys, 300);
+    let allocated = |hosts: &[Entities<Account>]| {
+        keys.iter()
+            .all(|k| !hosts[0].replicas(k.clone()).is_empty())
+    };
+    assert!(allocated(&hosts), "every entity has an allocation");
 
     hosts[0].merge_shards(0);
-    let (left, right) = await_merge(&sim, &recorder);
+    let (left, _) = await_first(&sim, || merges(&recorder));
     assert_eq!(left, 0, "shard 0 absorbs its neighbour");
-
-    // Every entity (from both former shards) reads back and takes further
-    // writes through the extended left shard.
-    for key in &keys {
-        let after = {
-            let g = hosts[1].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(10), async move {
-                let acct = g.entity(key);
-                let read = acct
-                    .ask_timeout(ReadBalance, Duration::from_secs(8))
-                    .await?;
-                let write = acct
-                    .ask_timeout(Deposit { cents: 1 }, Duration::from_secs(8))
-                    .await?;
-                Ok::<(i64, i64), EntityError>((read, write))
-            })
-        };
-        assert_eq!(
-            after,
-            Ok((300, 301)),
-            "{key}: committed state survived the merge and the left shard accepts writes"
-        );
-    }
-
-    assert_eq!(merges_of(&recorder).len(), 1, "exactly one committed merge");
-    // The retired shard no longer routes any entity: every key now resolves to
-    // the surviving left shard, and the right index holds nothing.
-    for key in &keys {
-        assert_ne!(
-            hosts[0].replicas(key.clone()),
-            Vec::new(),
-            "{key} still has a live allocation after the merge"
-        );
-    }
+    assert_serves(&sim, &hosts[1], &keys, 300);
+    assert_eq!(merges(&recorder).len(), 1, "exactly one committed merge");
+    assert!(
+        allocated(&hosts),
+        "every entity still routes after the merge"
+    );
     assert_split_safety(&recorder);
-    let _ = right;
 }
 
 #[test]
 fn split_then_merge_round_trips_the_partition() {
-    // Elasticity both ways: split shard 0, then merge the child back into it. The
-    // partition returns to one shard, every write survives the round trip, and
-    // both the split and the merge are observable.
     let sim = Simulation::new(61);
-    let (_net, recorder, _systems, hosts) = cluster_of::<Account>(&sim, one_shard_config());
-    let keys: Vec<String> = (0..16).map(|i| format!("account/{i}")).collect();
-
-    for key in &keys {
-        let committed = {
-            let g = hosts[0].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                g.entity(key).ask(Deposit { cents: 200 }).await
-            })
-        };
-        assert_eq!(committed, Ok(200), "{key} deposit committed");
-    }
+    let (recorder, _systems, hosts) = cluster::<Account>(&sim, config(1));
+    let keys = keys("account", 16);
+    deposit_all(&sim, &hosts[0], &keys, 200);
 
     hosts[0].split_shard(0);
-    let (parent, child, _boundary) = await_split(&sim, &recorder);
-    assert_eq!(parent, 0);
-
-    // A write to each entity on the post-split partition (some now on the child).
+    assert_eq!(await_first(&sim, || splits(&recorder)).0, 0);
     for key in &keys {
-        let bal = {
-            let g = hosts[1].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(10), async move {
-                g.entity(key)
-                    .ask_timeout(Deposit { cents: 50 }, Duration::from_secs(8))
-                    .await
-            })
-        };
-        assert_eq!(bal, Ok(250), "{key} committed on the post-split owner");
+        let deposit = ask(&hosts[1], key.clone(), Deposit { cents: 50 }, secs(8));
+        assert_eq!(
+            drive(&sim, secs(10), deposit),
+            Ok(250),
+            "{key} after the split"
+        );
     }
 
     hosts[0].merge_shards(0);
-    let (left, _right) = await_merge(&sim, &recorder);
-    assert_eq!(left, 0);
-
-    // Every entity reads back the full history (200 + 50) after the round trip.
+    assert_eq!(await_first(&sim, || merges(&recorder)).0, 0);
     for key in &keys {
-        let bal = {
-            let g = hosts[2].clone();
-            let key = key.clone();
-            drive(&sim, Duration::from_secs(10), async move {
-                g.entity(key)
-                    .ask_timeout(ReadBalance, Duration::from_secs(8))
-                    .await
-            })
-        };
-        assert_eq!(bal, Ok(250), "{key}: survived split then merge");
-    }
-    assert_eq!(splits_of(&recorder).len(), 1);
-    assert_eq!(merges_of(&recorder).len(), 1);
-    assert_split_safety(&recorder);
-    let _ = child;
-}
-
-#[test]
-fn a_merge_under_concurrent_writes_is_linearizable() {
-    // The merge counterpart of the split fault case: fold two adjacent shards
-    // while clients write and read across the seal → transfer → commit window.
-    // Every history must stay linearizable: a write lost at the seal or
-    // double-applied onto the left shard would break it.
-    scenario_sweep("shard-split/merge-writes", sweep_seeds(0..6), |seed| {
-        let sim = Simulation::new(seed);
-        let (_net, recorder, systems, hosts) =
-            cluster_of::<CounterEntity>(&sim, two_shard_config());
-        let keys = ["counter/0", "counter/1", "counter/2", "counter/3"];
-        let histories: Vec<History<Counter>> = keys.iter().map(|_| History::new()).collect();
-
-        for (key, history) in keys.iter().zip(&histories) {
-            for entities in hosts.iter().take(2) {
-                let entities = entities.clone();
-                let history = history.clone();
-                let entropy = systems[0].entropy().clone();
-                let key = key.to_string();
-                sim.spawner().launch(Box::pin(async move {
-                    let counter = entities.entity(key);
-                    for _ in 0..8 {
-                        if entropy.next_u64().is_multiple_of(2) {
-                            let delta = 1 + (entropy.next_u64() % 3) as i64;
-                            let id = history.invoke(CounterOp::Add(delta));
-                            match counter
-                                .ask_timeout(Add(delta), Duration::from_secs(8))
-                                .await
-                            {
-                                Ok(_) => history.ok(id, CounterRet::AddOk),
-                                Err(_) => history.info(id),
-                            }
-                        } else {
-                            let id = history.invoke(CounterOp::Read);
-                            match counter.ask_timeout(ReadCount, Duration::from_secs(8)).await {
-                                Ok(value) => history.ok(id, CounterRet::Read(value)),
-                                Err(_) => history.info(id),
-                            }
-                        }
-                    }
-                }));
-            }
-        }
-
-        let splitter = hosts[2].clone();
-        let clock = systems[0].clock().clone();
-        sim.spawner().launch(Box::pin(async move {
-            clock.sleep(Duration::from_millis(400)).await;
-            splitter.merge_shards(0);
-        }));
-
-        sim.run_for(Duration::from_secs(40));
-        assert_eq!(
-            merges_of(&recorder).len(),
-            1,
-            "seed {seed}: the merge committed under the concurrent load"
+        let balance = drive(
+            &sim,
+            secs(10),
+            ask(&hosts[2], key.clone(), ReadBalance, secs(8)),
         );
-        for (key, history) in keys.iter().zip(&histories) {
-            if let Err(verdict) = check_linearizable(history) {
-                panic!("seed {seed}: {key} history not linearizable across the merge: {verdict}");
-            }
-        }
-        assert_split_safety(&recorder);
-    });
+        assert_eq!(balance, Ok(250), "{key} after the merge");
+    }
+    assert_eq!((splits(&recorder).len(), merges(&recorder).len()), (1, 1));
+    assert_split_safety(&recorder);
 }

@@ -1,32 +1,13 @@
-//! Whether the node's shared locks show under many-core concurrency.
+//! Whether the node's shared locks show under many-core concurrency: the host
+//! cache's handle map, taken on every call by every entity of a type, and the
+//! file store's manifest, which fsyncs under its lock when it creates a segment.
 //!
-//! Two structures in this crate take one mutex on a path every entity on the node goes
-//! through, and both stay that way until a number says otherwise. This file produces
-//! the numbers.
-//!
-//! 1. **[`HostCache`]'s handle map.** One `Mutex<Generations<..>>` per entity type,
-//!    taken on *every* call including a cache hit. The deployment that would feel it
-//!    is the gateway: one long-lived process fronting every tenant on a many-core box
-//!    (`docs/hardware-envelope.md` §3.4), where every request begins with this lookup.
-//!    The critical section is a hash lookup, so the question is purely whether the
-//!    lock itself becomes the serial point.
-//!
-//! 2. **[`FileEntityStore`]'s manifest and segment maps.** The manifest lock is the
-//!    interesting one: `segment_id` appends to the manifest's log and fsyncs *while
-//!    holding the mutex*, so every entity whose segment is being created for the first
-//!    time serializes behind every other one's flush. On the host `benches/flush.rs`
-//!    measured, that flush is ~9.4 ms. What it costs depends on how often a node
-//!    creates entities it has never seen, which is what a create storm does.
-//!
-//! Read the **item/s counters**, not the wall times: per-iteration time grows with the
-//! thread count by construction, and the question is whether aggregate throughput
-//! keeps up. A structure that scales shows item/s climbing with threads; one that is
-//! serialized shows it flat, and one that is actively contended shows it falling.
+//! Read the item/s counters, not the wall times: a structure that scales shows
+//! throughput climbing with threads, a serialized one shows it flat, and a
+//! contended one shows it falling.
 //!
 //! Run with `cargo bench -p entity --bench contention`.
 
-use actor_serialization::Codec;
-use std::sync::Arc;
 use std::sync::Barrier;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -35,6 +16,7 @@ use actor_core::LocalSystemBuilder;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
+use actor_serialization::Codec;
 use divan::Bencher;
 use divan::black_box;
 use divan::counter::ItemsCount;
@@ -55,29 +37,33 @@ fn main() {
     divan::main();
 }
 
-/// The thread counts swept everywhere below: one, a small box, and past the core
-/// count of most nodes this targets.
 const THREADS: &[usize] = &[1, 2, 4, 8, 16];
 
-/// How many distinct names each measurement spreads its work over. Large enough that
-/// threads are not all hammering one key (which would measure the cache line, not the
-/// lock) and that the `HostCache`'s two generations both stay populated.
+/// Enough names that threads do not all hit one key, which would measure the
+/// cache line rather than the lock.
 const NAMES: usize = 4096;
 
-/// Lookups each thread performs inside one timed iteration.
-///
-/// Not a tuning knob but a requirement of the measurement. Spawning a thread costs
-/// ~20 µs on this host and a locked hash lookup costs tens of *nanoseconds*, so one
-/// thread per operation would report thread creation under a lock's name, showing
-/// contention that is not there and hiding contention that is. Batching puts three
-/// orders of magnitude of real work between the barrier and the join, leaving spawn
-/// cost as rounding error.
+/// Lookups per thread per iteration. A thread costs ~20 µs to spawn and a
+/// locked lookup tens of nanoseconds, so without batching the bench would
+/// measure thread creation.
 const OPS: usize = 20_000;
 
-// --- 1. The host cache's handle map ------------------------------------------------
+/// Run `work` on `threads` threads released together, each with the input
+/// `prepare` gave it before the barrier.
+fn contend<T>(threads: usize, prepare: impl Fn() -> T + Sync, work: impl Fn(T) + Sync) {
+    let start = Barrier::new(threads);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let input = prepare();
+                start.wait();
+                work(input);
+            });
+        }
+    });
+}
 
-/// An entity with no state and no behavior: this measures the lookup in front of the
-/// entity, never the entity.
+/// An entity with no state, so only the lookup in front of it is measured.
 #[derive(Default)]
 struct Cached;
 
@@ -93,15 +79,12 @@ impl Entity for Cached {
     }
 }
 
-/// Concurrent lookups through the real [`HostCache`] mutex.
-///
-/// `is_cached` is the narrowest public path that takes it: a hash lookup under the
-/// lock and nothing else. A wider call would fold the shard-map read and the leader
-/// check into the number, and those sit behind *different* locks.
+/// Concurrent lookups through the host cache's mutex. `is_cached` is the
+/// narrowest public path that takes it, and no other lock.
 #[divan::bench(args = THREADS)]
 fn host_cache_lookup(bencher: Bencher, threads: usize) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(threads.max(1))
+        .worker_threads(threads)
         .enable_all()
         .build()
         .expect("runtime");
@@ -113,116 +96,73 @@ fn host_cache_lookup(bencher: Bencher, threads: usize) {
         ..EntityConfig::default()
     });
     let keys: Vec<String> = (0..NAMES).map(|i| format!("entity-{i}")).collect();
-
     let cursor = AtomicU64::new(0);
+
     bencher.counter(ItemsCount::new(threads * OPS)).bench(|| {
-        let start = Arc::new(Barrier::new(threads));
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                let start = Arc::clone(&start);
-                let entities = &entities;
-                let keys = &keys;
-                let cursor = &cursor;
-                scope.spawn(move || {
-                    let base = cursor.fetch_add(OPS as u64, Ordering::Relaxed) as usize;
-                    start.wait();
-                    for k in 0..OPS {
-                        black_box(entities.is_cached(keys[(base + k) % keys.len()].as_str()));
-                    }
-                });
-            }
-        });
+        contend(
+            threads,
+            || cursor.fetch_add(OPS as u64, Ordering::Relaxed) as usize,
+            |base| {
+                for k in 0..OPS {
+                    black_box(entities.is_cached(keys[(base + k) % NAMES].as_str()));
+                }
+            },
+        );
     });
-}
-
-// --- 2. The file store's manifest and segment maps ---------------------------------
-
-fn store(dir: &std::path::Path) -> FileEntityStore {
-    FileEntityStore::open(dir, Codec::Json.name()).expect("open the store")
 }
 
 fn name(i: usize) -> EntityName {
     EntityName::new("bench.Stored", format!("entity-{i}"))
 }
 
-/// Concurrent **first** writes to entities the store has never seen: the path that
-/// takes the manifest lock and fsyncs the manifest log while holding it.
-///
-/// This is the create storm: a node bringing up many entities at once. If the manifest
-/// lock is the serial point, aggregate throughput here is flat at every width, and no
-/// amount of per-segment parallelism below it helps.
+fn append(store: &FileEntityStore, i: usize) -> StoreAck {
+    store.store_record(
+        0,
+        &name(i),
+        Seq::ZERO,
+        Term::new(1),
+        vec![b"e".to_vec()],
+        WriteKind::Append,
+    )
+}
+
+/// Concurrent first writes, the create storm: each creates a segment, so takes
+/// the manifest lock and fsyncs under it.
 #[divan::bench(args = THREADS)]
 fn store_first_write(bencher: Bencher, threads: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
-    let store = store(dir.path());
+    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
     let next = AtomicU64::new(0);
 
     bencher.counter(ItemsCount::new(threads)).bench(|| {
-        let start = Arc::new(Barrier::new(threads));
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                let start = Arc::clone(&start);
-                let store = &store;
-                let next = &next;
-                scope.spawn(move || {
-                    // A name this store has never seen, so `segment_id` must create.
-                    let i = next.fetch_add(1, Ordering::Relaxed) as usize;
-                    let entity = name(i);
-                    start.wait();
-                    let ack = store.store_record(
-                        0,
-                        &entity,
-                        Seq::ZERO,
-                        Term::new(1),
-                        vec![b"e".to_vec()],
-                        WriteKind::Append,
-                    );
-                    assert!(matches!(ack, StoreAck::Stored(_)), "the write must land");
-                });
-            }
-        });
+        contend(
+            threads,
+            || next.fetch_add(1, Ordering::Relaxed) as usize,
+            |i| assert!(matches!(append(&store, i), StoreAck::Stored(_))),
+        );
     });
 }
 
-/// Concurrent reads of entities the store already holds: the steady-state path, where
-/// the manifest lock is a hash hit and the per-segment locks are what serialize.
-///
-/// The control for [`store_first_write`]: same store, same number of threads, but the
-/// manifest's slow path is never entered. A gap between the two is the manifest lock's
-/// fsync; agreement means the cost is somewhere else.
+/// Concurrent reads of known entities, the control for [`store_first_write`]:
+/// the manifest lock is a hash hit, so a gap between the two is its fsync.
 #[divan::bench(args = THREADS)]
 fn store_warm_read(bencher: Bencher, threads: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
-    let store = store(dir.path());
-    // Populate, so every read below takes the manifest's fast path.
+    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
     for i in 0..NAMES {
-        let ack = store.store_record(
-            0,
-            &name(i),
-            Seq::ZERO,
-            Term::new(1),
-            vec![b"e".to_vec()],
-            WriteKind::Append,
-        );
-        assert!(matches!(ack, StoreAck::Stored(_)));
+        assert!(matches!(append(&store, i), StoreAck::Stored(_)));
     }
     let cursor = AtomicU64::new(0);
 
     bencher.counter(ItemsCount::new(threads * OPS)).bench(|| {
-        let start = Arc::new(Barrier::new(threads));
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                let start = Arc::clone(&start);
-                let store = &store;
-                let cursor = &cursor;
-                scope.spawn(move || {
-                    let base = cursor.fetch_add(OPS as u64, Ordering::Relaxed) as usize;
-                    start.wait();
-                    for k in 0..OPS {
-                        black_box(store.head(0, &name((base + k) % NAMES)));
-                    }
-                });
-            }
-        });
+        contend(
+            threads,
+            || cursor.fetch_add(OPS as u64, Ordering::Relaxed) as usize,
+            |base| {
+                for k in 0..OPS {
+                    black_box(store.head(0, &name((base + k) % NAMES)));
+                }
+            },
+        );
     });
 }

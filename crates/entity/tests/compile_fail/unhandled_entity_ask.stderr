@@ -1,23 +1,23 @@
 error[E0277]: the trait bound `Switch: EntityHandler<Unhandled>` is not satisfied
-  --> tests/compile_fail/unhandled_entity_ask.rs:89:24
+  --> tests/compile_fail/unhandled_entity_ask.rs:64:24
    |
-89 |     let _ = switch.ask(Unhandled).await;
+64 |     let _ = switch.ask(Unhandled).await;
    |                    --- ^^^^^^^^^ unsatisfied trait bound
    |                    |
    |                    required by a bound introduced by this call
    |
 help: the trait `EntityHandler<Unhandled>` is not implemented for `Switch`
-  --> tests/compile_fail/unhandled_entity_ask.rs:16:1
+  --> tests/compile_fail/unhandled_entity_ask.rs:15:1
    |
-16 | struct Switch;
+15 | struct Switch;
    | ^^^^^^^^^^^^^
 help: `Switch` implements trait `EntityHandler<M>`
-  --> tests/compile_fail/unhandled_entity_ask.rs:51:1
+  --> tests/compile_fail/unhandled_entity_ask.rs:35:1
    |
-51 | impl EntityHandler<Toggle> for Switch {
+35 | impl EntityHandler<Toggle> for Switch {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `EntityHandler<Toggle>`
 ...
-72 | impl EntityHandler<IsOn> for Switch {
+49 | impl EntityHandler<IsOn> for Switch {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `EntityHandler<IsOn>`
 note: required by a bound in `EntityRef::<G>::ask`
   --> src/entity_ref.rs
@@ -29,23 +29,23 @@ note: required by a bound in `EntityRef::<G>::ask`
    |            ^^^^^^^^^^^^^^^^ required by this bound in `EntityRef::<G>::ask`
 
 error[E0277]: the trait bound `Switch: EntityHandler<Unhandled>` is not satisfied
-  --> tests/compile_fail/unhandled_entity_ask.rs:89:13
+  --> tests/compile_fail/unhandled_entity_ask.rs:64:13
    |
-89 |     let _ = switch.ask(Unhandled).await;
+64 |     let _ = switch.ask(Unhandled).await;
    |             ^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `EntityHandler<Unhandled>` is not implemented for `Switch`
-  --> tests/compile_fail/unhandled_entity_ask.rs:16:1
+  --> tests/compile_fail/unhandled_entity_ask.rs:15:1
    |
-16 | struct Switch;
+15 | struct Switch;
    | ^^^^^^^^^^^^^
 help: `Switch` implements trait `EntityHandler<M>`
-  --> tests/compile_fail/unhandled_entity_ask.rs:51:1
+  --> tests/compile_fail/unhandled_entity_ask.rs:35:1
    |
-51 | impl EntityHandler<Toggle> for Switch {
+35 | impl EntityHandler<Toggle> for Switch {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `EntityHandler<Toggle>`
 ...
-72 | impl EntityHandler<IsOn> for Switch {
+49 | impl EntityHandler<IsOn> for Switch {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `EntityHandler<IsOn>`
 note: required by a bound in `EntityRef::<G>::ask`
   --> src/entity_ref.rs
@@ -57,23 +57,23 @@ note: required by a bound in `EntityRef::<G>::ask`
    |            ^^^^^^^^^^^^^^^^ required by this bound in `EntityRef::<G>::ask`
 
 error[E0277]: the trait bound `Switch: EntityHandler<Unhandled>` is not satisfied
-  --> tests/compile_fail/unhandled_entity_ask.rs:89:35
+  --> tests/compile_fail/unhandled_entity_ask.rs:64:35
    |
-89 |     let _ = switch.ask(Unhandled).await;
+64 |     let _ = switch.ask(Unhandled).await;
    |                                   ^^^^^ unsatisfied trait bound
    |
 help: the trait `EntityHandler<Unhandled>` is not implemented for `Switch`
-  --> tests/compile_fail/unhandled_entity_ask.rs:16:1
+  --> tests/compile_fail/unhandled_entity_ask.rs:15:1
    |
-16 | struct Switch;
+15 | struct Switch;
    | ^^^^^^^^^^^^^
 help: `Switch` implements trait `EntityHandler<M>`
-  --> tests/compile_fail/unhandled_entity_ask.rs:51:1
+  --> tests/compile_fail/unhandled_entity_ask.rs:35:1
    |
-51 | impl EntityHandler<Toggle> for Switch {
+35 | impl EntityHandler<Toggle> for Switch {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `EntityHandler<Toggle>`
 ...
-72 | impl EntityHandler<IsOn> for Switch {
+49 | impl EntityHandler<IsOn> for Switch {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `EntityHandler<IsOn>`
 note: required by a bound in `EntityRef::<G>::ask`
   --> src/entity_ref.rs

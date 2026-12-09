@@ -1,35 +1,13 @@
-//! Coverage accounting for the faults the transport cannot see.
+//! Coverage of the faults the transport cannot count: hibernation, snapshot
+//! restores, and process restarts.
 //!
-//! `run_cluster_swarm_coverage` proves a sweep injected loss, duplication,
-//! delay, and blocking: those are the wire's, and `FaultStats` counts them. The
-//! two faults that matter most to a hibernating sweep are not the wire's:
-//! whether an activation actually hibernated and came back, and whether the
-//! nemesis actually killed a process. A sweep that configures a short
-//! `idle_after` but whose entities all stay resident, or one whose vocabulary
-//! includes a restart it never draws, is a green run that proves nothing.
-//!
-//! [`Exercised`] is an [`Invariant`] that never fails: it only counts, off the
-//! same event stream the real checkers read. A workload holds one, hands clones
-//! to each run through `invariants()`, and the test asserts on the totals after
-//! the sweep.
-//!
-//! A total asserted on a sweep that can narrow must hold at **any** width, because
-//! those sweeps narrow locally (`sweep_seeds` to 8, `slow_seeds` to 1) and a
-//! coverage claim that only came true on a wide run would be a claim about the
-//! run rather than the workload. Most hibernating workloads earn that by
-//! *driving* these paths rather than sampling them: they idle past `idle_after`
-//! on a fixed cadence rather than a seeded coin, and snapshot often enough that an
-//! entity has a checkpoint to return from before it first hibernates.
-//!
-//! A workload that cannot drive them has to say so, and one cannot: the disk
-//! swarm's entities must import a multi-megabyte image before they can commit
-//! anything, and under a nemesis that kills processes some seeds never give them
-//! a window, so nothing hibernates at all. Its totals are therefore an aggregate
-//! over the seed range rather than a per-seed property, so they are asserted on a
-//! sweep sized by `coverage_seeds`, which never narrows. See
-//! `disk_swarm.rs::disk_hibernation_actually_deactivates_and_restores_from_a_snapshot`.
-//! Before assuming a new workload drives these paths, check it at width 1 across
-//! the declared range rather than at the one seed a local run happens to draw.
+//! A hibernating sweep whose entities never hibernate, or whose nemesis never
+//! draws a restart, is a green run that proves nothing. [`Exercised`] is an
+//! [`Invariant`] that never fails and only counts; the test asserts on its
+//! totals after the sweep. A total asserted on a sweep that narrows locally
+//! must hold at any width, so a workload drives these paths on a fixed cadence
+//! rather than sampling them; a total that only holds over a seed range belongs
+//! on a sweep sized by `coverage_seeds`, which never narrows.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -40,7 +18,7 @@ use actor_simulation::Invariant;
 use actor_simulation::NodeRestarted;
 use entity::EntityEvent;
 
-/// What a sweep actually exercised, accumulated across its seeds.
+/// What a sweep exercised, summed across its seeds.
 #[derive(Clone, Default)]
 pub struct Exercised {
     hibernated: Arc<AtomicUsize>,
@@ -54,8 +32,7 @@ impl Exercised {
         self.hibernated.load(Ordering::Relaxed)
     }
 
-    /// Activations that came back from a snapshot rather than replaying from an
-    /// empty base (`EntityEvent::Rehydrated { from_snapshot: true, .. }`).
+    /// Activations rehydrated from a snapshot rather than an empty base.
     pub fn snapshot_restores(&self) -> usize {
         self.from_snapshot.load(Ordering::Relaxed)
     }
@@ -65,16 +42,9 @@ impl Exercised {
         self.restarted.load(Ordering::Relaxed)
     }
 
-    /// Assert this sweep really hibernated: the check every hibernating sweep
-    /// wants, stated once for the four of them.
-    ///
-    /// Deliberately *not* including [`restarted`](Self::restarted). Whether an
-    /// entity hibernates and returns is something the workload drives, so it holds
-    /// however narrow the run; whether the nemesis ever *draws* a restart is a
-    /// property of the seed range, which at `slow_seeds`' single local seed is a
-    /// coin it loses about two runs in five. That claim belongs on a sweep sized
-    /// by `coverage_seeds`, which never narrows; see
-    /// `entity_swarm.rs::the_nemesis_actually_restarts_a_node`.
+    /// Assert the sweep hibernated and restored from a snapshot. Not
+    /// [`restarted`](Self::restarted): whether the nemesis draws a restart
+    /// depends on the seed range, so that claim needs a `coverage_seeds` sweep.
     pub fn assert_hibernated(&self) {
         assert!(
             self.hibernated() > 0,

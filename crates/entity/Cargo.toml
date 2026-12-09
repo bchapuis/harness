@@ -42,11 +42,6 @@ tokio = { workspace = true }
 trybuild.workspace = true
 tempfile.workspace = true
 divan.workspace = true
-# Bench-only, and deliberately not a dependency: `benches/compress.rs` measures what
-# compressing the replication path would buy, which is a question about this
-# deployment's payloads rather than about the algorithm. Nothing compresses yet; the
-# bench's header records what turning it on would take.
-lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "frame"] }
 
 [[bench]]
 name = "store"
@@ -62,10 +57,6 @@ harness = false
 
 [[bench]]
 name = "contention"
-harness = false
-
-[[bench]]
-name = "compress"
 harness = false
 
 [features]

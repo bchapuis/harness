@@ -1,17 +1,12 @@
-//! Cross-node entities on the clustered `Quorum` journal (per-entity quorum append),
-//! under deterministic simulation (entity §10).
-//!
-//! These exercise the cluster-only invariants the single-node tier cannot reach:
-//! an entity hosted on a 3-node cluster activates on its shard's Raft leader and is
-//! callable from *any* node with the same reply it would give locally (**E13**),
-//! committed state survives a shard-leader crash (**E14**, **E12**), a call that
-//! races a leadership change is absorbed by the bounded redirect (§5.4), and a
-//! shard that loses its quorum pauses writes as `Unavailable` rather than forking
-//! (**E11**, CP). The agent runtime mirrors `tests/raft_journal.rs`; the entity is the
-//! crate-root example's `Account`, hosted on the clustered `SimNode`.
+//! Entities on the clustered `Quorum` tier, under deterministic simulation
+//! (entity §10): routing from any node and from a non-hosting client (E13),
+//! failover (E14), rebalancing and the bounded shard set (E7), the control plane
+//! off the data path (E8, E9), and quorum loss contained to its shard (E11).
 
 mod support;
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -25,15 +20,11 @@ use actor_core::Manifest;
 use actor_core::Message;
 use actor_core::NodeId;
 use actor_core::Spawner;
-use actor_simulation::Counter;
-use actor_simulation::CounterOp;
-use actor_simulation::CounterRet;
 use actor_simulation::History;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
 use actor_simulation::check_linearizable;
-use actor_simulation::raft_config;
 use actor_simulation::scenario_sweep;
 use actor_simulation::sweep_seeds;
 use actor_simulation::swim_config;
@@ -44,1265 +35,612 @@ use entity::EntityCtx;
 use entity::EntityError;
 use entity::EntityExt;
 use entity::EntityHandler;
+use entity::Seq;
 use entity::cluster::EntityNode;
+use entity::cluster::shard_for;
 use serde::Deserialize;
 use serde::Serialize;
+use support::Add;
+use support::CounterEvent;
+use support::NodeCounter;
+use support::ReadCount;
+use support::account::Account;
+use support::account::Deposit;
+use support::account::Ledger;
+use support::account::Overdraft;
+use support::account::ReadBalance;
+use support::account::Withdraw;
+use support::cluster::A;
+use support::cluster::B;
+use support::cluster::C;
+use support::cluster::D;
+use support::cluster::E;
+use support::cluster::ask;
+use support::cluster::cluster;
+use support::cluster::leader_and_rest;
+use support::cluster::leader_net;
+use support::cluster::secs;
+use support::counter_client;
 use support::drive;
 
-const A: NodeId = NodeId::new(1);
-const B: NodeId = NodeId::new(2);
-const C: NodeId = NodeId::new(3);
-const D: NodeId = NodeId::new(4);
-const E: NodeId = NodeId::new(5);
-
-// --- The crate-root example's account entity, on the clustered system ---------
-
-#[derive(Default)]
-struct Account;
-
-#[derive(Default, Serialize, Deserialize)]
-struct Balance {
-    cents: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-enum Ledger {
-    Deposited(u64),
-    Withdrew(u64),
-}
-
-/// An application error: lives inside `M::Reply`, never in `EntityError` (§4.2).
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Overdraft;
-
-impl Entity for Account {
-    type System = SimNode;
-    type State = Balance;
-    type Event = Ledger;
-    type Facets = ();
-    const ENTITY_TYPE: &'static str = "bank.Account";
-
-    fn apply(state: &mut Balance, event: &Ledger) {
-        match event {
-            Ledger::Deposited(n) => state.cents += *n as i64,
-            Ledger::Withdrew(n) => state.cents -= *n as i64,
-        }
-    }
-
-    fn register(r: &mut entity::EntityRegistry<Self>) {
-        r.accept::<Deposit>();
-        r.accept::<Withdraw>();
-        r.accept::<ReadBalance>();
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Deposit {
-    cents: u64,
-}
-impl Message for Deposit {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("bank.Deposit");
-}
-
-impl EntityHandler<Deposit> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        msg: Deposit,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (
-            vec![Ledger::Deposited(msg.cents)],
-            state.cents + msg.cents as i64,
-        )
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Withdraw {
-    cents: u64,
-}
-impl Message for Withdraw {
-    type Reply = Result<i64, Overdraft>;
-    const MANIFEST: Manifest = Manifest::new("bank.Withdraw");
-}
-
-impl EntityHandler<Withdraw> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        msg: Withdraw,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, Result<i64, Overdraft>) {
-        if (state.cents as u64) < msg.cents {
-            return (vec![], Err(Overdraft));
-        }
-        (
-            vec![Ledger::Withdrew(msg.cents)],
-            Ok(state.cents - msg.cents as i64),
-        )
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ReadBalance;
-impl Message for ReadBalance {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("bank.ReadBalance");
-}
-
-impl EntityHandler<ReadBalance> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        _msg: ReadBalance,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (vec![], state.cents)
-    }
-}
-
-// --- Harness (mirrors tests/raft_journal.rs) ----------------------------------
-
-fn leader_net(sim: &Simulation) -> SimNetwork {
-    // The simulator applies a fixed minimum delivery latency by default, so virtual
-    // time always advances and a failover's simultaneous multi-group re-election
-    // under concurrent load does not starve convergence; no per-test workaround.
-    SimNetwork::new(sim).with_leader(
-        swim_config(),
-        raft_config(vec![A, B, C]),
-        DowningPolicy::Conservative,
-    )
-}
-
-/// The cluster's entity config: two shards (so names distribute across Raft
-/// groups), no hibernation during a test, frequent snapshots.
+/// Two shards, so names spread over two Raft groups; no hibernation.
 fn config() -> EntityConfig {
     EntityConfig {
         shards: 2,
-        idle_after: Duration::from_secs(60),
+        idle_after: secs(60),
         snapshot_every: 8,
         ..EntityConfig::default()
     }
 }
 
-/// Bring up a 3-node leader cluster and host `Account` on every node, so each
-/// creates the shards' Raft groups and registers its gateway (§5.3). Returns the
-/// network (for fault injection), the systems, and an `Entities` handle per node.
-fn cluster(sim: &Simulation) -> (SimNetwork, Vec<SimNode>, Vec<Entities<Account>>) {
-    let net = leader_net(sim);
-    let systems = vec![net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|system| system.entities::<Account>(config()))
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
-    (net, systems, hosts)
-}
-
-/// The index of a node that does **not** lead `key`'s shard: a node that must
-/// route the call to the leader.
-fn non_leader_of(systems: &[SimNode], hosts: &[Entities<Account>], key: &str) -> usize {
-    let leader = hosts[0].leader(key).expect("the shard elected a leader");
-    systems
-        .iter()
-        .position(|s| s.node() != leader)
-        .expect("some node is not the leader")
-}
-
-#[test]
-fn entity_is_callable_from_a_non_leader_node() {
-    // E13: a call from a node that does not lead the entity's shard routes to the
-    // leader and returns the same reply a local call would; durable on commit.
-    let sim = Simulation::new(1);
-    let (_net, systems, hosts) = cluster(&sim);
-    let key = "account/42";
-    let caller = non_leader_of(&systems, &hosts, key);
-    let entities = hosts[caller].clone();
-
-    let (deposit, withdraw, overdraft, balance) = drive(&sim, Duration::from_secs(8), async move {
-        let acct = entities.entity(key);
-        let deposit = acct.ask(Deposit { cents: 1000 }).await;
-        let withdraw = acct.ask(Withdraw { cents: 500 }).await;
-        // An overdraw commits nothing (§7): the reply is an application error.
-        let overdraft = acct.ask(Withdraw { cents: 9999 }).await;
-        let balance = acct.ask(ReadBalance).await;
-        (deposit, withdraw, overdraft, balance)
-    });
-
-    assert_eq!(
-        deposit,
-        Ok(1000),
-        "deposit committed and the reply is post-state"
-    );
-    assert_eq!(withdraw, Ok(Ok(500)), "withdraw committed durably");
-    assert_eq!(
-        overdraft,
-        Ok(Err(Overdraft)),
-        "overdraw is an application error, not an EntityError"
-    );
-    assert_eq!(balance, Ok(500), "the overdraw left the balance unchanged");
-}
-
-#[test]
-fn committed_state_survives_shard_leader_failover() {
-    // E14/E12: commit, crash the entity's shard leader, let a survivor take over;
-    // the next call re-activates the entity on the new leader from the Raft log,
-    // with no acknowledged write lost.
-    let sim = Simulation::new(2);
-    let (net, systems, hosts) = cluster(&sim);
-    let key = "account/7";
-    let leader = hosts[0].leader(key).expect("the shard elected a leader");
-    let caller = systems
-        .iter()
-        .position(|s| s.node() != leader)
-        .expect("a non-leader caller survives the crash");
-
-    // Commit a deposit through the original leader.
-    let committed = {
-        let entities = hosts[caller].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            entities.entity(key).ask(Deposit { cents: 250 }).await
-        })
-    };
-    assert_eq!(committed, Ok(250));
-
-    // Crash the shard leader; the surviving quorum re-elects.
-    net.crash(leader);
-    sim.run_for(Duration::from_secs(6));
-
-    // A read re-activates the entity on the new leader and sees the durable balance.
-    let balance = {
-        let entities = hosts[caller].clone();
-        drive(&sim, Duration::from_secs(10), async move {
-            entities
-                .entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(9))
-                .await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(250),
-        "committed state survived the leader crash (E14)"
-    );
-}
-
-#[test]
-fn a_gateway_read_on_a_fresh_leader_serves_the_committed_journal() {
-    // §7: after a failover, the new leader's local store may be missing
-    // committed records (it was not necessarily in every write quorum) and may
-    // hold undecided ones. The non-activating read must recover its committed-head
-    // floor first (the storage §6 read-repair, which backfills the store), then return
-    // exactly the committed sequence: nothing omitted, nothing invented, and no
-    // activation triggered to get it.
-    let sim = Simulation::new(5);
-    let (net, systems, hosts) = cluster(&sim);
-    let key = "account/9";
-    let leader = hosts[0].leader(key).expect("the shard elected a leader");
-    let caller = systems
-        .iter()
-        .position(|s| s.node() != leader)
-        .expect("a non-leader caller survives the crash");
-
-    // Commit three deposits through the original leader.
-    for cents in [1u64, 2, 3] {
-        let entities = hosts[caller].clone();
-        let committed = drive(&sim, Duration::from_secs(8), async move {
-            entities.entity(key).ask(Deposit { cents }).await
-        });
-        assert!(
-            committed.is_ok(),
-            "deposit of {cents} commits: {committed:?}"
-        );
-    }
-
-    // Crash the leader; the surviving quorum re-elects.
-    net.crash(leader);
-    sim.run_for(Duration::from_secs(6));
-
-    // Tail the journal from a survivor with no activating command in between:
-    // the fresh leader's gateway warms the floor and serves the exact history.
-    let events = {
-        let entities = hosts[caller].clone();
-        drive(&sim, Duration::from_secs(30), async move {
-            loop {
-                // Transient failures (still electing, the floor recovery
-                // outliving one read deadline) and a stale-empty page are
-                // retried; every await advances virtual time.
-                match entities.entity(key).events(entity::Seq::ZERO, 16).await {
-                    Ok(history) if !history.events.is_empty() => return history.events,
-                    _ => {}
-                }
-            }
-        })
-    };
-    assert_eq!(
-        events
-            .iter()
-            .map(|(seq, event)| match event {
-                Ledger::Deposited(n) => (seq.value(), *n),
-                Ledger::Withdrew(n) => panic!("no withdrawal was committed: {n}"),
-            })
-            .collect::<Vec<_>>(),
-        vec![(1, 1), (2, 2), (3, 3)],
-        "the committed sequence reads back whole from the fresh leader",
-    );
-}
-
-#[test]
-fn a_graceful_handoff_moves_shard_leadership_without_an_election_timeout() {
-    // storage §6.3: a departing node hands its shards to caught-up replicas instead of
-    // stopping and letting each shard wait out a leader-election timeout. Without
-    // the handoff, every rolling restart of a node leading N shards costs N
-    // simultaneous failovers, each followed by the rehydration of every entity on
-    // that shard.
-    let sim = Simulation::new(11);
-    // Hosted through one `EntityNode` per node rather than `cluster`'s
-    // `system.entities`: the handoff covers the types a node hosted, and a type
-    // hosted straight off the system belongs to no node that is kept.
-    let net = leader_net(&sim);
-    let systems = [net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let nodes: Vec<EntityNode<SimNode>> = systems.iter().map(|s| s.entity_node()).collect();
-    let hosts: Vec<Entities<Account>> = nodes
-        .iter()
-        .map(|node| node.entities::<Account>(config()))
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
-    let key = "account/handoff";
-
-    // Commit through the shard's leader so the followers' match indexes are real:
-    // a handoff is only offered to a replica that has the leader's last entry.
-    let committed = {
-        let entities = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            entities.entity(key).ask(Deposit { cents: 640 }).await
-        })
-    };
-    assert_eq!(committed, Ok(640));
-
-    let before = hosts[0].leader(key).expect("the shard elected a leader");
-    // The leader's own node: `leader(key)` is a routing observation any replica
-    // answers, so it does not identify the local node.
-    let departing = systems
-        .iter()
-        .position(|s| s.node() == before)
-        .map(|i| nodes[i].clone())
-        .expect("the shard leader is one of ours");
-
-    // Hand off, then advance far LESS than an election timeout: any leadership
-    // change observed after this can only have come from the handoff.
-    let outstanding = drive(&sim, Duration::from_secs(3), async move {
-        departing.hand_off_leadership().await
-    });
-    assert_eq!(
-        outstanding, 0,
-        "every led shard found a caught-up successor"
-    );
-
-    let after = hosts
-        .iter()
-        .find_map(|g| g.leader(key))
-        .expect("the shard still has a leader");
-    assert_ne!(
-        after, before,
-        "leadership moved off the departing node ({before} -> {after})"
-    );
-
-    // The handoff lost nothing: the new leader serves the committed balance.
-    let balance = {
-        let entities = hosts[0].clone();
-        drive(&sim, Duration::from_secs(10), async move {
-            entities
-                .entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(9))
-                .await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(640),
-        "the handed-off shard kept its committed state (E14)"
-    );
-}
-
-#[test]
-fn a_call_during_failover_is_absorbed_by_the_redirect() {
-    // §5.4: a call issued right after the leader crashes (with no settling time)
-    // is held by the gateway's bounded redirect until the new leader is elected
-    // and discovered, then succeeds. A remote call stays observably identical to a
-    // local one across failover (E13), never surfacing NotLeader.
-    let sim = Simulation::new(3);
-    let (net, systems, hosts) = cluster(&sim);
-    let key = "account/13";
-    let leader = hosts[0].leader(key).expect("the shard elected a leader");
-    // The two survivors of the crash. Write through one, then read through the
-    // *other*: its cache is cold, so the read resolves through the gateway and
-    // exercises the bounded redirect (a cached host on the just-crashed leader
-    // would instead time out, which a write must not auto-retry; §6, §1.1).
-    let survivors: Vec<usize> = systems
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.node() != leader)
-        .map(|(i, _)| i)
-        .collect();
-    let (writer, reader) = (survivors[0], survivors[1]);
-
-    let committed = {
-        let entities = hosts[writer].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            entities.entity(key).ask(Deposit { cents: 400 }).await
-        })
-    };
-    assert_eq!(committed, Ok(400));
-
-    // Crash the leader and immediately issue the read on a cold-cache node; the
-    // gateway redirect waits out the election rather than failing fast.
-    net.crash(leader);
-    let balance = {
-        let entities = hosts[reader].clone();
-        drive(&sim, Duration::from_secs(12), async move {
-            entities
-                .entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(11))
-                .await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(400),
-        "the call during failover was absorbed and succeeded"
-    );
-}
-
-#[test]
-fn the_shard_map_is_consensus_agreed_across_nodes() {
-    // storage §7: the allocation is decided once by the per-type map group and committed,
-    // so every node reports the *identical* replica set for each entity; the
-    // agreement a per-node derived snapshot cannot guarantee under staggered
-    // observation.
-    let sim = Simulation::new(8);
-    let (_net, _systems, hosts) = cluster(&sim);
-    for key in [
-        "account/1",
-        "account/42",
-        "account/13",
-        "account/99",
-        "account/replicated",
-    ] {
-        let sets: Vec<Vec<NodeId>> = hosts.iter().map(|g| g.replicas(key)).collect();
-        let first = &sets[0];
-        assert!(
-            !first.is_empty(),
-            "the shard for {key} has a committed allocation"
-        );
-        assert!(
-            sets.iter().all(|s| s == first),
-            "every node agrees on {key}'s replica set (got {sets:?})",
-        );
-    }
-}
-
-/// Promote `node` (already joined to `net`) into the control quorum via the
-/// current control leader, so it enters `cluster_voters()` and the allocator
-/// rebalances onto it. Returns once the change is committed.
+/// Admit `node` to the control quorum through its leader, so the allocator
+/// places shards on it.
 fn add_control_voter(sim: &Simulation, systems: &[SimNode], node: NodeId) {
     let leader = systems
         .iter()
         .find(|s| s.leader() == Some(s.node()))
         .cloned()
         .expect("a control leader");
-    let ok = drive(sim, Duration::from_secs(15), async move {
+    let ok = drive(sim, secs(15), async move {
         leader.admit(node).await && leader.add_voter(node).await
     });
-    assert!(
-        ok,
-        "node {node:?} is admitted and added to the control quorum"
+    assert!(ok, "{node:?} joined the control quorum");
+}
+
+/// Join D and E, admit them to the control quorum, and host `Account` on both.
+fn grow(sim: &Simulation, net: &SimNetwork, founders: &[SimNode]) -> [Entities<Account>; 2] {
+    let (d, e) = (net.join(D), net.join(E));
+    add_control_voter(sim, founders, D);
+    add_control_voter(sim, founders, E);
+    [d.entities(config()), e.entities(config())]
+}
+
+/// Crash `node` 400 ms in, with the clients' traffic in flight.
+fn crash_mid_traffic(sim: &Simulation, net: &SimNetwork, systems: &[SimNode], node: NodeId) {
+    let (net, clock) = (net.clone(), systems[0].clock().clone());
+    sim.spawner().launch(Box::pin(async move {
+        clock.sleep(Duration::from_millis(400)).await;
+        net.crash(node);
+    }));
+}
+
+#[test]
+fn entity_is_callable_from_a_non_leader_node() {
+    // E13: the call routes to the shard leader and replies as a local call would.
+    let sim = Simulation::new(1);
+    let (_net, systems, hosts) = cluster::<Account>(&sim, config());
+    let key = "account/42";
+    let (_, rest) = leader_and_rest(&systems, &hosts, key);
+    let acct = hosts[rest[0]].entity(key);
+
+    let replies = drive(&sim, secs(8), async move {
+        (
+            acct.ask(Deposit { cents: 1000 }).await,
+            acct.ask(Withdraw { cents: 500 }).await,
+            acct.ask(Withdraw { cents: 9999 }).await,
+            acct.ask(ReadBalance).await,
+        )
+    });
+    // The overdraw is an application error and commits nothing (§7).
+    assert_eq!(
+        replies,
+        (Ok(1000), Ok(Ok(500)), Ok(Err(Overdraft)), Ok(500))
     );
 }
 
 #[test]
-fn a_compacted_shard_brings_a_new_replica_up_via_snapshot() {
-    // storage §9 log compaction: sustained writes to an entity push its shard's Raft log past
-    // the compaction threshold, so each replica discards the committed prefix
-    // against a projection snapshot. When the cluster then grows and the shard
-    // rebalances onto a *new* node, that node cannot replay the (compacted) history:
-    // the shard leader catches it up with an InstallSnapshot. The new replica must
-    // still serve the entity's exact committed balance (no lost or doubled writes).
-    let sim = Simulation::new(13);
-    let net = leader_net(&sim);
-    let founders = vec![net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2));
-    let hosts: Vec<Entities<Account>> = founders
-        .iter()
-        .map(|s| s.entities::<Account>(config()))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
+fn a_non_hosting_client_routes_to_a_cluster_entity() {
+    // §5.3, §5.4: a member that hosts nothing and is no Raft voter finds a host's
+    // gateway through the receptionist and routes to the shard leader.
+    let sim = Simulation::new(1);
+    let (net, _systems, _hosts) = cluster::<NodeCounter>(&sim, config());
+    let client = net.join(NodeId::new(99));
+    let mut entities = None;
+    for _ in 0..20 {
+        entities = client.entities_client::<NodeCounter>(NodeCounter::ENTITY_TYPE);
+        if entities.is_some() {
+            break;
+        }
+        sim.run_for(Duration::from_millis(500));
+    }
+    let counter = entities
+        .expect("the client discovered a host gateway")
+        .entity("counter/1");
 
-    // Many deposits on one entity: well past the shard's compaction threshold
-    // (each deposit is one committed record), so the replicas compact their logs.
-    let key = "account/42";
-    const DEPOSITS: usize = 90;
-    let total = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(40), async move {
-            let acct = g.entity(key);
-            for _ in 0..DEPOSITS {
-                acct.ask(Deposit { cents: 1 }).await?;
-            }
-            acct.ask(ReadBalance).await
-        })
-    };
-    assert_eq!(
-        total,
-        Ok(DEPOSITS as i64),
-        "all deposits committed before growth"
+    let (added, read, tailed) = drive(&sim, secs(8), async move {
+        (
+            counter.ask(Add(7)).await,
+            counter.ask(ReadCount).await,
+            counter.events(Seq::ZERO, 16).await,
+        )
+    });
+    assert_eq!((added, read), (Ok(7), Ok(7)));
+    let tailed = tailed.expect("the event read routed to the leader's gateway");
+    assert!(
+        matches!(tailed.events.as_slice(), [(_, CounterEvent::Added(7))]),
+        "the non-activating read (§7) returns the committed event",
     );
+}
 
-    // Grow the cluster so the shard rebalances onto fresh nodes.
-    let d = net.join(D);
-    let e = net.join(E);
-    add_control_voter(&sim, &founders, D);
-    add_control_voter(&sim, &founders, E);
-    let gd = d.entities::<Account>(config());
-    let _ge = e.entities::<Account>(config());
-    sim.run_for(Duration::from_secs(12)); // rebalance + InstallSnapshot catch-up
+#[test]
+fn ask_timeout_is_bounded_by_its_deadline_even_while_the_shard_cannot_elect() {
+    // One voter of three never elects anything. The deadline bounds the whole
+    // call, resolution and ask together, not a window per redirect.
+    let sim = Simulation::new(3);
+    let net = leader_net(&sim);
+    let a = net.join(A);
+    sim.run_for(secs(1));
+    let counter = a.entities::<NodeCounter>(config()).entity("counter/1");
+    sim.run_for(secs(1));
 
-    // The entity's shard rebalanced onto at least one new node, which had to be
-    // brought up to date from the snapshot (the prefix was already compacted away).
+    let (result, elapsed) = drive(&sim, secs(30), async move {
+        let start = a.now();
+        let result = counter
+            .ask_timeout(Add(1), Duration::from_millis(300))
+            .await;
+        (result, a.now().duration_since(start))
+    });
+    assert!(result.is_err(), "no leader can exist");
+    assert!(
+        (Duration::from_millis(250)..=Duration::from_millis(400)).contains(&elapsed),
+        "the redirect loop waits out the 300 ms deadline and no more: {elapsed:?}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "leader-based consensus")]
+fn hosting_entities_without_consensus_panics_at_construction() {
+    // Only `MembershipMode::Leader` builds the Raft engine shards elect through.
+    // Without it every call would loop on NotLeader, so hosting refuses outright.
+    let sim = Simulation::new(1);
+    let _ = SimNetwork::new(&sim).join(A).entities::<Account>(config());
+}
+
+#[test]
+fn a_call_during_failover_is_absorbed_by_the_redirect() {
+    // §5.4, E13, E14: a read issued as the shard leader crashes, from a node whose
+    // cache is cold, waits out the election in the bounded redirect rather than
+    // surfacing NotLeader; the writer, whose cache named the crashed leader,
+    // reads the committed balance too.
+    let sim = Simulation::new(3);
+    let (net, systems, hosts) = cluster::<Account>(&sim, config());
+    let key = "account/13";
+    let (leader, rest) = leader_and_rest(&systems, &hosts, key);
+    let (writer, reader) = (&hosts[rest[0]], &hosts[rest[1]]);
+    let deposit = ask(writer, key, Deposit { cents: 400 }, secs(5));
+    assert_eq!(drive(&sim, secs(8), deposit), Ok(400));
+
+    net.crash(systems[leader].node());
+    let cold = drive(&sim, secs(12), ask(reader, key, ReadBalance, secs(11)));
+    assert_eq!(cold, Ok(400), "the call during failover succeeded");
+    let warm = drive(&sim, secs(10), ask(writer, key, ReadBalance, secs(9)));
+    assert_eq!(warm, Ok(400), "committed state survived the leader crash");
+}
+
+#[test]
+fn a_gateway_read_on_a_fresh_leader_serves_the_committed_journal() {
+    // §7: a fresh leader's store may miss committed records and hold undecided
+    // ones, so the non-activating read first recovers its floor (storage §6),
+    // then returns exactly the committed sequence, activating nothing.
+    let sim = Simulation::new(5);
+    let (net, systems, hosts) = cluster::<Account>(&sim, config());
+    let key = "account/9";
+    let (leader, rest) = leader_and_rest(&systems, &hosts, key);
+    let caller = hosts[rest[0]].clone();
+    for cents in [1, 2, 3] {
+        let committed = drive(&sim, secs(8), ask(&caller, key, Deposit { cents }, secs(5)));
+        assert!(committed.is_ok(), "deposit of {cents}: {committed:?}");
+    }
+    net.crash(systems[leader].node());
+    sim.run_for(secs(6));
+
+    let events = drive(&sim, secs(30), async move {
+        loop {
+            // Retried while the shard elects or the floor recovery outlives a read.
+            if let Ok(history) = caller.entity(key).events(Seq::ZERO, 16).await
+                && !history.events.is_empty()
+            {
+                return history.events;
+            }
+        }
+    });
+    let deposits: Vec<(u64, u64)> = events
+        .iter()
+        .map(|(seq, event)| match event {
+            Ledger::Deposited(n) => (seq.value(), *n),
+            Ledger::Withdrew(n) => panic!("no withdrawal was committed: {n}"),
+        })
+        .collect();
+    assert_eq!(deposits, vec![(1, 1), (2, 2), (3, 3)]);
+}
+
+#[test]
+fn a_graceful_handoff_moves_shard_leadership_without_an_election_timeout() {
+    // storage §6.3: a departing node hands its shards to caught-up replicas, so a
+    // rolling restart waits out no election timeouts. Hosted through an
+    // `EntityNode` per node, since the handoff covers the types a node hosts.
+    let sim = Simulation::new(11);
+    let net = leader_net(&sim);
+    let systems = [net.join(A), net.join(B), net.join(C)];
+    sim.run_for(secs(2));
+    let nodes: Vec<EntityNode<SimNode>> = systems.iter().map(|s| s.entity_node()).collect();
+    let hosts: Vec<Entities<Account>> = nodes.iter().map(|n| n.entities(config())).collect();
+    sim.run_for(secs(3));
+    let key = "account/handoff";
+    // A handoff goes only to a replica that holds the leader's last entry.
+    let deposit = ask(&hosts[0], key, Deposit { cents: 640 }, secs(5));
+    assert_eq!(drive(&sim, secs(8), deposit), Ok(640));
+
+    let (leader, _) = leader_and_rest(&systems, &hosts, key);
+    let before = systems[leader].node();
+    let departing = nodes[leader].clone();
+    // Far less than an election timeout, so only the handoff can move leadership.
+    let outstanding = drive(&sim, secs(3), async move {
+        departing.hand_off_leadership().await
+    });
+    assert_eq!(outstanding, 0, "every led shard found a successor");
+    let after = hosts.iter().find_map(|g| g.leader(key)).expect("a leader");
+    assert_ne!(after, before, "leadership left the departing node");
+
+    let balance = drive(&sim, secs(10), ask(&hosts[0], key, ReadBalance, secs(9)));
+    assert_eq!(balance, Ok(640), "the handoff lost nothing (E14)");
+}
+
+#[test]
+fn growing_the_cluster_rebalances_a_compacted_shard_by_snapshot() {
+    // storage §7, §8, §9: ninety deposits compact the shard's Raft log. When two
+    // nodes join, the allocator moves the shard onto them in place, and since the
+    // prefix is gone the leader catches a new replica up by InstallSnapshot. The
+    // new node agrees on the allocation, reads the exact balance, and writes (E14).
+    let sim = Simulation::new(13);
+    let (net, systems, hosts) = cluster::<Account>(&sim, config());
+    let key = "account/42";
+    let acct = hosts[0].entity(key);
+    let total = drive(&sim, secs(40), async move {
+        for _ in 0..90 {
+            acct.ask(Deposit { cents: 1 }).await?;
+        }
+        acct.ask(ReadBalance).await
+    });
+    assert_eq!(total, Ok(90));
+
+    let [gd, _ge] = grow(&sim, &net, &systems);
+    sim.run_for(secs(12));
     let replicas = hosts[0].replicas(key);
     assert!(
         replicas.contains(&D) || replicas.contains(&E),
-        "the entity's shard rebalanced onto a new node (got {replicas:?})",
+        "the shard rebalanced onto a new node: {replicas:?}",
     );
+    assert_eq!(gd.replicas(key), replicas, "the new node agrees");
 
-    // A read through the new node returns the exact committed balance: compaction
-    // preserved state and the snapshot install reconstructed the projection.
-    let balance = {
-        let gd = gd.clone();
-        drive(&sim, Duration::from_secs(12), async move {
-            gd.entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(11))
-                .await
-        })
-    };
+    let balance = drive(&sim, secs(12), ask(&gd, key, ReadBalance, secs(11)));
     assert_eq!(
         balance,
-        Ok(DEPOSITS as i64),
-        "the new replica serves the committed balance via snapshot"
+        Ok(90),
+        "the new replica serves the compacted state"
     );
-}
-
-#[test]
-fn growing_the_cluster_rebalances_shards_onto_new_nodes() {
-    // storage §7/§8 rebalancing (grow): a node that joins *after* the map formed is no
-    // longer route-only; the allocator recomputes each shard's replica set by
-    // rendezvous over the now-larger `cluster_voters()` and re-proposes `Assign`,
-    // and the reconcile loop drives each shard group's Raft membership in place onto
-    // the new replicas. An entity committed before the growth keeps its value: the
-    // shard reconfigures, it does not restart.
-    let sim = Simulation::new(9);
-    let net = leader_net(&sim);
-    let founders = vec![net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let hosts: Vec<Entities<Account>> = founders
-        .iter()
-        .map(|s| s.entities::<Account>(config()))
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // map group + shards
-
-    // Commit a deposit; with three founders each shard's replica set is all three.
-    let key = "account/42";
-    let committed = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key).ask(Deposit { cents: 300 }).await
-        })
-    };
-    assert_eq!(committed, Ok(300));
-    let founding = hosts[0].replicas(key);
-    assert_eq!(
-        founding.len(),
-        3,
-        "the founding shard has the configured three replicas"
+    let deposit = drive(
+        &sim,
+        secs(12),
+        ask(&gd, key, Deposit { cents: 10 }, secs(11)),
     );
-
-    // Two nodes join, enter the control quorum, and host the type.
-    let d = net.join(D);
-    let e = net.join(E);
-    add_control_voter(&sim, &founders, D);
-    add_control_voter(&sim, &founders, E);
-    let gd = d.entities::<Account>(config());
-    let _ge = e.entities::<Account>(config());
-    sim.run_for(Duration::from_secs(10)); // allocator re-proposes; shard groups reconfigure
-
-    // The allocation now spans five nodes, so some shard rebalanced onto D or E.
-    let all_replicas: Vec<NodeId> = ["account/42", "account/7", "account/13", "account/99"]
-        .iter()
-        .flat_map(|k| hosts[0].replicas(*k))
-        .collect();
-    assert!(
-        all_replicas.contains(&D) || all_replicas.contains(&E),
-        "growing the cluster rebalanced at least one shard onto a new node (got {all_replicas:?})",
-    );
-    // Every node still agrees on the (new) allocation.
-    let from_new = gd.replicas(key);
-    assert_eq!(
-        from_new,
-        hosts[0].replicas(key),
-        "the new node agrees on the rebalanced allocation"
-    );
-
-    // The entity committed before the growth survived the in-place reconfiguration:
-    // a read on the new node sees the durable balance, and a further write commits.
-    let balance = {
-        let gd = gd.clone();
-        drive(&sim, Duration::from_secs(12), async move {
-            let acct = gd.entity(key);
-            acct.ask_timeout(Deposit { cents: 200 }, Duration::from_secs(11))
-                .await?;
-            acct.ask_timeout(ReadBalance, Duration::from_secs(11)).await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(500),
-        "no committed write was lost across the rebalance (E14)"
-    );
+    assert_eq!(deposit, Ok(100), "and accepts writes");
 }
 
 #[test]
 fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
-    // storage §7/§8 rebalancing (shrink): when a node leaves the control quorum, the
-    // allocator recomputes each shard over the smaller `cluster_voters()` and
-    // re-proposes, and the reconcile loop reconfigures the affected shard groups
-    // onto survivors. An entity on a shard that the removed node replicated keeps its
-    // committed value: the shard's surviving quorum carries it (E14).
+    // storage §7, §8: when a node leaves the control quorum, the allocator moves
+    // its shards onto survivors at the same replication factor, and the shard's
+    // surviving quorum carries the committed value (E14).
     let sim = Simulation::new(11);
     let net = leader_net(&sim);
-    let founders = vec![
-        net.join(A),
-        net.join(B),
-        net.join(C),
-        net.join(D),
-        net.join(E),
-    ];
-    sim.run_for(Duration::from_secs(2));
-    let hosts: Vec<Entities<Account>> = founders
-        .iter()
-        .map(|s| s.entities::<Account>(config()))
-        .collect();
-    // Five founders, but their RaftConfig seeds only {A,B,C} as control voters;
-    // promote D and E so the allocator can place shards across all five.
+    let founders: Vec<SimNode> = [A, B, C, D, E].iter().map(|&n| net.join(n)).collect();
+    sim.run_for(secs(2));
+    let hosts: Vec<Entities<Account>> = founders.iter().map(|s| s.entities(config())).collect();
+    // The control quorum starts as A, B, C; D and E must join it to hold shards.
     add_control_voter(&sim, &founders, D);
     add_control_voter(&sim, &founders, E);
-    sim.run_for(Duration::from_secs(8)); // allocator spreads shards across five nodes
+    sim.run_for(secs(8));
 
-    // Pick a key whose shard has more than the bare 1-survivor, and a replica of it
-    // to remove (prefer a non-leader so the leader stays put for a clean assertion).
     let key = "account/42";
-    let committed = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key).ask(Deposit { cents: 700 }).await
-        })
-    };
-    assert_eq!(committed, Ok(700));
+    let deposit = ask(&hosts[0], key, Deposit { cents: 700 }, secs(5));
+    assert_eq!(drive(&sim, secs(8), deposit), Ok(700));
     let before = hosts[0].replicas(key);
-    // Read the shard leader from a node that *replicates* the shard: `leader` is a
-    // node-local routing observation (it reads the shard's Raft group, which only
-    // its replicas host), so on this five-node cluster a non-replica (often
-    // `hosts[0]`) sees `None` even though the shard is led. The replicas agree, so
-    // any of them answers.
-    let shard_leader = hosts
-        .iter()
-        .find_map(|g| g.leader(key))
-        .expect("the shard elected a leader");
+    // Only a replica hosts the shard's Raft group, so ask every node.
+    let shard_leader = hosts.iter().find_map(|g| g.leader(key)).expect("a leader");
     let victim = *before
         .iter()
         .find(|n| **n != shard_leader)
-        .expect("the shard has a non-leader replica to remove");
+        .expect("a non-leader replica");
 
-    // Remove the victim from the control quorum, on the current control leader.
-    let leader = founders
+    let control = founders
         .iter()
         .find(|s| s.leader() == Some(s.node()))
         .cloned()
         .expect("a control leader");
-    let removed = drive(&sim, Duration::from_secs(15), async move {
-        leader.remove_voter(victim).await
-    });
+    let removed = drive(
+        &sim,
+        secs(15),
+        async move { control.remove_voter(victim).await },
+    );
     assert!(removed, "the victim left the control quorum");
-    sim.run_for(Duration::from_secs(10)); // allocator re-proposes; shard reconfigures
+    sim.run_for(secs(10));
 
     let after = hosts[0].replicas(key);
     assert!(
         !after.contains(&victim),
-        "the removed node no longer replicates the shard (got {after:?})"
+        "the victim left the shard: {after:?}"
     );
     assert_eq!(
         after.len(),
         before.len(),
-        "the shard kept its replication factor on survivors"
+        "the shard kept its replication factor"
     );
-
-    // The committed value survived the reconfiguration onto survivors.
-    let balance = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(12), async move {
-            g.entity(key)
-                .ask_timeout(ReadBalance, Duration::from_secs(11))
-                .await
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok(700),
-        "no committed write was lost across the shrink (E14)"
-    );
+    let balance = drive(&sim, secs(12), ask(&hosts[0], key, ReadBalance, secs(11)));
+    assert_eq!(balance, Ok(700));
 }
 
 #[test]
-fn quorum_loss_pauses_entity_writes_with_unavailable() {
-    // E11 (CP): an active entity whose shard loses quorum still believes it leads and
-    // accepts the write, but the per-entity append can never reach a quorum; the
-    // output gate releases `Unavailable`, not a forked success. State is untouched.
-    let sim = Simulation::new(4);
-    let (net, systems, hosts) = cluster(&sim);
-    let key = "account/99";
-    let leader = hosts[0].leader(key).expect("the shard elected a leader");
-    let leader_idx = systems.iter().position(|s| s.node() == leader).unwrap();
-
-    // Activate the entity and commit one write *with* a quorum, so the leader holds
-    // a live, quorum-recovered activation (storage §6): the storage §11 scenario is an active entity
-    // that then loses quorum, not a cold activation under quorum loss (which never
-    // recovers its head and so fails to activate at all; also CP-correct).
-    let committed = {
-        let entities = hosts[leader_idx].clone();
-        drive(&sim, Duration::from_secs(5), async move {
-            entities.entity(key).ask(Deposit { cents: 100 }).await
-        })
-    };
-    assert_eq!(committed, Ok(100), "the first write commits with a quorum");
-
-    // Crash the two non-leaders, leaving the leader without a quorum.
-    for (idx, system) in systems.iter().enumerate() {
-        if idx != leader_idx {
-            net.crash(system.node());
-        }
+fn committed_writes_survive_a_rebalance_that_replaces_their_original_replicas() {
+    // storage §7, E14: a migration moves a shard's entity data onto the target set
+    // before the map flips, so once it flips, crashing every replica that left
+    // loses nothing, and the new set takes writes.
+    let sim = Simulation::new(17);
+    let (net, systems, hosts) = cluster::<Account>(&sim, config());
+    let keys = ["account/42", "account/7", "account/13", "account/99"];
+    for key in keys {
+        let deposit = ask(&hosts[0], key, Deposit { cents: 900 }, secs(5));
+        assert_eq!(drive(&sim, secs(8), deposit), Ok(900), "{key}");
     }
-    sim.run_for(Duration::from_secs(1));
+    let before: Vec<Vec<NodeId>> = keys.iter().map(|k| hosts[0].replicas(*k)).collect();
 
-    // The next write appends to the local replica but can never reach a write quorum
-    // (storage §5); the ask deadline outlasts the per-entity append timeout, so the
-    // durability outcome surfaces.
-    let outcome = {
-        let entities = hosts[leader_idx].clone();
-        drive(&sim, Duration::from_secs(13), async move {
-            entities
-                .entity(key)
-                .ask_timeout(Deposit { cents: 1 }, Duration::from_secs(12))
-                .await
-        })
-    };
-    assert!(
-        matches!(outcome, Err(EntityError::Unavailable(_))),
-        "quorum loss must pause writes as Unavailable, got {outcome:?}",
-    );
+    let [gd, _ge] = grow(&sim, &net, &systems);
+    // `replicas` reports the current set, which moves only when the flip commits.
+    let mut moved = None;
+    for _ in 0..40 {
+        moved = keys.iter().enumerate().find_map(|(i, key)| {
+            let now = hosts[0].replicas(*key);
+            (!now.is_empty() && before[i].iter().any(|n| !now.contains(n))).then_some((i, now))
+        });
+        if moved.is_some() {
+            break;
+        }
+        sim.run_for(Duration::from_millis(500));
+    }
+    let (i, after) = moved.expect("some shard migrated off a founding replica");
+    let departed: Vec<NodeId> = before[i]
+        .iter()
+        .copied()
+        .filter(|n| !after.contains(n))
+        .collect();
+    for node in &departed {
+        net.crash(*node);
+    }
+    sim.run_for(secs(6));
+
+    let acct = gd.entity(keys[i]);
+    let outcome = drive(&sim, secs(15), async move {
+        let read = acct.ask_timeout(ReadBalance, secs(7)).await?;
+        let write = acct.ask_timeout(Deposit { cents: 100 }, secs(7)).await?;
+        Ok::<_, EntityError>((read, write))
+    });
+    assert_eq!(outcome, Ok((900, 1000)), "departed: {departed:?}");
 }
 
 #[test]
 fn storage_distributes_and_non_replicas_still_route() {
-    // storage §7 storage distribution: with 5 nodes and replication_factor 3, each shard
-    // lives on exactly 3 replica nodes; the other 2 hold no data for it. A
-    // non-replica routes to a replica via the shard map, so the entity is callable
-    // with identical durable replies from every node: replicas and non-replicas
-    // alike (invariant E13), while storage is bounded to R, not the cluster size.
+    // storage §7, E13: five nodes, R = 3, so two nodes hold no data for the shard,
+    // yet route to it and read the same durable balance as its replicas.
     let sim = Simulation::new(7);
-    let net = SimNetwork::new(&sim).with_leader(
-        swim_config(),
-        {
-            let mut raft = RaftConfig::new(vec![A, B, C, D, E]);
-            raft.election_timeout = Duration::from_millis(500);
-            raft.heartbeat_interval = Duration::from_millis(100);
-            raft
-        },
-        DowningPolicy::Conservative,
-    );
+    let mut raft = RaftConfig::new(vec![A, B, C, D, E]);
+    raft.election_timeout = Duration::from_millis(500);
+    raft.heartbeat_interval = Duration::from_millis(100);
+    let net = SimNetwork::new(&sim).with_leader(swim_config(), raft, DowningPolicy::Conservative);
     let systems: Vec<SimNode> = [A, B, C, D, E].iter().map(|&n| net.join(n)).collect();
-    sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-
+    sim.run_for(secs(2));
     let cfg = EntityConfig {
         shards: 1,
         replication_factor: 3,
-        idle_after: Duration::from_secs(60),
-        snapshot_every: 8,
-        ..EntityConfig::default()
+        ..config()
     };
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(cfg.clone()))
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // elect the shard group's leader
+    let hosts: Vec<Entities<Account>> = systems.iter().map(|s| s.entities(cfg.clone())).collect();
+    sim.run_for(secs(3));
 
     let key = "account/replicated";
-    // The shard is replicated on exactly 3 of the 5 nodes.
     let replicas = hosts[0].replicas(key);
     assert_eq!(
         replicas.len(),
         3,
-        "the shard lives on exactly R replicas, not all 5 nodes"
+        "the shard lives on R replicas, not all five"
     );
-    // Pick a node that does NOT replicate the shard: it holds no data for it and
-    // must route to a replica.
-    let non_replica = systems
+    let outsider = systems
         .iter()
         .position(|s| !replicas.contains(&s.node()))
-        .expect("with R=3 and 5 nodes, 2 nodes do not replicate the shard");
+        .expect("two nodes do not replicate the shard");
+    let deposit = ask(&hosts[outsider], key, Deposit { cents: 700 }, secs(5));
+    assert_eq!(drive(&sim, secs(8), deposit), Ok(700));
 
-    // Commit through the non-replica: it routes the write to the replica leader.
-    let committed = {
-        let entities = hosts[non_replica].clone();
-        drive(&sim, Duration::from_secs(8), async move {
-            entities.entity(key).ask(Deposit { cents: 700 }).await
-        })
-    };
-    assert_eq!(
-        committed,
-        Ok(700),
-        "a non-replica routes the write to a replica leader"
-    );
-
-    // Every node (replicas and non-replicas) reads the durable balance.
-    for (index, entities) in hosts.iter().enumerate() {
-        let balance = {
-            let entities = entities.clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                entities
-                    .entity(key)
-                    .ask_timeout(ReadBalance, Duration::from_secs(7))
-                    .await
-            })
-        };
-        assert_eq!(
-            balance,
-            Ok(700),
-            "node index {index} (replica or not) must route and read the durable balance",
-        );
+    for (i, g) in hosts.iter().enumerate() {
+        let balance = drive(&sim, secs(8), ask(g, key, ReadBalance, secs(7)));
+        assert_eq!(balance, Ok(700), "node {i} reads the durable balance");
     }
 }
-
-/// The chosen victim/bystander pair: X's `(key, leader)`, Y's `(key, leader)`,
-/// and X's two followers to kill.
-type ChosenShards = ((String, NodeId), (String, NodeId), [NodeId; 2]);
 
 #[test]
 fn quorum_loss_is_contained_to_its_shard_others_keep_serving() {
-    // E11 / storage §11 BLAST RADIUS: "only that shard's entities are affected; the rest of
-    // the cluster serves normally." 5 nodes, R=3, several shards on *different*
-    // replica sets. Kill the two followers of shard X (X's leader survives but
-    // loses quorum) while leaving shard Y a full quorum: an entity in X must pause
-    // with `Unavailable` while an entity in Y commits, in the same run, same
-    // instant.
+    // E11, storage §11: kill both followers of shard X, so its live leader loses
+    // quorum, while shard Y keeps one. X's active entity pauses with Unavailable
+    // rather than fork; Y's commits in the same run.
     let sim = Simulation::new(7);
-    // Seed only {A,B,C} as control voters (as `leader_net` and the rebalance tests
-    // do), then promote D and E: listing all five in RaftConfig would make them
-    // voters already, and `add_voter` a no-op.
     let net = leader_net(&sim);
     let systems: Vec<SimNode> = [A, B, C, D, E].iter().map(|&n| net.join(n)).collect();
-    sim.run_for(Duration::from_secs(2));
-    const SHARDS: usize = 8;
+    sim.run_for(secs(2));
     let cfg = EntityConfig {
-        shards: SHARDS,
+        shards: 8,
         replication_factor: 3,
-        idle_after: Duration::from_secs(60),
-        snapshot_every: 8,
-        ..EntityConfig::default()
+        ..config()
     };
-    let hosts: Vec<Entities<Account>> = systems
-        .iter()
-        .map(|s| s.entities::<Account>(cfg.clone()))
-        .collect();
-    // The allocator spreads shards over `cluster_voters()`, so D and E must be
-    // admitted to the control quorum, or every shard collapses onto the same 3
-    // voters.
+    let hosts: Vec<Entities<Account>> = systems.iter().map(|s| s.entities(cfg.clone())).collect();
+    // Shards spread over the control voters, so D and E must join them.
     add_control_voter(&sim, &systems, D);
     add_control_voter(&sim, &systems, E);
-    sim.run_for(Duration::from_secs(6)); // allocator spreads shards; elect leaders
+    sim.run_for(secs(6));
 
-    // Probe keys to learn each shard's (representative key, replicas, leader).
-    let mut shard_of: std::collections::BTreeMap<u32, (String, Vec<NodeId>, NodeId)> =
-        std::collections::BTreeMap::new();
-    for i in 0..80u64 {
+    // A representative key, replica set, and leader per shard.
+    let mut shards: BTreeMap<u32, (String, Vec<NodeId>, NodeId)> = BTreeMap::new();
+    for i in 0..80 {
         let key = format!("account/{i}");
-        let idx = entity::cluster::shard_for("bank.Account", &key, SHARDS).index;
-        if let std::collections::btree_map::Entry::Vacant(slot) = shard_of.entry(idx) {
-            let replicas = hosts[0].replicas(&key);
-            if let Some(leader) = hosts[0].leader(&key)
-                && replicas.len() == 3
-                && replicas.contains(&leader)
-            {
-                slot.insert((key, replicas, leader));
-            }
+        let index = shard_for(Account::ENTITY_TYPE, &key, 8).index;
+        let replicas = hosts[0].replicas(&key);
+        if !shards.contains_key(&index)
+            && let Some(leader) = hosts[0].leader(&key)
+            && replicas.len() == 3
+            && replicas.contains(&leader)
+        {
+            shards.insert(index, (key, replicas, leader));
         }
     }
+    let ((xkey, xleader), (ykey, yleader), victims) = shards
+        .values()
+        .find_map(|(xkey, xreplicas, xleader)| {
+            let followers: Vec<NodeId> =
+                xreplicas.iter().copied().filter(|n| n != xleader).collect();
+            let victims = [followers[0], followers[1]];
+            shards
+                .values()
+                .find(|(ykey, yreplicas, yleader)| {
+                    ykey != xkey
+                        && !victims.contains(yleader)
+                        && yreplicas.iter().filter(|n| !victims.contains(n)).count() >= 2
+                })
+                .map(|(ykey, _, yleader)| {
+                    ((xkey.clone(), *xleader), (ykey.clone(), *yleader), victims)
+                })
+        })
+        .expect("a shard X to isolate and a shard Y that keeps quorum");
+    let on = |node: NodeId| &hosts[systems.iter().position(|s| s.node() == node).unwrap()];
 
-    // Find a target shard X (kill its two followers) and a bystander shard Y that
-    // keeps a quorum once those two are gone, with Y's leader still alive.
-    let mut chosen: Option<ChosenShards> = None;
-    'outer: for (xkey, xreplicas, xleader) in shard_of.values() {
-        let followers: Vec<NodeId> = xreplicas
-            .iter()
-            .copied()
-            .filter(|&n| n != *xleader)
-            .collect();
-        let victims = [followers[0], followers[1]];
-        for (ykey, yreplicas, yleader) in shard_of.values() {
-            if ykey == xkey {
-                continue;
-            }
-            let y_survivors = yreplicas.iter().filter(|n| !victims.contains(n)).count();
-            if !victims.contains(yleader) && y_survivors >= 2 {
-                chosen = Some(((xkey.clone(), *xleader), (ykey.clone(), *yleader), victims));
-                break 'outer;
-            }
-        }
-    }
-    let ((xkey, xleader), (ykey, yleader), victims) = chosen.expect(
-        "found a shard X to isolate and a shard Y that keeps quorum: requires shards to \
-         spread across replica sets (see the select_replicas rendezvous fix)",
-    );
-    let xleader_idx = systems.iter().position(|s| s.node() == xleader).unwrap();
-    let yleader_idx = systems.iter().position(|s| s.node() == yleader).unwrap();
-
-    // Baseline: both entities commit while healthy.
-    for (idx, key, amount) in [
-        (xleader_idx, xkey.clone(), 100u64),
-        (yleader_idx, ykey.clone(), 200),
-    ] {
-        let g = hosts[idx].clone();
-        let label = key.clone();
-        let committed = drive(&sim, Duration::from_secs(8), async move {
-            g.entity(key).ask(Deposit { cents: amount }).await
-        });
+    for (node, key, cents) in [(xleader, &xkey, 100), (yleader, &ykey, 200)] {
+        let committed = drive(
+            &sim,
+            secs(8),
+            ask(on(node), key.clone(), Deposit { cents }, secs(5)),
+        );
         assert!(
             committed.is_ok(),
-            "baseline commit for {label} failed: {committed:?}"
+            "baseline commit for {key}: {committed:?}"
         );
     }
-
-    // Kill shard X's two followers: X's leader survives but can no longer reach a
-    // quorum; shard Y is untouched (its quorum and leader are intact).
     for v in victims {
         net.crash(v);
     }
-    sim.run_for(Duration::from_secs(2));
+    sim.run_for(secs(2));
 
-    // Shard X: the write proposes on the surviving leader but never commits.
-    let x_outcome = {
-        let g = hosts[xleader_idx].clone();
-        let xkey = xkey.clone();
-        drive(&sim, Duration::from_secs(13), async move {
-            g.entity(xkey)
-                .ask_timeout(Deposit { cents: 9 }, Duration::from_secs(12))
-                .await
-        })
-    };
+    let x = drive(
+        &sim,
+        secs(13),
+        ask(on(xleader), xkey, Deposit { cents: 9 }, secs(12)),
+    );
     assert!(
-        matches!(x_outcome, Err(EntityError::Unavailable(_))),
-        "the isolated shard must pause with Unavailable, got {x_outcome:?}",
+        matches!(x, Err(EntityError::Unavailable(_))),
+        "the isolated shard pauses with Unavailable, got {x:?}",
     );
-
-    // Shard Y, in the SAME run: still has a quorum, so its entity commits normally.
-    let y_outcome = {
-        let g = hosts[yleader_idx].clone();
-        let ykey = ykey.clone();
-        drive(&sim, Duration::from_secs(9), async move {
-            g.entity(ykey)
-                .ask_timeout(Deposit { cents: 5 }, Duration::from_secs(8))
-                .await
-        })
-    };
-    assert_eq!(
-        y_outcome,
-        Ok(205),
-        "a bystander shard keeps serving while another shard has lost quorum (E11 blast radius)",
+    let y = drive(
+        &sim,
+        secs(9),
+        ask(on(yleader), ykey, Deposit { cents: 5 }, secs(8)),
     );
-}
-
-// --- Concurrent linearizability across a shard-leader failover ----------------
-//
-// Concurrent clients on *different* nodes hammer one counter entity (the single
-// linearizable object) while its shard leader is crashed mid-run, and the recorded
-// history is decided against the `Counter` reference model. This exercises
-// single-writer ordering (E1), the deterministic fold (E2), location transparency
-// (E13), and lossless failover (E14): every accepted `Add` must take effect exactly
-// once and every `Read` must be explainable by some serial order; a double-applied
-// or lost write would make the history non-linearizable. A timed-out call records a
-// *pending* op (`info`), which the checker may place or drop, so unknown outcomes
-// under fault are sound.
-
-#[derive(Default)]
-struct CounterEntity;
-
-#[derive(Default, Serialize, Deserialize)]
-struct CounterState {
-    value: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-enum CounterEvent {
-    Added(i64),
-}
-
-impl Entity for CounterEntity {
-    type System = SimNode;
-    type State = CounterState;
-    type Event = CounterEvent;
-    type Facets = ();
-    const ENTITY_TYPE: &'static str = "test.Counter";
-
-    fn apply(state: &mut CounterState, event: &CounterEvent) {
-        match event {
-            CounterEvent::Added(d) => state.value += *d,
-        }
-    }
-
-    fn register(r: &mut entity::EntityRegistry<Self>) {
-        r.accept::<Add>();
-        r.accept::<ReadCount>();
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Add(i64);
-impl Message for Add {
-    type Reply = i64; // post-command value
-    const MANIFEST: Manifest = Manifest::new("test.Add");
-}
-
-impl EntityHandler<Add> for CounterEntity {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        msg: Add,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        // Non-idempotent: a double-fold shows up as a wrong Read the checker flags.
-        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ReadCount;
-impl Message for ReadCount {
-    type Reply = i64;
-    const MANIFEST: Manifest = Manifest::new("test.ReadCount");
-}
-
-impl EntityHandler<ReadCount> for CounterEntity {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        _msg: ReadCount,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![], state.value)
-    }
-}
-
-/// Bring up a 3-node leader cluster hosting `CounterEntity` on every node.
-fn counter_cluster(sim: &Simulation) -> (SimNetwork, Vec<SimNode>, Vec<Entities<CounterEntity>>) {
-    let net = leader_net(sim);
-    let systems = vec![net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2)); // control-plane leader
-    let hosts: Vec<Entities<CounterEntity>> = systems
-        .iter()
-        .map(|s| s.entities::<CounterEntity>(config()))
-        .collect();
-    sim.run_for(Duration::from_secs(3)); // shard-group leaders
-    (net, systems, hosts)
+    assert_eq!(y, Ok(205), "a bystander shard keeps serving");
 }
 
 #[test]
 fn concurrent_counter_entity_is_linearizable_across_failover() {
-    // E1/E2/E13/E14: one entity, concurrent clients on the two *survivor* nodes,
-    // the shard leader crashed while traffic is in flight. The observed history
-    // must be linearizable on every seed: a write applied twice (e.g. a
-    // non-idempotent retry after an ambiguous failure, the at-most-once contract
-    // of §1.1/E5) or a lost committed write (E14) would be caught here.
-    //
-    // Clients run on the survivors, not on the crashed leader, on purpose: entity
-    // serves reads from the leader's in-memory state without a Raft read-index or
-    // leader lease, so a deposed-but-isolated leader can still serve a *stale* read
-    // to a client co-located with it (§7 offers only this relaxed read;
-    // linearizable reads are a deferred extension). Reaching the current leader is
-    // the guarantee this asserts.
+    // E1, E2, E13, E14: clients on the two survivors call one counter while its
+    // shard leader crashes; a double-applied or lost write breaks linearizability.
+    // The clients avoid the crashed leader on purpose: reads are served from the
+    // leader's memory without a lease, so an isolated old leader may serve a stale
+    // read to a co-located client (§7 promises only that relaxed read).
     scenario_sweep(
         "clustered-entities/counter-failover",
         sweep_seeds(0..16),
         |seed| {
             let sim = Simulation::new(seed);
-            let (net, systems, hosts) = counter_cluster(&sim);
+            let (net, systems, hosts) = cluster::<NodeCounter>(&sim, config());
             let key = "counter/0";
-            let leader = hosts[0].leader(key).expect("the shard elected a leader");
-            let survivors: Vec<usize> = systems
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.node() != leader)
-                .map(|(i, _)| i)
-                .collect();
-
-            let history: History<Counter> = History::new();
-
-            // One client per survivor node; their calls route to the leader and, after
-            // the crash, fail over to the new leader.
-            for &idx in &survivors {
-                let entities = hosts[idx].clone();
-                let history = history.clone();
+            let (leader, rest) = leader_and_rest(&systems, &hosts, key);
+            let history = History::new();
+            for &i in &rest {
                 let entropy = systems[0].entropy().clone();
-                sim.spawner().launch(Box::pin(async move {
-                    let counter = entities.entity(key);
-                    for _ in 0..8 {
-                        if entropy.next_u64().is_multiple_of(2) {
-                            let delta = 1 + (entropy.next_u64() % 3) as i64;
-                            let id = history.invoke(CounterOp::Add(delta));
-                            match counter
-                                .ask_timeout(Add(delta), Duration::from_secs(8))
-                                .await
-                            {
-                                Ok(_) => history.ok(id, CounterRet::AddOk),
-                                Err(_) => history.info(id), // unknown outcome: pending
-                            }
-                        } else {
-                            let id = history.invoke(CounterOp::Read);
-                            match counter.ask_timeout(ReadCount, Duration::from_secs(8)).await {
-                                Ok(value) => history.ok(id, CounterRet::Read(value)),
-                                Err(_) => history.info(id),
-                            }
-                        }
-                    }
-                }));
+                let client =
+                    counter_client(hosts[i].entity(key), history.clone(), entropy, secs(8));
+                sim.spawner().launch(Box::pin(client));
             }
-
-            // Crash the shard leader partway through, forcing in-flight calls to
-            // fail over to a new leader.
-            let crasher = net.clone();
-            sim.spawner().launch(Box::pin(async move {
-                systems[0].clock().sleep(Duration::from_millis(400)).await;
-                crasher.crash(leader);
-            }));
-
-            sim.run_for(Duration::from_secs(30));
-
+            crash_mid_traffic(&sim, &net, &systems, systems[leader].node());
+            sim.run_for(secs(30));
             if let Err(verdict) = check_linearizable(&history) {
-                panic!(
-                    "seed {seed}: counter entity history not linearizable across failover: {verdict}"
-                );
+                panic!("seed {seed}: not linearizable across failover: {verdict}");
             }
         },
     );
 }
 
-// --- Scaling claims: E7 (bounded groups), E8/E9 (control plane off data path) -
-
 #[test]
 fn many_entities_collapse_onto_a_bounded_set_of_shards() {
-    // E7: the cluster runs O(shards) consensus groups, never O(entities). The unit
-    // of consensus is the shard, which holds many entities (storage §4.1), so a large
-    // entity population maps onto the fixed shard set. Observable through the
-    // public name→shard map: hundreds of distinct entity names resolve to at most
-    // `shards` shards, and every node agrees on the (bounded) replica set of each.
+    // E7, storage §4.1, §7: names map onto the fixed shard set, never a group per
+    // entity, and every node reports the same committed replica set for each.
     let sim = Simulation::new(1);
-    let (_net, _systems, hosts) = cluster(&sim); // config(): shards = 2
-    let shards = 2usize;
-
-    let mut shard_indices = std::collections::BTreeSet::new();
-    let mut replica_sets = std::collections::BTreeSet::new();
-    for i in 0..300u64 {
+    let (_net, _systems, hosts) = cluster::<Account>(&sim, config());
+    let mut shards = BTreeSet::new();
+    let mut replica_sets = BTreeSet::new();
+    for i in 0..300 {
         let key = format!("account/{i}");
-        shard_indices.insert(entity::cluster::shard_for("bank.Account", &key, shards).index);
+        shards.insert(shard_for(Account::ENTITY_TYPE, &key, 2).index);
         let replicas = hosts[0].replicas(&key);
+        assert!(!replicas.is_empty(), "{key}'s shard has an allocation");
         assert!(
-            !replicas.is_empty(),
-            "every entity's shard has a committed allocation"
+            hosts.iter().all(|g| g.replicas(&key) == replicas),
+            "every node agrees on {key}'s replica set",
         );
         replica_sets.insert(replicas);
     }
+    assert!(shards.len() <= 2, "300 entities on two shards: {shards:?}");
     assert!(
-        shard_indices.len() <= shards,
-        "300 entities collapse onto at most {shards} shards (got {shard_indices:?}); O(shards), not O(entities)",
-    );
-    assert!(
-        replica_sets.len() <= shards,
-        "the distinct replica sets are bounded by the shard count, not the entity count",
+        replica_sets.len() <= 2,
+        "replica sets bounded by the shard count"
     );
 }
 
 #[test]
 fn activations_and_writes_leave_the_shard_map_unchanged() {
-    // E8 (activation without consensus) and E9 (control plane off the data path):
-    // the shard map changes only on cluster events (splits/merges/membership),
-    // never on an entity activation or write (storage §7, §4.2). Snapshot the allocation
-    // and per-shard leadership, drive a burst of fresh activations *and* committed
-    // writes across many entities, and both must come back unchanged: data-plane
-    // traffic never touched the control plane.
+    // E8, E9, storage §4.2, §7: the shard map changes only on cluster events, so a
+    // burst of fresh activations and writes leaves its allocation and leaders as
+    // they were.
     let sim = Simulation::new(2);
-    let (_net, _systems, hosts) = cluster(&sim);
-    let probe_keys: Vec<String> = (0..40u64).map(|i| format!("account/{i}")).collect();
-
-    let allocation_before: Vec<Vec<NodeId>> =
-        probe_keys.iter().map(|k| hosts[0].replicas(k)).collect();
-    let leaders_before: Vec<Option<NodeId>> =
-        probe_keys.iter().map(|k| hosts[0].leader(k)).collect();
-
-    let total: i64 = {
-        let g = hosts[0].clone();
-        drive(&sim, Duration::from_secs(20), async move {
-            let mut sum = 0;
-            for i in 0..40u64 {
-                let acct = g.entity(format!("account/{i}"));
-                if let Ok(v) = acct.ask(Deposit { cents: 1 }).await {
-                    sum += v;
-                }
-            }
-            sum
-        })
+    let (_net, _systems, hosts) = cluster::<Account>(&sim, config());
+    let keys: Vec<String> = (0..40).map(|i| format!("account/{i}")).collect();
+    let map = |hosts: &[Entities<Account>]| -> Vec<(Vec<NodeId>, Option<NodeId>)> {
+        keys.iter()
+            .map(|k| (hosts[0].replicas(k), hosts[0].leader(k)))
+            .collect()
     };
-    assert_eq!(
-        total, 40,
-        "every fresh entity activated and committed its deposit"
-    );
+    let before = map(&hosts);
 
-    let allocation_after: Vec<Vec<NodeId>> =
-        probe_keys.iter().map(|k| hosts[0].replicas(k)).collect();
-    let leaders_after: Vec<Option<NodeId>> =
-        probe_keys.iter().map(|k| hosts[0].leader(k)).collect();
-
-    assert_eq!(
-        allocation_before, allocation_after,
-        "no activation or write changed the shard-map allocation (E9)",
-    );
-    assert_eq!(
-        leaders_before, leaders_after,
-        "no activation or write moved a shard's leadership (E8/E9)",
-    );
+    let (g, probes) = (hosts[0].clone(), keys.clone());
+    let total: i64 = drive(&sim, secs(20), async move {
+        let mut sum = 0;
+        for key in probes {
+            if let Ok(v) = g.entity(key).ask(Deposit { cents: 1 }).await {
+                sum += v;
+            }
+        }
+        sum
+    });
+    assert_eq!(total, 40, "every fresh entity activated and committed");
+    assert_eq!(map(&hosts), before, "no activation or write moved the map");
 }
 
-// --- Atomic multi-event batch: no observer ever sees a partial command --------
-//
-// storage §3.1 / entity §6: "all of a command's events commit in one Raft entry, so no observer
-// ever sees a partial command." Every other entity here emits one event per
-// command. `Pair` emits TWO per write (`IncA` then `IncB`) that jointly preserve
-// the invariant `a == b`, so a reader that ever observed `a != b` would prove a
-// torn batch: the entry committed (or folded) one event without the other.
-// Concurrent writers and readers hammer one `Pair` entity while its shard leader
-// is crashed mid-run, catching a torn commit at the failover boundary (an entry
-// partially applied on the old leader, or a half-batch surviving). The invariant
-// must hold on every read, on every seed.
+// Two events per command whose fold keeps `a == b`: a read that ever sees them
+// differ proves a torn batch (storage §3.1, entity §6).
 
 #[derive(Default)]
 struct Pair;
@@ -1345,15 +683,8 @@ impl Message for Bump {
     type Reply = ();
     const MANIFEST: Manifest = Manifest::new("test.Bump");
 }
-
 impl EntityHandler<Bump> for Pair {
-    async fn handle(
-        &self,
-        _state: &PairState,
-        _msg: Bump,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<PairEvent>, ()) {
-        // Two events in one command: they must commit and fold atomically.
+    async fn handle(&self, _: &PairState, _: Bump, _: &EntityCtx<Self>) -> (Vec<PairEvent>, ()) {
         (vec![PairEvent::IncA, PairEvent::IncB], ())
     }
 }
@@ -1364,13 +695,12 @@ impl Message for ReadPair {
     type Reply = (i64, i64);
     const MANIFEST: Manifest = Manifest::new("test.ReadPair");
 }
-
 impl EntityHandler<ReadPair> for Pair {
     async fn handle(
         &self,
         state: &PairState,
-        _msg: ReadPair,
-        _ctx: &EntityCtx<Self>,
+        _: ReadPair,
+        _: &EntityCtx<Self>,
     ) -> (Vec<PairEvent>, (i64, i64)) {
         (vec![], (state.a, state.b))
     }
@@ -1383,38 +713,19 @@ fn a_multi_event_command_commits_atomically_across_failover() {
         sweep_seeds(0..12),
         |seed| {
             let sim = Simulation::new(seed);
-            let net = leader_net(&sim);
-            let systems = [net.join(A), net.join(B), net.join(C)];
-            sim.run_for(Duration::from_secs(2));
-            let hosts: Vec<Entities<Pair>> = systems
-                .iter()
-                .map(|s| s.entities::<Pair>(config()))
-                .collect();
-            sim.run_for(Duration::from_secs(3));
-
+            let (net, systems, hosts) = cluster::<Pair>(&sim, config());
             let key = "pair/0";
-            let leader = hosts[0].leader(key).expect("the shard elected a leader");
-            let survivors: Vec<usize> = systems
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.node() != leader)
-                .map(|(i, _)| i)
-                .collect();
-
-            // Concurrent writers and readers on the survivor nodes; every read asserts
-            // the invariant a == b (a partial batch would break it).
+            let (leader, rest) = leader_and_rest(&systems, &hosts, key);
             let torn = Arc::new(Mutex::new(Vec::<(i64, i64)>::new()));
-            for &idx in &survivors {
-                let entities = hosts[idx].clone();
+            for &i in &rest {
+                let pair = hosts[i].entity(key);
                 let torn = Arc::clone(&torn);
                 let entropy = systems[0].entropy().clone();
                 sim.spawner().launch(Box::pin(async move {
-                    let pair = entities.entity(key);
                     for _ in 0..8 {
                         if entropy.next_u64().is_multiple_of(2) {
-                            let _ = pair.ask_timeout(Bump, Duration::from_secs(8)).await;
-                        } else if let Ok((a, b)) =
-                            pair.ask_timeout(ReadPair, Duration::from_secs(8)).await
+                            let _ = pair.ask_timeout(Bump, secs(8)).await;
+                        } else if let Ok((a, b)) = pair.ask_timeout(ReadPair, secs(8)).await
                             && a != b
                         {
                             torn.lock().unwrap().push((a, b));
@@ -1422,115 +733,10 @@ fn a_multi_event_command_commits_atomically_across_failover() {
                     }
                 }));
             }
-
-            // Crash the shard leader partway through, forcing a failover mid-traffic.
-            let crasher = net.clone();
-            sim.spawner().launch(Box::pin(async move {
-                systems[0].clock().sleep(Duration::from_millis(400)).await;
-                crasher.crash(leader);
-            }));
-
-            sim.run_for(Duration::from_secs(30));
-
+            crash_mid_traffic(&sim, &net, &systems, systems[leader].node());
+            sim.run_for(secs(30));
             let torn = torn.lock().unwrap();
-            assert!(
-                torn.is_empty(),
-                "seed {seed}: a read observed a partial multi-event command (a != b): {torn:?}; \
-             the batch did not commit/fold atomically (storage §3.1)",
-            );
+            assert!(torn.is_empty(), "seed {seed}: torn reads {torn:?}");
         },
-    );
-}
-
-#[test]
-fn committed_writes_survive_a_rebalance_that_replaces_their_original_replicas() {
-    // storage §7/E14: a migration must move a shard's entity data onto the target set
-    // BEFORE the map flips, so a committed write's durability never rests on
-    // replicas that left. Grow the cluster so shards rebalance; once a
-    // shard's flip commits, CRASH every node that departed its replica set: the
-    // pre-migration write must read back from the new set alone, and further
-    // writes must commit on it. (Pre-migration-protocol, the new set held no
-    // entity data, so this exact sequence lost the write.)
-    let sim = Simulation::new(17);
-    let net = leader_net(&sim);
-    let founders = vec![net.join(A), net.join(B), net.join(C)];
-    sim.run_for(Duration::from_secs(2));
-    let hosts: Vec<Entities<Account>> = founders
-        .iter()
-        .map(|s| s.entities::<Account>(config()))
-        .collect();
-    sim.run_for(Duration::from_secs(3));
-
-    // Commit writes on the founding replica sets, one per key (distinct shards).
-    let keys = ["account/42", "account/7", "account/13", "account/99"];
-    for key in keys {
-        let committed = {
-            let g = hosts[0].clone();
-            drive(&sim, Duration::from_secs(8), async move {
-                g.entity(key).ask(Deposit { cents: 900 }).await
-            })
-        };
-        assert_eq!(committed, Ok(900), "the {key} deposit committed pre-growth");
-    }
-    let before: Vec<Vec<NodeId>> = keys.iter().map(|k| hosts[0].replicas(*k)).collect();
-
-    // Grow: two nodes join the control quorum and host the type; the allocator
-    // migrates the shards whose rendezvous choice changed.
-    let d = net.join(D);
-    let e = net.join(E);
-    add_control_voter(&sim, &founders, D);
-    add_control_voter(&sim, &founders, E);
-    let gd = d.entities::<Account>(config());
-    let _ge = e.entities::<Account>(config());
-
-    // Wait for a shard whose migration completed AND dropped a founding replica
-    // (the flip is observable as a changed `replicas()`: it reports `current`,
-    // which moves only on `Migrated`).
-    let mut moved: Option<(usize, Vec<NodeId>)> = None;
-    for _ in 0..40 {
-        for (i, key) in keys.iter().enumerate() {
-            let now = hosts[0].replicas(*key);
-            if !now.is_empty() && now != before[i] && before[i].iter().any(|n| !now.contains(n)) {
-                moved = Some((i, now));
-                break;
-            }
-        }
-        if moved.is_some() {
-            break;
-        }
-        sim.run_for(Duration::from_millis(500));
-    }
-    let (idx, after) = moved.expect("some shard migrated off a founding replica");
-    let key = keys[idx];
-    let departed: Vec<NodeId> = before[idx]
-        .iter()
-        .copied()
-        .filter(|n| !after.contains(n))
-        .collect();
-
-    // Crash every departed replica: the committed value must not depend on them.
-    for node in &departed {
-        net.crash(*node);
-    }
-    sim.run_for(Duration::from_secs(6));
-
-    let balance = {
-        let gd = gd.clone();
-        drive(&sim, Duration::from_secs(15), async move {
-            let acct = gd.entity(key);
-            let read = acct
-                .ask_timeout(ReadBalance, Duration::from_secs(7))
-                .await?;
-            let write = acct
-                .ask_timeout(Deposit { cents: 100 }, Duration::from_secs(7))
-                .await?;
-            Ok::<(i64, i64), EntityError>((read, write))
-        })
-    };
-    assert_eq!(
-        balance,
-        Ok((900, 1000)),
-        "the committed write survived on the migrated set alone (E14), \
-         and the new set accepts further writes (departed: {departed:?})"
     );
 }
