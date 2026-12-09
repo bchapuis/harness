@@ -23,7 +23,6 @@ spec.workspace = true
 agent = { path = ".", features = ["testing"] }
 actor-simulation.workspace = true
 actor-cluster.workspace = true
-tempfile.workspace = true
 
 [features]
 # The stream checkers of `agent::testing`: test support.

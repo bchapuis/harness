@@ -2,8 +2,8 @@
 //!
 //! The simulated transport applies a fixed minimum latency to every frame
 //! (actor §10), so elapsed virtual time counts round trips, the same on any
-//! machine. It does not price them: real nodes did, with
-//! `scripts/bench-machine-cost.sh`, and found the cost there was payload.
+//! machine. It does not price them:
+//! `scripts/bench-machine-cost.sh` does, on real nodes.
 //!
 //! The measure is a slope between two block counts one wave apart, because a
 //! command's fixed cost (routing, activation, head recovery, the manifest
@@ -93,7 +93,7 @@ impl EntityHandler<Import> for DiskBox {
 }
 
 /// The control: as many blob puts of four distinct bytes each, in a serial
-/// loop, the shape `import` had before it pipelined.
+/// loop, the baseline a pipelined `import` is measured against.
 #[derive(Clone, Serialize, Deserialize)]
 struct TinyPuts(u32);
 impl Message for TinyPuts {
@@ -247,7 +247,7 @@ fn pipelining_the_puts_is_what_makes_a_block_cheap_and_not_its_size() {
     let serial = per_block(tiny_puts_cost(11, FEW), tiny_puts_cost(11, MANY));
     println!("quorum put: {pipelined:?} per pipelined block, {serial:?} per serial put");
     // A quarter of the ideal `IN_FLIGHT`-fold: far from what the image I/O and
-    // the seeded latency account for, far inside a regression to a serial loop.
+    // the seeded latency account for, far inside what a serial loop would give.
     let speedup = serial.as_secs_f64() / pipelined.as_secs_f64();
     assert!(
         speedup >= IN_FLIGHT as f64 / 4.0,

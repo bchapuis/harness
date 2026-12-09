@@ -1,7 +1,7 @@
-//! The disk facet under the cluster fault swarm (spec facets §5.4, entity §1.2;
-//! V&V checklist #4, #5, #7, #8): failover rebuilds the image from the
-//! composite-snapshot manifest (blob blocks, E17) plus the committed capture
-//! records, and checkpoints run while records drop and duplicate.
+//! The disk facet under the cluster fault swarm (spec facets §5.4, entity §1.2):
+//! failover rebuilds the image from the composite-snapshot manifest (blob
+//! blocks, E17) plus the committed capture records, and checkpoints run while
+//! records drop and duplicate.
 
 mod support;
 
@@ -64,7 +64,7 @@ impl Entity for DiskBox {
     type State = ();
     type Event = NoEvent;
     type Facets = (Disk,);
-    const ENTITY_TYPE: &'static str = "machine.DiskBox";
+    const ENTITY_TYPE: &'static str = "test.SwarmDiskBox";
 
     fn apply(_state: &mut (), event: &NoEvent) {
         event.unreachable()
@@ -87,7 +87,7 @@ struct Stamp {
 }
 impl Message for Stamp {
     type Reply = Result<DiskCaptureStats, DiskError>;
-    const MANIFEST: Manifest = Manifest::new("machine.DiskStamp");
+    const MANIFEST: Manifest = Manifest::new("test.SwarmDiskStamp");
 }
 impl EntityHandler<Stamp> for DiskBox {
     async fn handle(
@@ -122,7 +122,7 @@ struct ReadStamp {
 }
 impl Message for ReadStamp {
     type Reply = Option<u64>;
-    const MANIFEST: Manifest = Manifest::new("machine.DiskReadStamp");
+    const MANIFEST: Manifest = Manifest::new("test.SwarmDiskReadStamp");
 }
 impl EntityHandler<ReadStamp> for DiskBox {
     async fn handle(
@@ -317,7 +317,7 @@ impl ClusterWorkload for DiskBoxSwarm {
     }
 }
 
-/// #4: the safety core plus E3/E5 and E6 hold on every seed.
+/// Invariant sweep: the safety core plus E3/E5 and E6 hold on every seed.
 #[test]
 fn disk_entity_invariants_hold_under_the_cluster_swarm() {
     run_cluster_swarm(&DiskBoxSwarm::new(3, 5), slow_seeds(0..16))
@@ -328,9 +328,8 @@ fn disk_entity_invariants_hold_under_the_cluster_swarm() {
 /// image really was rebuilt from a snapshot.
 ///
 /// On `coverage_seeds`, the whole declared range: whether an entity commits
-/// past `snapshot_every`, idles out, and is called again depends on the seed
-/// (seeds 2 and 3 never hibernate), and the seeds that cover are not spread
-/// evenly through the range.
+/// past `snapshot_every`, idles out, and is called again depends on the seed,
+/// and the seeds that cover are not spread evenly through the range.
 #[test]
 fn disk_hibernation_actually_deactivates_and_restores_from_a_snapshot() {
     let workload = DiskBoxSwarm::hibernating(3, 5);
@@ -344,8 +343,8 @@ fn disk_hibernating_swarm_is_reproducible() {
         .unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #8, on four seeds because each costs seconds and `coverage_seeds` never
-/// narrows.
+/// Coverage sweep, on four seeds because each costs seconds and
+/// `coverage_seeds` never narrows.
 #[test]
 fn disk_cluster_swarm_actually_fires_each_fault_type() {
     let stats = run_cluster_swarm_coverage(&DiskBoxSwarm::new(3, 5), coverage_seeds(0..4))
@@ -356,7 +355,8 @@ fn disk_cluster_swarm_actually_fires_each_fault_type() {
     );
 }
 
-/// #7: byte-identical replay with real image files on every node.
+/// Reproducibility sweep: byte-identical replay with real image files on every
+/// node.
 #[test]
 fn disk_cluster_swarm_is_reproducible() {
     replay_cluster_swarm(&DiskBoxSwarm::new(2, 4), slow_seeds(0..8))

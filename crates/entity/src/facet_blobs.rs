@@ -34,7 +34,7 @@ impl RootSet {
 const IN_FLIGHT_CHUNKS: usize = 16;
 
 /// Await every future, then report the first error. Unlike `try_join_all`, it
-/// never drops a future that has issued an `ask` (core spec §12 #1).
+/// never drops a future that has issued an `ask` (actor spec §12 #1).
 pub(crate) async fn join_all_results<F, T, E>(
     futures: impl IntoIterator<Item = F>,
 ) -> Result<Vec<T>, E>

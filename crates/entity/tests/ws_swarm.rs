@@ -1,7 +1,6 @@
 //! The workspace facet under the cluster fault swarm (spec facets §5.1, entity
-//! §1.2; V&V checklist #4, #7, #8): delta records on the record quorum and
-//! checkpoint chunks on the blob quorum (storage §9), under the full fault
-//! matrix. A read of a client's own path returns a value it may see, or an
+//! §1.2): delta records on the record quorum and checkpoint chunks on the blob
+//! quorum (storage §9), under the full fault matrix. A read of a client's own path returns a value it may see, or an
 //! error: capture byte-determinism (F1) plus lossless failover (E14).
 
 mod support;
@@ -386,7 +385,7 @@ impl ClusterWorkload for WsSwarm {
     }
 }
 
-/// #4: F1 and E14 plus the safety core on every seed.
+/// Invariant sweep: F1 and E14 plus the safety core on every seed.
 #[test]
 fn workspace_reads_never_go_stale_under_the_cluster_swarm() {
     let workload = WsSwarm::new(3, 8);
@@ -410,13 +409,13 @@ fn ws_hibernating_swarm_is_reproducible() {
         .unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #7: byte-identical replay.
+/// Reproducibility sweep: byte-identical replay.
 #[test]
 fn ws_swarm_is_reproducible() {
     replay_cluster_swarm(&WsSwarm::new(2, 6), sweep_seeds(0..12)).unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #8: each transport fault type fired.
+/// Coverage sweep: each transport fault type fired.
 #[test]
 fn ws_swarm_actually_fires_each_fault_type() {
     let stats = run_cluster_swarm_coverage(&WsSwarm::new(3, 8), coverage_seeds(0..32))

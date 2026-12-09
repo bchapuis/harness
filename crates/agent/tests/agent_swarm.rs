@@ -155,8 +155,8 @@ fn the_a_invariants_hold_across_a_faulted_seed_sweep() {
 /// that ends it lands at t=20, where B is submitted: three messages at one
 /// instant, in an order the seed picks. Where B's submit falls between A's
 /// `RunEnded` and the tick that follows it, B starts at once and must inherit
-/// nothing of A. Its first call has the id A's had (§3.1), and a claim keyed
-/// by the id alone would skip that call and hang B.
+/// nothing of A. Its first call has the id A's had (§3.1), and B must
+/// still run it.
 #[test]
 fn a_submit_racing_the_end_of_a_run_starts_clean() {
     scenario_sweep("agent-races/submit-post-end", sweep_seeds(0..96), |seed| {

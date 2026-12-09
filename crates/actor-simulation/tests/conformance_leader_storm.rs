@@ -20,8 +20,8 @@
 //! - **`down` is terminal / no spurious down (#15, #16).** Under the conservative
 //!   policy a partition alone downs nobody; every node survives the storm.
 //!
-//! The nemesis uses `SimNetwork::partition()`/`heal()` (heal-able, symmetric: the
-//! sim has no asymmetric-partition or clock-skew primitive). The downing policy is
+//! The nemesis uses `SimNetwork::partition()`/`heal()`, which cut both directions
+//! of a link and restore them. The downing policy is
 //! `Conservative` deliberately: leadership must churn via Raft's *own* election
 //! timeout while every member stays alive, so any final disagreement is a true log
 //! fork, never an expected eviction.

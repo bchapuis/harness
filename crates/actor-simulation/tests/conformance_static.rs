@@ -5,8 +5,8 @@
 //! runs: membership never changes at runtime, a vanished node is never declared
 //! `down`, and there is no control plane to issue operator commands. Failure
 //! surfaces only to the *caller* (a `CallError`), never to membership. (Static
-//! mode is also the default the messaging/location-transparency tests in
-//! `cluster.rs` already run under; here we pin the membership properties.)
+//! mode is also the default the multi-node routing tests in
+//! `conformance_messaging.rs` run under; here we pin the membership properties.)
 
 mod support;
 

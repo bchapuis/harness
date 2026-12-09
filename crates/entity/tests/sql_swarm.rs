@@ -1,8 +1,7 @@
 //! The SQL facet under the cluster fault swarm and the single-node sweep (spec
-//! facets §5.3, entity §1.2; V&V checklist #4, #5, #7, #8): failover
-//! rematerializes the database from the composite-snapshot manifest plus the
-//! committed WAL-frame records, and checkpoints run while frames drop and
-//! duplicate.
+//! facets §5.3, entity §1.2): failover rematerializes the database from the
+//! composite-snapshot manifest plus the committed WAL-frame records, and
+//! checkpoints run while frames drop and duplicate.
 #![cfg(feature = "sql")]
 
 use std::sync::Arc;
@@ -301,7 +300,7 @@ impl ClusterWorkload for SqlAccountSwarm {
     }
 }
 
-/// #4: the safety core plus E3/E5 and E6 hold on every seed.
+/// Invariant sweep: the safety core plus E3/E5 and E6 hold on every seed.
 #[test]
 fn sql_entity_invariants_hold_under_the_cluster_swarm() {
     run_cluster_swarm(&SqlAccountSwarm::new(3, 6), sweep_seeds(0..16))
@@ -323,8 +322,8 @@ fn sql_hibernating_cluster_swarm_is_reproducible() {
         .unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #8 over eight seeds, since each seed materializes SQLite files on three
-/// nodes.
+/// Coverage sweep over eight seeds, since each seed materializes SQLite files
+/// on three nodes.
 #[test]
 fn sql_cluster_swarm_actually_fires_each_fault_type() {
     let stats = run_cluster_swarm_coverage(&SqlAccountSwarm::new(3, 6), coverage_seeds(0..8))
@@ -335,7 +334,8 @@ fn sql_cluster_swarm_actually_fires_each_fault_type() {
     );
 }
 
-/// #7: byte-identical replay with real SQLite files on every node.
+/// Reproducibility sweep: byte-identical replay with real SQLite files on every
+/// node.
 #[test]
 fn sql_cluster_swarm_is_reproducible() {
     replay_cluster_swarm(&SqlAccountSwarm::new(2, 5), sweep_seeds(0..8))
@@ -419,7 +419,8 @@ impl Workload for SqlSwarm {
     }
 }
 
-/// #4: the safety core plus E3/E5 hold, with mailbox capacity sampled per seed.
+/// Invariant sweep: the safety core plus E3/E5 hold, with mailbox capacity
+/// sampled per seed.
 #[test]
 fn sql_swarm_invariants_hold_across_seeds() {
     let workload = SqlSwarm {
@@ -431,8 +432,8 @@ fn sql_swarm_invariants_hold_across_seeds() {
     run_swarm(&workload, sweep_seeds(0..16)).unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #7: byte-identical replay while SQLite files materialize, checkpoint, and
-/// rematerialize.
+/// Reproducibility sweep: byte-identical replay while SQLite files materialize,
+/// checkpoint, and rematerialize.
 #[test]
 fn sql_swarm_is_reproducible() {
     let workload = SqlSwarm {

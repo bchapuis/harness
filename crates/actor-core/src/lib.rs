@@ -1,5 +1,5 @@
 //! The actor model on one node: actors, messages, references, and the seams a
-//! system is assembled from. Specified by `docs/distributed-actor-spec.md`.
+//! system is assembled from. Specified by `docs/actor-spec.md`.
 //!
 //! - An application implements [`Actor`], [`Message`], and [`Handler`], and
 //!   sends through an [`ActorRef`]. A handler reaches its system through its

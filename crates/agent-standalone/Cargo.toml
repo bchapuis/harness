@@ -17,7 +17,7 @@ tenancy.workspace = true
 agent.workspace = true
 agent-anthropic.workspace = true
 agent-http.workspace = true
-agent-sandbox = { workspace = true, features = ["native", "firecracker", "quickjs"] }
+agent-sandbox = { workspace = true, features = ["native", "quickjs"] }
 tokio.workspace = true
 
 [lints]

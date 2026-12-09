@@ -384,8 +384,8 @@ fn file_store_matches_memory_store_under_a_seeded_op_stream() {
     }
 }
 
-/// Regression: a read reopened the segment removal had deleted, so the entity
-/// came back in `entities`, which the split driver's GC enumerates.
+/// A read of a removed entity leaves it out of `entities`, which the split
+/// driver's GC enumerates.
 #[test]
 fn a_read_of_a_removed_entity_does_not_resurrect_it() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -422,7 +422,7 @@ fn a_read_of_a_removed_entity_does_not_resurrect_it() {
     );
 }
 
-/// Regression: truncating a tail the store never had created the entity.
+/// Truncating a tail the store never had does not create the entity.
 #[test]
 fn truncating_an_unseen_entity_does_not_create_it() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -436,10 +436,10 @@ fn truncating_an_unseen_entity_does_not_create_it() {
     );
 }
 
-/// Regression, beyond the single-threaded oracle: concurrent puts of one
-/// content id (a zero-filled image's blocks) collided on a scratch file, and the
-/// `Failed` ack poisoned the whole store. `failure()` is checked as well as the
-/// acks, since a store can answer `Stored` and still poison itself.
+/// Beyond the single-threaded oracle: concurrent puts of one content id (a
+/// zero-filled image's blocks) all ack `Stored` and do not poison the store.
+/// `failure()` is checked as well as the acks, since a store can answer
+/// `Stored` and still poison itself.
 #[test]
 fn concurrent_puts_of_one_blob_neither_fail_nor_poison_the_store() {
     const PUTTERS: usize = 16;

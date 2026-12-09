@@ -2,10 +2,11 @@
 //!
 //! The **host** is the node side, the **guest** is the box (a microVM or a
 //! container), and the **agent** is the process inside the guest that answers
-//! a protocol. Two consumers hold guests: machines (`machine-entity`) and the
-//! agent sandbox's `Native` tier (`agent-sandbox`). Each ships its own agent
-//! and speaks its own protocol over [`MachineGuest::connect`]; `machine_proto`
-//! defines both.
+//! a protocol. Two consumers hold guests: machines (`machine-entity`),
+//! through [`MachineHost`], and the agent sandbox's `Native` tier
+//! (`agent-sandbox`), which drives [`container`] and [`microvm`] itself. A
+//! machine's agent and the sandbox's microVM agent each speak their own
+//! protocol; `machine_proto` defines both.
 //!
 //! [`MachineHost`] is a node's mechanism, chosen by the operator and never
 //! probed: [`microvm`] boots Firecracker, [`container`] drives the `docker`

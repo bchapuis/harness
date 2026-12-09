@@ -19,6 +19,7 @@ use actor_core::LocalSystem;
 use actor_core::NodeId;
 use actor_core::Spawner;
 
+use crate::blocking::NodeStore;
 use crate::config::EntityConfig;
 use crate::event::EntityEvent;
 use crate::replica_store::ActorReplicaTransport;
@@ -26,7 +27,6 @@ use crate::replicator::Deadlines;
 use crate::shardmap::LocalShardMap;
 use crate::shardmap::RaftShardMap;
 use crate::shardmap::ShardMapSource;
-use crate::store::NodeStore;
 
 /// A shard of one entity type's namespace (spec storage §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,7 +44,7 @@ impl std::fmt::Display for ShardId {
 }
 
 /// FNV-1a. Name→shard and shard→group must agree on every node and across
-/// replayed runs (§1.2), so a randomized hasher will not do.
+/// replayed runs (actor §10), so a randomized hasher will not do.
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
@@ -143,7 +143,7 @@ pub type FailureDomains = Arc<dyn Fn(NodeId) -> u64 + Send + Sync>;
 /// skipped while its domain already holds `ceil(replicas / domains)` voters.
 /// `None` puts every node in one domain. Every node must compute the same
 /// split (storage §6).
-pub(crate) fn select_replicas_in(
+pub(crate) fn select_replicas(
     members: &[NodeId],
     group: GroupId,
     replicas: usize,
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn select_replicas_bounds_voters_and_splits_the_rest_as_learners() {
         let members = nodes(&[1, 2, 3, 4, 5]);
-        let (voters, learners) = select_replicas_in(&members, GroupId::application(7), 3, None);
+        let (voters, learners) = select_replicas(&members, GroupId::application(7), 3, None);
         // Voter set is bounded to the replication factor; the rest are learners.
         assert_eq!(voters.len(), 3, "voters bounded to R, not the cluster size");
         assert_eq!(learners.len(), 2);
@@ -386,12 +386,12 @@ mod tests {
         // The split is a pure function of (members, group): every node computes the
         // identical voter/learner sets, so they form one consistent Raft group.
         let members = nodes(&[10, 20, 30, 40, 50]);
-        let a = select_replicas_in(&members, GroupId::application(42), 3, None);
-        let b = select_replicas_in(&members, GroupId::application(42), 3, None);
+        let a = select_replicas(&members, GroupId::application(42), 3, None);
+        let b = select_replicas(&members, GroupId::application(42), 3, None);
         assert_eq!(a, b);
         // A different shard (group) generally lands on a different voter set, so
         // shards spread their leadership/replication across the cluster.
-        let other = select_replicas_in(&members, GroupId::application(43), 3, None);
+        let other = select_replicas(&members, GroupId::application(43), 3, None);
         assert_eq!(other.0.len(), 3);
     }
 
@@ -410,7 +410,7 @@ mod tests {
                 entity_type: "bank.Account",
                 index,
             });
-            let (voters, _) = select_replicas_in(&members, group, 3, None);
+            let (voters, _) = select_replicas(&members, group, 3, None);
             for v in &voters {
                 covered.insert(*v);
             }
@@ -439,7 +439,7 @@ mod tests {
         let mut blind_concentrated = 0;
         for shard in 0..200u64 {
             let group = GroupId::application(shard);
-            let (voters, _) = select_replicas_in(&members, group, 3, Some(&zones));
+            let (voters, _) = select_replicas(&members, group, 3, Some(&zones));
             let distinct: std::collections::BTreeSet<u64> =
                 voters.iter().map(|&n| zones(n)).collect();
             assert_eq!(
@@ -447,7 +447,7 @@ mod tests {
                 3,
                 "shard {shard}: voters {voters:?} must cover three zones, not {distinct:?}"
             );
-            let (blind, _) = select_replicas_in(&members, group, 3, None);
+            let (blind, _) = select_replicas(&members, group, 3, None);
             let blind_zones: std::collections::BTreeSet<u64> =
                 blind.iter().map(|&n| zones(n)).collect();
             if blind_zones.len() < 3 {
@@ -469,7 +469,7 @@ mod tests {
         let zones: FailureDomains = Arc::new(|node: NodeId| u64::from(node.uid() == 5));
         for shard in 0..50u64 {
             let (voters, _) =
-                select_replicas_in(&members, GroupId::application(shard), 3, Some(&zones));
+                select_replicas(&members, GroupId::application(shard), 3, Some(&zones));
             assert_eq!(
                 voters.len(),
                 3,
@@ -478,21 +478,21 @@ mod tests {
         }
     }
 
-    /// The spread is still a pure function every node computes identically: the
+    /// The spread is a pure function every node computes identically: the
     /// property the consensus-agreed allocation rests on (storage §6).
     #[test]
     fn the_spread_is_deterministic() {
         let members: Vec<NodeId> = (1..=6).map(NodeId::new).collect();
         let zones: FailureDomains = Arc::new(|node: NodeId| node.uid() % 3);
-        let a = select_replicas_in(&members, GroupId::application(11), 3, Some(&zones));
-        let b = select_replicas_in(&members, GroupId::application(11), 3, Some(&zones));
+        let a = select_replicas(&members, GroupId::application(11), 3, Some(&zones));
+        let b = select_replicas(&members, GroupId::application(11), 3, Some(&zones));
         assert_eq!(a, b);
     }
 
     #[test]
     fn select_replicas_clamps_when_replicas_exceeds_membership() {
         let members = nodes(&[1, 2, 3]);
-        let (voters, learners) = select_replicas_in(&members, GroupId::application(1), 5, None);
+        let (voters, learners) = select_replicas(&members, GroupId::application(1), 5, None);
         assert_eq!(voters.len(), 3, "cannot have more voters than members");
         assert!(learners.is_empty());
     }

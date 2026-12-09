@@ -554,7 +554,7 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
     assert!(persisted.term > 0);
     let drains_c = |entry: &actor_cluster::RaftEntry| {
         matches!(&entry.payload, EntryPayload::App(bytes)
-            if MembershipCommand::admit(bytes) == Ok(MembershipCommand::Drain(C)))
+            if MembershipCommand::decode(bytes) == Ok(MembershipCommand::Drain(C)))
     };
     assert!(persisted.log.iter().any(drains_c), "{:?}", persisted.log);
 

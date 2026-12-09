@@ -1,20 +1,8 @@
 //! Alarm wiring costs an entity no commit progress under frame loss (facets §5.5).
 //!
-//! **What this settled.** A commit on this branch, `932ebca`, recorded that an
-//! alarm-wired entity does not commit *at all* under plain frame loss (no
-//! partition, no crash): the entity activates, never commits, and is hibernated
-//! while the caller hangs to its own deadline. `557ad1a` reverted that prose with
-//! no reason written down, and the workload behind it was never committed, so the
-//! claim survived as an assertion nobody could check. This file is the check.
-//! **It does not reproduce**, under the conditions the commit named or under
-//! harsher ones: at one-in-six, one-in-three, and one-in-two frame loss, with
-//! hibernation on and off, and with the settle window removed entirely, the
-//! alarm-wired arm committed on every configuration, more often than the plain
-//! arm on four of the six and never categorically less.
-//!
-//! It stays as a regression guard because the property it now asserts is worth
-//! holding: adding the alarm index and its driver to an entity type must not cost
-//! that type its ability to commit.
+//! Adding the alarm index and its driver to an entity type must not cost that
+//! type its ability to commit under plain frame loss (no partition, no crash),
+//! at each loss rate swept.
 //!
 //! **The differential is controlled.** Both arms host the alarm index, so the
 //! Raft group count is identical; both run the same `Timer`, the same seeds, and
@@ -24,9 +12,8 @@
 //!
 //! **What is asserted is the relationship, not a rate.** Frame loss makes any
 //! given `ask` liable to fail in both arms, so "the alarm arm committed less often" is
-//! not a defect and a threshold on it would be a flake. The defect described was
-//! categorical, so that is what this checks: the alarm arm commits nothing while
-//! the plain arm commits.
+//! not a defect and a threshold on it would be a flake. The check is categorical:
+//! it fails where the alarm arm commits nothing while the plain arm commits.
 
 mod support;
 
@@ -75,7 +62,7 @@ const CALL_DEADLINE: Duration = Duration::from_secs(10);
 /// traffic before they finish measures the bootstrap rather than the steady state.
 const SETTLE: Duration = Duration::from_secs(10);
 
-// --- Harness (mirrors alarm_cluster.rs) ---------------------------------------
+// --- Harness ------------------------------------------------------------------
 
 fn config() -> EntityConfig {
     EntityConfig {
@@ -174,8 +161,8 @@ fn alarm_wiring_costs_no_commit_progress_under_frame_loss() {
     assert!(
         dry.is_empty(),
         "an alarm-wired entity committed nothing under frame loss at \
-         (loss, seed) {dry:?} while the plain arm committed; the finding recorded in \
-         932ebca. Replay one with `commits(<seed>, Wiring::Alarms, <loss>)`.\n{summary}",
+         (loss, seed) {dry:?} while the plain arm committed. \
+         Replay one with `commits(<seed>, Wiring::Alarms, <loss>)`.\n{summary}",
     );
 
     // The differential only means something if the plain arm committed at all: if

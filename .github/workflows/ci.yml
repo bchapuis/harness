@@ -133,13 +133,13 @@ jobs:
       - name: Build the container mechanism's runner image
         run: guest/machine-docker/build.sh
 
-      - name: Clippy (feature firecracker)
+      - name: Clippy (features native and host)
         run: |
-          cargo clippy -p agent-sandbox --features firecracker --all-targets -- -D warnings
+          cargo clippy -p agent-sandbox --features native --all-targets -- -D warnings
           cargo clippy -p machine-entity --features host --all-targets -- -D warnings
 
       - name: Test the sandbox tier (protocol suite + KVM-gated conformance)
-        run: cargo test -p agent-sandbox --features firecracker
+        run: cargo test -p agent-sandbox --features native
 
       - name: Test the machine binding (ws sync suite + microVM and container e2e)
         if: ${{ !cancelled() }}

@@ -36,7 +36,7 @@ mod gateway;
 mod host;
 mod journal;
 mod kv;
-mod memory;
+mod local_journal;
 mod metrics;
 mod node;
 mod replica_store;

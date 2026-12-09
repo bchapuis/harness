@@ -3,9 +3,8 @@
 //! `node` joins the cluster transport as a voter, hosts every agent kind and
 //! the tenancy directory as entities under `--data`, and serves until SIGTERM
 //! or SIGINT. Its model is the Anthropic Messages API and its sandbox the mode
-//! `--sandbox` names. It has no client-facing listener: the public edge is
-//! `agent-gateway`, a cluster client the node admits with `--client`
-//! (edge §4). `docs/standalone-deployment.md` is the walkthrough.
+//! `--sandbox` names. Clients reach it through `agent-gateway`, a cluster
+//! client the node admits with `--client` (edge §4). `docs/standalone-deployment.md` is the walkthrough.
 
 mod http;
 
@@ -49,7 +48,7 @@ use tenancy::Directory;
 
 const USAGE: &str = "\
 usage:
-  agent-standalone node --id <n> [options]   run one cluster node (silo)
+  agent-standalone node --id <n> [options]   run one cluster node
 
 node options (defaults in parentheses; every node must agree on all of them):
   --id <n>             this node's id, 1..=--nodes        (required)
@@ -268,10 +267,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         data.display()
     );
     actor_runtime::wait_for_cluster(&system, Duration::from_secs(15)).await;
-    eprintln!(
-        "[{node}] hosting entities; the public edge is agent-gateway (a cluster client). \
-         No client-facing listener on this node."
-    );
+    eprintln!("[{node}] hosting entities; the public edge is agent-gateway (a cluster client).");
     actor_runtime::shutdown_signal().await;
     // Hand off every shard this node leads before leaving (storage §5.2).
     actor_runtime::depart(&system, entity_node.hand_off_leadership()).await;

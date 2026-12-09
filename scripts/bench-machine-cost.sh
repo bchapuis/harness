@@ -5,8 +5,7 @@
 #
 # The last figures (all-zero image, release build): a cold create takes
 # ~1.4-1.6 s on one node and ~1.8-2.0 s on three, with occasional ~4 s
-# excursions; a warm one ~0.2-0.5 s. Cold-start once cost 33-65 s: Raft groups
-# waiting out an election timeout (`first_election_delay` in actor-cluster).
+# excursions; a warm one ~0.2-0.5 s.
 #
 # Boots a cluster as demo-machine.sh does, with the fake guest, and times two
 # creates. The first pays what a cold cluster owes, the same for any image

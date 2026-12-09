@@ -2,7 +2,7 @@
 # `<workload name> <seed>` per line, the name as the failure reports it. Seeds
 # are absolute: SWARM_SEED_BASE never shifts them. Replay one alone with
 # `SWARM_SEED_BASE=<seed> SWARM_SEEDS=1 cargo test -p <crate> --test <file>`.
-# Each note names the bug; `git log -S` on a seed finds the full story.
+# Each note names the bug.
 
 # A singleton judged before the healed cluster had converged.
 singleton-chaos/leader 900006     # tail never converged (1)
@@ -13,13 +13,13 @@ singleton-chaos/leader 20000102   # stop not yet reported at quiescence (2)
 
 singleton-chaos/registry 20000122 # stop not yet reported at quiescence (2)
 singleton-chaos/registry 90000005 # tail never converged (1)
-singleton-chaos/registry 31000344 # same, found after the first two fixes
+singleton-chaos/registry 31000344 # same
 
 singleton-chaos/gossip 20000237   # stop not yet reported at quiescence (2)
 singleton-chaos/gossip 90000445   # tail never converged (1)
-singleton-chaos/gossip 31000512   # same, found after the first two fixes
+singleton-chaos/gossip 31000512   # same
 
-# A duplicated Cas applied twice: the register now carries an idempotency key.
+# A duplicated Cas applied twice: the register carries an idempotency key.
 linearizable-remote-register 10000125
 linearizable-remote-register 10000944
 linearizable-remote-register 91000312

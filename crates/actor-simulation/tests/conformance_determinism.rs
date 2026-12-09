@@ -202,7 +202,7 @@ fn timeout_passes_through_fast_future() {
 //
 // A workload is run twice under one seed and the two recorded *event streams*
 // (spec §3.6) must be byte-identical; swept across many seeds, for both a
-// single-node and a multi-node-under-faults workload. A `negative` test then
+// single-node and a multi-node-under-faults workload. A negative test then
 // proves the check has teeth: a workload with a deliberate determinism leak
 // (ambient state outside the seed) is caught, with the first divergence
 // pinpointed.
@@ -380,7 +380,7 @@ fn cluster_one_seed_replays_identically() {
 /// A **registry**-mode workload whose operator churns a node `draining ⇄ up`
 /// every round (through the simulated external registry, with seeded sync
 /// latency and stale reads) while also discovering and calling. This exercises
-/// registry mode's *new* deterministic state (registry revisions, the sync
+/// registry mode's deterministic state (registry revisions, the sync
 /// loop, and the `MemberDraining`/`MemberResumed` event ordering), so the
 /// reproducibility check has something mode-specific to pin (spec cluster §5.4.2,
 /// actor §10).
@@ -462,7 +462,7 @@ fn registry_mode_event_stream_is_byte_identical_across_seeds() {
 /// A **leader**-mode workload whose operator churns a node `draining ⇄ up`
 /// every round (each a Raft proposal forwarded, committed, and applied) while
 /// the nemesis crashes and partitions nodes, forcing elections mid-transition.
-/// This pins leader mode's *new* deterministic state: election timers and
+/// This pins leader mode's deterministic state: election timers and
 /// jitter, log replication, commit-index stamps, and `LeaderElected` ordering
 /// (spec cluster §5.4.3, actor §10); the highest-risk determinism surface of the mode.
 struct LeaderChurn {
@@ -637,7 +637,7 @@ fn the_checker_catches_a_determinism_leak() {
     );
 }
 
-// --- Cluster utilities (utilities spec §4–§5, core §10) ----------------------
+// --- Cluster utilities (utilities spec §4–§5, actor §10) ---------------------
 
 /// The singleton's handoff message; delivered locally by the manager, so it
 /// needs no `register` entry.
@@ -657,11 +657,11 @@ impl Handler<Halt> for ReproGreeter {
 
 const UTILITIES_SINGLETON: &str = "repro-singleton";
 
-/// A workload over the cluster utilities, pinning *their* new deterministic
+/// A workload over the cluster utilities, pinning their deterministic
 /// state: the singleton manager's tick loop and `SingletonStarted`/`Stopped`
 /// event ordering as anchors move under the nemesis, the router's seeded
 /// `Random` draws, and rendezvous selection (utilities spec §4–§5). Like every
-/// utility, these must reproduce byte-for-byte from the seed (core §10 #1).
+/// utility, these must reproduce byte-for-byte from the seed (actor §10 #1).
 struct UtilitiesChurn {
     nodes: usize,
     rounds: u64,

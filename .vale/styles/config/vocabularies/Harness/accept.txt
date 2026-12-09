@@ -2,23 +2,18 @@
 # matched against a whole word in any case, so one line covers a word's forms.
 authorizer
 callerless(ly)?
-headerless
 hermeticity
-hibernatable
 hw
 journal(ed|ing)
 launchable
 materializations?
 misparse[ds]?
-prober
 rebuildable
 reconverge(s|nce)?
-reexecute
 regenerable
 rehydrat(e[ds]?|ing|ion)
 rematerializ(e[ds]?|ing|ation)
 routees?
 uncaptured
 undecodable
-unrefuted
 unrepresentable

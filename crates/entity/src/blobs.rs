@@ -221,7 +221,7 @@ mod tests {
     use crate::blocking::DeferredIo;
     use crate::blocking::InlineIo;
     use crate::blocking::NodeStore;
-    use crate::memory::LocalEntityJournal;
+    use crate::local_journal::LocalEntityJournal;
     use crate::store::EntityStore;
     use crate::store::MemoryEntityStore;
 

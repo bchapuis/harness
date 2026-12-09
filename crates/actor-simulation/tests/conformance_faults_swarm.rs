@@ -6,9 +6,9 @@
 //! swarm tallies what it actually exercised and these tests assert every fault
 //! type fired at least once across the declared range.
 //!
-//! Split from the scenario file because these are sweeps: they run at
-//! `coverage_seeds` width, fail by naming a seed rather than a sequence, and by
-//! convention sweeps live in a `*swarm.rs` binary (docs/simulation-testing.md).
+//! These are sweeps: they run at `coverage_seeds` width, fail by naming a seed
+//! rather than a sequence, and so live in a `*swarm.rs` binary
+//! (docs/simulation-testing.md).
 
 use std::time::Duration;
 

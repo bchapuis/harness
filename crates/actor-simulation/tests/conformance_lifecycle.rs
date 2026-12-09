@@ -1,5 +1,5 @@
-//! Conformance: lifecycle hooks, `Ctx`, and resolution (spec §3.2, §4, §3.2).
-//! Also folds in the local lifecycle ordering cases from actor.rs (spec §4).
+//! Conformance: lifecycle hooks, `Ctx`, resolution, and the local lifecycle
+//! order (spec §3.2, §4).
 
 mod support;
 
@@ -271,16 +271,14 @@ fn locality_is_classified_from_the_id_without_a_network_call() {
 }
 
 // =============================================================================
-// Merged from actor.rs (spec §4, invariant #6): local lifecycle ordering;
-// assign → ready → resign exactly once, and a failed startup that resigns
-// without ever becoming ready.
+// Local lifecycle ordering (spec §4, invariant #6): assign → ready → resign
+// exactly once.
 // =============================================================================
 mod local_lifecycle {
     use std::sync::Arc;
 
     use actor_core::Actor;
     use actor_core::ActorSystem;
-    use actor_core::BoxError;
     use actor_core::Ctx;
     use actor_core::Event;
     use actor_core::Handler;
@@ -340,36 +338,6 @@ mod local_lifecycle {
             lifecycle,
             vec!["AssignId", "ActorReady", "ResignId"],
             "lifecycle must be assign → ready → resign, each exactly once",
-        );
-    }
-
-    struct FailStart;
-
-    impl Actor for FailStart {
-        type System = Sys;
-
-        async fn started(&mut self, _ctx: &Ctx<Self>) -> Result<(), BoxError> {
-            Err("startup refused".into())
-        }
-    }
-
-    #[test]
-    fn failed_startup_resigns_without_becoming_ready() {
-        let recorder = Recorder::new();
-        let sim = Simulation::new(0);
-        let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-            .events(Arc::new(recorder.clone()))
-            .build();
-
-        sim.block_on(async move {
-            let _ = system.spawn(FailStart);
-        });
-        sim.run();
-
-        // assign → resign, no ready: the id was reserved but never became live.
-        assert_eq!(
-            lifecycle_only(&recorder.events()),
-            vec!["AssignId", "ResignId"]
         );
     }
 

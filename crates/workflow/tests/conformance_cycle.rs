@@ -187,7 +187,7 @@ fn a_retracted_key_that_never_returns_does_not_hold_the_activation() {
     sim.run_for(Duration::from_millis(500));
     ask(&sim, &fanouts, "job/1", Retract(0));
     sim.run_for(Duration::from_secs(5));
-    assert!(announced_quiescence(&recorder.events()), "§4.2 step 2, §6");
+    assert!(announced_quiescence(&recorder.events()), "§4.2, §6");
 }
 
 #[test]

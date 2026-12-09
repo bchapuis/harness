@@ -360,7 +360,7 @@ fn puts(bencher: Bencher, count: usize) {
 }
 
 /// A capture of an untouched image: the full scan, every block clean, nothing
-/// put (§7). The floor under every checkpoint, which should come to layer 1's
+/// put (facets §5.4). The floor under every checkpoint, which should come to layer 1's
 /// read plus hash per block.
 #[divan::bench(args = [4, 16, 64])]
 fn scan(bencher: Bencher, mib: usize) {

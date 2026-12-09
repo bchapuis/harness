@@ -43,8 +43,7 @@ options (defaults in parentheses):
   --port-base <p>       node/client i's transport port = p+i-1     (7401)
   --kind <name>         a kind the nodes host; repeat per kind. MUST match the
                         nodes' deployment: an unknown name fails discovery.
-                        (assistant worker, matching agent-standalone's default
-                        kinds)
+                        (assistant worker, the kinds agent-standalone hosts)
   --auth-tokens <path>  tenants file (`<principal> <token>` per line). Without it
                         the gateway runs INSECURE: the bearer token IS the tenant.
                         Reloaded on SIGHUP (rotate tokens without a restart).
@@ -114,7 +113,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     if kinds.is_empty() {
-        // The development default, matching `agent-standalone`'s default kinds.
+        // The default: the kinds `agent-standalone` hosts.
         kinds = vec![KindId::new("assistant"), KindId::new("worker")];
     }
 

@@ -1,8 +1,7 @@
-//! Conformance: supervision (spec §8); backoff timing, custom decider
-//! integration, repeated startup failure, and sibling isolation, together with
-//! the restart/backoff cases from supervision.rs and the
-//! hierarchy/escalate cases from escalation.rs, plus the local panic-containment
-//! case from actor.rs (spec §8, invariant #18).
+//! Conformance: supervision (spec §8): backoff timing, custom decider
+//! integration, repeated startup failure, sibling isolation, the restart, resume
+//! and stop directives, escalation up the hierarchy, and local panic containment
+//! (invariant #18).
 
 mod support;
 
@@ -438,9 +437,9 @@ fn one_childs_escalation_leaves_a_sibling_alive() {
 }
 
 // =============================================================================
-// Merged from supervision.rs (spec §8): restart, resume, and backoff.
+// Restart, resume, and backoff (spec §8).
 // =============================================================================
-mod merged_supervision {
+mod restart_and_resume {
     //! Supervision (spec §8): a faulting actor is restarted (re-running `started`
     //! on a fresh instance, keeping its mailbox), resumed, or stopped per its
     //! strategy; exceeding the restart window escalates to stop.
@@ -783,10 +782,10 @@ mod merged_supervision {
 }
 
 // =============================================================================
-// Merged from escalation.rs (spec §8): the supervision hierarchy and the
-// `Escalate` directive propagating up the tree.
+// The supervision hierarchy and the `Escalate` directive propagating up the
+// tree (spec §8).
 // =============================================================================
-mod merged_escalation {
+mod escalation {
     //! Supervision hierarchy (spec §8): a child that faults with `Escalate` fails
     //! its parent, which then applies its own strategy; stop, restart, or escalate
     //! further up the tree.
@@ -1006,7 +1005,7 @@ mod merged_escalation {
 }
 
 // =============================================================================
-// Merged from actor.rs (spec §8, invariant #18): a handler panic is contained
+// Panic containment (spec §8, invariant #18): a handler panic is contained
 // to its actor; the caller observes DeadLetter, the faulted actor resigns, and
 // the node keeps serving other actors.
 // =============================================================================
@@ -1035,7 +1034,7 @@ mod local_containment {
     /// The concrete system every test actor runs on.
     type Sys = LocalSystem<SimClock, SimEntropy, SimSpawner>;
 
-    // --- The Appendix A actor, used to prove the node survives a sibling's panic --
+    // --- A greeter, used to prove the node survives a sibling's panic ------------
 
     struct Greeter {
         greeting: String,

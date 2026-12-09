@@ -327,11 +327,11 @@ impl MultiRaft {
 /// How long a group that has never had a leader waits before its first
 /// campaign: two heartbeats, so a leader that exists is heard from first, plus
 /// one slot per voter ranked ahead of this node. The full timeout detects a
-/// leader that stopped, and a pristine group has none to detect; waiting it out
-/// was the whole cold-start cost. A pristine candidate campaigns at term 1, so it
-/// cannot depose a live leader, and the slots keep voters from splitting the
-/// vote. The ranking hashes `(group, node)`, so leadership spreads across nodes,
-/// and draws no entropy, so every recorded seed replays unchanged.
+/// leader that stopped, and a pristine group has none to detect. A pristine
+/// candidate campaigns at term 1, so it cannot depose a live leader, and the
+/// slots keep voters from splitting the vote. The ranking hashes
+/// `(group, node)`, so leadership spreads across nodes, and draws no entropy,
+/// so the draw order does not depend on how many groups exist.
 fn first_election_delay(
     group: GroupId,
     node: NodeId,

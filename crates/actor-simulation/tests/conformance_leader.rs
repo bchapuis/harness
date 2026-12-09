@@ -472,8 +472,8 @@ fn a_graceful_leave_is_committed_at_the_departing_nodes_request() {
 #[test]
 fn a_voter_removed_during_a_partition_commits_consistently() {
     // cluster §5.4.3 item 2 + §12 #22: voter-set changes are committed configuration
-    // entries. The dangerous, previously-untested case is a *reconfiguration that
-    // races a partition*: a voter removed while it is isolated. The majority
+    // entries. The dangerous case is a *reconfiguration that races a
+    // partition*: a voter removed while it is isolated. The majority
     // commits the change over the old config's quorum; the isolated minority can
     // commit nothing, so it cannot fork the configuration. On heal everyone must
     // converge on one voter set, and the cluster must keep committing throughout.
@@ -654,15 +654,12 @@ fn a_leader_that_cannot_send_is_deposed_when_it_hears_the_new_term() {
 
 #[test]
 fn a_send_only_leader_is_a_zombie_that_stalls_the_control_plane() {
-    // Characterization of the KNOWN gap: actor-cluster's Raft has no check-quorum,
-    // so a leader that has lost contact with a quorum does not step down on its own
-    // (entity-vv-findings). A one-way partition blocking the leader's INBOUND (it
-    // can still heartbeat OUTWARD) makes the zombie concrete: the followers keep
-    // hearing it, so they never elect; the leader never receives acks, so it can
-    // never commit; and without check-quorum it never resigns. The control plane
-    // STALLS until heal. This pins the current behavior so the day a check-quorum
-    // lease lands (the deferred upgrade), the "stalls" assertion must flip to
-    // "recovers without a heal."
+    // Raft here has no check-quorum, so a leader that has lost contact with a
+    // quorum does not step down on its own. A one-way partition blocking the
+    // leader's INBOUND (it can still heartbeat OUTWARD) makes the zombie concrete:
+    // the followers keep hearing it, so they never elect; the leader never
+    // receives acks, so it can never commit; and it never resigns. The control
+    // plane stalls until heal.
     let sim = Simulation::new(32);
     let net = leader_net(&sim, DowningPolicy::Conservative);
     let a = net.join(A);
@@ -691,7 +688,7 @@ fn a_send_only_leader_is_a_zombie_that_stalls_the_control_plane() {
     assert_eq!(
         leader_sys.leader(),
         Some(leader),
-        "without check-quorum the send-only leader does not step down (known gap)",
+        "without check-quorum the send-only leader does not step down",
     );
 
     // It cannot commit, though: a transition proposed on it never gets the acks back
@@ -714,7 +711,7 @@ fn a_send_only_leader_is_a_zombie_that_stalls_the_control_plane() {
     );
 
     // Heal restores the inbound path; the leader gets its acks and the control plane
-    // resumes. (A check-quorum lease would have recovered this WITHOUT a heal.)
+    // resumes.
     net.heal();
     sim.run_for(Duration::from_secs(3));
     let recovered = {

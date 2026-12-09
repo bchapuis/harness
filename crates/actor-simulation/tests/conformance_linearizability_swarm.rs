@@ -9,9 +9,8 @@
 //! the weight, since an `ask` that returns `Unreachable` may or may not have
 //! taken effect.
 //!
-//! Split from the scenario file because this is a sweep: it runs at
-//! `sweep_seeds` width and fails by naming a seed rather than a sequence
-//! (docs/simulation-testing.md).
+//! This is a sweep: it runs at `sweep_seeds` width and fails by naming a seed
+//! rather than a sequence (docs/simulation-testing.md).
 
 mod support;
 
@@ -167,11 +166,10 @@ fn remote_register_is_linearizable_under_faults() {
 
 #[test]
 fn the_register_sweep_actually_fires_each_fault_type() {
-    // #8, and this workload needs it more than most. The bug its corpus entries
-    // record (a duplicated `Cas` applied twice, with the first reply lost) takes
-    // *two* faults at once and showed up at roughly 0.2% of seeds. A sweep that
-    // quietly stopped duplicating frames would still pass every seed and prove
-    // nothing about the idempotency key that now carries the claim.
+    // #8: the register's idempotency key matters only if frames are really
+    // duplicated, and a duplicated `Cas` whose first reply is lost takes two
+    // faults at once. A sweep that stopped duplicating frames would pass every
+    // seed and prove nothing about the key, so each fault type must fire.
     let workload = RemoteRegisterWorkload {
         nodes: 3,
         clients: 3,
@@ -183,8 +181,8 @@ fn the_register_sweep_actually_fires_each_fault_type() {
     };
     assert!(
         stats.duplicated > 0,
-        "the sweep never duplicated a frame: the case the corpus entries are \
-         about goes unexercised: {stats:?}"
+        "the sweep never duplicated a frame: the idempotency key goes \
+         unexercised: {stats:?}"
     );
     assert!(
         stats.dropped > 0,

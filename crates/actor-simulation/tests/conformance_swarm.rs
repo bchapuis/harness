@@ -629,12 +629,10 @@ fn watch_under_chaos_upholds_safety_invariants_in_leader_mode() {
 #[test]
 fn watch_under_chaos_never_double_delivers_a_terminated() {
     // Each watcher here watches its target exactly once, so it must observe at
-    // most one `Terminated`: even as graceful-stop, fault, and node-down causes
-    // race across the fault space. (This is *not* the general invariant: watching
-    // the same target twice legitimately yields two signals, spec §9. It is a
-    // workload-specific guard against `TerminatedDelivered` being emitted more
-    // than once per real delivery, e.g. once where a node forwards the signal to
-    // a remote watcher and again where it actually lands.)
+    // most one `Terminated`, one `TerminatedDelivered` per watcher and target,
+    // even as graceful-stop, fault, and node-down causes race across the fault
+    // space. The bound is this workload's: watching the same target twice
+    // yields two signals (spec §9).
     use std::collections::BTreeMap;
     let workload = WatchUnderChaos {
         nodes: 3,
@@ -671,10 +669,9 @@ fn watch_under_chaos_never_double_delivers_a_terminated() {
 
 /// Leader-mode traffic while voters restart every round: each restarted voter
 /// reloads its persisted term, vote, and log through the per-node storage seam.
-/// This is the regression guard for the classic persistence bug: a voter that
-/// forgets `voted_for` across a restart can grant a second vote in the same
-/// term and elect two leaders, which the continuous `one-leader-per-term` checker
-/// (invariant #22) would catch on some seed of the sweep.
+/// A voter that forgot `voted_for` across a restart could grant a second vote
+/// in the same term and elect two leaders, so the continuous
+/// `one-leader-per-term` checker (invariant #22) must hold on every seed.
 struct RestartChurn {
     nodes: usize,
     rounds: u64,
@@ -771,14 +768,13 @@ const SINGLETON: &str = "swarm-highlander";
 /// live. (The per-node half rides along continuously in `default_invariants`;
 /// mid-run dual activation across nodes is legal divergence and not flagged.)
 ///
-/// "Live" is judged by the *actor's* lifecycle, not the manager's report. A
-/// manager emits `SingletonStopped` when it observes the termination, on its
-/// next tick (utilities spec §6), so an instance that stops in the last tick of
-/// a run is gone while its `Stopped` is still one tick away. `ResignId` is
-/// emitted synchronously as the identity is released (core spec §4 step 5),
-/// which is the ground truth the count wants. Taking either event as the end of
-/// an activation drops that false positive and keeps every real one: a stopped
-/// activation nobody re-activated still leaves the count at zero and fails.
+/// A live activation is one started and not yet ended, where either of two
+/// events ends it. A manager emits `SingletonStopped` when it observes the
+/// termination, on its next tick (utilities spec §6), so an instance that stops
+/// in the last tick of a run is gone while its `Stopped` is still one tick
+/// away. `ResignId` is emitted synchronously as the identity is released (actor
+/// spec §4 step 5). A stopped activation nobody re-activated leaves the count
+/// at zero and fails.
 #[derive(Default)]
 struct SingletonConverged {
     open: Vec<actor_core::ActorId>,

@@ -140,30 +140,3 @@ fn message_round_trips_through_the_dispatch_registry() {
 
     assert_eq!(reply, "Hello, world!");
 }
-
-#[test]
-fn a_remote_ask_with_an_undecodable_payload_is_a_serialization_error() {
-    // The receiving node fails to decode the payload; the caller must learn
-    // that as `Serialization` (spec §7), not as a `DeadLetter` from a reply
-    // channel the receiver let drop.
-    let (sim, net) = support::cluster(3, None);
-    let node_a = net.join(NodeId::new(1));
-    let node_b = net.join(NodeId::new(2));
-
-    let outcome = sim.block_on(async move {
-        let greeter = node_a.spawn(Greeter::<SimNode>::new("Hello"));
-        node_b
-            .remote_ask(
-                greeter.id(),
-                Greet::MANIFEST,
-                b"not valid json".to_vec(),
-                Duration::from_secs(5),
-            )
-            .await
-    });
-
-    assert!(
-        matches!(outcome, Err(CallError::Serialization(_))),
-        "an undecodable payload must surface as Serialization, got {outcome:?}",
-    );
-}

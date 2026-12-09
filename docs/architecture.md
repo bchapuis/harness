@@ -8,10 +8,10 @@ Six layers, each built only on the ones above it in this table.
 
 | Layer | Component | Crates | Contract |
 |---|---|---|---|
-| Substrate | Actors: messages, references, the actor system, supervision, death watch, discovery, determinism | `actor-core`, `actor-serialization` | [actor](distributed-actor-spec.md) |
+| Substrate | Actors: messages, references, the actor system, supervision, death watch, discovery, determinism | `actor-core`, `actor-serialization` | [actor](actor-spec.md) |
 | | The cluster: transport, membership, failure detection, consensus groups, authorization | `actor-cluster`, `actor-runtime` | [cluster](cluster-spec.md) |
 | | Cluster utilities: rendezvous placement, group routers, the cluster singleton | `actor-cluster` | [utilities](cluster-utilities-spec.md) |
-| | Deterministic simulation of the substrate's plug points | `actor-simulation` | [actor](distributed-actor-spec.md) §10, [simulation-testing](simulation-testing.md) |
+| | Deterministic simulation of the substrate's plug points | `actor-simulation` | [actor](actor-spec.md) §10, [simulation-testing](simulation-testing.md) |
 | Storage primitives | The framed, checksummed write-ahead log | `wal` | its crate docs |
 | | Format stamps and refusal by name | `compat` | [compatibility](compatibility-spec.md) |
 | Durable objects | Entities: the model, gates, activation, and lifecycle | `entity` | [entity](entity-spec.md) |

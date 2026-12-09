@@ -15,8 +15,8 @@
 //! - A churn name is recorded and then forgotten. It exercises removal, and
 //!   nothing is claimed about where it ends up.
 //!
-//! Corpus seed 9300730 replays this traffic: change what the clients send, or
-//! the order they draw entropy in, and it no longer guards its bug.
+//! Corpus seed 9300730 replays this traffic, and guards its bug only while
+//! the clients send the same messages and draw entropy in the same order.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

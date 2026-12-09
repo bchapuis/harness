@@ -59,7 +59,7 @@ const BUCKETS_US: [u64; 11] = [
     100_000,
     500_000,
     1_000_000, // a second: something is wrong
-    2_000_000, // at the default append timeout
+    2_000_000, // at the default quorum timeout
     u64::MAX,
 ];
 
@@ -331,10 +331,8 @@ mod tests {
         // The barrier and the repetition are what make this a test rather than a coin
         // flip. Without the barrier the first thread spawned installs the entry before
         // the others start and the miss path never races. Even behind the barrier, a single
-        // round catches a deliberately broken `entry` only a few percent of the time;
-        // against that broken version 64 rounds caught it in five runs out of six and
-        // 512 in every run, while correct code passes every round in a quarter of a
-        // second.
+        // round catches a broken `entry` only a few percent of the time, so the
+        // rounds are many.
         const ROUNDS: usize = 512;
         const THREADS: u64 = 8;
         const EACH: u64 = 50;

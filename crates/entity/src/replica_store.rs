@@ -564,8 +564,8 @@ mod tests {
     use super::*;
     use actor_serialization::Codec;
 
-    /// The shape `StoreRecord` had when its field was a list of `ByteBuf`s: the
-    /// encoding `byte_strings` must reproduce byte for byte.
+    /// `StoreRecord` with its records as a list of `ByteBuf`s: the encoding
+    /// `byte_strings` must reproduce byte for byte.
     #[derive(Serialize)]
     struct ByteBufRecords {
         shard: u32,
@@ -599,7 +599,7 @@ mod tests {
             assert_eq!(
                 bytes,
                 codec.encode(&mirror).unwrap(),
-                "{}: the record list changed its encoding",
+                "{}: the record list does not encode as a list of byte strings",
                 codec.name(),
             );
             let back: StoreRecord = codec.decode(&bytes).unwrap();

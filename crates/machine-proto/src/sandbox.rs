@@ -294,8 +294,8 @@ mod tests {
         serde_json::from_slice(reply).expect("a JSON reply")
     }
 
-    /// The requests as a host built before this module wrote them, and the
-    /// replies as a guest built before it read them.
+    /// The requests and the replies as bytes, as a built guest image reads
+    /// and writes them.
     #[test]
     fn the_guest_answers_the_bytes_of_version_1() {
         let mut guest = Scripted {

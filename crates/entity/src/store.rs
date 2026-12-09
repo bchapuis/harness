@@ -6,7 +6,6 @@
 //! taken inside it, so an entity's write and its recovery `prepare` serialize.
 
 pub use crate::blocking::BlockingIo;
-pub(crate) use crate::blocking::NodeStore;
 pub use crate::file_store::FileEntityStore;
 pub use crate::journal::RecordPage;
 pub use crate::journal::Term;
@@ -1419,7 +1418,7 @@ mod tests {
 
     #[test]
     fn truncate_spares_a_newer_leaders_committed_records() {
-        // The E14 regression (storage §5.1 rollback): a deposed leader's failed append rolls
+        // Storage §5.1 rollback, E14: a deposed leader's failed append rolls
         // back at its own term while a NEW leader (higher term) has already committed
         // records above the same head here. It must drop only its own tentative slot.
         let store = MemoryEntityStore::new();
@@ -1509,7 +1508,7 @@ mod tests {
         );
     }
 
-    // --- The entity-native blob store (storage §9) --------------
+    // --- The blob store (storage §9) ----------------------------
 
     #[test]
     fn blobs_round_trip_and_dedup_within_a_entity() {

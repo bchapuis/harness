@@ -21,20 +21,6 @@ pub enum Verify {
     Deferred(&'static str),
 }
 
-impl Verify {
-    pub const fn text(&self) -> &'static str {
-        match self {
-            Self::Checker(t)
-            | Self::SimTest(t)
-            | Self::TestFn(t)
-            | Self::CompileFail(t)
-            | Self::Differential(t)
-            | Self::CompileTime(t)
-            | Self::Deferred(t) => t,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct CatalogueEntry {
     pub invariant: u8,

@@ -6,8 +6,8 @@
 //! folds its records; a physical facet mutates a local cache during the command
 //! and the host discards that cache on any outcome but a commit (E20).
 //!
-//! The module is private and [`facet`](crate::facet) re-exports none of the seam,
-//! so the built-in facets are its only implementations. Its items are `pub`
+//! The module is private and [`facet`](crate::facet) re-exports only
+//! [`FacetSet`] from it, so the built-in facets are its only implementations. Its items are `pub`
 //! because the accessors' bounds name them.
 
 use std::collections::BTreeSet;

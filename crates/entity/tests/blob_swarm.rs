@@ -1,6 +1,5 @@
-//! The entity-native content-addressed blob store under the cluster fault swarm
-//! (storage §9; V&V checklist #2, #4, #7, #8), with faults on the unfenced
-//! blob RPCs.
+//! The content-addressed blob store under the cluster fault swarm (storage §9),
+//! with faults on the unfenced blob RPCs.
 //!
 //! Address integrity (E17) and pure content ids (E18) are asserted in the
 //! workload over shared flags: the blob path carries no `Seq` or term, so no
@@ -362,7 +361,7 @@ impl ClusterWorkload for BlobSwarm {
     }
 }
 
-/// #2 and #4: E17, E18, and the safety core on every seed.
+/// Invariant sweep: E17, E18, and the safety core on every seed.
 #[test]
 fn blob_integrity_holds_under_the_cluster_swarm() {
     let workload = BlobSwarm::new(3, 8);
@@ -386,14 +385,14 @@ fn blob_hibernating_swarm_is_reproducible() {
         .unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #7: byte-identical replay under faults on the blob RPCs.
+/// Reproducibility sweep: byte-identical replay under faults on the blob RPCs.
 #[test]
 fn blob_swarm_is_reproducible() {
     replay_cluster_swarm(&BlobSwarm::new(2, 6), sweep_seeds(0..12))
         .unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #8: each transport fault type fired on the blob RPCs.
+/// Coverage sweep: each transport fault type fired on the blob RPCs.
 #[test]
 fn blob_swarm_actually_fires_each_fault_type() {
     let stats = run_cluster_swarm_coverage(&BlobSwarm::new(3, 8), coverage_seeds(0..32))

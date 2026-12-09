@@ -2,7 +2,7 @@
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, and **MAY** carry the meanings defined in RFC 2119.
 
-A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), `facets §N` is [`entity-facets-spec.md`](entity-facets-spec.md), `actor §N` is [`distributed-actor-spec.md`](distributed-actor-spec.md), `cluster §N` is [`cluster-spec.md`](cluster-spec.md), `utilities §N` is [`cluster-utilities-spec.md`](cluster-utilities-spec.md), and `compatibility §N` is [`compatibility-spec.md`](compatibility-spec.md).
+A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), `facets §N` is [`entity-facets-spec.md`](entity-facets-spec.md), `actor §N` is [`actor-spec.md`](actor-spec.md), `cluster §N` is [`cluster-spec.md`](cluster-spec.md), `utilities §N` is [`cluster-utilities-spec.md`](cluster-utilities-spec.md), and `compatibility §N` is [`compatibility-spec.md`](compatibility-spec.md).
 
 ## 1. Scope
 

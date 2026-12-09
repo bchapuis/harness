@@ -1,6 +1,6 @@
 [package]
 name = "machine-standalone"
-description = "A standalone multi-process deployment of persistent machines (machine spec): TCP nodes hosting machine entities over a shared file journal, each with an in-process SSH front door."
+description = "A standalone multi-process deployment of persistent machines (machine spec): TCP nodes hosting machine entities over a replicated file journal, each with an in-process SSH front door."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

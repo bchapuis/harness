@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use crate::alarm_index::AlarmIndex;
 use crate::alarm_index::AlarmWiring;
+use crate::blocking::NodeStore;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityHandler;
@@ -34,7 +35,6 @@ use crate::replica_store::replica_store_key;
 use crate::shardmap::EmptyShardMap;
 use crate::shardmap::ShardMapSource;
 use crate::shardmap::resolve_shard;
-use crate::store::NodeStore;
 use crate::subscription::CloseSink;
 use crate::subscription::Follower;
 use crate::subscription::RecordSink;

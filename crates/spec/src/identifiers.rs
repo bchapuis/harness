@@ -49,42 +49,17 @@ pub const EXEMPT: &[(&str, &str)] = &[
     // reads `use` trees, so it already holds `String` and `Dir`.
     ("Option", "std"),
     ("Result", "std"),
-    ("HashMap", "std"),
     ("Default", "std, a derive"),
     ("Debug", "std, a derive"),
-    ("Eq", "std, a derive"),
-    ("Hash", "std, a derive"),
     ("Send", "std, an auto trait"),
     ("Sized", "std, a bound in the trait fences"),
     ("Ord", "std, a bound on a workflow key"),
-    ("Fn", "std, a closure bound"),
     ("FnMut", "std, a closure bound"),
     ("FnOnce", "std, a closure bound"),
     ("Future", "std, the seams' return type"),
-    ("Range", "std, a blob `get`'s byte range"),
     ("Duration::from_secs", "std, in the config examples"),
     ("Duration::from_millis", "std, in the config examples"),
-    (
-        "DeserializeOwned",
-        "serde, the serialization requirement's bound",
-    ),
-    ("Serialize", "serde, a derive"),
-    ("Deserialize", "serde, a derive"),
     ("unwrap()", "std, cited as a thing not to write"),
-    // Not identifiers.
-    (
-        "TODO",
-        "docs/README promises a sweep finds none; the word is the subject",
-    ),
-    ("FIXME", "as TODO"),
-    ("HACK", "as TODO"),
-    // Named to say the tree does not have it.
-    (
-        "Quorum",
-        "the specs name the durability tiers local and quorum in prose; the code \
-         distinguishes them by the system type that hosts the entity, not by a \
-         named variant",
-    ),
 ];
 
 /// Every name declared under `crates/`, by a generous reading: a missed
@@ -631,10 +606,10 @@ mod tests {
     #[test]
     fn an_exemption_the_tree_declares_is_stale() {
         assert!(stale(&Index::default()).is_empty());
-        let names: Vec<&str> = stale(&indexed("pub struct Quorum;\nfn unwrap() {}\n"))
+        let names: Vec<&str> = stale(&indexed("pub struct Future;\nfn unwrap() {}\n"))
             .iter()
             .map(|(name, _)| *name)
             .collect();
-        assert_eq!(names, ["unwrap()", "Quorum"]);
+        assert_eq!(names, ["Future", "unwrap()"]);
     }
 }

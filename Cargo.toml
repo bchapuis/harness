@@ -32,7 +32,7 @@ workflow = { path = "crates/workflow", version = "0.1.0" }
 tenancy = { path = "crates/tenancy", version = "0.1.0" }
 machine-host = { path = "crates/machine-host", version = "0.1.0" }
 machine-entity = { path = "crates/machine-entity", version = "0.1.0" }
-# Also a path dependency of guest/machine-agent.
+# Also a path dependency of guest/machine-agent and guest/fc-agent.
 machine-proto = { path = "crates/machine-proto", version = "0.1.0" }
 machine-frontdoor = { path = "crates/machine-frontdoor", version = "0.1.0" }
 agent = { path = "crates/agent", version = "0.1.0" }
@@ -62,9 +62,9 @@ rand_chacha = "0.3"
 
 # The deployment layer only. The core and cluster crates take no runtime.
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "sync"] }
-# `ring`, here and on russh, not the default aws-lc-rs, whose C build was the
-# slowest compile unit in the workspace. This gives up post-quantum key exchange
-# and FIPS, neither of which the tree uses. rcgen defaults to ring too.
+# `ring`, here and on russh, not the default aws-lc-rs, which needs a slow C
+# build. This gives up post-quantum key exchange and FIPS, neither of which the
+# tree uses. rcgen defaults to ring too.
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rcgen = "0.13"

@@ -13,13 +13,13 @@
 #   development, not the microVM boundary (machine §10).
 set -eu
 
-# `machine_host::container` passes the first two in; the defaults are for
+# `machine_host::container` passes both in; the defaults are for
 # running this image by hand. It dials <sock dir>/<port>.sock through `docker
 # exec`, and the bind mount below makes that path the same inside the chroot.
 IMAGE=${MACHINE_DISK:-/machine/disk.img}
 SOCK_DIR=${MACHINE_SOCK_DIR:-/run/guest}
 # machine_proto::AGENT_PORT.
-AGENT_PORT=${MACHINE_AGENT_PORT:-62}
+AGENT_PORT=62
 ROOT=/rootfs
 SOCK=$SOCK_DIR/$AGENT_PORT.sock
 

@@ -606,7 +606,7 @@ where
                     return;
                 }
             };
-            let command = match MembershipCommand::admit(&bytes) {
+            let command = match MembershipCommand::decode(&bytes) {
                 Ok(command) => command,
                 Err(why) => {
                     membership.stop_applying(format!(

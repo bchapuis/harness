@@ -1295,7 +1295,8 @@ mod tests {
 
     #[test]
     fn the_local_write_reaches_the_pool_when_the_quorum_polls_it_and_not_before() {
-        // Were the flush submitted on construction, it would precede every peer ask.
+        // The write is submitted on the first poll, so the peer asks are on the
+        // wire before it.
         let io = Arc::new(DeferredIo::default());
         let store = stored_store(io.clone());
         let (ack, write) = local_store_ack(NodeId::new(1), one_record(&store));
@@ -1303,7 +1304,7 @@ mod tests {
             io.submitted(),
             0,
             "building the local ack submitted the write: it would run before the peer \
-             asks are on the wire, which is the serialization this exists to remove",
+             asks are on the wire",
         );
 
         // The first poll is the quorum's, and it is what submits.
@@ -1527,8 +1528,8 @@ mod tests {
     #[test]
     fn a_migration_pass_short_of_the_joint_read_quorum_fails_instead_of_completing() {
         // Storage §6, E14: with the target majority (d, e) not answering the read,
-        // the fallback would return `Ok` and the pass would complete with the
-        // records on no target replica.
+        // the joint read quorum is unconfirmed, so the pass must fail and not
+        // complete with the records on no target replica.
         let [d, e] = [4, 5].map(NodeId::new);
         let replicator = migrating_replicator(vec![d, e]);
         let outcome = replicator

@@ -14,7 +14,7 @@ The specs cite downward, so they read in this order; [architecture](architecture
 
 | Spec | Owns | Invariants |
 |---|---|---|
-| [distributed-actor-spec](distributed-actor-spec.md) | the actor model: actors, messages, references, the actor system, the codec, the host environment, the event stream, the receptionist, supervision, death watch, determinism | #1–#22 |
+| [actor-spec](actor-spec.md) | the actor model: actors, messages, references, the actor system, the codec, the host environment, the event stream, the receptionist, supervision, death watch, determinism | #1–#22 |
 | [cluster-spec](cluster-spec.md) | the clustered actor system: transport, associations, membership and its four control planes, failure detection, consensus groups, authorization | defines a subset of #1–#22 |
 | [cluster-utilities-spec](cluster-utilities-spec.md) | rendezvous placement, group routers, the cluster singleton | U1–U2 |
 | [compatibility-spec](compatibility-spec.md) | format stamps, the format registry, refusal by name | V1–V3 |

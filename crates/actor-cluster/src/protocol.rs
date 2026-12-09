@@ -46,8 +46,7 @@ pub struct CallId(pub u64);
 /// One frame of the wire vocabulary (cluster §8).
 ///
 /// Bulk bytes are tagged `serde_bytes`: serde's default sequence path decodes a
-/// mebibyte one `u8` at a time, which was once the whole cost of replicating a
-/// disk block (`benches/frame.rs`).
+/// mebibyte one `u8` at a time (`benches/frame.rs`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Frame {
     /// An actor envelope; `correlation` is `Some` for an ask.
@@ -106,7 +105,7 @@ pub enum Frame {
         reason: TerminationReason,
     },
     /// One registration, broadcast when it happens. A newtype variant, so
-    /// the registration's three fields sit where version 1 put them.
+    /// the frame's body is the registration's own three fields.
     Receptionist(Registration),
     /// A node's whole registry, for anti-entropy.
     ReceptionistSync {
@@ -290,9 +289,9 @@ mod tests {
         }
     }
 
-    /// A registration is defined in `actor-core`, and these are the bytes
-    /// wire version 1 gave it when the frame spelled its three fields out. A
-    /// change there that moves them is a new [`WIRE`] version.
+    /// A registration is defined in `actor-core`, and these are the bytes it
+    /// takes in the frame at [`WIRE`] version 1. A change there that moves
+    /// them is a new version.
     #[test]
     fn a_registration_keeps_the_bytes_of_wire_version_one() {
         let registration =

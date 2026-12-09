@@ -65,7 +65,6 @@ version = "0.1.0"
 dependencies = [
  "actor-cluster",
  "actor-core",
- "actor-serialization",
  "async-channel",
  "futures",
  "rand 0.8.6",
@@ -139,7 +138,6 @@ dependencies = [
  "serde",
  "serde_json",
  "spec",
- "tempfile",
  "workflow",
 ]
 

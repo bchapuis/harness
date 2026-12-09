@@ -241,7 +241,7 @@ fn the_subscription_swarm_is_reproducible() {
         .unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// #8, duplication included: a re-delivered batch is the case seq
+/// Coverage sweep, duplication included: a re-delivered batch is the case seq
 /// reconciliation exists for.
 #[test]
 fn the_subscription_swarm_actually_fires_each_fault_type() {

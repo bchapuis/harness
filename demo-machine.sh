@@ -20,7 +20,7 @@ MACHINE=${MACHINE_NAME:-dev-box}
 PORT_BASE=${MACHINE_PORT_BASE:-7601}
 DOOR_BASE=${MACHINE_DOOR_BASE:-2222}
 ADMIN_BASE=${MACHINE_ADMIN_BASE:-7701}
-ASSETS=${AGENT_MACHINE_ASSETS:-guest/machine-rootfs/out}
+ASSETS=${MACHINE_ASSETS:-guest/machine-rootfs/out}
 # All three admin sockets, so a command still works after a node is killed.
 ADMIN=(--admin "127.0.0.1:$ADMIN_BASE" --admin "127.0.0.1:$((ADMIN_BASE + 1))" \
        --admin "127.0.0.1:$((ADMIN_BASE + 2))")

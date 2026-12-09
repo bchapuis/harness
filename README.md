@@ -127,7 +127,7 @@ the guides, and the testing conventions. The paths worth taking first:
   per-tenant isolation, the tenancy directory, and the
   gateway-as-cluster-client trust model.
 - [k8s/README.md](k8s/README.md): the cluster as a Kubernetes StatefulSet of
-  silos, with the gateway joining it as a cluster client.
+  nodes, with the gateway joining it as a cluster client.
 - [docs/agent-spec.md](docs/agent-spec.md): why the journal
   is the session. It is one policy over
   [docs/workflow-spec.md](docs/workflow-spec.md), the autonomous entity.
@@ -142,7 +142,7 @@ the guides, and the testing conventions. The paths worth taking first:
   capture cadence, the self-fencing lease, and the SSH front door.
 - [docs/sandbox-spec.md](docs/sandbox-spec.md): the execution tiers a tool call
   runs at, what each grants and withholds, and what a provider must guarantee.
-- [docs/distributed-actor-spec.md](docs/distributed-actor-spec.md),
+- [docs/actor-spec.md](docs/actor-spec.md),
   [docs/cluster-spec.md](docs/cluster-spec.md), and
   [docs/cluster-utilities-spec.md](docs/cluster-utilities-spec.md): the framework
   underneath.

@@ -5,7 +5,7 @@
 //! A mechanism whose prerequisites are missing is skipped, unless
 //! `E2E_REQUIRE` is set, which makes that a failure. The microVM needs Linux,
 //! `/dev/kvm`, and the assets `guest/machine-rootfs/build.sh` builds, read
-//! from `AGENT_MACHINE_ASSETS` or `guest/machine-rootfs/out`. The container
+//! from `MACHINE_ASSETS` or `guest/machine-rootfs/out`. The container
 //! needs a docker daemon that can mount the temporary directory, the base
 //! image, and the runner image `guest/machine-docker/build.sh` builds.
 
@@ -24,7 +24,7 @@ const RUNNER_IMAGE: &str = "harness-machine-runner:1";
 
 /// The assets directory, if it holds every one of `files`.
 fn assets(files: &[&str]) -> Option<PathBuf> {
-    let dir = std::env::var("AGENT_MACHINE_ASSETS").map_or_else(
+    let dir = std::env::var("MACHINE_ASSETS").map_or_else(
         |_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/machine-rootfs/out"),
         PathBuf::from,
     );

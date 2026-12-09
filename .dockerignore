@@ -1,6 +1,6 @@
+# Keep the build context small and the build cache stable.
 **/*.log
 /.git
 /agent-data
 /machine-data
 /target
-# Keep the build context small and the build cache stable.

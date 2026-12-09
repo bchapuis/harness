@@ -2,7 +2,7 @@
 //!
 //! A register actor is hammered by several concurrent client processes issuing
 //! reads, writes, and compare-and-sets. Each client records its operations into a
-//! shared [`History`] through the public API only (docs/simulation-testing.md) (`invoke` just
+//! shared [`History`] through the public API only (`invoke` just
 //! before the `ask`, `ok`/`info` just after), so the recorded order is the real
 //! (virtual) time interleaving. At quiescence the history is checked for
 //! linearizability against the [`Register`] reference model.

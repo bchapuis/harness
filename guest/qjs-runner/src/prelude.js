@@ -1,8 +1,7 @@
 // The deterministic JavaScript environment the runner installs before a
-// user script (sandbox spec §5.2, S2). Single source of truth: lib.rs embeds
-// it with include_str!, and tests/prelude_determinism.mjs runs it through a
-// real engine. Every nondeterministic source a stock engine offers is
-// replaced by a function of the host seed.
+// user script (sandbox spec §5.2, S2); lib.rs embeds it with include_str!.
+// Every nondeterministic source a stock engine offers is replaced by a
+// function of the host seed.
 (() => {
   // Seeded xorshift64*: Math.random becomes a function of the host seed.
   // __seed() returns the u64 seed as a decimal string, losslessly; an f64

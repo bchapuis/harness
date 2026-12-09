@@ -1,8 +1,6 @@
 //! Conformance: messaging interface; `ask` / `tell` / `ask_timeout` and the
-//! error model (spec §3.2, §5, §7). Covers the gaps the audit found; cases that
-//! already have coverage elsewhere are not duplicated here. Also folds in the
-//! local actor-model messaging cases from actor.rs (spec §3.1, §5) and the
-//! multi-node routing cases from cluster.rs (spec §3.3, cluster §4, invariant #21).
+//! error model (spec §3.2, §5, §7), the local actor model (spec §3.1, §5), and
+//! multi-node routing (spec §3.3, cluster §4, invariant #21).
 
 mod support;
 
@@ -483,8 +481,8 @@ fn local_ask_and_tell_touch_no_codec() {
 }
 
 // =============================================================================
-// Merged from actor.rs (spec §3.1, §5): the local actor model running on
-// `LocalSystem`; ask round-trip, registration, per-sender FIFO, serial
+// The local actor model running on `LocalSystem` (spec §3.1, §5): ask
+// round-trip, registration, per-sender FIFO, serial
 // non-reentrant execution, and the bounded non-dropping mailbox.
 // =============================================================================
 mod local_model {
@@ -515,7 +513,7 @@ mod local_model {
     /// The concrete system every test actor runs on.
     type Sys = LocalSystem<SimClock, SimEntropy, SimSpawner>;
 
-    // --- Greeter: the Appendix A actor, local-only --------------------------------
+    // --- Greeter, local-only ------------------------------------------------------
 
     struct Greeter {
         greeting: String,
@@ -692,8 +690,8 @@ mod local_model {
 }
 
 // =============================================================================
-// Merged from cluster.rs (spec §3.3, cluster §4): multi-node routing over the simulated
-// network; the same `ask`/`tell` call site works whether the target is local
+// Multi-node routing over the simulated network (spec §3.3, cluster §4):
+// the same `ask`/`tell` call site works whether the target is local
 // or remote (invariant #21), real JSON crosses every hop, and node/actor
 // failures surface as the right `CallError`.
 // =============================================================================

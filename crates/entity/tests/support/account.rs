@@ -1,5 +1,5 @@
-//! The crate-root example's `Account` on the clustered `SimNode`, shared by the
-//! cluster suites.
+//! A bank `Account` entity on the clustered `SimNode`, shared by the cluster
+//! suites.
 
 use actor_core::Manifest;
 use actor_core::Message;

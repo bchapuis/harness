@@ -51,8 +51,8 @@ pub struct Document {
 pub const DOCUMENTS: &[Document] = &[
     Document {
         id: "actor",
-        path: "docs/distributed-actor-spec.md",
-        aliases: &["actor", "core"],
+        path: "docs/actor-spec.md",
+        aliases: &["actor"],
         bare: "actor",
     },
     Document {
@@ -64,7 +64,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         id: "utilities",
         path: "docs/cluster-utilities-spec.md",
-        aliases: &["utilities", "util", "cluster-utilities"],
+        aliases: &["utilities"],
         bare: "utilities",
     },
     Document {
@@ -76,13 +76,13 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         id: "entity-storage",
         path: "docs/entity-storage-spec.md",
-        aliases: &["storage", "entity-storage"],
+        aliases: &["storage"],
         bare: "entity-storage",
     },
     Document {
         id: "entity-facets",
         path: "docs/entity-facets-spec.md",
-        aliases: &["facets", "entity-facets"],
+        aliases: &["facets"],
         bare: "entity-facets",
     },
     Document {
@@ -112,7 +112,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         id: "compatibility",
         path: "docs/compatibility-spec.md",
-        aliases: &["compatibility", "compat"],
+        aliases: &["compatibility"],
         bare: "compatibility",
     },
     Document {
@@ -129,17 +129,17 @@ pub const DOCUMENTS: &[Document] = &[
         aliases: &["simulation-testing"],
         bare: "actor",
     },
-    // A deployment guide for the agent runtime: its `spec §6.1` is the agent spec.
+    // A deployment guide for the agent runtime: its `spec §6.2` is the agent spec.
     Document {
         id: "standalone",
         path: "docs/standalone-deployment.md",
-        aliases: &["standalone-deployment"],
+        aliases: &[],
         bare: "agent",
     },
     Document {
         id: "edge",
         path: "docs/edge-spec.md",
-        aliases: &["edge", "multi-tenant-edge"],
+        aliases: &["edge"],
         bare: "edge",
     },
     Document {
@@ -164,7 +164,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         id: "principles",
         path: "design-principles.md",
-        aliases: &["design-principles"],
+        aliases: &[],
         bare: "actor",
     },
 ];

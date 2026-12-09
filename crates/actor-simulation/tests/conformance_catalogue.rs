@@ -191,7 +191,7 @@ fn invariant_20_is_verified_by_a_compile_fail_test() {
     );
 }
 
-/// The table above and the actor spec's §12 copy of it are the same
+/// `core_catalogue()` and the actor spec's §12 copy of it are the same
 /// table.
 ///
 /// The rest of this file holds the Rust copy internally consistent. This holds it
@@ -212,7 +212,7 @@ fn the_specification_and_the_core_catalogue_agree() {
     );
 }
 
-/// The table above and the cluster-utilities spec's §5 copy of it are the same
+/// `utilities_catalogue()` and the utilities spec's §7 copy of it are the same
 /// table: the utilities twin of `the_specification_and_the_core_catalogue_agree`,
 /// on the same terms.
 #[test]
@@ -223,7 +223,7 @@ fn the_specification_and_the_utilities_catalogue_agree() {
     );
     assert!(
         found.is_empty(),
-        "cluster-utilities spec §7 and utilities_catalogue() disagree:\n  {}\n",
+        "utilities spec §7 and utilities_catalogue() disagree:\n  {}\n",
         found.join("\n  "),
     );
 }

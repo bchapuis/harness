@@ -32,7 +32,7 @@ use crate::TokioClock;
 use crate::TokioSpawner;
 
 /// The most [`depart`] waits for the handoff, well inside the 120 s the
-/// service units allow a stop (`deploy/systemd`).
+/// node's service unit allows a stop (`deploy/systemd/agent-node.service`).
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What a deployment chooses when a process joins a cluster.

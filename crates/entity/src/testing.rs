@@ -160,12 +160,6 @@ impl StaticEntityStore {
     pub fn fenced() -> StaticEntityStore {
         StaticEntityStore::new(StoreAck::Fenced(Term::new(u64::MAX)))
     }
-
-    pub fn factory(refusal: StoreAck) -> EntityStoreFactory {
-        Arc::new(move |_, _| {
-            Arc::new(StaticEntityStore::new(refusal.clone())) as Arc<dyn EntityStore>
-        })
-    }
 }
 
 impl EntityStore for StaticEntityStore {

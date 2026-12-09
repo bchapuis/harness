@@ -188,8 +188,8 @@ fn sweep_names_are_unique_across_the_workspace() {
 }
 
 /// The sweep runners, split by which filenames may host them
-/// (docs/simulation-testing.md, "Where things live"). `scenario_sweep` is
-/// deliberately absent: it is unconstrained by clause 3.
+/// (docs/simulation-testing.md, "Files, seeds, and the corpus").
+/// `scenario_sweep` is absent: any file may host it.
 const INVARIANT_RUNNERS: &[&str] = &[
     "run_swarm(",
     "run_cluster_swarm(",
@@ -212,14 +212,13 @@ fn calls_any(src: &str, runners: &[&str]) -> bool {
 
 #[test]
 fn sweeps_live_in_swarm_files() {
-    // Clause 1: an invariant/coverage sweep lives in `*swarm.rs`.
-    // Clause 2: a reproducibility sweep lives in `*swarm.rs` or `*determinism.rs`.
-    // Clause 3: `scenario_sweep` is unconstrained and is not checked here.
+    // An invariant or coverage sweep lives in `*swarm.rs`; a reproducibility
+    // sweep lives in `*swarm.rs` or `*determinism.rs`; `scenario_sweep` is
+    // unconstrained and is not checked here.
     //
-    // A source-level assertion, like the two name gates below: the compiler
-    // cannot see across test-binary boundaries, and a convention nothing checks
-    // is one the tree drifts away from, which is exactly what happened before
-    // this test existed.
+    // A source-level assertion, like the name gates: the compiler cannot see
+    // across test-binary boundaries, and a convention nothing checks is one
+    // the tree drifts away from.
     let mut misplaced = Vec::new();
     let (mut invariant_files, mut determinism_files) = (0usize, 0usize);
 

@@ -9,7 +9,4 @@ match: $sentence
 vocab: false
 prefix: '(?:\d+\.)*\d+\.? '
 exceptions:
-  - Durable Object
-  - F5
   - Secrets
-  - SQLite

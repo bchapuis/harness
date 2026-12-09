@@ -28,7 +28,7 @@ use crate::blocking::NodeStore;
 use crate::entity::EntityName;
 use crate::event::EntityEvent;
 use crate::journal::DynEntityJournal;
-use crate::memory::LocalEntityJournal;
+use crate::local_journal::LocalEntityJournal;
 use crate::replica_store::ReplicaTransport;
 use crate::replicator::Allocation;
 use crate::replicator::Deadlines;
@@ -42,7 +42,7 @@ use crate::system::MAP_SHARD_INDEX;
 use crate::system::ShardId;
 use crate::system::group_id_for;
 use crate::system::initial_ranges;
-use crate::system::select_replicas_in;
+use crate::system::select_replicas;
 
 /// Every lock here guards plain data, so a poisoned one means a bug elsewhere.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -883,7 +883,7 @@ async fn allocator_loop<R: RaftConsensus + ActorSystem>(
             };
             let mut proposed = false;
             for (shard, range) in candidates {
-                let desired = select_replicas_in(
+                let desired = select_replicas(
                     &voters,
                     shard_group_id(entity_type, shard),
                     replicas,
@@ -1441,7 +1441,7 @@ mod tests {
 
     #[test]
     fn a_poisoned_map_keeps_answering_from_the_prefix_it_applied() {
-        // The property that makes stopping safe where skipping was not: what the
+        // The property that makes stopping safe: what the
         // node already applied stays readable and stays *correct*, because it is a
         // prefix of the committed log rather than a gap in it. A poisoned map that
         // went blank instead would look to every caller like one still

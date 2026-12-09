@@ -2,13 +2,13 @@
 
 Distilled from John Ousterhout, *A Philosophy of Software Design*. Use these as defaults
 when writing or reviewing code anywhere in this tree. The actor framework's
-[specification](docs/distributed-actor-spec.md) was written against them, so the examples
+[specification](docs/actor-spec.md) was written against them, so the examples
 below are drawn from the framework itself and cite the spec section that embodies the
 principle. Bare **§N** citations throughout refer to that specification; the layers above
 it ([docs/README.md](docs/README.md)) were written against the same defaults.
 
 Project conventions are part of "obvious code": edition 2024, `unsafe_code = "forbid"`,
-`clippy::all = "warn"`, and no framework macros of its own (`serde` derives only, §1).
+`clippy::all = "warn"`, and no framework macros of its own (`serde` derives only).
 
 ## Manage complexity
 
@@ -24,7 +24,7 @@ Complexity accumulates one small compromise at a time. Tolerate none.
 Working code is not the goal; a good design is. Spend a steady fraction of effort
 improving structure rather than bolting on the smallest patch that works. The spec's
 design stance is this principle in the large: hand-written manifests and `register` lists
-(§1, §6) cost the user boilerplate now to keep the wire contract explicit and the
+(§3.1, §6) cost the user boilerplate now to keep the wire contract explicit and the
 framework simple.
 
 ```rust
@@ -71,12 +71,12 @@ pub struct ActorRef<A: Actor> { id: ActorId, system: A::System }
 Make the interface general enough to describe without naming the caller; let the
 implementation serve only today's need. General interfaces are smaller and decoupled. The
 runtime seam is the prime example: production and the simulator are two implementations of
-the *same* traits (§10.1, §10), so the real system code runs unchanged under test.
+the *same* traits (§3.5, §10), so the real system code runs unchanged under test.
 
 ```rust
 // ✗ Bake tokio + the wall clock + an OS RNG into the runtime; nothing can drive it deterministically.
 
-// ✓ General capabilities; production and simulation each implement them (§10.1).
+// ✓ General capabilities; production and simulation each implement them (§3.5).
 pub trait Clock:   Clone + Send + Sync + 'static { fn now(&self) -> Instant; /* sleep, timeout */ }
 pub trait Entropy: Send + Sync + 'static { fn next_u64(&self) -> u64; /* pick_index */ }
 pub trait Spawner: Send + Sync + 'static { fn launch(&self, task: BoxFuture<'static, ()>); }
@@ -106,7 +106,7 @@ implementer absorb hard cases; give callers sane defaults.
 ```rust
 // ✗ Make the user run the lifecycle: reserve an id, start a mailbox, mark ready…
 
-// ✓ One call composes assign_id → register mailbox → actor_ready; the order is the
+// ✓ One call composes assign → start → ready; the order is the
 //   system's secret, not the caller's burden (§3.3, §4).
 fn spawn<A: Actor<System = Self>>(&self, actor: A) -> ActorRef<A>;
 ```
@@ -137,7 +137,8 @@ The type system then forces the caller to handle the real ones.
 
 Combine code that shares information, is always used together, or cannot be understood
 alone. Separate unrelated concerns. Splitting adds interfaces; split only for a clean
-sub-task with a simple interface. The crate layout is this judgment applied (Appendix B):
+sub-task with a simple interface. The crate layout is this judgment applied
+([docs/architecture.md](docs/architecture.md)):
 `actor-core` (the model), `actor-cluster` (the reference distributed runtime),
 `actor-runtime` and `actor-simulation` (the production and test seams), each a concern
 that stands alone behind a small interface.
@@ -163,7 +164,7 @@ consistently. A name you cannot choose signals a muddled design.
 
 ```rust
 // ✗ spawn() for both raw tasks and actors blurs two distinct concepts.
-// ✓ launch() a raw future; spawn() an actor: one word per concept (§10.1, §3.2).
+// ✓ launch() a raw future; spawn() an actor: one word per concept (§3.5, §3.2).
 fn launch(&self, task: BoxFuture<'static, ()>);   // Spawner
 fn spawn<A: Actor>(&self, actor: A) -> ActorRef<A>;
 ```
@@ -194,7 +195,7 @@ machine this tree targets and the arithmetic that follows, so a technique inheri
 slower storage has to re-earn its complexity against the numbers rather than against
 habit. The local fast path is design, not micro-optimization: a local send enqueues by
 value and skips serialization entirely (§3.2), yet its observable result is identical to
-the remote path. The framework ships no macros of its own (§1), resisting the
+the remote path. The framework ships no macros of its own, resisting the
 derive-everything trend.
 
 ## Checklist

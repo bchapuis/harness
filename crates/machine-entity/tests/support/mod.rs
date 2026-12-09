@@ -2,8 +2,6 @@
 //! invariant, and the tests that verify it. `conformance_catalogue.rs` holds
 //! it equal to the spec's table and its test names to real functions.
 
-#![allow(dead_code)]
-
 use actor_simulation::CatalogueEntry;
 use actor_simulation::Verify;
 

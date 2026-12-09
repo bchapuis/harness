@@ -232,7 +232,7 @@ impl MembershipCommand {
 
     /// Read a committed payload, or say why this build cannot: another version,
     /// or a transition it has no name for.
-    pub fn admit(bytes: &[u8]) -> Result<MembershipCommand, String> {
+    pub fn decode(bytes: &[u8]) -> Result<MembershipCommand, String> {
         let body = MEMBERSHIP.unstamp(bytes).map_err(|err| err.to_string())?;
         MembershipCommand::parse(body).ok_or_else(|| {
             format!(
@@ -926,7 +926,7 @@ mod tests {
         for command in ALL {
             let bytes = command.encode();
             assert!(bytes.starts_with(MEMBERSHIP.magic()));
-            assert_eq!(MembershipCommand::admit(&bytes), Ok(command));
+            assert_eq!(MembershipCommand::decode(&bytes), Ok(command));
         }
     }
 
@@ -938,16 +938,16 @@ mod tests {
 
     #[test]
     fn a_refusal_names_what_is_wrong() {
-        let bare = MembershipCommand::admit(&body(4)).expect_err("an unstamped body");
+        let bare = MembershipCommand::decode(&body(4)).expect_err("an unstamped body");
         assert!(bare.contains("actor.membership"), "{bare}");
 
         let mut later = MEMBERSHIP.magic().to_vec();
         later.extend_from_slice(&2u16.to_le_bytes());
         later.extend_from_slice(&body(4));
-        let skew = MembershipCommand::admit(&later).expect_err("version 2");
+        let skew = MembershipCommand::decode(&later).expect_err("version 2");
         assert!(skew.contains("v2") && skew.contains("v1"), "{skew}");
 
-        let unnamed = MembershipCommand::admit(&MEMBERSHIP.stamp(&body(5))).expect_err("tag 5");
+        let unnamed = MembershipCommand::decode(&MEMBERSHIP.stamp(&body(5))).expect_err("tag 5");
         assert!(
             unnamed.contains("tag") && !unnamed.contains("actor.membership"),
             "{unnamed}"
@@ -955,7 +955,7 @@ mod tests {
     }
 
     /// A stopped node keeps its first reason, and still adopts an outcome a peer
-    /// gossips: the repair that makes stopping cheap.
+    /// gossips.
     #[test]
     fn a_stopped_view_keeps_its_reason_and_still_merges() {
         let view = Membership::new(

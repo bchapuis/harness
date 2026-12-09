@@ -208,9 +208,8 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
 /// - t=2: run B starts, and its model call flies until t=12.
 /// - t=9: the first wait on B lapses as the entity's timeout (§3.4); B runs on.
 /// - t=10: A's outcome lands. It must not release B's claim on its own call.
-/// - t=11: re-submitting B nudges the session. Had the straggler released the
-///   claim, a second call for B's step would launch here and journal a second
-///   `ModelResponse`.
+/// - t=11: re-submitting B nudges the session. No second call for B's step
+///   launches, so no second `ModelResponse` is journaled.
 /// - t=12: B's response is journaled; its tool runs to t=42 and B completes.
 #[test]
 fn a_cancelled_runs_straggler_leaves_the_next_run_alone() {

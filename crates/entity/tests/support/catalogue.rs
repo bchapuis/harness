@@ -109,7 +109,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "storage §5, §5.2",
         property: "Lossless failover: a new shard leader recovers each entity's committed head by fence-reading a read quorum, taking the highest-term record per slot, and writing the merged tail back to a quorum under its own term before serving; by quorum intersection no acknowledged write is lost across a leadership change",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entity_swarm.rs, partition_safety.rs, raft_journal.rs, ws_clustered.rs, ws_swarm.rs",
+            "clustered_entities.rs, cold_restart.rs, entity_swarm.rs, partition_safety.rs, ws_clustered.rs, ws_swarm.rs",
         )],
     },
     CatalogueEntry {

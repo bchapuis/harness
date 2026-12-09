@@ -730,7 +730,7 @@ mod tests {
     }
 
     /// Entity's blob store does this: equal blobs share a name and are put in
-    /// parallel. With one shared scratch name the calls truncated each other's bytes.
+    /// parallel, so each call needs a scratch file of its own.
     ///
     /// The payloads are long, because a few bytes land in one write whatever the
     /// interleaving.

@@ -1,8 +1,8 @@
-//! Conformance: membership / SWIM (spec cluster §5, §6); the observable reachability
-//! transitions, and that a conservative policy never downs across a long
-//! partition. Also covers SWIM failure detection and the node-down cascade under
-//! fault injection (spec cluster §5.5), plus incarnation-based gossip dissemination and
-//! a suspected node refuting a false suspicion by bumping its incarnation.
+//! Conformance: membership / SWIM under gossip (spec cluster §5, §6): the
+//! observable reachability transitions, the conservative policy across a long
+//! partition, indirect probing, refutation of a false suspicion by incarnation,
+//! the coordinator rule, and downing with the node-down cascade under fault
+//! injection (spec cluster §5.5).
 
 mod support;
 
@@ -36,6 +36,8 @@ use support::drive;
 
 const A: NodeId = NodeId::new(1);
 const B: NodeId = NodeId::new(2);
+const C: NodeId = NodeId::new(3);
+const D: NodeId = NodeId::new(4);
 
 struct Greeter;
 
@@ -166,14 +168,12 @@ fn conservative_policy_never_downs_across_a_long_partition() {
     );
 }
 
-const C: NodeId = NodeId::new(3);
-
 #[test]
 fn indirect_probing_keeps_a_lossy_but_reachable_peer_up() {
     // A's direct link to C is severed, but B can reach both. A probes C
     // indirectly via B, so a single bad link never makes A falsely suspect C
-    // (spec cluster §6 #2). Contrast `gossip::a_suspected_node_refutes_a_false_suspicion`,
-    // which disables indirect probing so the suspicion forms.
+    // (spec cluster §6 #2). Contrast `a_suspected_node_refutes_a_false_suspicion`
+    // below, which disables indirect probing so the suspicion forms.
     let sim = Simulation::new(5);
     let net = SimNetwork::new(&sim).with_gossip(swim_config(), DowningPolicy::Conservative);
     let a = net.join(A);
@@ -222,8 +222,6 @@ fn the_coordinator_role_falls_over_when_the_coordinator_leaves() {
     );
     assert_eq!(c.leader(), Some(B), "the failover is agreed cluster-wide");
 }
-
-const D: NodeId = NodeId::new(4);
 
 #[test]
 fn the_coordinator_only_acts_on_a_stable_fully_reachable_view() {
@@ -325,25 +323,6 @@ fn crash_completes_in_flight_ask_with_unreachable() {
 }
 
 #[test]
-fn partition_alone_does_not_down_a_node() {
-    // Invariant #16: under the conservative policy a partition yields
-    // `unreachable`, never `down`.
-    let sim = Simulation::new(8);
-    let net = SimNetwork::new(&sim).with_gossip(fast_swim(), DowningPolicy::Conservative);
-    let node_a = net.join(A);
-    let _node_b = net.join(B);
-
-    net.partition(&[A], &[B]);
-    sim.run_for(Duration::from_secs(2));
-
-    assert_eq!(
-        node_a.membership().reachability(B),
-        Some(Reachability::Unreachable),
-    );
-    assert!(!node_a.membership().is_down(B), "partition must not down B");
-}
-
-#[test]
 fn healed_partition_restores_reachability() {
     let sim = Simulation::new(9);
     let net = SimNetwork::new(&sim).with_gossip(fast_swim(), DowningPolicy::Conservative);
@@ -411,7 +390,7 @@ fn membership_converges_after_a_partition_heals() {
 
 #[test]
 fn a_suspected_node_refutes_a_false_suspicion() {
-    // Invariant #17: A cannot reach C directly (a one-way partition), so it
+    // Invariant #17: A cannot reach C directly (the A-C link is cut), so it
     // suspects C; the suspicion travels via B to C, which refutes it by bumping
     // its incarnation. C never gets confirmed unreachable on A.
     let (sim, net, a, _b, c) = three_nodes(2, DowningPolicy::Conservative);

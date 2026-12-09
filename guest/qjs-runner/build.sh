@@ -8,8 +8,6 @@
 #
 # Usage:
 #   WASI_SDK_PATH=/path/to/wasi-sdk ./build.sh
-#
-# Records its toolchain versions into README.md's provenance block on success.
 set -euo pipefail
 cd "$(dirname "$0")"
 

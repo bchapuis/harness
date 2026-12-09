@@ -1,6 +1,6 @@
 //! Entities under the cluster fault swarm and the single-node sweeps (entity
-//! §1.2, V&V checklist #4, #7, #8): invariants under faults, seed
-//! reproducibility, and proof that each fault type fired.
+//! §1.2): invariants under faults, seed reproducibility, and proof that each
+//! fault type fired.
 
 mod support;
 
@@ -80,7 +80,7 @@ fn config(hibernating: bool) -> EntityConfig {
     }
 }
 
-// --- The crate-root example's account ------------------------------------------
+// --- A bank account -------------------------------------------------------------
 
 #[derive(Default)]
 struct Account;
@@ -282,8 +282,8 @@ fn hibernating(clients: usize, ops: u64) -> AccountSwarm {
     }
 }
 
-/// #4 and #8: the safety core plus E3/E5 and E6 hold on every seed, and each
-/// transport fault type fired.
+/// Invariant and coverage sweep: the safety core plus E3/E5 and E6 hold on
+/// every seed, and each transport fault type fired.
 #[test]
 fn entity_swarm_actually_fires_each_fault_type() {
     let stats = run_cluster_swarm_coverage(&resident(3, 6), coverage_seeds(0..32))
@@ -294,7 +294,8 @@ fn entity_swarm_actually_fires_each_fault_type() {
     );
 }
 
-/// #7: a seed replays to a byte-identical event stream, `App` events included.
+/// Reproducibility sweep: a seed replays to a byte-identical event stream,
+/// `App` events included.
 #[test]
 fn entity_swarm_is_reproducible() {
     replay_cluster_swarm(&resident(2, 5), sweep_seeds(0..12)).unwrap_or_else(|f| panic!("{f}"));
@@ -309,7 +310,8 @@ fn hibernating_entity_invariants_hold_under_restarts() {
     workload.exercised.assert_hibernated();
 }
 
-/// #8 for process death, stated once for every hibernating sweep in the crate.
+/// Coverage of process death, stated once for every hibernating sweep in the
+/// crate.
 /// On `coverage_seeds` because one seed draws no restart about two runs in five.
 #[test]
 fn the_nemesis_actually_restarts_a_node() {

@@ -113,7 +113,7 @@ impl EntityJournal for LocalEntityJournal {
         entity: &EntityName,
         id: BlobId,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
-        // A single store still suffers bit-rot (B1).
+        // A single store still suffers bit-rot (**E17**).
         match self.store.get_blob(self.shard, entity, id) {
             Some(bytes) if id.verifies(&bytes) => Ok(Some(bytes)),
             Some(_) => Err(EntityJournalError(format!("blob {id} failed verification"))),

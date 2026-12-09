@@ -245,7 +245,7 @@ fn hibernated_entity_reactivates_with_state() {
 /// Its compaction already drained the journal's prefix, so the activation fails
 /// (E3) rather than fold the 2 surviving records of 10.
 #[test]
-fn a_snapshot_beyond_the_committed_head_is_refused_in_favour_of_the_journal() {
+fn a_snapshot_beyond_the_committed_head_fails_the_activation() {
     let (honest, recorder) = hibernate_and_reread(Some(0));
     assert_eq!(honest, Ok(10), "the wrapper alone changes nothing");
     assert_eq!(rehydrations(&recorder), [false, true]);
@@ -263,7 +263,7 @@ fn a_snapshot_beyond_the_committed_head_is_refused_in_favour_of_the_journal() {
 #[test]
 fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
     let store = MemoryEntityStore::new();
-    let name = EntityName::new("test.Counter", "g4/structural");
+    let name = EntityName::new("test.Counter", "e4/structural");
     let shard = |index| ShardId {
         entity_type: "test.Counter",
         index,

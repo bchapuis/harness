@@ -132,10 +132,7 @@ fn run_inner(input: &[u8]) -> String {
 }
 
 /// The deterministic JavaScript environment (seeded `Math.random`, frozen
-/// `Date`, `console`, `workspace`). Kept in its own file as the single source
-/// of truth: `tests/prelude_determinism.mjs` runs the same text through a
-/// real engine to validate the determinism design independently of the wasm
-/// build.
+/// `Date`, `console`, `workspace`).
 const PRELUDE: &str = include_str!("prelude.js");
 
 // --- host helpers -----------------------------------------------------------
