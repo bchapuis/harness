@@ -41,7 +41,6 @@ use actor_simulation::swim_config;
 use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityExt;
-use entity::cluster::AlarmIndex;
 use entity::testing::CommitMonotonic;
 
 use support::timer::Arm;
@@ -131,21 +130,12 @@ fn config() -> EntityConfig {
     }
 }
 
-/// An alarm index on every node, so a failover has a driver to take the shard,
-/// and the timers wired to it.
+/// The timers on every node. Each node hosts its alarm index with them, so a
+/// failover has a driver to take the shard.
 fn host_timers(nodes: &[SimNode]) -> Vec<Entities<Timer>> {
-    let indexes: Vec<Entities<AlarmIndex<SimNode>>> = nodes
-        .iter()
-        .map(|s| s.entities::<AlarmIndex<SimNode>>(config()))
-        .collect();
     nodes
         .iter()
-        .zip(indexes)
-        .map(|(s, index)| {
-            s.entity_node()
-                .alarm_index(index)
-                .entities::<Timer>(config())
-        })
+        .map(|s| s.entities::<Timer>(config()))
         .collect()
 }
 

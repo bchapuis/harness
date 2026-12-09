@@ -1,9 +1,11 @@
 //! What a node gives every entity type it hosts (spec storage §3.2, facets §5.5):
 //! the durable store, the facets' directory, the blocking-I/O pool, the metrics
-//! sink, and the alarm index. They are set once on the node, not per type,
-//! because a type that omitted one would fail silently: records kept in memory
-//! on a node with a disk, an inline pool where the node had one, or alarms that
-//! never fire across hibernation.
+//! sink, and the alarm index. The first four are set once on the node, not per
+//! type, because a type that omitted one would fail silently: records kept in
+//! memory on a node with a disk, or an inline pool where the node had one. The
+//! alarm index is not set at all: the node hosts it for the types that declare
+//! the alarm facet, so none can be hosted with alarms that never fire across
+//! hibernation.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use crate::alarm_index::ALARM_INDEX_TYPE;
 use crate::alarm_index::AlarmIndex;
 use crate::blocking::BlockingIo;
 use crate::config::EntityConfig;
@@ -88,7 +91,11 @@ impl NodeCapabilities {
 pub struct EntityNode<S: EntitySystem> {
     system: S,
     capabilities: NodeCapabilities,
-    alarm_index: Option<Entities<AlarmIndex<S>>>,
+    /// The alarm index, once a type has needed it. Shared by every clone, so
+    /// the node hosts it once.
+    alarm_index: Arc<Mutex<Option<Entities<AlarmIndex<S>>>>>,
+    /// Whether a hosted type is wired to the index: always, outside a test.
+    wire_alarms: bool,
     /// Shared by every clone, so one handoff sees every type hosted through any.
     hosted: Arc<Mutex<Vec<Arc<dyn ShardMapSource>>>>,
 }
@@ -98,7 +105,8 @@ impl<S: EntitySystem> EntityNode<S> {
         EntityNode {
             system,
             capabilities: NodeCapabilities::default(),
-            alarm_index: None,
+            alarm_index: Arc::default(),
+            wire_alarms: true,
             hosted: Arc::default(),
         }
     }
@@ -149,16 +157,20 @@ impl<S: EntitySystem> EntityNode<S> {
         self
     }
 
-    /// The alarm index (spec facets §5.5), wired into the types hosted afterwards
-    /// that declare the `Alarm` facet. Without it a pending alarm pins its entity
-    /// resident.
-    #[must_use]
-    pub fn alarm_index(mut self, index: Entities<AlarmIndex<S>>) -> EntityNode<S> {
-        self.alarm_index = Some(index);
+    /// Leave the types hosted afterwards out of the alarm index, which the node
+    /// hosts all the same: the control arm of a differential test.
+    #[cfg(feature = "testing")]
+    pub(crate) fn unwired_alarms(mut self) -> EntityNode<S> {
+        self.wire_alarms = false;
         self
     }
 
     /// Host `G` under `G::ENTITY_TYPE`, building each activation with `G::default`.
+    ///
+    /// A `G` that declares the alarm facet is wired to the node's alarm index
+    /// (spec facets §5.5), which the node hosts on the first such call, as an
+    /// entity type of its own under that call's `config`. Every node of a
+    /// cluster MUST therefore host its first such type under the same `config`.
     pub fn entities<G>(&self, config: EntityConfig) -> Entities<G>
     where
         G: Entity<System = S> + Default,
@@ -177,19 +189,56 @@ impl<S: EntitySystem> EntityNode<S> {
     where
         G: Entity<System = S>,
     {
+        let alarm_index = crate::alarm::declares_alarm::<G>()
+            .then(|| self.alarm_index(&config))
+            .filter(|_| self.wire_alarms);
+        self.host(entity_type, config, factory, alarm_index)
+    }
+
+    fn host<G>(
+        &self,
+        entity_type: &'static str,
+        config: EntityConfig,
+        factory: Arc<dyn Fn() -> G + Send + Sync>,
+        alarm_index: Option<Entities<AlarmIndex<S>>>,
+    ) -> Entities<G>
+    where
+        G: Entity<System = S>,
+    {
         let (entities, shard_map) = crate::entity_ref::build_entities::<S, G>(
             &self.system,
             entity_type,
             config,
             &self.capabilities,
             factory,
-            self.alarm_index.clone(),
+            alarm_index,
         );
         self.hosted
             .lock()
             .expect("hosted-types mutex poisoned")
             .push(shard_map);
         entities
+    }
+
+    /// The node's alarm index (spec facets §5.5), hosted on first use under
+    /// `config`, so it is replicated as the type that first needed it is.
+    ///
+    /// Another `EntityNode` of this system may host it already, since
+    /// [`EntityExt::entities`](crate::EntityExt::entities) makes a node per
+    /// call; a type hosted twice would run two gateways and two shard maps, so
+    /// this one then addresses the first one's, as a client does.
+    fn alarm_index(&self, config: &EntityConfig) -> Entities<AlarmIndex<S>> {
+        let mut slot = self.alarm_index.lock().expect("alarm-index mutex poisoned");
+        if let Some(index) = &*slot {
+            return index.clone();
+        }
+        let index =
+            crate::entity_ref::hosted_here(&self.system, ALARM_INDEX_TYPE).unwrap_or_else(|| {
+                let factory = Arc::new(AlarmIndex::default);
+                self.host(ALARM_INDEX_TYPE, config.clone(), factory, None)
+            });
+        *slot = Some(index.clone());
+        index
     }
 
     /// Hand every shard this node leads to another replica before it departs (spec

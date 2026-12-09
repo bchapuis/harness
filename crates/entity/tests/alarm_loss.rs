@@ -16,11 +16,11 @@
 //! holding: adding the alarm index and its driver to an entity type must not cost
 //! that type its ability to commit.
 //!
-//! **The differential is controlled.** Both arms host the `AlarmIndex` entity, so
-//! the Raft group count is identical; both run the same `Timer`, the same seeds,
-//! and the same [`FaultPolicy`]. Only the timer's wiring differs: hosted through
-//! a node given the index (`EntityNode::alarm_index`) against one without it,
-//! which is `Some(index)` to the host plus the driver loop.
+//! **The differential is controlled.** Both arms host the alarm index, so the
+//! Raft group count is identical; both run the same `Timer`, the same seeds, and
+//! the same [`FaultPolicy`]. Only the timer's wiring differs: hosted as every
+//! deployment hosts it against hosted through `unwired_alarms`, which withholds
+//! the registration from the host and never starts the driver loop.
 //!
 //! **What is asserted is the relationship, not a rate.** Frame loss makes any
 //! given `ask` liable to fail in both arms, so "the alarm arm committed less often" is
@@ -44,7 +44,7 @@ use actor_simulation::swim_config;
 use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityExt;
-use entity::cluster::AlarmIndex;
+use entity::testing::unwired_alarms;
 
 use support::drive;
 use support::timer::Arm;
@@ -97,16 +97,16 @@ fn lossy(one_in: u64) -> FaultPolicy {
 /// Whether this arm wires the timer to the alarm index: the one variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Wiring {
-    /// A node with the alarm index: the host registers deadlines in it and the
+    /// As deployed: the host registers deadlines in the node's index and the
     /// per-type driver sweeps the shards this node leads (facets §5.5).
     Alarms,
-    /// A node without one: the same entity, no index registration, no driver.
+    /// The same entity and the same index, with no registration and no driver.
     Plain,
 }
 
-/// Bring up a 3-node leader cluster under `one_in` frame loss, hosting the
-/// `AlarmIndex` on every node in **both** arms, so the two differ by the timer's
-/// wiring alone and not by how many Raft groups are running.
+/// Bring up a 3-node leader cluster under `one_in` frame loss. Every node hosts
+/// the alarm index in **both** arms, so the two differ by the timer's wiring
+/// alone and not by how many Raft groups are running.
 fn cluster(sim: &Simulation, wiring: Wiring, one_in: u64) -> Vec<Entities<Timer>> {
     let net = SimNetwork::new(sim).with_faults(lossy(one_in)).with_leader(
         swim_config(),
@@ -115,19 +115,11 @@ fn cluster(sim: &Simulation, wiring: Wiring, one_in: u64) -> Vec<Entities<Timer>
     );
     let systems = [net.join(A), net.join(B), net.join(C)];
     sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
-    let indexes: Vec<Entities<AlarmIndex<SimNode>>> = systems
-        .iter()
-        .map(|s| s.entities::<AlarmIndex<SimNode>>(config()))
-        .collect();
     let timers: Vec<Entities<Timer>> = systems
         .iter()
-        .zip(&indexes)
-        .map(|(s, idx)| match wiring {
-            Wiring::Alarms => s
-                .entity_node()
-                .alarm_index(idx.clone())
-                .entities::<Timer>(config()),
-            Wiring::Plain => s.entity_node().entities::<Timer>(config()),
+        .map(|s| match wiring {
+            Wiring::Alarms => s.entities::<Timer>(config()),
+            Wiring::Plain => unwired_alarms(s.entity_node()).entities::<Timer>(config()),
         })
         .collect();
     sim.run_for(SETTLE);

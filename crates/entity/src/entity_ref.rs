@@ -14,9 +14,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::alarm_index::AlarmIndex;
-use crate::alarm_index::DueBefore;
-use crate::alarm_index::Sync as AlarmSync;
-use crate::alarm_index::index_key;
+use crate::alarm_index::AlarmWiring;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityHandler;
@@ -599,10 +597,30 @@ impl<G: Entity> Entities<G> {
     }
 }
 
+impl<G: Entity> Entities<G> {
+    /// Every entity the alarm index holds for `key`'s shard, and its deadline in
+    /// nanoseconds, read through the index this node hosts.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn indexed_alarms(
+        &self,
+        key: &str,
+    ) -> Result<Vec<(EntityName, u64)>, EntityError> {
+        let (system, entity_type) = (&self.cache.system, self.cache.entity_type);
+        let Some(index) = hosted_here(system, crate::alarm_index::ALARM_INDEX_TYPE) else {
+            return Err(EntityError::Unavailable(
+                "this node hosts no alarm index".into(),
+            ));
+        };
+        let shard = self.cache.shard_of(&EntityName::new(entity_type, key));
+        let (index, _) = AlarmWiring::new(index, entity_type);
+        index.pending(shard.index).await
+    }
+}
+
 /// Entity hosting on every [`EntitySystem`] (spec §5.6).
 pub trait EntityExt: EntitySystem {
-    /// This node's hosting, where the node-scoped blocking pool, metrics sink, and
-    /// alarm index are set once for every type.
+    /// This node's hosting, where the node-scoped store, blocking pool, and
+    /// metrics sink are set once for every type.
     fn entity_node(&self) -> crate::node::EntityNode<Self> {
         crate::node::EntityNode::new(self.clone())
     }
@@ -626,26 +644,55 @@ pub trait EntityExt: EntitySystem {
             .lookup(gateway_key::<G>(entity_type))
             .into_iter()
             .next()?;
-        Some(Entities {
-            gateway,
-            // One shard and no map: a client in none of the type's groups knows no
-            // leader, so every uncached name resolves through a gateway.
-            cache: HostCache::new(
-                self.clone(),
-                entity_type,
-                1,
-                Arc::new(EmptyShardMap),
-                EntityConfig::default().host_cache_capacity,
-            ),
-        })
+        Some(routing_only(self, entity_type, gateway))
     }
 }
 
 impl<T: EntitySystem> EntityExt for T {}
 
+/// A handle that routes through `gateway` and hosts nothing. One shard and no
+/// map: a client in none of the type's groups knows no leader, so every
+/// uncached name resolves through a gateway.
+fn routing_only<S, G>(
+    system: &S,
+    entity_type: &'static str,
+    gateway: ActorRef<Gateway<G>>,
+) -> Entities<G>
+where
+    S: EntitySystem,
+    G: Entity<System = S>,
+{
+    Entities {
+        gateway,
+        cache: HostCache::new(
+            system.clone(),
+            entity_type,
+            1,
+            Arc::new(EmptyShardMap),
+            EntityConfig::default().host_cache_capacity,
+        ),
+    }
+}
+
+/// A routing-only handle on the gateway this node itself hosts for
+/// `entity_type`, if it hosts the type. A peer's gateway does not count: it
+/// says the peer hosts the type, not this node.
+pub(crate) fn hosted_here<S, G>(system: &S, entity_type: &'static str) -> Option<Entities<G>>
+where
+    S: EntitySystem,
+    G: Entity<System = S>,
+{
+    let gateways = system.receptionist().lookup(gateway_key::<G>(entity_type));
+    let here = gateways
+        .into_iter()
+        .find(|gateway| gateway.id().node() == system.node())?;
+    Some(routing_only(system, entity_type, here))
+}
+
 /// Host a type on this node (§5.6): its store, replica store, shard map, and
-/// gateway, and its alarm driver when the node has an alarm index and the type
-/// declares the alarm facet. Returns the shard map for the node's handoff.
+/// gateway, and its alarm driver when it is given the node's alarm index, as a
+/// type that declares the alarm facet is. Returns the shard map for the node's
+/// handoff.
 pub(crate) fn build_entities<S, G>(
     system: &S,
     entity_type: &'static str,
@@ -658,7 +705,8 @@ where
     S: EntitySystem,
     G: Entity<System = S>,
 {
-    let alarm_index = alarm_index.filter(|_| crate::alarm::declares_alarm::<G>());
+    let alarms = alarm_index.map(|index| AlarmWiring::new(index, entity_type));
+    let wiring = alarms.as_ref().map(|(wiring, _)| wiring.clone());
     let shards = config.shards.max(1);
     let store = capabilities.open_store(entity_type, system.node());
     let store = NodeStore::new(entity_type, store, Arc::clone(capabilities.blocking_io()));
@@ -675,7 +723,7 @@ where
         config,
         capabilities.clone(),
         factory,
-        alarm_index.clone(),
+        wiring,
     ));
     system
         .receptionist()
@@ -690,73 +738,125 @@ where
             host_cache_capacity,
         ),
     };
-    if let Some(index) = alarm_index {
-        system.launch(Box::pin(alarm_driver_loop::<S, G>(
-            system.clone(),
-            handle.clone(),
-            index,
-        )));
+    if let Some((wiring, acked)) = alarms {
+        let driver = alarm_driver_loop::<S, G>(system.clone(), handle.clone(), wiring, acked);
+        system.launch(Box::pin(driver));
     }
     (handle, shard_map)
 }
 
-/// Fire alarms across hibernation and failover (facets §5.5): for each shard this
-/// node leads, re-activate every entity its alarm index holds as due. The host
-/// re-arms from its folded deadline, so the index is only a hint.
+/// Fire alarms across hibernation and failover (facets §5.5): sweep the shards
+/// this node leads, every [`ALARM_DRIVE_INTERVAL`], for as long as there may be
+/// an alarm to fire.
+///
+/// On a tier where leadership arrives by election there always may be: a shard
+/// this node comes to lead brings its registrations with it. Where this node
+/// leads every shard for good, the only deadlines are those the index held at
+/// start and those it has acknowledged to this node's hosts since, so past the
+/// latest of them, with nothing left due, the driver waits for the next
+/// acknowledgement rather than for a timer. An idle node then has no timer
+/// pending, and a simulation of it runs to quiescence.
+async fn alarm_driver_loop<S, G>(
+    system: S,
+    entities: Entities<G>,
+    index: AlarmWiring<S>,
+    acked: async_channel::Receiver<u64>,
+) where
+    S: EntitySystem,
+    G: Entity<System = S>,
+{
+    let settled = system.leads_every_shard();
+    let mut horizon = if settled {
+        latest_deadline(&entities, &index).await
+    } else {
+        0
+    };
+    loop {
+        while let Ok(due) = acked.try_recv() {
+            horizon = horizon.max(due);
+        }
+        let now = system.now().as_nanos();
+        let idle = sweep_alarms(&system, &entities, &index, now).await;
+        if settled && idle && now > horizon {
+            match acked.recv().await {
+                Ok(due) => horizon = horizon.max(due),
+                Err(_) => return,
+            }
+        } else {
+            system.sleep(ALARM_DRIVE_INTERVAL).await;
+        }
+    }
+}
+
+/// The shards an alarm driver sweeps: the committed map's, or the founding
+/// ones while it boots.
+fn alarm_shards<G: Entity>(entities: &Entities<G>) -> Vec<u32> {
+    let indices = entities.cache.shard_map.shard_indices();
+    if indices.is_empty() {
+        return (0..entities.cache.shards as u32).collect();
+    }
+    indices
+}
+
+/// The latest deadline the index holds for any shard, `u64::MAX` if one cannot
+/// be read: an index that may hold a deadline is swept for good.
+async fn latest_deadline<G: Entity>(entities: &Entities<G>, index: &AlarmWiring<G::System>) -> u64 {
+    let mut latest = 0;
+    for shard in alarm_shards(entities) {
+        let Ok(pending) = index.pending(shard).await else {
+            return u64::MAX;
+        };
+        latest = pending
+            .iter()
+            .fold(latest, |latest, (_, due)| latest.max(*due));
+    }
+    latest
+}
+
+/// One sweep: for each shard this node leads, re-activate every entity its
+/// alarm index holds as due at `now`. The host re-arms from its folded
+/// deadline, so the index is only a hint. Returns whether the sweep was idle:
+/// every index answered, and none held a due entity.
 ///
 /// After a split or merge, a due entity re-activates on its live shard and
 /// registers there; only then is the stale entry cleared, so no wake is orphaned.
-async fn alarm_driver_loop<S, G>(system: S, entities: Entities<G>, index: Entities<AlarmIndex<S>>)
+async fn sweep_alarms<S, G>(
+    system: &S,
+    entities: &Entities<G>,
+    index: &AlarmWiring<S>,
+    now: u64,
+) -> bool
 where
     S: EntitySystem,
     G: Entity<System = S>,
 {
     let entity_type = entities.cache.entity_type;
-    loop {
-        system.sleep(ALARM_DRIVE_INTERVAL).await;
-        let now = system.now().as_nanos();
-        let mut indices = entities.cache.shard_map.shard_indices();
-        if indices.is_empty() {
-            indices = (0..entities.cache.shards as u32).collect();
+    let mut idle = true;
+    for shard in alarm_shards(entities) {
+        let id = ShardId {
+            entity_type,
+            index: shard,
+        };
+        if !system.leads_shard(id) {
+            continue;
         }
-        for shard in indices {
-            let id = ShardId {
-                entity_type,
-                index: shard,
-            };
-            if !system.leads_shard(id) {
-                continue;
-            }
-            let key = index_key(entity_type, shard as usize);
-            let Ok(due) = index
-                .entity(key.clone())
-                .ask(DueBefore { before: now })
-                .await
-            else {
-                continue;
-            };
-            for name in due {
-                // `subscribe` serves every type, and activation is all it is for.
-                let reactivated = entities
-                    .entity(name.key().to_string())
-                    .subscribe(Seq::ZERO)
-                    .await
-                    .is_ok();
-                let live = entities.cache.shard_of(&name);
-                if reactivated && live.index != shard {
-                    // The highest head, so this clear wins over any registration.
-                    let _ = index
-                        .entity(key.clone())
-                        .ask(AlarmSync {
-                            entity: name.clone(),
-                            due: None,
-                            head: u64::MAX,
-                        })
-                        .await;
-                }
+        let Ok(due) = index.due(shard, now).await else {
+            idle = false;
+            continue;
+        };
+        idle &= due.is_empty();
+        for name in due {
+            // `subscribe` serves every type, and activation is all it is for.
+            let entity = entities.entity(name.key().to_string());
+            let reactivated = entity.subscribe(Seq::ZERO).await.is_ok();
+            let live = entities.cache.shard_of(&name);
+            if reactivated && live.index != shard {
+                // The highest head, so this clear wins over any registration.
+                index.sync(shard, name, None, u64::MAX).await;
             }
         }
     }
+    idle
 }
 
 #[cfg(test)]

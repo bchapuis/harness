@@ -25,11 +25,10 @@ use actor_core::Terminated;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::alarm_index::AlarmIndex;
+use crate::alarm_index::AlarmWiring;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityName;
-use crate::entity_ref::Entities;
 use crate::error::EntityError;
 use crate::facet::EVENT_TAG;
 use crate::facet::FacetCell;
@@ -166,7 +165,7 @@ pub(crate) struct Gateway<G: Entity> {
     config: EntityConfig,
     capabilities: NodeCapabilities,
     factory: Arc<dyn Fn() -> G + Send + Sync>,
-    alarm_index: Option<Entities<AlarmIndex<G::System>>>,
+    alarm_index: Option<AlarmWiring<G::System>>,
 }
 
 impl<G: Entity> Gateway<G> {
@@ -178,7 +177,7 @@ impl<G: Entity> Gateway<G> {
         config: EntityConfig,
         capabilities: NodeCapabilities,
         factory: Arc<dyn Fn() -> G + Send + Sync>,
-        alarm_index: Option<Entities<AlarmIndex<G::System>>>,
+        alarm_index: Option<AlarmWiring<G::System>>,
     ) -> Gateway<G> {
         Gateway {
             table: HashMap::new(),

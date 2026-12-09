@@ -214,6 +214,12 @@ pub trait Tier: ActorSystem {
 
     /// Whether this node leads `shard`: the single-writer fence (storage §6).
     fn leads_shard(&self, shard: ShardId) -> bool;
+
+    /// Whether this node leads every shard for good, so that none ever comes
+    /// to it by election.
+    fn leads_every_shard(&self) -> bool {
+        false
+    }
 }
 
 /// The `Local` tier: one node replicates and leads every shard.
@@ -232,6 +238,10 @@ impl<C: Clock, E: Entropy, S: Spawner> Tier for LocalSystem<C, E, S> {
     }
 
     fn leads_shard(&self, _shard: ShardId) -> bool {
+        true
+    }
+
+    fn leads_every_shard(&self) -> bool {
         true
     }
 }

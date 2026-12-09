@@ -9,10 +9,15 @@ use actor_core::Event;
 use actor_core::NodeId;
 use actor_simulation::Invariant;
 
+use crate::Entities;
+use crate::Entity;
+use crate::EntityError;
 use crate::EntityEvent;
 use crate::EntityName;
+use crate::EntitySystem;
 use crate::Seq;
 use crate::blobs::BlobId;
+use crate::cluster::EntityNode;
 use crate::cluster::ShardId;
 use crate::journal::RecordPage;
 use crate::journal::Term;
@@ -115,6 +120,23 @@ impl Invariant for ActivationSingletonPerNode {
         // A process that ended emits no `Deactivated` for its activations.
         self.live.retain(|(n, _)| *n != node);
     }
+}
+
+/// `node`, with the types it hosts afterwards left out of the alarm index it
+/// hosts all the same (facets §5.5): no deadline is registered and no driver
+/// sweeps. No deployment can be built this way; it is the control arm of a test
+/// that asks what the wiring costs.
+pub fn unwired_alarms<S: EntitySystem>(node: EntityNode<S>) -> EntityNode<S> {
+    node.unwired_alarms()
+}
+
+/// Every entity the alarm index holds for `key`'s shard, and its deadline in
+/// nanoseconds, read through the index the node of `entities` hosts.
+pub async fn indexed_alarms<G: Entity>(
+    entities: &Entities<G>,
+    key: &str,
+) -> Result<Vec<(EntityName, u64)>, EntityError> {
+    entities.indexed_alarms(key).await
 }
 
 /// The [`KeyBound`] at `point` of the key space, which outside a test only the

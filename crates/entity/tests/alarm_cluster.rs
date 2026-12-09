@@ -22,11 +22,7 @@ use entity::EntityConfig;
 use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityName;
-use entity::cluster::AlarmIndex;
-use entity::cluster::alarm_index::AllPending;
-use entity::cluster::alarm_index::DueBefore;
-use entity::cluster::alarm_index::index_key;
-use entity::cluster::shard_for;
+use entity::testing::indexed_alarms;
 
 use support::drive;
 use support::timer::Arm;
@@ -34,17 +30,13 @@ use support::timer::ReadFired;
 use support::timer::TIMER_TYPE;
 
 type Timer = support::timer::Timer<SimNode>;
-type Indexes = Vec<Entities<AlarmIndex<SimNode>>>;
 
 const A: NodeId = NodeId::new(1);
 const B: NodeId = NodeId::new(2);
 const C: NodeId = NodeId::new(3);
 
-/// Three nodes, each hosting the `AlarmIndex` and the `Timer` wired to it.
-fn cluster(
-    sim: &Simulation,
-    shards: usize,
-) -> (SimNetwork, Vec<Entities<Timer>>, Indexes, Recorder) {
+/// Three nodes, each hosting the `Timer` and, on its account, the alarm index.
+fn cluster(sim: &Simulation, shards: usize) -> (SimNetwork, Vec<Entities<Timer>>, Recorder) {
     let recorder = Recorder::new();
     let net = SimNetwork::new(sim)
         .with_leader(
@@ -61,21 +53,12 @@ fn cluster(
         snapshot_every: 8,
         ..EntityConfig::default()
     };
-    let indexes: Indexes = systems
-        .iter()
-        .map(|s| s.entities::<AlarmIndex<SimNode>>(cfg.clone()))
-        .collect();
     let timers = systems
         .iter()
-        .zip(&indexes)
-        .map(|(s, idx)| {
-            s.entity_node()
-                .alarm_index(idx.clone())
-                .entities::<Timer>(cfg.clone())
-        })
+        .map(|s| s.entities::<Timer>(cfg.clone()))
         .collect();
     sim.run_for(Duration::from_secs(3)); // elect each shard group's leader
-    (net, timers, indexes, recorder)
+    (net, timers, recorder)
 }
 
 fn arm(sim: &Simulation, timers: &Entities<Timer>, key: &str) {
@@ -107,19 +90,18 @@ fn alarm_fires_callerlessly_after_a_leader_crash() {
     const SHARDS: usize = 2;
     scenario_sweep("alarm-cluster/leader-crash", sweep_seeds(0..24), |seed| {
         let sim = Simulation::new(seed);
-        let (net, timers, indexes, _) = cluster(&sim, SHARDS);
+        let (net, timers, _) = cluster(&sim, SHARDS);
         let key = "t/7";
         let target = EntityName::new(TIMER_TYPE, key);
-        let index_on = |node: usize| {
-            let shard = shard_for(TIMER_TYPE, key, SHARDS).index as usize;
-            indexes[node].entity(index_key(TIMER_TYPE, shard))
+        let indexed = |node: usize| {
+            let timers = timers[node].clone();
+            drive(&sim, Duration::from_secs(3), async move {
+                indexed_alarms(&timers, key).await.expect("index read")
+            })
         };
 
         arm(&sim, &timers[0], key);
-        let pending = drive(&sim, Duration::from_secs(3), {
-            let idx = index_on(1);
-            async move { idx.ask(AllPending).await.expect("index read") }
-        });
+        let pending = indexed(1);
         assert!(pending.iter().any(|(n, _)| *n == target), "{pending:?}");
 
         let leader = timers[0].leader(key).expect("the shard elected a leader");
@@ -133,15 +115,11 @@ fn alarm_fires_callerlessly_after_a_leader_crash() {
 
         // Read through the index, which never re-activates the timer: only a
         // fire-and-consume clears the entry.
-        let after = drive(&sim, Duration::from_secs(3), {
-            let idx = index_on(survivor);
-            async move {
-                idx.ask(DueBefore { before: u64::MAX })
-                    .await
-                    .expect("index read")
-            }
-        });
-        assert!(!after.contains(&target), "still indexed: {after:?}");
+        let after = indexed(survivor);
+        assert!(
+            !after.iter().any(|(n, _)| *n == target),
+            "still indexed: {after:?}"
+        );
         assert_eq!(fired(&sim, &timers[survivor], key, (6, 5)), 1);
     });
 }
@@ -152,7 +130,7 @@ fn alarm_fires_callerlessly_after_a_leader_crash() {
 #[test]
 fn an_alarm_fires_after_a_split_moves_its_entity() {
     let sim = Simulation::new(7);
-    let (_net, timers, _, recorder) = cluster(&sim, 1);
+    let (_net, timers, recorder) = cluster(&sim, 1);
     let keys: Vec<String> = (0..16).map(|i| format!("t/{i}")).collect();
     for key in &keys {
         arm(&sim, &timers[0], key);
