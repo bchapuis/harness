@@ -206,7 +206,7 @@ pub fn worker() -> Kind {
 
 /// A registry of one kind, named `worker`.
 pub fn solo(kind: Kind) -> Kinds {
-    Kinds::new().register("worker", kind)
+    Kinds::new().register(KindId::new("worker"), kind)
 }
 
 pub const CHILD_PROMPT: &str = "child agent";
@@ -216,14 +216,14 @@ pub const CHILD_PROMPT: &str = "child agent";
 pub fn tree_kinds(entity: impl Fn() -> EntityConfig) -> Kinds {
     Kinds::new()
         .register(
-            "parent",
+            KindId::new("parent"),
             Kind::new("parent agent")
-                .delegates_to(&["child"])
+                .delegates_to([KindId::new("child")])
                 .budget(Budget::new(100_000, 10))
                 .entity(entity()),
         )
         .register(
-            "child",
+            KindId::new("child"),
             Kind::new(CHILD_PROMPT)
                 .budget(Budget::new(50_000, 10))
                 .entity(entity()),

@@ -1,13 +1,17 @@
 //! The four calls the client makes on the gateway's HTTP/SSE surface
-//! (edge §5.1), as one principal and for one agent kind.
+//! (edge §5.1), as one principal and for one agent kind. The requests and
+//! the replies are the gateway's own declarations, [`agent_gateway::wire`].
 
 use std::time::Duration;
 
-use agent::Record;
-use agent::RunOutcome;
-use agent::Seq;
+use agent_gateway::wire;
+use agent_gateway::wire::KindId;
+use agent_gateway::wire::Record;
+use agent_gateway::wire::RunOutcome;
+use agent_gateway::wire::Seq;
+use agent_gateway::wire::StreamEvent;
+use agent_gateway::wire::TurnId;
 use agent_http::Origin;
-use serde_json::Value;
 
 /// What a streamed run yields before its outcome (edge §5.3).
 pub enum Event {
@@ -25,7 +29,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Gateway {
     origin: Origin,
     authorization: String,
-    kind: String,
+    kind: KindId,
 }
 
 impl Gateway {
@@ -35,36 +39,31 @@ impl Gateway {
         Ok(Gateway {
             origin: Origin::parse(base)?,
             authorization: format!("Bearer {token}"),
-            kind: encode(kind),
+            kind: KindId::new(kind),
         })
     }
 
     /// The principal's sessions.
     pub async fn sessions(&self) -> Result<Vec<String>, String> {
-        let path = format!("/v1/sessions?kind={}", self.kind);
-        let reply = json(&self.call("GET", &path).await?)?;
-        let sessions = reply["sessions"].as_array().into_iter().flatten();
-        Ok(sessions
-            .filter_map(|entry| entry["session"].as_str())
-            .map(str::to_string)
-            .collect())
+        let target = wire::target::sessions(&self.kind);
+        let reply = self.call("GET", &target).await?;
+        let reply: wire::Sessions = serde_json::from_slice(&reply).map_err(undecodable)?;
+        Ok(reply.sessions.into_iter().map(|e| e.session).collect())
     }
 
     /// The first page of a session's records, and its compaction base: the
     /// records up to the base cannot be served.
     pub async fn records(&self, session: &str) -> Result<(Seq, Vec<(Seq, Record)>), String> {
-        let path = format!("/v1/{}/{}/records?from=0", self.kind, encode(session));
-        let mut reply = json(&self.call("GET", &path).await?)?;
-        let base = serde_json::from_value(reply["base"].take()).map_err(undecodable)?;
-        let records = serde_json::from_value(reply["records"].take()).map_err(undecodable)?;
-        Ok((base, records))
+        let target = wire::target::records(&self.kind, session, Seq::ZERO);
+        let page = self.call("GET", &target).await?;
+        let page: wire::Records = serde_json::from_slice(&page).map_err(undecodable)?;
+        Ok((page.base, page.records))
     }
 
     /// Cancel a run. Cancelling one that has ended is not an error.
     pub async fn cancel(&self, session: &str, turn: &str) -> Result<(), String> {
-        let (kind, session, turn) = (&self.kind, encode(session), encode(turn));
-        let path = format!("/v1/{kind}/{session}/cancel?turn={turn}");
-        self.call("POST", &path).await.map(drop)
+        let target = wire::target::cancel(&self.kind, session, &TurnId::new(turn));
+        self.call("POST", &target).await.map(drop)
     }
 
     /// Submit a turn and follow its run to the outcome, passing `on` what the
@@ -77,13 +76,9 @@ impl Gateway {
         from: Seq,
         mut on: impl FnMut(Event),
     ) -> Result<RunOutcome, String> {
-        let path = format!(
-            "/v1/{}/{}/prompt?from={}",
-            self.kind,
-            encode(session),
-            from.value()
-        );
-        let body = serde_json::json!({ "turn": turn, "content": content }).to_string();
+        let path = wire::target::prompt(&self.kind, session, from);
+        let body = wire::Prompt::new(TurnId::new(turn), content);
+        let body = serde_json::to_string(&body).map_err(undecodable)?;
         let headers = [
             ("authorization", self.authorization.as_str()),
             ("content-type", "application/json"),
@@ -105,17 +100,13 @@ impl Gateway {
                 let frame = String::from_utf8_lossy(&frame);
                 let field = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name));
                 let data = field("data:").unwrap_or_default().trim();
-                match field("event:").unwrap_or_default().trim() {
-                    "records" => on(Event::Records(
-                        serde_json::from_str(data).map_err(undecodable)?,
-                    )),
-                    "truncated" => on(Event::Truncated(
-                        serde_json::from_value(json(data.as_bytes())?["base"].take())
-                            .map_err(undecodable)?,
-                    )),
-                    "outcome" => return serde_json::from_str(data).map_err(undecodable),
-                    "error" => return Err(data.to_string()),
-                    _ => {}
+                let name = field("event:").unwrap_or_default().trim();
+                match StreamEvent::parse(name, data).map_err(undecodable)? {
+                    Some(StreamEvent::Records(records)) => on(Event::Records(records)),
+                    Some(StreamEvent::Truncated { base }) => on(Event::Truncated(base)),
+                    Some(StreamEvent::Outcome(outcome)) => return Ok(outcome),
+                    Some(StreamEvent::Error(_)) => return Err(data.to_string()),
+                    Some(StreamEvent::End) | None => {}
                 }
             }
         }
@@ -150,33 +141,15 @@ fn refusal(status: u16, body: &[u8]) -> String {
     )
 }
 
-fn json(body: &[u8]) -> Result<Value, String> {
-    serde_json::from_slice(body).map_err(undecodable)
-}
-
 fn undecodable(e: serde_json::Error) -> String {
     format!("undecodable reply: {e}")
-}
-
-/// Percent-encode what would break the request line. `/` passes: the edge
-/// refuses a session id that holds one (edge §4.3), and says so.
-fn encode(segment: &str) -> String {
-    let mut out = String::new();
-    for byte in segment.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~/".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use agent::Completion;
+    use agent_gateway::wire::Completion;
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
@@ -219,7 +192,7 @@ mod tests {
     async fn lists_reads_and_cancels_with_the_edges_requests() {
         let (url, served) = serve(&[&json_reply(
             "200 OK",
-            r#"{"sessions":[{"label":"demo","session":"demo"},{"session":"notes"}]}"#,
+            r#"{"sessions":[{"label":"demo","session":"demo"},{"label":"n","session":"notes"}]}"#,
         )])
         .await;
         let gateway = Gateway::new(&url, "alice", "assist ant").unwrap();

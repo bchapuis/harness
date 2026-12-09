@@ -24,6 +24,7 @@ use actor_simulation::run_swarm;
 use actor_simulation::scenario_sweep;
 use actor_simulation::sweep_seeds;
 use agent::Harness;
+use agent::KindId;
 use agent::Model;
 use agent::ModelError;
 use agent::ModelRequest;
@@ -108,7 +109,7 @@ impl Workload for Faulted {
             let clock = system.clock().clone();
             let runs = (0..sessions).map(|i| {
                 let id = SessionId::new(format!("s-{i}"));
-                let session = harness.session("worker", id).unwrap();
+                let session = harness.session(KindId::new("worker"), id).unwrap();
                 let clock = clock.clone();
                 async move {
                     for _ in 0..20 {
@@ -164,7 +165,9 @@ fn a_submit_racing_the_end_of_a_run_starts_clean() {
             let model = one_call_per_turn().slow(clock.clone(), Duration::from_secs(10));
             let kinds = solo(worker().entity(idle(AWAKE)));
             let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
-            let session = harness.session("worker", SessionId::new("s")).unwrap();
+            let session = harness
+                .session(KindId::new("worker"), SessionId::new("s"))
+                .unwrap();
             let late = async {
                 clock.sleep(Duration::from_secs(20)).await;
                 session.prompt(turn("t-b", "go")).await

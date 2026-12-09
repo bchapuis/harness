@@ -22,6 +22,7 @@ use actor_simulation::Simulation;
 use actor_simulation::raft_config;
 use agent::EntityConfig;
 use agent::Harness;
+use agent::KindId;
 use agent::Kinds;
 use agent::RecordBody;
 use agent::RunError;
@@ -94,7 +95,9 @@ impl Cluster {
     }
 
     fn session(&self, node: usize, kind: &str, id: &str) -> SessionRef<SimNode> {
-        self.nodes[node].session(kind, SessionId::new(id)).unwrap()
+        self.nodes[node]
+            .session(KindId::new(kind), SessionId::new(id))
+            .unwrap()
     }
 
     /// Submit a turn from `node` and wait for nothing.

@@ -122,16 +122,18 @@ A boundary between the runtime and its callers: applications, the HTTP edge (edg
 | Operation | Takes | Yields |
 |---|---|---|
 | Open a session reference | a kind name, a session id | a session reference, or an unknown-kind error; no I/O |
+| Name | nothing | the session's entity name (§2); no I/O |
 | Prompt | a turn, optionally a deadline (else the submit deadline) | the run outcome, a rejection (§7.2), or an entity error (entity §3.2) |
 | Cancel | a turn id | nothing, once the session has handled it (§9.2) |
 | Outcome | a turn id | the turn's recorded run outcome, or none |
 | Tail | a cursor, a limit | a bounded page of committed records, with the compaction base (§10.2) |
-| Follow | a cursor | the committed records after the cursor, or a truncation (§10.2) |
+| Follow a turn | a turn id, a cursor | the committed records after the cursor, or a truncation, until the turn has ended (§10.2) |
 
 - Opening a session reference MUST return the unknown-kind error as a value for a kind the node neither hosts nor routes.
 - Prompt submits with a reply-to (§7.2). A lapsed deadline MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §8.2); the run continues.
 - Prompt MUST NOT transparently retry a failed submit (actor §1.1); when its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
 - Outcome yields none while the turn is queued or running or was never accepted. It commits nothing, activates the session, and answers even after compaction removed the turn's `RunEnded`.
+- Following a turn MUST end after the batch holding the turn's `RunEnded`. When the turn's recorded outcome exists and no `RunEnded` of the turn is committed after the cursor, it MUST end at once, yielding nothing. A turn not yet accepted keeps it open. It opens by reading the turn's outcome, which activates the session, and only reads from then on (§10.2).
 
 ## 4. Sessions and runs
 
@@ -304,7 +306,7 @@ Every observation of what a session did is a read of its journal. The runtime MU
 
 ### 10.2 Reading a run
 
-Tail is a replication-free read of the leader's journal (entity §7.2). Follow yields the exact committed sequence after a cursor, or a truncation where compaction outran the cursor (entity §7.3).
+Tail is a replication-free read of the leader's journal (entity §7.2). Following a turn yields the exact committed sequence after a cursor, or a truncation where compaction outran the cursor (entity §7.3), up to the turn's end (§3.4).
 
 - A read MUST NOT write, activate a hibernated session, or refresh an active one's idle clock.
 - A page's sequence numbers are journal slots, with the workspace facet's records in the gaps (facets §5.1). Records below the compaction base are not served.

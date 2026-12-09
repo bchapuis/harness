@@ -35,6 +35,8 @@ Per-tenant budgets and quotas, a budget bounding a run (agent §9.1); session de
 
 A boundary the edge implements and front ends consume: the routes of §5.1, with the headers, events, and codes registered beside them. Every route under `/v1` MUST authenticate (§4.2).
 
+The JSON of a served record (§5.1) is part of this surface, not of the session's journal: a change to how a session stores its records (agent §2) MUST NOT by itself change what the edge serves.
+
 ### 3.2 Token verification (`TokenVerifier`)
 
 A plug point a deployment supplies, consulted on every authenticated request.
@@ -100,7 +102,7 @@ A stream carries committed records as Server-Sent Events (§5.3).
 
 - A stream MUST resume strictly after the cursor a reconnect presents (the last event id, else the `from` parameter).
 - A stream MUST emit `truncated` before resuming past a compaction gap, never skipping it silently.
-- A follow stream MUST end once its turn has ended: after the batch holding the turn's `RunEnded`, or at once with `end` when the turn's recorded outcome (agent §3.4) shows it ended behind the cursor; a turn not yet accepted keeps it open.
+- A follow stream MUST end once its turn has ended, as following a turn does (agent §3.4): after the batch holding the turn's `RunEnded`, or at once with `end` when the turn's recorded outcome shows it ended behind the cursor; a turn not yet accepted keeps it open.
 - A streamed prompt MUST end: with `outcome` once its run has ended, and with `error` once its submit is refused (a `409`) or the caller's wait ends. It MUST NOT wait for a `RunEnded` behind the cursor: a re-prompt of a turn that ended there answers with the recorded outcome alone.
 
 ### 4.7 The ownership index
@@ -122,7 +124,7 @@ Every failure a front end sees is the error envelope (§5.1) carrying a stable c
 | Route | Effect |
 |---|---|
 | `POST /v1/{kind}/{session}/prompt?from=` | Submit a turn (body `{"turn": …, "content": …, "within_secs": …}`, the wait optional) and answer `{"outcome": …}`, or, with `Accept: text/event-stream`, stream the run from `from` (§4.6). |
-| `GET /v1/{kind}/{session}/records?from=&limit=` | One page of committed records after `from`, as `{"records": […], "base": …}`: (sequence number, record) pairs (agent §11.2) and the compaction base. |
+| `GET /v1/{kind}/{session}/records?from=&limit=` | One page of committed records after `from`, as `{"records": […], "base": …}`: (sequence number, record) pairs and the compaction base. A record is `{"at_nanos": …, "body": …}`: the writing leader's clock reading, and one of the record kinds of agent §11.2. |
 | `GET /v1/{kind}/{session}/stream?turn=&from=` | Stream committed records after `from` until `turn` has ended (§4.6). |
 | `POST /v1/{kind}/{session}/cancel?turn=` | Cancel the named run (agent §9.2); `204` on success. |
 | `GET /v1/sessions?kind=` | The principal's root sessions of one kind, from its directory (§4.7), as `{"sessions": [{"session": …, "label": …}]}`. |

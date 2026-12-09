@@ -1,9 +1,9 @@
 //! The screen: the sessions beside the open one's transcript, the prompt
 //! under it, and a status line.
 
-use agent::Record;
-use agent::RecordBody;
-use agent::Seq;
+use agent_gateway::wire::Record;
+use agent_gateway::wire::RecordBody;
+use agent_gateway::wire::Seq;
 use ratatui::Frame;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;

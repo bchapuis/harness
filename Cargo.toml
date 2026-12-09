@@ -38,6 +38,8 @@ machine-frontdoor = { path = "crates/machine-frontdoor", version = "0.1.0" }
 agent = { path = "crates/agent", version = "0.1.0" }
 agent-anthropic = { path = "crates/agent-anthropic", version = "0.1.0" }
 agent-sandbox = { path = "crates/agent-sandbox", version = "0.1.0" }
+# A library too: `agent-tui` takes its `wire` module, the edge's declarations.
+agent-gateway = { path = "crates/agent-gateway", version = "0.1.0" }
 
 # `wal`'s frame digest. A log verifies every frame on open, so the digest's
 # throughput bounds a node's recovery time.

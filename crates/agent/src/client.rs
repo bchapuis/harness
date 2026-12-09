@@ -22,6 +22,7 @@ use actor_core::Message;
 use entity::Entities;
 use entity::EntityError;
 use entity::EntityExt;
+use entity::EntityName;
 use entity::EntityRef;
 use entity::EntitySystem;
 use entity::EventHistory;
@@ -50,6 +51,7 @@ use crate::session::ChildRef;
 use crate::session::KindId;
 use crate::session::Lineage;
 use crate::session::Record;
+use crate::session::RecordBody;
 use crate::session::RunOutcome;
 use crate::session::SessionId;
 use crate::session::Turn;
@@ -156,17 +158,16 @@ impl<S: EntitySystem> Harness<S> {
 
     /// A node that hosts nothing and routes to the hosts of `kinds`. `None`
     /// until each kind's host is discovered: poll.
-    pub fn client(system: S, kinds: &[String]) -> Option<Harness<S>> {
+    pub fn client(system: S, kinds: &[KindId]) -> Option<Harness<S>> {
         let mut builder = Harness::builder(system, &Kinds::new());
-        builder.routed = kinds.iter().map(KindId::new).collect();
+        builder.routed = kinds.to_vec();
         builder.assemble()
     }
 
     /// A handle to `session` of `kind`. No I/O: the session is created by its
     /// first turn. Kind names come from outside (a URL path), so one this
     /// node neither hosts nor routes is an error, not a panic.
-    pub fn session(&self, kind: &str, session: SessionId) -> Result<SessionRef<S>, UnknownKind> {
-        let kind = KindId::new(kind);
+    pub fn session(&self, kind: KindId, session: SessionId) -> Result<SessionRef<S>, UnknownKind> {
         match self.shared.entity(&kind, &session) {
             None => Err(UnknownKind { kind }),
             Some(entity) => Ok(SessionRef {
@@ -239,13 +240,12 @@ impl<S: EntitySystem> HarnessBuilder<S> {
     /// the kind is not registered.
     pub fn host(
         mut self,
-        kind: &str,
+        id: KindId,
         model: Arc<dyn Model>,
         sandbox: Arc<dyn SandboxProvider>,
     ) -> Self {
-        let id = KindId::new(kind);
         let Some(kind) = self.kinds.get(&id) else {
-            panic!("kind '{kind}' is not registered");
+            panic!("kind '{id}' is not registered");
         };
         self.hosted.push(Hosted {
             id,
@@ -331,6 +331,11 @@ pub struct SessionRef<S: EntitySystem> {
 }
 
 impl<S: EntitySystem> SessionRef<S> {
+    /// The session's entity name: its kind's entity type and its id (§2).
+    pub fn name(&self) -> &EntityName {
+        self.entity.name()
+    }
+
     /// [`prompt_within`](Self::prompt_within) the configured
     /// `submit_deadline`.
     pub async fn prompt(&self, turn: Turn) -> Result<RunOutcome, PromptError> {
@@ -384,21 +389,97 @@ impl<S: EntitySystem> SessionRef<S> {
             .await
     }
 
-    /// Follow the records after `from` as they commit (§10.2).
-    pub fn follow(&self, from: Seq) -> Follower<S> {
-        self.entity.follow(from)
+    /// Follow `turn` from `from` (§10.2): the session's committed records
+    /// after `from`, up to the one that ends the turn.
+    pub fn follow_turn(&self, turn: &TurnId, from: Seq) -> TurnFollower<S> {
+        TurnFollower {
+            entity: self.entity.clone(),
+            turn: turn.clone(),
+            state: Following::Opening(from),
+        }
     }
 }
 
 /// The largest page [`SessionRef::tail`] asks for.
 pub const TAIL_PAGE: u32 = 1024;
 
-/// What [`SessionRef::follow`] returns (entity §7.3).
-pub type Follower<S> = entity::Follower<Agent<S>>;
-
-/// What a [`Follower`] yields: the next records, or the compaction base its
-/// cursor jumped to.
+/// What a [`TurnFollower`] yields: the next records, or the compaction base
+/// its cursor jumped to (entity §7.3).
 pub type Followed = entity::Followed<Record>;
+
+/// One turn's records as they commit, from [`SessionRef::follow_turn`].
+pub struct TurnFollower<S: EntitySystem> {
+    entity: EntityRef<Agent<S>>,
+    turn: TurnId,
+    state: Following<S>,
+}
+
+enum Following<S: EntitySystem> {
+    /// Nothing is read yet: the turn may have ended at or behind this cursor.
+    Opening(Seq),
+    Live(entity::Follower<Agent<S>>),
+    Ended,
+}
+
+impl<S: EntitySystem> TurnFollower<S> {
+    /// The next of the session's records after the cursor, waiting for them,
+    /// and `None` once the turn has ended. The batch holding the turn's
+    /// `RunEnded` is the last one. A turn that ended at or behind the cursor
+    /// yields nothing: its records are behind too, where
+    /// [`tail`](SessionRef::tail) pages them. A turn not yet accepted is
+    /// waited for, so only a caller that knows the turn was submitted is sure
+    /// of an end.
+    ///
+    /// An error means the session's shard cannot serve now; the caller may
+    /// call again. Dropping the future loses no record.
+    pub async fn next(&mut self) -> Result<Option<Followed>, EntityError> {
+        if let Following::Opening(from) = self.state {
+            self.state = match self.ended_behind(from).await? {
+                true => Following::Ended,
+                false => Following::Live(self.entity.follow(from)),
+            };
+        }
+        let Following::Live(follower) = &mut self.state else {
+            return Ok(None);
+        };
+        let followed = follower.next().await?;
+        if let Followed::Batch(records) = &followed
+            && ends_turn(records, &self.turn)
+        {
+            self.state = Following::Ended;
+        }
+        Ok(Some(followed))
+    }
+
+    /// Whether the turn ended with its `RunEnded` at or behind `cursor`.
+    /// Asked once, before following: a turn that ends after the outcome is
+    /// read commits its `RunEnded` past the cursor, where the follower
+    /// delivers it. The recorded outcome is asked first because it outlives
+    /// compaction (§3.4), which the record does not.
+    async fn ended_behind(&self, mut cursor: Seq) -> Result<bool, EntityError> {
+        let turn = self.turn.clone();
+        if self.entity.ask(TurnOutcome { turn }).await?.is_none() {
+            return Ok(false);
+        }
+        loop {
+            let page = self.entity.events(cursor, TAIL_PAGE as usize).await?;
+            if ends_turn(&page.events, &self.turn) {
+                return Ok(false);
+            }
+            let Some((last, _)) = page.events.last() else {
+                return Ok(true);
+            };
+            cursor = *last;
+        }
+    }
+}
+
+/// How a turn ends (§4.2): its one `RunEnded`.
+fn ends_turn(records: &[(Seq, Record)], turn: &TurnId) -> bool {
+    let ends =
+        |body: &RecordBody| matches!(body, RecordBody::RunEnded { turn: t, .. } if t == turn);
+    records.iter().any(|(_, record)| ends(&record.body))
+}
 
 /// The reply-to of one submit attempt (§7.2): it hands the one
 /// [`RunCompleted`] it receives to its waiter, and stops.

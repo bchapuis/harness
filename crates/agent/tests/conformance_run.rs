@@ -10,10 +10,14 @@ use actor_simulation::Simulation;
 use agent::Budget;
 use agent::Completion;
 use agent::Entry;
+use agent::Followed;
 use agent::Harness;
+use agent::KindId;
 use agent::Kinds;
 use agent::PromptError;
+use agent::RecordBody;
 use agent::RunOutcome;
+use agent::Seq;
 use agent::SessionId;
 use agent::SubmitReject;
 use agent::Tier;
@@ -37,7 +41,9 @@ fn a_run_journals_each_step_before_its_effect() {
             final_message("the answer"),
         ]);
         let harness = harness(&system, &solo(worker()), model, sandboxes);
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
 
         let outcome = session.prompt(turn("t-1", "go")).await.unwrap();
         let completion = outcome.clone().unwrap();
@@ -70,7 +76,9 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
     let records = scenario(13, |system| async move {
         let model = ScriptedModel::new(|_| Ok(final_message("once")));
         let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         let once: Result<RunOutcome, PromptError> = Ok(Ok(Completion::new("once", 120)));
         let conflict = |id| {
             let turn = TurnId::new(id);
@@ -104,6 +112,49 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
     );
 }
 
+/// §3.4 and §10.2: following a turn yields the session's records after the
+/// cursor through the turn's `RunEnded`, as they commit or replayed, and
+/// nothing once that record is at or behind the cursor.
+#[test]
+fn following_a_turn_ends_with_its_run() {
+    scenario(17, |system| async move {
+        let model = ScriptedModel::new(|_| Ok(final_message("once")));
+        let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
+        let first = TurnId::new("t-1");
+        let followed = |from| {
+            let mut follower = session.follow_turn(&first, from);
+            async move {
+                let mut records = Vec::new();
+                while let Some(next) = follower.next().await.unwrap() {
+                    match next {
+                        Followed::Batch(batch) => records.extend(batch),
+                        Followed::Truncated { base } => panic!("nothing compacted, yet {base}"),
+                    }
+                }
+                records
+            }
+        };
+
+        // Opened before the turn is accepted, the follow waits for it.
+        let prompt = session.prompt(turn("t-1", "go"));
+        let (live, outcome) = futures::join!(followed(Seq::ZERO), prompt);
+        outcome.unwrap().unwrap();
+        let (end, last) = live.last().expect("the run's records");
+        assert!(matches!(&last.body, RecordBody::RunEnded { turn, .. } if turn == &first));
+        assert_eq!(live.len(), 5, "the session's record and the run's four");
+        session.prompt(turn("t-2", "go")).await.unwrap().unwrap();
+
+        // Replayed, the batch holding `RunEnded` is the last, whatever else
+        // it holds.
+        let replayed = followed(Seq::ZERO).await;
+        assert_eq!(replayed[..live.len()], live[..]);
+        assert!(followed(*end).await.is_empty(), "it ended at the cursor");
+    });
+}
+
 /// §4.2: accepting a turn and starting it are separate records. This seed
 /// acknowledges both turns before either runs, and the second starts only
 /// after the first ends, in acceptance order.
@@ -116,7 +167,9 @@ fn turns_queue_in_acceptance_order_and_run_one_at_a_time() {
             Ok(final_message(if turns == 1 { "first" } else { "second" }))
         });
         let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         let (a, b) = futures::join!(
             session.prompt(turn("t-1", "one")),
             session.prompt(turn("t-2", "two"))
@@ -144,8 +197,11 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
     let provider = sandboxes.clone();
     let records = scenario(19, |system| async move {
         let kinds = Kinds::new()
-            .register("parent", worker().delegates_to(&["child"]))
-            .register("child", worker());
+            .register(
+                KindId::new("parent"),
+                worker().delegates_to([KindId::new("child")]),
+            )
+            .register(KindId::new("child"), worker());
         let escalate = json!({ "kind": "parent", "prompt": "escalate" });
         let model = ScriptedModel::steps(vec![
             tool_call("unknown", "no_such_tool", json!({})),
@@ -154,7 +210,9 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
             final_message("recovered"),
         ]);
         let harness = harness(&system, &kinds, model, sandboxes);
-        let session = harness.session("parent", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("parent"), SessionId::new("s"))
+            .unwrap();
         let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "recovered");
         journal(&session).await
@@ -183,7 +241,9 @@ fn opening_a_session_of_an_unknown_kind_is_an_error_value() {
     let (system, _) = node(&Simulation::new(1));
     let model = ScriptedModel::steps(vec![]);
     let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-    let miss = harness.session("wroker", SessionId::new("s")).err();
+    let miss = harness
+        .session(KindId::new("wroker"), SessionId::new("s"))
+        .err();
     assert!(miss.unwrap().to_string().contains("wroker"));
 }
 
@@ -195,7 +255,11 @@ fn a_directory_missing_a_delegate_fails_at_build() {
     let (system, _) = node(&Simulation::new(1));
     let model = Arc::new(ScriptedModel::steps(vec![]));
     let _ = Harness::builder(system, &tree_kinds(|| idle(BRISK)))
-        .host("parent", model, Arc::new(ScriptedSandboxes::echo()))
+        .host(
+            KindId::new("parent"),
+            model,
+            Arc::new(ScriptedSandboxes::echo()),
+        )
         .build();
 }
 
@@ -211,7 +275,9 @@ fn a_rejected_resubmission_leaves_no_reply_mailbox() {
     let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     sim.block_on(async move {
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         session.prompt(turn("t-1", "one")).await.unwrap().unwrap();
         clock.sleep(SETTLE).await;
         let before = live_actors(&stream.events());

@@ -4,9 +4,9 @@
 
 use std::sync::mpsc::Sender;
 
-use agent::Record;
-use agent::RunOutcome;
-use agent::Seq;
+use agent_gateway::wire::Record;
+use agent_gateway::wire::RunOutcome;
+use agent_gateway::wire::Seq;
 use crossterm::event::KeyCode;
 
 use crate::client::Event;
@@ -212,7 +212,7 @@ impl App {
 pub mod tests {
     use std::sync::mpsc::Receiver;
 
-    use agent::Completion;
+    use agent_gateway::wire::Completion;
 
     use super::*;
 

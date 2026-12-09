@@ -14,6 +14,7 @@ use actor_runtime::TokioSpawner;
 use agent::Budget;
 use agent::Harness;
 use agent::Kind;
+use agent::KindId;
 use agent::Kinds;
 use agent::Model;
 use agent::ModelError;
@@ -24,11 +25,14 @@ use agent::Sandbox;
 use agent::SandboxError;
 use agent::SandboxProfile;
 use agent::SandboxProvider;
+use agent::Seq;
 use agent::SessionId;
+use agent::TurnId;
 use agent::Usage;
 use agent_gateway::Gateway;
 use agent_gateway::Limits;
 use agent_gateway::auth::InsecureTokens;
+use agent_gateway::wire;
 use axum::body::Body;
 use axum::body::to_bytes;
 use axum::http::Request;
@@ -85,9 +89,9 @@ async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
             .budget(Budget::new(1_000_000, 100))
     };
     let kinds = Kinds::new()
-        .register("assistant", kind(EntityConfig::default()))
+        .register(KindId::new("assistant"), kind(EntityConfig::default()))
         .register(
-            "worker",
+            KindId::new("worker"),
             kind(EntityConfig {
                 snapshot_every: 6,
                 ..EntityConfig::default()
@@ -101,7 +105,7 @@ async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
         Arc::new(NoSandbox),
     );
     let _directory: Entities<Directory<Sys>> = system.entities(EntityConfig::default());
-    let kinds = ["assistant".to_string(), "worker".to_string()];
+    let kinds = [KindId::new("assistant"), KindId::new("worker")];
     agent_gateway::connect(system, &kinds, Arc::new(InsecureTokens), limits)
         .await
         .expect("discovery on one system is immediate")
@@ -192,6 +196,38 @@ async fn a_prompt_runs_its_session_under_its_principal() {
     // a `409`, never a retryable status.
     let (status, body) = prompt(&gw, "demo", &[ALICE], "something else").await;
     assert_eq!((status, code(&body)), (409, json!("turn_conflict")));
+}
+
+/// Edge §5.1: the target a client writes for each route reaches it, and the
+/// reply reads back as the body the edge declares.
+#[tokio::test]
+async fn a_client_target_reaches_its_route() {
+    let gw = gateway(Limits::default()).await;
+    let (kind, turn) = (KindId::new("assistant"), TurnId::new("t-1"));
+    let body = serde_json::to_string(&wire::Prompt::new(turn.clone(), "hi")).unwrap();
+    let target = wire::target::prompt(&kind, "de mo", Seq::ZERO);
+    let (status, _, reply) = send(&gw, "POST", &target, &[ALICE], &body).await;
+    assert_eq!(status, 200, "{reply}");
+    let reply: wire::Outcome = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply.outcome.unwrap().text(), "done");
+
+    let target = wire::target::records(&kind, "de mo", Seq::ZERO);
+    let (_, _, page) = send(&gw, "GET", &target, &[ALICE], "").await;
+    let page: wire::Records = serde_json::from_str(&page).unwrap();
+    let last = &page.records.last().expect("the run's records").1;
+    assert!(matches!(&last.body, wire::RecordBody::RunEnded { turn: t, .. } if t == &turn));
+
+    let target = wire::target::cancel(&kind, "de mo", &turn);
+    assert_eq!(send(&gw, "POST", &target, &[ALICE], "").await.0, 204);
+
+    let target = wire::target::sessions(&kind);
+    let (_, _, listing) = send(&gw, "GET", &target, &[ALICE], "").await;
+    let listing: wire::Sessions = serde_json::from_str(&listing).unwrap();
+    let entry = wire::SessionEntry {
+        label: "de mo".to_string(),
+        session: "de mo".to_string(),
+    };
+    assert_eq!(listing.sessions, [entry]);
 }
 
 /// Edge §3.1, §4.2: no route under `/v1` answers without a verified token.

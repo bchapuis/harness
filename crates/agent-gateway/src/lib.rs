@@ -5,10 +5,12 @@
 //! [`router`] serves the routes of edge §5.1 over them. Every session route
 //! verifies the bearer token, scopes the session id under its principal
 //! ([`auth`]), and calls the session's entity directly through the agent's
-//! client view (agent §3.4); a stream rides the session's follower. The
-//! gateway hosts no entity and holds no durable state.
+//! client view (agent §3.4); a stream follows one turn there. The gateway
+//! hosts no entity and holds no durable state. What it puts on the wire is
+//! declared in [`wire`], for it and for its clients.
 
 pub mod auth;
+pub mod wire;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -20,17 +22,16 @@ use std::time::Duration;
 use actor_core::CallError;
 use agent::EntityError;
 use agent::Followed;
-use agent::Follower;
 use agent::Harness;
+use agent::KindId;
 use agent::PromptError;
-use agent::Record;
-use agent::RecordBody;
 use agent::RunOutcome;
 use agent::Seq;
 use agent::SessionId;
 use agent::SessionRef;
 use agent::SubmitReject;
 use agent::Turn;
+use agent::TurnFollower;
 use agent::TurnId;
 use axum::Json;
 use axum::Router;
@@ -56,18 +57,16 @@ use axum::routing::post;
 use entity::Entities;
 use entity::Entity;
 use entity::EntityExt;
-use entity::EntityName;
 use entity::EntitySystem;
 use futures::future::Either;
 use serde::Deserialize;
-use serde::Serialize;
-use serde_json::json;
 use tenancy::Directory;
 use tokio::task::JoinError;
 use tokio::task::JoinHandle;
 
 use crate::auth::PrincipalId;
 use crate::auth::TokenVerifier;
+use crate::wire::StreamEvent;
 
 /// What one request may hold (edge §4.5).
 pub struct Limits {
@@ -116,7 +115,7 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// discovery (edge §4.1), then build the [`Gateway`].
 pub async fn connect<S: EntitySystem>(
     system: S,
-    kinds: &[String],
+    kinds: &[KindId],
     tokens: Arc<dyn TokenVerifier>,
     limits: Limits,
 ) -> Result<Arc<Gateway<S>>, String> {
@@ -148,13 +147,13 @@ pub async fn connect<S: EntitySystem>(
 /// The routes of edge §5.1 over a connected gateway.
 pub fn router<S: EntitySystem>(gateway: Arc<Gateway<S>>) -> Router {
     Router::new()
-        .route("/v1/sessions", get(sessions::<S>))
-        .route("/v1/{kind}/{session}/prompt", post(prompt::<S>))
-        .route("/v1/{kind}/{session}/records", get(records::<S>))
-        .route("/v1/{kind}/{session}/stream", get(stream::<S>))
-        .route("/v1/{kind}/{session}/cancel", post(cancel::<S>))
-        .route("/healthz", get(|| async { "ok" }))
-        .route("/readyz", get(readyz::<S>))
+        .route(wire::SESSIONS, get(sessions::<S>))
+        .route(wire::PROMPT, post(prompt::<S>))
+        .route(wire::RECORDS, get(records::<S>))
+        .route(wire::STREAM, get(stream::<S>))
+        .route(wire::CANCEL, post(cancel::<S>))
+        .route(wire::HEALTHZ, get(|| async { "ok" }))
+        .route(wire::READYZ, get(readyz::<S>))
         .layer(DefaultBodyLimit::max(gateway.limits.max_body_bytes))
         .layer(axum::middleware::from_fn(log_request))
         .with_state(gateway)
@@ -175,7 +174,7 @@ async fn log_request(req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let resp = next.run(req).await;
-    if path != "/healthz" && path != "/readyz" {
+    if path != wire::HEALTHZ && path != wire::READYZ {
         eprintln!("[gateway] {method} {path} -> {}", resp.status().as_u16());
     }
     resp
@@ -203,12 +202,11 @@ impl Error {
         Error::new(StatusCode::BAD_REQUEST, "bad_request", message)
     }
 
-    /// The stream form of the envelope.
-    fn event(&self) -> Event {
-        json_event(
-            "error",
-            &json!({ "code": self.code, "message": self.message }),
-        )
+    fn failure(&self) -> wire::Failure {
+        wire::Failure {
+            code: self.code.to_string(),
+            message: self.message.clone(),
+        }
     }
 }
 
@@ -241,7 +239,9 @@ impl From<PromptError> for Error {
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let body = Json(json!({ "error": { "code": self.code, "message": self.message } }));
+        let body = Json(wire::Envelope {
+            error: self.failure(),
+        });
         if self.status == StatusCode::UNAUTHORIZED {
             (self.status, [(WWW_AUTHENTICATE, "Bearer")], body).into_response()
         } else {
@@ -270,22 +270,22 @@ fn authenticate<S: EntitySystem>(
 
 /// The preamble of every session route, in the order edge §4.2 and §4.3 fix:
 /// the token, then the session id, then the kind, all before any side effect.
-/// Yields the principal, the scoped session key, and the session it names.
+/// Yields the principal and the session its scoped key names.
 fn open<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
-    kind: &str,
+    kind: KindId,
     id: &str,
-) -> Result<(PrincipalId, String, SessionRef<S>), Error> {
+) -> Result<(PrincipalId, SessionRef<S>), Error> {
     let principal = authenticate(gw, headers)?;
     let key = principal.scope(id).ok_or_else(|| {
         Error::bad_request("session id must be non-empty and must not contain '/'")
     })?;
     let session = gw
         .harness
-        .session(kind, SessionId::new(key.clone()))
+        .session(kind, SessionId::new(key))
         .map_err(|e| Error::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
-    Ok((principal, key, session))
+    Ok((principal, session))
 }
 
 /// The cursor a stream resumes after: `Last-Event-ID` when it is a number,
@@ -298,20 +298,8 @@ fn resume_from(headers: &HeaderMap, from: u64) -> Seq {
     Seq::new(last.unwrap_or(from))
 }
 
-fn default_within() -> u64 {
-    600
-}
-
 fn default_limit() -> u32 {
-    500
-}
-
-#[derive(Deserialize)]
-struct PromptBody {
-    turn: String,
-    content: String,
-    #[serde(default = "default_within")]
-    within_secs: u64,
+    wire::DEFAULT_LIMIT
 }
 
 #[derive(Deserialize)]
@@ -330,40 +318,41 @@ struct RecordsQuery {
 
 #[derive(Deserialize)]
 struct StreamQuery {
-    turn: String,
+    turn: TurnId,
     #[serde(default)]
     from: u64,
 }
 
 #[derive(Deserialize)]
 struct CancelQuery {
-    turn: String,
+    turn: TurnId,
 }
 
 #[derive(Deserialize)]
 struct SessionsQuery {
-    kind: String,
+    kind: KindId,
 }
 
 async fn prompt<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(String, String)>,
+    Path((kind, id)): Path<(KindId, String)>,
     Query(q): Query<PromptQuery>,
     headers: HeaderMap,
-    body: Result<Json<PromptBody>, JsonRejection>,
+    body: Result<Json<wire::Prompt>, JsonRejection>,
 ) -> Result<Response, Error> {
-    let (principal, key, session) = open(&gw, &headers, &kind, &id)?;
+    let (principal, session) = open(&gw, &headers, kind, &id)?;
     let Json(body) = body.map_err(|e| Error::bad_request(e.body_text()))?;
-    let turn = Turn::new(TurnId::new(body.turn.clone()), body.content);
+    let turn = Turn::new(body.turn, body.content);
     let wait = Duration::from_secs(body.within_secs.min(gw.limits.max_within_secs));
     // Best-effort (edge §4.7): the run proceeds without the record, and the
     // next prompt records the session again.
+    let name = session.name().clone();
     let record = tenancy::Record {
-        name: EntityName::new(kind.clone(), key.clone()),
+        name: name.clone(),
         label: id,
     };
     if let Err(e) = gw.directory.entity(principal.as_str()).ask(record).await {
-        eprintln!("[tenancy] record {kind}/{key} failed (will retry next turn): {e:?}");
+        eprintln!("[tenancy] record {name} failed (will retry next turn): {e:?}");
     }
     let wants_stream = headers
         .get(ACCEPT)
@@ -371,41 +360,44 @@ async fn prompt<S: EntitySystem>(
         .is_some_and(|v| v.contains("text/event-stream"));
     if !wants_stream {
         let outcome = session.prompt_within(turn, wait).await?;
-        return Ok(Json(json!({ "outcome": outcome })).into_response());
+        return Ok(Json(wire::Outcome { outcome }).into_response());
     }
     let cursor = resume_from(&headers, q.from);
     let submit = session.clone();
     Ok(sse(Live {
-        follower: session.follow(cursor),
+        records: session.follow_turn(&turn.id, cursor),
         session,
         cursor,
-        turn: body.turn,
-        tail: Tail::Prompt(tokio::spawn(async move {
+        turn: turn.id.clone(),
+        last: Last::Prompt(tokio::spawn(async move {
             submit.prompt_within(turn, wait).await
         })),
-        ended: false,
     }))
 }
 
 async fn records<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(String, String)>,
+    Path((kind, id)): Path<(KindId, String)>,
     Query(q): Query<RecordsQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let (_, _, session) = open(&gw, &headers, &kind, &id)?;
+    let (_, session) = open(&gw, &headers, kind, &id)?;
     let page = session.tail(Seq::new(q.from), q.limit).await?;
-    Ok(Json(json!({ "records": page.events, "base": page.base })).into_response())
+    let page = wire::Records {
+        base: page.base,
+        records: wire::served(page.events),
+    };
+    Ok(Json(page).into_response())
 }
 
 async fn cancel<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(String, String)>,
+    Path((kind, id)): Path<(KindId, String)>,
     Query(q): Query<CancelQuery>,
     headers: HeaderMap,
 ) -> Result<StatusCode, Error> {
-    let (_, _, session) = open(&gw, &headers, &kind, &id)?;
-    session.cancel(&TurnId::new(q.turn)).await?;
+    let (_, session) = open(&gw, &headers, kind, &id)?;
+    session.cancel(&q.turn).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -415,67 +407,58 @@ async fn sessions<S: EntitySystem>(
     headers: HeaderMap,
 ) -> Result<Response, Error> {
     let principal = authenticate(&gw, &headers)?;
+    // A kind's name is its sessions' entity type (agent §2).
     let entries = gw
         .directory
         .entity(principal.as_str())
         .ask(tenancy::ListByType {
-            entity_type: q.kind,
+            entity_type: q.kind.to_string(),
         })
         .await?;
     // An entry outside the principal's prefix is dropped (edge §4.7).
-    let sessions: Vec<_> = entries
-        .iter()
+    let sessions = entries
+        .into_iter()
         .filter_map(|entry| {
-            let session = principal.unscope(entry.name.key())?;
-            Some(json!({ "session": session, "label": entry.label }))
+            let session = principal.unscope(entry.name.key())?.to_string();
+            let label = entry.label;
+            Some(wire::SessionEntry { label, session })
         })
         .collect();
-    Ok(Json(json!({ "sessions": sessions })).into_response())
+    Ok(Json(wire::Sessions { sessions }).into_response())
 }
 
 async fn stream<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(String, String)>,
+    Path((kind, id)): Path<(KindId, String)>,
     Query(q): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let (_, _, session) = open(&gw, &headers, &kind, &id)?;
+    let (_, session) = open(&gw, &headers, kind, &id)?;
     let cursor = resume_from(&headers, q.from);
-    // Asked once, before following: a turn that ends after this answer
-    // commits its `RunEnded` past the cursor, where the follower delivers it.
-    // A failed read streams on, and the follower reports the failure.
-    let ended = matches!(
-        session.outcome(&TurnId::new(q.turn.clone())).await,
-        Ok(Some(_))
-    ) && !ends_ahead(&session, cursor, &q.turn).await;
     Ok(sse(Live {
-        follower: session.follow(cursor),
+        records: session.follow_turn(&q.turn, cursor),
         session,
         cursor,
         turn: q.turn,
-        tail: Tail::Event(Event::default().event("end").data("")),
-        ended,
+        last: Last::Event(StreamEvent::End),
     }))
 }
 
-/// One turn's stream (edge §4.6): record batches up to the one holding the
-/// turn's `RunEnded`, then the tail.
+/// One turn's stream (edge §4.6): the session's records until the turn has
+/// ended, then the last event.
 struct Live<S: EntitySystem> {
     session: SessionRef<S>,
-    follower: Follower<S>,
+    turn: TurnId,
+    records: TurnFollower<S>,
     /// The last sequence number delivered, or the cursor the stream began at.
     cursor: Seq,
-    turn: String,
-    tail: Tail,
-    /// The turn's `RunEnded` went out or lies behind the cursor: only the
-    /// tail is left.
-    ended: bool,
+    last: Last,
 }
 
 /// A stream's last event.
-enum Tail {
+enum Last {
     /// Known: `end` on a follow stream, a settled prompt's `outcome`.
-    Event(Event),
+    Event(StreamEvent),
     /// A streamed prompt's submit, still awaited.
     Prompt(JoinHandle<Result<RunOutcome, PromptError>>),
 }
@@ -490,102 +473,69 @@ async fn next_event<S: EntitySystem>(
     live: Option<Live<S>>,
 ) -> Option<(Result<Event, Infallible>, Option<Live<S>>)> {
     let mut live = live?;
-    if live.ended {
-        let last = match live.tail {
-            Tail::Event(event) => event,
-            Tail::Prompt(prompt) => prompt_event(prompt.await),
-        };
-        return Some((Ok(last), None));
-    }
+    let closing = |event: &StreamEvent| Some((Ok(sse_event(event)), None));
     loop {
-        // A streamed prompt races the follower against its own submit: the
-        // turn's records may never arrive (a refused submit runs nothing, and
-        // a turn that ended behind the cursor is not replayed), and the
-        // caller's wait is bounded either way.
-        let woke = match &mut live.tail {
-            Tail::Prompt(prompt) => tokio::select! {
+        // A streamed prompt races the turn's records against its own submit:
+        // a refused submit runs nothing, so the records may never arrive, and
+        // the caller's wait is bounded either way.
+        let woke = match &mut live.last {
+            Last::Prompt(prompt) => tokio::select! {
                 // A batch that is ready wins a tie.
                 biased;
-                followed = live.follower.next() => Either::Left(followed),
+                followed = live.records.next() => Either::Left(followed),
                 joined = prompt => Either::Right(joined),
             },
-            Tail::Event(_) => Either::Left(live.follower.next().await),
+            Last::Event(_) => Either::Left(live.records.next().await),
         };
         let event = match woke {
-            Either::Left(Ok(Followed::Batch(records))) => {
-                let mut event = json_event("records", &records);
-                if let Some((seq, _)) = records.last() {
-                    live.cursor = *seq;
-                    event = event.id(seq.value().to_string());
-                }
-                live.ended = ends_turn(&records, &live.turn);
-                event
+            Either::Left(Ok(Some(Followed::Batch(records)))) => {
+                StreamEvent::Records(wire::served(records))
             }
-            // The id is the base, so a reconnect resumes past the gap too.
-            Either::Left(Ok(Followed::Truncated { base })) => {
-                live.cursor = base;
-                json_event("truncated", &json!({ "base": base })).id(base.value().to_string())
+            Either::Left(Ok(Some(Followed::Truncated { base }))) => StreamEvent::Truncated { base },
+            Either::Left(Ok(None)) => {
+                return match live.last {
+                    Last::Event(event) => closing(&event),
+                    Last::Prompt(prompt) => closing(&prompt_event(prompt.await)),
+                };
             }
-            Either::Left(Err(e)) => return Some((Ok(Error::from(e).event()), None)),
-            // The run ended before the stream delivered its `RunEnded`. Ahead
-            // of the cursor, the stream runs on to it, so the outcome follows
-            // the run's records; behind it, nothing more of the run arrives,
-            // and the outcome is the last word.
-            Either::Right(joined) => {
-                if let Ok(Ok(outcome)) = &joined
-                    && ends_ahead(&live.session, live.cursor, &live.turn).await
-                {
-                    live.tail = Tail::Event(json_event("outcome", outcome));
-                    continue;
-                }
-                return Some((Ok(prompt_event(joined)), None));
+            Either::Left(Err(e)) => return closing(&StreamEvent::Error(Error::from(e).failure())),
+            // The outcome is in before the stream delivered the turn's
+            // `RunEnded`. The turn has ended, so following it anew from the
+            // cursor ends: after that record when it is ahead, and at once
+            // when it is behind, where nothing more of the run arrives.
+            Either::Right(Ok(Ok(outcome))) => {
+                live.records = live.session.follow_turn(&live.turn, live.cursor);
+                live.last = Last::Event(StreamEvent::Outcome(outcome));
+                continue;
             }
+            Either::Right(joined) => return closing(&prompt_event(joined)),
         };
-        return Some((Ok(event), Some(live)));
+        // The id is the cursor a reconnect resumes after: past a batch, and
+        // past a compaction gap too.
+        live.cursor = event.id().unwrap_or(live.cursor);
+        return Some((Ok(sse_event(&event)), Some(live)));
     }
 }
 
-/// An event carrying `data` as JSON.
-fn json_event(name: &str, data: &impl Serialize) -> Event {
-    Event::default()
-        .event(name)
-        .data(serde_json::to_string(data).unwrap_or_default())
+fn sse_event(event: &StreamEvent) -> Event {
+    let sse = Event::default().event(event.name()).data(event.data());
+    match event.id() {
+        Some(seq) => sse.id(seq.value().to_string()),
+        None => sse,
+    }
 }
 
 /// A streamed prompt's last event, from its submit's result.
-fn prompt_event(joined: Result<Result<RunOutcome, PromptError>, JoinError>) -> Event {
-    match joined {
-        Ok(Ok(outcome)) => json_event("outcome", &outcome),
-        Ok(Err(e)) => Error::from(e).event(),
+fn prompt_event(joined: Result<Result<RunOutcome, PromptError>, JoinError>) -> StreamEvent {
+    let error = match joined {
+        Ok(Ok(outcome)) => return StreamEvent::Outcome(outcome),
+        Ok(Err(e)) => Error::from(e),
         Err(e) => {
             let message = format!("prompt task failed: {e}");
-            Error::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message).event()
+            Error::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
         }
-    }
-}
-
-/// Whether `turn`'s `RunEnded` is committed after `cursor`, read page by
-/// page. A failed read answers `false`: the outcome is already in hand, and
-/// the client can page the records it missed.
-async fn ends_ahead<S: EntitySystem>(session: &SessionRef<S>, mut cursor: Seq, turn: &str) -> bool {
-    loop {
-        let Ok(page) = session.tail(cursor, agent::TAIL_PAGE).await else {
-            return false;
-        };
-        let Some((last, _)) = page.events.last() else {
-            return false;
-        };
-        if ends_turn(&page.events, turn) {
-            return true;
-        }
-        cursor = *last;
-    }
-}
-
-fn ends_turn(records: &[(Seq, Record)], turn: &str) -> bool {
-    records
-        .iter()
-        .any(|(_, r)| matches!(&r.body, RecordBody::RunEnded { turn: t, .. } if t.as_str() == turn))
+    };
+    StreamEvent::Error(error.failure())
 }
 
 #[cfg(test)]
@@ -612,7 +562,7 @@ mod tests {
             assert_eq!(row(transient), (503, "unavailable"));
         }
         assert_eq!(row(call(CallError::Unhandled)), (502, "upstream"));
-        let kind = || agent::KindId::new("assistant");
+        let kind = || KindId::new("assistant");
         let mismatch = SubmitReject::KindMismatch {
             addressed: kind(),
             submitted: kind(),
