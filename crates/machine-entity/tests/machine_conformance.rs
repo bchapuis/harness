@@ -27,6 +27,7 @@ use actor_simulation::ClusterWorkload;
 use actor_simulation::Invariant;
 use actor_simulation::SimNode;
 use actor_simulation::run_cluster_seed;
+use actor_simulation::swim_config;
 use entity::EntityConfig;
 use entity::EntityEvent;
 use entity::EntityExt;
@@ -137,7 +138,7 @@ impl ClusterWorkload for Narrative {
         3
     }
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(self.swim(), 3, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
     fn setup(&self, _ctx: &ClusterCtx) {
         let len = (1u64 << 20) + (1 << 19);

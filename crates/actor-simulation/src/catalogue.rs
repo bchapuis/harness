@@ -1,67 +1,27 @@
-//! The §13 invariant catalogue (spec §13, §13, §11).
-//!
-//! A machine-readable table linking each of the 22 §13 invariants to *how* it
-//! is verified; the invariant *mechanism* is [`crate::invariant`]. The
-//! `conformance_catalogue` integration test asserts this table stays consistent
-//! with [`default_invariants`](crate::default_invariants), so a checker added in
-//! code but not recorded here, or the reverse, fails the build.
+//! The invariant catalogues: each invariant, where it is defined, and how it
+//! is verified. The catalogue test holds them to the specs and the checkers.
 
-/// How a §13 invariant is verified: the method the catalogue assigns it, which
-/// §13 makes the conformance criterion.
+/// How an invariant is verified. Each variant carries one string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
-    /// A continuous [`Invariant`](crate::Invariant) in
-    /// [`default_invariants`](crate::default_invariants), named by its
-    /// [`Invariant::name`](crate::Invariant::name). Cross-checked against the
-    /// live checker set.
+    /// A checker in [`default_invariants`](crate::default_invariants), by name.
     Checker(&'static str),
-    /// One or more example/conformance tests, named as comma-separated files
-    /// under this crate's `tests/` directory, or, where the suite that decides an
-    /// invariant lives in another crate, as a path relative to `crates/`. The
-    /// `conformance_catalogue` test machine-verifies each named file exists, so a
-    /// renamed or deleted test fails the build.
-    ///
-    /// Files and nothing else. What a given suite contributes belongs in the spec
-    /// row, which has the room for it; a payload that mixes the two cannot be
-    /// checked, which is the whole point of writing it here as well.
+    /// Test files, comma-separated, under the owning crate's `tests/`, or
+    /// relative to `crates/`.
     SimTest(&'static str),
-    /// One or more test *functions*, comma-separated, defined anywhere in the
-    /// owning crate.
-    ///
-    /// The alternative to [`SimTest`](Verify::SimTest) for a catalogue whose spec
-    /// names its verification the same way: machine §9 does, and so does the `wal` crate's own catalogue. A function name states the property; a file name says where to look.
-    /// Where a suite is a whole file the file is the better pointer, and where it
-    /// is one case among many in `src/lib.rs` only the function is worth anything.
-    ///
-    /// Its `conformance_catalogue` test scans the crate for `fn <name>(`, so a
-    /// renamed case fails the build the way a renamed file does.
+    /// Test functions, comma-separated, anywhere in the owning crate.
     TestFn(&'static str),
-    /// A `trybuild` compile-fail case asserting invalid code is rejected (#20).
+    /// A `trybuild` compile-fail case.
     CompileFail(&'static str),
-    /// A local-vs-remote differential test (#21).
+    /// A local-versus-remote differential test.
     Differential(&'static str),
-    /// Enforced at compile time by a trait bound or exhaustive enum, no runtime
-    /// test is possible or needed.
+    /// Guaranteed by the type system; the string says how.
     CompileTime(&'static str),
-    /// Nothing verifies this yet, and the string says why not.
-    ///
-    /// Distinct from the others because it names no test, no checker, and no
-    /// guarantee. Recorded as a `SimTest` whose payload began "future:", it read
-    /// as verification to anything that does not parse the prose, the drift tests
-    /// included. A deferral is a real state for an invariant to be in (status §10
-    /// keeps a list of them); it just has to announce itself.
+    /// Not verified yet; the string says why.
     Deferred(&'static str),
 }
 
 impl Verify {
-    /// The text this entry carries, whatever it names.
-    ///
-    /// Every variant wraps one string: a checker's name, a comma-separated file
-    /// list, a `trybuild` path, a sentence explaining a compile-time guarantee or a
-    /// deferral. The spec↔catalogue comparison
-    /// ([`spec::catalogue`](https://docs.rs/spec)) takes them all and
-    /// picks out the suite names itself, so a caller need not sort by variant to
-    /// hand it the pointers.
     pub const fn text(&self) -> &'static str {
         match self {
             Self::Checker(t)
@@ -75,8 +35,6 @@ impl Verify {
     }
 }
 
-/// One row of the §13 invariant catalogue: the invariant number, the spec
-/// sections that define it, a one-line property, and how it is verified.
 #[derive(Clone, Copy, Debug)]
 pub struct CatalogueEntry {
     pub invariant: u8,
@@ -85,36 +43,22 @@ pub struct CatalogueEntry {
     pub verify: &'static [Verify],
 }
 
-/// Which table an invariant number belongs to. The two are numbered
-/// independently (core #2 and utilities U2 are unrelated claims), so a
-/// coverage row naming a bare number has to say which.
+/// The core table numbers #1 to #22, the utilities table U1 and up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Catalogue {
-    /// The core catalogue, #1–#22 ([`core_catalogue`]).
     Core,
-    /// The cluster-utilities catalogue, U1, U2, … ([`utilities_catalogue`]).
     Utilities,
 }
 
-/// One catalogued invariant that one continuous checker enforces: the pairing
-/// a `Verify::Checker` row asserts, stated from the checker's side.
-///
-/// Both sides are needed because neither is derivable from the other: the
-/// catalogue records how each invariant is verified, and the coverage table is
-/// what an edit to an `observe` body invalidates. The
-/// `conformance_catalogue` test holds them equal
-/// (see [`checker_coverage`](crate::checker_coverage)).
+/// A catalogued invariant that one checker enforces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CheckerCoverage {
-    /// The checker's [`Invariant::name`](crate::Invariant::name).
     pub checker: &'static str,
     pub catalogue: Catalogue,
-    /// The invariant's number within [`catalogue`](CheckerCoverage::catalogue).
     pub invariant: u8,
 }
 
 impl CheckerCoverage {
-    /// `checker` enforces core invariant `#invariant`.
     pub const fn core(checker: &'static str, invariant: u8) -> CheckerCoverage {
         CheckerCoverage {
             checker,
@@ -123,7 +67,6 @@ impl CheckerCoverage {
         }
     }
 
-    /// `checker` enforces utilities invariant `U<invariant>`.
     pub const fn utilities(checker: &'static str, invariant: u8) -> CheckerCoverage {
         CheckerCoverage {
             checker,
@@ -133,19 +76,12 @@ impl CheckerCoverage {
     }
 }
 
-/// The §13 invariant catalogue (#1–#22): the single source of truth linking
-/// each invariant to the code that verifies it (spec §13, §13). Kept
-/// consistent with [`default_invariants`](crate::default_invariants) by the
-/// `conformance_catalogue` test.
+/// The actor core's invariants, #1 to #22 (actor spec §13).
 pub fn core_catalogue() -> &'static [CatalogueEntry] {
     CATALOGUE
 }
 
-/// The cluster-utilities invariant catalogue (utilities spec §6): U1, U2, …,
-/// numbered apart from the core #1–#22 because the utilities are specified in
-/// their own document (`cluster-utilities-spec.md`). `invariant: n` here reads
-/// as `Un`. Guarded by the same `conformance_catalogue` drift test as the core
-/// table.
+/// The cluster utilities' invariants, U1 and up (utilities spec §6).
 pub fn utilities_catalogue() -> &'static [CatalogueEntry] {
     UTILITIES_CATALOGUE
 }
@@ -162,9 +98,6 @@ const CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 2,
-        // cluster §5.4 is where `down` is declared, and the MUST is stated against `down`;
-        // cluster §6's confirmed `unreachable` completes nothing, and the ask's deadline
-        // bounds it (§8.1).
         spec: "§8.1, cluster §5.4",
         property: "An ask to a downed node completes with Unreachable, never hangs",
         verify: &[Verify::SimTest(
@@ -316,16 +249,13 @@ const CATALOGUE: &[CatalogueEntry] = &[
 
 const UTILITIES_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
-        invariant: 1, // U1
+        invariant: 1,
         spec: "utilities §4.1",
         property: "Deterministic placement: a pure, version-stable function of the serving set and key; identical serving sets compute identical owners, and a single-member change reassigns only the keys that member owned or now owns",
-        // No continuous checker: placement is a pure function off the event stream;
-        // per-decision events would flood the stream without enabling any check the
-        // property tests do not already perform (utilities spec §5).
         verify: &[Verify::SimTest("conformance_placement.rs")],
     },
     CatalogueEntry {
-        invariant: 2, // U2
+        invariant: 2,
         spec: "utilities §4.2",
         property: "Singleton activation discipline: a node never runs two live activations of one name concurrently; a healed, converged cluster runs exactly one per name; an anchor failure re-activates within bounded logical time",
         verify: &[

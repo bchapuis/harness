@@ -1,6 +1,6 @@
 [package]
 name = "actor-simulation"
-description = "Deterministic simulation: virtual Clock/Entropy/Spawner and a single-thread executor (spec §18)."
+description = "Deterministic simulation of the actor system and cluster (actor spec §11)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -25,8 +25,8 @@ use actor_core::Message;
 use actor_core::NodeId;
 use actor_core::Terminated;
 use actor_core::TerminationReason;
-use actor_simulation::SimNode;
 use actor_simulation::SimNetwork;
+use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
 use serde::Deserialize;
@@ -477,7 +477,10 @@ fn a_terminated_lost_to_a_partition_is_repaired_after_the_heal() {
         let _ = target.tell(Boom).await;
     });
     sim.run_for(Duration::from_millis(500));
-    assert!(got.lock().unwrap().is_empty(), "the Terminated frame was lost");
+    assert!(
+        got.lock().unwrap().is_empty(),
+        "the Terminated frame was lost"
+    );
 
     net.heal();
     sim.run_for(Duration::from_secs(2));

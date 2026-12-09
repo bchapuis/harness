@@ -323,13 +323,9 @@ impl ClusterWorkload for DiscoverAndCall {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Gossip {
-            swim: self.swim(),
+            swim: swarm_swim(),
             downing: DowningPolicy::Timeout(Duration::from_millis(300)),
         }
     }
@@ -402,13 +398,9 @@ impl ClusterWorkload for RegistryChurn {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Registry {
-            swim: self.swim(),
+            swim: swarm_swim(),
             sync_interval: Duration::from_millis(100),
             faults: RegistryFaultPolicy {
                 max_latency: Duration::from_millis(40),
@@ -487,13 +479,9 @@ impl ClusterWorkload for LeaderChurn {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::leader(
-            self.swim(),
+            swarm_swim(),
             3,
             DowningPolicy::Timeout(Duration::from_millis(300)),
         )
@@ -550,12 +538,8 @@ impl ClusterWorkload for RestartReplay {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(self.swim(), 3, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swarm_swim(), 3, DowningPolicy::Conservative)
     }
 
     fn setup(&self, ctx: &ClusterCtx) {
@@ -643,12 +627,14 @@ impl Workload for NonDeterministic {
 fn the_checker_catches_a_determinism_leak() {
     // Mirrors `harness_detects_a_silently_lost_ask`: prove the harness fails on a
     // genuinely non-reproducible run rather than passing everything.
-    let divergence = check_reproducible(&NonDeterministic, 1)
-        .expect_err("ambient nondeterminism must be caught");
-    assert_eq!(divergence.workload, "non-deterministic");
-    // The two runs emitted different-length streams (one extra ask's worth of
-    // events), and the divergence names the first differing index.
-    assert_ne!(divergence.left_len, divergence.right_len);
+    let failure = check_reproducible(&NonDeterministic, 1)
+        .expect_err("ambient nondeterminism must be caught")
+        .to_string();
+    assert!(
+        failure
+            .starts_with("'non-deterministic' failed at seed 1:\nnon-deterministic: event streams"),
+        "{failure}"
+    );
 }
 
 // --- Cluster utilities (utilities spec §4.1–§4.2, core §11) ----------------------
@@ -690,13 +676,9 @@ impl ClusterWorkload for UtilitiesChurn {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Gossip {
-            swim: self.swim(),
+            swim: swarm_swim(),
             downing: DowningPolicy::Conservative,
         }
     }

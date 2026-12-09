@@ -95,13 +95,9 @@ impl ClusterWorkload for Chatter {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Gossip {
-            swim: self.swim(),
+            swim: swarm_swim(),
             downing: DowningPolicy::Timeout(Duration::from_millis(300)),
         }
     }
@@ -180,13 +176,9 @@ impl ClusterWorkload for RegistryChatter {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Registry {
-            swim: self.swim(),
+            swim: swarm_swim(),
             sync_interval: Duration::from_millis(100),
             faults: RegistryFaultPolicy {
                 max_latency: Duration::from_millis(40),
@@ -291,13 +283,9 @@ impl ClusterWorkload for UtilityChatter {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Gossip {
-            swim: self.swim(),
+            swim: swarm_swim(),
             downing: DowningPolicy::Timeout(Duration::from_millis(300)),
         }
     }

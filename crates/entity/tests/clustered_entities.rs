@@ -1198,11 +1198,11 @@ fn concurrent_counter_entity_is_linearizable_across_failover() {
 
             sim.run_for(Duration::from_secs(30));
 
-            let verdict = check_linearizable(&history);
-            assert!(
-                verdict.is_ok(),
-                "seed {seed}: counter entity history not linearizable across failover: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(&history) {
+                panic!(
+                    "seed {seed}: counter entity history not linearizable across failover: {verdict}"
+                );
+            }
         },
     );
 }

@@ -95,11 +95,9 @@ impl Workload for RegisterWorkload {
             // invoke/complete windows genuinely overlap.
             futures::future::join_all(tasks).await;
 
-            let verdict = check_linearizable(&history);
-            assert!(
-                verdict.is_ok(),
-                "register history was not linearizable: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(&history) {
+                panic!("register history was not linearizable: {verdict}");
+            }
         })
     }
 }
@@ -163,7 +161,7 @@ fn register_is_linearizable_across_seeds() {
 fn run_seed_sweep(
     workload: &RegisterWorkload,
     seeds: std::ops::Range<u64>,
-) -> Result<(), actor_simulation::RunFailure> {
+) -> Result<(), actor_simulation::Failure> {
     for seed in seeds {
         run_seed(workload, seed)?;
     }

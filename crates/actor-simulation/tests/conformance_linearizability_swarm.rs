@@ -92,18 +92,14 @@ impl ClusterWorkload for RemoteRegisterWorkload {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        SwimConfig {
-            probe_interval: Duration::from_millis(100),
-            rtt: Duration::from_millis(50),
-            suspect_timeout: Duration::from_millis(200),
-            indirect_count: 2,
-        }
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Gossip {
-            swim: self.swim(),
+            swim: SwimConfig {
+                probe_interval: Duration::from_millis(100),
+                rtt: Duration::from_millis(50),
+                suspect_timeout: Duration::from_millis(200),
+                indirect_count: 2,
+            },
             downing: DowningPolicy::Timeout(Duration::from_millis(300)),
         }
     }
@@ -150,11 +146,9 @@ impl ClusterWorkload for RemoteRegisterWorkload {
 
             // Whatever the faults did, the observed history must be linearizable:
             // unknown-outcome calls are pending ops the checker may place or drop.
-            let verdict = check_linearizable(&history);
-            assert!(
-                verdict.is_ok(),
-                "remote register history was not linearizable: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(&history) {
+                panic!("remote register history was not linearizable: {verdict}");
+            }
         })
     }
 }

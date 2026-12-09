@@ -54,6 +54,7 @@ use actor_simulation::run_cluster_swarm;
 use actor_simulation::run_cluster_swarm_coverage;
 use actor_simulation::run_swarm;
 use actor_simulation::sweep_seeds;
+use actor_simulation::swim_config;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityCtx;
@@ -232,7 +233,7 @@ impl ClusterWorkload for AccountSwarm {
         // The entity layer requires the leader-based control plane to host the
         // shard map (storage §7); every node is a control voter so the map group can
         // form.
-        ClusterModeSpec::leader(self.swim(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {}
@@ -531,7 +532,7 @@ impl ClusterWorkload for LinearizableAccountSwarm {
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(self.swim(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {}
@@ -596,12 +597,12 @@ impl ClusterWorkload for LinearizableAccountSwarm {
             }
             futures::future::join_all(tasks).await;
 
-            let verdict = check_linearizable(&history);
-            assert!(
-                verdict.is_ok(),
-                "account history was not linearizable: a deposit was lost or \
-                 applied twice: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(&history) {
+                panic!(
+                    "account history was not linearizable: a deposit was lost or \
+                     applied twice: {verdict}"
+                );
+            }
         })
     }
 
@@ -811,11 +812,9 @@ impl Workload for CounterWorkload {
             }
             futures::future::join_all(tasks).await;
 
-            let verdict = check_linearizable(&history);
-            assert!(
-                verdict.is_ok(),
-                "counter entity history was not linearizable: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(&history) {
+                panic!("counter entity history was not linearizable: {verdict}");
+            }
         })
     }
 

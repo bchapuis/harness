@@ -563,11 +563,9 @@ fn a_split_under_concurrent_writes_is_linearizable() {
             "seed {seed}: the split committed under the concurrent load"
         );
         for (key, history) in keys.iter().zip(&histories) {
-            let verdict = check_linearizable(history);
-            assert!(
-                verdict.is_ok(),
-                "seed {seed}: {key} history not linearizable across the split: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(history) {
+                panic!("seed {seed}: {key} history not linearizable across the split: {verdict}");
+            }
         }
         assert_split_safety(&recorder);
     });
@@ -952,11 +950,9 @@ fn a_merge_under_concurrent_writes_is_linearizable() {
             "seed {seed}: the merge committed under the concurrent load"
         );
         for (key, history) in keys.iter().zip(&histories) {
-            let verdict = check_linearizable(history);
-            assert!(
-                verdict.is_ok(),
-                "seed {seed}: {key} history not linearizable across the merge: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(history) {
+                panic!("seed {seed}: {key} history not linearizable across the merge: {verdict}");
+            }
         }
         assert_split_safety(&recorder);
     });

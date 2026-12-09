@@ -1,57 +1,40 @@
-//! Continuously-checked invariants over the event stream (spec §13).
-//!
-//! Each [`Invariant`] observes the [`Event`] stream live and reports a violation
-//! string; the [`Checker`](crate::Checker) collects them. Seven ship as
-//! continuous checkers; the rest are verified by example tests.
-//!
-//! [`catalogue`](crate::catalogue) records which of the 22 §13 invariants is
-//! verified how, kept consistent with [`default_invariants`] by the
-//! `conformance_catalogue` test (spec §13, §13, §11).
+//! Safety properties checked over the event stream as a run unfolds.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use actor_core::ActorId;
 use actor_core::Event;
-use actor_core::Manifest;
+use actor_core::EventSink;
 use actor_core::Message;
 use actor_core::NodeId;
 use actor_core::Terminated;
 
 use crate::CheckerCoverage;
+use crate::NodeRestarted;
 
-/// A property checked continuously during a run and at final quiescence
-/// (spec §13). Observation must be side-effect-free apart from the invariant's
-/// own bookkeeping, and must never panic: a violation is a returned `Err`, so
-/// the run is reported, not unwound through the executor. The cluster-utilities
-/// invariants (U1, U2, … see
-/// [`utilities_catalogue`](crate::utilities_catalogue)) use the same mechanism.
+/// A property of the event stream (actor §13). A violation is a returned
+/// `Err`, never a panic, which would unwind through the executor as a handler
+/// fault.
 pub trait Invariant: Send {
-    /// A stable name for reporting.
     fn name(&self) -> &'static str;
 
-    /// Observe one event; return `Err(detail)` on violation.
     fn observe(&mut self, event: &Event) -> Result<(), String>;
 
-    /// Forget everything known about `node`'s process, because that process has
-    /// **ended**: a [`NodeRestarted`](crate::NodeRestarted), which the
-    /// [`Checker`](crate::Checker) dispatches here before passing the event on.
-    ///
-    /// Process death leaves brackets open (a dispatch without its end, an `ask`
-    /// never answered, an identity never resigned), and the successor reuses the
-    /// identities, since a fresh process numbers paths and incarnations from
-    /// zero. Neither is a violation. An invariant that accumulates per-node state
-    /// overrides this to drop it; the default does nothing, which is right for a
-    /// claim a restart does not reset, such as [`OneLeaderPerTerm`].
+    /// `node`'s process ended ([`NodeRestarted`]): drop what was known of it.
+    /// Its open brackets are death, not violations, and its successor reuses
+    /// its actor ids.
     fn forget_node(&mut self, _node: NodeId) {}
 
-    /// Final check once the run is quiescent; return `Err(detail)` on violation.
+    /// The last check, once the run is over.
     fn at_quiescence(&mut self) -> Result<(), String> {
         Ok(())
     }
 }
 
-/// The default invariants every workload checks unless it overrides them.
+/// What every workload checks unless it says otherwise.
 pub fn default_invariants() -> Vec<Box<dyn Invariant>> {
     vec![
         Box::new(NoSilentLoss::default()),
@@ -64,49 +47,96 @@ pub fn default_invariants() -> Vec<Box<dyn Invariant>> {
     ]
 }
 
-/// Which catalogued invariant each checker in [`default_invariants`] enforces.
-///
-/// Declared here, beside the checkers, because this is the claim an edit to an
-/// `observe` body falsifies: narrow what [`OneLeaderPerTerm`] watches and the
-/// row saying it carries #22 is what stopped being true. The catalogue states
-/// the same pairing from the other side, and the `conformance_catalogue` test
-/// holds the two equal **per pair**, in both directions.
-///
-/// Comparing the pairs rather than the two sets of checker *names* matters: a
-/// name set cannot see one entry dropping its `Verify::Checker` while a sibling
-/// entry still names the same checker, which is how a verification record
-/// drifts, one row at a time with the totals still matching.
+/// Which catalogued invariant each default checker enforces. The catalogue
+/// test holds this equal to the catalogues' `Verify::Checker` rows.
 pub fn checker_coverage() -> &'static [CheckerCoverage] {
-    CHECKER_COVERAGE
+    const COVERAGE: &[CheckerCoverage] = &[
+        CheckerCoverage::core("no-silent-loss", 1),
+        CheckerCoverage::core("serial-execution", 4),
+        CheckerCoverage::core("lifecycle-exactly-once", 6),
+        CheckerCoverage::core("signal-in-band", 13),
+        CheckerCoverage::core("down-is-terminal", 15),
+        CheckerCoverage::core("one-leader-per-term", 22),
+        CheckerCoverage::utilities("singleton-at-most-one-per-node", 2),
+    ];
+    COVERAGE
 }
 
-const CHECKER_COVERAGE: &[CheckerCoverage] = &[
-    CheckerCoverage::core("no-silent-loss", 1),
-    CheckerCoverage::core("serial-execution", 4),
-    CheckerCoverage::core("lifecycle-exactly-once", 6),
-    CheckerCoverage::core("signal-in-band", 13),
-    CheckerCoverage::core("down-is-terminal", 15),
-    CheckerCoverage::core("one-leader-per-term", 22),
-    CheckerCoverage::utilities("singleton-at-most-one-per-node", 2),
-];
+/// An [`EventSink`] that feeds every event to its invariants and keeps the
+/// violations. Clones share one checker.
+#[derive(Clone)]
+pub struct Checker(Arc<Mutex<Checks>>);
 
-/// **No silent loss** (spec §13 #1): every issued `ask` reaches an outcome,
-/// and none remains pending at quiescence.
-///
-/// Counted per **calling** node, so a restart can forget the calls that died
-/// with its process: nothing is left to receive their answers. An ask a *live*
-/// caller issued *to* the dead node must still resolve, with `Unreachable`
-/// (invariant #2).
+struct Checks {
+    invariants: Vec<Box<dyn Invariant>>,
+    violations: Vec<String>,
+}
+
+impl Checker {
+    pub fn new(invariants: Vec<Box<dyn Invariant>>) -> Checker {
+        let violations = Vec::new();
+        Checker(Arc::new(Mutex::new(Checks {
+            invariants,
+            violations,
+        })))
+    }
+
+    pub fn sink(&self) -> Arc<dyn EventSink> {
+        Arc::new(self.clone())
+    }
+
+    /// Run the final checks and return every violation, as `[name] detail`.
+    pub fn finish(&self) -> Vec<String> {
+        let mut guard = self.lock();
+        let Checks {
+            invariants,
+            violations,
+        } = &mut *guard;
+        for invariant in invariants.iter_mut() {
+            if let Err(detail) = invariant.at_quiescence() {
+                violations.push(format!("[{}] {detail}", invariant.name()));
+            }
+        }
+        violations.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Checks> {
+        self.0.lock().expect("checker mutex poisoned")
+    }
+}
+
+impl EventSink for Checker {
+    fn emit(&self, event: Event) {
+        let mut guard = self.lock();
+        let Checks {
+            invariants,
+            violations,
+        } = &mut *guard;
+        for invariant in invariants.iter_mut() {
+            if let Err(detail) = feed(invariant.as_mut(), &event) {
+                violations.push(format!("[{}] {detail}", invariant.name()));
+            }
+        }
+    }
+}
+
+/// Every reader of the stream goes through here, so none disagrees about what
+/// a restart resets.
+pub(crate) fn feed(invariant: &mut dyn Invariant, event: &Event) -> Result<(), String> {
+    if let Some(NodeRestarted { node }) = event.as_app() {
+        invariant.forget_node(*node);
+    }
+    invariant.observe(event)
+}
+
+/// #1: every ask reaches an outcome. Counted per calling node, so a restart
+/// forgets the calls that died with their caller.
 #[derive(Default)]
-pub struct NoSilentLoss {
-    outstanding: BTreeMap<NodeId, i64>,
-}
+pub(crate) struct NoSilentLoss(BTreeMap<NodeId, i64>);
 
 impl NoSilentLoss {
-    /// How many issued asks have not yet reached an outcome, over the callers
-    /// whose process is still running: zero once every ask has resolved.
-    pub fn pending(&self) -> i64 {
-        self.outstanding.values().sum()
+    pub(crate) fn pending(&self) -> i64 {
+        self.0.values().sum()
     }
 }
 
@@ -117,16 +147,12 @@ impl Invariant for NoSilentLoss {
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         match event {
-            Event::AskIssued { caller, .. } => {
-                *self.outstanding.entry(*caller).or_default() += 1;
-            }
+            Event::AskIssued { caller, .. } => *self.0.entry(*caller).or_default() += 1,
             Event::AskOutcome { caller, .. } => {
-                let count = self.outstanding.entry(*caller).or_default();
+                let count = self.0.entry(*caller).or_default();
                 *count -= 1;
                 if *count < 0 {
-                    return Err(format!(
-                        "ask outcome with no matching issued ask (caller {caller})"
-                    ));
+                    return Err(format!("ask outcome with no issued ask (caller {caller})"));
                 }
             }
             _ => {}
@@ -135,24 +161,20 @@ impl Invariant for NoSilentLoss {
     }
 
     fn forget_node(&mut self, node: NodeId) {
-        self.outstanding.remove(&node);
+        self.0.remove(&node);
     }
 
     fn at_quiescence(&mut self) -> Result<(), String> {
-        let pending = self.pending();
-        if pending != 0 {
-            return Err(format!("{pending} ask(s) still pending at quiescence"));
+        match self.pending() {
+            0 => Ok(()),
+            n => Err(format!("{n} ask(s) still pending at quiescence")),
         }
-        Ok(())
     }
 }
 
-/// **Serial, non-reentrant execution** (spec §13 #4): an actor never has two
-/// dispatches in flight at once. `busy` holds the actors mid-dispatch right now.
+/// #4: an actor never has two dispatches in flight.
 #[derive(Default)]
-pub struct SerialExecution {
-    busy: BTreeSet<ActorId>,
-}
+struct SerialExecution(BTreeSet<ActorId>);
 
 impl Invariant for SerialExecution {
     fn name(&self) -> &'static str {
@@ -162,13 +184,14 @@ impl Invariant for SerialExecution {
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         match event {
             Event::DispatchStart { actor, .. } => {
-                if !self.busy.insert(actor.clone()) {
+                let idle = self.0.insert(actor.clone());
+                if !idle {
                     return Err(format!("reentrant dispatch on {actor}"));
                 }
             }
             Event::DispatchEnd { actor, .. } => {
-                let was_dispatching = self.busy.remove(actor);
-                if !was_dispatching {
+                let started = self.0.remove(actor);
+                if !started {
                     return Err(format!("dispatch end without start on {actor}"));
                 }
             }
@@ -178,39 +201,20 @@ impl Invariant for SerialExecution {
     }
 
     fn forget_node(&mut self, node: NodeId) {
-        // A process killed mid-dispatch leaves `DispatchStart` unmatched; that is
-        // death, not reentrancy, and the successor reuses the actor ids.
-        self.busy.retain(|actor| actor.node() != node);
+        self.0.retain(|actor| actor.node() != node);
     }
 
     fn at_quiescence(&mut self) -> Result<(), String> {
-        match self.busy.first() {
+        match self.0.first() {
             Some(actor) => Err(format!("dispatch on {actor} never completed")),
             None => Ok(()),
         }
     }
 }
 
-/// **Lifecycle order and exactly-once** (spec §13 #6): per actor,
-/// `AssignId` → `ActorReady` → `ResignId`, with assign/ready/resign each at most
-/// once and never out of order.
-///
-/// An [`ActorId`] names one actor only within a process: a restarted node
-/// assigns paths and incarnations from zero again (spec §9). So a
-/// [`NodeRestarted`](crate::NodeRestarted) forgets that node's actors, and the
-/// successor's `/user/0#0` is judged on its own rather than as a second
-/// assignment of its predecessor's.
+/// #6: per actor, assign, ready, and resign, in that order, each at most once.
 #[derive(Default)]
-pub struct LifecycleExactlyOnce {
-    actors: BTreeMap<ActorId, Lifecycle>,
-}
-
-#[derive(Default)]
-struct Lifecycle {
-    assigned: u32,
-    readied: u32,
-    resigned: u32,
-}
+struct LifecycleExactlyOnce(BTreeMap<ActorId, [u32; 3]>);
 
 impl Invariant for LifecycleExactlyOnce {
     fn name(&self) -> &'static str {
@@ -218,52 +222,32 @@ impl Invariant for LifecycleExactlyOnce {
     }
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
-        match event {
-            Event::AssignId { id } => {
-                let life = self.actors.entry(id.clone()).or_default();
-                life.assigned += 1;
-                if life.assigned > 1 {
-                    return Err(format!("{id} assigned more than once"));
-                }
-            }
-            Event::ActorReady { id } => {
-                let life = self.actors.entry(id.clone()).or_default();
-                if life.assigned == 0 {
-                    return Err(format!("{id} ready before assign"));
-                }
-                life.readied += 1;
-                if life.readied > 1 {
-                    return Err(format!("{id} readied more than once"));
-                }
-            }
-            Event::ResignId { id } => {
-                let life = self.actors.entry(id.clone()).or_default();
-                if life.assigned == 0 {
-                    return Err(format!("{id} resigned before assign"));
-                }
-                life.resigned += 1;
-                if life.resigned > 1 {
-                    return Err(format!("{id} resigned more than once"));
-                }
-            }
-            _ => {}
+        let (id, step, verb) = match event {
+            Event::AssignId { id } => (id, 0, "assigned"),
+            Event::ActorReady { id } => (id, 1, "readied"),
+            Event::ResignId { id } => (id, 2, "resigned"),
+            _ => return Ok(()),
+        };
+        let counts = self.0.entry(id.clone()).or_default();
+        if step > 0 && counts[0] == 0 {
+            return Err(format!("{id} {verb} before assign"));
+        }
+        counts[step] += 1;
+        if counts[step] > 1 {
+            return Err(format!("{id} {verb} more than once"));
         }
         Ok(())
     }
 
     fn forget_node(&mut self, node: NodeId) {
-        self.actors.retain(|id, _| id.node() != node);
+        self.0.retain(|id, _| id.node() != node);
     }
 }
 
-/// **`down` is terminal** (spec §13 #15): once an observer declares a node
-/// `down`, that observer never sees its reachability change again. Tracked per
-/// `(observer, subject)`: without gossip each node decides `down` independently,
-/// so node A downing C does not bind node B's view of C.
+/// #15: once an observer declares a node down, its view of that node never
+/// changes again. Per observer: each decides down for itself.
 #[derive(Default)]
-pub struct DownIsTerminal {
-    down: BTreeSet<(NodeId, NodeId)>,
-}
+struct DownIsTerminal(BTreeSet<(NodeId, NodeId)>);
 
 impl Invariant for DownIsTerminal {
     fn name(&self) -> &'static str {
@@ -273,12 +257,12 @@ impl Invariant for DownIsTerminal {
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         match event {
             Event::NodeDown { observer, node } => {
-                self.down.insert((*observer, *node));
+                self.0.insert((*observer, *node));
             }
             Event::Reachable { observer, node }
             | Event::Suspected { observer, node }
             | Event::Unreachable { observer, node }
-                if self.down.contains(&(*observer, *node)) =>
+                if self.0.contains(&(*observer, *node)) =>
             {
                 return Err(format!(
                     "{observer} changed its view of {node} after declaring it down"
@@ -290,34 +274,15 @@ impl Invariant for DownIsTerminal {
     }
 
     fn forget_node(&mut self, node: NodeId) {
-        // Only the *observer* side: a fresh process remembers downing nobody,
-        // but another node's `down` verdict about this one stays terminal
-        // however often the subject restarts.
-        self.down.retain(|(observer, _)| *observer != node);
+        // A fresh process has downed nobody; others' verdicts on it stand.
+        self.0.retain(|(observer, _)| *observer != node);
     }
 }
 
-/// **Signal ordering / in-band delivery** (spec §13 #13, §10): a `Terminated`
-/// is delivered through the watcher's mailbox like any other message, never out
-/// of band, straight into a running handler.
-///
-/// Signals enter through [`enqueue_signal`](actor_core::Mailbox), so "in band"
-/// is checkable as a prefix property: a `Terminated` is never *dispatched* on an
-/// actor more times than it was *enqueued* there. Holding at every prefix, it is
-/// sound for both quiescence-driven and time-bounded runs. The serial,
-/// non-reentrant half of #13 is covered by [`SerialExecution`] (#4).
+/// #13: a `Terminated` is never dispatched on an actor more often than it was
+/// enqueued there, so it always comes through the mailbox.
 #[derive(Default)]
-pub struct SignalInBand {
-    /// Per actor, `Terminated`s enqueued minus dispatched; going negative is the
-    /// out-of-band dispatch this flags (the [`NoSilentLoss`] bracket shape).
-    credit: BTreeMap<ActorId, i64>,
-}
-
-impl SignalInBand {
-    fn is_terminated(manifest: Manifest) -> bool {
-        manifest == <Terminated as Message>::MANIFEST
-    }
-}
+struct SignalInBand(BTreeMap<ActorId, i64>);
 
 impl Invariant for SignalInBand {
     fn name(&self) -> &'static str {
@@ -325,18 +290,16 @@ impl Invariant for SignalInBand {
     }
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
+        let terminated = <Terminated as Message>::MANIFEST;
         match event {
-            Event::Enqueue { actor, manifest } if Self::is_terminated(*manifest) => {
-                *self.credit.entry(actor.clone()).or_default() += 1;
+            Event::Enqueue { actor, manifest } if *manifest == terminated => {
+                *self.0.entry(actor.clone()).or_default() += 1;
             }
-            Event::DispatchStart { actor, manifest } if Self::is_terminated(*manifest) => {
-                let credit = self.credit.entry(actor.clone()).or_default();
+            Event::DispatchStart { actor, manifest } if *manifest == terminated => {
+                let credit = self.0.entry(actor.clone()).or_default();
                 *credit -= 1;
                 if *credit < 0 {
-                    return Err(format!(
-                        "{actor} dispatched a Terminated signal never enqueued on its \
-                         mailbox: delivered out of band (spec §10)"
-                    ));
+                    return Err(format!("{actor} dispatched a Terminated never enqueued"));
                 }
             }
             _ => {}
@@ -345,23 +308,14 @@ impl Invariant for SignalInBand {
     }
 
     fn forget_node(&mut self, node: NodeId) {
-        self.credit.retain(|actor, _| actor.node() != node);
+        self.0.retain(|actor, _| actor.node() != node);
     }
 }
 
-/// **Quorum-gated control plane, election safety** (spec §13 #22, cluster §5.4.3):
-/// at most one node ever announces leadership for a given term. The quorum-gating
-/// and minority-cannot-evict halves of #22 are scenario properties, verified by
-/// `conformance_leader.rs`. Vacuously green outside leader-based mode (no
-/// `LeaderElected` is ever emitted), so it is safe in [`default_invariants`].
-///
-/// Terms are **per Raft group**, so election safety is keyed by `(group, term)`:
-/// two groups legitimately reaching term `N` is not a double election. The
-/// membership control plane is group `0`.
+/// #22, election safety: at most one leader per `(group, term)`. A restart
+/// does not reset it.
 #[derive(Default)]
-pub struct OneLeaderPerTerm {
-    leaders: BTreeMap<(u64, u64), NodeId>,
-}
+struct OneLeaderPerTerm(BTreeMap<(u64, u64), NodeId>);
 
 impl Invariant for OneLeaderPerTerm {
     fn name(&self) -> &'static str {
@@ -370,35 +324,21 @@ impl Invariant for OneLeaderPerTerm {
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         if let Event::LeaderElected { node, term, group } = event {
-            if let Some(winner) = self.leaders.get(&(*group, *term)) {
-                if winner != node {
-                    return Err(format!(
-                        "two leaders elected for term {term} in group {group}: \
-                         {winner} and {node} (election safety, invariant #22)"
-                    ));
-                }
-            } else {
-                self.leaders.insert((*group, *term), *node);
+            let winner = self.0.entry((*group, *term)).or_insert(*node);
+            if winner != node {
+                return Err(format!(
+                    "two leaders for term {term} in group {group}: {winner} and {node}"
+                ));
             }
         }
         Ok(())
     }
 }
 
-/// **Singleton activation discipline, the per-node half** (utilities spec §4.2,
-/// invariant U2): a node never has two live activations of one singleton name
-/// at once; every `SingletonStarted` for a `(name, node)` must follow the
-/// `SingletonStopped` of its predecessor. Overlap *across* nodes during
-/// divergence is legal (cross-node "exactly one" holds only at view convergence)
-/// and not flagged here; `conformance_singleton.rs` and the singleton swarm
-/// workload verify the other halves. Vacuously green for workloads that host no
-/// singleton, so it is safe in [`default_invariants`]. A `SimNetwork::restart`
-/// of a hosting node abandons its manager without a `SingletonStopped`, so
-/// `forget_node` drops that host's slots.
+/// U2, per node: a node never runs two activations of one singleton at once.
+/// Overlap across nodes is legal while views diverge.
 #[derive(Default)]
-pub struct SingletonAtMostOnePerNode {
-    live: BTreeMap<(&'static str, NodeId), ActorId>,
-}
+struct SingletonAtMostOnePerNode(BTreeMap<(&'static str, NodeId), ActorId>);
 
 impl Invariant for SingletonAtMostOnePerNode {
     fn name(&self) -> &'static str {
@@ -409,19 +349,17 @@ impl Invariant for SingletonAtMostOnePerNode {
         match event {
             Event::SingletonStarted { name, actor } => {
                 let slot = (*name, actor.node());
-                if let Some(live) = self.live.get(&slot) {
+                if let Some(live) = self.0.get(&slot) {
                     return Err(format!(
-                        "node {} activated singleton {name:?} as {actor} while {live} \
-                         is still live (per-node at-most-one, invariant U2)",
-                        actor.node()
+                        "{actor} activated singleton {name:?} while {live} is live"
                     ));
                 }
-                self.live.insert(slot, actor.clone());
+                self.0.insert(slot, actor.clone());
             }
             Event::SingletonStopped { name, actor } => {
                 let slot = (*name, actor.node());
-                if self.live.get(&slot) == Some(actor) {
-                    self.live.remove(&slot);
+                if self.0.get(&slot) == Some(actor) {
+                    self.0.remove(&slot);
                 }
             }
             _ => {}
@@ -430,280 +368,169 @@ impl Invariant for SingletonAtMostOnePerNode {
     }
 
     fn forget_node(&mut self, node: NodeId) {
-        self.live.retain(|(_, host), _| *host != node);
+        self.0.retain(|(_, host), _| *host != node);
     }
 }
-
-// Two invariants are *not* continuous checkers, and must not be made ones.
-//
-// #11 (death-watch exactly-once): a watcher may `watch` the same target more
-// than once, and watching an already-terminated actor yields a fresh
-// `Terminated` each time (spec §10, #12). The stream carries no per-`watch`
-// identity, so "exactly one per watch" is not expressible over it.
-//
-// #5 (bounded, non-dropping mailbox): the "bounded" half is structural and the
-// "blocks or returns `MailboxFull`" half is a per-call API contract; neither is
-// emergent on the event stream, and "depth 0 at quiescence" is unsound for the
-// time-bounded cluster runs (`run_for`) that stop mid-flight.
-//
-// Both are verified by targeted tests (`conformance_messaging.rs`).
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use actor_core::Manifest;
     use actor_core::Path;
 
-    fn id(n: u64) -> ActorId {
-        ActorId::new(NodeId::new(0), Path::new(format!("/user/{n}")), 0)
+    fn id(node: u64, n: u64) -> ActorId {
+        ActorId::new(NodeId::new(node), Path::new(format!("/user/{n}")), 0)
     }
 
-    fn issued(n: u64) -> Event {
-        Event::AskIssued {
-            actor: id(n),
-            caller: NodeId::new(0),
-            manifest: Manifest::new("m"),
-        }
+    fn holds(invariant: &mut dyn Invariant, events: &[Event]) -> bool {
+        events.iter().all(|e| invariant.observe(e).is_ok()) && invariant.at_quiescence().is_ok()
     }
-    fn outcome(n: u64) -> Event {
-        Event::AskOutcome {
-            actor: id(n),
-            caller: NodeId::new(0),
-            manifest: Manifest::new("m"),
+
+    #[test]
+    fn no_silent_loss() {
+        let m = Manifest::new("m");
+        let (actor, caller) = (id(0, 0), NodeId::new(0));
+        let issued = Event::AskIssued {
+            actor: actor.clone(),
+            caller,
+            manifest: m,
+        };
+        let outcome = Event::AskOutcome {
+            actor,
+            caller,
+            manifest: m,
             failed: false,
-        }
-    }
-    fn start(n: u64) -> Event {
-        Event::DispatchStart {
-            actor: id(n),
-            manifest: Manifest::new("m"),
-        }
-    }
-    fn end(n: u64) -> Event {
-        Event::DispatchEnd {
-            actor: id(n),
-            manifest: Manifest::new("m"),
-        }
-    }
-
-    #[test]
-    fn no_silent_loss_flags_pending_ask() {
-        let mut inv = NoSilentLoss::default();
-        assert!(inv.observe(&issued(0)).is_ok());
-        // never reaches an outcome
-        assert!(inv.at_quiescence().is_err());
-    }
-
-    #[test]
-    fn no_silent_loss_accepts_balanced_asks() {
-        let mut inv = NoSilentLoss::default();
-        inv.observe(&issued(0)).unwrap();
-        inv.observe(&outcome(0)).unwrap();
-        assert!(inv.at_quiescence().is_ok());
-    }
-
-    #[test]
-    fn serial_execution_flags_reentrancy() {
-        let mut inv = SerialExecution::default();
-        inv.observe(&start(0)).unwrap();
-        assert!(inv.observe(&start(0)).is_err());
-    }
-
-    #[test]
-    fn serial_execution_accepts_sequential_dispatch() {
-        let mut inv = SerialExecution::default();
-        inv.observe(&start(0)).unwrap();
-        inv.observe(&end(0)).unwrap();
-        inv.observe(&start(0)).unwrap();
-        inv.observe(&end(0)).unwrap();
-        assert!(inv.at_quiescence().is_ok());
-    }
-
-    #[test]
-    fn lifecycle_flags_double_assign() {
-        let mut inv = LifecycleExactlyOnce::default();
-        inv.observe(&Event::AssignId { id: id(0) }).unwrap();
-        assert!(inv.observe(&Event::AssignId { id: id(0) }).is_err());
-    }
-
-    #[test]
-    fn lifecycle_flags_ready_before_assign() {
-        let mut inv = LifecycleExactlyOnce::default();
-        assert!(inv.observe(&Event::ActorReady { id: id(0) }).is_err());
-    }
-
-    #[test]
-    fn signal_in_band_flags_out_of_band_dispatch() {
-        let mut inv = SignalInBand::default();
-        let term = <Terminated as Message>::MANIFEST;
-        let enqueue = |n| Event::Enqueue {
-            actor: id(n),
-            manifest: term,
         };
-        let dispatch = |n| Event::DispatchStart {
-            actor: id(n),
-            manifest: term,
+        assert!(holds(
+            &mut NoSilentLoss::default(),
+            &[issued.clone(), outcome]
+        ));
+        assert!(!holds(&mut NoSilentLoss::default(), &[issued]));
+    }
+
+    #[test]
+    fn serial_execution() {
+        let m = Manifest::new("m");
+        let start = Event::DispatchStart {
+            actor: id(0, 0),
+            manifest: m,
         };
-        // Enqueue then dispatch is in band: fine.
-        inv.observe(&enqueue(0)).unwrap();
-        assert!(inv.observe(&dispatch(0)).is_ok());
-        // A second dispatch with no matching enqueue is out of band: flagged.
-        assert!(inv.observe(&dispatch(0)).is_err());
+        let end = Event::DispatchEnd {
+            actor: id(0, 0),
+            manifest: m,
+        };
+        assert!(holds(
+            &mut SerialExecution::default(),
+            &[start.clone(), end.clone(), start.clone(), end]
+        ));
+        assert!(!holds(
+            &mut SerialExecution::default(),
+            &[start.clone(), start]
+        ));
     }
 
     #[test]
-    fn signal_in_band_ignores_ordinary_messages() {
-        let mut inv = SignalInBand::default();
-        // A non-Terminated manifest is not a signal: dispatching it without a
-        // tracked enqueue must not be mistaken for an out-of-band delivery.
-        assert!(
-            inv.observe(&Event::DispatchStart {
-                actor: id(0),
-                manifest: Manifest::new("app.Greet"),
-            })
-            .is_ok()
-        );
+    fn lifecycle_exactly_once() {
+        let assign = Event::AssignId { id: id(0, 0) };
+        let ready = Event::ActorReady { id: id(0, 0) };
+        let resign = Event::ResignId { id: id(0, 0) };
+        assert!(holds(
+            &mut LifecycleExactlyOnce::default(),
+            &[assign.clone(), ready.clone(), resign]
+        ));
+        assert!(!holds(
+            &mut LifecycleExactlyOnce::default(),
+            &[assign.clone(), assign]
+        ));
+        assert!(!holds(&mut LifecycleExactlyOnce::default(), &[ready]));
     }
 
     #[test]
-    fn one_leader_per_term_flags_a_double_election() {
-        let mut inv = OneLeaderPerTerm::default();
-        let a = NodeId::new(1);
-        let b = NodeId::new(2);
-        let g = 0; // the control group
-        inv.observe(&Event::LeaderElected {
-            node: a,
-            term: 3,
-            group: g,
-        })
-        .unwrap();
-        // The same winner re-announcing a term is tolerated; a different one is
-        // an election-safety violation.
-        assert!(
-            inv.observe(&Event::LeaderElected {
-                node: a,
-                term: 3,
-                group: g,
-            })
-            .is_ok()
-        );
-        assert!(
-            inv.observe(&Event::LeaderElected {
-                node: b,
-                term: 3,
-                group: g,
-            })
-            .is_err()
-        );
-        // A later term may elect someone else.
-        assert!(
-            inv.observe(&Event::LeaderElected {
-                node: b,
-                term: 4,
-                group: g,
-            })
-            .is_ok()
-        );
+    fn down_is_terminal_per_observer() {
+        let (a, b, c) = (NodeId::new(1), NodeId::new(2), NodeId::new(3));
+        let down = Event::NodeDown {
+            observer: a,
+            node: b,
+        };
+        let other = Event::Reachable {
+            observer: c,
+            node: b,
+        };
+        assert!(holds(
+            &mut DownIsTerminal::default(),
+            &[down.clone(), other]
+        ));
+        assert!(!holds(
+            &mut DownIsTerminal::default(),
+            &[
+                down,
+                Event::Reachable {
+                    observer: a,
+                    node: b
+                }
+            ]
+        ));
     }
 
     #[test]
-    fn one_leader_per_term_is_keyed_per_group() {
-        // Two groups legitimately reaching the same term number with different
-        // leaders is not a double election: terms are per group.
-        let mut inv = OneLeaderPerTerm::default();
-        let a = NodeId::new(1);
-        let b = NodeId::new(2);
-        inv.observe(&Event::LeaderElected {
-            node: a,
-            term: 1,
-            group: 1,
-        })
-        .unwrap();
-        assert!(
-            inv.observe(&Event::LeaderElected {
-                node: b,
-                term: 1,
-                group: 2,
-            })
-            .is_ok()
-        );
-        // But a second leader for the *same* (group, term) is still a violation.
-        assert!(
-            inv.observe(&Event::LeaderElected {
-                node: b,
-                term: 1,
-                group: 1,
-            })
-            .is_err()
-        );
+    fn signal_in_band() {
+        let t = <Terminated as Message>::MANIFEST;
+        let enqueue = Event::Enqueue {
+            actor: id(0, 0),
+            manifest: t,
+        };
+        let dispatch = Event::DispatchStart {
+            actor: id(0, 0),
+            manifest: t,
+        };
+        let ordinary = Event::DispatchStart {
+            actor: id(0, 0),
+            manifest: Manifest::new("app.Greet"),
+        };
+        assert!(holds(
+            &mut SignalInBand::default(),
+            &[enqueue, dispatch.clone(), ordinary]
+        ));
+        assert!(!holds(&mut SignalInBand::default(), &[dispatch]));
     }
 
     #[test]
-    fn down_is_terminal_flags_resurrection() {
-        let mut inv = DownIsTerminal::default();
-        let observer = NodeId::new(1);
-        let node = NodeId::new(2);
-        inv.observe(&Event::NodeDown { observer, node }).unwrap();
-        assert!(inv.observe(&Event::Reachable { observer, node }).is_err());
-        // A different observer's view of `node` is independent.
-        let other = NodeId::new(3);
-        assert!(
-            inv.observe(&Event::Reachable {
-                observer: other,
-                node,
-            })
-            .is_ok()
-        );
-    }
-
-    fn activation(node: u64, incarnation: u64) -> ActorId {
-        ActorId::new(NodeId::new(node), Path::new("/user/0"), incarnation)
+    fn one_leader_per_group_and_term() {
+        let elected = |node, term, group| Event::LeaderElected {
+            node: NodeId::new(node),
+            term,
+            group,
+        };
+        let fine = [
+            elected(1, 3, 0),
+            elected(1, 3, 0),
+            elected(2, 4, 0),
+            elected(2, 3, 1),
+        ];
+        assert!(holds(&mut OneLeaderPerTerm::default(), &fine));
+        assert!(!holds(
+            &mut OneLeaderPerTerm::default(),
+            &[elected(1, 3, 0), elected(2, 3, 0)]
+        ));
     }
 
     #[test]
-    fn singleton_flags_overlapping_activations_on_one_node() {
-        let mut inv = SingletonAtMostOnePerNode::default();
-        let first = activation(1, 0);
-        inv.observe(&Event::SingletonStarted {
-            name: "s",
-            actor: first.clone(),
-        })
-        .unwrap();
-        // A second activation on the same node before the first stops.
-        assert!(
-            inv.observe(&Event::SingletonStarted {
+    fn singleton_at_most_one_per_node() {
+        let started = |name, actor| Event::SingletonStarted { name, actor };
+        let fine = [
+            started("s", id(1, 0)),
+            started("s", id(2, 0)),
+            started("t", id(1, 1)),
+            Event::SingletonStopped {
                 name: "s",
-                actor: activation(1, 1),
-            })
-            .is_err()
-        );
-        // A concurrent activation on another node is legal (divergence, U2).
-        assert!(
-            inv.observe(&Event::SingletonStarted {
-                name: "s",
-                actor: activation(2, 0),
-            })
-            .is_ok()
-        );
-        // Another singleton name on the same node is independent.
-        assert!(
-            inv.observe(&Event::SingletonStarted {
-                name: "t",
-                actor: activation(1, 1),
-            })
-            .is_ok()
-        );
-        // Stopped-then-started on the same node is the legal hand-back cycle.
-        inv.observe(&Event::SingletonStopped {
-            name: "s",
-            actor: first,
-        })
-        .unwrap();
-        assert!(
-            inv.observe(&Event::SingletonStarted {
-                name: "s",
-                actor: activation(1, 2),
-            })
-            .is_ok()
-        );
+                actor: id(1, 0),
+            },
+            started("s", id(1, 2)),
+        ];
+        assert!(holds(&mut SingletonAtMostOnePerNode::default(), &fine));
+        assert!(!holds(
+            &mut SingletonAtMostOnePerNode::default(),
+            &[started("s", id(1, 0)), started("s", id(1, 1))]
+        ));
     }
 }

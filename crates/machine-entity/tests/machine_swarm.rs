@@ -39,6 +39,7 @@ use actor_simulation::replay_cluster_swarm;
 use actor_simulation::run_cluster_swarm;
 use actor_simulation::run_cluster_swarm_coverage;
 use actor_simulation::slow_seeds;
+use actor_simulation::swim_config;
 use entity::EntityConfig;
 use entity::EntityExt;
 use entity::testing::ActivationSingletonPerNode;
@@ -103,7 +104,7 @@ impl ClusterWorkload for MachineSwarm {
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(self.swim(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {

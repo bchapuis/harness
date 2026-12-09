@@ -67,6 +67,7 @@ use actor_simulation::default_invariants;
 use actor_simulation::replay_cluster_swarm;
 use actor_simulation::run_cluster_swarm;
 use actor_simulation::sweep_seeds;
+use actor_simulation::swim_config;
 use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityExt;
@@ -220,7 +221,7 @@ impl ClusterWorkload for AlarmSwarm {
     fn mode(&self) -> ClusterModeSpec {
         // The entity layer requires the leader-based control plane to host the shard map
         // (storage §7); every node is a control voter so the map group can form.
-        ClusterModeSpec::leader(self.swim(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {}

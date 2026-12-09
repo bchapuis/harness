@@ -215,11 +215,8 @@ impl Workload for DropsAnAsk {
 fn harness_detects_a_silently_lost_ask() {
     let failure = run_seed(&DropsAnAsk, 1).expect_err("abandoned ask must be caught");
     assert!(
-        failure
-            .violations
-            .iter()
-            .any(|v| v.invariant == "no-silent-loss"),
-        "expected a no-silent-loss violation, got: {failure}",
+        failure.to_string().contains("[no-silent-loss]"),
+        "{failure}"
     );
 }
 
@@ -352,10 +349,6 @@ impl ClusterWorkload for DiscoverAndCall {
 
     fn node_count(&self) -> usize {
         self.nodes
-    }
-
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
     }
 
     fn mode(&self) -> ClusterModeSpec {
@@ -537,10 +530,6 @@ impl ClusterWorkload for WatchUnderChaos {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
         self.mode
     }
@@ -684,7 +673,7 @@ fn watch_under_chaos_never_double_delivers_a_terminated() {
 /// reloads its persisted term, vote, and log through the per-node storage seam.
 /// This is the regression guard for the classic persistence bug: a voter that
 /// forgets `voted_for` across a restart can grant a second vote in the same
-/// term and elect two leaders, which the continuous `OneLeaderPerTerm` checker
+/// term and elect two leaders, which the continuous `one-leader-per-term` checker
 /// (invariant #22) would catch on some seed of the sweep.
 struct RestartChurn {
     nodes: usize,
@@ -700,12 +689,8 @@ impl ClusterWorkload for RestartChurn {
         self.nodes
     }
 
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
-    }
-
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(self.swim(), 3, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swarm_swim(), 3, DowningPolicy::Conservative)
     }
 
     fn setup(&self, ctx: &ClusterCtx) {
@@ -860,10 +845,6 @@ impl ClusterWorkload for SingletonChaos {
 
     fn node_count(&self) -> usize {
         self.nodes
-    }
-
-    fn swim(&self) -> SwimConfig {
-        swarm_swim()
     }
 
     fn mode(&self) -> ClusterModeSpec {

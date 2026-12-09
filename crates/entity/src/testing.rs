@@ -75,7 +75,7 @@ impl Invariant for CommitMonotonic {
 /// gone with it), so a re-activation after the node rejoins and re-leads is not
 /// a false positive.
 ///
-/// **Not** [`actor_simulation::SingletonAtMostOnePerNode`], despite the similar
+/// **Not** `actor-simulation`'s `singleton-at-most-one-per-node` checker, despite the similar
 /// name: that one is the *cluster-utilities* singleton (U2), keyed off
 /// `Event::SingletonStarted`. This is the entity analogue, keyed off
 /// `EntityEvent::Activated`.

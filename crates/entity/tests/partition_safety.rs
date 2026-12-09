@@ -703,11 +703,11 @@ fn counter_entity_is_linearizable_across_a_partition_and_heal() {
 
             sim.run_for(Duration::from_secs(40));
 
-            let verdict = check_linearizable(&history);
-            assert!(
-                verdict.is_ok(),
-                "seed {seed}: counter history not linearizable across partition+heal: {verdict}",
-            );
+            if let Err(verdict) = check_linearizable(&history) {
+                panic!(
+                    "seed {seed}: counter history not linearizable across partition+heal: {verdict}"
+                );
+            }
         },
     );
 }
