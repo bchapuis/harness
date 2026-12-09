@@ -387,12 +387,8 @@ async fn run_egress(args: &[String]) -> Result<(), String> {
 fn read_public_key(path: &str) -> Result<(String, String), String> {
     let line = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
     let line = line.trim().to_string();
-    let key = russh::keys::PublicKey::from_openssh(&line)
-        .map_err(|e| format!("{path}: not an OpenSSH public key: {e}"))?;
-    Ok((
-        key.fingerprint(russh::keys::HashAlg::Sha256).to_string(),
-        line,
-    ))
+    let fingerprint = machine_frontdoor::fingerprint(&line);
+    Ok((fingerprint.map_err(|e| format!("{path}: {}", e.0))?, line))
 }
 
 fn next<'a>(iter: &mut impl Iterator<Item = &'a String>, flag: &str) -> Result<String, String> {

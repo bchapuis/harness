@@ -37,7 +37,7 @@ Each class conforms by meeting:
 - **Checkpoint interval** and **lease interval:** durations fixed at provisioning (§6.2, §6.3).
 - **Front door:** a cluster member that terminates SSH for a machine (§5.1). Its **front-door member** is the actor it names as holder of its attachments.
 - **Attachment:** a journaled record that a **principal** is connected through a front-door member, live from its `Attached` event to its `Detached` event.
-- **Authorized key set:** the public keys allowed to attach, keyed by fingerprint.
+- **Authorized key set:** the public keys allowed to attach, each an OpenSSH public key line, keyed by fingerprint. A key's **fingerprint** is its SHA-256 fingerprint in OpenSSH's form: `SHA256:`, then the digest in base64 without padding.
 - **Host-key seed:** 32 random bytes drawn at provisioning; the SSH host key is the Ed25519 key with the seed as private key (RFC 8032).
 - **Egress policy:** what the guest can reach: open (the default), an allowlist of destination addresses or prefixes, or none.
 
@@ -154,9 +154,13 @@ The host's side, treating the agent as untrusted (§10):
 Two plug points a deployment supplies to a front door: `MachineAuthority`, the cluster half, over `machine.DoorPolicy`, `machine.Attach`, and `machine.Detach` on the machine's leader; and `ChannelBackend`, the guest half, over the node's mechanism (§3.2).
 
 ```rust
+pub struct DoorKeys {
+    pub host_key_seed: Vec<u8>,
+    pub authorized: Vec<String>,
+}
+
 pub trait MachineAuthority {
-    async fn host_key(&self, machine: &EntityName) -> Result<PrivateKey, FrontDoorError>;
-    async fn authorizes(&self, machine: &EntityName, key: &PublicKey) -> bool;
+    async fn keys(&self, machine: &EntityName) -> Result<DoorKeys, FrontDoorError>;
     async fn attach(&self, machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError>;
     async fn detach(&self, machine: &EntityName, attachment: u64);
 }
@@ -166,10 +170,9 @@ pub trait ChannelBackend {
 }
 ```
 
-The deployment's side:
+The deployment answers from the machine's journal and decides nothing about SSH: the door derives the host key, compares keys, and names them (§5.1). The deployment's side:
 
-- `host_key` MUST return the host key derived from the machine's journaled host-key seed (§2).
-- `authorizes` MUST answer true only for a key in the machine's current authorized key set, read per call, and MUST answer false when the machine is unreachable.
+- `keys` MUST return the machine's journaled host-key seed (§2) as `host_key_seed` and its current authorized key set as `authorized`, each key an OpenSSH public key line, read per call, and MUST fail when the machine is unreachable.
 - `attach` MUST journal the attachment through `machine.Attach`, with `principal` as given and the front-door member as holder, and return its id. The door's leadership refusal (§5.1) is `attach` failing, its message reaching the client.
 - `detach` journals the end through `machine.Detach`, best-effort: the machine's death watch reconciles a lost detach (§5.1).
 - `open` MUST return a stream to the machine's guest agent with the channel's header sent, and only to a guest this node holds.
@@ -214,7 +217,7 @@ Every command but `machine.Detach` and `machine.Status` can answer an error inst
 
 A front door sits inside the cluster's trust boundary, as the HTTP edge does (edge §4.1). Each connection serves one machine, fixed before the SSH handshake, and its bridge is node-local (§3.4).
 
-- **Authentication:** the door MUST authenticate by public key only, verifying possession itself, MUST NOT bridge a session for a key its authority does not authorize (§3.4), and MUST present the machine's host key, the same across hibernation, migration, and failover.
+- **Authentication:** the door MUST authenticate by public key only, verifying possession itself, and MUST present the machine's host key (§2), the same across hibernation, migration, and failover. It MUST NOT bridge a session unless the offered key equals, in type and key material and whatever its comment, a key of the authorized key set its authority returns after the offer (§3.4); a set the authority cannot return authorizes no key.
 - **Leadership:** a door whose node does not lead the machine MUST refuse during authentication, journaling and booting nothing, and SHOULD say so distinctly: a key refusal is a public-key failure, a leadership refusal a disconnect carrying the reason.
 - **Attribution:** the principal an attachment journals MUST derive from the authenticating key (its fingerprint); a client-asserted name can sit beside it.
 - **Attachments:** the door MUST journal the attachment before bridging any channel, SHOULD journal its end when the connection closes, and MUST open channels only to its own machine's guest. `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the guest if none runs, and start the capture cadence (§6.2).

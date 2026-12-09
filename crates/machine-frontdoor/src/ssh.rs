@@ -10,7 +10,6 @@ use russh::Channel;
 use russh::ChannelId;
 use russh::Disconnect;
 use russh::Sig;
-use russh::keys::HashAlg;
 use russh::keys::PublicKey;
 use russh::server::Auth;
 use russh::server::Config;
@@ -27,6 +26,7 @@ use crate::ChannelBackend;
 use crate::ChannelKind;
 use crate::FrontDoorError;
 use crate::MachineAuthority;
+use crate::keys;
 
 /// Serve one SSH connection to `machine` on `stream`, to its close, and
 /// journal the detach on the way out.
@@ -41,7 +41,7 @@ where
     B: ChannelBackend,
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let host_key = authority.host_key(&machine).await?;
+    let host_key = keys::host_key(&authority.keys(&machine).await?.host_key_seed)?;
     let mut methods = russh::MethodSet::empty();
     methods.push(russh::MethodKind::PublicKey);
     let config = Arc::new(Config {
@@ -76,18 +76,6 @@ where
     }
     outcome.map_err(|e| FrontDoorError(format!("ssh session: {e}")))?;
     Ok(())
-}
-
-/// The principal journaled for a connection (M4): the authenticating key's
-/// SHA-256 fingerprint, then the user name in parentheses. The name never
-/// stands alone, because the client chooses it freely.
-fn principal(user: &str, key: &PublicKey) -> String {
-    let fingerprint = key.fingerprint(HashAlg::Sha256);
-    if user.is_empty() {
-        fingerprint.to_string()
-    } else {
-        format!("{fingerprint} ({user})")
-    }
 }
 
 struct FrontDoorHandler<A, B> {
@@ -198,11 +186,14 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
         user: &str,
         public_key: &PublicKey,
     ) -> Result<Auth, Self::Error> {
-        // `russh` has verified the signature; this checks membership (M4).
-        if !self.authority.authorizes(&self.machine, public_key).await {
+        // `russh` has verified the signature; this checks membership (M4),
+        // against the set as it is now. An unreachable machine authorizes
+        // nothing.
+        let keys = self.authority.keys(&self.machine).await;
+        if !keys.is_ok_and(|keys| keys::is_authorized(public_key, &keys.authorized)) {
             return Ok(Auth::reject());
         }
-        let principal = principal(user, public_key);
+        let principal = keys::principal(user, public_key);
         match self.authority.attach(&self.machine, &principal).await {
             Ok(attachment) => {
                 *self.attachment.lock().expect("attachment lock") = Some(attachment);
