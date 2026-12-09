@@ -39,14 +39,15 @@ const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct JoinOptions {
     /// This process's id: a voter inside `1..=voters`, a non-voting client
     /// outside it.
-    pub node: u64,
-    /// The voters are `1..=voters`, on every node alike.
+    pub node: NodeId,
+    /// How many voters there are. Their ids are `1..=voters`, on every node
+    /// alike.
     pub voters: u64,
     /// The host each voter is dialed at. Loopback when absent.
-    pub peer_hosts: BTreeMap<u64, String>,
+    pub peer_hosts: BTreeMap<NodeId, String>,
     /// The clients this node admits, by id and host. A client whose host does
     /// not resolve yet is admitted anyway, since it dials in.
-    pub clients: BTreeMap<u64, String>,
+    pub clients: BTreeMap<NodeId, String>,
     /// The interface to listen on: `0.0.0.0` in a container.
     pub bind_host: String,
     /// The host peers dial this node at, when it is not the default: a voter's
@@ -69,37 +70,36 @@ pub struct JoinOptions {
 /// Start this process's node: listen, start the transport and the cluster
 /// system over it, and add every admitted peer to the membership view.
 pub async fn join(opts: JoinOptions) -> Result<TcpCluster, String> {
-    let voters = 1..=opts.voters;
-    if let Some(id) = opts.clients.keys().find(|id| voters.contains(id)) {
+    let node = opts.node;
+    let roster: Vec<NodeId> = (1..=opts.voters).map(NodeId::new).collect();
+    if let Some(id) = opts.clients.keys().find(|id| roster.contains(id)) {
         return Err(format!(
-            "client id {id} is inside the voter roster 1..={}",
+            "client {id} is inside the voter roster 1..={}",
             opts.voters
         ));
     }
-    let addr = |host: &str, id: u64| node_addr(host, opts.port_base, id);
-    let node = NodeId::new(opts.node);
-    let roster: Vec<NodeId> = voters.clone().map(NodeId::new).collect();
+    let addr = |host: &str, id: NodeId| node_addr(host, opts.port_base, id);
 
     let mut peers = BTreeMap::new();
-    for id in voters {
+    for &id in &roster {
         let host = opts.peer_hosts.get(&id).map_or("127.0.0.1", String::as_str);
-        peers.insert(NodeId::new(id), addr(host, id)?);
+        peers.insert(id, addr(host, id)?);
     }
     let mut admitted: BTreeSet<NodeId> = roster.iter().copied().collect();
-    for (id, host) in &opts.clients {
-        admitted.insert(NodeId::new(*id));
-        match addr(host, *id) {
-            Ok(addr) => drop(peers.insert(NodeId::new(*id), addr)),
+    for (&id, host) in &opts.clients {
+        admitted.insert(id);
+        match addr(host, id) {
+            Ok(addr) => drop(peers.insert(id, addr)),
             Err(err) => eprintln!("[{node}] client {id} admitted, though {err}: it dials in"),
         }
     }
     let advertised = match &opts.advertise_host {
-        Some(host) => addr(host, opts.node)?,
+        Some(host) => addr(host, node)?,
         None if roster.contains(&node) => peers[&node],
-        None => addr(&opts.bind_host, opts.node)?,
+        None => addr(&opts.bind_host, node)?,
     };
 
-    let bind = addr(&opts.bind_host, opts.node)?;
+    let bind = addr(&opts.bind_host, node)?;
     let listener = TcpListener::bind(bind)
         .await
         .map_err(|err| format!("bind transport {bind}: {err}"))?;
@@ -145,12 +145,13 @@ pub async fn join(opts: JoinOptions) -> Result<TcpCluster, String> {
 /// Node `id`'s transport address: `host`, a literal or a name to resolve, at
 /// port `port_base + id - 1`. Ids come from an operator's flags, so one with
 /// no port is an error.
-fn node_addr(host: &str, port_base: u16, id: u64) -> Result<SocketAddr, String> {
+fn node_addr(host: &str, port_base: u16, id: NodeId) -> Result<SocketAddr, String> {
     let port = id
+        .uid()
         .checked_sub(1)
         .and_then(|offset| u16::try_from(offset).ok())
         .and_then(|offset| port_base.checked_add(offset))
-        .ok_or_else(|| format!("node id {id} has no port above base {port_base}"))?;
+        .ok_or_else(|| format!("{id} has no port above base {port_base}"))?;
     (host, port)
         .to_socket_addrs()
         .map_err(|err| format!("{host}:{port} does not resolve: {err}"))?
@@ -158,18 +159,24 @@ fn node_addr(host: &str, port_base: u16, id: u64) -> Result<SocketAddr, String> 
         .ok_or_else(|| format!("{host}:{port} does not resolve"))
 }
 
-/// Wait until the cluster can serve: `expected - 1` peers are in the
-/// membership view and the control group has a leader. Past `budget` it
-/// reports what is missing and returns anyway, because the layers above
-/// absorb a command issued too early.
-pub async fn wait_for_cluster(system: &TcpCluster, expected: usize, budget: Duration) {
+/// Wait until the cluster can serve: every other voter of the roster `join`
+/// gave this node is in its membership view, and the control group has a
+/// leader. Past `budget` it reports what is missing and returns anyway,
+/// because the layers above absorb a command issued too early.
+pub async fn wait_for_cluster(system: &TcpCluster, budget: Duration) {
     const POLL: Duration = Duration::from_millis(100);
     let node = system.node();
-    let peers = expected.saturating_sub(1);
+    // By path: the trait's `node` and `sleep` would shadow the system's own.
+    let mut peers = actor_cluster::RaftConsensus::configured_voters(system);
+    peers.retain(|voter| *voter != node);
+    let present = || {
+        let view = system.membership().members();
+        peers.iter().filter(|peer| view.contains(peer)).count()
+    };
     // Counted polls on the system's clock, never a read of the host's.
     let polls = (budget.as_millis() / POLL.as_millis()).max(1) as u32;
     for poll in 0..polls {
-        if system.membership().members().len() >= peers && system.leader().is_some() {
+        if present() == peers.len() && system.leader().is_some() {
             let waited = (POLL * poll).as_secs_f64();
             eprintln!("[{node}] cluster ready (leader elected) after {waited:.1}s");
             return;
@@ -178,9 +185,10 @@ pub async fn wait_for_cluster(system: &TcpCluster, expected: usize, budget: Dura
     }
     eprintln!(
         "[{node}] warning: cluster not ready after {:.0}s; serving anyway. \
-         Members {}/{peers}, leader {:?}",
+         Voters in view {}/{}, leader {:?}",
         budget.as_secs_f64(),
-        system.membership().members().len(),
+        present(),
+        peers.len(),
         system.leader(),
     );
 }
@@ -230,12 +238,14 @@ pub async fn depart(system: &TcpCluster, handoff: impl Future<Output = usize>) {
 
 #[cfg(test)]
 mod tests {
+    use actor_core::NodeId;
+
     use super::node_addr;
 
     #[test]
     fn node_one_listens_on_the_base_and_each_next_id_one_port_higher() {
         for (id, port) in [(1, 7401), (2, 7402), (9, 7409)] {
-            let addr = node_addr("127.0.0.1", 7401, id).expect("an address");
+            let addr = node_addr("127.0.0.1", 7401, NodeId::new(id)).expect("an address");
             assert_eq!(addr.to_string(), format!("127.0.0.1:{port}"));
         }
     }
@@ -243,7 +253,7 @@ mod tests {
     #[test]
     fn an_id_with_no_port_is_an_error() {
         for (base, id) in [(7401, 0), (7401, 1 << 20), (u16::MAX, 2)] {
-            assert!(node_addr("127.0.0.1", base, id).is_err());
+            assert!(node_addr("127.0.0.1", base, NodeId::new(id)).is_err());
         }
     }
 }

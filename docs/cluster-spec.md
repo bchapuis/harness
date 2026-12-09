@@ -269,7 +269,7 @@ A graceful leave (§5.3) reaches the same state and consequences 3 to 6 through 
 
 **Death watch between nodes:** `Watch` registers a remote watcher's interest and `Unwatch` withdraws it; the target's node sends one `Terminated` per remote watcher, carrying the reason, which the watcher's node MUST deliver only to the watcher it addresses (actor §10). Either frame can be lost, so a node running the detector MUST re-send `Watch` for each remote watch it holds, within bounded logical time (one anti-entropy interval per peer, peers in turn), while the watch is outstanding. The target's node MUST answer a repeated `Watch` idempotently: it registers the watcher once, and once the target is gone it answers with `Terminated` carrying the recorded reason. The watcher's node MUST drop a `Terminated` for a watch it no longer holds.
 
-**Receptionist replication:** a node sends each registration to every other node as `Receptionist` and, each anti-entropy interval, its whole registry as `ReceptionistSync`. Anti-entropy repairs a lost registration; the death-watch repair repairs a lost prune, which rides on a termination signal (actor §3.7).
+**Receptionist replication:** a node sends each registration, whole (actor §3.3), to every other node as `Receptionist` and, each anti-entropy interval, its whole registry as `ReceptionistSync`. Anti-entropy repairs a lost registration; the death-watch repair repairs a lost prune, which rides on a termination signal (actor §3.7).
 
 ## 9. Registries
 

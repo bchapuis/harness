@@ -5,37 +5,37 @@
 
 mod support;
 
+use std::time::Duration;
+
 use actor_cluster::CallId;
 use actor_cluster::Frame;
-use actor_core::Actor;
 use actor_core::ActorSystem;
 use actor_core::CallError;
-use actor_core::HandlerRegistry;
 use actor_core::Message;
 use actor_core::NodeId;
-use actor_core::ReplyHandle;
-use actor_serialization::Codec;
 use actor_simulation::SimNode;
-use actor_simulation::SimSystem;
 use support::Greet;
 use support::Greeter;
 
 #[test]
 fn decode_failure_is_serialization_and_the_actor_keeps_serving() {
-    let (sim, system) = support::local(1);
+    let (sim, net) = support::cluster(1, None);
+    let node_a = net.join(NodeId::new(1));
+    let node_b = net.join(NodeId::new(2));
     let (garbage, good) = sim.block_on(async move {
-        let greeter = system.spawn(Greeter::<SimSystem>::new("Hello"));
-        let mailbox = system
-            .resolve_local::<Greeter<SimSystem>>(greeter.id())
-            .unwrap();
-        let mut registry = HandlerRegistry::<Greeter<SimSystem>>::default();
-        Greeter::<SimSystem>::register(&mut registry);
-        let dispatch = registry.dispatch(Greet::MANIFEST.as_str()).unwrap();
-        let codec = Codec::Json;
+        let greeter = node_a.spawn(Greeter::<SimNode>::new("Hello"));
+        let codec = node_b.codec();
+        let within = Duration::from_secs(5);
 
         // Garbage bytes for a registered manifest must be rejected, not panic.
-        let (reply, _rx) = ReplyHandle::channel(codec);
-        let garbage = dispatch(codec, b"not json at all", reply, &mailbox);
+        let garbage = node_b
+            .remote_ask(
+                greeter.id(),
+                Greet::MANIFEST,
+                b"not json at all".to_vec(),
+                within,
+            )
+            .await;
 
         // The actor still serves a well-formed message afterwards.
         let payload = codec
@@ -43,9 +43,11 @@ fn decode_failure_is_serialization_and_the_actor_keeps_serving() {
                 name: "world".into(),
             })
             .unwrap();
-        let (reply, rx) = ReplyHandle::channel(codec);
-        dispatch(codec, &payload, reply, &mailbox).unwrap();
-        let good = codec.decode::<String>(&rx.await.unwrap().unwrap()).unwrap();
+        let reply = node_b
+            .remote_ask(greeter.id(), Greet::MANIFEST, payload, within)
+            .await
+            .unwrap();
+        let good = codec.decode::<String>(&reply).unwrap();
 
         (garbage, good)
     });

@@ -5,6 +5,7 @@ use std::future::Future;
 
 use actor_core::ActorId;
 use actor_core::NodeId;
+use actor_core::Registration;
 use actor_core::ReplyResult;
 use actor_core::TerminationReason;
 use serde::Deserialize;
@@ -41,14 +42,6 @@ pub trait Transport: Clone + Send + Sync + 'static {
 /// Pairs an ask with its reply.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct CallId(pub u64);
-
-/// One receptionist registration, carried in bulk for anti-entropy.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ReceptionistEntry {
-    pub key: String,
-    pub origin: NodeId,
-    pub actor: ActorId,
-}
 
 /// One frame of the wire vocabulary (cluster §9.1).
 ///
@@ -112,15 +105,12 @@ pub enum Frame {
         watcher: ActorId,
         reason: TerminationReason,
     },
-    /// One registration, broadcast when it happens.
-    Receptionist {
-        key: String,
-        origin: NodeId,
-        actor: ActorId,
-    },
+    /// One registration, broadcast when it happens. A newtype variant, so
+    /// the registration's three fields sit where version 1 put them.
+    Receptionist(Registration),
     /// A node's whole registry, for anti-entropy.
     ReceptionistSync {
-        entries: Vec<ReceptionistEntry>,
+        entries: Vec<Registration>,
     },
     /// One message of `group`'s Raft protocol.
     Raft {
@@ -297,6 +287,31 @@ mod tests {
                 let read: Mirrored = codec.decode(&bytes).expect("decodes");
                 assert_eq!(&read.0, outcome, "{}", codec.name());
             }
+        }
+    }
+
+    /// A registration is defined in `actor-core`, and these are the bytes
+    /// wire version 1 gave it when the frame spelled its three fields out. A
+    /// change there that moves them is a new [`WIRE`] version.
+    #[test]
+    fn a_registration_keeps_the_bytes_of_wire_version_one() {
+        let registration =
+            r#"{"key":"greeters","origin":1,"actor":{"node":2,"path":"/user/7","incarnation":9}}"#;
+        let one = format!(r#"{{"Receptionist":{registration}}}"#);
+        let sync = format!(r#"{{"ReceptionistSync":{{"entries":[{registration}]}}}}"#);
+        let fields = [
+            8, 103, 114, 101, 101, 116, 101, 114, 115, 1, 2, 7, 47, 117, 115, 101, 114, 47, 55, 9,
+        ];
+        for (json, postcard) in [
+            (one, [&[9u8][..], &fields].concat()),
+            (sync, [&[10, 1][..], &fields].concat()),
+        ] {
+            let frame: Frame = Codec::Json.decode(json.as_bytes()).expect("decodes");
+            assert_eq!(
+                Codec::Json.encode(&frame).expect("encodes"),
+                json.as_bytes()
+            );
+            assert_eq!(Codec::Postcard.encode(&frame).expect("encodes"), postcard);
         }
     }
 }

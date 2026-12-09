@@ -71,7 +71,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let mut secret = "agent-standalone".to_string();
     let mut node_id: u64 = 100;
     let mut nodes: u64 = 3;
-    let mut peer_hosts: BTreeMap<u64, String> = BTreeMap::new();
+    let mut peer_hosts: BTreeMap<NodeId, String> = BTreeMap::new();
     let mut bind_host = "127.0.0.1".to_string();
     let mut advertise_host: Option<String> = None;
     let mut port_base: u16 = 7401;
@@ -93,7 +93,7 @@ async fn run(args: &[String]) -> Result<(), String> {
                 let (id, host) = value
                     .split_once('=')
                     .ok_or_else(|| format!("--peer expects <id>=<host>, got {value}"))?;
-                peer_hosts.insert(parse("--peer <id>", id)?, host.to_string());
+                peer_hosts.insert(NodeId::new(parse("--peer <id>", id)?), host.to_string());
             }
             "--bind-host" => bind_host = value.clone(),
             "--advertise-host" => advertise_host = Some(value.clone()),
@@ -138,7 +138,7 @@ async fn run(args: &[String]) -> Result<(), String> {
 
     let node = NodeId::new(node_id);
     let system: TcpCluster = actor_runtime::join(JoinOptions {
-        node: node_id,
+        node,
         voters: nodes,
         peer_hosts,
         clients: BTreeMap::new(),
