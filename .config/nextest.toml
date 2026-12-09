@@ -1,25 +1,20 @@
-# Which tests a run executes by default (filtering happens at run time; every
-# target still compiles). The split mirrors sweep.rs's sizing: the edit loop
-# proves the invariants hold somewhere, CI holds the full corpus.
+# Which tests run by default. Every target still compiles.
 #
-# The exclusions are measured, not guessed (2026-09, M-series laptop; the full
-# suite is ~1250s of serial test time, wall ~150s under nextest):
-#   binary(/swarm/):       the seed-sweep regression suites,        ~350s serial
-#   native, quickjs:       agent-sandbox against real containers, ~375s
-#   disk_rounds:           entity's quorum-round cost suite,       ~155s
-#   store_oracle:          entity's seeded file-vs-memory oracle,   ~55s
+# The default profile is the edit loop, and skips the slow suites: the seed
+# sweeps, agent-sandbox against real containers, and entity's quorum-round and
+# store-oracle suites.
 #
-# - `cargo nextest run`, the fast local suite: everything else.
-# - `cargo nextest run -p agent-sandbox --ignore-default-filter`, when the
-#   excluded suite is the one you are editing.
-# - `cargo nextest run -E 'binary(/swarm/)'`: just the sweeps, locally
-#   narrowed by sweep.rs unless SWARM_SEEDS says otherwise.
-# - `cargo nextest run --profile ci`, everything; what CI runs.
+# - `cargo nextest run`: the fast suite.
+# - `cargo nextest run -p agent-sandbox --ignore-default-filter`: a skipped
+#   suite you are editing.
+# - `cargo nextest run -E 'binary(/swarm/)'`: the sweeps, sized by `SWARM_SEEDS`
+#   (actor-simulation's seeds.rs).
+# - `cargo nextest run --profile ci`: everything, as CI runs it.
 
 [profile.default]
 default-filter = "not (binary(/swarm/) | binary(native) | binary(quickjs) | binary(disk_rounds) | binary(store_oracle))"
 
 [profile.ci]
 default-filter = "all()"
-# A sweep failure should not hide what the rest of the corpus would have said.
+# A sweep failure should not hide what the rest of the corpus would say.
 fail-fast = false

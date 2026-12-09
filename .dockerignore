@@ -1,8 +1,6 @@
 **/*.log
 /.git
-/.smoketmp
 /agent-data
-/harness-data
 /machine-data
 /target
 # Keep the build context small and the build cache stable.

@@ -1,6 +1,6 @@
 [package]
 name = "actor-serialization"
-description = "The wire bound and the wire codec of the actor framework (spec §3.4)."
+description = "The wire bound and the wire codec of the actor framework (actor spec §3.4)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

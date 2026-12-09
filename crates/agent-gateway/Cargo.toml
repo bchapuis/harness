@@ -1,6 +1,6 @@
 [package]
 name = "agent-gateway"
-description = "The public HTTP/SSE edge for the agent runtime: an Orleans-style cluster client that terminates tenant auth and addresses session entities directly"
+description = "The public HTTP/SSE edge for the agent runtime: a non-voting cluster member that terminates tenant auth and addresses session entities directly"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,8 +16,7 @@ entity.workspace = true
 tenancy.workspace = true
 agent.workspace = true
 axum.workspace = true
-# `signal` (added on top of the workspace feature set) for graceful shutdown on
-# SIGTERM/SIGINT and the SIGHUP token-file reload.
+# `signal`: shutdown on SIGTERM and SIGINT, and the token reload on SIGHUP.
 tokio = { workspace = true, features = ["signal"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,17 +1,8 @@
 name: CI
 
-# Build + lint + the full conformance suite on every change. The workspace test
-# run includes the deterministic conformance tests, the catalogue drift gate
-# (tests/conformance_catalogue.rs), and every fixed-seed swarm sweep at its
-# declared width from seed 0: the regression corpus (spec §18.6). Each sweep
-# declares its seed range and cost class in the test (actor-simulation's
-# sweep.rs); this job runs the declared range whole.
-#
-# This job runs the corpus and only the corpus: the same seeds every time, so a
-# fixed bug cannot come back unnoticed. Its value comes from *not* varying.
-# Discovery, the fresh seeds of §18.6's "many seeds per change", is soak.yml's
-# job, which sweeps from a per-run SWARM_SEED_BASE. A failure there reproduces
-# from its (base, seed) pair and is then committed here as a regression case.
+# Build, lint, and the whole test suite on every change. Each seed sweep runs
+# its declared width from seed 0, the same seeds every time, so a fixed bug
+# cannot come back unnoticed. Fresh seeds are soak.yml's job.
 
 on:
   push:
@@ -21,13 +12,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # Swarm sweeps run at their declared width from seed 0: the pinned §18.6
-  # corpus. Unset, a local run takes its cost class's width instead (a few
-  # seeds for an ordinary sweep, one for a sweep whose seeds cost seconds;
-  # coverage sweeps run their declared width everywhere; see
-  # actor-simulation/src/sweep.rs, which bans sizing by wall clock). `full`
-  # states this job's contract in the workflow; nothing reads the runner's
-  # own `CI` variable.
+  # Every sweep at its declared width (actor-simulation's seeds.rs).
   SWARM_SEEDS: full
 
 jobs:
@@ -37,28 +22,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # No toolchain action: `rust-toolchain.toml` pins the version and its
-      # components, and rustup installs it on the first cargo invocation. Naming
-      # a version here too would give the pin a second source of truth to drift
-      # from, and the compile-fail snapshots only hold on the pinned rustc.
+      # No toolchain action: `rust-toolchain.toml` pins the version, and rustup
+      # installs it on the first cargo invocation.
 
       - name: Cache cargo registry and build
         uses: Swatinem/rust-cache@v2
 
-      # --locked: the committed Cargo.lock is the build, here and below. A
-      # manifest change that forgot to refresh the lock fails by name instead
-      # of resolving to whatever the registry holds that day.
+      # --locked: a manifest change that forgot the lock fails by name.
       - name: Build
         run: cargo build --locked --workspace --all-targets
 
       - name: Clippy (warnings are errors)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      # Nextest rather than `cargo test`: one process per test with live
-      # per-test status and timings, so a hung sweep names itself instead of
-      # stalling a silent binary. The `ci` profile (.config/nextest.toml) runs
-      # everything: the default profile's swarm exclusion is a local-edit-loop
-      # concern, and this job's value comes from the full corpus.
+      # Nextest runs one process per test, so a hung sweep names itself. The
+      # `ci` profile (.config/nextest.toml) runs everything.
       - name: Install nextest
         uses: taiki-e/install-action@nextest
 
@@ -69,19 +47,14 @@ jobs:
       - name: Doc-tests
         run: cargo test --locked --workspace --doc
 
-      # Rustdoc is a checked artifact: every intra-doc link resolves, with every
-      # feature on and private items included, because the mechanism docs live
-      # in private modules. Cargo.toml's `[workspace.lints.rustdoc]` holds the
-      # lint levels; this step turns the remaining warnings into errors.
+      # Every intra-doc link resolves, with private items included, because the
+      # mechanism docs live in private modules.
       - name: Rustdoc (warnings are errors)
         run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps --document-private-items
 
-  # The prose gate: Vale over every Markdown file and every Rust comment, with
-  # the rules and the vocabulary in .vale.ini and .vale/styles. Only an error
-  # fails the job; warnings print as advice. The styles are committed, and
-  # `vale sync` fetches only the Rust grammar, from the same release as the
-  # binary. The version is pinned here and checked against the release's
-  # published digest.
+  # Vale over every Markdown file and Rust comment, configured in .vale.ini.
+  # Only an error fails the job. `vale sync` fetches the Rust grammar. The
+  # binary is pinned and checked against its published digest.
   prose:
     name: prose (vale)
     runs-on: ubuntu-latest
@@ -107,30 +80,20 @@ jobs:
       - name: Vale (errors fail)
         run: vale .
 
-  # The guest-backed suites (sandbox spec §3.5, machine spec §2.1): boot real
-  # guests. The microVM mechanism needs /dev/kvm: available on GitHub's
-  # x86_64 Linux runners once the udev rule below widens the device's
-  # permissions, and the container mechanism needs the runner image.
-  # The assets (kernel, rootfs with each guest agent, VMM binary) are built by
-  # the guest build scripts, which also run each agent's own test suite inside
-  # rust:alpine; asset builds are cached on the script plus agent sources, so
-  # an agent change rebuilds (and re-tests) while everything else reuses.
-  # E2E_REQUIRE turns the e2e tests' skip-on-missing-prerequisite conduct into
-  # a failure here: this job exists to run them, so a broken environment must
-  # not read as green, which is also why every prerequisite they name has to
-  # be built below, and not just the KVM-gated ones.
+  # The suites that boot real guests (sandbox §5.4, machine §3.2). The microVM
+  # mechanism needs /dev/kvm, which the udev rule below opens to the runner, and
+  # the container mechanism needs the runner image. The guest build scripts
+  # also run each guest agent's own tests. E2E_REQUIRE makes a missing
+  # prerequisite a failure here, where the tests would otherwise skip.
   firecracker:
     name: firecracker microVM conformance
     runs-on: ubuntu-latest
     env:
       E2E_REQUIRE: 1
-      # The e2e machine boots a small alpine guest; a smaller image keeps the
-      # asset cache light.
+      # A small machine image keeps the asset cache light.
       MACHINE_MB: 512
     steps:
       - uses: actions/checkout@v4
-
-      # Toolchain and components come from `rust-toolchain.toml` (see above).
 
       - name: Cache cargo registry and build
         uses: Swatinem/rust-cache@v2
@@ -165,11 +128,8 @@ jobs:
         if: steps.machine-assets.outputs.cache-hit != 'true'
         run: guest/machine-rootfs/build.sh
 
-      # The container mechanism's half of the machine e2e: the runner image
-      # that loop-mounts the machine's disk. Built unconditionally rather than
-      # cached: it is alpine plus two packages, and the runner's docker daemon
-      # starts empty every run anyway. The rootfs it chroots into is the
-      # machine.ext4 built above, so this step follows that one.
+      # Not cached: it is alpine and two packages. It chroots into the
+      # machine.ext4 built above, so it follows that step.
       - name: Build the container mechanism's runner image
         run: guest/machine-docker/build.sh
 

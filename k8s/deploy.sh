@@ -1,10 +1,7 @@
 #!/bin/bash
-# Bring up the agent cluster on whatever cluster kubectl currently points at:
-# build the image, make it reachable, create the three Secrets it needs (the
-# Anthropic API key, the cluster secret, a demo tenants file), apply the
-# manifest, wait for both StatefulSets to roll out (three nodes, two gateways),
-# and print how to drive a session through the gateway. The manual walkthrough
-# this automates lives in k8s/README.md.
+# Bring the agent cluster up on the cluster kubectl points at: build the
+# image, make it reachable, create the three Secrets if missing, apply the
+# manifest, and wait for the rollout. k8s/README.md has the manual steps.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # build context is the whole workspace
 
@@ -15,8 +12,7 @@ if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
   exit 1
 fi
 
-# A wrong-context apply lands in someone else's cluster: fail loud if kubectl
-# can't reach one, and show which it is so the target is never a surprise.
+# Show the target, so an apply never lands in the wrong cluster by surprise.
 if ! kubectl version >/dev/null 2>&1 || ! kubectl get nodes >/dev/null 2>&1; then
   echo "kubectl can't reach a cluster. Point it at one (kind/minikube/OrbStack/Docker Desktop)" >&2
   echo "and retry. Current context: $(kubectl config current-context 2>/dev/null || echo none)" >&2
@@ -28,11 +24,9 @@ echo "▸ target cluster: $CONTEXT"
 echo "▸ building $IMAGE"
 docker build -q -t "$IMAGE" . >/dev/null
 
-# The cluster pulls with IfNotPresent, so the image has to be in ITS store, not
-# just the host daemon's. kind and minikube keep separate stores and need an
-# explicit load; OrbStack and Docker Desktop share the daemon's, so the build
-# above is enough. Override the heuristic with AGENT_IMAGE_LOADER if needed
-# (one of: kind, minikube, none), e.g. for a named kind cluster.
+# The image must be in the cluster's own store. kind and minikube need a load;
+# OrbStack and Docker Desktop share the daemon's. AGENT_IMAGE_LOADER (kind,
+# minikube, or none) overrides the guess.
 loader=${AGENT_IMAGE_LOADER:-}
 if [ -z "$loader" ]; then
   case "$CONTEXT" in
@@ -51,8 +45,7 @@ case "$loader" in
             echo "  k8s/agent.yaml, and re-run; or set AGENT_IMAGE_LOADER=kind|minikube|none." >&2 ;;
 esac
 
-# Idempotent: the secret is kept out of the manifest on purpose (never commit
-# it), so create it here only if it is missing; re-runs leave it untouched.
+# The Secrets stay out of the manifest. Each is created only if missing.
 if kubectl get secret agent-anthropic >/dev/null 2>&1; then
   echo "▸ secret agent-anthropic already exists; leaving it as is"
 else
@@ -61,9 +54,6 @@ else
     --from-literal=api-key="$ANTHROPIC_API_KEY" >/dev/null
 fi
 
-# The cluster secret guards the transport handshake; the nodes and the gateway
-# pods all read it from this Secret, so they admit one another and reject anyone
-# else. Random and opaque; provisioned once, idempotently.
 if kubectl get secret agent-cluster >/dev/null 2>&1; then
   echo "▸ secret agent-cluster already exists; leaving it as is"
 else
@@ -77,9 +67,6 @@ if kubectl get secret agent-auth >/dev/null 2>&1; then
   echo "▸ secret agent-auth already exists; leaving it as is"
 else
   echo "▸ creating secret agent-auth (one tenant: demo, with a random token)"
-  # An opaque high-entropy token the gateway verifies. Pull it back from the
-  # mounted Secret when you curl. Add more `<principal> <token>` lines for more
-  # tenants.
   token=$(head -c 30 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
   tenants=$(mktemp)
   printf 'demo %s\n' "$token" > "$tenants"
@@ -90,12 +77,8 @@ fi
 echo "▸ applying manifest"
 kubectl apply -f k8s/agent.yaml
 
-# The pods start in parallel because a node resolves every peer by its pod DNS
-# name at startup, which needs those pods to exist. This waits for the
-# containers to be running, not for the cluster to have formed: the node
-# container carries no readiness probe, and the node serves after a 15 s
-# discovery warning either way. The "Watch it form" lines printed at the end are
-# where a formed cluster shows up.
+# This waits for the containers, not for the cluster to form: a node carries
+# no readiness probe. The logs below show a formed cluster.
 echo "▸ waiting for the rollout (all three nodes + both gateways Ready)…"
 kubectl rollout status statefulset/agent --timeout=180s
 kubectl rollout status statefulset/agent-gw --timeout=120s

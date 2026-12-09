@@ -1,9 +1,7 @@
 #!/bin/bash
-# End-to-end smoke test for agent-standalone: three node processes against a
-# fake Messages API, fronted by the agent-gateway (the public HTTP edge, joined
-# as a cluster client). One prompt over HTTP, a records read, then a node kill and
-# a same-turn resume: driven entirely through the gateway, which routes around
-# the dead node. Run from the workspace root.
+# Smoke test: three agent-standalone nodes against a fake Messages API, behind
+# agent-gateway. One prompt, a records read, then a node kill and a resume of
+# the same turn, all through the gateway. Expects both binaries built.
 set -u
 cd "$(dirname "$0")/.."
 
@@ -39,10 +37,8 @@ PIDS+=($!)
 export ANTHROPIC_API_KEY=sk-smoke
 NODE_PIDS=()
 for i in 1 2 3; do
-  # --sandbox durable keeps the script dependency-free (no docker/KVM): the
-  # canned fake API above never returns a tool call, so the sandbox is opened
-  # but never invoked; the entity-backed Workspace tier is all this smoke run
-  # needs. --client admits the gateway (id $GATEWAY_ID) as a non-voting member.
+  # `durable` needs neither docker nor KVM, and the fake API never returns a
+  # tool call anyway.
   "$BIN" node --id "$i" --data "$DATA/data" --api-url http://127.0.0.1:7600 \
     --sandbox durable --client "$GATEWAY_ID=127.0.0.1" \
     > "$DATA/node$i.log" 2>&1 &
@@ -50,8 +46,7 @@ for i in 1 2 3; do
   PIDS+=($!)
 done
 
-# The gateway joins as client id $GATEWAY_ID and serves HTTP on 8080. No
-# --auth-tokens, so the bearer token IS the tenant (loopback insecure mode).
+# No --auth-tokens: on loopback the bearer token is taken as the tenant.
 "$GATEWAY_BIN" --bind 127.0.0.1:8080 --node-id "$GATEWAY_ID" --nodes 3 \
   > "$DATA/gateway.log" 2>&1 &
 PIDS+=($!)
@@ -103,8 +98,8 @@ def post(path, body, timeout=70):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
 
-# The same turn id through the gateway: dedups to the recorded outcome (or
-# re-attaches), once placement routes around the dead node.
+# The same turn id answers with the recorded outcome, or re-attaches, once
+# placement routes around the dead node.
 prompt = {"turn": "t-1", "content": "hello", "within_secs": 60}
 deadline = time.time() + 60
 while True:
@@ -120,7 +115,7 @@ while True:
         sys.exit("resume did not complete within 60s")
     time.sleep(2)
 
-# And a brand-new turn lands on the degraded cluster too.
+# A new turn runs on the degraded cluster too.
 out = post("/v1/assistant/demo/prompt",
            {"turn": "t-2", "content": "again", "within_secs": 60})["outcome"]
 assert "Ok" in out, out

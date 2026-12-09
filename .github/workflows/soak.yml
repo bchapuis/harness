@@ -1,28 +1,17 @@
 name: Soak
 
-# Discovery, not regression (spec §18.6). ci.yml replays the pinned corpus from
-# seed 0; this job sweeps seeds nobody has run before, in bulk, looking for the
-# corner cases the corpus does not contain yet.
-#
-# Every run picks a fresh SWARM_SEED_BASE, so successive soaks explore disjoint
-# stretches of the seed space instead of re-running the same ground. A failure
-# names its (base, seed) pair, and because the simulation is deterministic
-# (spec §18.1) that pair replays exactly:
+# Fresh seeds, in bulk. ci.yml replays the same seeds every time; each soak
+# takes a new SWARM_SEED_BASE and sweeps seeds nobody has run. A failure names
+# its (base, seed) pair, which replays exactly:
 #
 #     SWARM_SEED_BASE=<base> SWARM_SEEDS=<n> cargo test -p <crate> --test <name>
 #
-# Once reproduced, the seed is committed to the corpus in ci.yml as a fixed-seed
-# regression case; the ratchet of docs/simulation-testing.md. Because this job
-# sets SWARM_CONTINUE, a sweep reports *every* seed it failed at rather than
-# stopping at the first, and prints them as corpus.txt lines ready to paste, so
-# one soak yields a batch of regressions instead of one.
+# With SWARM_CONTINUE set, a sweep reports every failing seed as a corpus.txt
+# line (docs/simulation-testing.md).
 #
-# Seed counts are set per crate rather than once for the workspace, because
-# per-seed cost spans about four orders of magnitude across these workloads: a
-# count that keeps actor-simulation busy for an hour would keep machine going
-# for a year. Wall-time budgeting lives here rather than in the sweep helper,
-# under a seed, reading the host clock would make the seeds that ran depend on
-# the machine that ran them, which spec §18.1 exists to deny.
+# Seed counts are per crate, because a seed's cost spans four orders of
+# magnitude across the workloads. The budget is set here in seeds, never by a
+# clock in the sweep: which seeds ran must not depend on the machine.
 
 on:
   schedule:
@@ -42,21 +31,17 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # Discovery wants every failing seed, not the first. ci.yml leaves this unset
-  # and keeps stopping at the first failure, where a fast red is the point.
+  # Report every failing seed, not only the first.
   SWARM_CONTINUE: "1"
 
 jobs:
   soak:
     name: swarm soak (fresh seeds)
     runs-on: ubuntu-latest
-    # A soak is bounded by its own budget; this is the backstop, not the plan.
+    # A backstop: the seed counts are the budget.
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
-
-      # Toolchain and components come from `rust-toolchain.toml`, so a soak runs
-      # the same rustc as CI and as a developer's checkout.
 
       - name: Cache cargo registry and build
         uses: Swatinem/rust-cache@v2
@@ -65,13 +50,11 @@ jobs:
         id: seeds
         run: |
           BASE="${{ inputs.base }}"
-          # github.run_id is unique and monotonic per repository, so scaling it
-          # gives every soak a stretch of seed space no earlier soak has taken.
+          # The run id is unique, so each soak takes its own stretch of seeds.
           [ -n "$BASE" ] || BASE=$(( ${{ github.run_id }} % 100000000 * 100000 ))
           SCALE="${{ inputs.scale }}"
           [ -n "$SCALE" ] || SCALE=1
-          # Sized from measured per-seed cost so each step lands in a similar
-          # ballpark of wall time: ~1ms, ~15ms, and ~2-10s per seed respectively.
+          # About 1 ms, 15 ms, and 2 to 10 s per seed respectively.
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "sim=$(( 200000 * SCALE ))" >> "$GITHUB_OUTPUT"
           echo "store=$(( 2000 * SCALE ))" >> "$GITHUB_OUTPUT"
@@ -81,10 +64,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets
 
-      # Seed counts are per crate, sized from measured per-seed cost so each
-      # step lands in the same ballpark of wall time. --no-fail-fast so one
-      # failing workload does not hide the others: a soak wants every seed it
-      # can reach, not the first stop.
+      # --no-fail-fast: one failing workload does not hide the others.
       - name: Soak actor-simulation (cheap seeds, sweep wide)
         if: ${{ !cancelled() }}
         env:
@@ -97,11 +77,8 @@ jobs:
         env:
           SWARM_SEED_BASE: ${{ steps.seeds.outputs.base }}
           SWARM_SEEDS: ${{ steps.seeds.outputs.store }}
-        # `--features sql` because entity's SQL facet (spec §7.14) is off by
-        # default, and its suites (`sql.rs` and `sql_swarm.rs`, 11 tests
-        # including two cluster sweeps) are `#![cfg(feature = "sql")]`. Without
-        # the flag they compile to zero tests, so the facet was soaked by nobody
-        # and had rotted into a build error before anyone noticed.
+        # The SQL facet is off by default, and its suites compile to nothing
+        # without the feature.
         run: cargo test -p entity --features sql -p tenancy --no-fail-fast
 
       - name: Soak agent and machine (expensive seeds)

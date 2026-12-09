@@ -1,27 +1,12 @@
-# The toolchain every checkout builds and tests with.
+# The development toolchain, pinned because the `trybuild` snapshots
+# (`actor-core/tests/compile_fail/`, `entity/tests/compile_fail/`) hold rustc's
+# stderr byte for byte, and rustc rewords its diagnostics between releases.
 #
-# Pinned rather than floating because two of this tree's conformance tests
-# compare against rustc's own output, and rustc rewords its diagnostics between
-# releases. `trybuild` snapshots (`actor-core/tests/compile_fail/`,
-# `entity/tests/compile_fail/`) are the whole stderr, byte for byte: they are how
-# invariant #20 and E10 ("an invalid send does not compile") are verified at
-# all, since no runtime test can express a property about type-checking.
-#
-# Floating on `stable` made those snapshots fail for whoever's rustc differed
-# from whoever blessed them last, which reads as a broken build and is not one.
-# It had already cost one bless (`Bless the unhandled-ask compile-fail snapshot
-# under rustc 1.97`) and a note in the docs telling people to ignore the red.
-# Pinning removes the divergence instead of documenting it.
-#
-# To move the toolchain: bump `channel` here, run
+# To move it: bump `channel`, run
 # `TRYBUILD=overwrite cargo test -p actor-core -p entity --test conformance_compile_fail --test compile_fail`,
-# and commit the re-blessed snapshots in the same change. Doing it in one commit
-# is what keeps the snapshots meaningful: they only prove anything while they
-# match the compiler that produced them.
+# and commit the snapshots in the same change.
 #
-# This is the *development* toolchain, not the MSRV. That stays
-# `workspace.package.rust-version` in Cargo.toml, and is a separate promise about
-# what downstream can build with.
+# The MSRV is separate: `workspace.package.rust-version` in Cargo.toml.
 [toolchain]
 channel = "1.97.1"
 components = ["clippy", "rustfmt"]

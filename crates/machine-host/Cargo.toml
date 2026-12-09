@@ -1,6 +1,6 @@
 [package]
 name = "machine-host"
-description = "The host side of a machine: the Firecracker microVM and OCI container mechanisms behind one seam (sandbox spec §3.4, §3.5; machine spec §2.1)."
+description = "The host side of a machine: the Firecracker microVM and OCI container mechanisms behind one seam (machine spec §3.2; sandbox spec §5.4)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,9 +12,8 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# The workspace tar codec (`ws_sync`): the capped, capability-confined
-# pack/unpack shared by the sandbox's per-call sync and the machine's
-# workspace facet. Off by default to keep the core crate two-dependency.
+# The workspace tar codec (`ws_sync`), shared by the sandbox's per-call sync
+# and the machine's workspace. Off by default: it brings two dependencies.
 ws = ["dep:tar", "dep:cap-std"]
 
 [dependencies]

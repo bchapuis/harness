@@ -1,6 +1,6 @@
 [package]
 name = "actor-cluster"
-description = "Cluster runtime: transport boundary and the networked ActorSystem (spec §7–§13)."
+description = "Cluster runtime: transport boundary and the networked ActorSystem (cluster spec)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,206 +1,107 @@
 [workspace]
 resolver = "3"
-# The trailing slash restricts the glob to directories. Without it, any stray file
-# under `crates/` (an editor artifact, a tool's scratch output) is treated as a
-# member and fails the whole build with a confusing "failed to read Cargo.toml".
+# The trailing slash keeps a stray file under `crates/` from being read as a
+# member.
 members = ["crates/*/"]
 
-# Shared metadata inherited by member crates via `field.workspace = true`.
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["bchapuis <bchapuis@gmail.com>"]
 repository = "https://github.com/bchapuis/harness"
-# edition 2024 needs 1.85, but the tree uses let-chains (stable in 1.88).
+# The tree uses let-chains, stable in 1.88.
 rust-version = "1.88"
 
-# Centralized dependency versions. Member crates opt in with
-# `some-dep.workspace = true`, keeping versions consistent across the workspace.
+# One version of each dependency for the whole workspace. docs/architecture.md
+# maps the crates and the edges between them.
 [workspace.dependencies]
-# Internal crates (Appendix B layout of the distributed actor spec).
 actor-core = { path = "crates/actor-core", version = "0.1.0" }
 actor-serialization = { path = "crates/actor-serialization", version = "0.1.0" }
 actor-cluster = { path = "crates/actor-cluster", version = "0.1.0" }
 actor-simulation = { path = "crates/actor-simulation", version = "0.1.0" }
 actor-runtime = { path = "crates/actor-runtime", version = "0.1.0" }
-
-# Reads `docs/` mechanically, for tests only: resolves the section citations the
-# specs make of each other, checks the identifiers they name against the tree,
-# parses each spec's invariant catalogue so the owning crate's drift test can hold
-# it equal to the Rust copy, and resolves the invariant ranges the specs cite of
-# each other against those catalogues. Depends on nothing, so any crate may take it
-# as a dev-dependency without acquiring a layer.
+# Test-only: holds `docs/` to the tree. Depends on nothing.
 spec = { path = "crates/spec", version = "0.1.0" }
-
-# The format-stamp vocabulary (compatibility spec §3): a named format at one
-# version, the stamp that carries it, and the named refusal of anything else.
-# Depends on nothing at all, so it can sit below `wal`, which is itself below its
-# callers.
+# Depends on nothing, so it can sit below `wal`.
 compat = { path = "crates/compat", version = "0.1.0" }
-
-# A generic, framed, checksummed write-ahead log: the shared substrate behind the
-# file-backed Raft WAL and entity store.
 wal = { path = "crates/wal", version = "0.1.0" }
-
-# The `wal` crate's frame digest. A log verifies every frame in the file on open, so
-# the digest's throughput is the floor on a node's recovery latency; the byte-at-a-time
-# FNV-1a this replaced ran at ~0.6 GB/s, a serial multiply chain. XXH3 is also the
-# stronger check of the two: 64 bits of avalanche against a torn write.
-xxhash-rust = { version = "0.8", features = ["xxh3"] }
-
-# The hand-rolled HTTP/1.1 client substrate shared by the deployment binaries
-# (the TUI's gateway client, the standalone node's model-seam socket): origins,
-# TCP/TLS connect, request framing, and an incremental response reader serving
-# both unary read-to-EOF calls and live chunked streams.
 agent-http = { path = "crates/agent-http", version = "0.1.0" }
-
-# Entity: durable objects ("entities") built on the actor framework (entity spec).
 entity = { path = "crates/entity", version = "0.1.0" }
-
-# Workflow: the autonomous entity (workflow spec); the desired set as a pure
-# function of committed state, intent before effect, orphan resolution, and
-# quiescence, with no model, tool, or prompt in it. The agent runtime is one
-# policy over this mechanism and now sits on it: `agent` implements `Workflow`
-# and keeps the agentic half.
 workflow = { path = "crates/workflow", version = "0.1.0" }
-
-# Tenancy: an ownership-index entity layered on entity, so principals own and
-# enumerate their entities without entity itself becoming tenant-aware.
 tenancy = { path = "crates/tenancy", version = "0.1.0" }
-
-# The host side of a machine (machine spec §2.1, sandbox spec §3.4, §3.5): the
-# Firecracker microVM and OCI container mechanisms behind one seam, plus the
-# vsock transport and workspace tar codec they share. Held by agent-sandbox's
-# native and firecracker tiers and by machine-entity's runtime binding.
 machine-host = { path = "crates/machine-host", version = "0.1.0" }
-
-# Persistent machines: a durable lightweight VM as an entity (machine spec).
 machine-entity = { path = "crates/machine-entity", version = "0.1.0" }
-
-# The machine guest-agent channel protocol (machine spec §5.1): one definition
-# of the channel kinds, frame grammar, and caps, consumed by machine-entity,
-# machine-frontdoor, and guest/machine-agent (as a path dependency).
+# Also a path dependency of guest/machine-agent.
 machine-proto = { path = "crates/machine-proto", version = "0.1.0" }
-
-# The machine's SSH front door (machine spec §5.1): terminates SSH against the
-# journaled key set and bridges channels to the guest over vsock.
 machine-frontdoor = { path = "crates/machine-frontdoor", version = "0.1.0" }
-
-# The agent runtime (Appendix B layout of the agent runtime spec).
 agent = { path = "crates/agent", version = "0.1.0" }
 agent-anthropic = { path = "crates/agent-anthropic", version = "0.1.0" }
 agent-sandbox = { path = "crates/agent-sandbox", version = "0.1.0" }
 
-# Third-party. The runtime seam (Clock/Entropy/Spawner) and mailbox are built
-# on these; our own crates remain `unsafe`-free.
+# `wal`'s frame digest. A log verifies every frame on open, so the digest's
+# throughput bounds a node's recovery time.
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 serde = { version = "1", features = ["derive"] }
-# Tells a codec that a payload field is bytes rather than a sequence that happens to
-# hold them, which is the difference between a length and a memcpy and serde's
-# element-at-a-time loop: ~160x on encode and ~670x on decode for a mebibyte under
-# postcard.
+# Marks a payload as bytes, which a codec then copies whole where it would
+# otherwise visit each element.
 serde_bytes = "0.11"
 serde_json = "1"
-# Compact, serde-based binary format for the durable WAL/op-log record payloads
-# (the file-backed Raft WAL and entity store): varint-framed, no field names, so a
-# entity's opaque record bytes stay byte-for-byte instead of bloating to a JSON
-# number array. The framing/checksum around each record is still our own.
+# The binary format of the durable records. The framing and the checksum around
+# each record are `wal`'s.
 postcard = { version = "1", features = ["use-std"] }
 futures = "0.3"
 async-channel = "2"
-# Content-addressed blob ids (entity spec §7.10): BLAKE3 hashes faster than
-# SHA-256 (SIMD), which matters because every `get` re-hashes to verify, and is
-# internally a Merkle tree whose root is the id, the structure range-verified streaming will reuse.
+# Content-addressed blob ids (storage §9). Every read hashes again to verify.
 blake3 = "1"
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled", "hooks"] }
 rand = "0.8"
 rand_chacha = "0.3"
 
-# The tokio-backed deployment layer: actor-runtime's production seam, the
-# gateway, standalone, the tui, the sandbox tiers, and the machine's runtime
-# binding. Kept out of the runtime-agnostic core/cluster crates.
+# The deployment layer only. The core and cluster crates take no runtime.
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "sync"] }
-# Mutual-TLS TCP transport (`actor-runtime`), plus the TLS client side of
-# `agent-standalone`'s HttpPost seam and `agent-tui`'s gateway connection.
-#
-# `ring` rather than the default aws-lc-rs backend, here and on russh below:
-# aws-lc-sys was the single largest compile unit in the workspace (a 76 s
-# build script compiling aws-lc's C), and ring serves the same suites for the
-# in-tree mTLS and client connections. What the swap gives up is aws-lc's
-# `prefer-post-quantum` default (ring has no ML-KEM, so key exchange stays
-# classical X25519) and FIPS availability, neither of which this tree uses.
-# rcgen already defaults to ring, so the backends agree.
+# `ring`, here and on russh, not the default aws-lc-rs, whose C build was the
+# slowest compile unit in the workspace. This gives up post-quantum key exchange
+# and FIPS, neither of which the tree uses. rcgen defaults to ring too.
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rcgen = "0.13"
-# The HTTP/SSE gateway (`agent-gateway`) only: the public multi-tenant edge.
 axum = "0.8"
-# Byte buffers for russh's channel data (`machine-frontdoor`).
 bytes = "1"
-# The machine front door (`machine-frontdoor`) only: a pure-Rust SSH server, so
-# the front door terminates SSH in-process against journaled keys and presents
-# each machine's own host key (machine spec §5.1). `ring` for the same reason
-# as rustls above; `flate2` and `rsa` are the rest of russh's default set.
 russh = { version = "0.62", default-features = false, features = ["ring", "flate2", "rsa"] }
-# The terminal client (`agent-tui`) only: a full-screen ratatui frontend over
-# crossterm.
 ratatui = "0.29"
 crossterm = "0.28"
-# Trust anchors for the outbound rustls connections (`agent-standalone`'s
-# HttpPost seam to the Anthropic API, `agent-tui`'s gateway connection).
 webpki-roots = "1"
 
-# The capability-handle filesystem of sandbox spec §3.1, held by
-# `agent-sandbox`, `machine-entity`, and `machine-host`'s workspace codec.
 cap-std = "3"
-# Compute engine of sandbox spec §3.2 (`agent-sandbox` only): the
-# reference realization's product choice (sandbox spec §3.5).
 wasmtime = { version = "33", default-features = false, features = ["runtime", "cranelift"] }
-# The tar stream that carries a workspace over vsock (`machine-host`'s ws codec,
-# feature `ws`; mirrored by the guest agents, which pin the same major).
+# The guest agents pin the same major: both ends exchange one tar stream.
 tar = "0.4"
-# Native tier (`agent-sandbox`, feature `native`) only: uid/gid without
-# `unsafe` in our own crates (rustix is already in the graph via cap-std).
+# uid and gid without `unsafe` in this tree.
 rustix = { version = "1", features = ["process"] }
 
-# Dev-only: request assembly for the gateway's in-process axum tests.
+# Dev-only.
 tower = "0.5"
-# Dev-only: compile-fail tests asserting invalid `ask`/`tell` is rejected at
-# compile time (spec §18.5 #20, §18.6).
 trybuild = "1"
-# Dev-only: scratch directories for the file-based Raft storage tests.
 tempfile = "3"
-# Dev-only: compile WebAssembly text fixtures for the compute-tier tests.
 wat = "1"
-# Dev-only: the benchmark harness. Rust's own `#[bench]` is nightly-gated and
-# `rust-toolchain.toml` pins stable, so a `harness = false` target driven by the
-# stable `cargo bench` is the only option that keeps the trybuild snapshots
-# meaningful. Divan over criterion for `AllocProfiler`: the costs this tree needs
-# to watch are allocation *counts* per message and per append, which it reports
-# beside the timings instead of leaving them to be inferred from wall-clock.
-# It also reads the clock inside the dependency, so `clippy.toml`'s ban on
-# `Instant::now` needs no hole punched in it for benchmarks.
+# Rust's own `#[bench]` needs nightly, and the toolchain is pinned to stable.
+# Divan reports allocation counts beside the timings, and reads the clock
+# itself, so `clippy.toml`'s ban on `Instant::now` needs no exception.
 divan = "0.1"
 
-# Full DWARF for every artifact is the dominant cost in both link time and disk:
-# the workspace's ~80 integration-test binaries each carry it, and cargo keeps
-# every stale variant until `cargo clean`. Line tables keep backtraces
-# (file/line, symbol names) and drop the variable/type debuginfo a debugger
-# needs: raise this to `true` on the crate you are stepping through.
+# Line tables keep backtraces. Full debug info dominated link time and disk:
+# set `true` on the crate you are stepping through.
 [profile.dev]
 debug = "line-tables-only"
 
-# The workspace shipped without a release profile, so release builds, and the
-# benchmarks that inherit from it, ran at cargo's defaults: sixteen codegen
-# units and no cross-unit inlining. The hot paths here are small functions called
-# across crate boundaries (`checksum`, `Mailbox::enqueue`, the codec's entry
-# points), which is exactly what those defaults leave on the table.
+# The hot paths are small functions called across crates, which cargo's default
+# sixteen codegen units do not inline.
 [profile.release]
 lto = "thin"
 codegen-units = 1
 
-# Benchmarks measure the release configuration, so they must be built with it.
-# The line tables are what let a sampling profiler symbolize a run.
+# The line tables let a sampling profiler symbolize a run.
 [profile.bench]
 inherits = "release"
 debug = "line-tables-only"
@@ -211,10 +112,9 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 
-# Rustdoc is a checked artifact: CI builds it with private items and warnings
-# denied. A link that resolves to nothing is an error in every build. A link
-# from a public item to a private one is allowed, because the mechanism docs
-# live in private modules and the private-items build is the one CI checks.
+# CI builds the docs with private items and warnings denied. A link from a
+# public item to a private one is allowed, because the mechanism docs live in
+# private modules.
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "allow"

@@ -1,18 +1,12 @@
-# Determinism guard-rail (spec §18.1 #3): the runtime-agnostic crates
-# (actor-core, actor-cluster, actor-simulation) must take time, randomness, and
-# task spawning only from the Clock / Entropy / Spawner seam (§4.6), never from
-# the host directly, so a simulation build is byte-reproducible from one seed.
-#
-# These lints forbid the host APIs that would silently break that. The single
-# crate allowed to touch the host is `actor-runtime` (the production seam), which
-# opts out wholesale with a crate-level `#![allow(clippy::disallowed_methods)]`;
-# that allow is the explicit, greppable determinism boundary.
+# The determinism profile (actor §11.2): the runtime-agnostic crates take time,
+# randomness, and tasks only from `Clock`, `Entropy`, and `Spawner`, so a
+# simulation replays from its seed. `actor-runtime`, the production seam, opts
+# out with a crate-level `#![allow(clippy::disallowed_methods)]`.
 disallowed-methods = [
-    { path = "std::time::Instant::now", reason = "§18.1: read time via Clock::now, not the wall clock" },
-    { path = "std::time::SystemTime::now", reason = "§18.1: read time via Clock::now, not the wall clock" },
-    { path = "std::thread::spawn", reason = "§18.1: spawn via Spawner::launch, not OS threads" },
-    # allow-invalid: the path only resolves in crates that depend on rand; the
-    # ban must still hold there without warning everywhere else.
-    { path = "rand::thread_rng", reason = "§18.1: randomness must come from the seeded Entropy, not a thread RNG", allow-invalid = true },
-    { path = "rand::random", reason = "§18.1: randomness must come from the seeded Entropy" },
+    { path = "std::time::Instant::now", reason = "actor §11.2: read time via Clock::now, not the wall clock" },
+    { path = "std::time::SystemTime::now", reason = "actor §11.2: read time via Clock::now, not the wall clock" },
+    { path = "std::thread::spawn", reason = "actor §11.2: spawn via Spawner::launch, not OS threads" },
+    # allow-invalid: the path resolves only in crates that depend on rand.
+    { path = "rand::thread_rng", reason = "actor §11.2: randomness must come from the seeded Entropy, not a thread RNG", allow-invalid = true },
+    { path = "rand::random", reason = "actor §11.2: randomness must come from the seeded Entropy" },
 ]
