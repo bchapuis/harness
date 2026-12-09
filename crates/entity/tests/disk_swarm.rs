@@ -1,23 +1,7 @@
-//! The disk facet under the cluster fault swarm (spec facets §5.4, entity §10; V&V
-//! checklist #4, #5, #7).
-//!
-//! `tests/disk_local.rs` proves the facet's contract on the `Local` tier; this
-//! file hosts a disk-only entity on the leader-based clustered system and sweeps
-//! it across seeds while the nemesis injects partitions, crashes, heals, loss,
-//! duplication, and delay (docs/simulation-testing.md). What that uniquely exercises:
-//!
-//! - **Failover rematerialization.** A leader crash moves the activation to
-//!   another node, whose image is rebuilt from the composite-snapshot manifest
-//!   (blob blocks, E17) plus the committed capture records: [`Facet::fold`]'s
-//!   pending queue drained by [`Facet::rehydrate`]'s blob fetches, the one path
-//!   the `Local` tier's always-snapshotting hibernation cannot reach.
-//! - **Checkpoints under faults.** `snapshot_every` forces the index-manifest
-//!   contribution while the transport drops and duplicates records.
-//! - **Seed-reproducibility (#7).** The same seed replays to a byte-identical
-//!   event stream even though every run materializes real image files.
-//!
-//! Fault *coverage* (#8) for this cluster configuration is already asserted by
-//! `tests/entity_swarm.rs` over the same transport; it is not repeated here.
+//! The disk facet under the cluster fault swarm (spec facets §5.4, entity §10;
+//! V&V checklist #4, #5, #7, #8): failover rebuilds the image from the
+//! composite-snapshot manifest (blob blocks, E17) plus the committed capture
+//! records, and checkpoints run while records drop and duplicate.
 
 mod support;
 
@@ -56,18 +40,22 @@ use entity::facet::DiskCaptureStats;
 use entity::facet::DiskError;
 use entity::testing::ActivationSingletonPerNode;
 use entity::testing::CommitMonotonic;
+use tempfile::TempDir;
 
 use serde::Deserialize;
 use serde::Serialize;
 use support::Exercised;
 
-/// 1 MiB: the facet's fixed block size (spec facets §5.4).
+/// The facet's fixed block size (spec facets §5.4).
 const BLOCK: u64 = 1 << 20;
-/// The base image: two blocks, the second partial.
+/// Two blocks, the second partial.
 const IMAGE_BYTES: u64 = BLOCK + BLOCK / 2;
+const NODES: usize = 3;
+const RESIDENT: Duration = Duration::from_secs(60);
+const IDLE_AFTER: Duration = Duration::from_millis(200);
+const IDLE_FOR: Duration = Duration::from_millis(500);
 
-// --- An entity whose durable state is entirely its raw image ---------------------
-
+/// An entity whose durable state is entirely its raw image.
 #[derive(Default)]
 struct DiskBox;
 
@@ -88,15 +76,13 @@ impl Entity for DiskBox {
     }
 }
 
-/// Provision on first touch, then write a deterministic stamp into the live
-/// image and run the capture command (facets §5.4): one command, one manifest
-/// record, committing through the quorum path (E19).
+/// Write a stamp into the live image and capture it: one manifest record
+/// through the quorum path (facets §5.4, E19). A fresh entity imports `base`
+/// instead, since the import stages this command's one manifest.
 #[derive(Clone, Serialize, Deserialize)]
 struct Stamp {
-    /// Where the stamp lands, `0..IMAGE_BYTES - 8`.
     offset: u64,
     value: u64,
-    /// The shared base image every node can read (the workload writes it once).
     base: String,
 }
 impl Message for Stamp {
@@ -113,9 +99,6 @@ impl EntityHandler<Stamp> for DiskBox {
         use std::io::Seek;
         use std::io::Write;
         let disk = ctx.disk();
-        // Provision lazily (the machine's first-activation import, facets §5.4): the
-        // import stages this command's one manifest, so the stamp itself waits
-        // for the next command on a fresh entity.
         if disk.image_bytes().expect("size") == 0 {
             return (vec![], disk.import(std::path::Path::new(&msg.base)).await);
         }
@@ -132,7 +115,7 @@ impl EntityHandler<Stamp> for DiskBox {
     }
 }
 
-/// Read eight bytes at `offset` from the live image: a pure read (§7).
+/// Eight bytes at `offset` from the live image: a pure read (§7).
 #[derive(Clone, Serialize, Deserialize)]
 struct ReadStamp {
     offset: u64,
@@ -163,54 +146,39 @@ impl EntityHandler<ReadStamp> for DiskBox {
     }
 }
 
-// --- Entity-specific continuous safety checkers (as in sql_swarm.rs) -------------
-
-// --- The workload ---------------------------------------------------------------
-
-/// Stamp-and-read disk traffic against a handful of entities under the nemesis,
-/// driven through the public `EntityRef` API only (docs/simulation-testing.md). A faulted call
-/// is recorded as nothing and the client moves on.
-///
-/// One scratch directory serves every run and every simulated node (the facet
-/// keys materializations by node and entity, and restore discards stale files:
-/// they are a cache, never truth, §1). The shared base image lives beside them.
+/// Stamp-and-read traffic on a few disks. One scratch directory serves every
+/// run and node, with the shared base image beside the materializations:
+/// restore discards stale files (a cache, never truth, §1).
 struct DiskBoxSwarm {
-    nodes: usize,
     clients: usize,
     ops: u64,
-    dir: PathBuf,
-    /// Idle past `idle_after` between operations, so activations hibernate and
-    /// the image is rematerialized mid-run.
+    dir: TempDir,
+    /// Idle past `idle_after` so the image is rematerialized mid-run.
     hibernating: bool,
-    /// Let the nemesis kill and re-launch node processes, not just isolate them.
+    /// Let the nemesis kill and re-launch node processes.
     restarting: bool,
-    /// What the sweep actually exercised, accumulated across its seeds.
     exercised: Exercised,
 }
 
 impl DiskBoxSwarm {
-    /// Activations resident for the whole run; the nemesis only isolates nodes.
-    fn new(nodes: usize, clients: usize, ops: u64, dir: PathBuf) -> DiskBoxSwarm {
+    fn new(clients: usize, ops: u64) -> DiskBoxSwarm {
         DiskBoxSwarm {
-            nodes,
             clients,
             ops,
-            dir,
+            dir: tempfile::tempdir().expect("tempdir"),
             hibernating: false,
             restarting: false,
             exercised: Exercised::default(),
         }
     }
 
-    /// Short activation lifetime, clients that idle past it, and a nemesis that
-    /// kills processes, so a read has to come from an image the next activation
-    /// rebuilt: checkpoint manifest, blocks re-fetched and verified by content
-    /// (E17), capture manifests folded and applied on top.
-    fn hibernating(nodes: usize, clients: usize, ops: u64, dir: PathBuf) -> DiskBoxSwarm {
+    /// A read must come from an image a later activation rebuilt: checkpoint
+    /// blocks re-fetched and verified by content (E17), captures applied on top.
+    fn hibernating(clients: usize, ops: u64) -> DiskBoxSwarm {
         DiskBoxSwarm {
             hibernating: true,
             restarting: true,
-            ..DiskBoxSwarm::new(nodes, clients, ops, dir)
+            ..DiskBoxSwarm::new(clients, ops)
         }
     }
 
@@ -223,31 +191,17 @@ impl DiskBoxSwarm {
             } else {
                 RESIDENT
             },
-            // Checkpoint often: the index-manifest contribution runs under
-            // faults, and failover rematerializes from it plus the later
-            // capture records (fold + rehydrate). Oftener still when
-            // hibernating, so an entity has a checkpoint to come back from
-            // before it first hibernates; otherwise every rehydration replays
-            // from an empty base and the manifest restore path goes untested,
-            // which `Exercised::from_snapshot` refuses to let pass.
+            // Checkpoint before the first hibernation, so restore starts from one.
             snapshot_every: if self.hibernating { 2 } else { 4 },
-            data_dir: Some(self.dir.clone()),
+            data_dir: Some(self.dir.path().to_path_buf()),
             ..EntityConfig::default()
         }
     }
 
     fn base_image(&self) -> PathBuf {
-        self.dir.join("base.img")
+        self.dir.path().join("base.img")
     }
 }
-
-/// Activation lifetime for the resident sweeps: longer than any run.
-const RESIDENT: Duration = Duration::from_secs(60);
-/// Activation lifetime for the hibernating sweep.
-const IDLE_AFTER: Duration = Duration::from_millis(200);
-/// How long a hibernating client idles when it idles: comfortably past
-/// [`IDLE_AFTER`], so the host really does hibernate rather than nearly.
-const IDLE_FOR: Duration = Duration::from_millis(500);
 
 impl ClusterWorkload for DiskBoxSwarm {
     fn name(&self) -> &'static str {
@@ -259,16 +213,14 @@ impl ClusterWorkload for DiskBoxSwarm {
     }
 
     fn node_count(&self) -> usize {
-        self.nodes
+        NODES
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {
-        // The deterministic base image, written once per run (idempotent
-        // content, so reruns and concurrent seeds agree).
         let bytes: Vec<u8> = (0..IMAGE_BYTES).map(|i| (i / 11 % 249) as u8).collect();
         std::fs::write(self.base_image(), bytes).expect("write base image");
     }
@@ -277,11 +229,6 @@ impl ClusterWorkload for DiskBoxSwarm {
         if !self.restarting {
             return None;
         }
-        // A restarted node comes up empty and would otherwise stop hosting
-        // `DiskBox`. The config carries the same scratch root: the facet's
-        // restore discards stale local files (a cache, never truth; §1), so a
-        // fresh process rebuilding over its predecessor's leftover image is
-        // exactly the case worth covering.
         let config = self.config();
         Some(Arc::new(move |node: &SimNode| {
             node.entities::<DiskBox>(config.clone());
@@ -303,15 +250,12 @@ impl ClusterWorkload for DiskBoxSwarm {
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();
-            // Let the control-plane and shard groups elect before traffic.
             clock.sleep(Duration::from_secs(3)).await;
 
             let mut tasks = Vec::new();
             for c in 0..clients {
-                // Under restarts every client goes through node 1's gateway, the
-                // one node the nemesis leaves alone; location transparency (E13)
-                // keeps the coverage, since the call still lands on the shard's
-                // leader.
+                // Under restarts every client uses node 1, the one the nemesis
+                // never restarts; E13 still routes each call to the shard leader.
                 let entities = if restarting {
                     hosts[0].clone()
                 } else {
@@ -322,10 +266,8 @@ impl ClusterWorkload for DiskBoxSwarm {
                 let base = base.clone();
                 tasks.push(async move {
                     for op in 0..ops {
-                        // A small key space so several entities share each shard.
                         let key = format!("box/{}", entropy.next_u64() % 3);
                         let entity = entities.entity(key);
-                        // Stamps land across both blocks, partial tail included.
                         let offset = entropy.next_u64() % (IMAGE_BYTES - 8);
                         if entropy.next_u64().is_multiple_of(2) {
                             let _ = entity
@@ -343,9 +285,6 @@ impl ClusterWorkload for DiskBoxSwarm {
                                 .ask_timeout(ReadStamp { offset }, Duration::from_secs(2))
                                 .await;
                         }
-                        // Idle past the activation lifetime often enough that the
-                        // next call rehydrates: fetch the checkpoint's blocks,
-                        // verify them by content, apply the pending manifests.
                         if hibernating && op % 2 == 1 {
                             clock.sleep(IDLE_FOR).await;
                         }
@@ -371,118 +310,48 @@ impl ClusterWorkload for DiskBoxSwarm {
     }
 }
 
+/// #4: the safety core plus E3/E5 and E6 hold on every seed.
 #[test]
 fn disk_entity_invariants_hold_under_the_cluster_swarm() {
-    // #4: the safety core plus E3/E5 and E6 hold on every seeded run while disk
-    // entities commit capture manifests, checkpoint the block index, and
-    // rematerialize across failover (restore + fold + rehydrate, E17), under
-    // partitions, crashes, loss, duplication, and delay.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = DiskBoxSwarm::new(3, 3, 5, dir.path().to_path_buf());
-    if let Err(failure) = run_cluster_swarm(&workload, slow_seeds(0..16)) {
-        panic!("{failure}");
-    }
+    run_cluster_swarm(&DiskBoxSwarm::new(3, 5), slow_seeds(0..16))
+        .unwrap_or_else(|f| panic!("{f}"));
 }
 
-// --- The same claims across hibernation and process death --------------------
-//
-// The sweep above holds every activation resident, so a read is served from the
-// image the write landed in and the block image is never rebuilt. This one tears
-// it down: the entity hibernates, its image goes, and the next read is served
-// from one the new activation rehydrated block by block out of content-addressed
-// blobs, possibly in a process that did not exist when the write committed. That
-// is the disk facet's whole durability story.
-
-#[test]
-fn disk_entity_invariants_hold_across_hibernation_and_restarts() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = DiskBoxSwarm::hibernating(3, 3, 5, dir.path().to_path_buf());
-    if let Err(failure) = run_cluster_swarm(&workload, slow_seeds(0..16)) {
-        panic!("{failure}");
-    }
-    // No `assert_hibernated` here: see the test below for why this sweep is the
-    // wrong place to state it.
-}
-
+/// The invariants across hibernation and process death, and proof that the
+/// image really was rebuilt from a snapshot.
+///
+/// On `coverage_seeds`, the whole declared range: whether an entity commits
+/// past `snapshot_every`, idles out, and is called again depends on the seed
+/// (seeds 2 and 3 never hibernate), and the seeds that cover are not spread
+/// evenly through the range.
 #[test]
 fn disk_hibernation_actually_deactivates_and_restores_from_a_snapshot() {
-    // The sweep above checks the invariants, and it narrows: at `slow_seeds` a
-    // local run gets one seed of the declared sixteen. That is right for an
-    // invariant, which every seed must satisfy, and wrong for a coverage claim.
-    //
-    // Whether this workload hibernates and returns from a checkpoint is a
-    // property of the *seed range*, not of any one seed. Nothing forces it: the
-    // entity has to commit past `snapshot_every`, then idle out, then be called
-    // again, and the nemesis spends stretches of most seeds unable to reach a
-    // write quorum, so it happens on some seeds and not others; seeds 2 and 3
-    // never hibernate at all. On a narrowed sweep the assertion held only
-    // because seed 0 happened to cover, and any change that shifted the schedule
-    // could turn it red without breaking anything. One did: pipelining the disk
-    // facet's block puts made captures finish sooner, which shortened the run
-    // and left fewer chances to hibernate.
-    //
-    // So state it on a sweep sized by `coverage_seeds`, which never narrows, the
-    // same treatment `restarted` gets in
-    // `entity_swarm.rs::the_nemesis_actually_restarts_a_node` and
-    // `disk_cluster_swarm_actually_fires_each_fault_type` gets below. The whole
-    // declared sixteen, because the seeds that cover are not spread evenly
-    // through it and a half range picked to save time covered none of them.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = DiskBoxSwarm::hibernating(3, 3, 5, dir.path().to_path_buf());
-    if let Err(failure) = run_cluster_swarm(&workload, coverage_seeds(0..16)) {
-        panic!("{failure}");
-    }
+    let workload = DiskBoxSwarm::hibernating(3, 5);
+    run_cluster_swarm(&workload, coverage_seeds(0..16)).unwrap_or_else(|f| panic!("{f}"));
     workload.exercised.assert_hibernated();
 }
 
 #[test]
 fn disk_hibernating_swarm_is_reproducible() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = DiskBoxSwarm::hibernating(3, 2, 4, dir.path().to_path_buf());
-    if let Err(divergence) = replay_cluster_swarm(&workload, slow_seeds(0..8)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&DiskBoxSwarm::hibernating(2, 4), slow_seeds(0..8))
+        .unwrap_or_else(|f| panic!("{f}"));
 }
 
+/// #8, on four seeds because each costs seconds and `coverage_seeds` never
+/// narrows.
 #[test]
 fn disk_cluster_swarm_actually_fires_each_fault_type() {
-    // #8, sized for a workload whose seeds cost seconds apiece: `coverage_seeds`
-    // never narrows, so the declared range *is* the cost. Four seeds is enough
-    // to carry "each fault type fired at least once" (the transport draws its
-    // fault rates per seed and the nemesis runs six rounds within each), and
-    // small enough not to dominate the suite.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = DiskBoxSwarm::new(3, 3, 5, dir.path().to_path_buf());
-    let stats = match run_cluster_swarm_coverage(&workload, coverage_seeds(0..4)) {
-        Ok(stats) => stats,
-        Err(failure) => panic!("{failure}"),
-    };
+    let stats = run_cluster_swarm_coverage(&DiskBoxSwarm::new(3, 5), coverage_seeds(0..4))
+        .unwrap_or_else(|f| panic!("{f}"));
     assert!(
-        stats.dropped > 0,
-        "the sweep never dropped a frame (loss uncovered): {stats:?}"
-    );
-    assert!(
-        stats.duplicated > 0,
-        "the sweep never duplicated a frame: {stats:?}"
-    );
-    assert!(
-        stats.delayed > 0,
-        "the sweep never delayed a frame (reordering uncovered): {stats:?}"
-    );
-    assert!(
-        stats.blocked > 0,
-        "the sweep never blocked a frame (partition/crash uncovered): {stats:?}"
+        stats.dropped > 0 && stats.duplicated > 0 && stats.delayed > 0 && stats.blocked > 0,
+        "the sweep did not fire every fault type: {stats:?}",
     );
 }
 
+/// #7: byte-identical replay with real image files on every node.
 #[test]
 fn disk_cluster_swarm_is_reproducible() {
-    // #7: the same seed replays to a byte-identical event stream (entity events
-    // included) even under cluster nemesis and transport faults, with real
-    // image files materialized on every node.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = DiskBoxSwarm::new(3, 2, 4, dir.path().to_path_buf());
-    if let Err(divergence) = replay_cluster_swarm(&workload, slow_seeds(0..8)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&DiskBoxSwarm::new(2, 4), slow_seeds(0..8))
+        .unwrap_or_else(|f| panic!("{f}"));
 }

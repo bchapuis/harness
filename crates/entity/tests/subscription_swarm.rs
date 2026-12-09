@@ -1,35 +1,18 @@
 //! Record subscriptions under the cluster fault swarm (entity §7.3, §10,
-//! invariant **E16**).
+//! invariant **E16**): the sink's seq-reconciled sequence equals what `load`
+//! returns, checked against the journal at the end of every seed.
 //!
-//! `tests/subscription_faults.rs` scripts the subscription fault cases one at a
-//! time (a leader crash mid-stream, a burst that overflows the sink's buffer).
-//! This file sweeps seeds while the nemesis partitions, freezes, crashes, and
-//! restarts nodes underneath a live subscription, and checks E16 on whatever
-//! history each seed produced.
-//!
-//! E16 is only as strong as the faults behind it, so fault injection must
-//! produce four cases; the workload induces rather than scripts them:
-//!
-//! - **A leader move mid-stream.** The nemesis partitions and crashes; a shard
-//!   whose leader is cut off elects another, and push stops without notice. The
-//!   collector's re-sync timer is what notices.
-//! - **A slow sink whose buffer overflows.** Writers burst without pacing while
-//!   the collector is off doing a journal read, so the bounded sink channel fills
-//!   and the host drops the subscription. Recovery is a re-subscribe plus
-//!   backfill, not a retry of the lost batch.
-//! - **Hibernation and reactivation under a live subscription.** `idle_after` is
-//!   short and writers pause past it, so the entity hibernates with a subscriber
-//!   attached and the next append re-activates it.
-//! - **A timed-out append that commits late.** Every append carries a deadline
-//!   shorter than a faulted quorum round, so some return `Unavailable` and land
-//!   afterwards: delivered or backfilled once, at their slot.
-//!
-//! The claim is the spec's own wording: the sink's seq-reconciled sequence
-//! equals what `load` to the head returns, checked against the journal at the
-//! end of every seed.
+//! The workload induces the four fault cases E16 must survive: a leader move
+//! mid-stream (partitions and restarts), a sink overflow (writers burst while
+//! the collector is away on a journal read), hibernation under a live
+//! subscription (writers idle past `idle_after`), and a timed-out append that
+//! commits late (the append deadline is shorter than a faulted quorum round).
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor_cluster::DowningPolicy;
@@ -54,25 +37,16 @@ use entity::EntityConfig;
 use entity::EntityExt;
 use entity::testing::CommitMonotonic;
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-
 use support::log::Append;
 use support::log::LogEntity;
 use support::log::ReadFrom;
 use support::log::collect_until;
 
-/// Short enough that the pauses below cross it, so the entity deactivates with a
-/// subscriber attached (the module doc's hibernation case).
 const IDLE_AFTER: Duration = Duration::from_millis(200);
-/// A writer's pause between bursts: past [`IDLE_AFTER`] on purpose.
 const IDLE_FOR: Duration = Duration::from_millis(400);
-/// Shorter than a faulted quorum round, so some appends time out and commit
-/// afterwards (the module doc's late-commit case).
 const APPEND_DEADLINE: Duration = Duration::from_millis(600);
-/// How long the collector keeps reconciling after the writers stop. Long enough
-/// for a post-move backfill to run; the run's own settle window covers the rest.
+/// How long the collector keeps reconciling, long enough for a post-move
+/// backfill.
 const DRAIN: Duration = Duration::from_secs(6);
 
 fn config() -> EntityConfig {
@@ -85,19 +59,13 @@ fn config() -> EntityConfig {
     }
 }
 
-/// Writers append to one log entity while a subscriber reconciles it, all under
-/// the nemesis. The subscriber is judged against the journal, never against what
-/// the writers believe they wrote: an append that returned `Unavailable` may or
-/// may not have committed, and only the entity knows which.
+/// Writers append to one log while a subscriber reconciles it. The subscriber
+/// is judged against the journal, never against what the writers believe they
+/// wrote. `compared` and `records` guard against a sweep where every seed
+/// skipped the comparison or compared two empty sequences.
 struct SubscriptionSwarm {
-    nodes: usize,
     writers: usize,
     ops: u64,
-    /// What the sweep actually compared, accumulated across seeds. Two escape
-    /// hatches would otherwise let a green run mean nothing: a seed whose shard
-    /// never became readable returns without comparing, and a seed whose sink
-    /// reconstructed nothing compares two empty slices. A sweep where *every*
-    /// seed took one has asserted E16 against no evidence.
     compared: Arc<AtomicUsize>,
     records: Arc<AtomicUsize>,
 }
@@ -108,16 +76,14 @@ impl ClusterWorkload for SubscriptionSwarm {
     }
 
     fn node_count(&self) -> usize {
-        self.nodes
+        3
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
 
     fn rehost(&self) -> Option<Rehost> {
-        // Process death moves a shard's leader mid-stream, the first case listed
-        // in the module doc; the re-hosted successor keeps the shard serving afterwards.
         Some(Arc::new(|node: &SimNode| {
             node.entities::<LogEntity>(config());
         }))
@@ -140,16 +106,13 @@ impl ClusterWorkload for SubscriptionSwarm {
             let entropy = nodes[0].entropy().clone();
             clock.sleep(Duration::from_secs(3)).await;
 
-            // Everything goes through node 1's gateway: the nemesis may restart
-            // any other node, and a handle for a restarted one points at a system
-            // that has been shut down. Location transparency (E13) keeps the
-            // coverage: calls still land on whichever node leads the shard.
+            // Node 1 is the one the nemesis never restarts; E13 still routes
+            // each call to the shard leader.
             let entities = hosts[0].clone();
             let entity = entities.entity("log/subscribed");
 
-            // The subscriber runs for the whole drive. It stops on a deadline
-            // rather than a record count: under faults, how many records will
-            // ever commit is not knowable up front.
+            // Stop on a deadline: how many records commit under faults is not
+            // knowable up front.
             let deadline = clock.now() + DRAIN;
             let collector = {
                 let node = nodes[0].clone();
@@ -170,18 +133,11 @@ impl ClusterWorkload for SubscriptionSwarm {
                         let entropy = entropy.clone();
                         tasks.push(async move {
                             for op in 0..ops {
-                                // Burst without pacing: several appends land while
-                                // the collector is away on a journal read, which is
-                                // what overflows the bounded sink channel.
                                 let value = (w as i64 + 1) * 1000 + op as i64;
                                 let _ = entity.ask_timeout(Append(value), APPEND_DEADLINE).await;
-                                // Then idle past `idle_after`, so the entity
-                                // hibernates under the live subscription.
                                 if op % 2 == 1 {
                                     clock.sleep(IDLE_FOR).await;
                                 }
-                                // A little seeded jitter so writers interleave
-                                // differently per seed.
                                 if entropy.next_u64().is_multiple_of(3) {
                                     clock.sleep(Duration::from_millis(50)).await;
                                 }
@@ -194,9 +150,6 @@ impl ClusterWorkload for SubscriptionSwarm {
 
             let (reconstructed, ()) = futures::future::join(collector, writes).await;
 
-            // E16: what the sink reconstructed equals what `load` to the head
-            // returns. Read the journal until it answers: a read that fails
-            // mid-election says nothing about the subscription.
             let mut journal = None;
             for _ in 0..40 {
                 match entity
@@ -210,10 +163,9 @@ impl ClusterWorkload for SubscriptionSwarm {
                     Err(_) => clock.sleep(Duration::from_millis(250)).await,
                 }
             }
+            // A shard that never became readable is a liveness observation, not
+            // an E16 counterexample.
             let Some(journal) = journal else {
-                // The shard never became readable again in the window: a liveness
-                // observation about the cluster, not an E16 counterexample, and
-                // the safety core is still checked over the run.
                 return;
             };
             compared.fetch_add(1, Ordering::Relaxed);
@@ -228,10 +180,8 @@ impl ClusterWorkload for SubscriptionSwarm {
                  E16 gets a say",
             );
 
-            // The sink may legitimately trail the head: it stopped on a deadline
-            // while writes were still landing. What it did reconstruct must be an
-            // exact prefix: every record it produced is the committed record at
-            // that slot, in order, with no gap or duplicate (§7.3, E16).
+            // The sink stopped on a deadline, so it may trail the head, but what
+            // it reconstructed must be an exact prefix (§7.3, E16).
             assert!(
                 reconstructed.len() <= committed.len(),
                 "the sink reconstructed {} records but only {} ever committed: \
@@ -259,9 +209,8 @@ impl ClusterWorkload for SubscriptionSwarm {
 }
 
 impl SubscriptionSwarm {
-    fn new(nodes: usize, writers: usize, ops: u64) -> SubscriptionSwarm {
+    fn new(writers: usize, ops: u64) -> SubscriptionSwarm {
         SubscriptionSwarm {
-            nodes,
             writers,
             ops,
             compared: Arc::new(AtomicUsize::new(0)),
@@ -272,10 +221,8 @@ impl SubscriptionSwarm {
 
 #[test]
 fn a_subscription_reconstructs_the_committed_prefix_under_the_swarm() {
-    let workload = SubscriptionSwarm::new(3, 2, 6);
-    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..24)) {
-        panic!("{failure}");
-    }
+    let workload = SubscriptionSwarm::new(2, 6);
+    run_cluster_swarm(&workload, sweep_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
     assert!(
         workload.compared.load(Ordering::Relaxed) > 0,
         "no seed ever got a readable journal to compare against: E16 was \
@@ -290,36 +237,18 @@ fn a_subscription_reconstructs_the_committed_prefix_under_the_swarm() {
 
 #[test]
 fn the_subscription_swarm_is_reproducible() {
-    // Delivery, backfill, re-subscription, and the hibernation underneath them
-    // all ride the Clock/Entropy/Spawner seams, so a seed replays byte-identically.
-    let workload = SubscriptionSwarm::new(3, 2, 4);
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..12)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&SubscriptionSwarm::new(2, 4), sweep_seeds(0..12))
+        .unwrap_or_else(|f| panic!("{f}"));
 }
 
+/// #8, duplication included: a re-delivered batch is the case seq
+/// reconciliation exists for.
 #[test]
 fn the_subscription_swarm_actually_fires_each_fault_type() {
-    let workload = SubscriptionSwarm::new(3, 2, 6);
-    let stats = match run_cluster_swarm_coverage(&workload, coverage_seeds(0..16)) {
-        Ok(stats) => stats,
-        Err(failure) => panic!("{failure}"),
-    };
+    let stats = run_cluster_swarm_coverage(&SubscriptionSwarm::new(2, 6), coverage_seeds(0..16))
+        .unwrap_or_else(|f| panic!("{f}"));
     assert!(
-        stats.dropped > 0,
-        "the sweep never dropped a frame (loss uncovered): {stats:?}"
-    );
-    assert!(
-        stats.duplicated > 0,
-        "the sweep never duplicated a frame: a re-delivered batch is the case \
-         seq reconciliation exists for: {stats:?}"
-    );
-    assert!(
-        stats.delayed > 0,
-        "the sweep never delayed a frame (reordering uncovered): {stats:?}"
-    );
-    assert!(
-        stats.blocked > 0,
-        "the sweep never blocked a frame (partition/crash uncovered): {stats:?}"
+        stats.dropped > 0 && stats.duplicated > 0 && stats.delayed > 0 && stats.blocked > 0,
+        "the sweep did not fire every fault type: {stats:?}",
     );
 }

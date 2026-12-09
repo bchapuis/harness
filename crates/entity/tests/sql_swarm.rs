@@ -1,26 +1,10 @@
-//! The SQL facet under the cluster fault swarm (spec facets §5.3, entity §10; V&V checklist
-//! #4, #5, #7).
-//!
-//! `tests/sql.rs` proves the facet's contract on the `Local` tier. This file
-//! hosts a SQL-only entity on the leader-based clustered system and sweeps it
-//! across seeds while the nemesis injects partitions, crashes, heals, loss,
-//! duplication, and delay (docs/simulation-testing.md). What that adds:
-//!
-//! - **Failover rematerialization.** A leader crash moves the activation to
-//!   another node, whose materialization is rebuilt from the composite-snapshot
-//!   manifest (blob chunks) plus the committed WAL-frame records:
-//!   [`Facet::fold`]/`apply_delta`, the replay path the `Local` tier's
-//!   hibernation only partially covers (node-crash cascade, checklist #5).
-//! - **Checkpoints under faults.** `snapshot_every` forces checkpoint → blob
-//!   puts while the transport drops and duplicates frames.
-//! - **Seed-reproducibility (#7).** The same seed replays to a byte-identical
-//!   event stream even though every run materializes real SQLite files.
-//!
-//! Fault *coverage* (#8) for this cluster configuration is asserted by
-//! `tests/entity_swarm.rs` over the same transport, not repeated here.
+//! The SQL facet under the cluster fault swarm and the single-node sweep (spec
+//! facets §5.3, entity §10; V&V checklist #4, #5, #7, #8): failover
+//! rematerializes the database from the composite-snapshot manifest plus the
+//! committed WAL-frame records, and checkpoints run while frames drop and
+//! duplicate.
 #![cfg(feature = "sql")]
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +42,7 @@ use entity::facet::Sql;
 use entity::facet::SqlValue;
 use entity::testing::ActivationSingletonPerNode;
 use entity::testing::CommitMonotonic;
+use tempfile::TempDir;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -69,8 +54,12 @@ use support::ledger::AddRandom;
 use support::ledger::Ledger;
 use support::ledger::Total;
 
-// --- An entity whose durable state is entirely its SQLite database ---------------
+const NODES: usize = 3;
+const RESIDENT: Duration = Duration::from_secs(60);
+const IDLE_AFTER: Duration = Duration::from_millis(200);
+const IDLE_FOR: Duration = Duration::from_millis(500);
 
+/// An entity whose durable state is entirely its SQLite database.
 #[derive(Default)]
 struct SqlAccount;
 
@@ -100,8 +89,19 @@ fn ensure_schema(ctx: &EntityCtx<SqlAccount>) {
         .expect("ddl");
 }
 
-/// Insert one deposit row; reply with the running total: a WAL-frame record
-/// committing through the quorum path (facets §5.3, E19).
+fn total(ctx: &EntityCtx<SqlAccount>) -> i64 {
+    let row = ctx
+        .sql()
+        .query_one("SELECT COALESCE(SUM(cents), 0) FROM deposits", &[])
+        .expect("sum");
+    let SqlValue::Integer(total) = row[0] else {
+        panic!("sum is an integer");
+    };
+    total
+}
+
+/// Insert a row and reply with the running total: a WAL-frame record through
+/// the quorum path (facets §5.3, E19).
 #[derive(Clone, Serialize, Deserialize)]
 struct Deposit {
     cents: u64,
@@ -118,23 +118,17 @@ impl EntityHandler<Deposit> for SqlAccount {
         ctx: &EntityCtx<Self>,
     ) -> (Vec<NoEvent>, i64) {
         ensure_schema(ctx);
-        let sql = ctx.sql();
-        sql.execute(
-            "INSERT INTO deposits (cents) VALUES (?1)",
-            &[SqlValue::Integer(msg.cents as i64)],
-        )
-        .expect("insert");
-        let row = sql
-            .query_one("SELECT COALESCE(SUM(cents), 0) FROM deposits", &[])
-            .expect("sum");
-        let SqlValue::Integer(total) = row[0] else {
-            panic!("sum is an integer");
-        };
-        (vec![], total)
+        ctx.sql()
+            .execute(
+                "INSERT INTO deposits (cents) VALUES (?1)",
+                &[SqlValue::Integer(msg.cents as i64)],
+            )
+            .expect("insert");
+        (vec![], total(ctx))
     }
 }
 
-/// The running total, a pure read: no frames, no record (§7).
+/// The running total: a pure read, no frames (§7).
 #[derive(Clone, Serialize, Deserialize)]
 struct ReadTotal;
 impl Message for ReadTotal {
@@ -149,68 +143,43 @@ impl EntityHandler<ReadTotal> for SqlAccount {
         ctx: &EntityCtx<Self>,
     ) -> (Vec<NoEvent>, i64) {
         ensure_schema(ctx);
-        let row = ctx
-            .sql()
-            .query_one("SELECT COALESCE(SUM(cents), 0) FROM deposits", &[])
-            .expect("sum");
-        let SqlValue::Integer(total) = row[0] else {
-            panic!("sum is an integer");
-        };
-        (vec![], total)
+        (vec![], total(ctx))
     }
 }
 
-// --- The workload ---------------------------------------------------------------
-
-/// Deposit-and-read SQL traffic against a handful of entities under the nemesis,
-/// driven through the public `EntityRef` API only (docs/simulation-testing.md). A faulted call
-/// records nothing and the client moves on, so the drive future always completes
-/// and the invariants run over whatever the run produced.
-///
-/// One scratch directory serves every run and every simulated node: the facet
-/// keys materializations by node and entity, and restore discards stale files
-/// (a cache, never truth, §1).
+/// Deposit-and-read SQL traffic on a few accounts. One scratch directory
+/// serves every run and node: restore discards stale files (a cache, never
+/// truth, §1).
 struct SqlAccountSwarm {
-    nodes: usize,
     clients: usize,
     ops: u64,
-    dir: PathBuf,
-    /// Idle past `idle_after` between operations, so activations hibernate and
-    /// the database is rematerialized mid-run.
+    dir: TempDir,
+    /// Idle past `idle_after` so the database is rematerialized mid-run.
     hibernating: bool,
-    /// Let the nemesis kill and re-launch node processes, not just isolate them.
+    /// Let the nemesis kill and re-launch node processes.
     restarting: bool,
-    /// What the sweep actually exercised, accumulated across its seeds.
     exercised: Exercised,
 }
 
 impl SqlAccountSwarm {
-    /// Activations resident for the whole run; the nemesis only isolates nodes.
-    fn new(nodes: usize, clients: usize, ops: u64, dir: PathBuf) -> SqlAccountSwarm {
+    fn new(clients: usize, ops: u64) -> SqlAccountSwarm {
         SqlAccountSwarm {
-            nodes,
             clients,
             ops,
-            dir,
+            dir: tempfile::tempdir().expect("tempdir"),
             hibernating: false,
             restarting: false,
             exercised: Exercised::default(),
         }
     }
 
-    /// Short activation lifetime, clients that idle past it, and a nemesis that
-    /// kills processes, so a read has to come from a database the next
-    /// activation rebuilt: composite snapshot, pages fetched and verified by
-    /// content (E17), frame records after the snapshot seq replayed on top
-    /// (byte-deterministic, F1).
-    ///
-    /// `sql_swarm.rs`'s single-node `SqlSwarm` hibernates too, but with no
-    /// transport and no nemesis; this is the same restore path under faults.
-    fn hibernating(nodes: usize, clients: usize, ops: u64, dir: PathBuf) -> SqlAccountSwarm {
+    /// A read must come from a database a later activation rebuilt: snapshot
+    /// pages verified by content (E17), later frames replayed on top (F1).
+    fn hibernating(clients: usize, ops: u64) -> SqlAccountSwarm {
         SqlAccountSwarm {
             hibernating: true,
             restarting: true,
-            ..SqlAccountSwarm::new(nodes, clients, ops, dir)
+            ..SqlAccountSwarm::new(clients, ops)
         }
     }
 
@@ -223,24 +192,13 @@ impl SqlAccountSwarm {
             } else {
                 RESIDENT
             },
-            // Checkpoint often: the manifest + blob-chunk path runs under faults,
-            // and failover rematerializes from it plus the later frame records.
-            // Oftener when hibernating, so an entity has a checkpoint before it
-            // first hibernates.
+            // Checkpoint before the first hibernation, so restore starts from one.
             snapshot_every: if self.hibernating { 2 } else { 4 },
-            data_dir: Some(self.dir.clone()),
+            data_dir: Some(self.dir.path().to_path_buf()),
             ..EntityConfig::default()
         }
     }
 }
-
-/// Activation lifetime for the resident sweeps: longer than any run.
-const RESIDENT: Duration = Duration::from_secs(60);
-/// Activation lifetime for the hibernating sweep.
-const IDLE_AFTER: Duration = Duration::from_millis(200);
-/// How long a hibernating client idles: past [`IDLE_AFTER`], so the host really
-/// hibernates.
-const IDLE_FOR: Duration = Duration::from_millis(500);
 
 impl ClusterWorkload for SqlAccountSwarm {
     fn name(&self) -> &'static str {
@@ -252,23 +210,19 @@ impl ClusterWorkload for SqlAccountSwarm {
     }
 
     fn node_count(&self) -> usize {
-        self.nodes
+        NODES
     }
 
+    /// The entity layer hosts its shard map on the leader-based control plane
+    /// (storage §7).
     fn mode(&self) -> ClusterModeSpec {
-        // The entity layer requires the leader-based control plane to host the shard map
-        // (storage §7); every node is a control voter so the map group can form.
-        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
     }
 
     fn rehost(&self) -> Option<Rehost> {
         if !self.restarting {
             return None;
         }
-        // A restarted node comes up empty and would otherwise stop hosting
-        // `SqlAccount`. The config carries the same scratch root, so a fresh
-        // process rebuilds over its predecessor's leftover database file:
-        // restore discards stale local files (a cache, never truth; §1).
         let config = self.config();
         Some(Arc::new(move |node: &SimNode| {
             node.entities::<SqlAccount>(config.clone());
@@ -291,14 +245,12 @@ impl ClusterWorkload for SqlAccountSwarm {
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();
-            // Let the control-plane and shard groups elect before traffic.
             clock.sleep(Duration::from_secs(3)).await;
 
             let mut tasks = Vec::new();
             for c in 0..clients {
-                // Under restarts every client goes through node 1's gateway, the
-                // one node the nemesis leaves alone; location transparency (E13)
-                // still lands the call on the shard's leader.
+                // Under restarts every client uses node 1, the one the nemesis
+                // never restarts; E13 still routes each call to the shard leader.
                 let entities = if restarting {
                     hosts[0].clone()
                 } else {
@@ -308,21 +260,15 @@ impl ClusterWorkload for SqlAccountSwarm {
                 let entropy = entropy.clone();
                 tasks.push(async move {
                     for op in 0..ops {
-                        // A small key space so several entities share each shard.
                         let key = format!("account/{}", entropy.next_u64() % 4);
                         let acct = entities.entity(key);
                         if entropy.next_u64().is_multiple_of(2) {
-                            // A short deadline so a faulted call fails fast and
-                            // the client keeps issuing traffic.
                             let _ = acct
                                 .ask_timeout(Deposit { cents: 1 }, Duration::from_secs(2))
                                 .await;
                         } else {
                             let _ = acct.ask_timeout(ReadTotal, Duration::from_secs(2)).await;
                         }
-                        // Idle past the activation lifetime on a fixed cadence, so
-                        // the next call rematerializes the database from its
-                        // checkpoint plus replayed frames whatever the seed.
                         if hibernating && op % 2 == 1 {
                             clock.sleep(IDLE_FOR).await;
                         }
@@ -348,99 +294,60 @@ impl ClusterWorkload for SqlAccountSwarm {
     }
 }
 
+/// #4: the safety core plus E3/E5 and E6 hold on every seed.
 #[test]
 fn sql_entity_invariants_hold_under_the_cluster_swarm() {
-    // #4: the safety core plus E3/E5 and E6 hold on every seeded run while SQL
-    // entities commit WAL-frame records, checkpoint into blobs, and rematerialize
-    // across failover, under partitions, crashes, loss, duplication, and delay.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = SqlAccountSwarm::new(3, 3, 6, dir.path().to_path_buf());
-    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..16)) {
-        panic!("{failure}");
-    }
+    run_cluster_swarm(&SqlAccountSwarm::new(3, 6), sweep_seeds(0..16))
+        .unwrap_or_else(|f| panic!("{f}"));
 }
 
+/// The clustered restore path, possibly in a process that did not exist when
+/// the write committed.
 #[test]
 fn sql_entity_invariants_hold_across_hibernation_and_restarts() {
-    // The clustered restore path: the entity hibernates, its database file goes,
-    // and the next call rebuilds it from the composite snapshot's pages plus the
-    // frame records above it, in a process that may not have existed when the
-    // write committed.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = SqlAccountSwarm::hibernating(3, 3, 6, dir.path().to_path_buf());
-    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..16)) {
-        panic!("{failure}");
-    }
+    let workload = SqlAccountSwarm::hibernating(3, 6);
+    run_cluster_swarm(&workload, sweep_seeds(0..16)).unwrap_or_else(|f| panic!("{f}"));
     workload.exercised.assert_hibernated();
 }
 
 #[test]
 fn sql_hibernating_cluster_swarm_is_reproducible() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = SqlAccountSwarm::hibernating(3, 2, 5, dir.path().to_path_buf());
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..8)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&SqlAccountSwarm::hibernating(2, 5), sweep_seeds(0..8))
+        .unwrap_or_else(|f| panic!("{f}"));
 }
 
+/// #8 over eight seeds, since each seed materializes SQLite files on three
+/// nodes.
 #[test]
 fn sql_cluster_swarm_actually_fires_each_fault_type() {
-    // #8: the clustered sweeps configure faults, so something must prove they
-    // fire. Eight seeds carry the claim "each fault type fired somewhere across
-    // these seeds" as well as 32 would, and a seed here materializes real SQLite
-    // files on three nodes.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = SqlAccountSwarm::new(3, 3, 6, dir.path().to_path_buf());
-    let stats = match run_cluster_swarm_coverage(&workload, coverage_seeds(0..8)) {
-        Ok(stats) => stats,
-        Err(failure) => panic!("{failure}"),
-    };
+    let stats = run_cluster_swarm_coverage(&SqlAccountSwarm::new(3, 6), coverage_seeds(0..8))
+        .unwrap_or_else(|f| panic!("{f}"));
     assert!(
-        stats.dropped > 0,
-        "the sweep never dropped a frame (loss uncovered): {stats:?}"
-    );
-    assert!(
-        stats.duplicated > 0,
-        "the sweep never duplicated a frame: {stats:?}"
-    );
-    assert!(
-        stats.delayed > 0,
-        "the sweep never delayed a frame (reordering uncovered): {stats:?}"
-    );
-    assert!(
-        stats.blocked > 0,
-        "the sweep never blocked a frame (partition/crash uncovered): {stats:?}"
+        stats.dropped > 0 && stats.duplicated > 0 && stats.delayed > 0 && stats.blocked > 0,
+        "the sweep did not fire every fault type: {stats:?}",
     );
 }
 
+/// #7: byte-identical replay with real SQLite files on every node.
 #[test]
 fn sql_cluster_swarm_is_reproducible() {
-    // #7: the same seed replays to a byte-identical event stream (entity events
-    // included) even under cluster nemesis and transport faults, with real
-    // SQLite files materialized on every node.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let workload = SqlAccountSwarm::new(3, 2, 5, dir.path().to_path_buf());
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..8)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&SqlAccountSwarm::new(2, 5), sweep_seeds(0..8))
+        .unwrap_or_else(|f| panic!("{f}"));
 }
 
-/// SQL traffic under the seeded swarm (docs/simulation-testing.md): randomized writes and reads
-/// across a small key space, with sleeps past `idle_after` so activations
-/// hibernate, checkpoint into blobs, and rematerialize mid-run. One scratch
-/// directory serves every run, so the facet's restore has to discard stale
-/// local files (a cache, never truth; §1).
+/// SQL writes and reads on one node, sleeping past `idle_after` so entities
+/// hibernate, checkpoint into blobs, and rematerialize mid-run.
 ///
-/// `random` gates the `AddRandom` traffic (SQLite's own `random()`, OS-seeded).
-/// It is off for reproducibility sweeps: physical replication makes the value
-/// safe for durability (asserted elsewhere), but the actor §11 repro contract stays
-/// strict, no unseeded randomness in a replayed run.
+/// `random` gates `AddRandom` (SQLite's OS-seeded `random()`), and is off for
+/// replay: physical replication makes it durable, but a replayed run admits no
+/// unseeded randomness.
 struct SqlSwarm {
     clients: usize,
     ops: u64,
     random: bool,
-    dir: PathBuf,
+    dir: TempDir,
 }
+
 impl Workload for SqlSwarm {
     fn name(&self) -> &'static str {
         "entity-sql-swarm"
@@ -450,11 +357,11 @@ impl Workload for SqlSwarm {
         let clients = self.clients;
         let ops = self.ops;
         let random = self.random;
-        let dir = self.dir.clone();
+        let dir = self.dir.path().to_path_buf();
         Box::pin(async move {
             let ledgers = system.entities::<Ledger>(EntityConfig {
                 idle_after: Duration::from_millis(50),
-                snapshot_every: 3, // checkpoint often: the manifest+frames path runs per seed
+                snapshot_every: 3,
                 data_dir: Some(dir),
                 ..EntityConfig::default()
             });
@@ -485,8 +392,6 @@ impl Workload for SqlSwarm {
                                 let _ = entity.ask(Total).await;
                             }
                         }
-                        // Sleep past `idle_after` sometimes, so entities hibernate
-                        // (checkpoint → blobs) and rehydrate under this seed.
                         if entropy.next_u64().is_multiple_of(4) {
                             clock.sleep(Duration::from_millis(120)).await;
                         }
@@ -506,36 +411,28 @@ impl Workload for SqlSwarm {
         invariants
     }
 }
+
+/// #4: the safety core plus E3/E5 hold, with mailbox capacity sampled per seed.
 #[test]
 fn sql_swarm_invariants_hold_across_seeds() {
-    // #4: the safety core plus E3/E5 commit-monotonicity hold across seeds while
-    // SQL entities write, hibernate, checkpoint, and rematerialize, with the
-    // mailbox capacity fault-sampled per seed.
-    let dir = tempfile::tempdir().expect("tempdir");
     let workload = SqlSwarm {
         clients: 3,
         ops: 8,
         random: true,
-        dir: dir.path().to_path_buf(),
+        dir: tempfile::tempdir().expect("tempdir"),
     };
-    if let Err(failure) = run_swarm(&workload, sweep_seeds(0..16)) {
-        panic!("{failure}");
-    }
+    run_swarm(&workload, sweep_seeds(0..16)).unwrap_or_else(|f| panic!("{f}"));
 }
+
+/// #7: byte-identical replay while SQLite files materialize, checkpoint, and
+/// rematerialize.
 #[test]
 fn sql_swarm_is_reproducible() {
-    // #7: the same seed yields a byte-identical event stream (entity events
-    // included) even though the workload materializes real SQLite files,
-    // checkpoints them into blobs, and rematerializes mid-run. A wall-clock
-    // read, an OS thread, or an unseeded RNG anywhere in the facet breaks this.
-    let dir = tempfile::tempdir().expect("tempdir");
     let workload = SqlSwarm {
         clients: 2,
         ops: 6,
         random: false,
-        dir: dir.path().to_path_buf(),
+        dir: tempfile::tempdir().expect("tempdir"),
     };
-    if let Err(divergence) = replay_swarm(&workload, sweep_seeds(0..8)) {
-        panic!("{divergence}");
-    }
+    replay_swarm(&workload, sweep_seeds(0..8)).unwrap_or_else(|f| panic!("{f}"));
 }

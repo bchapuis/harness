@@ -1,28 +1,12 @@
-//! The workspace facet under the cluster fault swarm (spec facets §5.1, entity §10; V&V
-//! checklist #4, #7, #8).
-//!
-//! `tests/ws_clustered.rs` drives the workspace through *scripted* faults (one
-//! crash, one partition, then repair). This file sweeps a [`ClusterWorkload`] of
-//! write/read/overwrite traffic across many seeds while a seeded nemesis injects
-//! partitions, crashes, heals, loss, duplication, and delay (docs/simulation-testing.md),
-//! so delta records on the record quorum and checkpoint chunks on the blob
-//! quorum (storage §10) are exercised together under the full fault matrix. A
-//! [`Checker`] watches the §11 event stream live.
-//!
-//! - **Read integrity under faults (#4, the safety property).** Each client owns
-//!   a private path subtree, so no cross-client overwrite races; a read of a
-//!   path this client wrote returns the *exact* bytes of its last committed
-//!   write there, or an error, never stale, partial, or another path's bytes.
-//!   That is capture/replay byte-determinism (F1) plus lossless failover (E14):
-//!   an acknowledged capture is never lost or shadowed across a leadership
-//!   change.
-//! - **Safety core under faults (#4).** [`default_invariants`] hold on every run.
-//! - **Seed-reproducibility (#7).** The same seed replays byte-identically.
-//! - **Fault coverage (#8).** Each transport fault type actually fired.
+//! The workspace facet under the cluster fault swarm (spec facets §5.1, entity
+//! §10; V&V checklist #4, #7, #8): delta records on the record quorum and
+//! checkpoint chunks on the blob quorum (storage §10), under the full fault
+//! matrix. A read of a client's own path returns a value it may see, or an
+//! error: capture byte-determinism (F1) plus lossless failover (E14).
 
-use std::marker::PhantomData;
 mod support;
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -66,7 +50,10 @@ use serde::Deserialize;
 use serde::Serialize;
 use support::Exercised;
 
-// --- The workspace test entity (the ws_clustered twin) -------------------------
+const NODES: usize = 3;
+const RESIDENT: Duration = Duration::from_secs(60);
+const IDLE_AFTER: Duration = Duration::from_millis(200);
+const IDLE_FOR: Duration = Duration::from_millis(500);
 
 struct Studio<S>(PhantomData<fn() -> S>);
 
@@ -96,8 +83,8 @@ impl<S: EntitySystem> Entity for Studio<S> {
         &mut self,
         ctx: &EntityCtx<Self>,
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
-        // Root-driven blob repair off the activation path (storage §10 `repair_facets`),
-        // as the agent runtime does, so the swarm exercises repair under faults too.
+        // Root-driven blob repair off the activation path (storage §10), as the
+        // agent runtime does.
         let blobs = ctx.blobs();
         let system = ctx.system().clone();
         async move {
@@ -170,10 +157,6 @@ impl<S: EntitySystem> EntityHandler<Get> for Studio<S> {
     }
 }
 
-// --- The swarm workload --------------------------------------------------------
-
-/// Content that varies in length and bytes with `n`. Kept small so a run stays
-/// cheap; `ws_local` covers larger trees.
 fn content(n: u64) -> Vec<u8> {
     let len = 1 + (n % 200) as usize;
     (0..len)
@@ -181,66 +164,44 @@ fn content(n: u64) -> Vec<u8> {
         .collect()
 }
 
-/// What one client is entitled to read back at one path.
-///
-/// A committed `Put` pins the value. A `Put` whose outcome was **ambiguous** does
-/// not: `Unavailable` means the quorum was not observed, not that the record was
-/// refused (storage §5, §11); a replica minority may hold it, and the next
-/// activation's quorum recovery can find it on a majority and adopt it. So an
-/// ambiguous write's bytes are admissible from then on, and the check is that a
-/// read returns *some value this client wrote and nothing has superseded*.
-///
-/// Reads never narrow the set: the read path is read-your-leader, not
-/// linearizable (§7), so a deposed-but-unfenced activation may serve an older
-/// admissible value after a newer one was seen.
+/// What one client may read back at one path: its last committed value, or any
+/// ambiguous write since, which a later quorum recovery may adopt (storage §5,
+/// §11). Reads never narrow the set: they are read-your-leader (§7), so a
+/// deposed leader may serve an older admissible value.
 #[derive(Default)]
 struct PathState {
-    /// The last value known to have committed, if any.
     committed: Option<Vec<u8>>,
-    /// Values written since then whose fate is unknown, oldest first.
     ambiguous: Vec<Vec<u8>>,
 }
 
 impl PathState {
-    /// A `Put` that returned success: it committed, and it is ordered after every
-    /// ambiguous attempt before it, so those can no longer be the visible value.
+    /// A commit orders after every earlier attempt, so it supersedes them.
     fn committed(&mut self, bytes: Vec<u8>) {
         self.committed = Some(bytes);
         self.ambiguous.clear();
     }
 
-    /// A `Put` whose outcome was ambiguous: it may surface later.
     fn may_have_landed(&mut self, bytes: Vec<u8>) {
         self.ambiguous.push(bytes);
     }
 
-    /// Whether `got` is a value this client is entitled to read here.
     fn admits(&self, got: &[u8]) -> bool {
         self.committed.as_deref() == Some(got) || self.ambiguous.iter().any(|v| v == got)
     }
 }
 
-/// Write/read/overwrite traffic against a handful of workspace entities, driven
-/// through the public `EntityRef` API only (docs/simulation-testing.md). Each client writes only paths
-/// in its own subtree (`c{client}/...`), so no cross-client race. A faulted call
-/// is recorded per [`PathState`] and the client moves on, so the drive future
-/// always completes.
-///
-/// `stale` is shared across every seeded run: a client sets it if a read of one
-/// of its own paths ever returns bytes it cannot account for (an F1/E14
-/// violation; a lost or stale-shadowed acknowledged capture).
+/// Write, read, and overwrite traffic on a few workspaces. Each client writes
+/// only its own subtree (`c{client}/...`), so no cross-client race; `stale` is
+/// set if a read ever returns bytes its [`PathState`] does not admit.
 struct WsSwarm {
-    nodes: usize,
     clients: usize,
     ops: u64,
-    /// One scratch root for the whole sweep; `Host::facet_env` keys
-    /// materializations by node and entity beneath it, and every activation
-    /// restores through a wipe, so seeded runs cannot contaminate each other.
+    /// One scratch root for the sweep; every activation restores through a
+    /// wipe, so runs cannot contaminate each other.
     scratch: tempfile::TempDir,
-    /// Idle past `idle_after` between operations, so activations hibernate and
-    /// rehydrate mid-run.
+    /// Idle past `idle_after` so the directory is wiped and rebuilt mid-run.
     hibernating: bool,
-    /// Let the nemesis kill and re-launch node processes, not just isolate them.
+    /// Let the nemesis kill and re-launch node processes.
     restarting: bool,
     stale: Arc<AtomicBool>,
     reads_verified: Arc<AtomicU64>,
@@ -248,10 +209,8 @@ struct WsSwarm {
 }
 
 impl WsSwarm {
-    /// Activations resident for the whole run; the nemesis only isolates nodes.
-    fn new(nodes: usize, clients: usize, ops: u64) -> WsSwarm {
+    fn new(clients: usize, ops: u64) -> WsSwarm {
         WsSwarm {
-            nodes,
             clients,
             ops,
             scratch: tempfile::tempdir().expect("scratch tempdir"),
@@ -263,22 +222,14 @@ impl WsSwarm {
         }
     }
 
-    /// Short activation lifetime, clients that idle past it, and a nemesis that
-    /// kills processes, so a read has to come from a directory the next
-    /// activation rebuilt, byte-deterministically, from the committed records.
-    fn hibernating(nodes: usize, clients: usize, ops: u64) -> WsSwarm {
+    fn hibernating(clients: usize, ops: u64) -> WsSwarm {
         WsSwarm {
             hibernating: true,
             restarting: true,
-            ..WsSwarm::new(nodes, clients, ops)
+            ..WsSwarm::new(clients, ops)
         }
     }
 
-    /// `hibernating` picks the activation lifetime: resident for the whole run,
-    /// or short enough that clients can idle past it so the workspace directory
-    /// is wiped and rebuilt mid-run. The snapshot cadence follows, so a returning
-    /// activation restores from a composite snapshot plus a replayed tail rather
-    /// than from an empty base.
     fn config(&self) -> EntityConfig {
         EntityConfig {
             shards: 2,
@@ -293,15 +244,19 @@ impl WsSwarm {
             ..EntityConfig::default()
         }
     }
-}
 
-/// Activation lifetime for the resident sweeps: longer than any run.
-const RESIDENT: Duration = Duration::from_secs(60);
-/// Activation lifetime for the hibernating sweep.
-const IDLE_AFTER: Duration = Duration::from_millis(200);
-/// How long a hibernating client idles: past [`IDLE_AFTER`], so the host really
-/// hibernates rather than nearly.
-const IDLE_FOR: Duration = Duration::from_millis(500);
+    /// F1 and E14: no read went stale, and at least one read was checked.
+    fn assert_reads_never_stale(&self) {
+        assert!(
+            !self.stale.load(Ordering::SeqCst),
+            "a read returned bytes other than the last committed write (F1/E14)",
+        );
+        assert!(
+            self.reads_verified.load(Ordering::SeqCst) > 0,
+            "no read ever returned bytes: the integrity check never ran",
+        );
+    }
+}
 
 impl ClusterWorkload for WsSwarm {
     fn name(&self) -> &'static str {
@@ -313,23 +268,19 @@ impl ClusterWorkload for WsSwarm {
     }
 
     fn node_count(&self) -> usize {
-        self.nodes
+        NODES
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
     }
 
     fn rehost(&self) -> Option<Rehost> {
         if !self.restarting {
             return None;
         }
-        // A restarted node comes up empty and would otherwise stop hosting
-        // `Studio`, no gateway, no shard leadership, no replica for the write
-        // quorum. Re-host it, or the run shrinks the cluster rather than faulting
-        // it. The config carries the same scratch root: the facet's restore
-        // discards stale local files, which are a cache and never truth (§1), so
-        // a fresh process rebuilds over its predecessor's leftovers.
+        // The same scratch root: restore discards stale local files (a cache,
+        // never truth, §1).
         let config = self.config();
         Some(Arc::new(move |node: &SimNode| {
             node.entities::<Studio<SimNode>>(config.clone());
@@ -358,11 +309,8 @@ impl ClusterWorkload for WsSwarm {
 
             let mut tasks = Vec::new();
             for c in 0..clients {
-                // Under restarts every client goes through node 1's gateway, the
-                // one node the nemesis leaves alone: a handle for a restarted node
-                // points at a system that has been shut down. Location
-                // transparency (E13) keeps the coverage: the call still lands on
-                // the entity's shard leader.
+                // Under restarts every client uses node 1, the one the nemesis
+                // never restarts; E13 still routes each call to the shard leader.
                 let entities = if restarting {
                     hosts[0].clone()
                 } else {
@@ -373,18 +321,13 @@ impl ClusterWorkload for WsSwarm {
                 let stale = Arc::clone(&stale);
                 let reads_verified = Arc::clone(&reads_verified);
                 tasks.push(async move {
-                    // A small per-client key/path space; `paths[path]` tracks what
-                    // this client is entitled to read back there.
                     let mut paths: std::collections::BTreeMap<(String, String), PathState> =
                         std::collections::BTreeMap::new();
                     for op in 0..ops {
-                        // Workspace key shared across clients (several entities per
-                        // shard); the PATH is private to this client.
                         let key = format!("ws/{}", entropy.next_u64() % 3);
                         let path = format!("c{c}/f{}.bin", entropy.next_u64() % 3);
                         let entity = entities.entity(&key);
                         if entropy.next_u64().is_multiple_of(2) {
-                            // WRITE (and overwrite).
                             let bytes = content(entropy.next_u64());
                             let outcome = entity
                                 .ask_timeout(
@@ -397,48 +340,27 @@ impl ClusterWorkload for WsSwarm {
                                 .await;
                             let state = paths.entry((key, path)).or_default();
                             match outcome {
-                                // Committed: it supersedes every earlier attempt;
-                                // a late-landing ambiguous record occupies an
-                                // *earlier* `Seq` slot, so it can never shadow a
-                                // commit that came after it.
                                 Ok(Ok(_)) => state.committed(bytes),
-                                // `NotLeader` survived the bounded redirect: the
-                                // append was refused before any store, and a fenced
-                                // one reached no quorum either (§6, storage §6), so it
-                                // provably did not commit and this path is unchanged.
+                                // Refused before any store (§6, storage §6).
                                 Err(EntityError::NotLeader(_)) => {}
-                                // Ambiguous (storage §5, §11): the record may already sit
-                                // on a replica minority and be adopted by a later
-                                // activation's quorum recovery. Reading it back then
-                                // is correct, not stale.
                                 Err(EntityError::Unavailable(_) | EntityError::Call(_)) => {
                                     state.may_have_landed(bytes)
                                 }
-                                // The capture failed, so nothing committed, but
-                                // this entity writes the file before capturing it:
-                                // the bytes sit in the live materialization until
-                                // the next activation wipes it and rebuilds from
-                                // the committed records.
+                                // Nothing committed, but the file was written
+                                // before the capture and stays live until the
+                                // next activation wipes it.
                                 Ok(Err(_)) => state.may_have_landed(bytes),
                             }
-                        } else if let Some(state) = paths.get(&(key.clone(), path.clone())) {
-                            // READ a path this client wrote: the bytes must be one
-                            // it is entitled to see there, or the call must fail,
-                            // never another path's bytes, never a value it never
-                            // wrote, never one a later commit superseded.
-                            if let Ok(Ok(got)) = entity
+                        } else if let Some(state) = paths.get(&(key.clone(), path.clone()))
+                            && let Ok(Ok(got)) = entity
                                 .ask_timeout(Get { path: path.clone() }, Duration::from_secs(2))
                                 .await
-                            {
-                                if !state.admits(&got) {
-                                    stale.store(true, Ordering::SeqCst);
-                                }
-                                reads_verified.fetch_add(1, Ordering::SeqCst);
+                        {
+                            if !state.admits(&got) {
+                                stale.store(true, Ordering::SeqCst);
                             }
+                            reads_verified.fetch_add(1, Ordering::SeqCst);
                         }
-                        // Idle past the activation lifetime often enough that the
-                        // next call wipes the materialization and rebuilds the
-                        // directory from the committed records (F1 on the bytes).
                         if hibernating && op % 2 == 1 {
                             clock.sleep(IDLE_FOR).await;
                         }
@@ -456,90 +378,43 @@ impl ClusterWorkload for WsSwarm {
     }
 }
 
+/// #4: F1 and E14 plus the safety core on every seed.
 #[test]
 fn workspace_reads_never_go_stale_under_the_cluster_swarm() {
-    // #4: a read of an acknowledged capture returns exactly those bytes (or
-    // errors), and the safety core holds, on every seeded run under partitions,
-    // crashes, loss, duplication, and delay; F1 and E14 together.
-    let workload = WsSwarm::new(3, 3, 8);
-    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..24)) {
-        panic!("{failure}");
-    }
-    assert!(
-        !workload.stale.load(Ordering::SeqCst),
-        "a read returned bytes other than the last committed write (F1/E14)",
-    );
-    assert!(
-        workload.reads_verified.load(Ordering::SeqCst) > 0,
-        "no read ever returned bytes: the integrity check never ran",
-    );
+    let workload = WsSwarm::new(3, 8);
+    run_cluster_swarm(&workload, sweep_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
+    workload.assert_reads_never_stale();
 }
 
-// --- The same claim across hibernation and process death ---------------------
-//
-// The sweep above holds every activation resident, so a read is served from the
-// live directory the write landed in. This one tears it down: the entity
-// hibernates, its directory goes, and the next read is served from a tree the
-// new activation rebuilt by applying the captured bytes over a composite
-// snapshot (F1 holds on the bytes, never on re-execution), possibly in a process
-// that did not exist when the write committed.
-
+/// The same claim when each read comes from a directory rebuilt from captured
+/// bytes over a composite snapshot, possibly in a new process.
 #[test]
 fn workspace_reads_never_go_stale_across_hibernation_and_restarts() {
-    let workload = WsSwarm::hibernating(3, 3, 8);
-    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..24)) {
-        panic!("{failure}");
-    }
-    assert!(
-        !workload.stale.load(Ordering::SeqCst),
-        "a read returned bytes other than the last committed write (F1/E14)",
-    );
-    assert!(
-        workload.reads_verified.load(Ordering::SeqCst) > 0,
-        "no read ever returned bytes: the integrity check never ran",
-    );
+    let workload = WsSwarm::hibernating(3, 8);
+    run_cluster_swarm(&workload, sweep_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
+    workload.assert_reads_never_stale();
     workload.exercised.assert_hibernated();
 }
 
 #[test]
 fn ws_hibernating_swarm_is_reproducible() {
-    let workload = WsSwarm::hibernating(3, 2, 6);
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..12)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&WsSwarm::hibernating(2, 6), sweep_seeds(0..12))
+        .unwrap_or_else(|f| panic!("{f}"));
 }
 
+/// #7: byte-identical replay.
 #[test]
 fn ws_swarm_is_reproducible() {
-    // #7: the same seed replays to a byte-identical event stream.
-    let workload = WsSwarm::new(3, 2, 6);
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..12)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&WsSwarm::new(2, 6), sweep_seeds(0..12)).unwrap_or_else(|f| panic!("{f}"));
 }
 
+/// #8: each transport fault type fired.
 #[test]
 fn ws_swarm_actually_fires_each_fault_type() {
-    // #8: a green sweep of the workspace path must not be a silent happy-path run.
-    let workload = WsSwarm::new(3, 3, 8);
-    let stats = match run_cluster_swarm_coverage(&workload, coverage_seeds(0..32)) {
-        Ok(stats) => stats,
-        Err(failure) => panic!("{failure}"),
-    };
+    let stats = run_cluster_swarm_coverage(&WsSwarm::new(3, 8), coverage_seeds(0..32))
+        .unwrap_or_else(|f| panic!("{f}"));
     assert!(
-        stats.dropped > 0,
-        "the sweep never dropped a frame (loss uncovered): {stats:?}"
-    );
-    assert!(
-        stats.duplicated > 0,
-        "the sweep never duplicated a frame: {stats:?}"
-    );
-    assert!(
-        stats.delayed > 0,
-        "the sweep never delayed a frame (reordering uncovered): {stats:?}"
-    );
-    assert!(
-        stats.blocked > 0,
-        "the sweep never blocked a frame (partition/crash uncovered): {stats:?}"
+        stats.dropped > 0 && stats.duplicated > 0 && stats.delayed > 0 && stats.blocked > 0,
+        "the sweep did not fire every fault type: {stats:?}",
     );
 }

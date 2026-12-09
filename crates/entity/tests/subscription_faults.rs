@@ -1,13 +1,7 @@
-//! Record subscriptions under faults, on the clustered `Quorum` journal
-//! (entity §7.3, invariant **E16**), under deterministic simulation (§10).
-//!
-//! A subscriber reconciles by `Seq`: it rides an entity record subscription and
-//! backfills from the journal on any gap or after the stream goes dead. The
-//! reconstructed sequence must equal the committed one (contiguous, in order, no
-//! gap or duplicate) through buffer overflow (a burst writer) and a shard-leader
-//! crash mid-stream (push stops; the re-sync backfill recovers every post-move
-//! record). The collector below is the reference reconciler; `entity::Follower`
-//! implements the same contract.
+//! Record subscriptions under scripted faults on the clustered `Quorum` journal
+//! (entity §7.3, invariant **E16**, §10). The `support::log` collector, the
+//! reference reconciler, must reconstruct the committed sequence exactly
+//! through a buffer overflow and a shard-leader crash mid-stream.
 
 mod support;
 
@@ -37,27 +31,11 @@ const A: NodeId = NodeId::new(1);
 const B: NodeId = NodeId::new(2);
 const C: NodeId = NodeId::new(3);
 
-/// Append `val`, retrying through a failover (`NotLeader`/`Unavailable`) until it
-/// commits: the writer's at-least-once discipline across an election.
+/// Append `val`, retrying through a failover until it commits.
 async fn append_retry(system: &SimNode, entity: &EntityRef<LogEntity>, val: i64) {
-    loop {
-        match entity.ask(Append(val)).await {
-            Ok(_) => return,
-            Err(_) => system.sleep(RESYNC).await,
-        }
+    while entity.ask(Append(val)).await.is_err() {
+        system.sleep(RESYNC).await;
     }
-}
-
-// --- Cluster harness (mirrors clustered_entities.rs) ----------------------------
-
-fn raft() -> RaftConfig {
-    let mut config = RaftConfig::new(vec![A, B, C]);
-    config.election_timeout = Duration::from_millis(500);
-    config
-}
-
-fn leader_net(sim: &Simulation) -> SimNetwork {
-    SimNetwork::new(sim).with_leader(SwimConfig::default(), raft(), DowningPolicy::Conservative)
 }
 
 fn config() -> EntityConfig {
@@ -69,15 +47,14 @@ fn config() -> EntityConfig {
     }
 }
 
-fn cluster(sim: &Simulation) -> (SimNetwork, Vec<SimNode>, Vec<Entities<LogEntity>>) {
-    cluster_with(sim, config())
-}
-
-fn cluster_with(
+fn cluster(
     sim: &Simulation,
     config: EntityConfig,
 ) -> (SimNetwork, Vec<SimNode>, Vec<Entities<LogEntity>>) {
-    let net = leader_net(sim);
+    let mut raft = RaftConfig::new(vec![A, B, C]);
+    raft.election_timeout = Duration::from_millis(500);
+    let net =
+        SimNetwork::new(sim).with_leader(SwimConfig::default(), raft, DowningPolicy::Conservative);
     let systems = vec![net.join(A), net.join(B), net.join(C)];
     sim.run_for(Duration::from_secs(2));
     let hosts: Vec<Entities<LogEntity>> = systems
@@ -88,116 +65,89 @@ fn cluster_with(
     (net, systems, hosts)
 }
 
+/// A node that does not lead `key`'s shard, once the shard's first election,
+/// which lands at a schedule-dependent instant, is over.
 fn surviving_caller(
     sim: &Simulation,
     systems: &[SimNode],
     hosts: &[Entities<LogEntity>],
     key: &str,
 ) -> usize {
-    // Poll: the shard's first election lands at a schedule-dependent instant, so
-    // wait it out rather than assuming a fixed settle covered it.
-    let leader = {
-        let mut found = None;
-        for _ in 0..20 {
-            if let Some(leader) = hosts[0].leader(key) {
-                found = Some(leader);
-                break;
-            }
-            sim.run_for(Duration::from_millis(500));
+    let mut leader = None;
+    for _ in 0..20 {
+        leader = hosts[0].leader(key);
+        if leader.is_some() {
+            break;
         }
-        found.expect("the shard elected a leader")
-    };
+        sim.run_for(Duration::from_millis(500));
+    }
+    let leader = leader.expect("the shard elected a leader");
     systems
         .iter()
         .position(|s| s.node() != leader)
         .expect("a non-leader node hosts the client")
 }
 
-// --- Tests --------------------------------------------------------------------
-
-#[test]
-fn subscription_reconstructs_the_log_with_no_faults() {
-    let sim = Simulation::new(1);
-    let (_net, systems, hosts) = cluster(&sim);
-    let key = "log/clean";
-    let caller = surviving_caller(&sim, &systems, &hosts, key);
-    let system = systems[caller].clone();
-    let entities = hosts[caller].clone();
-    const N: usize = 16;
-
-    let out = drive(&sim, Duration::from_secs(20), async move {
-        let entity = entities.entity(key);
-        let writer = {
-            let system = system.clone();
-            let entity = entity.clone();
-            async move {
-                for i in 0..N as i64 {
-                    append_retry(&system, &entity, i).await;
-                }
-            }
-        };
-        let collector = collect(system, entity, N);
-        let (_, out) = futures::future::join(writer, collector).await;
-        out
+/// Append `0..n` from a non-leader while the collector reconciles; with
+/// `crash`, the shard leader crashes halfway through.
+fn reconstruct(seed: u64, key: &'static str, n: usize, settle: Duration, crash: bool) -> Vec<i64> {
+    let sim = Simulation::new(seed);
+    let (net, systems, hosts) = cluster(&sim, config());
+    let crash = crash.then(|| {
+        let leader = hosts[0].leader(key).expect("the shard elected a leader");
+        (net.clone(), leader)
     });
-
-    assert_eq!(
-        out,
-        (0..N as i64).collect::<Vec<_>>(),
-        "pushed stream reconstructs the log (E16)"
-    );
-}
-
-#[test]
-fn subscription_survives_a_leader_crash_mid_stream() {
-    let sim = Simulation::new(7);
-    let (net, systems, hosts) = cluster(&sim);
-    let key = "log/crash";
-    let leader = hosts[0].leader(key).expect("the shard elected a leader");
     let caller = surviving_caller(&sim, &systems, &hosts, key);
     let system = systems[caller].clone();
     let entities = hosts[caller].clone();
-    const N: usize = 16;
-
-    let out = drive(&sim, Duration::from_secs(40), async move {
+    drive(&sim, settle, async move {
         let entity = entities.entity(key);
         let writer = {
             let system = system.clone();
             let entity = entity.clone();
             async move {
-                for i in 0..N as i64 {
-                    // Crash the entity's shard leader halfway through; the writer
-                    // and collector both re-route to the new leader.
-                    if i as usize == N / 2 {
-                        net.crash(leader);
+                for i in 0..n as i64 {
+                    if let Some((net, leader)) = &crash
+                        && i as usize == n / 2
+                    {
+                        net.crash(*leader);
                     }
                     append_retry(&system, &entity, i).await;
                 }
             }
         };
-        let collector = collect(system, entity, N);
-        let (_, out) = futures::future::join(writer, collector).await;
+        let (_, out) = futures::future::join(writer, collect(system, entity, n)).await;
         out
-    });
-
-    assert_eq!(
-        out,
-        (0..N as i64).collect::<Vec<_>>(),
-        "every record is reconstructed across the leader crash (E16)"
-    );
+    })
 }
 
 #[test]
+fn subscription_reconstructs_the_log_with_no_faults() {
+    let out = reconstruct(1, "log/clean", 16, Duration::from_secs(20), false);
+    assert_eq!(out, (0..16).collect::<Vec<_>>(), "E16");
+}
+
+#[test]
+fn subscription_survives_a_leader_crash_mid_stream() {
+    let out = reconstruct(7, "log/crash", 16, Duration::from_secs(40), true);
+    assert_eq!(out, (0..16).collect::<Vec<_>>(), "E16 across the crash");
+}
+
+/// A burst far past the delivery buffer (`SUB_BUFFER` = 128) forces drops, which
+/// the collector backfills.
+#[test]
+fn subscription_reconstructs_a_burst_that_overflows_the_buffer() {
+    let out = reconstruct(3, "log/burst", 400, Duration::from_secs(40), false);
+    assert_eq!(out, (0..400).collect::<Vec<_>>(), "E16 despite drops");
+}
+
+/// §7.3: a host that drops its sink set by hibernating (§8) closes the stream
+/// on the subscriber's node, across the wire, rather than leaving it silent.
+#[test]
 fn hibernation_closes_the_subscribers_stream() {
-    // §7.3: when the host drops its sink set, here by hibernating (§8), a
-    // dropped sink *observes its stream close* and re-subscribes. The close must
-    // reach the sink on the subscriber's node: dropping the host's end alone
-    // would leave the stream open and silent, and a subscriber waiting on it
-    // would wait forever. The caller is a non-leader node, so the close crosses
-    // the wire as in production.
     let sim = Simulation::new(5);
     let idle_after = Duration::from_secs(2);
-    let (_net, systems, hosts) = cluster_with(
+    let (_net, systems, hosts) = cluster(
         &sim,
         EntityConfig {
             idle_after,
@@ -222,66 +172,18 @@ fn hibernation_closes_the_subscribers_stream() {
             .subscribe(Seq::new(1))
             .await
             .expect("subscribed to a resident entity");
-        // Nothing more is written, so the entity idles past `idle_after` and
-        // hibernates. Race the stream against a wait several times that long: a
-        // close is the expected outcome, and the timer winning is the hang.
         let timeout = system.sleep(idle_after * 5);
         futures::pin_mut!(timeout);
         loop {
             let recv = sub.records.recv();
             futures::pin_mut!(recv);
             match futures::future::select(recv, timeout.as_mut()).await {
-                futures::future::Either::Left((Ok(_), _)) => continue, // a stray batch
+                futures::future::Either::Left((Ok(_), _)) => continue,
                 futures::future::Either::Left((Err(_), _)) => return Stream::Closed,
                 futures::future::Either::Right(_) => return Stream::Silent,
             }
         }
     });
 
-    assert_eq!(
-        outcome,
-        Stream::Closed,
-        "the subscriber's stream must end when the host hibernates (§7.3), \
-         not go silent"
-    );
-}
-
-#[test]
-fn subscription_reconstructs_a_burst_that_overflows_the_buffer() {
-    // A burst far exceeding the delivery buffer (SUB_BUFFER = 128) forces drops;
-    // the collector backfills the gaps, so the reconstruction is still exact.
-    let sim = Simulation::new(3);
-    let (_net, systems, hosts) = cluster(&sim);
-    let key = "log/burst";
-    let caller = surviving_caller(&sim, &systems, &hosts, key);
-    let system = systems[caller].clone();
-    let entities = hosts[caller].clone();
-    const N: usize = 400;
-
-    let out = drive(&sim, Duration::from_secs(40), async move {
-        let entity = entities.entity(key);
-        let writer = {
-            let system = system.clone();
-            let entity = entity.clone();
-            async move {
-                for i in 0..N as i64 {
-                    append_retry(&system, &entity, i).await;
-                }
-            }
-        };
-        let collector = collect(system, entity, N);
-        let (_, out) = futures::future::join(writer, collector).await;
-        out
-    });
-
-    assert_eq!(
-        out.len(),
-        N,
-        "every committed record is reconstructed despite drops (E16)"
-    );
-    assert_eq!(
-        out,
-        (0..N as i64).collect::<Vec<_>>(),
-        "in order, no gap or duplicate"
-    );
+    assert_eq!(outcome, Stream::Closed);
 }

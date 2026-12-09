@@ -1,23 +1,8 @@
 //! Differential oracle for the [`EntityStore`] seam (storage §5, §3.2, §6, §9):
-//! drive a seeded stream of every store operation through `FileEntityStore` and a
-//! `MemoryEntityStore` mirror, reopening the file store from disk as it goes, and
-//! require that the two agree on **every return value** at every step.
-//!
-//! `MemoryEntityStore` is the reference implementation, so this checks that the
-//! durable store means what the reference means, including across a restart, the
-//! half no in-process test reaches. It makes a storage-engine replacement
-//! reviewable: a rewrite that preserves the seam's meaning passes unchanged, and one
-//! that does not fails here rather than in a swarm suite three layers up, where the
-//! symptom would be a lost commit with no obvious cause.
-//!
-//! **Why the returns and not just the final state.** A store that answered `Stale`
-//! where the reference answered `Stored` would leave identical records on disk and
-//! still be wrong: the ack is what the replicator counts toward a quorum (storage §5), so a
-//! divergence there is a divergence in whether a write committed. Comparing reads
-//! alone cannot see it.
-//!
-//! This drives the store directly and synchronously, no simulation, no `run_swarm`,
-//! so no `*swarm.rs` naming obligation and no corpus key (simulation-testing §4).
+//! a seeded stream of every store operation runs through `FileEntityStore` and
+//! the reference `MemoryEntityStore`, reopening the file store as it goes, and
+//! the two must agree on every return value. Returns, not just final state: an
+//! ack is what the replicator counts toward a quorum (storage §5).
 
 use actor_serialization::Codec;
 use std::collections::BTreeSet;
@@ -33,20 +18,13 @@ use entity::store::StoreAck;
 use entity::store::Term;
 use entity::store::WriteKind;
 
-/// Shards, so the per-shard fence and append bound are exercised as *shared* state
-/// across entities and as *isolated* state across shards.
 const SHARDS: [u32; 2] = [0, 1];
-/// Entities per shard. Enough that a range seal/removal splits the set rather than
-/// covering all or none of it.
+/// Enough that a range seal or removal splits the set.
 const ENTITIES: usize = 8;
-/// Operations per seed.
 const STEPS: usize = 80;
-/// Seeds. Each is a distinct schedule; this is the knob to raise when hunting a
-/// suspected divergence, at roughly half a second per seed.
 const SEEDS: u64 = 100;
 
-/// splitmix64: a seeded stream that needs no `rand` dependency and replays
-/// identically from a seed.
+/// splitmix64.
 struct Rng(u64);
 
 impl Rng {
@@ -67,24 +45,28 @@ impl Rng {
     }
 }
 
-/// One of the entities this oracle drives, named by index.
 fn entity(i: u64) -> EntityName {
     EntityName::new("test.Entity", format!("g{i}"))
 }
 
-/// The entities this oracle touches, in a fixed order.
 fn all_entities() -> Vec<EntityName> {
     (0..ENTITIES as u64).map(entity).collect()
 }
 
-/// A blob payload from a small pool, so ids repeat and the dedup path (**E18**) is
-/// exercised alongside distinct content.
+fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
+    v.sort();
+    v
+}
+
+fn open(dir: &std::path::Path) -> FileEntityStore {
+    FileEntityStore::open(dir, Codec::Json.name()).expect("open")
+}
+
+/// A small pool, so ids repeat and the dedup path (E18) runs.
 fn blob_bytes(i: u64) -> Vec<u8> {
     vec![b'a' + (i % 8) as u8; 1 + (i % 5) as usize * 7]
 }
 
-/// One step's operation. Named rather than inlined so a failure reports which
-/// operation diverged.
 #[derive(Debug)]
 enum Op {
     StoreRecord {
@@ -137,10 +119,9 @@ enum Op {
     DropShard,
 }
 
-/// Draw an operation. `head` and `base` come from the mirror, so `after` can be aimed
-/// at the boundaries where the two stores could disagree: the current head (the
-/// ordinary append), one below it (a re-delivery, idempotent per slot), one above (a
-/// gap), zero, and just under the compacted base (a write the snapshot subsumes).
+/// Draw an operation, aiming `after` at the boundaries where the stores could
+/// disagree: the head, a re-delivery below it, a gap above it, zero, and just
+/// under the compacted base.
 fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
     let term = Term::new(rng.below(4));
     let after = match rng.below(5) {
@@ -155,8 +136,6 @@ fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
         1 => WriteKind::Transfer,
         _ => WriteKind::Append,
     };
-    // Weighted so the record path dominates and the destructive range operations
-    // stay rare enough to leave state for the rest to act on.
     match rng.below(100) {
         0..=24 => Op::StoreRecord {
             after,
@@ -200,8 +179,6 @@ fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
     }
 }
 
-/// Apply one operation to both stores and require identical returns. `where_` names
-/// the seed and step so a failure can be replayed.
 fn apply(
     file: &FileEntityStore,
     mem: &MemoryEntityStore,
@@ -263,8 +240,6 @@ fn apply(
         Op::PutBlob { which } => {
             let bytes = blob_bytes(*which);
             let id = BlobId::of(&bytes);
-            // The acks are compared like every other op's result: a store that
-            // refuses a put the other accepted has diverged (**E18**).
             let f = file.put_blob(shard, g, id, bytes.clone());
             let m = mem.put_blob(shard, g, id, bytes);
             assert_eq!(f, m, "{where_}: put_blob diverged ({op:?})");
@@ -292,13 +267,11 @@ fn apply(
             file.retain_blobs(shard, g, &retain);
             mem.retain_blobs(shard, g, &retain);
         }
-        Op::BlobIds => {
-            let mut f = file.blob_ids(shard, g);
-            let mut m = mem.blob_ids(shard, g);
-            f.sort();
-            m.sort();
-            assert_eq!(f, m, "{where_}: blob_ids diverged");
-        }
+        Op::BlobIds => assert_eq!(
+            sorted(file.blob_ids(shard, g)),
+            sorted(mem.blob_ids(shard, g)),
+            "{where_}: blob_ids diverged"
+        ),
         Op::DeleteBlobs => {
             file.delete_blobs(shard, g);
             mem.delete_blobs(shard, g);
@@ -322,13 +295,7 @@ fn apply(
     }
 }
 
-/// Compare everything both stores expose, for every shard and entity.
-fn compare_all(
-    file: &FileEntityStore,
-    mem: &MemoryEntityStore,
-    root: &std::path::Path,
-    where_: &str,
-) {
+fn compare_all(file: &FileEntityStore, mem: &MemoryEntityStore, where_: &str) {
     for shard in SHARDS {
         for g in all_entities() {
             let f = file.read(shard, &g);
@@ -343,36 +310,20 @@ fn compare_all(
                 mem.read_from(shard, &g, Seq::ZERO, usize::MAX),
                 "{where_}: final read_from diverged for {g:?}"
             );
-            let mut fb = file.blob_ids(shard, &g);
-            let mut mb = mem.blob_ids(shard, &g);
-            fb.sort();
-            mb.sort();
-            assert_eq!(fb, mb, "{where_}: final blob_ids diverged for {g:?}");
+            assert_eq!(
+                sorted(file.blob_ids(shard, &g)),
+                sorted(mem.blob_ids(shard, &g)),
+                "{where_}: final blob_ids diverged for {g:?}"
+            );
         }
-        let mut fg = file.entities(shard);
-        let mut mg = mem.entities(shard);
-        fg.sort();
-        mg.sort();
-        if fg != mg {
-            // The listing is derived from what is on disk, where a divergence
-            // reads fastest.
-            eprintln!("--- on disk under {} ---", root.display());
-            for sub in ["segments", "blobs"] {
-                if let Ok(entries) = std::fs::read_dir(root.join(sub)) {
-                    for e in entries.flatten() {
-                        eprintln!("  {sub}/{:?}", e.file_name());
-                    }
-                }
-            }
-        }
-        assert_eq!(fg, mg, "{where_}: entities({shard}) diverged");
+        assert_eq!(
+            sorted(file.entities(shard)),
+            sorted(mem.entities(shard)),
+            "{where_}: entities({shard}) diverged"
+        );
 
-        // `shard_bytes` is an estimate by contract (`EntityStore::shard_bytes`), and
-        // the two stores measure different things: the mirror sums payload lengths,
-        // the file store sums file sizes, which carry framing and a log header. So
-        // the assertion is a relation, not equality: the durable footprint is never
-        // below the bytes it stores. Do not strengthen it to `assert_eq!`; the
-        // header alone would fail it.
+        // An estimate by contract: the file store also counts framing and a log
+        // header, so the relation is `>=`, never equality.
         assert!(
             file.shard_bytes(shard) >= mem.shard_bytes(shard),
             "{where_}: file shard_bytes {} below mirror {} for shard {shard}",
@@ -386,16 +337,14 @@ fn run(seed: u64) {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
     let mem = MemoryEntityStore::new();
-    let mut file = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
+    let mut file = open(dir.path());
 
     for step in 0..STEPS {
         let where_ = format!("seed {seed} step {step}");
-        // Reopen from disk mid-stream: everything after this reads state the file
-        // store recovered rather than state it still had in memory.
         if rng.chance(6) {
             drop(file);
-            file = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("reopen");
-            compare_all(&file, &mem, dir.path(), &format!("{where_} (after reopen)"));
+            file = open(dir.path());
+            compare_all(&file, &mem, &format!("{where_} (after reopen)"));
         }
         let shard = SHARDS[rng.below(SHARDS.len() as u64) as usize];
         let g = entity(rng.below(ENTITIES as u64));
@@ -414,10 +363,9 @@ fn run(seed: u64) {
         apply(&file, &mem, shard, &g, &op, &where_);
     }
 
-    // The state must survive one more round trip through the filesystem.
     drop(file);
-    let file = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("final reopen");
-    compare_all(&file, &mem, dir.path(), &format!("seed {seed} final"));
+    let file = open(dir.path());
+    compare_all(&file, &mem, &format!("seed {seed} final"));
 }
 
 #[test]
@@ -427,18 +375,13 @@ fn file_store_matches_memory_store_under_a_seeded_op_stream() {
     }
 }
 
-/// Named regression for the first divergence the seeded stream found.
-///
-/// The manifest is append-only, so removing an entity leaves its segment id
-/// assigned, and `segment_id` kept answering with it, so opening the segment to
-/// serve a *read* re-created the file that removal had just deleted. Nothing looked
-/// wrong at the read (the reply was still empty), but the entity came back in
-/// `entities`, and the split driver's GC enumerates that list.
+/// Regression: a read reopened the segment removal had deleted, so the entity
+/// came back in `entities`, which the split driver's GC enumerates.
 #[test]
 fn a_read_of_a_removed_entity_does_not_resurrect_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let g = entity(0);
-    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
+    let store = open(dir.path());
     let seeded = store.store_record(
         0,
         &g,
@@ -447,14 +390,8 @@ fn a_read_of_a_removed_entity_does_not_resurrect_it() {
         vec![b"a".to_vec()],
         WriteKind::Append,
     );
-    assert!(
-        matches!(seeded, StoreAck::Stored(_)),
-        "the entity must exist before removal is worth testing"
-    );
-    // The whole shard's hash range: the one removal the substrate defines.
+    assert!(matches!(seeded, StoreAck::Stored(_)));
     store.remove_range(0, 0);
-
-    // The read that used to bring it back.
     assert!(store.read(0, &g).slots.is_empty());
     assert!(store.read_from(0, &g, Seq::ZERO, 10).records.is_empty());
 
@@ -463,23 +400,19 @@ fn a_read_of_a_removed_entity_does_not_resurrect_it() {
         "a read resurrected the removed entity"
     );
     drop(store);
-    let reopened = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("reopen");
+    let reopened = open(dir.path());
     assert!(
         !reopened.entities(0).contains(&g),
         "the resurrected entity survived a reopen"
     );
 }
 
-/// Named regression for the second divergence.
-///
-/// `truncate` created the entity's segment before dropping a tail it did not have, so
-/// rolling back an append that never landed locally *created* the entity, which then
-/// enumerated and migrated as if it held data.
+/// Regression: truncating a tail the store never had created the entity.
 #[test]
 fn truncating_an_unseen_entity_does_not_create_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let g = entity(1);
-    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
+    let store = open(dir.path());
     store.truncate(0, &g, Seq::ZERO, Term::new(1));
     assert!(
         store.entities(0).is_empty(),
@@ -488,28 +421,16 @@ fn truncating_an_unseen_entity_does_not_create_it() {
     );
 }
 
-/// Named regression for the third divergence, the one the oracle above cannot reach:
-/// it drives the store from one thread, and this needs two.
-///
-/// A blob is named by its content, so two puts of the same bytes are two puts at one
-/// path, and once the disk facet started pipelining its block puts, that stopped
-/// being rare. An image of identical blocks (an all-zero base image, the ordinary
-/// case) hashes every block to a single id and issues a wave of them at once. They
-/// collided on a shared scratch file: one truncated another's half-written bytes, and
-/// every rename after the first found the path already gone. `put_blob` reports that
-/// as `Failed`, which poisons the store store-wide and one-way, so a create of a
-/// zero-filled image left a live node refusing every subsequent write.
-///
-/// Asserting on `failure()` and not just the acks matters: a store that answered
-/// `Stored` while quietly poisoning itself would pass on the return values alone and
-/// fail the next unrelated write.
+/// Regression, beyond the single-threaded oracle: concurrent puts of one
+/// content id (a zero-filled image's blocks) collided on a scratch file, and the
+/// `Failed` ack poisoned the whole store. `failure()` is checked as well as the
+/// acks, since a store can answer `Stored` and still poison itself.
 #[test]
 fn concurrent_puts_of_one_blob_neither_fail_nor_poison_the_store() {
     const PUTTERS: usize = 16;
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = FileEntityStore::open(dir.path(), Codec::Json.name()).expect("open");
+    let store = open(dir.path());
     let g = entity(1);
-    // A block's worth of one repeated byte: the zero-filled image, in miniature.
     let bytes = vec![0u8; 256 * 1024];
     let id = BlobId::of(&bytes);
 
@@ -531,7 +452,6 @@ fn concurrent_puts_of_one_blob_neither_fail_nor_poison_the_store() {
         Some(bytes),
         "the blob that landed is not the bytes every putter wrote"
     );
-    // The store still takes writes: what poisoning would have taken away.
     assert_eq!(
         store.put_blob(0, &g, BlobId::of(b"after"), b"after".to_vec()),
         entity::store::BlobAck::Stored,

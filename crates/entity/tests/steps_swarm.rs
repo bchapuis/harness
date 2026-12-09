@@ -1,50 +1,15 @@
-//! Durable workflows under the cluster fault swarm (facets §5.6).
+//! Durable workflows under the cluster fault swarm (facets §5.6): the step memo
+//! is write-once.
 //!
-//! `steps.rs` asserts the steps facet's properties through *scripted*
-//! scenarios on one node. This file applies the one that matters most the V&V way:
-//! a [`ClusterWorkload`] swept across seeds while the nemesis injects partitions,
-//! crashes, restarts, pauses, heals, loss, duplication, and delay.
+//! Not "the effect ran once": `LaunchGuard` is per activation, so a
+//! re-activation re-launches an unresolved step. What must hold is that the
+//! first committed result wins. The fixture's `fetch` returns a fresh ordinal
+//! per launch, so two reads of one memo that both answer `Some` must agree.
 //!
-//! **The property is that the memo is write-once.** It is *not* "the effect ran
-//! once": [`entity::facet::LaunchGuard`] is per-activation and never journaled, so a
-//! re-activation legitimately re-launches an unresolved step and the effect may
-//! run many times (facets §5.6). What must hold is that `complete_step` records only a
-//! step that is not already done, so the **first committed result wins**, and every
-//! later drive, re-activation and failover resolves from it.
-//!
-//! **What makes it observable.** The fixture's `fetch` effect returns a fresh
-//! ordinal on every launch (`support::pipeline`), so a memo that was overwritten
-//! reads differently from one that was kept; a constant-valued effect cannot tell
-//! the two apart. The check is therefore over *observations*: two reads of one
-//! entity's memo that both answer `Some` must answer the same `Some`. That needs no
-//! knowledge of which launch won, so it stays decidable under faults: a read the
-//! nemesis refuses is simply not an observation.
-//!
-//! **What makes it reachable.** The property needs a chain (commit a step, be
-//! interrupted, re-launch, still be readable), and the seeds that get furthest are
-//! the calm ones, which are exactly the seeds that never re-launch. So the
-//! interruption is **driven rather than waited for**: the entity may hibernate with
-//! a step in flight, the effect outlasts the idle window, and the read rounds below
-//! both observe the memo and re-activate a cold entity whose step is still
-//! outstanding, re-launching it. The nemesis adds failovers and process deaths on
-//! top. An earlier attempt left the interruption to the nemesis alone and measured
-//! roughly two seeds in twenty-four observing a memo at all, none of which had
-//! re-launched.
-//!
-//! **What it still cannot reach, measured rather than assumed.** Driving the chain
-//! does not make every seed usable: on roughly two seeds in five the nemesis leaves
-//! the shard without a leader this node can route to for the whole run, every read
-//! comes back `NotLeader`, and the run observes nothing. The coverage assertions
-//! therefore sit on their own `coverage_seeds` sweep below rather than on the
-//! invariant sweep, which narrows to 8 seeds locally. Both are green across the
-//! declared 24, and the invariant sweep was also run clean across 200.
-//!
-//! **Why there is no `sleep` step.** The fixture's alarm-backed sleep is switched
-//! off here (`PipelineConfig::sleep: None`). A sleep needs a hosted `AlarmIndex`
-//! whose per-shard driver never quiesces, which costs two default checkers
-//! (`alarm_swarm.rs` carries that argument) and buys this check nothing: write-once
-//! is decided by `fetch`'s first commit, and everything after it is a longer chain
-//! to the same claim.
+//! The interruption is driven, not waited for: the effect outlasts the idle
+//! window, so entities hibernate with a step in flight and the next read
+//! re-launches it. No alarm-backed sleep: its index driver never quiesces
+//! (see `alarm_swarm.rs`), and write-once is decided by `fetch` alone.
 
 mod support;
 
@@ -69,7 +34,6 @@ use actor_simulation::SimNode;
 use actor_simulation::coverage_seeds;
 use actor_simulation::default_invariants;
 use actor_simulation::replay_cluster_swarm;
-use actor_simulation::run_cluster_swarm;
 use actor_simulation::run_cluster_swarm_coverage;
 use actor_simulation::sweep_seeds;
 use actor_simulation::swim_config;
@@ -84,65 +48,28 @@ use support::pipeline::PipelineConfig;
 use support::pipeline::ReadMemo;
 use support::pipeline::STEP_FETCH;
 
-/// The `Pipeline` at this suite's tier.
 type Pipeline = support::pipeline::Pipeline<SimNode>;
 
-const SHARDS: usize = 2;
-
-/// How many workflow entities one run drives.
 const ENTITIES: usize = 6;
-
-/// How long a step's effect takes before it self-`tell`s its result back. Longer
-/// than [`IDLE_AFTER`] by enough that an entity reliably hibernates under it, which
-/// is what leaves a step outstanding for a later touch to re-launch.
+/// Longer than [`IDLE_AFTER`], so an entity hibernates with the step in flight.
 const EFFECT_LATENCY: Duration = Duration::from_millis(800);
-
-/// The hibernation window. Short, and crossed on a fixed cadence rather than a
-/// seeded coin, so a re-launch is something this workload drives at any width
-/// (docs/simulation-testing.md, *Adding a sweep*).
 const IDLE_AFTER: Duration = Duration::from_millis(150);
-
-/// Per-call deadline. Short so a refused read fails fast and the run keeps moving.
 const CALL_DEADLINE: Duration = Duration::from_secs(3);
-
-/// How many read rounds a run makes over every entity. Each round is both an
-/// observation and (on an entity whose step is still outstanding) the touch that
-/// re-launches it.
 const ROUNDS: usize = 16;
-
-/// The gap between read rounds. Comfortably past [`IDLE_AFTER`] and well short of
-/// [`EFFECT_LATENCY`], which is the window a re-launch happens in.
+/// Past [`IDLE_AFTER`] and short of [`EFFECT_LATENCY`]: the re-launch window.
 const ROUND_GAP: Duration = Duration::from_millis(500);
 
-// --- The write-once check -----------------------------------------------------
-
-/// Every memo value one run observed, per entity, plus the sweep-wide tallies that
-/// say how much it managed to observe. Filled by `drive`; checked by
-/// [`MemoWriteOnce`] once the run is quiescent.
+/// One run's memo reads per entity, cleared at the start of each drive, and
+/// sweep-wide counts of entities observed and of entities both re-launched and
+/// observed (the chain the property needs).
 #[derive(Clone, Default)]
 struct Memos {
-    /// This run's `entity key → observed memo values`, in the order they were read.
-    /// Cleared at the start of each `drive`, so a check sees one run's observations
-    /// rather than the sweep's, unlike the shared `Exercised` tallies below.
     run: Arc<Mutex<BTreeMap<String, Vec<u32>>>>,
-    /// Entities whose memo was read at least once, across the whole sweep: the guard
-    /// against a green run that observed nothing.
     observed: Arc<AtomicUsize>,
-    /// Entities that were both **re-launched and observed** in the same run, across
-    /// the sweep. This is the chain the property needs: without it the sweep would
-    /// be asserting write-once over memos nothing ever tried to overwrite.
     chained: Arc<AtomicUsize>,
 }
 
 impl Memos {
-    fn observations(&self) -> usize {
-        self.observed.load(Ordering::Relaxed)
-    }
-
-    fn chains(&self) -> usize {
-        self.chained.load(Ordering::Relaxed)
-    }
-
     fn record(&self, key: &str, value: u32) {
         self.run
             .lock()
@@ -154,11 +81,7 @@ impl Memos {
     }
 }
 
-/// **The memo is write-once**, checked at quiescence against what the run read
-/// back.
-///
-/// A checker rather than a bare assertion in `drive` so a violation is reported
-/// through the same channel as every other invariant, naming the seed to replay.
+/// **The memo is write-once**, as a checker so a violation names its seed.
 struct MemoWriteOnce {
     memos: Memos,
 }
@@ -180,53 +103,40 @@ impl Invariant for MemoWriteOnce {
             .collect();
         if !changed.is_empty() {
             return Err(format!(
-                "a committed step memo changed after the fact (facets §5.6): {changed:?}; \
-                 `complete_step` must record only a step that is not already done, so \
-                 every read after the first commit resolves to that first result",
+                "a committed step memo changed after the fact (facets §5.6): {changed:?}",
             ));
         }
         Ok(())
     }
 }
 
-// --- The workload -------------------------------------------------------------
-
 struct StepsSwarm {
-    nodes: usize,
     fx: Effects,
     memos: Memos,
     exercised: Exercised,
 }
 
+/// Every commit checkpoints: an entity commits only a few records, so a wider
+/// trigger would leave the snapshot restore untested.
 fn config() -> EntityConfig {
     EntityConfig {
-        shards: SHARDS,
+        shards: 2,
         idle_after: IDLE_AFTER,
-        // Every commit checkpoints. A run commits only a handful of records per
-        // entity (the two step memos and the terminal event), so a wider trigger
-        // would leave every rehydration replaying from an empty base and the
-        // snapshot-restore path untested (`Exercised::assert_hibernated`).
         snapshot_every: 1,
         ..EntityConfig::default()
     }
 }
 
-/// The shape this sweep hosts: no alarm-backed sleep, hibernating under an
-/// in-flight step, and an effect slow enough to still be outstanding when the next
-/// touch arrives.
-fn shape() -> PipelineConfig {
-    PipelineConfig {
+fn host(node: &SimNode, fx: &Effects) -> Entities<Pipeline> {
+    let shape = PipelineConfig {
         sleep: None,
         hibernate_mid_workflow: true,
         effect_latency: Some(EFFECT_LATENCY),
-    }
-}
-
-fn host(node: &SimNode, fx: &Effects) -> Entities<Pipeline> {
+    };
     node.entity_node().entities_named::<Pipeline>(
         support::pipeline::PIPELINE_TYPE,
         config(),
-        support::pipeline::Pipeline::factory(fx.clone(), shape()),
+        support::pipeline::Pipeline::factory(fx.clone(), shape),
     )
 }
 
@@ -236,12 +146,10 @@ impl ClusterWorkload for StepsSwarm {
     }
 
     fn node_count(&self) -> usize {
-        self.nodes
+        3
     }
 
     fn rehost(&self) -> Option<Rehost> {
-        // A restarted node comes up empty: it no longer hosts `Pipeline`, so without
-        // this the run would shrink the cluster rather than fault it.
         let fx = self.fx.clone();
         Some(Arc::new(move |node: &SimNode| {
             host(node, &fx);
@@ -249,9 +157,7 @@ impl ClusterWorkload for StepsSwarm {
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        // The entity layer requires the leader-based control plane to host the shard map
-        // (storage §7); every node is a control voter so the map group can form.
-        ClusterModeSpec::leader(swim_config(), self.nodes, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {}
@@ -261,43 +167,23 @@ impl ClusterWorkload for StepsSwarm {
         let fx = self.fx.clone();
         let memos = self.memos.clone();
         Box::pin(async move {
-            // One run's observations and one run's launch ordinals, not the sweep's.
-            // Both are emptied here, before any entity can be touched: the ordinals
-            // must be a function of the seed alone or a reproducibility replay would
-            // hand the same run different step values on its second pass.
+            // Launch ordinals must depend on the seed alone, or a replay's
+            // second pass would see different step values.
             memos.run.lock().expect("memo mutex poisoned").clear();
             fx.reset();
 
             let hosts: Vec<Entities<Pipeline>> = nodes.iter().map(|n| host(n, &fx)).collect();
             let clock = nodes[0].clock().clone();
-            // Let the control-plane and shard groups elect before traffic.
             clock.sleep(Duration::from_secs(3)).await;
 
-            // Read rounds, every one of them in flight at once and each opening at
-            // a fixed offset from the last. Each read is three things: the touch
-            // that *starts* a workflow on an entity never seen before, the
-            // re-activation that re-launches a step left outstanding by a
-            // hibernation, and the observation the check is made of. A read the
-            // faults refuse is simply not an observation: write-once is a claim
-            // about what committed, and an unreachable entity committed whatever it
-            // committed either way.
-            //
-            // **The cadence must not depend on the reads.** Awaiting a round before
-            // starting the next one lets a refused read stretch a [`ROUND_GAP`]
-            // round into a [`CALL_DEADLINE`] one, and the whole drive shares one 30 s
-            // virtual-time budget, so on exactly the faulty seeds this sweep is for,
-            // the later rounds would never be issued. Sleeping to the round's offset
-            // instead keeps the schedule the workload's own.
+            // Every round in flight at once, each at a fixed offset: awaiting a
+            // round would let refused reads stretch the schedule past the
+            // drive's 30 s budget on exactly the faulty seeds. Each read starts,
+            // re-launches, or observes a workflow; all go through node 1, the
+            // one the nemesis never restarts.
             let rounds = (0..ROUNDS).map(|round| {
                 let reads = (0..ENTITIES).map(|g| {
                     let key = format!("p/{g}");
-                    // Every read is issued from the **first** node's handle, which
-                    // the nemesis never restarts: a handle on any other node is
-                    // dead the moment its process is replaced, and an ask issued
-                    // from one is an ask nothing is left waiting for
-                    // (docs/simulation-testing.md, *Invariant sweep*). Routing is
-                    // unaffected: the gateway sends it to whichever node leads
-                    // the entity's shard.
                     let entity = hosts[0].entity(key.clone());
                     let memos = memos.clone();
                     async move {
@@ -314,10 +200,6 @@ impl ClusterWorkload for StepsSwarm {
             });
             futures::future::join_all(rounds).await;
 
-            // Which entities completed the chain this run: re-launched *and* observed.
-            // Counted here rather than in the checker because it is a coverage
-            // question, and a run that failed the chain is a weaker run, not a
-            // wrong one.
             let relaunched = fx.relaunched(STEP_FETCH);
             let run = memos.run.lock().expect("memo mutex poisoned");
             let chained = relaunched
@@ -344,79 +226,42 @@ impl ClusterWorkload for StepsSwarm {
 
 fn workload() -> StepsSwarm {
     StepsSwarm {
-        nodes: 3,
         fx: Effects::default(),
         memos: Memos::default(),
         exercised: Exercised::default(),
     }
 }
 
-// --- The conformance tests ----------------------------------------------------
-
-#[test]
-fn a_step_memo_is_write_once_under_the_cluster_swarm() {
-    // The safety claim, and only it. What this sweep *observed* is asserted
-    // separately below, on a range that never narrows.
-    let workload = workload();
-    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..24)) {
-        panic!("{failure}");
-    }
-    println!(
-        "memo observed {} time(s), chained on {} entity(s)",
-        workload.memos.observations(),
-        workload.memos.chains(),
-    );
-}
-
-/// What the sweep actually reached, on a range that never narrows.
+/// Write-once on every seed, over a sweep that read a memo something tried to
+/// overwrite, hibernated, and fired every transport fault.
 ///
-/// Three ways the sweep above could be green while checking nothing: no memo was
-/// ever read, no memo anything tried to overwrite was ever read, or no activation
-/// ever hibernated. All three are asserted here rather than there because **none of
-/// them holds per seed**. A read only observes a memo if the entity's shard has an
-/// elected leader this node can route to, and on roughly two seeds in five the
-/// nemesis leaves the cluster without one for the whole run: every read comes back
-/// `NotLeader` and the run observes nothing. That is a property of the seed range,
-/// not of the workload, so it belongs on `coverage_seeds`, which never narrows; the
-/// same assertion on the invariant sweep would be no stricter, only flaky at its
-/// local width of 8 (docs/simulation-testing.md, *Adding a sweep*, and
-/// `Exercised`'s own note, which `disk_swarm.rs` reached the same way).
+/// On `coverage_seeds` because none of the coverage holds per seed: on about
+/// two seeds in five the nemesis leaves no routable leader for the whole run.
 #[test]
 fn the_steps_swarm_observes_a_memo_something_tried_to_overwrite() {
     let workload = workload();
-    let stats = match run_cluster_swarm_coverage(&workload, coverage_seeds(0..24)) {
-        Ok(stats) => stats,
-        Err(failure) => panic!("{failure}"),
-    };
-    let observed = workload.memos.observations();
-    let chains = workload.memos.chains();
-    println!("memo observed {observed} time(s), chained on {chains} entity(s)");
+    let stats = run_cluster_swarm_coverage(&workload, coverage_seeds(0..24))
+        .unwrap_or_else(|f| panic!("{f}"));
     assert!(
-        observed > 0,
+        workload.memos.observed.load(Ordering::Relaxed) > 0,
         "no entity's memo could be read on any seed, so the sweep asserted \
          write-once against an empty set",
     );
     assert!(
-        chains > 0,
+        workload.memos.chained.load(Ordering::Relaxed) > 0,
         "no entity was both re-launched and observed, so nothing ever tried to \
          overwrite a memo and write-once was satisfied vacuously",
     );
     workload.exercised.assert_hibernated();
-    // And the transport faults the wire *can* count (docs/simulation-testing.md), so a green run is not
-    // a silently happy-path one.
     assert!(
         stats.dropped > 0 && stats.duplicated > 0 && stats.delayed > 0 && stats.blocked > 0,
         "the sweep did not fire every fault type: {stats:?}",
     );
 }
 
-/// The determinism contract over this workload (actor §11 #1): the same seed
-/// twice, byte-identical event streams. It is what makes the launch ordinals
-/// meaningful: a step value that varied run to run would be nondeterminism the
-/// check itself introduced.
+/// Byte-identical replay (actor §11 #1), which also keeps the launch ordinals
+/// a function of the seed.
 #[test]
 fn the_steps_swarm_replays_identically() {
-    if let Err(divergence) = replay_cluster_swarm(&workload(), sweep_seeds(0..8)) {
-        panic!("{divergence}");
-    }
+    replay_cluster_swarm(&workload(), sweep_seeds(0..8)).unwrap_or_else(|f| panic!("{f}"));
 }
