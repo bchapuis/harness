@@ -471,9 +471,14 @@ mod tests {
     #[test]
     fn a_spec_becomes_one_docker_run_named_for_its_node_and_guest() {
         let host = ContainerHost::new("docker", "harness-machine");
-        let key = GuestKey::new("n1", "abc");
+        let key = GuestKey::on_node("n1", "abc");
         assert_eq!(host.name(&key), "harness-machine-n1-abc");
-        assert_ne!(host.name(&key), host.name(&GuestKey::new("n2", "abc")));
+        assert_ne!(host.name(&key), host.name(&GuestKey::on_node("n2", "abc")));
+        assert_eq!(
+            host.name(&GuestKey::unscoped("a b/c:d.e_f-g")),
+            "harness-machine-a_b_c_d.e_f-g",
+            "a name fits a path and a container name"
+        );
 
         let spec = ContainerSpec::image(key, "img")
             .user("1000:1000")

@@ -179,19 +179,21 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     })
     .await?;
 
-    let provider: Arc<dyn MachineRuntimeProvider> = match &host {
+    // The door opens its channels through the provider that boots the guests.
+    let guests = host.as_ref().map(|host| {
+        let (host, egress) = (Arc::clone(host), opts.egress.clone());
+        Arc::new(hosted::HostedRuntimeProvider::new(
+            host,
+            node.to_string(),
+            egress,
+        ))
+    });
+    let provider: Arc<dyn MachineRuntimeProvider> = match &guests {
         None => Arc::new(FakeRuntimeProvider::new(
             system.clone(),
             FAKE_WRITE_INTERVAL,
         )),
-        Some(host) => {
-            let (host, egress) = (Arc::clone(host), opts.egress.clone());
-            Arc::new(hosted::HostedRuntimeProvider::new(
-                host,
-                node.to_string(),
-                egress,
-            ))
-        }
+        Some(guests) => Arc::clone(guests) as Arc<dyn MachineRuntimeProvider>,
     };
     let entity_node = EntityNode::durable(system.clone(), &opts.data);
     let config = || EntityConfig {
@@ -238,7 +240,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         machines,
         member: system.spawn(FrontDoorMember).id().clone(),
         node,
-        host,
+        guests,
     });
     for (port, name) in &opts.doors {
         let addr: SocketAddr = format!("{}:{port}", opts.bind_host)

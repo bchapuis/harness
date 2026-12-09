@@ -64,28 +64,34 @@ impl std::fmt::Display for GuestError {
     }
 }
 
-/// A guest's name on its host. It carries the node because several nodes can
-/// share a host, where one node's sweep must not take another's guest.
+/// A guest's name on its host, fit for a path and a container name: any
+/// character but an ASCII letter, a digit, `.`, `_`, or `-` is written `_`.
+/// Two names that differ only there are one key, so a caller whose names can
+/// hold such characters makes them unique with a digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GuestKey {
-    node: String,
-    guest: String,
-}
+pub struct GuestKey(String);
 
 impl GuestKey {
-    /// Both parts land verbatim in paths and container names.
-    pub fn new(node: impl Into<String>, guest: impl Into<String>) -> GuestKey {
-        GuestKey {
-            node: node.into(),
-            guest: guest.into(),
-        }
+    /// The guest `guest` of `node`. Several nodes can share a host, where one
+    /// node's sweep must not take another's guest.
+    pub fn on_node(node: &str, guest: &str) -> GuestKey {
+        GuestKey(Self::fit(&format!("{node}-{guest}")))
     }
 
-    pub(crate) fn slug(&self) -> String {
-        match self.node.as_str() {
-            "" => self.guest.clone(),
-            node => format!("{node}-{}", self.guest),
-        }
+    /// A guest no node scopes: `guest` is already unique on its host.
+    pub fn unscoped(guest: &str) -> GuestKey {
+        GuestKey(Self::fit(guest))
+    }
+
+    fn fit(name: &str) -> String {
+        let fits = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+        name.chars()
+            .map(|c| if fits(c) { c } else { '_' })
+            .collect()
+    }
+
+    pub(crate) fn slug(&self) -> &str {
+        &self.0
     }
 }
 

@@ -14,6 +14,7 @@ use machine_entity::Attach;
 use machine_entity::Detach;
 use machine_entity::DoorPolicy;
 use machine_entity::Machine;
+use machine_entity::hosted::HostedRuntimeProvider;
 use machine_frontdoor::ChannelBackend;
 use machine_frontdoor::ChannelKind;
 use machine_frontdoor::DoorKeys;
@@ -21,7 +22,6 @@ use machine_frontdoor::Duplex;
 use machine_frontdoor::FrontDoorError;
 use machine_frontdoor::MachineAuthority;
 use machine_host::GuestError;
-use machine_host::MachineHost;
 
 pub type NodeMachine = Machine<TcpCluster>;
 
@@ -43,8 +43,9 @@ pub struct Door {
     pub machines: Entities<NodeMachine>,
     pub member: ActorId,
     pub node: NodeId,
-    /// `None` on a node with fake guests.
-    pub host: Option<Arc<dyn MachineHost>>,
+    /// What boots this node's guests, so a channel finds the guest a boot
+    /// named. `None` on a node with fake guests.
+    pub guests: Option<Arc<HostedRuntimeProvider>>,
 }
 
 impl MachineAuthority for Door {
@@ -99,14 +100,13 @@ impl ChannelBackend for Door {
         kind: ChannelKind,
     ) -> std::io::Result<Box<dyn Duplex>> {
         let not_found = |why: String| std::io::Error::new(std::io::ErrorKind::NotFound, why);
-        let Some(host) = self.host.as_deref() else {
+        let Some(guests) = self.guests.as_deref() else {
             return Err(not_found(format!(
                 "{machine}: this node runs --machine fake, which has no guest to reach. Run \
                  --machine docker or --machine firecracker for a real one."
             )));
         };
-        let node = self.node.to_string();
-        let opened = machine_entity::hosted::open_channel(host, &node, machine, &kind).await;
+        let opened = guests.open_channel(machine, &kind).await;
         opened.map_err(|e| match e {
             GuestError::Gone(e) => not_found(format!(
                 "{machine}: {e}; its guest runs on another node. Reconnect to the leader's door."

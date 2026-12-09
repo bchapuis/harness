@@ -69,29 +69,8 @@ pub fn container_host(
     Arc::new(ContainerHost::new(cli, GUEST_PREFIX).with_runner_image(runner_image))
 }
 
-/// The guest's name: a digest, because a machine's name may hold characters
-/// a path or a container name cannot.
-fn guest_key(node: &str, machine: &EntityName) -> GuestKey {
-    let digest = BlobId::of(machine.to_string().as_bytes());
-    GuestKey::new(node, digest.to_string())
-}
-
-/// Open a channel of `kind` to `machine`'s guest agent on `node`, from the
-/// name alone. [`GuestError::Gone`] when no guest of that machine runs here.
-pub async fn open_channel(
-    host: &dyn MachineHost,
-    node: &str,
-    machine: &EntityName,
-    kind: &ChannelKind,
-) -> Result<Box<dyn Duplex>, GuestError> {
-    let key = guest_key(node, machine);
-    let mut channel = host.connect_by_key(&key, AGENT_PORT).await?;
-    let opened = aio::open(&mut channel, kind).await;
-    opened.map_err(|e| GuestError::Host(format!("{machine}: channel header: {e}")))?;
-    Ok(channel)
-}
-
-/// Boots a node's machines on its [`MachineHost`].
+/// Boots a node's machines on its [`MachineHost`], and reaches their agents.
+/// One value does both because both must name a machine's guest alike.
 pub struct HostedRuntimeProvider {
     host: Arc<dyn MachineHost>,
     node: String,
@@ -109,6 +88,28 @@ impl HostedRuntimeProvider {
         let egress = egress.filter(|_| host.accepts_tap()).map(Egress::new);
         let node = node.into();
         HostedRuntimeProvider { host, node, egress }
+    }
+
+    /// The guest's name: a digest, because a machine's name may hold
+    /// characters a path or a container name cannot.
+    fn guest_key(&self, machine: &EntityName) -> GuestKey {
+        let digest = BlobId::of(machine.to_string().as_bytes());
+        GuestKey::on_node(&self.node, &digest.to_string())
+    }
+
+    /// Open a channel of `kind` to `machine`'s guest agent, from the name
+    /// alone. [`GuestError::Gone`] when no guest of that machine runs on this
+    /// node.
+    pub async fn open_channel(
+        &self,
+        machine: &EntityName,
+        kind: &ChannelKind,
+    ) -> Result<Box<dyn Duplex>, GuestError> {
+        let key = self.guest_key(machine);
+        let mut channel = self.host.connect_by_key(&key, AGENT_PORT).await?;
+        let opened = aio::open(&mut channel, kind).await;
+        opened.map_err(|e| GuestError::Host(format!("{machine}: channel header: {e}")))?;
+        Ok(channel)
     }
 }
 
@@ -128,7 +129,7 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
                 .ok()
         });
         let guest_spec = GuestSpec {
-            key: guest_key(&self.node, &machine),
+            key: self.guest_key(&machine),
             disk: spec.image,
             vcpus: spec.vcpus,
             mem_mib: spec.mem_mib,

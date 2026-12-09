@@ -30,7 +30,7 @@ async fn docker() -> Option<ContainerHost> {
 
 /// A container that stays up until removed.
 fn idle(name: &str) -> ContainerSpec {
-    ContainerSpec::image(GuestKey::new("", name), IMAGE)
+    ContainerSpec::image(GuestKey::unscoped(name), IMAGE)
         .entrypoint("sleep", ["2147483647".to_string()])
 }
 
@@ -66,12 +66,12 @@ async fn an_absent_agent_or_container_is_gone() {
     // A bare image ships no agent, so nothing binds the port's socket.
     assert!(gone(guest.connect(62).await.map(drop)));
     assert!(gone(
-        host.connect_by_key(&GuestKey::new("n9", "never-started"), 62)
+        host.connect_by_key(&GuestKey::on_node("n9", "never-started"), 62)
             .await
             .map(drop)
     ));
     // Removed from under the guest, as an operator's `docker rm -f` would.
-    host.remove(&GuestKey::new("", "gone")).await;
+    host.remove(&GuestKey::unscoped("gone")).await;
     assert!(gone(guest.exec(&["true"]).await.map(drop)));
 }
 
@@ -80,7 +80,7 @@ async fn a_tap_is_refused_not_ignored() {
     let host = ContainerHost::new("docker", "machine-host-test").with_runner_image("unused:1");
     let started = host
         .start(GuestSpec {
-            key: GuestKey::new("n1", "tap"),
+            key: GuestKey::on_node("n1", "tap"),
             disk: "/nonexistent.img".into(),
             vcpus: 1,
             mem_mib: 64,
