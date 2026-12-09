@@ -1,11 +1,13 @@
 //! E10 (spec §12): a call or a facet accessor an entity does not declare does
-//! not compile, a property no runtime test can express.
+//! not compile, and neither does a facet accessor in a hook (facets §4.3):
+//! properties no runtime test can express.
 
 #[test]
 fn invalid_entity_calls_do_not_compile() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/compile_fail/unhandled_entity_ask.rs");
     t.compile_fail("tests/compile_fail/kv_without_facet.rs");
+    t.compile_fail("tests/compile_fail/hook_stages_a_write.rs");
     #[cfg(feature = "sql")]
     t.compile_fail("tests/compile_fail/sql_without_facet.rs");
 }

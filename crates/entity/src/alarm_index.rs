@@ -5,6 +5,10 @@
 //! The index is a hint; each entity's own alarm facet decides whether it fires.
 //! Registration is acknowledged only after commit, which is what lets a host
 //! hibernate an entity whose alarm is pending.
+//!
+//! Nothing here is exported: an [`EntityNode`](crate::cluster::EntityNode)
+//! hosts the index for the types that need it, and their hosts and drivers are
+//! its only callers.
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -19,13 +23,84 @@ use crate::entity::EntityCtx;
 use crate::entity::EntityHandler;
 use crate::entity::EntityName;
 use crate::entity::EntityRegistry;
+use crate::entity_ref::Entities;
+use crate::error::EntityError;
 use crate::system::EntitySystem;
 
-pub const ALARM_INDEX_TYPE: &str = "entity.AlarmIndex";
+pub(crate) const ALARM_INDEX_TYPE: &str = "entity.AlarmIndex";
 
 /// The index entity key for one target entity type and shard.
-pub fn index_key(target_type: &str, shard: usize) -> String {
+fn index_key(target_type: &str, shard: u32) -> String {
     format!("{target_type}/{shard}")
+}
+
+/// A hosted type's link to the node's alarm index: its hosts register their
+/// deadlines through it, and its driver reads back the ones that are due.
+pub(crate) struct AlarmWiring<S: EntitySystem> {
+    index: Entities<AlarmIndex<S>>,
+    target_type: &'static str,
+    /// Each deadline the index acknowledged to a host on this node, for the
+    /// driver, which otherwise could not tell an empty index from a quiet one.
+    acked: async_channel::Sender<u64>,
+}
+
+impl<S: EntitySystem> Clone for AlarmWiring<S> {
+    fn clone(&self) -> Self {
+        AlarmWiring {
+            index: self.index.clone(),
+            target_type: self.target_type,
+            acked: self.acked.clone(),
+        }
+    }
+}
+
+impl<S: EntitySystem> AlarmWiring<S> {
+    /// The wiring of `target_type`, and the acknowledged deadlines its driver
+    /// reads.
+    pub(crate) fn new(
+        index: Entities<AlarmIndex<S>>,
+        target_type: &'static str,
+    ) -> (AlarmWiring<S>, async_channel::Receiver<u64>) {
+        let (acked, deadlines) = async_channel::unbounded();
+        let wiring = AlarmWiring {
+            index,
+            target_type,
+            acked,
+        };
+        (wiring, deadlines)
+    }
+
+    fn of(&self, shard: u32) -> crate::EntityRef<AlarmIndex<S>> {
+        self.index.entity(index_key(self.target_type, shard))
+    }
+
+    /// Record `entity`'s deadline (`None` once cleared) as of journal head
+    /// `head` in `shard`'s index, and say whether the index acknowledged it.
+    pub(crate) async fn sync(
+        &self,
+        shard: u32,
+        entity: EntityName,
+        due: Option<u64>,
+        head: u64,
+    ) -> bool {
+        let sync = Sync { entity, due, head };
+        let acked = self.of(shard).ask(sync).await.is_ok();
+        if acked && let Some(due) = due {
+            // Unbounded, and the driver outlives every host: this cannot fail.
+            let _ = self.acked.try_send(due);
+        }
+        acked
+    }
+
+    /// The entities registered in `shard`'s index as due at or before `now`.
+    pub(crate) async fn due(&self, shard: u32, now: u64) -> Result<Vec<EntityName>, EntityError> {
+        self.of(shard).ask(DueBefore { before: now }).await
+    }
+
+    /// Every entity registered in `shard`'s index, and its deadline.
+    pub(crate) async fn pending(&self, shard: u32) -> Result<Vec<(EntityName, u64)>, EntityError> {
+        self.of(shard).ask(AllPending).await
+    }
 }
 
 /// An entity's deadline and the target's journal head when it last changed. One
@@ -37,19 +112,58 @@ struct Slot {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Change {
+pub(crate) enum Change {
     /// Entity, deadline in nanoseconds, journal head.
     Set(EntityName, u64, u64),
     Cleared(EntityName),
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
-pub struct Pending {
+pub(crate) struct Pending {
     slots: BTreeMap<EntityName, Slot>,
 }
 
+impl Pending {
+    /// The change `sync` makes, if any. One older than the entry it concerns is
+    /// ignored, and one that repeats it changes nothing.
+    fn change(&self, sync: Sync) -> Option<Change> {
+        let slot = self.slots.get(&sync.entity);
+        match sync.due {
+            Some(due) => {
+                let stale = slot.is_some_and(|s| sync.head < s.head);
+                let unchanged = slot.is_some_and(|s| s.due == due && s.head == sync.head);
+                (!stale && !unchanged).then_some(Change::Set(sync.entity, due, sync.head))
+            }
+            None => slot
+                .is_some_and(|s| sync.head >= s.head)
+                .then_some(Change::Cleared(sync.entity)),
+        }
+    }
+
+    fn apply(&mut self, change: &Change) {
+        match change {
+            Change::Set(name, due, head) => {
+                let slot = Slot {
+                    due: *due,
+                    head: *head,
+                };
+                self.slots.insert(name.clone(), slot);
+            }
+            Change::Cleared(name) => {
+                self.slots.remove(name);
+            }
+        }
+    }
+
+    /// Every registered entity and its deadline, in name order.
+    fn all(&self) -> Vec<(EntityName, u64)> {
+        let all = self.slots.iter();
+        all.map(|(name, slot)| (name.clone(), slot.due)).collect()
+    }
+}
+
 /// One target type's index for one shard, on either durability tier.
-pub struct AlarmIndex<S>(PhantomData<fn() -> S>);
+pub(crate) struct AlarmIndex<S>(PhantomData<fn() -> S>);
 
 // Derived `Default` would demand `S: Default`.
 impl<S> Default for AlarmIndex<S> {
@@ -66,20 +180,7 @@ impl<S: EntitySystem> Entity for AlarmIndex<S> {
     const ENTITY_TYPE: &'static str = ALARM_INDEX_TYPE;
 
     fn apply(state: &mut Pending, event: &Change) {
-        match event {
-            Change::Set(name, due, head) => {
-                state.slots.insert(
-                    name.clone(),
-                    Slot {
-                        due: *due,
-                        head: *head,
-                    },
-                );
-            }
-            Change::Cleared(name) => {
-                state.slots.remove(name);
-            }
-        }
+        state.apply(event);
     }
 
     fn register(r: &mut EntityRegistry<Self>) {
@@ -92,10 +193,10 @@ impl<S: EntitySystem> Entity for AlarmIndex<S> {
 /// An entity's deadline (`None` once cleared) as of journal head `head`. Ignored
 /// when older than the entry, and idempotent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Sync {
-    pub entity: EntityName,
-    pub due: Option<u64>,
-    pub head: u64,
+pub(crate) struct Sync {
+    pub(crate) entity: EntityName,
+    pub(crate) due: Option<u64>,
+    pub(crate) head: u64,
 }
 impl Message for Sync {
     type Reply = ();
@@ -108,25 +209,15 @@ impl<S: EntitySystem> EntityHandler<Sync> for AlarmIndex<S> {
         msg: Sync,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, ()) {
-        let slot = state.slots.get(&msg.entity);
-        let change = match msg.due {
-            Some(due) => {
-                let stale = slot.is_some_and(|s| msg.head < s.head);
-                let unchanged = slot.is_some_and(|s| s.due == due && s.head == msg.head);
-                (!stale && !unchanged).then_some(Change::Set(msg.entity, due, msg.head))
-            }
-            None => slot
-                .is_some_and(|s| msg.head >= s.head)
-                .then_some(Change::Cleared(msg.entity)),
-        };
+        let change = state.change(msg);
         (change.into_iter().collect(), ())
     }
 }
 
 /// The registered entities due at or before `before` nanoseconds, in name order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DueBefore {
-    pub before: u64,
+pub(crate) struct DueBefore {
+    pub(crate) before: u64,
 }
 impl Message for DueBefore {
     type Reply = Vec<EntityName>;
@@ -149,7 +240,7 @@ impl<S: EntitySystem> EntityHandler<DueBefore> for AlarmIndex<S> {
 
 /// Every registered entity and its deadline.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AllPending;
+pub(crate) struct AllPending;
 impl Message for AllPending {
     type Reply = Vec<(EntityName, u64)>;
     const MANIFEST: Manifest = Manifest::new("entity.AlarmIndex.AllPending");
@@ -161,10 +252,53 @@ impl<S: EntitySystem> EntityHandler<AllPending> for AlarmIndex<S> {
         _msg: AllPending,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, Vec<(EntityName, u64)>) {
-        let all = state
-            .slots
-            .iter()
-            .map(|(name, slot)| (name.clone(), slot.due));
-        (vec![], all.collect())
+        (vec![], state.all())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sync(pending: &mut Pending, entity: &EntityName, due: Option<u64>, head: u64) {
+        let change = pending.change(Sync {
+            entity: entity.clone(),
+            due,
+            head,
+        });
+        if let Some(change) = change {
+            pending.apply(&change);
+        }
+    }
+
+    /// A register and a clear from one activation race as separate asks, so the
+    /// journal head each carries, not their arrival order, decides which stands.
+    #[test]
+    fn the_higher_head_wins_whatever_the_arrival_order() {
+        let (a, b) = (EntityName::new("t", "a"), EntityName::new("t", "b"));
+        let mut pending = Pending::default();
+        sync(&mut pending, &a, Some(100), 1);
+        sync(&mut pending, &b, Some(300), 1);
+        sync(&mut pending, &a, None, 0); // stale: must not drop a live entry
+        sync(&mut pending, &b, None, 2); // current: removes b
+        assert_eq!(pending.all(), [(a.clone(), 100)]);
+
+        sync(&mut pending, &a, Some(50), 0); // stale: must not move the deadline
+        assert_eq!(pending.all(), [(a.clone(), 100)]);
+        sync(&mut pending, &a, Some(200), 2);
+        assert_eq!(pending.all(), [(a, 200)]);
+    }
+
+    #[test]
+    fn a_repeated_registration_commits_nothing() {
+        let a = EntityName::new("t", "a");
+        let mut pending = Pending::default();
+        sync(&mut pending, &a, Some(100), 1);
+        let repeat = Sync {
+            entity: a,
+            due: Some(100),
+            head: 1,
+        };
+        assert!(pending.change(repeat).is_none());
     }
 }

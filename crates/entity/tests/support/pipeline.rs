@@ -22,6 +22,7 @@ use entity::Entity;
 use entity::EntityCtx;
 use entity::EntityHandler;
 use entity::EntitySystem;
+use entity::HookCtx;
 use entity::facet::Alarm;
 use entity::facet::LaunchGuard;
 use entity::facet::StepDone;
@@ -161,7 +162,7 @@ pub enum PipelineEvent {
 }
 
 impl<S: EntitySystem> Pipeline<S> {
-    fn schedule_drive(&self, ctx: &EntityCtx<Self>) {
+    fn schedule_drive(&self, ctx: &HookCtx<Self>) {
         let this = ctx.this();
         ctx.system().launch(Box::pin(async move {
             let _ = this.tell(Drive).await;
@@ -257,11 +258,8 @@ impl<S: EntitySystem> Entity for Pipeline<S> {
         r.accept::<ReadMemo>();
     }
 
-    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), actor_core::BoxError> {
+    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor_core::BoxError> {
         self.eph.lock().unwrap().guard.reset();
-        // Regression: with no command stage armed, this read must answer from the
-        // committed form rather than panic (facets §5.6).
-        let _ = ctx.steps().is_done(STEP_FETCH);
         self.schedule_drive(ctx);
         Ok(())
     }

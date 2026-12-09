@@ -27,15 +27,12 @@ impl LocalEntityJournal {
     pub(crate) fn over(store: NodeStore, shard: u32) -> LocalEntityJournal {
         LocalEntityJournal { store, shard }
     }
+}
 
-    /// A failed store reads as an entity with no history, and nothing can outvote
-    /// it, so its reads are refused rather than served empty.
-    fn usable(&self) -> Result<(), EntityJournalError> {
-        if self.store.failed() {
-            return Err(EntityJournalError("local store unusable".into()));
-        }
-        Ok(())
-    }
+/// A failed store's records are out of reach, and nothing can outvote it, so its
+/// reads are refused rather than served empty.
+fn unusable(_: crate::store::StoreFailed) -> EntityJournalError {
+    EntityJournalError("local store unusable".into())
 }
 
 impl EntityJournal for LocalEntityJournal {
@@ -65,13 +62,12 @@ impl EntityJournal for LocalEntityJournal {
         from: Seq,
         limit: usize,
     ) -> Result<RecordPage, EntityJournalError> {
-        self.usable()?;
-        Ok(self.store.read_from(self.shard, entity, from, limit))
+        let page = self.store.read_from(self.shard, entity, from, limit);
+        page.map_err(unusable)
     }
 
     async fn head(&self, entity: &EntityName) -> Result<Seq, EntityJournalError> {
-        self.usable()?;
-        Ok(self.store.head(self.shard, entity))
+        self.store.head(self.shard, entity).map_err(unusable)
     }
 
     fn term(&self) -> Option<Term> {
@@ -95,8 +91,7 @@ impl EntityJournal for LocalEntityJournal {
         &self,
         entity: &EntityName,
     ) -> Result<Option<(Seq, Vec<u8>)>, EntityJournalError> {
-        self.usable()?;
-        Ok(self.store.snapshot(self.shard, entity))
+        self.store.snapshot(self.shard, entity).map_err(unusable)
     }
 
     async fn put_blob(
@@ -151,7 +146,7 @@ mod tests {
 
     fn journal() -> LocalEntityJournal {
         let store = Arc::new(crate::store::MemoryEntityStore::new());
-        LocalEntityJournal::over(NodeStore::new(store, Arc::new(InlineIo)), 0)
+        LocalEntityJournal::over(NodeStore::new("test.Entity", store, Arc::new(InlineIo)), 0)
     }
 
     fn name(key: &str) -> EntityName {
@@ -247,7 +242,10 @@ mod tests {
         let store = Arc::new(
             FileEntityStore::open(dir.path(), actor_serialization::Codec::Json).expect("open"),
         );
-        let j = LocalEntityJournal::over(NodeStore::new(store.clone(), Arc::new(InlineIo)), 0);
+        let j = LocalEntityJournal::over(
+            NodeStore::new("test.Entity", store.clone(), Arc::new(InlineIo)),
+            0,
+        );
         let entity = name("served");
         assert_eq!(
             run(j.append(&entity, Seq::ZERO, vec![b"a".to_vec()])),

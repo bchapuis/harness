@@ -30,7 +30,9 @@ use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityName;
+use entity::HookCtx;
 use entity::Seq;
+use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::MemoryEntityStore;
 use entity::store::Term;
@@ -108,7 +110,7 @@ impl<const Q: u8> Entity for Quirky<Q> {
         Q != PINNED
     }
 
-    async fn on_activate(&mut self, _ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
+    async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         if Q == REFUSING {
             return Err("refused".into());
         }
@@ -262,10 +264,17 @@ fn a_snapshot_beyond_the_committed_head_is_refused_in_favour_of_the_journal() {
 fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
     let store = MemoryEntityStore::new();
     let name = EntityName::new("test.Counter", "g4/structural");
-    let snapshot_seq = || store.snapshot(0, &name).map(|(seq, _)| seq);
+    let shard = |index| ShardId {
+        entity_type: "test.Counter",
+        index,
+    };
+    let snapshot_seq = || {
+        let snapshot = store.snapshot(shard(0), &name).unwrap();
+        snapshot.map(|(seq, _)| seq)
+    };
     for round in 0..6u64 {
         let _ = store.store_record(
-            0,
+            shard(0),
             &name,
             Seq::new(round * 2),
             Term::ZERO,
@@ -274,13 +283,13 @@ fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
         );
         if let Some(seq) = snapshot_seq() {
             assert!(
-                seq <= store.head(0, &name),
+                seq <= store.head(shard(0), &name).unwrap(),
                 "round {round}: after an append"
             );
         }
-        let head = store.head(0, &name);
+        let head = store.head(shard(0), &name).unwrap();
         let _ = store.store_snapshot(
-            0,
+            shard(0),
             &name,
             head,
             Term::ZERO,
@@ -289,7 +298,7 @@ fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
         );
         assert_eq!(
             snapshot_seq(),
-            Some(store.head(0, &name)),
+            Some(store.head(shard(0), &name).unwrap()),
             "round {round}: a snapshot taken at the head compacts to exactly it",
         );
     }

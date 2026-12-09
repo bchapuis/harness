@@ -1,0 +1,5 @@
+error[E0599]: no method named `kv` found for reference `&HookCtx<Keyed>` in the current scope
+  --> tests/compile_fail/hook_stages_a_write.rs:25:13
+   |
+25 |         ctx.kv().delete("stale");
+   |             ^^ method not found in `&HookCtx<Keyed>`

@@ -29,6 +29,7 @@ use entity::EntityCtx;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityRegistry;
+use entity::HookCtx;
 use entity::NoEvent;
 use entity::facet::BlobId;
 use entity::facet::Ws;
@@ -64,7 +65,7 @@ impl Entity for Studio {
 
     // Off the activation path, as the agent runtime does: sweep orphaned chunks
     // and re-fan the live checkpoint chunks to the current replicas.
-    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
+    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         let blobs = ctx.blobs();
         ctx.system().launch(Box::pin(async move {
             blobs.gc(&BTreeSet::new()).await;

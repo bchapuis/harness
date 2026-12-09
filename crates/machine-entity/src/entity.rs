@@ -30,6 +30,7 @@ use entity::EntityCtx;
 use entity::EntityHandler;
 use entity::EntityRegistry;
 use entity::EntitySystem;
+use entity::HookCtx;
 use entity::facet::Alarm;
 use entity::facet::BlobId;
 use entity::facet::Disk;
@@ -482,7 +483,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
         r.accept::<WsRemove>();
     }
 
-    async fn on_activate(&mut self, _ctx: &EntityCtx<Self>) -> Result<(), actor_core::BoxError> {
+    async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), actor_core::BoxError> {
         *self.lock() = Activation::default();
         Ok(())
     }
@@ -491,7 +492,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
         state.attachments.is_empty() && !self.lock().dirty
     }
 
-    async fn on_deactivate(&mut self, _ctx: &EntityCtx<Self>) {
+    async fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) {
         self.kill_guest().await;
     }
 

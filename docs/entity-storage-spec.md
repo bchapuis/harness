@@ -63,28 +63,27 @@ A plug point below the journal, one per entity type and node, supplied by the de
 
 ```rust
 pub trait EntityStore: Send + Sync + 'static {
-    fn put_blob(&self, shard: u32, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck;
-    fn get_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> Option<Vec<u8>>;
-    fn has_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> bool;
-    fn delete_blob(&self, shard: u32, entity: &EntityName, id: BlobId);
-    fn delete_blobs(&self, shard: u32, entity: &EntityName);
-    fn retain_blobs(&self, shard: u32, entity: &EntityName, retain: &BTreeSet<BlobId>);
-    fn blob_ids(&self, shard: u32, entity: &EntityName) -> Vec<BlobId>;
-    fn store_record(&self, shard: u32, entity: &EntityName, after: Seq, term: Term, records: Vec<Vec<u8>>, kind: WriteKind) -> StoreAck;
-    fn read(&self, shard: u32, entity: &EntityName) -> ReadReply;
-    fn head(&self, shard: u32, entity: &EntityName) -> Seq;
-    fn snapshot(&self, shard: u32, entity: &EntityName) -> Option<(Seq, Vec<u8>)>;
-    fn read_from(&self, shard: u32, entity: &EntityName, from: Seq, limit: usize) -> RecordPage;
-    fn failed(&self) -> bool;
-    fn prepare(&self, shard: u32, entity: &EntityName, term: Term) -> ReadOutcome;
-    fn store_snapshot(&self, shard: u32, entity: &EntityName, at: Seq, term: Term, state: Vec<u8>, kind: WriteKind) -> StoreAck;
-    fn truncate(&self, shard: u32, entity: &EntityName, after: Seq, term: Term);
-    fn entities(&self, shard: u32) -> Vec<EntityName>;
-    fn seal_range(&self, shard: u32, from: u64);
-    fn unseal(&self, shard: u32);
-    fn remove_range(&self, shard: u32, from: u64);
-    fn drop_shard(&self, shard: u32);
-    fn shard_bytes(&self, shard: u32) -> u64;
+    fn put_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck;
+    fn get_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> Option<Vec<u8>>;
+    fn has_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> bool;
+    fn delete_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId);
+    fn delete_blobs(&self, shard: ShardId, entity: &EntityName);
+    fn retain_blobs(&self, shard: ShardId, entity: &EntityName, retain: &BTreeSet<BlobId>);
+    fn blob_ids(&self, shard: ShardId, entity: &EntityName) -> Vec<BlobId>;
+    fn store_record(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term, records: Vec<Vec<u8>>, kind: WriteKind) -> StoreAck;
+    fn read(&self, shard: ShardId, entity: &EntityName) -> Result<ReadReply, StoreFailed>;
+    fn head(&self, shard: ShardId, entity: &EntityName) -> Result<Seq, StoreFailed>;
+    fn snapshot(&self, shard: ShardId, entity: &EntityName) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed>;
+    fn read_from(&self, shard: ShardId, entity: &EntityName, from: Seq, limit: usize) -> Result<RecordPage, StoreFailed>;
+    fn prepare(&self, shard: ShardId, entity: &EntityName, term: Term) -> ReadOutcome;
+    fn store_snapshot(&self, shard: ShardId, entity: &EntityName, at: Seq, term: Term, state: Vec<u8>, kind: WriteKind) -> StoreAck;
+    fn truncate(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term);
+    fn entities(&self, shard: ShardId) -> Vec<EntityName>;
+    fn seal_range(&self, shard: ShardId, from: KeyBound);
+    fn unseal(&self, shard: ShardId);
+    fn remove_range(&self, shard: ShardId, from: KeyBound);
+    fn drop_shard(&self, shard: ShardId);
+    fn shard_bytes(&self, shard: ShardId) -> u64;
 }
 ```
 - A call takes effect before it returns, and a store MUST acknowledge a write (`Stored`) only once it is durable.
@@ -92,8 +91,9 @@ pub trait EntityStore: Send + Sync + 'static {
 - `prepare` MUST record its promise not to accept a lower term before returning the replica's slots and snapshot (`Fenced` if its fence is higher). `read` does not fence and can include records not yet stable, which a caller MUST NOT count toward a quorum.
 - An `Append` MUST be refused as `Stale` when `after` is below the base or a target slot holds anything but a re-delivery of the same append (same term and bytes). A `Repair` fills slots by highest term and never reports `Stale`. A caller MUST NOT use a `Transfer` outside a split or merge (§8). No write overwrites a slot holding an equal or higher term.
 - `truncate` MUST drop only records past `after` whose term is at most `term`.
-- `seal_range` MUST durably and monotonically refuse every `Append` whose name hash is at or above its **append bound**, at any term (`Sealed`), while admitting repairs and transfers. `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge.
-- A store that cannot make a write durable MUST answer `Failed` and MUST then report `failed` as true; its unfenced reads are then not trusted. The condition SHOULD be one-way and store-wide.
+- A `KeyBound` covers every entity whose name hash is at or above one point of the name-hash space. A store does not compute a name's hash: it keeps a bound it is given and asks the bound which entities it covers.
+- `seal_range` MUST durably refuse every `Append` to an entity its **append bound** covers, at any term (`Sealed`), while admitting repairs and transfers. The bound is monotonic: a shard's append bound is the least bound it has been sealed at since its last `unseal`. `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge, and `remove_range` drops every entity of the shard that its bound covers.
+- A store that cannot make a write durable MUST answer `Failed`, and MUST from then on refuse `read`, `head`, `snapshot`, and `read_from` with `StoreFailed`: its records are out of reach, and answering as for an entity with no history would let a caller fold a fresh state. The condition SHOULD be one-way and store-wide.
 - A store MUST NOT be shared across entity types.
 - A store whose records outlive their writer MUST carry an `entity.store` stamp naming the deployment codec (§12), admitted on open before any other state is read (compatibility §3.2). A store with no stamp is fresh and records the running codec.
 - A caller MUST read every refusal and MUST NOT treat a write whose outcome it has not read as stored.

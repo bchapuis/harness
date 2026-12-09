@@ -42,6 +42,7 @@ use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityRegistry;
 use entity::EntitySystem;
+use entity::HookCtx;
 use entity::NoEvent;
 use entity::facet::Ws;
 use entity::facet::WsError;
@@ -81,7 +82,7 @@ impl<S: EntitySystem> Entity for Studio<S> {
 
     fn on_activate(
         &mut self,
-        ctx: &EntityCtx<Self>,
+        ctx: &HookCtx<Self>,
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
         // Root-driven blob repair off the activation path (storage §10), as the
         // agent runtime does.

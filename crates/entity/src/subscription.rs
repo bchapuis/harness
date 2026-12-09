@@ -117,10 +117,10 @@ impl<G: Entity> Handler<RecordBatch> for RecordSink<G> {
         let codec = ctx.system().codec();
         let mut records = Vec::with_capacity(msg.records.len());
         for (seq, bytes) in &msg.records {
-            let Ok((tag, payload)) = crate::facet::split_record(bytes) else {
+            let Ok((tag, payload)) = crate::facet_seam::split_record(bytes) else {
                 return;
             };
-            if tag != crate::facet::EVENT_TAG {
+            if tag != crate::facet_seam::EVENT_TAG {
                 continue;
             }
             // An undecodable record drops the batch; the subscriber backfills the gap.

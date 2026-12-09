@@ -19,6 +19,7 @@ use entity::EntityCtx;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityName;
+use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::MemoryEntityStore;
 use serde::Deserialize;
@@ -75,6 +76,14 @@ impl Message for Len {
 impl EntityHandler<Len> for Transcript {
     async fn handle(&self, state: &Entries, _: Len, _: &EntityCtx<Self>) -> (Vec<String>, usize) {
         (vec![], state.0.iter().map(String::len).sum())
+    }
+}
+
+/// Shard `index` of the transcript type, as the store names it.
+fn shard(index: u32) -> ShardId {
+    ShardId {
+        entity_type: Transcript::ENTITY_TYPE,
+        index,
     }
 }
 
@@ -147,13 +156,14 @@ impl Fixture {
     fn snapshot_bytes(&self, name: &str) -> usize {
         let name = EntityName::new(Transcript::ENTITY_TYPE, name);
         self.store
-            .snapshot(0, &name)
+            .snapshot(shard(0), &name)
+            .unwrap()
             .map_or(0, |(_, bytes)| bytes.len())
     }
 
     fn blob_count(&self, name: &str) -> usize {
         let name = EntityName::new(Transcript::ENTITY_TYPE, name);
-        self.store.blob_ids(0, &name).len()
+        self.store.blob_ids(shard(0), &name).len()
     }
 }
 

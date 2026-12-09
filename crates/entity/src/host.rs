@@ -31,22 +31,19 @@ use crate::entity::EntityName;
 use crate::entity::EntityRegistry;
 use crate::error::EntityError;
 use crate::event::EntityEvent;
-use crate::facet::CompositeSnapshot;
-use crate::facet::EVENT_TAG;
-use crate::facet::FacetCell;
-use crate::facet::FacetEnv;
-use crate::facet::FacetSet;
-use crate::facet::StatePayload;
-use crate::facet::split_record;
-use crate::facet::tag_record;
+use crate::facet_seam::CompositeSnapshot;
+use crate::facet_seam::EVENT_TAG;
+use crate::facet_seam::FacetCell;
+use crate::facet_seam::FacetEnv;
+use crate::facet_seam::FacetSeams;
+use crate::facet_seam::StatePayload;
+use crate::facet_seam::split_record;
+use crate::facet_seam::tag_record;
 use crate::gateway::Gateway;
 use crate::metrics::CommitOutcome;
 use std::sync::Arc;
 
-use crate::alarm_index::AlarmIndex;
-use crate::alarm_index::Sync as AlarmSync;
-use crate::alarm_index::index_key;
-use crate::entity_ref::Entities;
+use crate::alarm_index::AlarmWiring;
 use crate::journal::AppendOutcome;
 use crate::journal::DynEntityJournal;
 use crate::journal::EntityJournalError;
@@ -156,9 +153,8 @@ pub struct Host<G: Entity> {
     /// Dropped with the host, which ends every subscription (§7.3).
     sinks: Vec<async_channel::Sender<Arc<RecordBatch>>>,
     alarm_epoch: u64,
-    /// `None` when the node wires no alarm index; alarms then fire only while
-    /// resident.
-    alarm_index: Option<Entities<AlarmIndex<G::System>>>,
+    /// The node's alarm index, for a type that declares the alarm facet.
+    alarm_index: Option<AlarmWiring<G::System>>,
     index_sync: IndexSync,
     sync_epoch: u64,
 }
@@ -170,7 +166,7 @@ impl<G: Entity> Host<G> {
         activation: Arc<Activation<G>>,
         config: EntityConfig,
         capabilities: &crate::node::NodeCapabilities,
-        alarm_index: Option<Entities<AlarmIndex<G::System>>>,
+        alarm_index: Option<AlarmWiring<G::System>>,
         committed: CommittedCell,
     ) -> Host<G> {
         Host {
@@ -304,7 +300,6 @@ impl<G: Entity> Host<G> {
         // Before `Activated`: a failed hook must leave no unpaired `Activated` (§8).
         let ectx = self.entity_ctx(ctx);
         self.entity.on_activate(&ectx).await?;
-        self.register_watches(ctx);
 
         let node = ctx.system().node();
         ctx.system().emit_entity_event(EntityEvent::Rehydrated {
@@ -597,20 +592,11 @@ impl<G: Entity> Host<G> {
         self.sync_epoch = self.sync_epoch.wrapping_add(1);
         self.index_sync = IndexSync::Pending { due };
         let epoch = self.sync_epoch;
-        let key = index_key(self.activation.entity_type, self.shard as usize);
-        let name = self.activation.name.clone();
+        let (shard, name) = (self.shard, self.activation.name.clone());
         let head = self.head.value();
         let me: ActorRef<Host<G>> = ctx.this();
         ctx.system().launch(Box::pin(async move {
-            let ok = index
-                .entity(key)
-                .ask(AlarmSync {
-                    entity: name,
-                    due,
-                    head,
-                })
-                .await
-                .is_ok();
+            let ok = index.sync(shard, name, due, head).await;
             let _ = me.tell(AlarmSynced { epoch, ok }).await;
         }));
     }

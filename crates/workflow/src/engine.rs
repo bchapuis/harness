@@ -15,6 +15,7 @@ use actor_core::Instant;
 use actor_core::Message;
 use entity::EntityCtx;
 use entity::EntityHandler;
+use entity::HookCtx;
 use futures::FutureExt;
 
 use crate::EffectError;
@@ -112,7 +113,7 @@ impl<D: Workflow> Engine<D> {
     }
 
     /// Start empty and queue the first tick, which is all of resume (§5.3).
-    pub fn on_activate(&self, ctx: &EntityCtx<D>) {
+    pub fn on_activate(&self, ctx: &HookCtx<D>) {
         *self.lock() = Scope::new();
         tell(ctx, Tick);
     }
@@ -287,7 +288,7 @@ impl<D: Workflow> Engine<D> {
 
 /// Self-tell `msg`, launched so it is handled after the current handler's
 /// records commit, never awaited inside the handler.
-fn tell<D, M>(ctx: &EntityCtx<D>, msg: M)
+fn tell<D, M>(ctx: &HookCtx<D>, msg: M)
 where
     D: Workflow + EntityHandler<M>,
     M: Message + Clone,

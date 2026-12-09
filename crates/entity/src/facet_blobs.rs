@@ -8,7 +8,7 @@ use futures::StreamExt;
 
 use crate::blobs::BlobId;
 use crate::blobs::EntityBlobs;
-use crate::facet::FacetError;
+use crate::facet_seam::FacetError;
 
 /// The blob ids a facet's activation keeps alive (F3). Only a restore shrinks it,
 /// so a failed snapshot never exposes the durable manifest's blobs to a sweep.

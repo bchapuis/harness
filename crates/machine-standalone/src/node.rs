@@ -28,7 +28,6 @@ use actor_runtime::TcpCluster;
 use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityName;
-use entity::cluster::AlarmIndex;
 use entity::cluster::EntityNode;
 use machine_entity::EgressConfig;
 use machine_entity::MACHINE_TYPE;
@@ -200,10 +199,8 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         shards: opts.shards,
         ..EntityConfig::default()
     };
-    // The alarm index wakes a machine whose alarm is due, so the session
-    // lease holds across hibernation and failover.
-    let alarms: Entities<AlarmIndex<TcpCluster>> = entity_node.entities(config());
-    let entity_node = entity_node.alarm_index(alarms);
+    // The machine declares the alarm facet, so the node hosts the alarm index
+    // with it: the session lease holds across hibernation and failover.
     let machines: Entities<NodeMachine> = entity_node.entities_named(
         MACHINE_TYPE,
         config(),

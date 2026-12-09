@@ -9,19 +9,27 @@ use actor_core::Event;
 use actor_core::NodeId;
 use actor_simulation::Invariant;
 
+use crate::Entities;
+use crate::Entity;
+use crate::EntityError;
 use crate::EntityEvent;
 use crate::EntityName;
+use crate::EntitySystem;
 use crate::Seq;
 use crate::blobs::BlobId;
+use crate::cluster::EntityNode;
+use crate::cluster::ShardId;
 use crate::journal::RecordPage;
 use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::EntityStore;
 use crate::store::EntityStoreFactory;
+use crate::store::KeyBound;
 use crate::store::MemoryEntityStore;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
 use crate::store::StoreAck;
+use crate::store::StoreFailed;
 use crate::store::WriteKind;
 
 /// An entity's committed seq strictly increases (**E3**, **E5**); a repeat means
@@ -114,6 +122,29 @@ impl Invariant for ActivationSingletonPerNode {
     }
 }
 
+/// `node`, with the types it hosts afterwards left out of the alarm index it
+/// hosts all the same (facets §5.5): no deadline is registered and no driver
+/// sweeps. No deployment can be built this way; it is the control arm of a test
+/// that asks what the wiring costs.
+pub fn unwired_alarms<S: EntitySystem>(node: EntityNode<S>) -> EntityNode<S> {
+    node.unwired_alarms()
+}
+
+/// Every entity the alarm index holds for `key`'s shard, and its deadline in
+/// nanoseconds, read through the index the node of `entities` hosts.
+pub async fn indexed_alarms<G: Entity>(
+    entities: &Entities<G>,
+    key: &str,
+) -> Result<Vec<(EntityName, u64)>, EntityError> {
+    entities.indexed_alarms(key).await
+}
+
+/// The [`KeyBound`] at `point` of the key space, which outside a test only the
+/// runtime chooses: a store's own suite needs bounds to seal and remove by.
+pub fn key_bound(point: u64) -> KeyBound {
+    KeyBound::at(point)
+}
+
 /// A store that refuses every record and snapshot write with `refusal` and
 /// holds nothing. Blob puts succeed.
 pub struct StaticEntityStore {
@@ -138,31 +169,37 @@ impl StaticEntityStore {
 }
 
 impl EntityStore for StaticEntityStore {
-    fn put_blob(&self, _shard: u32, _entity: &EntityName, _id: BlobId, _bytes: Vec<u8>) -> BlobAck {
+    fn put_blob(
+        &self,
+        _shard: ShardId,
+        _entity: &EntityName,
+        _id: BlobId,
+        _bytes: Vec<u8>,
+    ) -> BlobAck {
         BlobAck::Stored
     }
 
-    fn get_blob(&self, _shard: u32, _entity: &EntityName, _id: BlobId) -> Option<Vec<u8>> {
+    fn get_blob(&self, _shard: ShardId, _entity: &EntityName, _id: BlobId) -> Option<Vec<u8>> {
         None
     }
 
-    fn has_blob(&self, _shard: u32, _entity: &EntityName, _id: BlobId) -> bool {
+    fn has_blob(&self, _shard: ShardId, _entity: &EntityName, _id: BlobId) -> bool {
         false
     }
 
-    fn delete_blob(&self, _shard: u32, _entity: &EntityName, _id: BlobId) {}
+    fn delete_blob(&self, _shard: ShardId, _entity: &EntityName, _id: BlobId) {}
 
-    fn delete_blobs(&self, _shard: u32, _entity: &EntityName) {}
+    fn delete_blobs(&self, _shard: ShardId, _entity: &EntityName) {}
 
-    fn retain_blobs(&self, _shard: u32, _entity: &EntityName, _retain: &BTreeSet<BlobId>) {}
+    fn retain_blobs(&self, _shard: ShardId, _entity: &EntityName, _retain: &BTreeSet<BlobId>) {}
 
-    fn blob_ids(&self, _shard: u32, _entity: &EntityName) -> Vec<BlobId> {
+    fn blob_ids(&self, _shard: ShardId, _entity: &EntityName) -> Vec<BlobId> {
         Vec::new()
     }
 
     fn store_record(
         &self,
-        _shard: u32,
+        _shard: ShardId,
         _entity: &EntityName,
         _after: Seq,
         _term: Term,
@@ -172,28 +209,28 @@ impl EntityStore for StaticEntityStore {
         self.refusal.clone()
     }
 
-    fn read(&self, _shard: u32, _entity: &EntityName) -> ReadReply {
-        ReadReply::default()
+    fn read(&self, _shard: ShardId, _entity: &EntityName) -> Result<ReadReply, StoreFailed> {
+        Ok(ReadReply::default())
     }
 
     fn read_from(
         &self,
-        _shard: u32,
+        _shard: ShardId,
         _entity: &EntityName,
         _from: Seq,
         _limit: usize,
-    ) -> RecordPage {
-        RecordPage::default()
+    ) -> Result<RecordPage, StoreFailed> {
+        Ok(RecordPage::default())
     }
 
-    fn prepare(&self, _shard: u32, _entity: &EntityName, _term: Term) -> ReadOutcome {
+    fn prepare(&self, _shard: ShardId, _entity: &EntityName, _term: Term) -> ReadOutcome {
         // Prepared, so the refusal lands at the commit, not the activation.
         ReadOutcome::Prepared(ReadReply::default())
     }
 
     fn store_snapshot(
         &self,
-        _shard: u32,
+        _shard: ShardId,
         _entity: &EntityName,
         _at: Seq,
         _term: Term,
@@ -203,21 +240,21 @@ impl EntityStore for StaticEntityStore {
         self.refusal.clone()
     }
 
-    fn truncate(&self, _shard: u32, _entity: &EntityName, _after: Seq, _term: Term) {}
+    fn truncate(&self, _shard: ShardId, _entity: &EntityName, _after: Seq, _term: Term) {}
 
-    fn entities(&self, _shard: u32) -> Vec<EntityName> {
+    fn entities(&self, _shard: ShardId) -> Vec<EntityName> {
         Vec::new()
     }
 
-    fn seal_range(&self, _shard: u32, _from: u64) {}
+    fn seal_range(&self, _shard: ShardId, _from: KeyBound) {}
 
-    fn unseal(&self, _shard: u32) {}
+    fn unseal(&self, _shard: ShardId) {}
 
-    fn remove_range(&self, _shard: u32, _from: u64) {}
+    fn remove_range(&self, _shard: ShardId, _from: KeyBound) {}
 
-    fn drop_shard(&self, _shard: u32) {}
+    fn drop_shard(&self, _shard: ShardId) {}
 
-    fn shard_bytes(&self, _shard: u32) -> u64 {
+    fn shard_bytes(&self, _shard: ShardId) -> u64 {
         0
     }
 }
@@ -247,37 +284,37 @@ impl SnapshotAheadOfHeadStore {
 }
 
 impl EntityStore for SnapshotAheadOfHeadStore {
-    fn put_blob(&self, shard: u32, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck {
+    fn put_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck {
         self.inner.put_blob(shard, entity, id, bytes)
     }
 
-    fn get_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
+    fn get_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
         self.inner.get_blob(shard, entity, id)
     }
 
-    fn has_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> bool {
+    fn has_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> bool {
         self.inner.has_blob(shard, entity, id)
     }
 
-    fn delete_blob(&self, shard: u32, entity: &EntityName, id: BlobId) {
+    fn delete_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) {
         self.inner.delete_blob(shard, entity, id)
     }
 
-    fn delete_blobs(&self, shard: u32, entity: &EntityName) {
+    fn delete_blobs(&self, shard: ShardId, entity: &EntityName) {
         self.inner.delete_blobs(shard, entity)
     }
 
-    fn retain_blobs(&self, shard: u32, entity: &EntityName, retain: &BTreeSet<BlobId>) {
+    fn retain_blobs(&self, shard: ShardId, entity: &EntityName, retain: &BTreeSet<BlobId>) {
         self.inner.retain_blobs(shard, entity, retain)
     }
 
-    fn blob_ids(&self, shard: u32, entity: &EntityName) -> Vec<BlobId> {
+    fn blob_ids(&self, shard: ShardId, entity: &EntityName) -> Vec<BlobId> {
         self.inner.blob_ids(shard, entity)
     }
 
     fn store_record(
         &self,
-        shard: u32,
+        shard: ShardId,
         entity: &EntityName,
         after: Seq,
         term: Term,
@@ -289,33 +326,42 @@ impl EntityStore for SnapshotAheadOfHeadStore {
     }
 
     /// Honest: `read` feeds the head, which must not move with the snapshot.
-    fn read(&self, shard: u32, entity: &EntityName) -> ReadReply {
+    fn read(&self, shard: ShardId, entity: &EntityName) -> Result<ReadReply, StoreFailed> {
         self.inner.read(shard, entity)
     }
 
-    fn head(&self, shard: u32, entity: &EntityName) -> Seq {
+    fn head(&self, shard: ShardId, entity: &EntityName) -> Result<Seq, StoreFailed> {
         self.inner.head(shard, entity)
     }
 
     /// The one method that lies.
-    fn snapshot(&self, shard: u32, entity: &EntityName) -> Option<(Seq, Vec<u8>)> {
+    fn snapshot(
+        &self,
+        shard: ShardId,
+        entity: &EntityName,
+    ) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed> {
         let ahead = self.ahead;
-        self.inner
-            .snapshot(shard, entity)
-            .map(|(seq, bytes)| (Seq::new(seq.value() + ahead), bytes))
+        let snapshot = self.inner.snapshot(shard, entity)?;
+        Ok(snapshot.map(|(seq, bytes)| (Seq::new(seq.value() + ahead), bytes)))
     }
 
-    fn read_from(&self, shard: u32, entity: &EntityName, from: Seq, limit: usize) -> RecordPage {
+    fn read_from(
+        &self,
+        shard: ShardId,
+        entity: &EntityName,
+        from: Seq,
+        limit: usize,
+    ) -> Result<RecordPage, StoreFailed> {
         self.inner.read_from(shard, entity, from, limit)
     }
 
-    fn prepare(&self, shard: u32, entity: &EntityName, term: Term) -> ReadOutcome {
+    fn prepare(&self, shard: ShardId, entity: &EntityName, term: Term) -> ReadOutcome {
         self.inner.prepare(shard, entity, term)
     }
 
     fn store_snapshot(
         &self,
-        shard: u32,
+        shard: ShardId,
         entity: &EntityName,
         at: Seq,
         term: Term,
@@ -326,31 +372,31 @@ impl EntityStore for SnapshotAheadOfHeadStore {
             .store_snapshot(shard, entity, at, term, state, kind)
     }
 
-    fn truncate(&self, shard: u32, entity: &EntityName, after: Seq, term: Term) {
+    fn truncate(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term) {
         self.inner.truncate(shard, entity, after, term)
     }
 
-    fn entities(&self, shard: u32) -> Vec<EntityName> {
+    fn entities(&self, shard: ShardId) -> Vec<EntityName> {
         self.inner.entities(shard)
     }
 
-    fn seal_range(&self, shard: u32, from: u64) {
+    fn seal_range(&self, shard: ShardId, from: KeyBound) {
         self.inner.seal_range(shard, from)
     }
 
-    fn unseal(&self, shard: u32) {
+    fn unseal(&self, shard: ShardId) {
         self.inner.unseal(shard)
     }
 
-    fn remove_range(&self, shard: u32, from: u64) {
+    fn remove_range(&self, shard: ShardId, from: KeyBound) {
         self.inner.remove_range(shard, from)
     }
 
-    fn drop_shard(&self, shard: u32) {
+    fn drop_shard(&self, shard: ShardId) {
         self.inner.drop_shard(shard)
     }
 
-    fn shard_bytes(&self, shard: u32) -> u64 {
+    fn shard_bytes(&self, shard: ShardId) -> u64 {
         self.inner.shard_bytes(shard)
     }
 }

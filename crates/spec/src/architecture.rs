@@ -88,11 +88,6 @@ pub const NOT_SEAMS: &[(&str, &str, &str)] = &[
         "the object-safe twin of `EntityJournal`, which carries the contract",
     ),
     (
-        "entity",
-        "Sealed",
-        "seals the facet seam so only this crate implements `Facet`",
-    ),
-    (
         "machine-proto",
         "Guest",
         "the three requests a sandbox guest agent answers, the callback half of `sandbox::serve`",

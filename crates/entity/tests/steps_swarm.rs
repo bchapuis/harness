@@ -8,8 +8,9 @@
 //!
 //! The interruption is driven, not waited for: the effect outlasts the idle
 //! window, so entities hibernate with a step in flight and the next read
-//! re-launches it. No alarm-backed sleep: its index driver never quiesces
-//! (see `alarm_swarm.rs`), and write-once is decided by `fetch` alone.
+//! re-launches it. No alarm-backed sleep, and the pipeline is hosted with its
+//! alarms unwired: the index driver never quiesces (see `alarm_swarm.rs`), and
+//! write-once is decided by `fetch` alone.
 
 mod support;
 
@@ -41,6 +42,7 @@ use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityExt;
 use entity::testing::CommitMonotonic;
+use entity::testing::unwired_alarms;
 
 use support::exercised::Exercised;
 use support::pipeline::Effects;
@@ -133,7 +135,7 @@ fn host(node: &SimNode, fx: &Effects) -> Entities<Pipeline> {
         hibernate_mid_workflow: true,
         effect_latency: Some(EFFECT_LATENCY),
     };
-    node.entity_node().entities_named::<Pipeline>(
+    unwired_alarms(node.entity_node()).entities_named::<Pipeline>(
         support::pipeline::PIPELINE_TYPE,
         config(),
         support::pipeline::Pipeline::factory(fx.clone(), shape),

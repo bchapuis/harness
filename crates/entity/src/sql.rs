@@ -25,18 +25,17 @@ use serde::Serialize;
 use crate::blobs::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
-use crate::facet::Facet;
-use crate::facet::FacetCell;
-use crate::facet::FacetEnv;
-use crate::facet::FacetError;
-use crate::facet::HasFacet;
-use crate::facet::decode_payload;
-use crate::facet::encode_payload;
-use crate::facet::sealed::Sealed;
 use crate::facet_blobs::RootSet;
 use crate::facet_blobs::get_concat;
 use crate::facet_blobs::io_facet_err;
 use crate::facet_blobs::put_chunked;
+use crate::facet_seam::Facet;
+use crate::facet_seam::FacetCell;
+use crate::facet_seam::FacetEnv;
+use crate::facet_seam::FacetError;
+use crate::facet_seam::HasFacet;
+use crate::facet_seam::decode_payload;
+use crate::facet_seam::encode_payload;
 
 const PAGE_SIZE: u32 = 4096;
 const WAL_HEADER: u64 = 32;
@@ -49,8 +48,6 @@ pub const MAX_QUERY_ROWS: usize = 10_000;
 
 /// The SQL facet. Reach it through [`EntityCtx::sql`](crate::EntityCtx::sql).
 pub struct Sql;
-
-impl Sealed for Sql {}
 
 /// A statement failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

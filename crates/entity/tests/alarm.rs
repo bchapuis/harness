@@ -1,24 +1,18 @@
-//! The durable alarm on the `Local` tier with no alarm index wired (facets
-//! §5.5): an armed deadline fires once with no caller, is consumed on fire,
-//! honours cancel and re-arm, and pins its entity resident until it fires.
-//! `alarm_index.rs` covers hibernation under an acked registration.
+//! The durable alarm on the `Local` tier (facets §5.5): an armed deadline
+//! fires once with no caller, is consumed on fire, and honours cancel and
+//! re-arm. `alarm_index.rs` covers hibernation and the index behind it.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use actor_core::BoxError;
 use actor_core::LocalSystemBuilder;
 use actor_core::Manifest;
 use actor_core::Message;
-use actor_core::Spawner;
-use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
 use entity::Entities;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityCtx;
-use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::facet::Alarm;
@@ -47,13 +41,6 @@ impl Entity for AlarmEntity {
     // No re-arm, so the consume-on-fire cancel stands.
     async fn on_alarm(&self, _fired: &u64, _ctx: &EntityCtx<Self>) -> Vec<AlarmEvent> {
         vec![AlarmEvent::Fired]
-    }
-
-    // Activation has no command stage, so this read must answer from the
-    // committed form rather than panic about command scope.
-    async fn on_activate(&mut self, ctx: &EntityCtx<Self>) -> Result<(), BoxError> {
-        let _ = ctx.alarm().pending();
-        Ok(())
     }
 }
 
@@ -92,17 +79,14 @@ impl EntityHandler<Status> for AlarmEntity {
     }
 }
 
-fn rig(seed: u64, idle_after: Duration) -> (Simulation, Recorder, Entities<AlarmEntity>) {
+fn rig(seed: u64) -> (Simulation, Entities<AlarmEntity>) {
     let sim = Simulation::new(seed);
-    let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
     let entities = system.entities::<AlarmEntity>(EntityConfig {
-        idle_after,
+        idle_after: Duration::from_secs(10),
         ..EntityConfig::default()
     });
-    (sim, recorder, entities)
+    (sim, entities)
 }
 
 /// E21: each sequence, committed at t=0, ends with this many fires and nothing
@@ -115,7 +99,7 @@ fn an_armed_alarm_fires_at_most_once() {
         (&[Some(100), Some(300)], 1),
     ];
     for (seed, (sets, fired)) in (1..).zip(cases) {
-        let (sim, _, entities) = rig(seed, Duration::from_secs(10));
+        let (sim, entities) = rig(seed);
         let g = entities.entity("a/0");
         sim.block_on(async move {
             for set in sets {
@@ -127,23 +111,4 @@ fn an_armed_alarm_fires_at_most_once() {
         let status = sim.block_on(async move { g.ask(Status).await.expect("read") });
         assert_eq!(status, (fired, false), "{sets:?}");
     }
-}
-
-/// With no index to wake it, a pending alarm vetoes idle hibernation.
-#[test]
-fn pending_alarm_vetoes_hibernation() {
-    let (sim, recorder, entities) = rig(4, Duration::from_millis(10));
-    // `run_for`, not `block_on`: a vetoing entity never quiesces.
-    sim.spawner().launch(Box::pin(async move {
-        let _ = entities.entity("a/0").ask(Set(Some(10_000))).await;
-    }));
-    sim.run_for(Duration::from_secs(1));
-    let seen = |pred: fn(&EntityEvent) -> bool| {
-        recorder
-            .events()
-            .iter()
-            .any(|e| e.as_app::<EntityEvent>().is_some_and(pred))
-    };
-    assert!(seen(|e| matches!(e, EntityEvent::Activated { .. })));
-    assert!(!seen(|e| matches!(e, EntityEvent::Deactivated { .. })));
 }

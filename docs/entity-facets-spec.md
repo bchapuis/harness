@@ -77,7 +77,7 @@ A logical facet folds only after the batch commits (**E1**). A physical facet's 
 
 ### 4.3 Staging
 
-- A facet write outside a decision (in a hook, entity §3.1) MUST fail: the SQL and disk accessors return an error, the others raise a fault that ends the hook.
+- A host MUST offer a facet's operations to a decision alone: a hook's context (entity §3.1) has no facet accessor, so a hook that would stage a write is refused at build time.
 - An accessor MUST stage only after its fallible work succeeds: staged operations commit even under an application-error reply (entity §4.2).
 - A logical accessor reads committed state plus the current decision's staged writes.
 
@@ -167,7 +167,7 @@ At most one pending **deadline** per entity, which runs the **alarm decision** (
 
 - Set and clear fold last-write-wins; the root set is empty.
 - A due deadline, at once if past, runs the alarm decision through entity §6, whose batch clears it unless the decision sets a new one; a failed commit leaves it pending (**E21**). A superseded timer's late delivery MUST be a no-op.
-- An **alarm index** (`entity.AlarmIndex`) holds the pending deadlines of one shard's entities, for each hosted type declaring the alarm facet. On a node with an alarm index, a committed deadline MUST run the alarm decision once due, on the shard's current leader, resident or not; without one, an alarm fires only while its entity is resident.
+- An **alarm index** (`entity.AlarmIndex`) holds the pending deadlines of one shard's entities, for each hosted type declaring the alarm facet. A node hosting such a type MUST host its alarm index, so a committed deadline runs the alarm decision once due, on the shard's current leader, resident or not.
 - An entity with a pending deadline MUST stay resident until its shard's alarm index has acknowledged it. Registration never delays a decision, and the folded deadline, not the index, decides when the alarm decision runs.
 
 ### 5.6 Steps (logical)

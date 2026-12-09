@@ -24,19 +24,18 @@ use serde::Serialize;
 use crate::blobs::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
-use crate::facet::Facet;
-use crate::facet::FacetCell;
-use crate::facet::FacetEnv;
-use crate::facet::FacetError;
-use crate::facet::HasFacet;
-use crate::facet::decode_payload;
-use crate::facet::encode_payload;
-use crate::facet::sealed::Sealed;
 use crate::facet_blobs::RootSet;
 use crate::facet_blobs::get_concat;
 use crate::facet_blobs::io_facet_err;
 use crate::facet_blobs::join_all_results;
 use crate::facet_blobs::put_chunked;
+use crate::facet_seam::Facet;
+use crate::facet_seam::FacetCell;
+use crate::facet_seam::FacetEnv;
+use crate::facet_seam::FacetError;
+use crate::facet_seam::HasFacet;
+use crate::facet_seam::decode_payload;
+use crate::facet_seam::encode_payload;
 
 /// The bound on the durable tree, matching the sandbox's tar bound.
 pub const MAX_TREE_BYTES: u64 = 64 << 20;
@@ -60,8 +59,6 @@ const STAT_TRUST_AGE: Duration = Duration::from_secs(2);
 
 /// The workspace facet. Reach it through [`EntityCtx::ws`](crate::EntityCtx::ws).
 pub struct Ws;
-
-impl Sealed for Ws {}
 
 /// A workspace operation failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
