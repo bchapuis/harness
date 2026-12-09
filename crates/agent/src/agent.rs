@@ -202,11 +202,11 @@ pub enum AgentEvent {
         turn: TurnId,
         node: NodeId,
     },
-    /// `outcome` is `"ok"`, `"budget"`, `"cancelled"`, or `"model"`.
+    /// `outcome` is the run's, less its completion.
     RunEnded {
         session: SessionId,
         turn: TurnId,
-        outcome: &'static str,
+        outcome: Result<(), RunError>,
     },
     SandboxBound {
         session: SessionId,
@@ -270,7 +270,7 @@ pub enum StepOutcome {
 /// The `delegate` tool's input (§8.1).
 #[derive(Deserialize)]
 struct DelegateInput {
-    kind: String,
+    kind: KindId,
     prompt: String,
     #[serde(default)]
     budget: Option<Budget>,
@@ -381,12 +381,7 @@ impl<S: EntitySystem> Agent<S> {
         act.events.push(AgentEvent::RunEnded {
             session: Self::session(ctx),
             turn: turn.clone(),
-            outcome: match &outcome {
-                Ok(_) => "ok",
-                Err(RunError::BudgetExhausted) => "budget",
-                Err(RunError::Cancelled) => "cancelled",
-                Err(RunError::Model(_)) => "model",
-            },
+            outcome: outcome.as_ref().map(drop).map_err(RunError::clone),
         });
         record(ctx, RecordBody::RunEnded { turn, outcome })
     }
@@ -510,7 +505,7 @@ impl<S: EntitySystem> Agent<S> {
     ) -> Result<Record, ToolError> {
         let input: DelegateInput = serde_json::from_value(input.clone())
             .map_err(|e| ToolError::InvalidArguments(e.to_string()))?;
-        let child_kind = KindId::new(input.kind);
+        let child_kind = input.kind;
         if !self.kind.delegates.contains(&child_kind) {
             return Err(ToolError::InvalidArguments(format!(
                 "kind '{child_kind}' is not in this kind's delegation allowlist"

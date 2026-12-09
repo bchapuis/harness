@@ -121,8 +121,8 @@ impl Kind {
         self
     }
 
-    pub fn delegates_to(mut self, kinds: &[&str]) -> Kind {
-        self.delegates = kinds.iter().map(|k| KindId::new(*k)).collect();
+    pub fn delegates_to(mut self, kinds: impl IntoIterator<Item = KindId>) -> Kind {
+        self.delegates = kinds.into_iter().collect();
         self
     }
 
@@ -211,7 +211,7 @@ impl Kinds {
 
     /// Panics when a tool declares a tier outside the kind's cap (§6.1), so
     /// dispatch needs no cap check.
-    pub fn register(mut self, name: &str, kind: Kind) -> Kinds {
+    pub fn register(mut self, name: KindId, kind: Kind) -> Kinds {
         let cap = kind.tier_cap();
         for decl in kind.tools.iter() {
             assert!(
@@ -222,7 +222,7 @@ impl Kinds {
                 cap
             );
         }
-        self.map.insert(KindId::new(name), Arc::new(kind));
+        self.map.insert(name, Arc::new(kind));
         self
     }
 

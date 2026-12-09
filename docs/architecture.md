@@ -52,7 +52,7 @@ Every crate depends only on crates listed above it. The `spec` crate checks this
 | `machine-frontdoor` | `entity`, `machine-host`, `machine-proto` |
 | `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `tenancy`, `agent` |
 | `agent-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `tenancy`, `agent`, `agent-anthropic`, `agent-http`, `agent-sandbox` |
-| `agent-tui` | `agent`, `agent-http` |
+| `agent-tui` | `agent-http`, `agent-gateway` |
 | `machine-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-entity`, `machine-host`, `machine-frontdoor` |
 | `spec` | |
 
@@ -61,7 +61,7 @@ Four edges are worth knowing before changing one:
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through actor-cluster's consensus groups (`RaftConsensus`) and implements `EntitySystem` for `ClusterSystem` itself, so the quorum tier is tied to actor-cluster rather than to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent`, behind each crate's `testing` feature, so their test support can be reused by the crates above them.
 - **`machine-host` is shared** by machines and by the agent's microVM and container tiers: it is the guest layer under both products.
-- **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent` only for its wire types.
+- **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for its `wire` module: the routes, bodies, and stream events the edge serves (edge §5), and no part of the cluster client.
 
 ## 3. Seams
 

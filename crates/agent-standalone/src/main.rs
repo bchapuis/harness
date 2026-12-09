@@ -35,6 +35,7 @@ use agent::EntityConfig;
 use agent::Harness;
 use agent::HarnessConfig;
 use agent::Kind;
+use agent::KindId;
 use agent::Kinds;
 use agent::ModelParams;
 use agent::SandboxProfile;
@@ -329,8 +330,11 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfil
         Budget::new(100_000, 25),
     );
     Kinds::new()
-        .register("assistant", assistant.delegates_to(&["worker"]))
-        .register("worker", worker)
+        .register(
+            KindId::new("assistant"),
+            assistant.delegates_to([KindId::new("worker")]),
+        )
+        .register(KindId::new("worker"), worker)
 }
 
 /// The node's events on stderr: every agent event (agent §10.1) and every

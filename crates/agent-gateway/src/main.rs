@@ -16,6 +16,7 @@ use actor_core::NodeId;
 use actor_runtime::Encryption;
 use actor_runtime::JoinOptions;
 use actor_runtime::TcpCluster;
+use agent::KindId;
 use agent_gateway::Limits;
 use agent_gateway::auth::InsecureTokens;
 use agent_gateway::auth::StaticTokens;
@@ -76,7 +77,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let mut advertise_host: Option<String> = None;
     let mut port_base: u16 = 7401;
     let mut auth_tokens: Option<PathBuf> = None;
-    let mut kinds: Vec<String> = Vec::new();
+    let mut kinds: Vec<KindId> = Vec::new();
     let mut limits = Limits::default();
 
     for pair in args.chunks(2) {
@@ -100,7 +101,7 @@ async fn run(args: &[String]) -> Result<(), String> {
             "--port-base" => port_base = parse(flag, value)?,
             "--auth-tokens" => auth_tokens = Some(PathBuf::from(value)),
             "--kind" if value.is_empty() => return Err("--kind expects a kind name".to_string()),
-            "--kind" => kinds.push(value.clone()),
+            "--kind" => kinds.push(KindId::new(value.clone())),
             "--max-within-secs" => limits.max_within_secs = parse(flag, value)?,
             "--max-body-bytes" => limits.max_body_bytes = parse(flag, value)?,
             other => return Err(format!("unknown flag: {other}")),
@@ -114,7 +115,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     }
     if kinds.is_empty() {
         // The development default, matching `agent-standalone`'s default kinds.
-        kinds = vec!["assistant".into(), "worker".into()];
+        kinds = vec![KindId::new("assistant"), KindId::new("worker")];
     }
 
     let tokens: Arc<dyn TokenVerifier> = match &auth_tokens {

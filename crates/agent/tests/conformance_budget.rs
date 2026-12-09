@@ -9,6 +9,7 @@ use actor_core::Clock;
 use actor_simulation::Simulation;
 use agent::Budget;
 use agent::HarnessConfig;
+use agent::KindId;
 use agent::ModelError;
 use agent::ModelResponse;
 use agent::RecordBody;
@@ -60,7 +61,9 @@ fn a_run_issues_no_model_call_at_its_step_or_token_limit() {
             let kinds = solo(worker().budget(budget));
             let sandboxes = ScriptedSandboxes::echo();
             let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
-            let session = harness.session("worker", SessionId::new("s")).unwrap();
+            let session = harness
+                .session(KindId::new("worker"), SessionId::new("s"))
+                .unwrap();
             let outcome = session.prompt(turn("t-1", "go")).await.unwrap();
             assert_eq!(outcome, Err(RunError::BudgetExhausted));
             journal(&session).await
@@ -83,13 +86,15 @@ fn run_tree(
         let kinds = tree_kinds(|| idle(BRISK));
         let sandboxes = ScriptedSandboxes::echo();
         let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
-        let session = harness.session("parent", SessionId::new("root")).unwrap();
+        let session = harness
+            .session(KindId::new("parent"), SessionId::new("root"))
+            .unwrap();
         // §8.2: whatever the child does, the parent's run completes.
         let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "parent-answer");
         let parent = journal(&session).await;
         let (kind, id, _) = child_run(&parent);
-        let child = journal(&harness.session(kind.as_str(), id).unwrap()).await;
+        let child = journal(&harness.session(kind, id).unwrap()).await;
         (parent, child)
     })
 }
@@ -168,7 +173,9 @@ fn delegate_to_a_slow_child(
     let harness = harness_with(&system, &kinds, config, model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     let out = sim.block_on(async move {
-        let session = harness.session("parent", SessionId::new("root")).unwrap();
+        let session = harness
+            .session(KindId::new("parent"), SessionId::new("root"))
+            .unwrap();
         let run = session.prompt_within(turn("t-1", "go"), LONG).await;
         // §8.2: a delegation that gives up does not fail the parent's run.
         assert_eq!(run.unwrap().unwrap().text(), "parent-answer");

@@ -220,7 +220,7 @@ dependencies = [
 name = "agent-tui"
 version = "0.1.0"
 dependencies = [
- "agent",
+ "agent-gateway",
  "agent-http",
  "crossterm",
  "ratatui",

@@ -13,6 +13,7 @@ use actor_core::Clock;
 use agent::CallId;
 use agent::EntityError;
 use agent::Entry;
+use agent::KindId;
 use agent::Kinds;
 use agent::ModelError;
 use agent::ModelResponse;
@@ -78,7 +79,9 @@ fn a_cancelled_run_answers_its_open_calls_before_the_next_turn() {
         let responses = vec![tool_calls(&both), final_message("second turn done")];
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(60));
         let harness = harness(&system, &kinds(), strict(responses, transcript), sandboxes);
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
 
         let cancel = async {
             clock.sleep(secs(5)).await;
@@ -117,7 +120,9 @@ fn cancelling_a_queued_turn_ends_it_without_a_run() {
         let clock = system.clock().clone();
         let model = ScriptedModel::new(|_| Ok(final_message("done"))).slow(clock.clone(), secs(10));
         let harness = harness(&system, &kinds(), model, ScriptedSandboxes::echo());
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
 
         let queued = async {
             clock.sleep(secs(1)).await;
@@ -171,7 +176,9 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
         let model = tree_model(vec![delegation], answer).slow(clock.clone(), secs(3_600));
         let sandboxes = ScriptedSandboxes::echo();
         let harness = harness(&system, &tree_kinds(awake), model, sandboxes);
-        let session = harness.session("parent", SessionId::new("root")).unwrap();
+        let session = harness
+            .session(KindId::new("parent"), SessionId::new("root"))
+            .unwrap();
 
         let cancel = async {
             clock.sleep(secs(4_000)).await;
@@ -184,7 +191,7 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
 
         let parent = journal(&session).await;
         let (kind, id, _) = child_run(&parent);
-        let child = journal(&harness.session(kind.as_str(), id).unwrap()).await;
+        let child = journal(&harness.session(kind, id).unwrap()).await;
         (parent, child)
     });
 
@@ -212,7 +219,9 @@ fn a_cancelled_runs_straggler_leaves_the_next_run_alone() {
         let model = one_call_per_turn().slow(clock.clone(), secs(10));
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(30));
         let harness = harness(&system, &kinds(), model, sandboxes);
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
 
         let driver = async {
             clock.sleep(secs(1)).await;

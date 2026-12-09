@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use actor_core::ActorSystem;
 use agent::Kind;
+use agent::KindId;
 use agent::Kinds;
 use agent::OnOrphan;
 use agent::RecordBody;
@@ -42,7 +43,9 @@ fn a_failed_open_fails_the_call_and_the_next_call_reopens() {
             })
         });
         let harness = harness(&system, &solo(worker()), model, sandboxes);
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "done");
         journal(&session).await
@@ -74,7 +77,9 @@ fn a_declared_timeout_bounds_a_calls_outcome() {
         let clock = system.clock().clone();
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock, Duration::from_secs(60));
         let harness = harness(&system, &solo(worker().declare(slow)), model, sandboxes);
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "done");
         journal(&session).await
@@ -151,7 +156,9 @@ fn run_tiered(
     let records = scenario(seed, |system| async move {
         let model = ScriptedModel::steps(responses);
         let harness = harness(&system, &solo(tiered()), model, sandboxes);
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "done");
         journal(&session).await
@@ -222,5 +229,5 @@ fn a_tool_beyond_the_cap_is_refused_at_registration() {
     let capped = Kind::new("worker")
         .sandbox(SandboxProfile::default().cap([Tier::Workspace]))
         .tool("run", "run guest code", &object(), Tier::Compute);
-    let _ = Kinds::new().register("worker", capped);
+    let _ = Kinds::new().register(KindId::new("worker"), capped);
 }

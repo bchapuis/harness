@@ -9,9 +9,9 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# For the record and outcome types the gateway serializes, so the client
-# cannot drift from the server's JSON.
-agent.workspace = true
+# For its `wire` module alone: the routes, bodies, and stream events the
+# gateway serves, so the client cannot drift from them.
+agent-gateway.workspace = true
 agent-http.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true

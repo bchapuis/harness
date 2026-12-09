@@ -12,10 +12,12 @@ use actor_simulation::Simulation;
 use agent::AgentEvent;
 use agent::EntityConfig;
 use agent::Followed;
+use agent::KindId;
 use agent::RecordBody;
 use agent::Seq;
 use agent::SessionId;
 use agent::TAIL_PAGE;
+use agent::TurnId;
 use entity::EntityEvent;
 
 use support::*;
@@ -30,7 +32,9 @@ fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
     let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     let records = sim.block_on(async move {
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         let first = session.prompt(turn("t-1", "one")).await.unwrap().unwrap();
         assert_eq!(first.text(), "done");
         if hibernate {
@@ -105,7 +109,9 @@ fn a_read_below_the_compaction_base_reports_the_truncation() {
     let model = ScriptedModel::steps(vec![]);
     let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
     sim.block_on(async move {
-        let session = harness.session("worker", SessionId::new("s")).unwrap();
+        let session = harness
+            .session(KindId::new("worker"), SessionId::new("s"))
+            .unwrap();
         for id in ["t-1", "t-2", "t-3", "t-4"] {
             session.prompt(turn(id, "go")).await.unwrap().unwrap();
         }
@@ -119,9 +125,16 @@ fn a_read_below_the_compaction_base_reports_the_truncation() {
         assert!(from_base.base <= page.base, "complete from its cursor");
         assert_eq!(from_base.events, page.events);
 
-        let mut follower = session.follow(Seq::ZERO);
+        let mut follower = session.follow_turn(&TurnId::new("t-4"), Seq::ZERO);
         let truncated = Followed::Truncated { base: page.base };
-        assert_eq!(follower.next().await.unwrap(), truncated);
-        assert_eq!(follower.next().await.unwrap(), Followed::Batch(page.events));
+        assert_eq!(follower.next().await.unwrap(), Some(truncated));
+        let survivors = Followed::Batch(page.events);
+        assert_eq!(follower.next().await.unwrap(), Some(survivors));
+        assert_eq!(follower.next().await.unwrap(), None);
+
+        // The outcome outlives the record: `t-1` ended below the base, so
+        // following it yields nothing, and waits for nothing.
+        let mut compacted = session.follow_turn(&TurnId::new("t-1"), Seq::ZERO);
+        assert_eq!(compacted.next().await.unwrap(), None);
     });
 }

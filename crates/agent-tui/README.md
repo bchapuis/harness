@@ -2,7 +2,7 @@
 
 A terminal client of an `agent-gateway`. It lists a tenant's sessions, opens one, sends it a turn, shows the records the run commits as they stream in, and cancels the run.
 
-It speaks the gateway's HTTP and Server-Sent Events surface ([edge spec](../../docs/edge-spec.md)) and nothing else: it joins no cluster and keeps no state on disk. It depends on `agent` for the record and outcome types the gateway serializes, so the client cannot drift from the server's JSON.
+It speaks the gateway's HTTP and Server-Sent Events surface ([edge spec](../../docs/edge-spec.md)) and nothing else: it joins no cluster and keeps no state on disk. It depends on `agent-gateway` for its `wire` module alone: the routes, bodies, and stream events the gateway serves, so the client cannot drift from the server.
 
 ## Run
 
