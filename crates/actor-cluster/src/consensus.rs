@@ -1,9 +1,7 @@
 //! Consensus groups for the layers above (cluster §3.5).
 
 use std::future::Future;
-use std::time::Duration;
 
-use actor_core::BoxFuture;
 use actor_core::NodeId;
 use async_channel::Receiver;
 
@@ -13,8 +11,6 @@ use crate::raft::GroupId;
 /// Raft groups beyond membership (cluster §3.5). Live in leader-based mode,
 /// inert elsewhere: no group, no leader, empty voter sets.
 pub trait RaftConsensus: Clone + Send + Sync + 'static {
-    fn node(&self) -> NodeId;
-
     /// The control group's current voters.
     fn cluster_voters(&self) -> Vec<NodeId>;
 
@@ -22,19 +18,21 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
     /// The live set would differ on a late joiner and fork the group.
     fn configured_voters(&self) -> Vec<NodeId>;
 
+    /// Start `group` over `voters`, from whatever its store holds, and return
+    /// its committed stream: the snapshot it reloaded, if any, then every entry
+    /// it commits, in order, with a snapshot installed later in its place in
+    /// that order. The stream is the group's whole log, so nothing is missed
+    /// between starting the group and listening to it.
+    ///
+    /// The stream ends when the group is removed or opened again, and at once
+    /// where no group can run. A caller that wants only the election drops it.
+    fn open_group(&self, group: GroupId, voters: Vec<NodeId>) -> Receiver<Committed>;
+
     /// On `group`'s leader, propose the voter changes that reach `voters`.
     fn reconfigure_group(&self, group: GroupId, voters: Vec<NodeId>);
 
-    /// Start `group`. To see its log from the first entry, subscribe before the
-    /// engine next ticks.
-    fn create_group(&self, group: GroupId, voters: Vec<NodeId>, learners: Vec<NodeId>);
-
-    /// Stop running `group`. Idempotent.
+    /// Stop running `group`, ending its committed stream. Idempotent.
     fn remove_group(&self, group: GroupId);
-
-    /// Every entry `group` commits after this call, in order, with any snapshot
-    /// installed on this node in its place in the order.
-    fn subscribe_commits(&self, group: GroupId) -> Receiver<Committed>;
 
     /// Offer `command` to `group`'s leader; the commit shows on the stream.
     fn propose_to(&self, group: GroupId, command: Vec<u8>) -> impl Future<Output = ()> + Send;
@@ -55,9 +53,4 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
     fn leading_term(&self, group: GroupId) -> Option<u64>;
 
     fn group_leader(&self, group: GroupId) -> Option<NodeId>;
-
-    /// The system's clock and executor, so one bound serves a consumer's loops.
-    fn sleep(&self, dur: Duration) -> BoxFuture<'static, ()>;
-
-    fn launch(&self, task: BoxFuture<'static, ()>);
 }

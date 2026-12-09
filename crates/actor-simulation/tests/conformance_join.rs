@@ -10,6 +10,7 @@ use std::time::Duration;
 use actor_cluster::MemberStatus;
 use actor_cluster::SwimConfig;
 use actor_core::NodeId;
+use support::drive;
 
 /// A brisk SWIM config so gossip and coordinator transitions converge quickly in
 /// virtual time. A long suspect timeout and the default (conservative) downing
@@ -73,8 +74,13 @@ fn a_graceful_leave_reaches_the_terminal_down() {
 
     // Node 2 announces a graceful leave; it is not the coordinator, so the coordinator
     // (node 1) finalizes it to Down (spec cluster §5.3).
-    b.leave();
-    sim.run_for(Duration::from_secs(2));
+    // The leave returns once the leaver has seen its own down.
+    let leaver = b.clone();
+    drive(
+        &sim,
+        Duration::from_secs(2),
+        async move { leaver.leave().await },
+    );
 
     assert!(
         a.membership().is_down(NodeId::new(2)),
@@ -94,8 +100,12 @@ fn down_from_a_leave_is_terminal_and_does_not_resurrect() {
     let b = net.join(NodeId::new(2));
     sim.run_for(Duration::from_millis(500));
 
-    b.leave();
-    sim.run_for(Duration::from_secs(2));
+    let leaver = b.clone();
+    drive(
+        &sim,
+        Duration::from_secs(2),
+        async move { leaver.leave().await },
+    );
     assert!(a.membership().is_down(NodeId::new(2)));
 
     // Even though node 2's transport keeps answering pings, the coordinator must not
@@ -159,8 +169,12 @@ fn a_long_dead_member_is_tombstoned_then_pruned() {
 
     // Graceful leave, then the node actually departs (stops participating); its
     // id will not be reused (spec cluster §5.1).
-    b.leave();
-    sim.run_for(Duration::from_secs(2));
+    let leaver = b.clone();
+    drive(
+        &sim,
+        Duration::from_secs(2),
+        async move { leaver.leave().await },
+    );
     b.shutdown();
     assert_eq!(
         a.membership().status(NodeId::new(2)),

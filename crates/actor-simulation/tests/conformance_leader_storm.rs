@@ -138,7 +138,7 @@ fn rolling_partitions_never_fork_the_committed_membership_log() {
                         proposer.resume(F).await
                     }
                 });
-                if ok {
+                if ok.is_ok() {
                     committed_proposals += 1;
                 }
 
@@ -323,8 +323,9 @@ fn the_cluster_keeps_committing_and_reconverges_after_the_storm() {
     let committed = drive(&sim, Duration::from_secs(8), async move {
         proposer.drain(F).await
     });
-    assert!(
+    assert_eq!(
         committed,
+        Ok(()),
         "the control plane commits again after the storm (#14 liveness)"
     );
     sim.run_for(Duration::from_secs(3));

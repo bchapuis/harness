@@ -17,6 +17,7 @@ use std::time::Duration;
 use actor_cluster::Committed;
 use actor_cluster::GroupId;
 use actor_cluster::RaftConsensus;
+use actor_core::ActorSystem;
 use actor_core::BoxFuture;
 use actor_core::NodeId;
 use async_channel::Receiver;
@@ -297,7 +298,7 @@ pub(crate) struct RaftShardMap {
 impl RaftShardMap {
     /// Join the type's map group and launch its apply and driver loops.
     #[allow(clippy::too_many_arguments)] // one call site, from `EntitySystem::shard_map`
-    pub(crate) fn new<R: RaftConsensus>(
+    pub(crate) fn new<R: RaftConsensus + ActorSystem>(
         consensus: R,
         entity_type: &'static str,
         shards: usize,
@@ -324,11 +325,10 @@ impl RaftShardMap {
              Gossip modes have no engine, so no shard can elect a leader and every \
              entity call would loop on NotLeader."
         );
-        let commits = consensus.subscribe_commits(group);
         // The founding voters are the same on every node whenever it starts. A
         // later joiner forms the group as a non-member until the leader's
         // reconcile loop adds it.
-        consensus.create_group(group, consensus.configured_voters(), Vec::new());
+        let commits = consensus.open_group(group, consensus.configured_voters());
         let inner: Arc<Mutex<Inner>> = Arc::new(Mutex::new(Inner::default()));
         let handles: Arc<Mutex<ShardHandles<R>>> = Arc::new(Mutex::new(BTreeMap::new()));
 
@@ -420,7 +420,7 @@ const HANDOFF_ROUND_WAIT: Duration = Duration::from_millis(50);
 /// Hand each shard this node leads to another replica, one at a time so the
 /// departing node does not flood its peers with elections. Returns how many it
 /// still leads at the end (spec storage §4.1, §6.3).
-async fn hand_off_all<R: RaftConsensus>(
+async fn hand_off_all<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     inner: Arc<Mutex<Inner>>,
@@ -513,11 +513,18 @@ struct ShardApply<R: RaftConsensus> {
 }
 
 impl<R: RaftConsensus> ShardApply<R> {
+    /// Start a shard's leader-election group over `voters`. Nothing is ever
+    /// written to it (storage §4.2), so its committed stream is dropped.
+    fn elect(&self, shard_group: GroupId, voters: Vec<NodeId>) {
+        drop(self.consensus.open_group(shard_group, voters));
+    }
+
     /// Build and register this node's journal for `shard`.
     fn build(&self, shard: u32, allocation: Arc<Mutex<Allocation>>) {
         let shard_group = shard_group_id(self.entity_type, shard);
         let replicator = QuorumReplicator::for_shard(
             self.consensus.clone(),
+            self.self_node,
             shard_group,
             shard,
             allocation,
@@ -545,8 +552,7 @@ impl<R: RaftConsensus> ShardApply<R> {
             guard.allocation.insert(shard, Arc::clone(&allocation));
             drop(guard);
             if replicas.contains(&self.self_node) {
-                self.consensus
-                    .create_group(shard_group, replicas, Vec::new());
+                self.elect(shard_group, replicas);
                 self.build(shard, allocation);
             }
             return;
@@ -566,8 +572,7 @@ impl<R: RaftConsensus> ShardApply<R> {
         // so it disrupts no election; reconcile promotes it.
         let involved = current.contains(&self.self_node) || replicas.contains(&self.self_node);
         if involved && !self.hosts(shard) {
-            self.consensus
-                .create_group(shard_group, current, Vec::new());
+            self.elect(shard_group, current);
             self.build(shard, allocation);
         }
     }
@@ -657,8 +662,7 @@ impl<R: RaftConsensus> ShardApply<R> {
         // while the entities moved (storage §8).
         if current.contains(&self.self_node) {
             let child_group = shard_group_id(self.entity_type, plan.child);
-            self.consensus
-                .create_group(child_group, current.clone(), Vec::new());
+            self.elect(child_group, current.clone());
             self.build(plan.child, child);
         }
         (self.emit)(EntityEvent::ShardSplit {
@@ -748,7 +752,10 @@ impl<R: RaftConsensus> ShardApply<R> {
 }
 
 /// Apply the map group's committed commands until its stream closes.
-async fn apply_loop<R: RaftConsensus>(apply: ShardApply<R>, commits: Receiver<Committed>) {
+async fn apply_loop<R: RaftConsensus + ActorSystem>(
+    apply: ShardApply<R>,
+    commits: Receiver<Committed>,
+) {
     while let Ok(observation) = commits.recv().await {
         let command = match admit(&observation, apply.entity_type) {
             Ok(Some(command)) => command,
@@ -805,7 +812,7 @@ async fn driver_loop<R, D, Fut>(
     upgrade: impl Fn() -> Option<D>,
     mut tick: impl FnMut(D) -> Fut,
 ) where
-    R: RaftConsensus,
+    R: RaftConsensus + ActorSystem,
     Fut: std::future::Future<Output = ()>,
 {
     loop {
@@ -824,7 +831,7 @@ async fn driver_loop<R, D, Fut>(
 /// On the map leader, propose an `Assign` for each shard whose committed set
 /// differs from its rendezvous choice over the current voters (spec storage
 /// §7, §8), so shards follow membership changes.
-async fn allocator_loop<R: RaftConsensus>(
+async fn allocator_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     group: GroupId,
@@ -917,7 +924,7 @@ async fn allocator_loop<R: RaftConsensus>(
 /// (spec storage §7, §8): the map group toward the cluster's voters, and each
 /// shard group toward its allocation, current and target together while a
 /// migration runs.
-async fn reconcile_loop<R: RaftConsensus>(
+async fn reconcile_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     map_group: GroupId,
@@ -955,7 +962,7 @@ async fn reconcile_loop<R: RaftConsensus>(
 /// On a migrating shard's leader, catch every entity up on the target set,
 /// then propose `Migrated` (spec storage §7). Every step is idempotent, so a
 /// failure or a new leader simply drives it again.
-async fn migrate_loop<R: RaftConsensus>(
+async fn migrate_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     map_group: GroupId,
@@ -1042,7 +1049,7 @@ async fn transfer_pass<R: RaftConsensus>(
 /// range midpoint, keeping each request until the plan commits, since a
 /// proposal can be lost. The parent's leader runs [`transfer_pass`] and then
 /// proposes `SplitCommitted`.
-async fn split_loop<R: RaftConsensus>(
+async fn split_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     map_group: GroupId,
@@ -1133,7 +1140,7 @@ async fn split_loop<R: RaftConsensus>(
 /// Propose and drive merges (spec storage §8), the mirror of [`split_loop`].
 /// The right shard's leader drives, since its term fences right's deposed
 /// leaders.
-async fn merge_loop<R: RaftConsensus>(
+async fn merge_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     map_group: GroupId,
@@ -1220,7 +1227,7 @@ const SPLIT_TRIGGER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// On each idle shard this node leads, request a split once its local
 /// footprint passes `threshold_bytes` (spec storage §8).
-async fn split_trigger_loop<R: RaftConsensus>(
+async fn split_trigger_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     threshold_bytes: u64,
@@ -1255,7 +1262,7 @@ async fn split_trigger_loop<R: RaftConsensus>(
 }
 
 /// Emit `LeaderChanged` once per shard and term this node wins (spec §11).
-async fn leader_watch_loop<R: RaftConsensus>(
+async fn leader_watch_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     inner: Weak<Mutex<Inner>>,

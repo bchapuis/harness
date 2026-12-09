@@ -58,7 +58,7 @@ fn a_restarted_voter_recovers_its_persisted_raft_state() {
     let drained = drive(&sim, Duration::from_secs(5), async move {
         proposer.drain(C).await
     });
-    assert!(drained, "the drain commits");
+    assert_eq!(drained, Ok(()), "the drain commits");
     let stamp = a.membership().stamp(C).expect("A knows C");
     drop(b); // the pre-restart handle is stale after this point
 
@@ -81,7 +81,7 @@ fn a_restarted_voter_recovers_its_persisted_raft_state() {
     let resumed = drive(&sim, Duration::from_secs(5), async move {
         proposer.resume(C).await
     });
-    assert!(resumed, "the restarted voter's proposal commits");
+    assert_eq!(resumed, Ok(()), "the restarted voter's proposal commits");
     assert_eq!(a.membership().status(C), Some(MemberStatus::Up));
     assert_eq!(c.membership().self_status(), MemberStatus::Up);
 }
@@ -106,7 +106,7 @@ fn restarting_a_majority_does_not_lose_committed_state() {
     let drained = drive(&sim, Duration::from_secs(5), async move {
         proposer.drain(C).await
     });
-    assert!(drained, "the drain commits");
+    assert_eq!(drained, Ok(()), "the drain commits");
 
     let b2 = net.restart(B);
     sim.run_for(Duration::from_secs(2));

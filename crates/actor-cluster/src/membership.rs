@@ -155,6 +155,51 @@ pub enum MembershipCommand {
     Down(NodeId),
 }
 
+/// Why an operator's command did not take (cluster §5.4). A command whose
+/// effect already holds succeeds, so none of these means "already done".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MembershipError {
+    /// This mode has no authority that takes the command: static and gossip
+    /// modes take none, and only leader mode has voters to change.
+    NoAuthority,
+    /// Only the control group's leader changes its voters, and this node does
+    /// not lead it. `leader` is the one it knows of: ask there.
+    NotLeader { leader: Option<NodeId> },
+    /// This node's view holds no such member to drain or resume.
+    UnknownNode,
+    /// The node is down, which is terminal (invariant #15): it comes back
+    /// only under a new id.
+    NodeDown,
+    /// The authority did not confirm in time: the registry did not answer, or
+    /// this node saw no commit. The change may still land; asking again is safe.
+    Unavailable,
+}
+
+impl std::fmt::Display for MembershipError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MembershipError::NoAuthority => {
+                f.write_str("this membership mode has no authority for the command")
+            }
+            MembershipError::NotLeader {
+                leader: Some(leader),
+            } => {
+                write!(f, "not the control group's leader; {leader} is")
+            }
+            MembershipError::NotLeader { leader: None } => {
+                f.write_str("not the control group's leader, and none is known")
+            }
+            MembershipError::UnknownNode => f.write_str("no such member in this node's view"),
+            MembershipError::NodeDown => f.write_str("the node is down, which is terminal"),
+            MembershipError::Unavailable => {
+                f.write_str("the membership authority did not confirm in time")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MembershipError {}
+
 /// The control group's payload format (compatibility §4). The stamp tells a
 /// transition from another build apart from a damaged entry.
 const MEMBERSHIP: compat::Stamp =
@@ -341,6 +386,15 @@ impl Membership {
         *self.self_status.lock().expect("self status poisoned")
     }
 
+    /// `node`'s state, this node's own included.
+    pub(crate) fn state_of(&self, node: NodeId) -> Option<MemberStatus> {
+        if node == self.node {
+            Some(self.self_status())
+        } else {
+            self.status(node)
+        }
+    }
+
     pub fn self_incarnation(&self) -> u64 {
         self.incarnation.load(Ordering::Relaxed)
     }
@@ -399,12 +453,8 @@ impl Membership {
 
     /// Whether discovery hands out `node`'s actors: not down, not draining.
     pub fn in_rotation(&self, node: NodeId) -> bool {
-        let status = if node == self.node {
-            Some(self.self_status())
-        } else {
-            self.status(node)
-        };
-        status.is_none_or(|s| !s.is_terminal() && s != MemberStatus::Draining)
+        self.state_of(node)
+            .is_none_or(|s| !s.is_terminal() && s != MemberStatus::Draining)
     }
 
     /// A live peer to probe. Suspects are probed too, so a recovery is seen.
@@ -827,8 +877,14 @@ impl Membership {
         })
     }
 
+    /// The leaves the Raft leader should finalize, its own included: a leaving
+    /// leader commits its own departure and does not wait for a successor to.
     pub(crate) fn leaving_members(&self) -> Vec<NodeId> {
-        self.select(|_, m| m.status == MemberStatus::Leaving)
+        let mut leaving = self.select(|_, m| m.status == MemberStatus::Leaving);
+        if self.self_status() == MemberStatus::Leaving {
+            leaving.push(self.node);
+        }
+        leaving
     }
 
     /// The members `policy` would down. The Raft leader proposes each, so downing

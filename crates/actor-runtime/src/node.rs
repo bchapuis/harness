@@ -205,8 +205,8 @@ pub async fn shutdown_signal() {
     }
 }
 
-/// Leave the cluster: run `handoff`, announce the leave, give gossip two probe
-/// intervals to carry it, and release the transport.
+/// Leave the cluster: run `handoff`, leave, and release the transport once the
+/// departure has spread.
 ///
 /// `handoff` hands this node's shard leaderships to other replicas and
 /// resolves to how many it kept. It runs first, while the node is still a full
@@ -223,8 +223,7 @@ pub async fn depart(system: &TcpCluster, handoff: impl Future<Output = usize>) {
             "[{node}] handoff still running after {HANDOFF_TIMEOUT:?}; leaving the cluster"
         ),
     }
-    system.leave();
-    tokio::time::sleep(2 * system.probe_interval()).await;
+    system.leave().await;
     system.shutdown();
 }
 

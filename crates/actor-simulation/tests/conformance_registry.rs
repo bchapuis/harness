@@ -272,7 +272,11 @@ fn deregistration_is_terminal_and_runs_the_cascade() {
     let acknowledged = drive(&sim, Duration::from_millis(200), async move {
         operator.decommission(B).await
     });
-    assert!(acknowledged, "the registry acknowledged the deregistration");
+    assert_eq!(
+        acknowledged,
+        Ok(()),
+        "the registry acknowledged the deregistration"
+    );
     sim.run_for(Duration::from_secs(1)); // every node syncs the removal
 
     assert_eq!(
@@ -367,8 +371,9 @@ fn the_operator_api_works_from_any_node() {
     let acknowledged = drive(&sim, Duration::from_millis(200), async move {
         operator.drain(C).await
     });
-    assert!(
+    assert_eq!(
         acknowledged,
+        Ok(()),
         "any node's operator call reaches the registry"
     );
     sim.run_for(Duration::from_secs(1));

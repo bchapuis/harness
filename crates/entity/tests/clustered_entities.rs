@@ -81,10 +81,11 @@ fn add_control_voter(sim: &Simulation, systems: &[SimNode], node: NodeId) {
         .find(|s| s.leader() == Some(s.node()))
         .cloned()
         .expect("a control leader");
-    let ok = drive(sim, secs(15), async move {
-        leader.admit(node).await && leader.add_voter(node).await
+    let joined = drive(sim, secs(15), async move {
+        leader.admit(node).await?;
+        leader.add_voter(node).await
     });
-    assert!(ok, "{node:?} joined the control quorum");
+    assert_eq!(joined, Ok(()), "{node:?} joined the control quorum");
 }
 
 /// Join D and E, admit them to the control quorum, and host `Account` on both.
@@ -363,7 +364,7 @@ fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
         secs(15),
         async move { control.remove_voter(victim).await },
     );
-    assert!(removed, "the victim left the control quorum");
+    assert_eq!(removed, Ok(()), "the victim left the control quorum");
     sim.run_for(secs(10));
 
     let after = hosts[0].replicas(key);

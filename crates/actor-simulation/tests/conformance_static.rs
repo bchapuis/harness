@@ -13,8 +13,11 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor_cluster::GroupId;
 use actor_cluster::MemberStatus;
+use actor_cluster::MembershipError;
 use actor_cluster::MembershipMode;
+use actor_cluster::RaftConsensus;
 use actor_cluster::Reachability;
 use actor_cluster::SwimConfig;
 use actor_core::ActorRef;
@@ -120,10 +123,13 @@ fn operator_commands_are_noops_without_a_control_plane() {
             node.decommission(B).await,
         )
     });
-    assert!(!admitted, "no control plane to admit a node");
-    assert!(!drained);
-    assert!(!resumed);
-    assert!(!decommissioned);
+    for outcome in [admitted, drained, resumed, decommissioned] {
+        assert_eq!(
+            outcome,
+            Err(MembershipError::NoAuthority),
+            "no control plane takes the command",
+        );
+    }
 
     assert_eq!(
         a.membership().status(B),
@@ -189,5 +195,28 @@ fn the_observe_only_detector_reports_reachability_but_never_downs() {
         a.membership().reachability(B),
         Some(Reachability::Reachable),
         "reachability is reversible: B recovers as the same member",
+    );
+}
+
+#[test]
+fn a_leave_and_a_consensus_group_have_nothing_to_wait_for() {
+    // With no detector nothing carries a leave, and with no control group no
+    // consensus group can run (spec cluster §5.4.1, §3.5): neither blocks.
+    let sim = Simulation::new(4);
+    let net = SimNetwork::new(&sim);
+    let a = net.join(A);
+    let _b = net.join(B);
+    sim.run_for(Duration::from_millis(200));
+
+    let before = sim.now();
+    let node = a.clone();
+    sim.block_on(async move { node.leave().await });
+    assert_eq!(sim.now(), before, "the leave returned at once");
+    assert_eq!(a.membership().self_status(), MemberStatus::Leaving);
+
+    let stream = a.open_group(GroupId::application(1), vec![A, B]);
+    assert!(
+        stream.is_closed(),
+        "no group runs, so its stream ends at once"
     );
 }

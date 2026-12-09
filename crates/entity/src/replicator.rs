@@ -273,8 +273,10 @@ pub(crate) struct QuorumReplicator<R: RaftConsensus> {
 }
 
 impl<R: RaftConsensus> QuorumReplicator<R> {
+    #[allow(clippy::too_many_arguments)] // one call site, `ShardApply::build`
     pub(crate) fn for_shard(
         consensus: R,
+        self_node: NodeId,
         group: GroupId,
         shard: u32,
         allocation: Arc<Mutex<Allocation>>,
@@ -282,7 +284,6 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         transport: Arc<dyn ReplicaTransport>,
         deadlines: Deadlines,
     ) -> Arc<QuorumReplicator<R>> {
-        let self_node = consensus.node();
         Arc::new(QuorumReplicator {
             consensus,
             group,
@@ -1358,9 +1359,6 @@ mod tests {
     struct AlwaysLeading(NodeId);
 
     impl RaftConsensus for AlwaysLeading {
-        fn node(&self) -> NodeId {
-            self.0
-        }
         fn cluster_voters(&self) -> Vec<NodeId> {
             Vec::new()
         }
@@ -1368,14 +1366,14 @@ mod tests {
             Vec::new()
         }
         fn reconfigure_group(&self, _: GroupId, _: Vec<NodeId>) {}
-        fn create_group(&self, _: GroupId, _: Vec<NodeId>, _: Vec<NodeId>) {}
-        fn remove_group(&self, _: GroupId) {}
-        fn subscribe_commits(
+        fn open_group(
             &self,
             _: GroupId,
+            _: Vec<NodeId>,
         ) -> async_channel::Receiver<actor_cluster::Committed> {
             async_channel::bounded(1).1
         }
+        fn remove_group(&self, _: GroupId) {}
         async fn propose_to(&self, _: GroupId, _: Vec<u8>) {}
         async fn transfer_group_leadership(&self, _: GroupId, _: NodeId) -> bool {
             false
@@ -1389,10 +1387,6 @@ mod tests {
         fn group_leader(&self, _: GroupId) -> Option<NodeId> {
             Some(self.0)
         }
-        fn sleep(&self, _: Duration) -> actor_core::BoxFuture<'static, ()> {
-            Box::pin(async {})
-        }
-        fn launch(&self, _: actor_core::BoxFuture<'static, ()>) {}
     }
 
     /// Empty peers that answer everything at once, except the recovery read on
@@ -1515,6 +1509,7 @@ mod tests {
         }));
         QuorumReplicator::for_shard(
             AlwaysLeading(a),
+            a,
             GroupId::application(7),
             0,
             allocation,
@@ -1577,6 +1572,7 @@ mod tests {
         }));
         QuorumReplicator::for_shard(
             AlwaysLeading(a),
+            a,
             GroupId::application(7),
             0,
             allocation,

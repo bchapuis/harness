@@ -48,6 +48,7 @@ use crate::membership::MemberDigest;
 use crate::membership::MemberStatus;
 use crate::membership::Membership;
 use crate::membership::MembershipCommand;
+use crate::membership::MembershipError;
 use crate::membership::MembershipMode;
 use crate::membership::SwimConfig;
 use crate::protocol::CallId;
@@ -63,7 +64,13 @@ use crate::raft::MultiRaft;
 use crate::raft::RaftGroup;
 use crate::raft::RaftOutput;
 use crate::registry::RegistryClient;
+use crate::registry::RegistryError;
 use crate::registry::RegistryState;
+
+/// The probe intervals `leave` waits for its own down. Told at once, the
+/// leader commits within a few heartbeats and the gossip coordinator once its
+/// view has held still, about three intervals; the rest is margin.
+const LEAVE_ROUNDS: u32 = 8;
 
 /// Authorizes each inbound envelope (cluster §3.6) before it is decoded.
 pub trait Authorizer: Send + Sync + 'static {
@@ -147,8 +154,8 @@ struct Inner<C, E, S, T> {
     /// Probes awaiting an ack, completed with the target's incarnation.
     pings: Waiters<oneshot::Sender<u64>>,
     receptionist: Arc<ReceptionistState>,
-    /// Subscribers to each application group's commits.
-    commit_sinks: Mutex<BTreeMap<GroupId, Vec<Sender<Committed>>>>,
+    /// Each open application group's committed stream.
+    commit_sinks: Mutex<BTreeMap<GroupId, Sender<Committed>>>,
     shutdown: AtomicBool,
     authorizer: Option<Arc<dyn Authorizer>>,
 }
@@ -195,6 +202,7 @@ where
         let raft = match &mode {
             MembershipMode::Leader(leader) => {
                 let engine = Arc::new(MultiRaft::new(node, &leader.raft));
+                // The control group reloads no snapshot: it never compacts.
                 engine.create_group(
                     GroupId::CONTROL,
                     leader.raft.voters.clone(),
@@ -268,75 +276,162 @@ where
             .add_member(node, self.inner.clock.now());
     }
 
-    /// Announce leaving (cluster §5.3). The mode's authority finalizes it; the
-    /// caller then drains and shuts down.
-    pub fn leave(&self) {
-        self.inner.membership.begin_leaving();
+    /// Leave the cluster (cluster §5.3): announce it, and return once the
+    /// departure has spread. The caller then drains what it still holds and
+    /// calls [`Self::shutdown`].
+    ///
+    /// Where a member finalizes a leave (leader and gossip modes), it has spread
+    /// when this node sees its own down, and the wait is bounded for when that
+    /// authority cannot act. Elsewhere it has spread once every member was
+    /// told. Alone, or without a detector to carry it, this returns at once.
+    pub async fn leave(&self) {
+        let inner = &self.inner;
+        inner.membership.begin_leaving();
+        if inner.mode.detector().is_none() || inner.membership.members().is_empty() {
+            return;
+        }
+        let finalizes = matches!(
+            inner.mode,
+            MembershipMode::Leader(_) | MembershipMode::Gossip(_)
+        );
+        let deadline = inner.clock.now() + LEAVE_ROUNDS * inner.swim.probe_interval;
+        loop {
+            self.gossip_to_all().await;
+            let left = self.is_terminal(self.node());
+            if !finalizes || left || inner.clock.now() >= deadline {
+                return;
+            }
+            inner.clock.sleep(inner.swim.rtt).await;
+        }
     }
 
-    /// Admit `node` up through the mode's authority (cluster §5.4). This and the
-    /// three below return whether the change took: the registry acknowledged it,
-    /// or this node saw it committed. `false` in static and gossip modes, which
-    /// have no authority to command.
-    pub async fn admit(&self, node: NodeId) -> bool {
+    /// Probe every member at once, and wait one round trip for the first
+    /// answer. Each probe carries this node's view and each answer the
+    /// member's, so both spread now and not at one random probe a round.
+    async fn gossip_to_all(&self) {
+        let membership = &self.inner.membership;
+        let incarnation = membership.self_incarnation();
+        let digest = membership.digest();
+        self.probe(|seq| {
+            membership
+                .members()
+                .into_iter()
+                .map(|member| {
+                    let ping = Frame::Ping {
+                        seq,
+                        incarnation,
+                        digest: digest.clone(),
+                    };
+                    (member, ping)
+                })
+                .collect()
+        })
+        .await;
+    }
+
+    /// Admit `node` up through the mode's authority (cluster §5.4).
+    ///
+    /// This and the three below succeed once the change holds: the registry
+    /// acknowledged it, or this node saw it committed. One that already holds
+    /// succeeds at once, and any node of the cluster can be asked.
+    pub async fn admit(&self, node: NodeId) -> Result<(), MembershipError> {
         self.command(MembershipCommand::Admit(node)).await
     }
 
     /// Cordon `node`, reversibly (cluster §5.1).
-    pub async fn drain(&self, node: NodeId) -> bool {
+    pub async fn drain(&self, node: NodeId) -> Result<(), MembershipError> {
         self.command(MembershipCommand::Drain(node)).await
     }
 
-    pub async fn resume(&self, node: NodeId) -> bool {
+    pub async fn resume(&self, node: NodeId) -> Result<(), MembershipError> {
         self.command(MembershipCommand::Resume(node)).await
     }
 
     /// Down `node` for good (invariant #15), running the cascade on every node.
-    pub async fn decommission(&self, node: NodeId) -> bool {
+    pub async fn decommission(&self, node: NodeId) -> Result<(), MembershipError> {
         self.command(MembershipCommand::Down(node)).await
     }
 
-    async fn command(&self, command: MembershipCommand) -> bool {
+    async fn command(&self, command: MembershipCommand) -> Result<(), MembershipError> {
         match &self.inner.mode {
             MembershipMode::Registry(registry) => {
+                self.can_land(command)?;
                 let client = &registry.client;
-                match command {
-                    MembershipCommand::Admit(node) => client.register(node).await.is_ok(),
-                    MembershipCommand::Drain(node) => client
-                        .set_state(node, RegistryState::Draining)
-                        .await
-                        .is_ok(),
+                let written = match command {
+                    MembershipCommand::Admit(node) => client.register(node).await,
+                    MembershipCommand::Drain(node) => {
+                        client.set_state(node, RegistryState::Draining).await
+                    }
                     MembershipCommand::Resume(node) => {
-                        client.set_state(node, RegistryState::Up).await.is_ok()
+                        client.set_state(node, RegistryState::Up).await
                     }
                     MembershipCommand::Leave(node) | MembershipCommand::Down(node) => {
-                        client.deregister(node).await.is_ok()
+                        client.deregister(node).await
                     }
+                };
+                match written {
+                    Ok(_) => Ok(()),
+                    Err(RegistryError::Unavailable) => Err(MembershipError::Unavailable),
                 }
             }
-            MembershipMode::Leader(leader) => self.propose_and_wait(leader, command).await,
-            _ => false,
+            MembershipMode::Leader(leader) => {
+                self.can_land(command)?;
+                self.propose_and_wait(leader, command).await
+            }
+            _ => Err(MembershipError::NoAuthority),
         }
+    }
+
+    /// Refuse what this node's view already rules out. Down is terminal, so
+    /// only a down still lands on a down node; and the cordon needs a member,
+    /// where admitting is how a node becomes one.
+    fn can_land(&self, command: MembershipCommand) -> Result<(), MembershipError> {
+        let (node, status) = command.effect();
+        if status == MemberStatus::Down {
+            return Ok(());
+        }
+        if self.is_terminal(node) {
+            return Err(MembershipError::NodeDown);
+        }
+        let admits = matches!(command, MembershipCommand::Admit(_));
+        if !admits && self.inner.membership.state_of(node).is_none() {
+            return Err(MembershipError::UnknownNode);
+        }
+        Ok(())
+    }
+
+    /// Whether `node`, this one included, is down or a tombstone.
+    fn is_terminal(&self, node: NodeId) -> bool {
+        matches!(
+            self.inner.membership.state_of(node),
+            Some(MemberStatus::Down | MemberStatus::Removed)
+        )
     }
 
     /// Re-propose `command` every heartbeat until this node sees its effect, for
     /// at most ten election timeouts. Re-proposing survives a lost frame or a
     /// leader change; the leader dedups, and applying twice changes nothing.
-    async fn propose_and_wait(&self, leader: &LeaderMode, command: MembershipCommand) -> bool {
+    async fn propose_and_wait(
+        &self,
+        leader: &LeaderMode,
+        command: MembershipCommand,
+    ) -> Result<(), MembershipError> {
         let (node, status) = command.effect();
-        let membership = &self.inner.membership;
         let deadline = self.inner.clock.now() + 10 * leader.raft.election_timeout;
         loop {
-            // `is_down` also covers the tombstone a down may have become.
-            let done = match status {
-                MemberStatus::Down => membership.is_down(node),
-                status => membership.status(node) == Some(status),
-            };
-            if done {
-                return true;
+            // A tombstone still counts as the down it came from.
+            let down = self.is_terminal(node);
+            if status == MemberStatus::Down && down
+                || self.inner.membership.state_of(node) == Some(status)
+            {
+                return Ok(());
+            }
+            // Down while it waited: the transition asked for can no longer land.
+            if down {
+                return Err(MembershipError::NodeDown);
             }
             if self.inner.clock.now() >= deadline {
-                return false;
+                return Err(MembershipError::Unavailable);
             }
             self.propose_or_forward(GroupId::CONTROL, command.encode(), &leader.raft.voters)
                 .await;
@@ -344,23 +439,28 @@ where
         }
     }
 
-    /// Add `node` to the control group's voters (cluster §5.4.3 item 2). Only on
-    /// the leader; `false` elsewhere.
-    pub async fn add_voter(&self, node: NodeId) -> bool {
+    /// Make `node` a voter of the control group (cluster §5.4.3 item 2). Only
+    /// its leader can, so elsewhere this is [`MembershipError::NotLeader`].
+    pub async fn add_voter(&self, node: NodeId) -> Result<(), MembershipError> {
         self.voter_change(node, true).await
     }
 
-    pub async fn remove_voter(&self, node: NodeId) -> bool {
+    pub async fn remove_voter(&self, node: NodeId) -> Result<(), MembershipError> {
         self.voter_change(node, false).await
     }
 
-    async fn voter_change(&self, node: NodeId, add: bool) -> bool {
+    async fn voter_change(&self, node: NodeId, add: bool) -> Result<(), MembershipError> {
         let MembershipMode::Leader(leader) = &self.inner.mode else {
-            return false;
+            return Err(MembershipError::NoAuthority);
         };
         let Some(control) = self.group(GroupId::CONTROL).filter(|c| c.is_leader()) else {
-            return false;
+            return Err(MembershipError::NotLeader {
+                leader: self.leader(),
+            });
         };
+        if control.has_voter(node) == add {
+            return Ok(());
+        }
         control.propose(if add {
             EntryPayload::AddVoter(node)
         } else {
@@ -369,11 +469,11 @@ where
         let deadline = self.inner.clock.now() + 10 * leader.raft.election_timeout;
         while self.inner.clock.now() < deadline {
             if control.has_voter(node) == add {
-                return true;
+                return Ok(());
             }
             self.inner.clock.sleep(leader.raft.heartbeat_interval).await;
         }
-        false
+        Err(MembershipError::Unavailable)
     }
 
     /// Append `command` when leading `group`; else forward it to the known
@@ -410,6 +510,13 @@ where
         self.inner.raft.as_ref()?.group(group)
     }
 
+    fn commit_sinks(&self) -> MutexGuard<'_, BTreeMap<GroupId, Sender<Committed>>> {
+        self.inner
+            .commit_sinks
+            .lock()
+            .expect("commit sinks poisoned")
+    }
+
     /// The membership authority as this node sees it: the control group's leader,
     /// or the gossip coordinator. `None` in static and registry modes.
     pub fn leader(&self) -> Option<NodeId> {
@@ -439,7 +546,7 @@ where
     }
 
     /// The detector's probe interval, the cadence other loops reuse.
-    pub fn probe_interval(&self) -> Duration {
+    pub(crate) fn probe_interval(&self) -> Duration {
         self.inner.swim.probe_interval
     }
 
@@ -702,10 +809,6 @@ where
     S: Spawner,
     T: Transport,
 {
-    fn node(&self) -> NodeId {
-        self.inner.host.node()
-    }
-
     fn cluster_voters(&self) -> Vec<NodeId> {
         self.group(GroupId::CONTROL)
             .map(|control| control.voters())
@@ -733,33 +836,30 @@ where
         }
     }
 
-    fn create_group(&self, group: GroupId, voters: Vec<NodeId>, learners: Vec<NodeId>) {
-        if let Some(raft) = &self.inner.raft {
-            raft.create_group(group, voters, learners, self.inner.clock.now());
+    /// The sinks stay locked from before the group exists until its sink is in
+    /// place: a commit is routed under that lock, so none of the new group's
+    /// can pass before the stream is there to take it. The reloaded snapshot is
+    /// sent first, so it precedes them all.
+    fn open_group(&self, group: GroupId, voters: Vec<NodeId>) -> Receiver<Committed> {
+        let (tx, rx) = async_channel::unbounded();
+        let Some(raft) = &self.inner.raft else {
+            return rx;
+        };
+        let mut sinks = self.commit_sinks();
+        let (_, reloaded) = raft.create_group(group, voters, Vec::new(), self.inner.clock.now());
+        if let Some(snapshot) = reloaded {
+            let _ = tx.try_send(snapshot);
         }
+        // Replacing the sink of an earlier opening ends that stream.
+        sinks.insert(group, tx);
+        rx
     }
 
     fn remove_group(&self, group: GroupId) {
         if let Some(raft) = &self.inner.raft {
             raft.remove_group(group);
         }
-    }
-
-    /// A group reloaded from a snapshot sends it first, before the sink is
-    /// registered, so it precedes every later commit.
-    fn subscribe_commits(&self, group: GroupId) -> Receiver<Committed> {
-        let (tx, rx) = async_channel::unbounded();
-        if let Some(snapshot) = self.group(group).and_then(|g| g.snapshot_observation()) {
-            let _ = tx.try_send(snapshot);
-        }
-        self.inner
-            .commit_sinks
-            .lock()
-            .expect("commit sinks poisoned")
-            .entry(group)
-            .or_default()
-            .push(tx);
-        rx
+        self.commit_sinks().remove(&group);
     }
 
     async fn propose_to(&self, group: GroupId, command: Vec<u8>) {
@@ -789,15 +889,6 @@ where
 
     fn group_leader(&self, group: GroupId) -> Option<NodeId> {
         self.group(group)?.leader_hint()
-    }
-
-    fn sleep(&self, dur: Duration) -> BoxFuture<'static, ()> {
-        let clock = self.inner.clock.clone();
-        Box::pin(async move { clock.sleep(dur).await })
-    }
-
-    fn launch(&self, task: BoxFuture<'static, ()>) {
-        self.inner.spawner.launch(task);
     }
 }
 
@@ -1067,7 +1158,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
 
     /// Announce an election, route the commits, and send the messages. The control
     /// group's commits are applied here, in the step they land, because the
-    /// cascade they may run must not trail them; other groups' go to subscribers.
+    /// cascade they may run must not trail them; another group's go to its stream.
     async fn apply_raft_output(&self, group: GroupId, out: RaftOutput) {
         if let Some(term) = out.elected {
             self.inner.events.emit(Event::LeaderElected {
@@ -1080,18 +1171,15 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             self.apply_membership_commits(out.committed).await;
         } else if !out.committed.is_empty() {
             // No await between here and the last send, so commit order holds.
-            let mut sinks = self
-                .inner
-                .commit_sinks
-                .lock()
-                .expect("commit sinks poisoned");
-            if let Some(senders) = sinks.get_mut(&group) {
-                senders.retain(|sender| !sender.is_closed());
-                for observation in &out.committed {
-                    for sender in senders.iter() {
-                        let _ = sender.try_send(observation.clone());
-                    }
-                }
+            let mut sinks = self.commit_sinks();
+            let dropped = sinks.get(&group).is_some_and(|sink| {
+                out.committed
+                    .into_iter()
+                    .any(|observation| sink.try_send(observation).is_err())
+            });
+            // The caller wanted only the election (`open_group`).
+            if dropped {
+                sinks.remove(&group);
             }
         }
         for (to, message) in out.messages {
