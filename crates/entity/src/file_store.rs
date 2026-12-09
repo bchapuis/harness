@@ -1,118 +1,24 @@
-//! A file-backed, **per-entity segmented** [`EntityStore`] (spec storage §5, §3.2, §9): a
-//! node's entity records on the local filesystem, durable across a process restart.
+//! The file-backed [`EntityStore`] (storage §5, §3.2, §9), durable across a restart.
 //!
-//! An entity's records live **off** the leader-election group's Raft log, in each
-//! replica's [`EntityStore`] (storage §5), so surviving a full-cluster cold restart needs the
-//! store itself to be durable. Injected through
-//! [`EntityConfig::entity_store`](crate::EntityConfig); the default
-//! [`MemoryEntityStore`](crate::store::MemoryEntityStore) is lost on restart, while this
-//! one reloads each node's records and re-establishes the per-shard fence, so a
-//! re-elected leader recovers every entity's committed head from a quorum of the
-//! reloaded stores (storage §6, **E14**).
+//! A node's store directory holds:
 //!
-//! Both the segments and the manifest are framed, checksummed append-only logs; the
-//! framing, torn-tail recovery, and atomic rewrite live in the shared [`wal`] crate,
-//! so this module is just the entity store's layout and policy over it.
+//! - `LOCK`: an advisory `flock` held for the store's lifetime, so a second store
+//!   on the directory fails by name instead of interleaving appends.
+//! - `store`: the `entity.store` stamp naming the codec that wrote every record.
+//! - `segments/<id>`: one [`wal::Wal`] of [`SegOp`] per entity, fsynced before a
+//!   call returns and opened lazily. A snapshot that advances the base rewrites the
+//!   segment to one `Checkpoint`.
+//! - `manifest`: the append-only `(shard, entity) → id` map, held whole and never
+//!   compacted; revisit past about a million entities per node. Ids outlive their
+//!   entities, so presence is the files' to answer.
+//! - `fences/<shard>` and `seals/<shard>`: the shard's fence (storage §6) and append
+//!   bound (storage §8), loaded on open. An unreadable one fails `open`: read as
+//!   absent, it would silently withdraw **E1** or **E15**.
+//! - `blobs/<id>/<blob hex>`: the entity's blob area (storage §10).
 //!
-//! **Layout.** A node's store is a directory holding:
-//!
-//! - `LOCK`: the single-writer guard (see below), taken before anything is read.
-//! - `segments/<id>`: one **per-entity op log** ([`wal::Wal`] of [`SegOp`]). Each entity
-//!   is an independent segment: its mutating calls
-//!   ([`store_record`](EntityStore::store_record),
-//!   [`store_snapshot`](EntityStore::store_snapshot), [`truncate`](EntityStore::truncate))
-//!   are appended and fsynced before the call returns. Because segments are per entity,
-//!   one entity's snapshot compaction rewrites only that entity's file, never the whole
-//!   node's store. The cost: an entity owns a file, so a node's file count tracks its
-//!   entity count, and no two entities' appends can share an fsync.
-//!
-//!   That second cost is not the binding one on this deployment's storage: an fsync of
-//!   a small append is tens of microseconds against a quorum round trip in the
-//!   hundreds, so amortizing flushes across entities buys nothing worth a shared-log
-//!   redesign (`docs/hardware-envelope.md` §3.1, §3.5, and I3 for the arithmetic).
-//!   What *does* bind is filesystem metadata: inodes, directory size, and the
-//!   descriptor budget below. Network-attached storage would reverse this (hw §6).
-//! - `manifest`: an append-only map from `(shard, EntityName)` to a small integer
-//!   segment **id**, so segment filenames are collision-free whatever an entity's key
-//!   contains. An entity's segment is opened and replayed **lazily**, on first access,
-//!   so a node holding millions of entities does not scan them all at startup. The
-//!   manifest itself is replayed and held whole, and only ever grows: an id assignment
-//!   outlives the entity it names, which is why *presence* is the files', not the
-//!   manifest's, to answer ([`entities`](EntityStore::entities)).
-//!
-//!   Held whole, and deliberately not compacted. An entry is a shard, a name, and a
-//!   `u64`, on the order of 64 bytes resident, so ten million entities is a few hundred
-//!   megabytes against a node sized in the hundreds of gigabytes, and the file itself
-//!   replays at read plus digest throughput (hw §3.2). **Revisit past roughly a million
-//!   entities on one node**; until then a compaction pass would add a second format and
-//!   a rewrite path for nothing.
-//! - `fences/<shard>`, the per-shard **fence**: the highest shard term this node has
-//!   acknowledged (storage §6), the one piece of state shared across a shard's entities. It is
-//!   rewritten (atomically) only when the term advances (on failover and recovery
-//!   `prepare`, never on a steady-state append), and loaded eagerly on open, so the
-//!   fence is known before any entity's records load lazily. A stamped format,
-//!   `entity.store.fence` (compatibility §4). A file this build cannot read is a
-//!   **refusal that fails `open`**, not an absent fence: reading a damaged fence
-//!   as "no fence" would withdraw **E1** with no diagnostic, and there is nothing
-//!   safe to guess.
-//! - `seals/<shard>`, the per-shard **append bound** (storage §8): refuse appends at or
-//!   above this name hash. Durable and loaded eagerly for the same reason as the
-//!   fence: a restart that forgot the bound could let a stale leader assemble a
-//!   majority for a range a split moved away (**E15**). Stamped as
-//!   `entity.store.seal`, and unreadable bytes refuse for the same reason.
-//! - `blobs/<id>/<blob hex>`: an entity's content-addressed blob area (storage §10), one
-//!   file per blob under the same collision-free id the manifest assigns the entity.
-//!
-//! **Snapshot-driven compaction (storage §9).** When a stored snapshot advances an entity's
-//! compacted base (dropping the records it subsumes), that entity's segment is rewritten
-//! to a single `Checkpoint` op holding the segment's current state, which already
-//! embeds the snapshot. A snapshot that does *not* advance the base (a redundant store,
-//! e.g. a re-activation re-caching the recovered snapshot) writes nothing durable, so
-//! repeated activations never bloat the segment. The rewrite is atomic, so a crash
-//! leaves either the old segment (replays to the same state) or the new checkpoint
-//! (loads the same state).
-//!
-//! **Recovery.** Each log is recovered by [`wal::Wal::open`]: the first incomplete or
-//! checksum-failing record ends the valid prefix and the torn tail is truncated away (a
-//! record whose write never returned was never acknowledged). A segment replays
-//! deterministically: a `Checkpoint` loads the whole segment state, every other op is
-//! re-applied in log order.
-//!
-//! **Failure policy.** A replica that cannot make a write durable cannot safely
-//! acknowledge it, so it says so. An I/O error after open **poisons** the store: the
-//! cause is recorded (readable through [`FileEntityStore::failure`]) and every
-//! subsequent operation refuses, [`StoreAck::Failed`] for a write,
-//! [`ReadOutcome::Failed`] for a recovery read, [`BlobAck::Failed`] for a blob. Those
-//! refusals do not count toward any quorum, so the node simply drops out of its
-//! shards' write and recovery quorums, which their existing majority logic already
-//! covers.
-//!
-//! Poisoning is store-wide and one-way. Store-wide because the failures it catches (a
-//! full volume, a lost mount, a failing device) belong to the directory rather than to
-//! the entity whose write happened to notice first. One-way because nothing here can
-//! establish that the volume recovered; a poisoned store is a node to replace.
-//!
-//! Panicking, the alternative this replaced, converts one bad volume into the loss of
-//! every shard the node leads, all of which then re-elect and rehydrate elsewhere: a
-//! cluster-wide event caused by a local fault. Only [`open`](
-//! FileEntityStore::open) failure is still fatal at the [`factory`](
-//! FileEntityStore::factory), because a replica with no storage at all has nothing to
-//! degrade *from*.
-//!
-//! **Single writer.** A node's directory belongs to one store at a time, enforced by
-//! an advisory `flock` on `LOCK` held for the store's lifetime, so a second
-//! [`open`](FileEntityStore::open) of the same directory fails by name instead of
-//! quietly interleaving appends into the first's segments. Within a process the
-//! [`factory`](FileEntityStore::factory) caches per node, so repeated uses share
-//! one instance and never contend for it. Each entity's mutations serialize on its own
-//! segment lock, so different entities persist concurrently; the shared fence sits
-//! behind its own short leaf lock.
-//!
-//! **Durability reporting.** The guard, the in-memory apply, and the fsync all happen
-//! under the entity's segment lock before a mutating call returns, so the outcome it
-//! reports is already durable. The seam is *synchronous* to keep it that way: an
-//! `async fn` store would run its body at first poll, moving the fencing-critical
-//! apply out from under the lock (storage §6).
+//! An I/O error after open poisons the store, store-wide and for good: every later
+//! call refuses with `Failed`, so the node drops out of its quorums instead of
+//! acknowledging writes it does not hold, and stays up instead of panicking.
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -136,7 +42,6 @@ use crate::journal::Seq;
 use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::BumpRefusal;
-use crate::store::EntityCheckpoint;
 use crate::store::EntityRecords;
 use crate::store::EntityStore;
 use crate::store::EntityStoreFactory;
@@ -146,61 +51,24 @@ use crate::store::StoreAck;
 use crate::store::WriteGuard;
 use crate::store::WriteKind;
 
-/// Upper bound on one framed record's payload, a sanity check while scanning: a
-/// length above this is treated as corruption, not an allocation. Generous, since an
-/// entity's record bytes and a whole-segment `Checkpoint` record can be large.
+/// A frame length above this is corruption, not an allocation.
 const MAX_RECORD: u32 = 1 << 30;
 
-/// How many entity segments a store keeps open by default.
-///
-/// Each is an open file descriptor, so this is really a descriptor budget, derived
-/// from the deployment's own limits: a current Linux host caps `fs.nr_open` at
-/// 1,048,576 and a service unit routinely raises `LimitNOFILE` into the same range,
-/// and a descriptor costs a few hundred bytes of kernel memory, so 65536 of them is
-/// tens of megabytes on a node sized in the hundreds of gigabytes
-/// (`docs/hardware-envelope.md` §3.2, §3.6). It leaves room for the transport's
-/// connections and the blob area's transient opens, and stays far above the entities a
-/// node has *active* at once, which hibernation keeps to the working set (§8).
-///
-/// **A deployment MUST raise `LimitNOFILE` to at least ~70000.** This budget bounds
-/// what the store keeps, not what the kernel allows, and against the traditional 1024
-/// or 65536 default the process would hit the kernel's limit (as an `EMFILE` on some
-/// unrelated open) before this cap ever evicted anything. See
-/// `docs/standalone-deployment.md`.
-///
-/// The cap is a bound, not an optimization (hw §5): it keeps a node that has *served*
-/// millions of entities from holding a descriptor for each. A miss costs a reopen and
-/// replay of one entity's segment, bounded by compaction to a checkpoint plus the
-/// records above it (storage §9).
+/// How many segments, and so file descriptors, a store keeps open. A deployment
+/// MUST raise `LimitNOFILE` to about 70000, or the kernel's limit is hit first.
 const DEFAULT_SEGMENT_CAPACITY: usize = 65536;
 
-/// A [`factory`](FileEntityStore::factory)'s open stores, keyed by the pair that names
-/// one store: the hosted entity type and the node. Two uses of the same pair share
-/// an instance (the directory admits one writer); two types never do (storage §4.2).
-type StoreCache = Mutex<HashMap<(String, NodeId), Arc<FileEntityStore>>>;
-
-/// The schema versions of this store's two log record types, stamped into each log's
-/// header (compatibility spec §4). They are separate formats because the two logs
-/// evolve independently: adding a field to [`SegOp`] says nothing about
-/// [`ManifestEntry`].
-///
-/// Both are `postcard`, so neither type can gain or reorder a field within a version,
-/// and neither enum can gain a variant either, not even at its end: a build that
-/// predates the variant cannot decode the record, and the log's recovery reads an
-/// undecodable frame as a torn tail and truncates it ([`wal::Wal::open`]), silently dropping a
-/// committed record. Any change to either type is a version bump (compatibility
-/// §3.3), so an older build refuses the log by name instead.
+/// The two logs' record formats. `postcard` cannot skip an unknown field or variant,
+/// and recovery would truncate an undecodable frame as a torn tail, so any change to
+/// either type is a version bump (compatibility §3.3).
 const MANIFEST_RECORDS: compat::Format = compat::Format::new("entity.store.manifest", 1);
 const SEGMENT_RECORDS: compat::Format = compat::Format::new("entity.store.segment", 1);
 
-/// One mutating call on an entity's segment, as logged and replayed. Replaying a
-/// segment's ops through a fresh [`EntityRecords`] reproduces its state exactly (the
-/// methods are deterministic in prior state), so a reloaded segment equals the live one.
+/// One mutating call on a segment. Replaying the ops through a fresh
+/// [`EntityRecords`] reproduces its state, since its methods are deterministic.
 #[derive(Serialize, Deserialize)]
 enum SegOp {
-    /// The segment's whole state, written as the sole record when compaction rewrites
-    /// it (storage §9). Replaying it replaces the segment's contents.
-    Checkpoint(EntityCheckpoint),
+    Checkpoint(EntityRecords),
     Record {
         after: Seq,
         term: Term,
@@ -218,8 +86,6 @@ enum SegOp {
     },
 }
 
-/// One manifest entry: the segment id assigned to a `(shard, entity)`. Replaying the
-/// manifest rebuilds the id map and the next free id.
 #[derive(Serialize, Deserialize)]
 struct ManifestEntry {
     shard: u32,
@@ -227,10 +93,6 @@ struct ManifestEntry {
     id: u64,
 }
 
-/// One entity's segment: its in-memory records and its append log, behind one lock so
-/// the durable append and the in-memory update stay atomic against concurrent callers
-/// for *this* entity. Different entities hold different segment locks. `path` is kept for
-/// the failure messages.
 struct Segment {
     path: PathBuf,
     inner: Mutex<SegmentInner>,
@@ -241,8 +103,6 @@ struct SegmentInner {
     log: Wal<SegOp>,
 }
 
-/// The manifest: the `(shard, entity) → id` map and the append log that persists new
-/// assignments. `path` is kept for the failure messages.
 struct Manifest {
     path: PathBuf,
     log: Wal<ManifestEntry>,
@@ -250,74 +110,40 @@ struct Manifest {
     next: u64,
 }
 
-/// The production file-backed [`EntityStore`] (spec storage §5, §3.2), segmented per entity.
-/// See the module docs for the layout, recovery, and failure policy.
+/// The production file-backed [`EntityStore`], segmented per entity.
 pub struct FileEntityStore {
     dir: PathBuf,
-    /// The single-writer guard (see the module docs), held open for this store's
-    /// lifetime because the lock lasts exactly as long as the open file does.
-    /// `None` where the platform has no advisory lock; the invariant is then
-    /// documented rather than enforced.
+    /// Holds the `flock` for as long as the file is open.
     _lock: Option<fs::File>,
-    /// The per-shard fence (storage §6), mirrored from `fences/<shard>`; its own leaf lock.
     fences: Mutex<HashMap<u32, Term>>,
-    /// The per-shard append bound (storage §8), mirrored from `seals/<shard>`: refuse
-    /// appends at or above this name hash. Durable like the fence (E15).
     seals: Mutex<HashMap<u32, u64>>,
-    /// Loaded entity segments, keyed `(shard, entity)`. Populated lazily on first access.
     segments: Mutex<HashMap<(u32, EntityName), Arc<Segment>>>,
     manifest: Mutex<Manifest>,
-    /// How many entity segments (and so how many open file descriptors) this store
-    /// keeps loaded (see [`FileEntityStore::evict_idle_segments`]).
     segment_capacity: usize,
-    /// Why this store stopped being usable, once it has (see [`FileEntityStore::fail`]).
-    /// `None` while healthy. One flag for the whole store because the failures it
-    /// catches (a full volume, a lost mount, a failing device) belong to the
-    /// directory, not to the entity whose write happened to notice first.
+    /// The first cause of failure; `Some` means poisoned.
     poison: Mutex<Option<String>>,
 }
 
 impl FileEntityStore {
-    /// Open (creating if needed) a node's store directory: confirm it holds records
-    /// this build's codec can read, then load the per-shard fences and the segment
-    /// manifest, truncating any torn tail. Entity segments load lazily.
-    ///
-    /// `codec` is the name of the deployment's codec
-    /// ([`Codec::name`]): the one that encoded
-    /// every event payload in here (§4.1, §5). It is checked against the store's
-    /// stamp (storage §3.2) *before* any record is read, so a codec change is one refusal
-    /// at startup rather than a corrupt-entity abort per activation. The stamp is
-    /// one per store directory rather than one per record (see `STORE`): one
-    /// deployment codec writes everything under it, and a per-record stamp would
-    /// spend bytes on the hottest durable path. A directory with no stamp is a
-    /// fresh store and records the codec running now.
-    ///
-    /// # Errors
-    ///
-    /// [`io::ErrorKind::InvalidData`] when the store was written by another codec
-    /// or at an `entity.store` revision this build does not accept; otherwise any
-    /// filesystem error opening the directory or its index files.
+    /// Open (creating if needed) a node's store directory, refusing with
+    /// [`io::ErrorKind::InvalidData`] one written by another codec or revision.
     pub fn open(dir: impl Into<PathBuf>, codec: &str) -> io::Result<FileEntityStore> {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
-        // Before anything is read (see `acquire_lock`).
         let lock = acquire_lock(&dir)?;
-        // And before anything is *decoded*: the point of the stamp is that a store
-        // this build cannot read is refused whole, in one place, rather than one
-        // entity at a time as each activation fails to decode its own records.
+        // Before anything is decoded, so a codec change is one refusal here rather
+        // than a decode failure per entity.
         admit_store_stamp(&dir, codec)?;
-        fs::create_dir_all(dir.join("segments"))?;
-        fs::create_dir_all(dir.join("fences"))?;
-        fs::create_dir_all(dir.join("seals"))?;
-        fs::create_dir_all(dir.join("blobs"))?;
-
-        let fences = load_fences(&dir)?;
-        let seals = load_seals(&dir)?;
+        for sub in ["segments", "fences", "seals", "blobs"] {
+            fs::create_dir_all(dir.join(sub))?;
+        }
+        let fences = load_sidecars(&dir, "fences", &FENCE)?
+            .into_iter()
+            .map(|(shard, term)| (shard, Term::new(term)))
+            .collect();
+        let seals = load_sidecars(&dir, "seals", &SEAL)?;
         let manifest = load_manifest(&dir)?;
-        // The files inside these subdirectories make their own entries durable
-        // (`Wal::open`, `atomic_replace`); the subdirectories are this store's to fsync.
         wal::sync_dir(&dir)?;
-
         Ok(FileEntityStore {
             dir,
             _lock: lock,
@@ -330,24 +156,13 @@ impl FileEntityStore {
         })
     }
 
-    /// Record that this store's storage is unusable, and return `()` so a caller can
-    /// tail-call it from an error arm.
-    ///
-    /// Poisoning is **one-way and store-wide** (the module's failure policy): a
-    /// replica that cannot make a write durable answers [`StoreAck::Failed`] rather
-    /// than panicking, dropping out of its quorums while the node keeps running.
-    ///
-    /// The first cause is kept and later ones ignored: the first is the one that
-    /// explains the rest.
     fn fail(&self, why: String) {
-        let mut poison = self.poison.lock().expect("entity store poison mutex");
-        if poison.is_none() {
-            *poison = Some(why);
-        }
+        self.poison
+            .lock()
+            .expect("entity store poison mutex")
+            .get_or_insert(why);
     }
 
-    /// Whether this store has been poisoned: checked before any operation touches
-    /// the disk, so a failed store does no further I/O and answers uniformly.
     fn poisoned(&self) -> bool {
         self.poison
             .lock()
@@ -355,9 +170,7 @@ impl FileEntityStore {
             .is_some()
     }
 
-    /// Why this store is unusable, or `None` while healthy. The deployment's health
-    /// probe reads this: a poisoned store is a node to replace, and nothing recovers
-    /// it in place (the flag is one-way).
+    /// Why this store is unusable, or `None` while healthy.
     pub fn failure(&self) -> Option<String> {
         self.poison
             .lock()
@@ -365,26 +178,13 @@ impl FileEntityStore {
             .clone()
     }
 
-    /// An [`EntityStoreFactory`] rooted at `root`: each hosted entity type's records live
-    /// in its own `root/<entity_type>/<node>/` directory. Caches per `(entity_type,
-    /// node)` so repeated uses in one process share a single instance (single
-    /// writer); a restart constructs a fresh factory and reopens from disk. Panics if a
-    /// store cannot be opened: a replica without durable storage must not start (spec
-    /// storage §3.2).
-    ///
-    /// The entity type is a directory of its own rather than a key inside one store
-    /// because the whole store is shard-indexed: the fence (`fences/<shard>`), the
-    /// append bound (`seals/<shard>`), and the migration driver's entity enumeration all
-    /// take a bare index, which names a different consensus group under each type
-    /// (storage §4.2). Separate roots make that mismatch unrepresentable instead of leaving it
-    /// to every caller to remember.
+    /// A factory opening one store per `(entity_type, node)` under
+    /// `root/<entity_type>/<node>/`, cached so one process shares each. Panics if a
+    /// store cannot be opened: a replica without storage must not start.
     pub fn factory(root: impl Into<PathBuf>, codec: Codec) -> EntityStoreFactory {
         let root = root.into();
-        // The codec by name, taken from the value the deployment configured its
-        // system with rather than from a string beside it: the stamp is only worth
-        // anything if it cannot disagree with what actually encodes the records.
         let codec = codec.name().to_string();
-        let cache: Arc<StoreCache> = Arc::new(Mutex::new(HashMap::new()));
+        let cache: Mutex<HashMap<(String, NodeId), Arc<FileEntityStore>>> = Mutex::default();
         Arc::new(move |entity_type: &str, node: NodeId| {
             let mut cache = cache.lock().expect("entity store cache poisoned");
             let store = cache
@@ -400,11 +200,8 @@ impl FileEntityStore {
         })
     }
 
-    /// The loaded segment for `(shard, entity)`, opening and replaying it from disk on
-    /// first access, allocating a new one if the entity is unknown. Holds the segment
-    /// registry lock across the (one-time) load so an entity is never opened twice. When
-    /// `create` is false the read path gets `None` for an entity it has not seen, rather
-    /// than allocating a segment for it.
+    /// The entity's segment, loading it on first access. Without `create`, `None` for
+    /// an entity this store does not hold. Also `None` once poisoned.
     fn segment(&self, shard: u32, entity: &EntityName, create: bool) -> Option<Arc<Segment>> {
         if self.poisoned() {
             return None;
@@ -417,18 +214,12 @@ impl FileEntityStore {
             return Some(Arc::clone(segment));
         }
         let id = self.segment_id(shard, entity, create)?;
-        // An id is not evidence the entity still exists: the manifest is append-only, so
-        // `remove_entity` leaves the assignment behind, while `open_segment` would
-        // *create* the segment file it opens. Without this check a plain `read` of a
-        // removed entity resurrects it on disk: the reply is still empty, but the entity
-        // reappears in `entities` and its file leaks.
+        // The manifest keeps the ids of removed entities, and opening a segment
+        // creates its file: a plain read must not resurrect one.
         if !create && !self.segment_path(id).exists() {
             return None;
         }
-        // A segment that will not open poisons the store: the file is there (or should
-        // be) and unreadable, which is the disk failing, not the entity being absent.
-        // Returning `None` alone would read as "no such entity" and answer an empty
-        // history for an entity that has one.
+        // An unreadable segment is a failing disk, not an absent entity.
         let segment = match open_segment(&self.dir, id) {
             Ok(segment) => Arc::new(segment),
             Err(err) => {
@@ -440,76 +231,35 @@ impl FileEntityStore {
             }
         };
         segments.insert((shard, entity.clone()), Arc::clone(&segment));
-        Self::evict_idle_segments(&mut segments, self.segment_capacity);
+        if segments.len() > self.segment_capacity {
+            // Only a segment the map alone holds may close: dropping one a caller
+            // holds would let the next access open a second `Wal` on the same file,
+            // and two appenders corrupt it. The map lock is the only way to clone one.
+            let excess = segments.len() - self.segment_capacity;
+            let idle: Vec<(u32, EntityName)> = segments
+                .iter()
+                .filter(|(_, segment)| Arc::strong_count(segment) == 1)
+                .map(|(key, _)| key.clone())
+                .take(excess)
+                .collect();
+            for key in idle {
+                segments.remove(&key);
+            }
+        }
         Some(segment)
     }
 
-    /// Close segments the store is no longer using, once the loaded set exceeds
-    /// `capacity`.
-    ///
-    /// Every loaded segment holds an **open file descriptor** (a `Wal` owns its
-    /// `File`), and a hibernating entity (§8) does not touch the store, so without
-    /// eviction a node accumulates one descriptor per distinct entity it has *ever* served: a
-    /// hard ceiling at the process's descriptor limit, reached at an entity count far
-    /// below anything else here is sized for, and with no back pressure before it.
-    ///
-    /// Closing one costs only a reopen-and-replay on the next access, which
-    /// compaction bounds to a checkpoint plus the records above it (storage §9).
-    ///
-    /// **Only entries the map alone holds are evicted.** A `Segment` handed to a
-    /// caller is an `Arc`: dropping the map's copy would not close the file, but it
-    /// would let the next access open a *second* `Wal` on the same path, and two
-    /// appending handles on one file interleave into corruption. `strong_count == 1`
-    /// under the map lock rules that out, since the lock is the only way to obtain a
-    /// clone. If every entry is in use the map is left over capacity rather than made
-    /// unsafe; the callers are transient, so the next insert finds them idle.
-    fn evict_idle_segments(
-        segments: &mut HashMap<(u32, EntityName), Arc<Segment>>,
-        capacity: usize,
-    ) {
-        if segments.len() <= capacity {
-            return;
-        }
-        let excess = segments.len() - capacity;
-        let idle: Vec<(u32, EntityName)> = segments
-            .iter()
-            .filter(|(_, segment)| Arc::strong_count(segment) == 1)
-            .map(|(key, _)| key.clone())
-            .take(excess)
-            .collect();
-        for key in idle {
-            segments.remove(&key);
-        }
-    }
-
-    /// The on-disk path of one entity's segment log, `segments/<segment id>`.
     fn segment_path(&self, seg_id: u64) -> PathBuf {
         self.dir.join("segments").join(seg_id.to_string())
     }
 
-    /// The loaded segment for `(shard, entity)`, allocating one if the entity is unknown:
-    /// the write path, where a segment is always available.
-    /// `None` only when the store is poisoned: allocation itself always succeeds.
-    fn segment_or_create(&self, shard: u32, entity: &EntityName) -> Option<Arc<Segment>> {
-        self.segment(shard, entity, true)
-    }
-
-    /// The loaded segment for `(shard, entity)`, or `None` if the entity is unknown:
-    /// the read path, which never allocates a segment for an entity it has not seen.
-    fn segment_existing(&self, shard: u32, entity: &EntityName) -> Option<Arc<Segment>> {
-        self.segment(shard, entity, false)
-    }
-
-    /// Project a known entity's records under its segment lock, or `None` if the entity is
-    /// unknown. The shared body of every read this store answers, so the lookup, the lock,
-    /// and its poison message are written once rather than per accessor.
     fn with_records<R>(
         &self,
         shard: u32,
         entity: &EntityName,
         project: impl FnOnce(&EntityRecords) -> R,
     ) -> Option<R> {
-        self.segment_existing(shard, entity).map(|segment| {
+        self.segment(shard, entity, false).map(|segment| {
             project(
                 &segment
                     .inner
@@ -520,34 +270,12 @@ impl FileEntityStore {
         })
     }
 
-    /// The segment id for `(shard, entity)`: the existing assignment, or (when
-    /// `create`) a freshly allocated one, durably appended to the manifest first.
+    /// The entity's segment id, allocating one durably when `create`. Every area of
+    /// the store passes through here, so this is where poison is checked.
     ///
-    /// The poison check lives here rather than only in the callers because this is the
-    /// one gate every area of the store passes through: records, snapshots, and the
-    /// blob area alike. A poisoned store must not answer for the blob area either just
-    /// because that subtree happens to still be writable: the failure it saw belongs
-    /// to the volume, not to one area of it.
-    ///
-    /// **The manifest lock spans an fsync, and that is the node's cold-create serial
-    /// point.** The `create` branch below appends to the manifest log (a durable
-    /// write) while holding the mutex, so every entity whose segment is being created
-    /// for the first time queues behind every other one's flush. `benches/contention.rs`
-    /// measures it: first writes are flat at 63–71 per second from one thread to
-    /// sixteen, where `benches/flush.rs` shows the same device sustaining roughly twice
-    /// as many flushes per second once they overlap. So concurrency buys nothing here
-    /// and about 2x is on the table, on the path a failover walks when it brings up
-    /// every entity it just inherited.
-    ///
-    /// Left as it stands. Sharding the map does not help: the serialization is the
-    /// flush, not the hash lookup. Releasing the lock across the flush would publish an
-    /// id before the entry naming it is durable, and a restart would then use an id its
-    /// manifest never recorded. What would work is group-commit: reserve ids under the
-    /// lock, batch the entries, and one flush publishes them all. That is a
-    /// durability-path change and wants its own review.
-    ///
-    /// The steady-state path is unaffected: an id already in the map returns from the
-    /// hash hit above the flush, which is why `store_warm_read` is four orders faster.
+    /// The manifest lock spans the fsync, which serializes first writes node-wide
+    /// (`benches/contention.rs`). Releasing it would publish an id before it is
+    /// durable; group commit would lift the limit.
     fn segment_id(&self, shard: u32, entity: &EntityName, create: bool) -> Option<u64> {
         if self.poisoned() {
             return None;
@@ -563,15 +291,13 @@ impl FileEntityStore {
             return None;
         }
         let id = manifest.next;
-        let path = manifest.path.clone();
-        if let Err(err) = manifest.log.append(&[ManifestEntry {
+        let entry = ManifestEntry {
             shard,
             entity: entity.clone(),
             id,
-        }]) {
-            // The id is not consumed and the mapping is not published: an unrecorded
-            // assignment must not survive in memory, or this store would use an id its
-            // manifest never named and a restart would lose the entity's segment.
+        };
+        if let Err(err) = manifest.log.append(&[entry]) {
+            let path = manifest.path.clone();
             drop(manifest);
             self.fail(format!(
                 "entity store manifest persistence failed at {}: {err}",
@@ -584,49 +310,43 @@ impl FileEntityStore {
         Some(id)
     }
 
-    /// An entity's content-addressed blob subtree, `blobs/<segment id>/`: the single
-    /// place the on-disk blob layout is spelled (storage §10).
+    /// Every `(entity, id)` the manifest has assigned under `shard`.
+    fn shard_ids(&self, shard: u32) -> Vec<(EntityName, u64)> {
+        self.manifest
+            .lock()
+            .expect("entity store manifest poisoned")
+            .ids
+            .iter()
+            .filter(|((s, _), _)| *s == shard)
+            .map(|((_, entity), &id)| (entity.clone(), id))
+            .collect()
+    }
+
     fn blob_dir(&self, seg_id: u64) -> PathBuf {
         self.dir.join("blobs").join(seg_id.to_string())
     }
 
-    /// The on-disk path of one blob, `blobs/<segment id>/<blob hex>`.
     fn blob_path(&self, seg_id: u64, id: BlobId) -> PathBuf {
         self.blob_dir(seg_id).join(id.to_string())
     }
 
-    /// Rewrite an entity's segment to a single `Checkpoint` of its current state, folding
-    /// away the record ops a snapshot made redundant (storage §9), and swap in the fresh append
-    /// handle. Called under the held segment lock so no append races the rewrite.
-    ///
-    /// Returns whether the rewrite succeeded. A failure poisons the store: the
-    /// rewrite is atomic (the old segment survives on any error), so nothing is
-    /// corrupt, but the volume that could not take a compaction cannot take the
-    /// next append either, and the write that triggered this must not report itself
-    /// durable.
-    fn checkpoint(&self, segment: &Segment, inner: &mut SegmentInner) -> bool {
-        match inner
-            .log
-            .rewrite(&[SegOp::Checkpoint(inner.records.export())])
-        {
-            Ok(()) => true,
-            Err(err) => {
-                self.fail(format!(
-                    "entity store compaction failed at {}: {err}",
-                    segment.path.display()
-                ));
-                false
-            }
-        }
+    /// Drop an entity's segment and blobs. The manifest keeps its id.
+    fn remove_entity(&self, shard: u32, entity: &EntityName) {
+        let Some(seg_id) = self.segment_id(shard, entity, false) else {
+            return;
+        };
+        let mut segments = self
+            .segments
+            .lock()
+            .expect("entity store segments poisoned");
+        segments.remove(&(shard, entity.clone()));
+        let _ = fs::remove_file(self.segment_path(seg_id));
+        let _ = fs::remove_dir_all(self.blob_dir(seg_id));
     }
 }
 
-/// Take the store directory's single-writer lock, held until the returned handle is
-/// dropped (the lock lives on the open file description, not the path).
-///
-/// An advisory `flock` rather than a PID file, because the kernel drops it when the
-/// holder's process ends: a node that crashed mid-write must not lock out its
-/// replacement. Being advisory, it stops another *`FileEntityStore`*, not a stray `rm`.
+/// A `flock` rather than a PID file: the kernel drops it when its holder dies, so a
+/// crashed node does not lock out its replacement.
 #[cfg(unix)]
 fn acquire_lock(dir: &Path) -> io::Result<Option<fs::File>> {
     let file = fs::OpenOptions::new()
@@ -650,126 +370,89 @@ fn acquire_lock(dir: &Path) -> io::Result<Option<fs::File>> {
     Ok(Some(file))
 }
 
-/// Where no advisory lock is available the single-writer rule stands as documentation
-/// (as `wal::sync_dir` does for the directory fsync).
 #[cfg(not(unix))]
 fn acquire_lock(_dir: &Path) -> io::Result<Option<fs::File>> {
     Ok(None)
 }
 
-/// The store's stamp (spec storage §3.2, compatibility spec §4).
-///
-/// One stamp for a whole directory rather than one per record: a store's records
-/// and snapshots are all encoded by the same deployment codec, so the thing worth
-/// recording is a property of the store, and recording it per record would cost
-/// bytes on the hottest durable path in the tree to answer the same question a
-/// million times.
-pub(crate) const STORE: compat::Stamp =
-    compat::Stamp::new(b"GRSTOR", compat::Format::new("entity.store", 1));
+/// One stamp per directory, not per record: one codec writes everything here, and a
+/// per-record stamp would cost bytes on the hottest durable path.
+const STORE: compat::Stamp = compat::Stamp::new(b"GRSTOR", compat::Format::new("entity.store", 1));
 
-/// The stamp file's name inside the store directory.
 const STORE_FILE: &str = "store";
 
-/// The stamp's body: which codec wrote everything under this directory.
 #[derive(Serialize, Deserialize)]
 struct StoreBody {
-    /// The deployment codec that encoded this store's event payloads (§4.1, §5).
-    ///
-    /// Facet payloads are `postcard` by construction and a snapshot carries its own
-    /// copy of this (facets §4), but an entity's *events* are user types under the
-    /// deployment's codec, and an entity with records past its last snapshot (or no
-    /// snapshot at all) has nothing else that would notice the codec changing.
     codec: String,
 }
 
-/// The stamp on a `fences/<shard>` file (compatibility §4, `entity.store.fence`).
-///
-/// A per-file stamp rather than a field of [`STORE`]'s. A fence file is a durable
-/// byte sequence in its own right (restored from a backup, copied between
-/// directories), and delegating its identity to a neighbouring file is what a stamp
-/// exists to stop (**V1**). The cost rounds to nothing: one file per shard,
-/// rewritten only when the term advances, on a write whose real expense is the
-/// fsync of a block it already occupies.
-pub(crate) const FENCE: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
+/// Fences and seals are stamped per file, since each is a durable byte sequence in
+/// its own right (**V1**), and as separate formats, since they evolve apart.
+const FENCE: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
     b"GRFNCE",
     compat::Format::new("entity.store.fence", 1),
 ));
 
-/// The stamp on a `seals/<shard>` file (compatibility §4, `entity.store.seal`).
-///
-/// A separate format from [`FENCE`] for the reason [`MANIFEST_RECORDS`] and
-/// [`SEGMENT_RECORDS`] are separate: a fence term (storage §6) and an append bound (storage §8)
-/// mean different things and evolve apart. They share a body and a reader
-/// ([`wal::Sidecar`]), not a version.
-pub(crate) const SEAL: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
+const SEAL: wal::Sidecar = wal::Sidecar(compat::Stamp::new(
     b"GRSEAL",
     compat::Format::new("entity.store.seal", 1),
 ));
 
 /// Confirm `dir` holds records `codec` can read, stamping a fresh directory.
-///
-/// A directory with no `store` file is a fresh store: the codec running now is
-/// written down, and every later open is held to it.
 fn admit_store_stamp(dir: &Path, codec: &str) -> io::Result<()> {
     let invalid = |msg: String| io::Error::new(io::ErrorKind::InvalidData, msg);
     let path = dir.join(STORE_FILE);
-    match fs::read(&path) {
-        Ok(bytes) => {
-            // Version first, then the body: nothing reads a field until the bytes
-            // have been admitted as this format at all.
-            let body = STORE
-                .unstamp(&bytes)
-                .map_err(|err| invalid(format!("entity store at {}: {err}", dir.display())))?;
-            let body: StoreBody = postcard::from_bytes(body).map_err(|err| {
-                invalid(format!(
-                    "entity store at {}: stamp body did not decode: {err}",
-                    dir.display()
-                ))
-            })?;
-            if body.codec != codec {
-                return Err(invalid(format!(
-                    "entity store at {}: written with codec '{}', but this node runs \
-                     '{codec}': an entity's event payloads are codec-encoded (§4.1), so \
-                     every record here would fail to decode. This is a configuration \
-                     change, not a corrupt store: run this node with '{}', or point it \
-                     at a different directory.",
-                    dir.display(),
-                    body.codec,
-                    body.codec,
-                )));
-            }
-            Ok(())
-        }
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             let body = postcard::to_allocvec(&StoreBody {
                 codec: codec.to_string(),
             })
             .expect("the stamp body is plain owned data");
-            wal::atomic_replace(&path, &STORE.stamp(&body))
+            return wal::atomic_replace(&path, &STORE.stamp(&body));
         }
-        Err(err) => Err(err),
+        Err(err) => return Err(err),
+    };
+    let body = STORE
+        .unstamp(&bytes)
+        .map_err(|err| invalid(format!("entity store at {}: {err}", dir.display())))?;
+    let body: StoreBody = postcard::from_bytes(body).map_err(|err| {
+        invalid(format!(
+            "entity store at {}: stamp body did not decode: {err}",
+            dir.display()
+        ))
+    })?;
+    if body.codec != codec {
+        return Err(invalid(format!(
+            "entity store at {}: written with codec '{}', but this node runs \
+             '{codec}': an entity's event payloads are codec-encoded (§4.1), so \
+             every record here would fail to decode. This is a configuration \
+             change, not a corrupt store: run this node with '{}', or point it \
+             at a different directory.",
+            dir.display(),
+            body.codec,
+            body.codec,
+        )));
     }
+    Ok(())
 }
 
-/// Load every `fences/<shard>` file into a shard→term map (eager: there are few shards
-/// per node, and the fence must be known before any entity's records load).
-fn load_fences(dir: &Path) -> io::Result<HashMap<u32, Term>> {
-    let mut fences = HashMap::new();
-    let fences_dir = dir.join("fences");
-    for entry in fs::read_dir(&fences_dir)? {
+/// Load every `<kind>/<shard>` sidecar. A file that is present but unreadable is an
+/// error, never an absent value.
+fn load_sidecars(dir: &Path, kind: &str, sidecar: &wal::Sidecar) -> io::Result<HashMap<u32, u64>> {
+    let mut values = HashMap::new();
+    for entry in fs::read_dir(dir.join(kind))? {
         let entry = entry?;
-        let name = entry.file_name();
-        let Some(shard) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+        let Some(shard) = entry.file_name().to_str().and_then(|s| s.parse().ok()) else {
             continue;
         };
-        if let Some(term) = read_fence(&entry.path())? {
-            fences.insert(shard, term);
+        if let Some(value) = sidecar.read(&entry.path())? {
+            values.insert(shard, value);
         }
     }
-    Ok(fences)
+    Ok(values)
 }
 
-/// Open and replay the manifest, truncating any torn tail.
 fn load_manifest(dir: &Path) -> io::Result<Manifest> {
     let path = dir.join("manifest");
     let (log, entries) = Wal::<ManifestEntry>::open(&path, MAX_RECORD, &MANIFEST_RECORDS)?;
@@ -787,25 +470,21 @@ fn load_manifest(dir: &Path) -> io::Result<Manifest> {
     })
 }
 
-/// Open and replay an entity's segment file, truncating any torn tail. A `Checkpoint`
-/// loads the whole segment state; every other op is re-applied to it in log order.
 fn open_segment(dir: &Path, id: u64) -> io::Result<Segment> {
     let path = dir.join("segments").join(id.to_string());
     let (log, ops) = Wal::<SegOp>::open(&path, MAX_RECORD, &SEGMENT_RECORDS)?;
     let mut records = EntityRecords::default();
     for op in ops {
         match op {
-            SegOp::Checkpoint(checkpoint) => records = EntityRecords::from_checkpoint(checkpoint),
+            SegOp::Checkpoint(checkpoint) => records = checkpoint,
             SegOp::Record {
                 after,
                 term,
                 records: recs,
                 kind,
             } => {
-                // The same deterministic apply over the same prior state, in log order,
-                // reaches the outcome the live call already reported (a logged `Stale`
-                // is a no-op both times), so replay has nothing to learn from it.
-                let _replayed = records.store_record(after, term, recs, kind);
+                // Replay reaches the outcome the live call already reported.
+                let _ = records.store_record(after, term, recs, kind);
             }
             SegOp::Snapshot { at, term, state } => {
                 records.store_snapshot(at, term, state);
@@ -819,44 +498,6 @@ fn open_segment(dir: &Path, id: u64) -> io::Result<Segment> {
     })
 }
 
-/// Load every `seals/<shard>` file into a shard→bound map (eager, like the
-/// fences: the bound must be known before any entity's appends are served).
-fn load_seals(dir: &Path) -> io::Result<HashMap<u32, u64>> {
-    let mut seals = HashMap::new();
-    for entry in fs::read_dir(dir.join("seals"))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(shard) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
-            continue;
-        };
-        if let Some(bound) = SEAL.read(&entry.path())? {
-            seals.insert(shard, bound);
-        }
-    }
-    Ok(seals)
-}
-
-/// Atomically persist a shard's fence term, stamped `entity.store.fence`.
-fn write_fence(dir: &Path, shard: u32, term: Term) -> io::Result<()> {
-    FENCE.write(&dir.join("fences").join(shard.to_string()), term.value())
-}
-
-/// Atomically persist a shard's append bound, stamped `entity.store.seal`.
-fn write_seal(dir: &Path, shard: u32, bound: u64) -> io::Result<()> {
-    SEAL.write(&dir.join("seals").join(shard.to_string()), bound)
-}
-
-/// Read a shard's fence term, or `None` if the file is absent.
-///
-/// `None` means one thing only: **the file is absent** ([`wal::Sidecar::read`]). `load_fences`
-/// reads it as *no fence for this shard*, so a malformed sidecar fails
-/// [`FileEntityStore::open`] rather than opening a store with a fence quietly
-/// missing, which would withdraw **E1**'s single-writer guarantee with no
-/// diagnostic; the same direction the Raft term file already fails in.
-fn read_fence(path: &Path) -> io::Result<Option<Term>> {
-    Ok(FENCE.read(path)?.map(Term::new))
-}
-
 impl WriteGuard for FileEntityStore {
     fn seal_bound(&self, shard: u32) -> Option<u64> {
         self.seals
@@ -866,8 +507,6 @@ impl WriteGuard for FileEntityStore {
             .copied()
     }
 
-    /// Persists the bump before returning. The fence file is rewritten only when the
-    /// term actually advances, so a steady-state append (same term) never touches it.
     fn bump_fence(&self, shard: u32, term: Term) -> Result<(), BumpRefusal> {
         let mut fences = self.fences.lock().expect("entity store fences poisoned");
         let fence = *fences.get(&shard).unwrap_or(&Term::ZERO);
@@ -875,10 +514,10 @@ impl WriteGuard for FileEntityStore {
             return Err(BumpRefusal::Fenced(fence));
         }
         if term > fence {
-            // The in-memory fence advances only after the file does. A bump kept only
-            // in memory would be forgotten on restart, and this replica would then
-            // accept a term it had already refused (storage §6).
-            if let Err(err) = write_fence(&self.dir, shard, term) {
+            // File first: a bump held only in memory is forgotten on restart, and
+            // this replica would then accept a term it had refused (storage §6).
+            let path = self.dir.join("fences").join(shard.to_string());
+            if let Err(err) = FENCE.write(&path, term.value()) {
                 self.fail(format!(
                     "entity store fence persistence failed at {}: {err}",
                     self.dir.display()
@@ -891,37 +530,14 @@ impl WriteGuard for FileEntityStore {
     }
 }
 
-impl FileEntityStore {
-    /// Drop the live segment handle, its on-disk log, and the blob subtree of one
-    /// entity. The manifest keeps the id assignment (append-only); a later access
-    /// reopens an empty segment under the same id, which reads as absent.
-    fn remove_entity(&self, shard: u32, entity: &EntityName) {
-        let Some(seg_id) = self.segment_id(shard, entity, false) else {
-            return;
-        };
-        let mut segments = self
-            .segments
-            .lock()
-            .expect("entity store segments poisoned");
-        segments.remove(&(shard, entity.clone()));
-        let _ = fs::remove_file(self.segment_path(seg_id));
-        let _ = fs::remove_dir_all(self.blob_dir(seg_id));
-    }
-}
-
-// This store fsyncs synchronously inside each call, so an outcome it settles is
-// already stable when it returns.
 impl EntityStore for FileEntityStore {
     fn put_blob(&self, shard: u32, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck {
-        // One content-addressed file per blob, persisted with the same atomic
-        // write-and-fsync the fence uses: no ack for a blob that is not durable.
         let Some(seg_id) = self.segment_id(shard, entity, true) else {
-            return BlobAck::Failed; // poisoned; `segment_id` said why
+            return BlobAck::Failed;
         };
         let dir = self.blob_dir(seg_id);
-        let name = id.to_string();
-        // Idempotent: equal content under the same id is already durable (E18).
-        if dir.join(&name).exists() {
+        let path = dir.join(id.to_string());
+        if path.exists() {
             return BlobAck::Stored;
         }
         if let Err(err) = fs::create_dir_all(&dir) {
@@ -931,7 +547,7 @@ impl EntityStore for FileEntityStore {
             ));
             return BlobAck::Failed;
         }
-        if let Err(err) = wal::atomic_replace(&dir.join(&name), &bytes) {
+        if let Err(err) = wal::atomic_replace(&path, &bytes) {
             self.fail(format!(
                 "entity store blob persistence failed at {}: {err}; a replica that \
                  cannot persist a blob cannot safely acknowledge it",
@@ -943,15 +559,12 @@ impl EntityStore for FileEntityStore {
     }
 
     fn get_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
-        let seg_id = self.segment_id(shard, entity, false)?;
-        let path = self.blob_path(seg_id, id);
+        let path = self.blob_path(self.segment_id(shard, entity, false)?, id);
         match fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-            // Unreadable is not absent, but the read path cannot tell the caller so:
-            // it answers `None`, and the caller falls through to a verifying replica
-            // (**E17**). Poisoning is what keeps that honest: this store stops
-            // claiming to hold anything rather than reporting a blob it cannot serve.
+            // Unreadable is not absent. The caller falls through to another replica
+            // (**E17**), and poisoning stops this one claiming what it cannot serve.
             Err(err) => {
                 self.fail(format!(
                     "entity store blob read failed at {}: {err}",
@@ -963,26 +576,18 @@ impl EntityStore for FileEntityStore {
     }
 
     fn has_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> bool {
-        let Some(seg_id) = self.segment_id(shard, entity, false) else {
-            return false;
-        };
-        self.blob_path(seg_id, id).exists()
+        self.segment_id(shard, entity, false)
+            .is_some_and(|seg_id| self.blob_path(seg_id, id).exists())
     }
 
     fn delete_blob(&self, shard: u32, entity: &EntityName, id: BlobId) {
         if let Some(seg_id) = self.segment_id(shard, entity, false) {
-            // Best-effort: removing a corrupt copy so the read path can re-store a
-            // good one (storage §10 self-heal). A missing file is already done.
             let _ = fs::remove_file(self.blob_path(seg_id, id));
         }
     }
 
     fn delete_blobs(&self, shard: u32, entity: &EntityName) {
         if let Some(seg_id) = self.segment_id(shard, entity, false) {
-            // Reclamation is best-effort (a leaked blob is harmless, only space): a
-            // missing subtree is already-done, any other error is left for a later
-            // sweep. The whole directory goes, so a crash's stray scratch file goes
-            // with it, as in `remove_entity`; `retain_blobs` leaves strays alone.
             let _ = fs::remove_dir_all(self.blob_dir(seg_id));
         }
     }
@@ -994,12 +599,9 @@ impl EntityStore for FileEntityStore {
         let Ok(entries) = fs::read_dir(self.blob_dir(seg_id)) else {
             return;
         };
-        // Only names that parse as a blob id are this sweep's to judge. Anything else
-        // in the area is a `put_blob` scratch file (`wal::atomic_replace`), and a
-        // sweep cannot tell a crash's stray from the live one of a put in flight on
-        // another pool thread: deleting the live one fails that put's rename, and
-        // `put_blob` then poisons the whole store. Strays go with the area instead,
-        // when `delete_blobs` or a range reclamation removes the directory whole.
+        // Only names that parse as blob ids: anything else is a put's scratch file,
+        // possibly one in flight, and deleting it would fail that put and poison the
+        // store. Strays go when the whole area is removed.
         for entry in entries.flatten() {
             if let Some(id) = entry.file_name().to_str().and_then(BlobId::from_hex)
                 && !retain.contains(&id)
@@ -1016,7 +618,6 @@ impl EntityStore for FileEntityStore {
         let Ok(entries) = fs::read_dir(self.blob_dir(seg_id)) else {
             return Vec::new();
         };
-
         entries
             .flatten()
             .filter_map(|entry| BlobId::from_hex(entry.file_name().to_str()?))
@@ -1032,22 +633,16 @@ impl EntityStore for FileEntityStore {
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
-        let Some(segment) = self.segment_or_create(shard, entity) else {
+        let Some(segment) = self.segment(shard, entity, true) else {
             return StoreAck::Failed;
         };
-        // Guard and apply under the segment lock, durable fence bump included, so a
-        // concurrent `prepare` cannot slip between them (the fencing race, storage §6).
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
         if let Err(ack) = self.guard_record(shard, entity, term, kind) {
             return ack;
         }
-        // Durable before in-memory, so a record this store reports is one it holds. On
-        // a write failure the in-memory apply is skipped and the store is poisoned:
-        // refusing is the only honest answer, since acknowledging a record that is not
-        // on disk shrinks a committed write's durability below its quorum (**E14**).
-        // Framed once and taken apart again, rather than cloned for the frame: `append`
-        // only borrows the op, and the in-memory apply below wants the same batch by
-        // value. The batch is an entity's whole write, a mebibyte for a disk block.
+        // Durable before applied: acking a record not on disk would shrink a
+        // committed write below its quorum (**E14**). The op is built once and taken
+        // apart again so the batch is not cloned.
         let op = SegOp::Record {
             after,
             term,
@@ -1073,10 +668,6 @@ impl EntityStore for FileEntityStore {
             .unwrap_or_default()
     }
 
-    // Answered from the segment directly, not through `read`; see the note on
-    // `MemoryEntityStore`'s pair. Activation asks for both before an entity serves anything,
-    // and through `read` each cloned the entity's whole record set to reach one field.
-
     fn head(&self, shard: u32, entity: &EntityName) -> Seq {
         self.with_records(shard, entity, EntityRecords::head)
             .unwrap_or(Seq::ZERO)
@@ -1092,28 +683,20 @@ impl EntityStore for FileEntityStore {
             .unwrap_or_default()
     }
 
-    // The reads above answer a poisoned store as an entity with no history (`segment`
-    // yields `None`); this is how a journal tells that apart from a real empty one.
     fn failed(&self) -> bool {
         self.poisoned()
     }
 
     fn prepare(&self, shard: u32, entity: &EntityName, term: Term) -> ReadOutcome {
-        // The promise (the fence bump) must be durable before it is made, else a
-        // restart could forget it and let a deposed leader commit (storage §6). The segment is
-        // created even for an entity never seen here: holding its lock across the bump
-        // and the read is what makes the promise and the returned view atomic against a
-        // concurrent first append; a lock-free empty reply could miss a lower-term
-        // record stored and acked in the window.
-        let Some(segment) = self.segment_or_create(shard, entity) else {
+        // Created even for an unseen entity: its lock is what makes the promise and
+        // the view atomic against a concurrent first append.
+        let Some(segment) = self.segment(shard, entity, true) else {
             return ReadOutcome::Failed;
         };
         let inner = segment.inner.lock().expect("entity segment poisoned");
         match self.bump_fence(shard, term) {
             Ok(()) => ReadOutcome::Prepared(inner.records.read()),
             Err(BumpRefusal::Fenced(fence)) => ReadOutcome::Fenced(fence),
-            // The promise could not be made durable, so it was not made: answering
-            // `Prepared` would offer a fence this store forgets on restart (storage §6).
             Err(BumpRefusal::Failed) => ReadOutcome::Failed,
         }
     }
@@ -1127,34 +710,34 @@ impl EntityStore for FileEntityStore {
         state: Vec<u8>,
         kind: WriteKind,
     ) -> StoreAck {
-        let Some(segment) = self.segment_or_create(shard, entity) else {
+        let Some(segment) = self.segment(shard, entity, true) else {
             return StoreAck::Failed;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
         if let Err(ack) = self.guard_snapshot(shard, term, kind) {
             return ack;
         }
-        let advanced = inner.records.store_snapshot(at, term, state);
-        // A snapshot that advanced the base just compacted the records it subsumes
-        // (storage §9): rewrite this entity's segment to a single checkpoint that embeds the
-        // snapshot. One that did *not* advance writes nothing durable (module docs).
-        if advanced && !self.checkpoint(&segment, &mut inner) {
-            return StoreAck::Failed;
+        // A snapshot that does not advance the base writes nothing, so repeated
+        // activations never grow the segment. The rewrite is atomic.
+        if inner.records.store_snapshot(at, term, state) {
+            let checkpoint = SegOp::Checkpoint(inner.records.clone());
+            if let Err(err) = inner.log.rewrite(&[checkpoint]) {
+                self.fail(format!(
+                    "entity store compaction failed at {}: {err}",
+                    segment.path.display()
+                ));
+                return StoreAck::Failed;
+            }
         }
         StoreAck::Stored(at)
     }
 
     fn truncate(&self, shard: u32, entity: &EntityName, after: Seq, term: Term) {
-        // An entity this store holds nothing for has no tail to drop, and truncating one
-        // must not bring it into existence: it would then be enumerated by `entities` and
-        // migrated as if it held data.
-        let Some(segment) = self.segment_existing(shard, entity) else {
+        let Some(segment) = self.segment(shard, entity, false) else {
             return;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
-        // A truncate that is not durable must not be applied in memory either: the
-        // rollback exists so a later quorum-less recovery does not fold an uncommitted
-        // record (storage §5), and dropping it only in memory would restore it on restart.
+        // Dropped only in memory, the record would come back on restart.
         if let Err(err) = inner.log.append(&[SegOp::Truncate { after, term }]) {
             self.fail(format!(
                 "entity store persistence failed at {}: {err}",
@@ -1166,70 +749,42 @@ impl EntityStore for FileEntityStore {
     }
 
     fn entities(&self, shard: u32) -> Vec<EntityName> {
-        // The manifest assigns a segment id on the first record OR the first blob
-        // (`put_blob` allocates through the same map), so its keys are the union of the
-        // two areas, but only ever *grow*: the log is append-only, so `remove_entity`
-        // leaves the id assignment behind (it must, to keep segment filenames
-        // collision-free). The manifest is therefore only the candidate list; the
-        // presence of the entity's own files is the answer.
-        let ids: Vec<(EntityName, u64)> = {
-            let manifest = self
-                .manifest
-                .lock()
-                .expect("entity store manifest poisoned");
-            manifest
-                .ids
-                .iter()
-                .filter(|((s, _), _)| *s == shard)
-                .map(|((_, entity), &id)| (entity.clone(), id))
-                .collect()
-        };
-        ids.into_iter()
-            .filter(|(_, id)| {
-                // Records or blobs: either makes the entity held. A blob-only entity
-                // has no segment file, since `put_blob` allocates an id without
-                // opening the segment.
-                self.segment_path(*id).exists() || self.blob_dir(*id).exists()
-            })
+        // A blob-only entity has an id but no segment file.
+        self.shard_ids(shard)
+            .into_iter()
+            .filter(|(_, id)| self.segment_path(*id).exists() || self.blob_dir(*id).exists())
             .map(|(entity, _)| entity)
             .collect()
     }
 
     fn seal_range(&self, shard: u32, from: u64) {
         let mut seals = self.seals.lock().expect("entity store seals poisoned");
-        // Monotone tighten, persisted before it is honoured: the bound is a
-        // promise (like the fence) and must survive a restart, else a stale
-        // leader could assemble a majority for the moved range afterward (E15).
         let bound = seals.get(&shard).map_or(from, |&cur| cur.min(from));
-        if seals.get(&shard) != Some(&bound) {
-            // In memory only after the file. `seal_range` has no refusal to report,
-            // but the seal's majority stays sound anyway: poisoning makes this store
-            // answer `Failed` to *every* subsequent append, which refuses strictly
-            // more than the bound would, so counting it toward the seal cannot let a
-            // moved-range write through.
-            if let Err(err) = write_seal(&self.dir, shard, bound) {
-                self.fail(format!(
-                    "entity store seal persistence failed at {}: {err}; a replica \
-                     that cannot persist the bound cannot safely promise it",
-                    self.dir.display()
-                ));
-                return;
-            }
-            seals.insert(shard, bound);
+        if seals.get(&shard) == Some(&bound) {
+            return;
         }
+        // File first, like the fence (E15). A failure here poisons the store, which
+        // then refuses every append, more than the bound would.
+        let path = self.dir.join("seals").join(shard.to_string());
+        if let Err(err) = SEAL.write(&path, bound) {
+            self.fail(format!(
+                "entity store seal persistence failed at {}: {err}; a replica \
+                 that cannot persist the bound cannot safely promise it",
+                self.dir.display()
+            ));
+            return;
+        }
+        seals.insert(shard, bound);
     }
 
     fn unseal(&self, shard: u32) {
         let mut seals = self.seals.lock().expect("entity store seals poisoned");
         if seals.remove(&shard).is_some() {
-            // Best-effort removal: a leftover file re-seals on reopen, which a
-            // re-applied merge commit clears again; conservative, never unsafe.
+            // A leftover file re-seals on reopen: conservative, never unsafe.
             let _ = fs::remove_file(self.dir.join("seals").join(shard.to_string()));
         }
     }
 
-    /// Enumerate-and-remove, because an entity owns a file: the range is expressible
-    /// only as the set of files in it.
     fn remove_range(&self, shard: u32, from: u64) {
         for entity in self.entities(shard) {
             if crate::system::name_at_or_above(&entity, from) {
@@ -1242,9 +797,6 @@ impl EntityStore for FileEntityStore {
         for entity in self.entities(shard) {
             self.remove_entity(shard, &entity);
         }
-        // The fence and the bound go with the data (see `MemoryEntityStore`), so a
-        // shard index reused later starts from a clean promise rather than one this
-        // shard's retired leader made.
         self.fences
             .lock()
             .expect("entity store fences poisoned")
@@ -1258,32 +810,11 @@ impl EntityStore for FileEntityStore {
     }
 
     fn shard_bytes(&self, shard: u32) -> u64 {
-        // File sizes, not in-memory sizes: segments load lazily, and the trigger
-        // needs the durable footprint anyway.
-        //
-        // Restating the filesystem each time, rather than maintaining a counter. A
-        // `stat` served from the dentry cache is around a microsecond, so a shard
-        // holding 100k entities costs ~100 ms of one core per sweep, and the sweep runs
-        // every SPLIT_TRIGGER_INTERVAL (30 s) on a node with cores to spare
-        // (`docs/hardware-envelope.md` §3.3). A maintained counter would be a number
-        // that can drift from the filesystem, on the one path whose job is to describe
-        // it. **Revisit when a sweep exceeds a second.**
-        let ids: Vec<u64> = {
-            let manifest = self
-                .manifest
-                .lock()
-                .expect("entity store manifest poisoned");
-            manifest
-                .ids
-                .iter()
-                .filter(|((s, _), _)| *s == shard)
-                .map(|(_, &id)| id)
-                .collect()
-        };
-        let mut total = 0u64;
-        for id in ids {
-            let seg_path = self.segment_path(id);
-            if let Ok(meta) = fs::metadata(&seg_path) {
+        // Restated from the filesystem on every sweep rather than kept as a counter
+        // that could drift from it. Revisit when a sweep exceeds a second.
+        let mut total = 0;
+        for (_, id) in self.shard_ids(shard) {
+            if let Ok(meta) = fs::metadata(self.segment_path(id)) {
                 total += meta.len();
             }
             if let Ok(entries) = fs::read_dir(self.blob_dir(id)) {
