@@ -1,10 +1,11 @@
 //! `agent-standalone`: one node of an agent cluster.
 //!
-//! `node` joins the cluster transport as a voter, hosts every agent kind and
-//! the tenancy directory as entities under `--data`, and serves until SIGTERM
-//! or SIGINT. Its model is the Anthropic Messages API and its sandbox the mode
-//! `--sandbox` names. Clients reach it through `agent-gateway`, a cluster
-//! client the node admits with `--client` (edge §4). `docs/standalone-deployment.md` is the walkthrough.
+//! `node` joins the cluster transport as a voter, hosts every agent kind as
+//! entities under `--data`, and serves until SIGTERM or SIGINT. Its model is
+//! the Anthropic Messages API and its sandbox the mode `--sandbox` names.
+//! Clients reach it through `agent-gateway`, a cluster client the node admits
+//! with `--client` (edge §4). `docs/standalone-deployment.md` is the
+//! walkthrough.
 
 mod http;
 
@@ -30,7 +31,6 @@ use actor_runtime::TcpCluster;
 use actor_runtime::TokioClock;
 use agent::AgentEvent;
 use agent::Budget;
-use agent::EntityConfig;
 use agent::Harness;
 use agent::HarnessConfig;
 use agent::Kind;
@@ -42,9 +42,7 @@ use agent::ToolDecl;
 use agent_anthropic::AnthropicModel;
 use agent_sandbox::FirecrackerConfig;
 use agent_sandbox::TieredSandboxes;
-use entity::Entities;
 use entity::cluster::EntityNode;
-use tenancy::Directory;
 
 const USAGE: &str = "\
 usage:
@@ -260,7 +258,6 @@ async fn node(args: &[String]) -> Result<(), String> {
         })
         .host_all(Arc::new(model), Arc::new(sandboxes))
         .build();
-    let _directory: Entities<Directory<TcpCluster>> = entity_node.entities(EntityConfig::default());
 
     eprintln!(
         "[{node}] joined (voter {id}/{nodes}), data {}, model {model_id}",

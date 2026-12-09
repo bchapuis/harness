@@ -210,7 +210,6 @@ dependencies = [
  "agent-http",
  "agent-sandbox",
  "entity",
- "tenancy",
  "tokio",
 ]
 

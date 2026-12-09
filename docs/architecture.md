@@ -51,7 +51,7 @@ Every crate depends only on crates listed above it, and a row lists its dependen
 | `machine-entity` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` |
 | `machine-frontdoor` | `entity`, `machine-proto`, `machine-host` |
 | `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent` |
-| `agent-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `tenancy`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
+| `agent-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
 | `agent-tui` | `agent-http`, `agent-gateway` |
 | `machine-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-frontdoor` |
 | `spec` | |
@@ -115,7 +115,7 @@ A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and
 
 ### 4.1 The agent cluster
 
-Three or more `agent-standalone` nodes form the cluster. Each is a voting member that hosts agent sessions and the tenancy directory as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each session's tools in a sandbox local to the node hosting the session. One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses session entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
+Three or more `agent-standalone` nodes form the cluster. Each is a voting member that hosts agent sessions as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each session's tools in a sandbox local to the node hosting the session. One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses session entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
 ```text
  clients ── HTTP/SSE ──▶ agent-gateway ──┐ (cluster client: no votes, no entities)
@@ -123,8 +123,8 @@ Three or more `agent-standalone` nodes form the cluster. Each is a voting member
           ┌──────────── actor transport (TCP, optional mutual TLS) ────────────┐
           ▼                         ▼                         ▼
    agent-standalone          agent-standalone          agent-standalone
-   sessions, directory       sessions, directory       sessions, directory
-   store, sandboxes          store, sandboxes          store, sandboxes
+   sessions, store,          sessions, store,          sessions, store,
+   sandboxes                 sandboxes                 sandboxes
           │ HTTPS                   │                         │
           ▼                         ▼                         ▼
                               the model provider (Anthropic)
