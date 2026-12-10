@@ -30,7 +30,10 @@ fn every_layer_in_the_index_is_a_layer() {
             ));
         }
         if row.documents.is_empty() {
-            wrong.push(format!("docs/README.md:{}: the row links no spec", row.line));
+            wrong.push(format!(
+                "docs/README.md:{}: the row links no spec",
+                row.line
+            ));
         }
         for path in &row.documents {
             if !is_spec(path) || !specs().any(|doc| doc.path == path) {

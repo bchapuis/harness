@@ -74,8 +74,6 @@ Every spec has the same skeleton, in this order: **Scope** (first its layer, in 
 
 [simulation-testing](simulation-testing.md) is the verification practice: what a simulated run varies, the shapes a test can take, seeds and the regression corpus, and the gaps the sweeps do not reach.
 
-[`scripts/bench-machine-cost.sh`](../scripts/bench-machine-cost.sh) prices what virtual time cannot: it boots a real cluster and times a cold and a warm machine create. Its header holds the figures it last produced, which code comments cite.
-
 ## Unfinished work
 
 [status](status.md) is the one place unfinished work is declared, one line per item under the spec it concerns; the specs state only the contract. `crates/` has no `todo!()`, `unimplemented!()`, or `#[ignore]`.

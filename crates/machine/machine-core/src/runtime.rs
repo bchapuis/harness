@@ -33,8 +33,8 @@ impl From<std::io::Error> for RuntimeError {
 /// What a boot needs.
 #[derive(Clone, Debug)]
 pub struct BootSpec {
-    /// The disk facet's image. The guest writes it in place.
-    pub image: PathBuf,
+    /// The image the machine's root starts from. The guest never writes it.
+    pub base_image: String,
     pub vcpus: u8,
     pub mem_mib: u32,
     pub machine: EntityName,
@@ -43,27 +43,24 @@ pub struct BootSpec {
 
 /// One live machine (machine §3.1). Dropping it stops the machine.
 pub trait MachineRuntime: Send + Sync + 'static {
-    /// Once this resolves the guest writes nothing to the image until
-    /// [`resume`](MachineRuntime::resume).
-    fn pause(&self) -> BoxFuture<'_, Result<(), RuntimeError>>;
-
-    fn resume(&self) -> BoxFuture<'_, Result<(), RuntimeError>>;
-
     /// Idempotent.
     fn kill(&self) -> BoxFuture<'_, ()>;
 
     /// Replace the guest's `/workspace` with the contents of `ws`.
     fn push_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>>;
 
-    /// Flush the guest's filesystem and replace the contents of `ws` with the
-    /// guest's `/workspace`. A failure leaves `ws` unchanged. Only a running
-    /// guest answers, so a capture pulls before it pauses.
+    /// Replace the contents of `ws` with the guest's `/workspace`. A failure
+    /// leaves `ws` unchanged. Only a running guest answers, so the final
+    /// capture pulls before it stops the machine.
     fn pull_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>>;
 }
 
 /// A node's runtime binding (machine §3.1), shared by its machines.
 pub trait MachineRuntimeProvider: Send + Sync + 'static {
-    /// Boot a machine on `spec.image`.
+    /// Whether this node can boot `base_image`, with the reason when not.
+    fn check_image(&self, base_image: &str) -> Result<(), RuntimeError>;
+
+    /// Boot a machine on a fresh root holding `spec.base_image`'s contents.
     fn boot(
         &self,
         spec: BootSpec,

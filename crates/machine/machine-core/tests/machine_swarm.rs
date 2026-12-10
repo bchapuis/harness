@@ -65,17 +65,11 @@ fn config() -> EntityConfig {
     }
 }
 
-/// Two disk blocks, the second one partial.
-fn write_base_image(dir: &Path) {
-    let image: Vec<u8> = (0..3u64 << 19).map(|i| (i / 17 % 239) as u8).collect();
-    std::fs::write(dir.join("base.img"), image).expect("base image");
-}
-
 /// A machine that checkpoints, and renews its lease, every `interval`.
-fn provision(dir: &Path, owner: &str, interval: Duration) -> Provision {
+fn provision(owner: &str, interval: Duration) -> Provision {
     Provision {
         owner: owner.into(),
-        base_image: dir.join("base.img").to_string_lossy().into_owned(),
+        base_image: "base.img".into(),
         vcpus: 1,
         mem_mib: 128,
         checkpoint: interval,
@@ -142,9 +136,7 @@ impl ClusterWorkload for MachineSwarm {
         ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
 
-    fn setup(&self, _ctx: &ClusterCtx) {
-        write_base_image(&self.dir);
-    }
+    fn setup(&self, _ctx: &ClusterCtx) {}
 
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
         let nodes: Vec<SimNode> = ctx.nodes().to_vec();
@@ -161,12 +153,12 @@ impl ClusterWorkload for MachineSwarm {
             let session = |c: usize| {
                 let entities = hosts[c % hosts.len()].clone();
                 let door = doors[c % doors.len()].id().clone();
-                let (clock, entropy, dir) = (clock.clone(), entropy.clone(), dir.clone());
+                let (clock, entropy) = (clock.clone(), entropy.clone());
                 async move {
                     let owner = format!("client-{c}");
                     for _ in 0..ops {
                         let entity = entities.entity(format!("box/{}", entropy.next_u64() % 3));
-                        let provision = provision(&dir, &owner, Duration::from_millis(500));
+                        let provision = provision(&owner, Duration::from_millis(500));
                         let _ = entity.ask_timeout(provision, ASK).await;
                         let attach = Attach {
                             principal: owner.clone(),
@@ -296,9 +288,7 @@ impl ClusterWorkload for Story {
         ClusterModeSpec::leader(swim_config(), 3, DowningPolicy::Conservative)
     }
 
-    fn setup(&self, _ctx: &ClusterCtx) {
-        write_base_image(&self.dir);
-    }
+    fn setup(&self, _ctx: &ClusterCtx) {}
 
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
         let nodes: Vec<SimNode> = ctx.nodes().to_vec();
@@ -310,7 +300,7 @@ impl ClusterWorkload for Story {
             let clock = nodes[0].clock().clone();
             clock.sleep(Duration::from_secs(3)).await;
             let entity = hosts[0].entity("story");
-            // Every committed image seen before the partition.
+            // Every committed workspace seen before the partition.
             let mut committed = BTreeSet::new();
 
             // Provision and attach, each until it lands: the shard's leader
@@ -319,10 +309,10 @@ impl ClusterWorkload for Story {
                 if let Ok(status) = entity.ask_timeout(Status, ASK).await
                     && status.provisioned
                 {
-                    committed.extend(status.image_digest);
+                    committed.extend(status.ws_digest);
                     break;
                 }
-                let provision = provision(&dir, "alice", Duration::from_millis(400));
+                let provision = provision("alice", Duration::from_millis(400));
                 let _ = entity.ask_timeout(provision, ASK).await;
             }
             let mut attachment = None;
@@ -344,8 +334,8 @@ impl ClusterWorkload for Story {
             for _ in 0..10 {
                 clock.sleep(Duration::from_millis(300)).await;
                 if let Ok(status) = entity.ask_timeout(Status, ASK).await {
-                    committed.extend(status.image_digest);
-                    if status.captures >= 1 {
+                    committed.extend(status.ws_digest);
+                    if status.ws_captures >= 1 {
                         assert!(status.running, "a session keeps its machine");
                         captured = true;
                         break;
@@ -373,7 +363,7 @@ impl ClusterWorkload for Story {
                 "the cut-off holder {holder} steps down within 10 s"
             );
 
-            // Heal. Whichever node leads now, the machine's disk is an image
+            // Heal. Whichever node leads now, the machine's workspace is one
             // committed before the partition (M3), never a fork (M1).
             clock.sleep(Duration::from_secs(3)).await;
             net.heal();
@@ -382,10 +372,10 @@ impl ClusterWorkload for Story {
             for node in &hosts {
                 if let Ok(status) = node.entity("story").ask_timeout(Status, ASK).await {
                     assert!(status.provisioned);
-                    let digest = status.image_digest.expect("an image");
+                    let digest = status.ws_digest.expect("a workspace");
                     assert!(
                         committed.contains(&digest),
-                        "the disk is a committed capture"
+                        "the workspace is a committed capture"
                     );
                     reached = true;
                     break;

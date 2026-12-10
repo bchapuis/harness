@@ -42,23 +42,38 @@ pub const MAX_TREE_BYTES: u64 = 64 << 20;
 
 const CHUNK_BYTES: usize = 1 << 20;
 
-/// Regenerable caches, never captured or restored.
-const EXCLUDED: &[&str] = &[
-    "node_modules",
-    "target",
-    ".venv",
-    ".git",
-    "__pycache__",
-    "dist",
-    "build",
-];
+/// The names a capture skips, at any depth of the tree (facets §5.1): the
+/// workspace's exclusions. An entity type chooses
+/// them where it declares the facet: `Ws` skips [`Caches`], and `Ws<X>` skips
+/// `X`'s names. One type keeps one choice, so a later capture never reads an
+/// earlier one's files as deleted.
+pub trait Exclusions: Send + Sync + 'static {
+    const NAMES: &'static [&'static str];
+}
+
+/// Regenerable caches and a repository's history: what [`Ws`] skips unless its
+/// entity type chooses otherwise.
+pub struct Caches;
+
+impl Exclusions for Caches {
+    const NAMES: &'static [&'static str] = &[
+        "node_modules",
+        "target",
+        ".venv",
+        ".git",
+        "__pycache__",
+        "dist",
+        "build",
+    ];
+}
 
 /// A file's (`mtime`, length) is trusted only once it is this old: a write in
 /// the same `mtime` granule as the last capture would otherwise go unseen.
 const STAT_TRUST_AGE: Duration = Duration::from_secs(2);
 
-/// The workspace facet. Reach it through [`EntityCtx::ws`](crate::EntityCtx::ws).
-pub struct Ws;
+/// The workspace facet, whose captures skip `X`'s names. Reach it through
+/// [`EntityCtx::ws`](crate::EntityCtx::ws).
+pub struct Ws<X = Caches>(PhantomData<fn() -> X>);
 
 /// A workspace operation failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,7 +171,7 @@ pub struct WsStage {
     removes: Vec<String>,
 }
 
-impl Facet for Ws {
+impl<X: Exclusions> Facet for Ws<X> {
     const TAG: u8 = 2;
     const PHYSICAL: bool = true;
 
@@ -374,20 +389,31 @@ pub struct WsCapture {
     pub tree_bytes: u64,
 }
 
+/// The committed tree, as the last capture or the rehydration left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WsTree {
+    /// The sum of its files' lengths.
+    pub bytes: u64,
+    /// A hash of every file's path and content, so a read can tell two trees
+    /// apart without reading either.
+    pub digest: BlobId,
+}
+
 /// The workspace accessor, from [`EntityCtx::ws`](crate::EntityCtx::ws).
-pub struct WsHandle<'a, G: Entity, I>
+pub struct WsHandle<'a, G: Entity, X: Exclusions, I>
 where
-    G::Facets: HasFacet<Ws, I>,
+    G::Facets: HasFacet<Ws<X>, I>,
 {
     cell: &'a Arc<FacetCell<G::Facets>>,
-    _index: PhantomData<I>,
+    _index: PhantomData<(fn() -> X, I)>,
 }
 
 impl<G: Entity> EntityCtx<G> {
-    /// The entity's workspace. Compiles only when the entity declares [`Ws`].
-    pub fn ws<I>(&self) -> WsHandle<'_, G, I>
+    /// The entity's workspace. Compiles only when the entity declares [`Ws`];
+    /// callers leave `X` and `I` inferred.
+    pub fn ws<X: Exclusions, I>(&self) -> WsHandle<'_, G, X, I>
     where
-        G::Facets: HasFacet<Ws, I>,
+        G::Facets: HasFacet<Ws<X>, I>,
     {
         WsHandle {
             cell: self.facet_cell(),
@@ -396,13 +422,13 @@ impl<G: Entity> EntityCtx<G> {
     }
 }
 
-impl<G: Entity, I> WsHandle<'_, G, I>
+impl<G: Entity, X: Exclusions, I> WsHandle<'_, G, X, I>
 where
-    G::Facets: HasFacet<Ws, I>,
+    G::Facets: HasFacet<Ws<X>, I>,
 {
     /// The directory every sandbox tier runs in.
     pub fn dir_path(&self) -> Result<PathBuf, WsError> {
-        self.cell.with_form::<Ws, I, _>(|form| {
+        self.cell.with_form::<Ws<X>, I, _>(|form| {
             form.0
                 .as_ref()
                 .map(|dir| dir.root.clone())
@@ -410,20 +436,35 @@ where
         })
     }
 
+    /// The committed tree's size and digest. A capture staged by this command
+    /// does not count until it commits.
+    pub fn committed(&self) -> Result<WsTree, WsError> {
+        self.cell.with_form::<Ws<X>, I, _>(|form| {
+            let dir = form.0.as_ref().ok_or(WsError::NotMaterialized)?;
+            let index = dir.index.lock().expect("ws index lock");
+            let files: Vec<(&String, &BlobId)> =
+                index.iter().map(|(path, e)| (path, &e.hash)).collect();
+            Ok(WsTree {
+                bytes: index.values().map(|e| e.len).sum(),
+                digest: BlobId::of(&encode_payload(&files)),
+            })
+        })
+    }
+
     /// Stage what changed since the committed index into this command's batch.
     /// Synchronous disk I/O, bounded by [`MAX_TREE_BYTES`]. Panics outside a
     /// command.
     pub fn capture(&self) -> Result<WsCapture, WsError> {
-        self.cell.with_overlay::<Ws, I, _>(|form, stage| {
+        self.cell.with_overlay::<Ws<X>, I, _>(|form, stage| {
             let stage = stage
                 .expect("facet writes are only valid inside a command handler (spec facets §4)");
             let dir = form.0.as_ref().ok_or(WsError::NotMaterialized)?;
-            capture_into(dir, stage)
+            capture_into(dir, X::NAMES, stage)
         })
     }
 }
 
-fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> {
+fn capture_into(dir: &WsDir, excluded: &[&str], stage: &mut WsStage) -> Result<WsCapture, WsError> {
     if !dir.root.is_dir() {
         return Err(WsError::RootLost);
     }
@@ -431,7 +472,7 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
     #[allow(clippy::disallowed_methods)]
     let scan_start = SystemTime::now();
     let mut found: BTreeMap<String, (PathBuf, u64, Option<SystemTime>)> = BTreeMap::new();
-    walk(&dir.root, "", &mut found)?;
+    walk(&dir.root, "", excluded, &mut found)?;
     let tree_bytes: u64 = found.values().map(|(_, len, _)| *len).sum();
     if tree_bytes > MAX_TREE_BYTES {
         return Err(WsError::TooLarge {
@@ -483,11 +524,12 @@ fn capture_into(dir: &WsDir, stage: &mut WsStage) -> Result<WsCapture, WsError> 
     })
 }
 
-/// Collect the durable tree's regular files, skipping [`EXCLUDED`] and
-/// non-UTF-8 names.
+/// Collect the durable tree's regular files, skipping `excluded` and non-UTF-8
+/// names.
 fn walk(
     disk: &Path,
     rel: &str,
+    excluded: &[&str],
     out: &mut BTreeMap<String, (PathBuf, u64, Option<SystemTime>)>,
 ) -> Result<(), WsError> {
     for entry in fs::read_dir(disk).map_err(io_ws_err)? {
@@ -496,7 +538,7 @@ fn walk(
         let Some(name) = name.to_str() else {
             continue;
         };
-        if EXCLUDED.contains(&name) {
+        if excluded.contains(&name) {
             continue;
         }
         let ftype = entry.file_type().map_err(io_ws_err)?;
@@ -506,7 +548,7 @@ fn walk(
             format!("{rel}/{name}")
         };
         if ftype.is_dir() {
-            walk(&entry.path(), &child, out)?;
+            walk(&entry.path(), &child, excluded, out)?;
         } else if ftype.is_file() {
             let meta = entry.metadata().map_err(io_ws_err)?;
             out.insert(child, (entry.path(), meta.len(), meta.modified().ok()));
@@ -584,7 +626,7 @@ mod tests {
             path: "src/main.rs".into(),
             bytes: b"fn main() {}".to_vec(),
         });
-        Ws::fold(&mut form, &write).unwrap();
+        <Ws>::fold(&mut form, &write).unwrap();
         assert_eq!(
             fs::read(scratch.path().join("src/main.rs")).unwrap(),
             b"fn main() {}"
@@ -592,7 +634,7 @@ mod tests {
         let remove = encode_payload(&WsRecord::Remove {
             paths: vec!["src/main.rs".into()],
         });
-        Ws::fold(&mut form, &remove).unwrap();
+        <Ws>::fold(&mut form, &remove).unwrap();
         assert!(!scratch.path().join("src/main.rs").exists());
         assert!(form.dir().unwrap().index.lock().unwrap().is_empty());
     }
@@ -605,6 +647,6 @@ mod tests {
             index: Mutex::new(BTreeMap::new()),
             roots: Mutex::new(RootSet::default()),
         })));
-        assert!(Ws::fold(&mut form, &[0xFF, 0xFF, 0xFF]).is_err());
+        assert!(<Ws>::fold(&mut form, &[0xFF, 0xFF, 0xFF]).is_err());
     }
 }

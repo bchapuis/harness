@@ -26,8 +26,8 @@ use tokio::net::TcpStream;
 
 use crate::door::NodeMachine;
 
-/// Long, because provisioning imports the whole base image.
-const TIMEOUT: Duration = Duration::from_secs(180);
+/// Long enough for a command that waits for its shard's leader.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AdminRequest {

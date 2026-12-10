@@ -8,7 +8,7 @@ The system is two products, Agent and Machine, on one shared substrate. Two ladd
 
 ### 1.1 The ladders
 
-An entity is the durable object: it is read and written with no machine running. A machine is an isolated box that a node runs, a microVM or, in development, a container. A machine's storage is either backed by an entity, and then outlives the machine, or a plain volume, and then does not. What runs inside a machine is its guest.
+An entity is the durable object: it is read and written with no machine running. A machine is an isolated box that a node runs, a microVM or, in development, a container. Nothing inside a machine is durable. What outlives it is an entity's workspace, which the machine holds as its home directory. What runs inside a machine is its guest.
 
 The **build ladder** says what is built on what, each step on the one after it:
 
@@ -32,7 +32,7 @@ The **execution ladder** says what one tool call of an agent needs to run. A ses
 | `Network` | not offered yet | |
 | `Native` | a machine, started when a call first needs it | one |
 
-The Machine product is the same box put to another use: a machine backed by an entity, which a person reaches over SSH. The machine host is what runs a machine, for either product. It depends on no actor or entity crate, so it is a rung of the execution ladder and not a step of the build ladder; it still has a layer of its own in §1.2, after the substrate's, because both products build on its crates.
+The Machine product is the same box put to another use: a machine with an entity's workspace as its home, which a person reaches over SSH. The machine host is what runs a machine, for either product. It depends on no actor or entity crate, so it is a rung of the execution ladder and not a step of the build ladder; it still has a layer of its own in §1.2, after the substrate's, because both products build on its crates.
 
 ### 1.2 Layers
 
@@ -53,7 +53,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | | Entity facets: workspace, KV, SQL, disk, alarm, steps | `entity` | [facets](entity-facets-spec.md) |
 | Workflow | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
 | Machine host | What runs a machine for either product: the microVM and container mechanisms, and the wire to the agent inside a guest | `machine-proto`, `machine-host` | [machine-host](machine-host-spec.md) |
-| Machine | Persistent machines: a lightweight VM whose storage an entity backs | `machine-core` | [machine](machine-spec.md) |
+| Machine | Persistent machines: a lightweight VM whose home directory an entity keeps | `machine-core` | [machine](machine-spec.md) |
 | Agent | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent-core`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
@@ -174,7 +174,7 @@ Three or more `machine-node` nodes host machine entities. Each node runs its SSH
  ssh ──▶ front door (node leading the machine's shard) ──▶ guest agent ──▶ guest
                 │                                                    ▲
                 ▼                                                    │
-         machine entity ── disk, workspace, alarm facets ── boots, captures
+         machine entity ── workspace, alarm facets ── boots, captures
 ```
 
 ### 4.3 Operator guides

@@ -1,16 +1,17 @@
 //! The machine entity (machine spec §4, §6, §7).
 //!
-//! Its state is metadata; the disk facet holds the image and the workspace
-//! facet the files. The guest writes the image between captures, so a machine
-//! is durable to its last capture.
+//! Its state is metadata, and the workspace facet holds its home. A machine
+//! boots from its base image with the home pushed in, so nothing a guest
+//! writes outside the home outlives the machine, and the home is durable to
+//! its last capture.
 //!
 //! One alarm drives everything timed. It fires every `min(checkpoint, lease)`
 //! while an attachment is live, and every fire stages a fenced append: that
 //! append is the session lease, so a deposed activation's next fire cannot
 //! commit and the host steps it down (M5). A fire captures once a checkpoint
-//! interval has passed, pausing the machine around the disk scan. When the last
-//! attachment goes the alarm fires at once for the final capture, which stops
-//! the machine and leaves the entity clean enough to hibernate (M2).
+//! interval has passed. When the last attachment goes the alarm fires at once
+//! for the final capture, which stops the machine and leaves the entity clean
+//! enough to hibernate (M2).
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -33,8 +34,10 @@ use entity::EntitySystem;
 use entity::HookCtx;
 use entity::facet::Alarm;
 use entity::facet::BlobId;
-use entity::facet::Disk;
+use entity::facet::Exclusions;
 use entity::facet::Ws;
+use entity::facet::WsCapture;
+use entity::facet::WsError;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -49,12 +52,26 @@ pub const MACHINE_TYPE: &str = "machine";
 /// Cap on the bytes one workspace file command carries, either way.
 pub const MAX_WS_FILE: usize = 1024 * 1024;
 
+/// What a machine's captures skip: regenerable caches. A repository's history
+/// is kept, since a home holds commits nobody has pushed (machine §2).
+pub struct HomeCaches;
+
+impl Exclusions for HomeCaches {
+    const NAMES: &'static [&'static str] = &[
+        "node_modules",
+        "target",
+        ".venv",
+        "__pycache__",
+        "dist",
+        "build",
+    ];
+}
+
 /// Why a command was refused (machine §4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineError {
     AlreadyProvisioned,
     NotProvisioned,
-    Disk(String),
     Runtime(String),
     /// A workspace file command while a machine runs: its guest owns
     /// `/workspace`, and the next pull would overwrite a host write.
@@ -67,7 +84,6 @@ impl std::fmt::Display for MachineError {
         match self {
             MachineError::AlreadyProvisioned => write!(f, "machine already provisioned"),
             MachineError::NotProvisioned => write!(f, "machine not provisioned"),
-            MachineError::Disk(e) => write!(f, "machine disk: {e}"),
             MachineError::Runtime(e) => write!(f, "machine runtime: {e}"),
             MachineError::Running => {
                 write!(
@@ -115,6 +131,8 @@ pub struct Attachment {
 pub struct MachineState {
     pub provisioned: bool,
     pub owner: String,
+    /// The image every boot starts from, as its node's provider names it.
+    pub base_image: String,
     /// Public keys by fingerprint.
     pub authorized_keys: BTreeMap<String, String>,
     /// The host-key seed: 32 bytes, an Ed25519 private key.
@@ -126,8 +144,7 @@ pub struct MachineState {
     pub lease_nanos: u64,
     pub attachments: BTreeMap<u64, Attachment>,
     pub next_attachment: u64,
-    /// Counts of the three capture events folded.
-    pub captures: u64,
+    /// Counts of the two capture events folded.
     pub ws_captures: u64,
     pub ws_capture_skips: u64,
 }
@@ -172,20 +189,14 @@ pub enum MachineEvent {
         at_nanos: u64,
         reason: DetachReason,
     },
-    /// A disk capture that found changed blocks.
-    Captured {
-        at_nanos: u64,
-        blocks: u32,
-        bytes: u64,
-    },
-    /// A workspace delta, in the same batch as its disk capture.
+    /// A capture that found the workspace changed.
     WsCaptured {
         at_nanos: u64,
         written: u32,
         removed: u32,
         tree_bytes: u64,
     },
-    /// A capture whose workspace pull failed: the disk capture went ahead.
+    /// A capture whose pull or staging failed.
     WsCaptureSkipped {
         at_nanos: u64,
         reason: String,
@@ -196,8 +207,10 @@ pub enum MachineEvent {
 #[derive(Default)]
 struct Activation {
     runtime: Option<Arc<dyn MachineRuntime>>,
-    /// A machine has run since the last committed capture. The host cannot see
-    /// guest writes, so "has run" stands in for "has written".
+    /// The workspace directory might hold writes no capture has staged: a
+    /// machine has run since the last capture that staged it with none
+    /// running. The host cannot see guest writes, so "has run" stands in for
+    /// "has written".
     dirty: bool,
     last_capture: Option<Instant>,
 }
@@ -232,13 +245,9 @@ impl<S: EntitySystem> Machine<S> {
         if self.lock().runtime.is_some() {
             return Ok(());
         }
-        let image = ctx
-            .disk()
-            .path()
-            .map_err(|e| MachineError::Disk(e.to_string()))?;
         let ws = ctx.ws().dir_path().map_err(ws_err)?;
         let spec = BootSpec {
-            image,
+            base_image: state.base_image.clone(),
             vcpus: state.vcpus,
             mem_mib: state.mem_mib,
             machine: ctx.name().clone(),
@@ -272,86 +281,55 @@ impl<S: EntitySystem> Machine<S> {
         }
     }
 
-    /// Pull the guest's workspace and stage its delta into this command's
-    /// batch. A failure is journaled and costs only this capture's delta.
-    async fn capture_ws(
-        &self,
-        runtime: &Arc<dyn MachineRuntime>,
-        ctx: &EntityCtx<Self>,
-        at_nanos: u64,
-    ) -> Option<MachineEvent> {
-        let skipped = |reason: String| Some(MachineEvent::WsCaptureSkipped { at_nanos, reason });
-        let ws = match ctx.ws().dir_path() {
-            Ok(ws) => ws,
-            Err(e) => return skipped(format!("workspace facet: {e}")),
-        };
-        if let Err(e) = runtime.pull_ws(ws).await {
-            return skipped(e.to_string());
+    /// Stage the workspace directory's delta into this command's batch. With
+    /// no machine running, a staged directory holds nothing uncaptured.
+    fn stage_ws(&self, ctx: &EntityCtx<Self>) -> Result<WsCapture, WsError> {
+        let stats = ctx.ws().capture()?;
+        let mut act = self.lock();
+        if act.runtime.is_none() {
+            act.dirty = false;
         }
-        match ctx.ws().capture() {
-            Ok(stats) if stats.written > 0 || stats.removed > 0 => Some(MachineEvent::WsCaptured {
-                at_nanos,
-                written: stats.written as u32,
-                removed: stats.removed as u32,
-                tree_bytes: stats.tree_bytes,
-            }),
-            Ok(_) => None,
-            Err(e) => skipped(format!("workspace capture: {e}")),
-        }
+        Ok(stats)
     }
 
-    /// One capture (machine §6): pull the workspace while the guest still
-    /// answers, quiesce the machine, capture the disk in the same batch. `stop`
-    /// is the final capture, which stops the machine; otherwise the machine is
-    /// paused and resumed. Returns the events and whether the disk capture
-    /// succeeded.
-    async fn capture(
-        &self,
-        ctx: &EntityCtx<Self>,
-        now: Instant,
-        stop: bool,
-    ) -> (Vec<MachineEvent>, bool) {
+    /// One capture (machine §6): pull the guest's workspace, stop the machine
+    /// if this is the final capture (`stop`), and stage the directory's delta.
+    /// A failed pull or staging is journaled, once, and costs this capture
+    /// its delta. The directory is staged even after a failed pull, since it
+    /// can hold an earlier pull that no capture staged.
+    async fn capture(&self, ctx: &EntityCtx<Self>, now: Instant, stop: bool) -> Vec<MachineEvent> {
+        let at_nanos = now.as_nanos();
         let runtime = self.lock().runtime.clone();
-        let mut events = Vec::new();
-        if let Some(runtime) = &runtime {
-            events.extend(self.capture_ws(runtime, ctx, now.as_nanos()).await);
-        }
-        let paused = match &runtime {
-            Some(runtime) if !stop => Some(runtime),
-            _ => None,
+        let pulled = match (&runtime, ctx.ws().dir_path()) {
+            (None, _) => Ok(()),
+            (Some(runtime), Ok(ws)) => runtime.pull_ws(ws).await.map_err(|e| e.to_string()),
+            (Some(_), Err(e)) => Err(format!("workspace facet: {e}")),
         };
         if stop {
             self.kill_guest().await;
-        } else if let Some(runtime) = paused
-            && runtime.pause().await.is_err()
-        {
-            // A running machine's image is never captured. It is lost,
-            // and the image keeps its writes for the next capture. The pulled
-            // workspace delta still commits.
-            self.kill_guest().await;
-            return (events, false);
         }
-        let captured = ctx.disk().capture().await;
-        if let Some(runtime) = paused {
-            let _ = runtime.resume().await;
-        }
-        let Ok(stats) = captured else {
-            return (events, false);
+        let staged = self.stage_ws(ctx);
+        self.lock().last_capture = Some(now);
+        let mut events = Vec::new();
+        let failure = match staged {
+            Ok(stats) => {
+                if stats.written > 0 || stats.removed > 0 {
+                    events.push(MachineEvent::WsCaptured {
+                        at_nanos,
+                        written: stats.written as u32,
+                        removed: stats.removed as u32,
+                        tree_bytes: stats.tree_bytes,
+                    });
+                }
+                pulled.err()
+            }
+            // One reason is journaled: the pull's, which came first.
+            Err(e) => pulled
+                .err()
+                .or_else(|| Some(format!("workspace capture: {e}"))),
         };
-        let mut act = self.lock();
-        act.last_capture = Some(now);
-        if paused.is_none() {
-            // No guest is writing: the committed image is the whole truth.
-            act.dirty = false;
-        }
-        if stats.blocks > 0 {
-            events.push(MachineEvent::Captured {
-                at_nanos: now.as_nanos(),
-                blocks: stats.blocks,
-                bytes: stats.bytes,
-            });
-        }
-        (events, true)
+        events.extend(failure.map(|reason| MachineEvent::WsCaptureSkipped { at_nanos, reason }));
+        events
     }
 
     /// What every workspace file command checks first.
@@ -375,7 +353,7 @@ impl<S: EntitySystem> Machine<S> {
 
     /// Commit a file command's change in its own batch.
     fn ws_stage(&self, ctx: &EntityCtx<Self>) -> Result<(), MachineError> {
-        ctx.ws().capture().map(drop).map_err(ws_err)
+        self.stage_ws(ctx).map(drop).map_err(ws_err)
     }
 }
 
@@ -415,23 +393,24 @@ impl<S: EntitySystem> Entity for Machine<S> {
     type System = S;
     type State = MachineState;
     type Event = MachineEvent;
-    type Facets = (Disk, Alarm, Ws);
+    type Facets = (Alarm, Ws<HomeCaches>);
     const ENTITY_TYPE: &'static str = MACHINE_TYPE;
 
     fn apply(state: &mut MachineState, event: &MachineEvent) {
         match event.clone() {
             MachineEvent::Provisioned {
                 owner,
+                base_image,
                 vcpus,
                 mem_mib,
                 checkpoint_nanos,
                 lease_nanos,
                 host_key,
                 authorized_keys,
-                ..
             } => {
                 state.provisioned = true;
                 state.owner = owner;
+                state.base_image = base_image;
                 state.vcpus = vcpus;
                 state.mem_mib = mem_mib;
                 state.checkpoint_nanos = checkpoint_nanos;
@@ -462,7 +441,6 @@ impl<S: EntitySystem> Entity for Machine<S> {
             MachineEvent::Detached { id, .. } => {
                 state.attachments.remove(&id);
             }
-            MachineEvent::Captured { .. } => state.captures += 1,
             MachineEvent::WsCaptured { .. } => state.ws_captures += 1,
             MachineEvent::WsCaptureSkipped { .. } => state.ws_capture_skips += 1,
         }
@@ -500,13 +478,10 @@ impl<S: EntitySystem> Entity for Machine<S> {
         self.watch_attachments(state, ctx);
         let now = ctx.system().now();
         if state.attachments.is_empty() {
-            // The final capture. Committed, it consumes the alarm and the
-            // machine may hibernate; failed, it is tried again.
-            let (events, committed) = self.capture(ctx, now, true).await;
-            if !committed {
-                ctx.alarm().set_after(state.alarm_cadence());
-            }
-            return events;
+            // The final capture, which consumes the alarm. Staged, the
+            // machine may hibernate. Failed, the directory keeps what was
+            // pulled, and hibernation waits for a capture that stages it.
+            return self.capture(ctx, now, true).await;
         }
         // Every fire arms the next: the append that is the session lease.
         ctx.alarm().set_after(state.alarm_cadence());
@@ -519,12 +494,11 @@ impl<S: EntitySystem> Entity for Machine<S> {
             (due, act.runtime.is_none() && !act.dirty)
         };
         // An attachment whose machine never booted here, as after a failover,
-        // has nothing to capture: a scan would hash the whole image for
-        // nothing.
+        // has nothing to capture.
         if !due || idle {
             return vec![];
         }
-        self.capture(ctx, now, false).await.0
+        self.capture(ctx, now, false).await
     }
 
     async fn on_peer_terminated(
@@ -558,7 +532,8 @@ impl<S: EntitySystem> Entity for Machine<S> {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Provision {
     pub owner: String,
-    /// A path on the leader's node.
+    /// The image every boot starts from: a name the provider of each node
+    /// that can host the machine resolves, a path under the hosted one.
     pub base_image: String,
     pub vcpus: u8,
     pub mem_mib: u32,
@@ -583,8 +558,9 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
         if state.provisioned {
             return (vec![], Err(MachineError::AlreadyProvisioned));
         }
-        if let Err(e) = ctx.disk().import(Path::new(&msg.base_image)).await {
-            return (vec![], Err(MachineError::Disk(e.to_string())));
+        // Checked on this node only: a typo fails here, not at every boot.
+        if let Err(e) = self.provider.check_image(&msg.base_image) {
+            return (vec![], Err(MachineError::Runtime(e.to_string())));
         }
         // Drawn from the system's randomness: secret in production, and
         // reproduced by a replayed simulation seed.
@@ -790,18 +766,18 @@ pub struct Status;
 pub struct StatusReply {
     pub provisioned: bool,
     pub owner: String,
+    pub base_image: String,
     pub egress: EgressPolicy,
     /// Live attachments: id and principal.
     pub attachments: Vec<(u64, String)>,
-    pub captures: u64,
     pub ws_captures: u64,
     pub ws_capture_skips: u64,
-    pub image_bytes: u64,
+    /// The committed workspace's size.
+    pub ws_bytes: u64,
+    /// A digest of the committed workspace's paths and contents.
+    pub ws_digest: Option<BlobId>,
     /// Whether its machine runs.
     pub running: bool,
-    /// The committed image's digest, from its block index; `None` before
-    /// provisioning.
-    pub image_digest: Option<BlobId>,
 }
 
 impl Message for Status {
@@ -816,22 +792,21 @@ impl<S: EntitySystem> EntityHandler<Status> for Machine<S> {
         _msg: Status,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, StatusReply) {
-        let image_bytes = ctx.disk().image_bytes().unwrap_or(0);
-        let image_digest = ctx.disk().content_digest().ok().flatten();
+        let committed = ctx.ws().committed().ok();
         let attachments = state.attachments.iter();
         let status = StatusReply {
             provisioned: state.provisioned,
             owner: state.owner.clone(),
+            base_image: state.base_image.clone(),
             egress: state.egress.clone(),
             attachments: attachments
                 .map(|(id, a)| (*id, a.principal.clone()))
                 .collect(),
-            captures: state.captures,
             ws_captures: state.ws_captures,
             ws_capture_skips: state.ws_capture_skips,
-            image_bytes,
+            ws_bytes: committed.map_or(0, |tree| tree.bytes),
+            ws_digest: committed.map(|tree| tree.digest),
             running: self.lock().runtime.is_some(),
-            image_digest,
         };
         (vec![], status)
     }

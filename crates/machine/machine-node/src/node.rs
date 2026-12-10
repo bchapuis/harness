@@ -45,7 +45,8 @@ use crate::door::NodeMachine;
 /// What a node holds its machines with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineKind {
-    /// No machine at all: a task that writes the disk, for durability alone.
+    /// No machine at all: a task that writes the workspace, for durability
+    /// alone.
     Fake,
     Firecracker,
     Docker,
@@ -150,8 +151,9 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         advertise_host: None,
         port_base: opts.port_base,
         secret: opts.secret.clone(),
-        // Binary, not the JSON default: a disk moves as 1 MiB blocks, which
-        // JSON encodes too slowly to replicate within the quorum timeout.
+        // Binary, not the JSON default: a workspace file moves whole in one
+        // record, which JSON encodes too slowly to replicate within the quorum
+        // timeout.
         codec: Codec::Postcard,
         events: Arc::new(StderrEvents { node }),
         // Plaintext, guarded by the cluster secret: for a network the operator
@@ -186,6 +188,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         Arc::new(hosted::HostedRuntimeProvider::new(
             host,
             node.to_string(),
+            opts.data.join("roots"),
             egress,
         ))
     });

@@ -264,12 +264,13 @@ async fn run_create(args: &[String]) -> Result<(), String> {
     }
     if base_image.is_empty() {
         return Err(
-            "--base-image is required: the rootfs a fresh machine's disk starts from \
+            "--base-image is required: the rootfs every boot of the machine starts from \
                     (guest/machine-rootfs/build.sh produces machine.ext4)"
                 .to_string(),
         );
     }
-    // Absolute, because the machine's leader opens it, whichever node that is.
+    // Absolute, because every node that boots the machine opens it at this
+    // path.
     let base_image = std::path::Path::new(&base_image)
         .canonicalize()
         .map_err(|e| format!("--base-image {base_image}: {e}"))?
@@ -316,12 +317,12 @@ async fn run_status(args: &[String]) -> Result<(), String> {
     println!("owner          {}", status.owner);
     println!("egress         {:?}", status.egress);
     println!("running        {}", status.running);
-    println!("image bytes    {}", status.image_bytes);
-    let digest = status.image_digest.map(|digest| digest.to_string());
-    println!("image digest   {}", digest.as_deref().unwrap_or("-"));
-    println!("captures       {}", status.captures);
+    println!("base image     {}", status.base_image);
+    println!("home bytes     {}", status.ws_bytes);
+    let digest = status.ws_digest.map(|digest| digest.to_string());
+    println!("home digest    {}", digest.as_deref().unwrap_or("-"));
     println!(
-        "ws captures    {} ({} skipped)",
+        "captures       {} ({} skipped)",
         status.ws_captures, status.ws_capture_skips
     );
     if status.attachments.is_empty() {

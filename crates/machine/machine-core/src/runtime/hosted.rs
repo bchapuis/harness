@@ -2,12 +2,14 @@
 //! [`MachineHost`], its workspace synced through the guest agent (machine-host
 //! §3.2).
 //!
-//! The guest's drive is the disk facet's image, written in place. The agent
-//! ships in the user's own image, so every exchange with it is bounded in
-//! size and in time: an agent that stops answering costs a capture its
-//! workspace delta, never the alarm that is the session lease.
+//! The guest's drive is a copy of its base image, made at boot and removed
+//! with the runtime, so a root never outlives its machine. The agent ships in
+//! the user's own image, so every exchange with it is bounded in size and in
+//! time: an agent that stops answering costs a capture its workspace delta,
+//! never the alarm that is the session lease.
 
 use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -60,7 +62,7 @@ pub fn microvm_host(
     Arc::new(MicroVmHost::new(binary, kernel, BOOT_ARGS, GUEST_PREFIX))
 }
 
-/// Containers of `runner_image`, which mounts a machine's disk and runs its
+/// Containers of `runner_image`, which mounts a machine's root and runs its
 /// agent (`guest/machine-docker`).
 pub fn container_host(
     cli: impl Into<String>,
@@ -74,27 +76,51 @@ pub fn container_host(
 pub struct HostedRuntimeProvider {
     host: Arc<dyn MachineHost>,
     node: String,
+    roots: PathBuf,
     egress: Option<Arc<Egress>>,
 }
 
+/// A machine's root: a copy of its base image, removed when dropped.
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl HostedRuntimeProvider {
-    /// `node` scopes the machines' names. One gets a network device only with
-    /// an `egress` configuration and a host that accepts a tap.
+    /// `node` scopes the machines' names, and `roots` is the directory, this
+    /// node's own, that holds each running machine's root. One gets a network
+    /// device only with an `egress` configuration and a host that accepts a
+    /// tap.
     pub fn new(
         host: Arc<dyn MachineHost>,
         node: impl Into<String>,
+        roots: impl Into<PathBuf>,
         egress: Option<EgressConfig>,
     ) -> HostedRuntimeProvider {
         let egress = egress.filter(|_| host.accepts_tap()).map(Egress::new);
-        let node = node.into();
-        HostedRuntimeProvider { host, node, egress }
+        let (node, roots) = (node.into(), roots.into());
+        // No machine of this node runs yet, so a root found here is one a
+        // crashed node left behind.
+        let _ = std::fs::remove_dir_all(&roots);
+        HostedRuntimeProvider {
+            host,
+            node,
+            roots,
+            egress,
+        }
     }
 
-    /// The machine's name on its host: a digest, because the entity's may hold
-    /// characters a path or a container name cannot.
+    /// The machine's name on this node: a digest, because the entity's may
+    /// hold characters a path or a container name cannot.
+    fn guest_name(machine: &EntityName) -> String {
+        BlobId::of(machine.to_string().as_bytes()).to_string()
+    }
+
     fn guest_key(&self, machine: &EntityName) -> GuestKey {
-        let digest = BlobId::of(machine.to_string().as_bytes());
-        GuestKey::on_node(&self.node, &digest.to_string())
+        GuestKey::on_node(&self.node, &Self::guest_name(machine))
     }
 
     /// Open a channel of `kind` to `machine`'s guest agent, from the name
@@ -113,7 +139,27 @@ impl HostedRuntimeProvider {
     }
 }
 
+/// Copy `base_image` to `root`, off the async threads: an image is large.
+async fn fresh_root(base_image: PathBuf, root: PathBuf) -> io::Result<Root> {
+    let copy = move || {
+        std::fs::create_dir_all(root.parent().expect("a root has a directory"))?;
+        let root = Root(root);
+        std::fs::copy(&base_image, &root.0)?;
+        Ok(root)
+    };
+    tokio::task::spawn_blocking(copy).await?
+}
+
 impl MachineRuntimeProvider for HostedRuntimeProvider {
+    fn check_image(&self, base_image: &str) -> Result<(), RuntimeError> {
+        match Path::new(base_image).is_file() {
+            true => Ok(()),
+            false => Err(RuntimeError(format!(
+                "base image {base_image}: not a file on this node"
+            ))),
+        }
+    }
+
     fn boot(
         &self,
         spec: BootSpec,
@@ -128,9 +174,10 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
                 .inspect_err(|e| eprintln!("machine egress: {machine} boots without a NIC: {e}"))
                 .ok()
         });
+        let root = self.roots.join(Self::guest_name(&machine) + ".img");
         let guest_spec = GuestSpec {
             key: self.guest_key(&machine),
-            disk: spec.image,
+            disk: root.clone(),
             vcpus: spec.vcpus,
             mem_mib: spec.mem_mib,
             tap: wired.as_ref().map(|wired| Tap {
@@ -140,8 +187,16 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
             }),
         };
         // `wired` moves into the future and from there into the runtime, so
-        // a failed boot removes the egress it installed.
+        // a failed boot removes the egress it installed, and its root with it.
         Box::pin(async move {
+            let base_image = PathBuf::from(spec.base_image);
+            let copied = fresh_root(base_image.clone(), root).await;
+            let root = copied.map_err(|e| {
+                RuntimeError(format!(
+                    "{machine}: root from base image {}: {e}",
+                    base_image.display()
+                ))
+            })?;
             let started = host.start(guest_spec).await;
             let guest = started.map_err(|e| RuntimeError(format!("{machine}: boot: {e}")))?;
             if let Err(e) = machine_host::wait_ready(&*guest, AGENT_PORT, READY_TIMEOUT).await {
@@ -156,6 +211,7 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
             Ok(Arc::new(HostedRuntime {
                 guest,
                 egress: Mutex::new(wired),
+                _root: root,
                 agent_timeout: AGENT_TIMEOUT,
             }) as Arc<dyn MachineRuntime>)
         })
@@ -166,6 +222,7 @@ struct HostedRuntime {
     guest: Arc<dyn MachineGuest>,
     /// Removed at kill, or with the runtime.
     egress: Mutex<Option<Wired>>,
+    _root: Root,
     agent_timeout: Duration,
 }
 
@@ -196,20 +253,6 @@ impl HostedRuntime {
 }
 
 impl MachineRuntime for HostedRuntime {
-    fn pause(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async move {
-            let paused = self.guest.pause().await;
-            paused.map_err(|e| RuntimeError(e.to_string()))
-        })
-    }
-
-    fn resume(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async move {
-            let resumed = self.guest.resume().await;
-            resumed.map_err(|e| RuntimeError(e.to_string()))
-        })
-    }
-
     fn kill(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.guest.stop().await;
@@ -228,9 +271,6 @@ impl MachineRuntime for HostedRuntime {
 
     fn pull_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
-            // Flush first, so the pause that follows the pull finds a clean
-            // filesystem.
-            self.agent("sync", aio::sync).await?;
             let tar = self.agent("workspace pull", aio::ws_pull).await?;
             // The directory is touched only once the whole tar has arrived.
             let restored = ws_sync::restore_workspace(&ws, &tar);
@@ -241,6 +281,7 @@ impl MachineRuntime for HostedRuntime {
 
 #[cfg(test)]
 mod tests {
+    use machine_host::MachineIsolation;
     use machine_proto::Frame;
     use machine_proto::MAX_FRAME;
     use machine_proto::MAX_TAR;
@@ -289,6 +330,104 @@ mod tests {
         }
     }
 
+    /// A host whose machines record their root as they find it, then write
+    /// it.
+    #[derive(Default)]
+    struct Scribbler {
+        found: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl MachineHost for Scribbler {
+        fn isolation(&self) -> MachineIsolation {
+            MachineIsolation::Container
+        }
+
+        fn start(
+            &self,
+            spec: GuestSpec,
+        ) -> BoxFuture<'static, Result<Arc<dyn MachineGuest>, GuestError>> {
+            let found = std::fs::read(&spec.disk).expect("a root");
+            self.found.lock().unwrap().push(found);
+            std::fs::write(&spec.disk, b"scribbled by the guest").expect("write the root");
+            let held = Mutex::new(Vec::new());
+            let guest = Arc::new(Agent { reply: None, held });
+            Box::pin(async move { Ok(guest as Arc<dyn MachineGuest>) })
+        }
+
+        fn connect_by_key<'a>(
+            &'a self,
+            _key: &'a GuestKey,
+            _port: u32,
+        ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>> {
+            Box::pin(async { Err(GuestError::Gone("no such machine".into())) })
+        }
+    }
+
+    fn boot_spec(base_image: &Path) -> BootSpec {
+        BootSpec {
+            base_image: base_image.to_str().expect("a UTF-8 path").to_owned(),
+            vcpus: 1,
+            mem_mib: 64,
+            machine: EntityName::new(crate::MACHINE_TYPE, "box"),
+            egress: crate::EgressPolicy::None,
+        }
+    }
+
+    #[tokio::test]
+    async fn every_boot_starts_on_a_fresh_copy_of_the_base_image() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let base = scratch.path().join("base.img");
+        std::fs::write(&base, b"the base image").expect("base image");
+        let roots = scratch.path().join("roots");
+        let host = Arc::new(Scribbler::default());
+        let provider = HostedRuntimeProvider::new(host.clone(), "n1", &roots, None);
+        let count = || std::fs::read_dir(&roots).expect("roots").count();
+
+        for _ in 0..2 {
+            let runtime = provider.boot(boot_spec(&base)).await.expect("boot");
+            assert_eq!(count(), 1, "a running machine has its root");
+            runtime.kill().await;
+            drop(runtime);
+            assert_eq!(count(), 0, "a root is removed with its machine");
+        }
+
+        let found = host.found.lock().unwrap();
+        assert_eq!(*found, [b"the base image", b"the base image"]);
+        let kept = std::fs::read(&base).expect("base image");
+        assert_eq!(
+            kept, b"the base image",
+            "a guest never writes the base image"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_without_the_base_image_refuses_it_and_fails_the_boot() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let missing = scratch.path().join("missing.img");
+        let roots = scratch.path().join("roots");
+        let host = Arc::new(Scribbler::default());
+        let provider = HostedRuntimeProvider::new(host.clone(), "n1", &roots, None);
+
+        let refused = provider.check_image(missing.to_str().expect("UTF-8"));
+        assert!(refused.expect_err("refused").0.contains("not a file"));
+        let Err(failed) = provider.boot(boot_spec(&missing)).await else {
+            panic!("a boot without its base image must fail");
+        };
+        assert!(failed.0.contains("root from base image"), "{failed}");
+        assert!(host.found.lock().unwrap().is_empty(), "no machine started");
+    }
+
+    #[test]
+    fn a_new_provider_clears_the_roots_a_crashed_node_left() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let roots = scratch.path().join("roots");
+        std::fs::create_dir(&roots).expect("roots");
+        std::fs::write(roots.join("stale.img"), b"left behind").expect("stale root");
+        let host = Arc::new(Scribbler::default());
+        let _provider = HostedRuntimeProvider::new(host, "n1", &roots, None);
+        assert!(!roots.join("stale.img").exists());
+    }
+
     /// A workspace holding one file, and a runtime whose agent answers
     /// `reply`.
     fn fixture(
@@ -301,6 +440,7 @@ mod tests {
         let runtime = HostedRuntime {
             guest: agent.clone(),
             egress: Mutex::new(None),
+            _root: Root(ws.path().join("no-root.img")),
             agent_timeout: match reply {
                 Some(_) => AGENT_TIMEOUT,
                 None => Duration::from_millis(50),

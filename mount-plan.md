@@ -1,6 +1,6 @@
 # Plan: the machine and the entity as separate concepts, joined by a mount
 
-Status: proposed on 2026-12-10. Nothing in the tree has changed yet. This file is a working document, deleted when the last phase lands.
+Status: proposed on 2026-12-10. Phases 1 and 2 are done. This file is a working document, deleted when the last phase lands.
 
 ## 1. The model
 
@@ -103,7 +103,7 @@ Each phase leaves the gates green and updates the documents it makes false. The 
 | Phase | What | Done when |
 |---|---|---|
 | 1, done | Home. Both guest agents and the container start commands in `/workspace` with `HOME` set to it, and cache directories outside it. | A command in either product prints the mount as its home. |
-| 2 | The persistent machine drops its durable root. It boots from its base image, keeps the image's name in its state, and captures only the workspace, `.git` included. M1 to M3 are restated for the workspace. The README and the demo stop claiming that installed packages survive. | A machine re-activates after a node loss with its home intact and its root fresh. No call to the disk facet remains. |
+| 2, done | The persistent machine drops its durable root. It boots from its base image, keeps the image's name in its state, and captures only the workspace, `.git` included. M1 to M3 are restated for the workspace. The README and the demo stop claiming that installed packages survive. | A machine re-activates after a node loss with its home intact and its root fresh. No call to the disk facet remains. |
 | 3 | Remove the disk facet: code, tests, bench, §5.4 of the facets spec, its registry row, its status entries. | The facets are five. `cargo test -p spec` passes. |
 | 4 | The mount as a seam of the machine host. The start of a machine takes the directory. The container grade bind-mounts it for both products. The microVM grade keeps the bracket, under the lock of §4.1. | The recorded sandbox defect is gone from the status page, with a test that a file write during a command survives. |
 | 5 | Trial of a served filesystem for microVMs, time-boxed, ending in a written decision. | The three questions of §4.1 are answered with numbers. |
@@ -114,8 +114,19 @@ Phase 1, as done:
 
 - A guest agent sets `HOME` and the working directory on each process it starts, so an image needs no account for it. A channel's own `env` comes after and can override.
 - Only `XDG_CACHE_HOME` is redirected: to `/var/cache` in a guest agent, which runs as root, and to `/tmp/.cache` in a container, whose user is the node's. A tool that keeps its cache elsewhere under home, as `npm` and `cargo` do, still writes it into the workspace.
-- The machine image still creates an account whose home is elsewhere, and still mounts a 128 MB `tmpfs` at `/workspace`. Both go with the image work of phases 2 and 6.
+- The machine image still creates an account whose home is elsewhere, and still mounts a 128 MB `tmpfs` at `/workspace`. Both go with the image work of phase 6.
 - A built guest image holds the old agent until it is rebuilt.
+
+Phase 2, as done:
+
+- A boot copies the base image to a root of the machine's own, under the node's data directory, and removes it with the machine. The base image is a path that every node hosting the machine has to hold; provisioning checks the leader's node only.
+- A capture pulls the workspace and stages it. Nothing pauses a machine or flushes its disk any more, so the mechanism's `pause` and `resume` and the wire's `Sync` channel have no caller. Phase 4 decides whether they stay.
+- The exclusion list is a type parameter of the workspace facet. A persistent machine keeps `.git` and still skips the six cache names.
+- A final capture that cannot stage the home leaves it in the node's directory and pins the entity there until it fits. A final capture that cannot pull loses the session's last writes and journals that.
+- A home over 64 MiB, caches included, is never captured. This is the size bound of §4.5, now on the status page, and the first thing a person will meet.
+- The journal of a persistent machine written by an earlier build does not replay: its events and facets changed. No migration was written, as §4.2 proposes.
+- The machine image recipe is untouched: it still creates an unused account and mounts a 128 MB `tmpfs`. Both go with phase 6.
+- `scripts/bench-machine-cost.sh` priced the import of a base image, which no longer happens, and is removed.
 
 Order: 1 stands alone. 2 comes before 3 and 4. 5 and 6 follow 4 and are independent of each other. Phase 5 may end in a phase of its own that replaces the bracket.
 

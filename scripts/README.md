@@ -10,7 +10,6 @@ Developer scripts beyond the two demos, which stay at the repository root becaus
 The scripts here are named `<verb>-<subject>.sh`, and each changes to the workspace root on entry:
 
 - [`smoke-agent.sh`](smoke-agent.sh): the `demo-agent.sh` story against a canned fake Messages API, with no API key and no docker: three nodes, a prompt through the gateway, a records read, then a node kill and a resume of the same turn.
-- [`bench-machine-cost.sh`](bench-machine-cost.sh): what a machine `create` costs, split into the cold cluster's fixed cost and the path itself.
 
 Two kinds of script live elsewhere:
 

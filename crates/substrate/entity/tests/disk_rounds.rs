@@ -2,8 +2,7 @@
 //!
 //! The simulated transport applies a fixed minimum latency to every frame
 //! (actor §10), so elapsed virtual time counts round trips, the same on any
-//! machine. It does not price them:
-//! `scripts/bench-machine-cost.sh` does, on real nodes.
+//! machine. It does not price them.
 //!
 //! The measure is a slope between two block counts one wave apart, because a
 //! command's fixed cost (routing, activation, head recovery, the manifest

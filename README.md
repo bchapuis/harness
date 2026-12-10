@@ -6,8 +6,8 @@ Two products, Agent and Machine, on one shared substrate.
   session. Everything else (the agent's actor, its sandbox, the node it runs
   on) is replaceable while the session lives.
 - **Machine** runs persistent machines: lightweight VMs you address by name and
-  reach over SSH, whose disk an entity backs, so they outlive the node they run
-  on.
+  reach over SSH, whose home directory an entity keeps, so it outlives the node
+  the machine runs on.
 - The **substrate** under both is a write-ahead log, a distributed actor
   framework, durable entities, and workflows, on a cluster of nodes that place,
   replicate, and fail over state without a coordinator.
@@ -94,9 +94,10 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   and streams the run's records live.
 - **Persistent machines** (`crates/machine/machine-core`,
   `crates/machine/machine-host`, `crates/machine/machine-gateway`): a
-  lightweight VM you address by name and reach over SSH, whose *whole rootfs* is
-  the durable state. Not an agent: no run loop and no model, just a box that
-  survives.
+  lightweight VM you address by name and reach over SSH, whose *home directory*
+  is the durable state. Every boot starts from the machine's base image, so
+  what you install outside your home lasts until the machine stops. Not an
+  agent: no run loop and no model, just a box whose home survives.
 
 ## The other demo: a machine you SSH into
 
@@ -106,9 +107,10 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 
 Same cluster, different thing on top of it: three nodes, a machine named
 `dev-box`, and an SSH front door on each node. `ssh alice@127.0.0.1 -p 2222`
-lands you in a Firecracker microVM whose disk is an entity, installed packages
-and all, so it outlives disconnection, idle hibernation, and the node it was
-running on. The front door authenticates your key against the machine's
+lands you in a Firecracker microVM, in a home directory that an entity keeps:
+your files outlive disconnection, idle hibernation, and the node the machine
+was running on. The rest of the machine is its base image, fresh at every
+boot. The front door authenticates your key against the machine's
 *journaled* key set and presents the machine's own journaled host key, so your
 `known_hosts` pin survives every move the machine makes.
 
@@ -150,9 +152,9 @@ the guides, and the testing conventions. The paths worth taking first:
   journal, replication, shards and snapshots) and
   [docs/entity-facets-spec.md](docs/entity-facets-spec.md) (the facet model
   every storage feature is built from).
-- [docs/machine-spec.md](docs/machine-spec.md): why a machine is an entity plus
-  durable storage and a network seam: the disk facet, the session-grained
-  capture cadence, and the self-fencing lease. Its SSH front door is
+- [docs/machine-spec.md](docs/machine-spec.md): why a machine is a base image
+  plus an entity's workspace and a network seam: the home it mounts, the
+  session-grained capture cadence, and the self-fencing lease. Its SSH front door is
   [docs/machine-gateway-spec.md](docs/machine-gateway-spec.md), and what runs
   the box, for either product, is
   [docs/machine-host-spec.md](docs/machine-host-spec.md).

@@ -65,7 +65,12 @@ pub fn index() -> Vec<IndexRow> {
         if !line.starts_with('|') {
             break;
         }
-        let cells: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
+        let cells: Vec<&str> = line
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
         if let Some(name) = cells.first().filter(|name| !name.is_empty()) {
             layer = (*name).to_string();
         }
@@ -101,7 +106,10 @@ pub fn layer_of(path: &str) -> Option<String> {
 pub fn layers_naming(path: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for row in layer_rows() {
-        let named = row.documents.iter().any(|stem| format!("docs/{stem}.md") == path);
+        let named = row
+            .documents
+            .iter()
+            .any(|stem| format!("docs/{stem}.md") == path);
         if named && !out.contains(&row.layer) {
             out.push(row.layer);
         }

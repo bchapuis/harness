@@ -33,7 +33,7 @@ A **facet** is a durable storage feature of one entity, built from records and b
 - **Logical and physical facets:** a logical facet's form changes only by folding its records; a physical facet's form is node-local state a decision changes directly, and a **capture** records its delta.
 - **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the record order.
 - **Accessor:** a declared facet's operations (§5) on a decision's context.
-- **Durable tree:** the workspace directory's regular files with a valid UTF-8 path and no component named `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, or `build`.
+- **Durable tree, exclusions:** the workspace directory's regular files with a valid UTF-8 path and no component among the facet's exclusions; the names an entity type declares with the facet, by default `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, and `build`.
 - **Block image, manifest:** the disk facet's fixed-size image, which a guest mounts as its root filesystem; an image size with each covered block's index and blob id.
 - **Deadline, alarm decision, alarm index:** the instant an entity's alarm is due; the decision a due deadline runs (entity §4); the pending deadlines of one hosted type's entities in one shard, held by an entity of type `entity.AlarmIndex` (§6.2).
 - **Step, step id, memo, launch guard:** an external effect whose result returns to its entity as an `entity.StepDone` command (§6.2); the step's name; the committed results by step id; the steps the current activation has launched, never journaled.
@@ -121,9 +121,11 @@ A node-local directory whose durable tree is bounded at 64 MiB (2^26 bytes).
 |---|---|---|
 | directory | | the directory's path, valid once rehydration has materialized it |
 | capture | | the count of files written and removed and the durable tree's size, or an error: not materialized, directory lost, tree over the bound, or a local I/O failure |
+| committed tree | | the committed durable tree's size and a digest of its paths and contents, or an error: not materialized |
 
 - A capture stages one record per changed file, with its content, and one naming the deleted paths (**E19**).
 - A capture of an unchanged tree stages nothing.
+- An entity type's exclusions are fixed: a capture reads a name excluded after its files were captured as their deletion.
 - The contribution and the root set are the blobs of each durable file's content (**F3**).
 - A snapshot that finds a durable file differing from its committed content MUST fail.
 - A record path that is empty or has an empty, `.`, or `..` component MUST abort the activation.

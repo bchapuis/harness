@@ -1,8 +1,10 @@
 //! The workspace facet on the `Local` tier (facets §5.1): captured file deltas
 //! commit with the command (E19), an unchanged tree or an excluded cache
-//! commits nothing (§7), and the checkpoint plus delta records rehydrate the
+//! commits nothing (§7), an entity type chooses what its captures skip, and the
+//! checkpoint plus delta records rehydrate the
 //! directory byte for byte across hibernation (E12, E20).
 
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use actor_core::LocalSystemBuilder;
@@ -18,19 +20,35 @@ use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::NoEvent;
+use entity::facet::Caches;
+use entity::facet::Exclusions;
 use entity::facet::Ws;
 use entity::facet::WsError;
 use serde::Deserialize;
 use serde::Serialize;
 
-#[derive(Default)]
-struct Studio;
+/// An entity whose workspace captures skip `X`'s names.
+struct Studio<X = Caches>(PhantomData<fn() -> X>);
 
-impl Entity for Studio {
+impl<X> Default for Studio<X> {
+    fn default() -> Studio<X> {
+        Studio(PhantomData)
+    }
+}
+
+/// A studio that keeps a repository's history and skips only its scratch
+/// directory.
+struct Scratch;
+
+impl Exclusions for Scratch {
+    const NAMES: &'static [&'static str] = &["scratch"];
+}
+
+impl<X: Exclusions> Entity for Studio<X> {
     type System = SimSystem;
     type State = ();
     type Event = NoEvent;
-    type Facets = (Ws,);
+    type Facets = (Ws<X>,);
     const ENTITY_TYPE: &'static str = "test.WsStudio";
 
     fn apply(_state: &mut (), event: &NoEvent) {
@@ -46,7 +64,7 @@ impl Message for Write {
     type Reply = Result<usize, WsError>;
     const MANIFEST: Manifest = Manifest::new("test.WsWrite");
 }
-impl EntityHandler<Write> for Studio {
+impl<X: Exclusions> EntityHandler<Write> for Studio<X> {
     async fn handle(
         &self,
         _state: &(),
@@ -73,7 +91,7 @@ impl Message for Get {
     type Reply = Option<Vec<u8>>;
     const MANIFEST: Manifest = Manifest::new("test.WsGet");
 }
-impl EntityHandler<Get> for Studio {
+impl<X: Exclusions> EntityHandler<Get> for Studio<X> {
     async fn handle(
         &self,
         _state: &(),
@@ -95,6 +113,16 @@ fn scenario(
     writes: &'static [(&'static str, Bytes, usize)],
     after: &'static [(&'static str, Bytes)],
 ) {
+    scenario_skipping::<Caches>(seed, snapshot_every, writes, after);
+}
+
+/// [`scenario`], for a studio whose captures skip `X`'s names.
+fn scenario_skipping<X: Exclusions>(
+    seed: u64,
+    snapshot_every: u64,
+    writes: &'static [(&'static str, Bytes, usize)],
+    after: &'static [(&'static str, Bytes)],
+) {
     let dir = tempfile::tempdir().expect("tempdir");
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
@@ -104,7 +132,7 @@ fn scenario(
     let studios = system
         .entity_node()
         .facets_dir(dir.path())
-        .entities::<Studio>(EntityConfig {
+        .entities::<Studio<X>>(EntityConfig {
             idle_after: Duration::from_millis(10),
             snapshot_every,
             ..EntityConfig::default()
@@ -177,7 +205,28 @@ fn excluded_trees_are_never_captured() {
     scenario(
         13,
         64,
-        &[("target/debug/app", Some(b"\x7fELF"), 0)],
-        &[("target/debug/app", None)],
+        &[
+            ("target/debug/app", Some(b"\x7fELF"), 0),
+            (".git/HEAD", Some(b"ref: refs/heads/main"), 0),
+        ],
+        &[("target/debug/app", None), (".git/HEAD", None)],
+    );
+}
+
+#[test]
+fn an_entity_type_chooses_what_its_captures_skip() {
+    scenario_skipping::<Scratch>(
+        17,
+        64,
+        &[
+            (".git/HEAD", Some(b"ref: refs/heads/main"), 1),
+            ("target/debug/app", Some(b"\x7fELF"), 1),
+            ("scratch/tmp", Some(b"x"), 0),
+        ],
+        &[
+            (".git/HEAD", Some(b"ref: refs/heads/main")),
+            ("target/debug/app", Some(b"\x7fELF")),
+            ("scratch/tmp", None),
+        ],
     );
 }

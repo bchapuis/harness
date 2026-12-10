@@ -22,16 +22,14 @@ use spec::direction::upward;
 
 /// Citations that point up and stay, as `(citing spec, cited spec, section,
 /// reason)`. Every citation of that section by that spec is allowed.
-const ALLOWED: &[(&str, &str, &str, &str)] = &[
-    (
-        "machine",
-        "sandbox",
-        "5.1",
-        "the persistent machine's workspace file commands are held to the confinement by \
+const ALLOWED: &[(&str, &str, &str, &str)] = &[(
+    "machine",
+    "sandbox",
+    "5.1",
+    "the persistent machine's workspace file commands are held to the confinement by \
          capability handle that the sandbox defines for its workspace tools; the definition \
          binds a sandbox provider, and no spec below both products could hold it unreworded",
-    ),
-];
+)];
 
 #[test]
 fn every_citation_between_specs_points_down() {
@@ -39,11 +37,9 @@ fn every_citation_between_specs_points_down() {
     let unlisted: Vec<String> = upward
         .iter()
         .filter(|cite| {
-            !ALLOWED
-                .iter()
-                .any(|(from, to, number, _)| {
-                    *from == cite.from.0 && *to == cite.to.0 && *number == cite.number
-                })
+            !ALLOWED.iter().any(|(from, to, number, _)| {
+                *from == cite.from.0 && *to == cite.to.0 && *number == cite.number
+            })
         })
         .map(ToString::to_string)
         .collect();

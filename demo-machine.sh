@@ -1,6 +1,6 @@
 #!/bin/bash
-# Persistent machines in two minutes: lightweight VMs you address by name,
-# reach over SSH, and cannot lose (docs/machine-spec.md).
+# Persistent machines in two minutes: lightweight VMs you address by name and
+# reach over SSH, whose home directory you cannot lose (docs/machine-spec.md).
 #
 # Boots three nodes on this host, each with its own journal, provisions a
 # machine, and opens an SSH front door on each node. The best mechanism the
@@ -8,8 +8,8 @@
 #
 #   firecracker  Linux with /dev/kvm: a microVM per machine.
 #   docker       anywhere docker runs: the machine's own rootfs in a privileged
-#                container. A real shell and real persistence, but a shared
-#                kernel and no init.
+#                container. A real shell and a home that persists, but a
+#                shared kernel and no init.
 #   fake         no guest, so no shell; every durable property is still real.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -204,8 +204,8 @@ cat <<EOF
 
     kill ${PIDS[0]}                       then run status again
 
-  The survivors move the machine, and its disk comes back from the last
-  committed capture: same image digest, no fork.
+  The survivors move the machine, and its home comes back as the last
+  committed capture left it: a home digest you saw before the kill, no fork.
 
   For a shell, start docker (or use Linux with /dev/kvm) and rerun this script.
 EOF
@@ -221,8 +221,8 @@ else
   DEBUG="docker logs \$(docker ps -aq --filter name=harness-machine | head -1)"
 fi
 cat <<EOF
-  SSH in. The first connection boots the machine on its disk, so expect
-  a few seconds. Your username is journaled as the principal, and the host key
+  SSH in. The first connection boots the machine from its base image, so
+  expect a few seconds. Your username is journaled as the principal, and the host key
   you pin is the machine's own (machine-gateway §4):
 
     ssh $SSH_OPTS -p $DOOR_BASE alice@127.0.0.1
@@ -230,18 +230,20 @@ cat <<EOF
   A door serves only the machines its own node leads: if this one refuses you,
   try port $((DOOR_BASE + 1)), then $((DOOR_BASE + 2)).
 
-  Write something into the rootfs, disconnect, and reconnect: it is still
-  there. The guest has no network in this demo (machine §5.2), so \`apk add\`
-  will not work.
+  The shell starts in your home directory. Write something there, disconnect,
+  and reconnect: it is still there. What you write anywhere else lasts only
+  until the machine stops, and the next boot starts from the base image again.
+  The guest has no network in this demo (machine §5.2), so \`apk add\` will
+  not work.
 $CAVEAT
   Failure drill:
 
     kill ${PIDS[0]}        the node holding your session dies; the connection drops
     ssh $SSH_OPTS -p $((DOOR_BASE + 1)) alice@127.0.0.1
 
-  The survivors move the machine, and the next attach boots the last captured
-  disk on another node: your files, rewound at most 30s (--checkpoint-secs),
-  behind the same host key. Nothing forks.
+  The survivors move the machine, and the next attach boots it on another
+  node with your home as last captured: your files, rewound at most 30s
+  (--checkpoint-secs), behind the same host key. Nothing forks.
 
   If a boot fails, the guest's own output says why:
 

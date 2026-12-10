@@ -8,8 +8,8 @@ use actor_simulation::Verify;
 pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
-        spec: "machine §6, §7; storage §5, facets §5.4",
-        property: "Single disk, never forked: only the shard leader appends, term-fenced (E1), and each capture is one atomic record (E19), so two activations never both commit disk state",
+        spec: "machine §6, §7; storage §5, facets §5.1",
+        property: "Single workspace, never forked: only the shard leader appends, term-fenced (E1), and each capture's delta is one batch (E19), so two activations never both commit workspace state",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
              machine_invariants_hold_under_the_cluster_swarm",
@@ -18,19 +18,22 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 2,
         spec: "machine §6, §7",
-        property: "Lossless across idle hibernation: a persistent machine that goes idle re-activates with the disk as of the final capture command the idle path runs when the last attachment goes; a cooperative handoff runs no capture of its own, so it is lossless only for a persistent machine already captured",
+        property: "Lossless across idle hibernation: the final capture pulls the workspace before it stops the machine, and a persistent machine hibernates only once its directory is staged, so it re-activates with the workspace as the final capture pulled it; a final capture whose pull fails journals the loss; a cooperative handoff runs no capture of its own, so it is lossless only for a persistent machine already captured",
         verify: &[Verify::TestFn(
             "attach_capture_detach_hibernate_reattach_round_trips, \
-             workspace_files_survive_boot_capture_and_hibernation",
+             workspace_files_survive_boot_capture_and_hibernation, \
+             a_failed_final_pull_is_journaled_and_the_machine_stops_and_hibernates, \
+             a_home_over_the_bound_stays_on_its_node_until_it_fits",
         )],
     },
     CatalogueEntry {
         invariant: 3,
         spec: "machine §6, §7",
-        property: "Bounded crash window: on ungraceful node loss the disk rewinds to the last durable capture, never a fork and never a torn image; the window is the capture cadence",
+        property: "Bounded crash window: on ungraceful node loss the workspace rewinds to the last durable capture, never a fork and never a torn tree; the window is the capture cadence, and every boot starts on a fresh copy of the base image",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
-             machine_invariants_hold_under_the_cluster_swarm",
+             machine_invariants_hold_under_the_cluster_swarm, \
+             every_boot_starts_on_a_fresh_copy_of_the_base_image",
         )],
     },
     CatalogueEntry {

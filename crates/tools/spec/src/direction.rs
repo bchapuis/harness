@@ -87,7 +87,12 @@ pub fn products() -> BTreeMap<&'static str, BTreeSet<String>> {
             let Some(products) = out.get_mut(path.as_str()) else {
                 continue;
             };
-            products.extend(row.crates.iter().filter_map(|krate| groups.get(krate)).cloned());
+            products.extend(
+                row.crates
+                    .iter()
+                    .filter_map(|krate| groups.get(krate))
+                    .cloned(),
+            );
         }
     }
     out
@@ -157,9 +162,18 @@ mod tests {
     use super::*;
 
     fn ranks() -> Vec<String> {
-        ["WAL", "Actor", "Entity", "Workflow", "Machine host", "Machine", "Agent", "Gateway"]
-            .map(String::from)
-            .to_vec()
+        [
+            "WAL",
+            "Actor",
+            "Entity",
+            "Workflow",
+            "Machine host",
+            "Machine",
+            "Agent",
+            "Gateway",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     #[test]
@@ -186,7 +200,10 @@ mod tests {
             broken(("Gateway", "machine"), ("Gateway", "agent"), &ranks),
             ["a spec of the Machine product cites the Agent product"],
         );
-        assert_eq!(broken(("Machine", "machine"), ("Agent", "agent"), &ranks).len(), 2);
+        assert_eq!(
+            broken(("Machine", "machine"), ("Agent", "agent"), &ranks).len(),
+            2
+        );
     }
 
     #[test]

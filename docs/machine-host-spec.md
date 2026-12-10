@@ -120,7 +120,7 @@ The host's side, treating the agent as untrusted (§6):
 - It MUST bound in time every exchange a boot or a capture waits on.
 - It MUST treat what the agent sends as data that widens nothing the host bridges or grants.
 - It MUST NOT pass authorized-key material into the guest: holding the channel is the authority, and the guest authenticates nothing.
-- A failed or missing agent MUST cost only front-door access and workspace captures, never disk captures.
+- A failed or missing agent MUST cost only front-door access and workspace captures.
 
 ## 4. Choosing a grade
 
