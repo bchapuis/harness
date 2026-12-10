@@ -1956,16 +1956,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "machine-proto"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "machine-standalone"
+name = "machine-node"
 version = "0.1.0"
 dependencies = [
  "actor-cluster",
@@ -1975,6 +1966,15 @@ dependencies = [
  "machine-entity",
  "machine-frontdoor",
  "machine-host",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "machine-proto"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "tokio",

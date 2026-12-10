@@ -32,7 +32,7 @@ use crate::node::MachineKind;
 use crate::node::NodeOptions;
 
 const USAGE: &str = "\
-machine-standalone: persistent lightweight VMs as entities (machine spec)
+machine-node: persistent lightweight VMs as entities (machine spec)
 
   node    --id <n> --machine <firecracker|docker|fake> [--nodes 3] [--data DIR]
           [--fc-binary PATH] [--fc-kernel PATH]

@@ -194,7 +194,7 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("machine-host", &["machine"]),
     ("machine-proto", &["machine"]),
     ("machine-frontdoor", &["machine"]),
-    ("machine-standalone", &["machine"]),
+    ("machine-node", &["machine"]),
 ];
 
 /// The crates the checks do not read, each with the reason.

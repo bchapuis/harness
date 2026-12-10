@@ -21,12 +21,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NODES=${NODES:-3}
-BIN=${BIN:-target/release/machine-standalone}
+BIN=${BIN:-target/release/machine-node}
 FILL=${FILL:-random}
 SIZES=("$@")
 [ ${#SIZES[@]} -gt 0 ] || SIZES=(16 64 128)
 
-[ -x "$BIN" ] || { echo "no binary at $BIN; run cargo build --release -p machine-standalone" >&2; exit 1; }
+[ -x "$BIN" ] || { echo "no binary at $BIN; run cargo build --release -p machine-node" >&2; exit 1; }
 
 SECRET=machine-standalone
 PORT_BASE=${MACHINE_PORT_BASE:-7601}

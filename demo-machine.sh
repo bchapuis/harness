@@ -26,8 +26,8 @@ ADMIN=(--admin "127.0.0.1:$ADMIN_BASE" --admin "127.0.0.1:$((ADMIN_BASE + 1))" \
        --admin "127.0.0.1:$((ADMIN_BASE + 2))")
 
 echo "▸ building"
-cargo build -q -p machine-standalone
-BIN=target/debug/machine-standalone
+cargo build -q -p machine-node
+BIN=target/debug/machine-node
 
 # --- Which mechanism holds the guest? ---------------------------------------
 # Firecracker needs Linux, /dev/kvm, and the three assets
@@ -136,7 +136,7 @@ for p in $((PORT_BASE)) $((PORT_BASE + 1)) $((PORT_BASE + 2)) \
          $((ADMIN_BASE)) $((ADMIN_BASE + 1)) $((ADMIN_BASE + 2)) \
          $((DOOR_BASE)) $((DOOR_BASE + 1)) $((DOOR_BASE + 2)); do
   if (echo > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
-    echo "Port $p is busy. An old demo still running?  pkill -f machine-standalone" >&2
+    echo "Port $p is busy. An old demo still running?  pkill -f machine-node" >&2
     exit 1
   fi
 done

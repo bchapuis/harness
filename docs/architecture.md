@@ -22,7 +22,7 @@ Six layers, each built only on the ones above it in this table.
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-frontdoor` | [machine](machine-spec.md) |
 | Edge and deployment | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
-| | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-standalone`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
+| | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 
 The `spec` crate is tooling: it holds these documents to the tree. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
 
@@ -52,7 +52,7 @@ Every crate depends only on crates listed above it, and a row lists its dependen
 | `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent` |
 | `agent-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
 | `agent-tui` | `agent-http`, `agent-gateway` |
-| `machine-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-frontdoor` |
+| `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-frontdoor` |
 | `spec` | |
 
 Four edges are worth knowing before changing one:
@@ -103,7 +103,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `MachineRuntimeProvider`, `MachineRuntime` | `machine-entity` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
 | `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine §3.2 |
 | The guest-agent wire | `machine-proto` | the guest agents under `guest/` | a runtime binding, a front door's channels | boundary | machine §3.3 |
-| `MachineAuthority`, `ChannelBackend` | `machine-frontdoor` | `machine-standalone` | the SSH front door | plug point | machine §3.4 |
+| `MachineAuthority`, `ChannelBackend` | `machine-frontdoor` | `machine-node` | the SSH front door | plug point | machine §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | edge §3.1 |
 | `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | edge §3.2 |
 
@@ -130,7 +130,7 @@ Three or more `agent-node` nodes form the cluster. Each is a voting member that 
 
 ### 4.2 The machine cluster
 
-Three or more `machine-standalone` nodes host machine entities. Each node runs its SSH front doors in process and an admin socket. A door bridges an attachment only for a machine whose shard its node leads, so a client tries each node. A machine's guest (a microVM, or a container in development) runs on the node hosting the entity, which reaches it through its guest agent.
+Three or more `machine-node` nodes host machine entities. Each node runs its SSH front doors in process and an admin socket. A door bridges an attachment only for a machine whose shard its node leads, so a client tries each node. A machine's guest (a microVM, or a container in development) runs on the node hosting the entity, which reaches it through its guest agent.
 
 ```text
  ssh ──▶ front door (node leading the machine's shard) ──▶ guest agent ──▶ guest

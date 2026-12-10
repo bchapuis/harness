@@ -92,6 +92,8 @@ impl Default for NodeOptions {
             peer_hosts: BTreeMap::new(),
             admin: None,
             port_base: 7601,
+            // A fixed wire default, older than this crate's rename: nodes
+            // and the scripts that rely on it must keep agreeing.
             secret: "machine-standalone".to_string(),
             shards: EntityConfig::default().shards,
             machine: None,
