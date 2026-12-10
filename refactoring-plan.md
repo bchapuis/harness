@@ -43,8 +43,8 @@ Mark a phase done here when its last step passes the gates.
 
 | Phase | What | Kind | Size | Done |
 |---|---|---|---|---|
-| 0 | Baseline | setup | trivial | |
-| 1 | Remove tenancy | removes a feature | medium, one decision | |
+| 0 | Baseline | setup | trivial | done |
+| 1 | Remove tenancy | removes a feature | medium, one decision | done |
 | 2 | Rename five crates in place | mechanical | five steps, the last the largest | |
 | 3 | Group the crates in directories | mechanical | one wide step | |
 | 4 | The architecture page and the index | documents | small | |
@@ -80,6 +80,8 @@ The one phase that removes a feature. Section 4 of the target lists what goes. I
 Decided: `agent-tui` takes a session id as an argument. It keeps no list of its own.
 
 Decision: what a node does with directory entities already in its store. Find out first: start a node on a data directory written by a build that still hosts the directory. If the node starts and serves, report what it did with them and go on. If it does not, stop and report.
+
+Found: a three-node cluster restarted on such a directory starts and serves. It reads and extends the old sessions, and never opens the directory's entity store or its shards' Raft groups, which stay on disk unchanged.
 
 Done when no file but this plan and the target names tenancy, and the gateway answers `404` for the listing.
 
