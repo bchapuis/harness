@@ -49,7 +49,7 @@ Mark a phase done here when its last step passes the gates.
 | 3 | Group the crates in directories | mechanical | one wide step | done |
 | 4 | The architecture page and the index | documents | small | done |
 | 5 | Gates for the structure | code in `spec` | small | done |
-| 6 | Figures | code in `spec` | medium | |
+| 6 | Figures | code in `spec` | medium | done |
 | 7 | The specs | documents | large | |
 | 8 | Gate the direction of citations | documents and `spec` | medium | |
 | 9 | Clean up | deletion | trivial | |
@@ -182,6 +182,10 @@ Decisions:
 
 - **How the agent's figure shows the execution ladder.** The rules above draw the build ladder only and omit the machine host, which is the last rung of the other ladder.
 - **The label font.** The prototype falls back to the system's monospace. A figure shown as an image cannot load a font, so a chosen one must be embedded or converted to outlines.
+
+Decided: the figures draw the build ladder only, and the machine host stays out of the agent's figure; the execution ladder stays the table of the architecture page's §1.1. The labels keep the prototype's font stack, which falls back to the system's monospace, with no font embedded.
+
+Found: the port is `crates/tools/spec/src/figures.rs`, a function from the page's tables and the binaries to an SVG string, and the prototype is deleted. `tests/figures.rs` holds `docs/agent.svg` and `docs/machine.svg` equal to it, and `FIGURES=overwrite cargo test -p spec --test figures` rewrites them. On the page as phase 5 left it, the port draws the prototype's figures tile for tile, under the titles Agent and Machine. Two differences were kept: the root element states its width and height in numbers, and the legend's tiles no longer hold an empty text element. The prototype's list of crates left out by hand was empty and is gone, so the products' names and prefixes are the one input the page does not hold.
 
 ### Phase 7: the specs
 
