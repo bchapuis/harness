@@ -1,4 +1,4 @@
-//! The machine's SSH front door (machine spec §5.1): it terminates SSH for
+//! The machine's SSH front door (machine-gateway §4): it terminates SSH for
 //! one machine and bridges each channel to the machine's guest agent.
 //!
 //! [`serve_connection`] is the whole server, one call per connection. A
@@ -45,7 +45,7 @@ pub struct DoorKeys {
     pub authorized: Vec<String>,
 }
 
-/// The cluster half of a front door (machine §3.4).
+/// The cluster half of a front door (machine-gateway §3.1).
 pub trait MachineAuthority: Send + Sync + 'static {
     /// The machine's keys as they are now. The door asks once for the host
     /// key and again for every key a client offers, so a revoked key stops
@@ -69,7 +69,7 @@ pub trait MachineAuthority: Send + Sync + 'static {
     fn detach(&self, machine: &EntityName, attachment: u64) -> impl Future<Output = ()> + Send;
 }
 
-/// The guest half of a front door (machine §3.4).
+/// The guest half of a front door (machine-gateway §3.1).
 pub trait ChannelBackend: Send + Sync + 'static {
     /// A channel of `kind` to the machine's guest agent, its header sent:
     /// `machine_proto` frames follow.

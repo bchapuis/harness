@@ -123,7 +123,7 @@ if [ "$KIND" = "fake" ]; then
 fi
 
 # --- A key for the demo ------------------------------------------------------
-# A machine authorizes keys, not passwords (machine §5.1). A demo-only key
+# A machine authorizes keys, not passwords (machine-gateway §4). A demo-only key
 # keeps your own out of it.
 KEY="$DATA/id_ed25519"
 if [ ! -f "$KEY" ]; then
@@ -223,7 +223,7 @@ fi
 cat <<EOF
   SSH in. The first connection boots the guest on the machine's disk, so expect
   a few seconds. Your username is journaled as the principal, and the host key
-  you pin is the machine's own (machine §5.1):
+  you pin is the machine's own (machine-gateway §4):
 
     ssh $SSH_OPTS -p $DOOR_BASE alice@127.0.0.1
 

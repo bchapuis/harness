@@ -57,7 +57,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | Agent | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent-core`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
-| | The SSH front door of a machine | `machine-gateway` | [machine](machine-spec.md) §5.1 |
+| | The SSH front door of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
@@ -143,7 +143,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `SessionRef` | `agent-core` | `agent-core` | the gateway, parent sessions | boundary | agent §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | edge §3.1 |
 | `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | edge §3.2 |
-| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine §3.4 |
+| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine-gateway §3.1 |
 
 A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and `Invariant` ([simulation-testing](simulation-testing.md)).
 

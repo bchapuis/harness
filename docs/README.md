@@ -28,8 +28,9 @@ The specs are grouped by the step of the build ladder they specify ([architectur
 | | [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | S1–S5 |
 | Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
 | Gateway | [edge-spec](edge-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
+| | [machine-gateway-spec](machine-gateway-spec.md) | the persistent machine's SSH front door: its plug points and its ingress | defines M4 in part |
 
-The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4. The machine's gateway has no spec of its own yet: machine §3.4 and §5.1 state the front door.
+The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4.
 
 ### How a spec is written
 

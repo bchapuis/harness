@@ -1,6 +1,6 @@
 [package]
 name = "machine-gateway"
-description = "The persistent machine's SSH front door (machine spec §5.1): terminates SSH in-process against journaled keys, presents each machine's own host key, and bridges channels to the guest's agent."
+description = "The persistent machine's SSH front door (machine-gateway spec §4): terminates SSH in-process against journaled keys, presents each machine's own host key, and bridges channels to the guest's agent."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

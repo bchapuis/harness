@@ -1,4 +1,4 @@
-//! This deployment's two halves of the front door (machine §3.4): the
+//! This deployment's two halves of the front door (machine-gateway §3.1): the
 //! authority, over the machine entity's commands, and the backend, over the
 //! node's own guests.
 

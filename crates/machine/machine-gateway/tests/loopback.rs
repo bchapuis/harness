@@ -1,4 +1,4 @@
-//! The front door over an in-memory connection (machine §5.1): a `russh`
+//! The front door over an in-memory connection (machine-gateway §4): a `russh`
 //! client against a fake authority and a fake guest agent.
 
 use std::sync::Arc;

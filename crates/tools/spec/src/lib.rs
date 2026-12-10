@@ -126,6 +126,12 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "machine",
     },
     Document {
+        id: "machine-gateway",
+        path: "docs/machine-gateway-spec.md",
+        aliases: &["machine-gateway"],
+        bare: "machine-gateway",
+    },
+    Document {
         id: "compatibility",
         path: "docs/compatibility-spec.md",
         aliases: &["compatibility"],
@@ -208,7 +214,7 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("machine-core", &["machine"]),
     ("machine-host", &["machine-host"]),
     ("machine-proto", &["machine-host"]),
-    ("machine-gateway", &["machine"]),
+    ("machine-gateway", &["machine-gateway"]),
     ("machine-node", &["machine"]),
 ];
 

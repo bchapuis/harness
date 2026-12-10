@@ -96,12 +96,10 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 13. Machine
 
-- **Defect:** a door's leadership refusal (machine §5.1) rests on its node's view of the shard leader when the client authenticates. When no leader is known, or leadership moves before the attach commits, a door whose node does not lead the machine journals an attachment and the leader boots a guest the door cannot reach; the connection ends at the client's first channel request instead of a refusal. No test.
 - **Capture before a planned handoff:** a cooperative handoff captures nothing, so a rolling restart costs an attached machine with uncaptured writes M3's window (machine §7).
 - **Connections across a move:** a leadership change severs established connections (machine §7), and a door bridges only the machines its own node leads, so clients reconnect to another node.
 - **Ending live connections:** no command ends an attached connection; a revocation acts at the next authentication (machine §4).
 - **Host keys at rest:** the host-key seed is journaled and snapshotted in the clear on every replica, so its confidentiality is that of the cluster's storage (machine §10).
-- **Signals:** the door forwards, and the stock guest agent honours, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine §5.1; machine-host §3.2).
 - **IPv6 egress:** a guest gets an IPv4 address only, an allowlist names IPv4 destinations only, and the node drops every IPv6 packet a guest sends, under every policy; a `machine.SetEgress` naming an IPv6 prefix fails to decode (machine §2, §5.2).
 - **Egress on a real guest:** the tests of machine §5.2 (M6) assert the ruleset's text; none boots a guest and sends packets from it.
 - **Image cost:** an activation materializes the whole image before its first command, a status query included, and each machine stores its own copy of its base image's blocks on every replica of its shard (§7, §8).
@@ -115,3 +113,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Signed tokens:** the only verifiers are a static token file and a development one, so every replica needs the whole token map; a stateless signed-token verifier behind the seam of edge §3.2 would remove that.
 - **Mutual TLS from configuration:** the gateway and both node binaries fix the cluster transport to plaintext, so a deployment that needs mutual TLS (edge §8) rebuilds.
 - **Not built:** per-tenant quotas, listing a principal's sessions, deleting a session, a WebSocket transport, and token introspection (edge §1.1).
+
+## 15. Machine gateway
+
+- **Defect:** a door's leadership refusal (machine-gateway §4) rests on its node's view of the shard leader when the client authenticates. When no leader is known, or leadership moves before the attach commits, a door whose node does not lead the machine journals an attachment and the leader boots a guest the door cannot reach; the connection ends at the client's first channel request instead of a refusal. No test.
+- **Signals:** the door forwards, and the stock guest agent honours, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine-gateway §4; machine-host §3.2).

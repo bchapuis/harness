@@ -22,8 +22,7 @@ Each class conforms by meeting:
 - *Provider:* §5.2 and its side of §3.1.
 - *Mechanism:* machine-host §1.2, and the pause and kill obligations of §3.2.
 - *Machine image*, with its guest agent: machine-host §1.2.
-- *Front door:* §5.1, and the format and the host's side of machine-host §3.2.
-- A deployment's *authority* and *channel backend*: §3.4.
+- *Front door*, and a deployment's *authority* and *channel backend*: the [machine gateway spec](machine-gateway-spec.md).
 
 ## 2. Model
 
@@ -87,28 +86,9 @@ The guest mechanism, `MachineHost` and `MachineGuest`, is the machine host's (ma
 
 The guest-agent wire between a host and the guest agent is the machine host's (machine-host §3.2).
 
-### 3.4 The front door's plug points: `MachineAuthority`, `ChannelBackend`
+### 3.4 The front door's plug points
 
-Two plug points a deployment supplies to a front door: `MachineAuthority`, the cluster half, over `machine.DoorPolicy`, `machine.Attach`, and `machine.Detach` on the machine's leader; and `ChannelBackend`, the guest half, over the node's mechanism (machine-host §3.1).
-
-```rust
-pub trait MachineAuthority: Send + Sync + 'static {
-    async fn keys(&self, machine: &EntityName) -> Result<DoorKeys, FrontDoorError>;
-    async fn attach(&self, machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError>;
-    async fn detach(&self, machine: &EntityName, attachment: u64);
-}
-
-pub trait ChannelBackend: Send + Sync + 'static {
-    async fn open(&self, machine: &EntityName, kind: ChannelKind) -> std::io::Result<Box<dyn Duplex>>;
-}
-```
-
-`DoorKeys` carries a host-key seed and authorized keys; `ChannelKind` is a channel's kind and fields (machine-host §3.2). The door's side is §5.1. The deployment's side:
-
-- `keys` MUST return the machine's journaled host-key seed (§2) and its current authorized key set, each key an OpenSSH public key line, read per call. It MUST fail when the machine is unreachable.
-- `attach` MUST journal the attachment through `machine.Attach`, with the principal as given and the front-door member as holder, and return its id. A failed `attach` is the door's leadership refusal (§5.1), and its message reaches the client.
-- `detach` journals the attachment's end through `machine.Detach`, best-effort: holder liveness reconciles a lost detach (§5.1).
-- `open` MUST return a stream to the machine's guest agent with the channel's header sent, and only to a guest this node holds.
+The plug points a deployment supplies to a front door, `MachineAuthority` and `ChannelBackend`, are specified by the [machine gateway spec](machine-gateway-spec.md).
 
 ## 4. State and commands
 
@@ -147,17 +127,11 @@ Every command but `machine.Detach` and `machine.Status` can answer an error inst
 
 ### 5.1 Ingress: the front door
 
-Each connection serves one machine, fixed before the SSH handshake.
+The front door, how it authenticates a client, and how it bridges channels are specified by the [machine gateway spec](machine-gateway-spec.md). The machine's side:
 
-- **Authentication:** the door MUST authenticate by public key only, verifying possession itself. It MUST present the machine's host key (§2), the same across hibernation, migration, and failover. It MUST NOT bridge a session unless the offered key equals, in type and key material and whatever its comment, a key of the authorized key set its authority returns after the offer (§3.4). A set the authority cannot return authorizes no key.
-- **Leadership:** a door whose node does not lead the machine MUST refuse during authentication, journaling and booting nothing. It SHOULD refuse distinctly: a key refusal is a public-key failure, a leadership refusal a disconnect carrying the reason.
-- **Attribution:** the principal an attachment journals MUST derive from the authenticating key (its fingerprint); a client-asserted name can sit beside it.
-- **Attachments:** the door MUST journal the attachment before bridging any channel. It SHOULD journal the attachment's end when the connection closes. It MUST open channels only to its own machine's guest. `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the guest if none runs, and start the capture cadence (§6).
+- **Attachments:** `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the guest if none runs, and start the capture cadence (§6).
 - **Holder liveness:** the machine MUST death-watch the front-door member of every live attachment (actor §9) and journal `Detached` with reason `FrontDoorLost` for one that terminates without detaching.
 - **Host-key material** MUST stay inside the cluster's trust boundary, never reaching the guest; only `machine.DoorPolicy` returns it.
-- **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`. The `sftp` subsystem opens `Sftp`; the door MUST refuse any other subsystem. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of machine-host §3.2.
-
-Another ingress protocol MAY replace SSH where its door meets this section's authentication, attribution, and isolation requirements (M4).
 
 ### 5.2 Egress
 

@@ -44,7 +44,7 @@
 <line x1="708.0" y1="112.0" x2="740.0" y2="112.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="700.0" cy="112.0" r="2.5" fill="#4a43e0"/>
 <text x="748.0" y="116.0" font-size="12" fill="#4a43e0" text-anchor="start">05&#160;&#160;GATEWAY</text>
-<text x="748.0" y="133.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">MACHINE-SPEC</text>
+<text x="748.0" y="133.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">MACHINE-GATEWAY-SPEC</text>
 <rect x="60.0" y="586.0" width="300.0" height="110.0" fill="#fbfbfb" stroke="#4a43e0"/>
 <line x1="60.0" y1="630.0" x2="360.0" y2="630.0" stroke="#4a43e0"/>
 <line x1="60.0" y1="663.0" x2="360.0" y2="663.0" stroke="#4a43e0"/>
