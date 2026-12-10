@@ -4,14 +4,14 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 ## 1. Scope
 
-A machine is a persistent, name-addressed lightweight VM that a person reaches over SSH; its root filesystem survives disconnection, idle hibernation, migration, and node loss. It is an entity: identity, fence, placement, activation, hibernation, and failover are the entity layer's (entity §1). It builds on the entity, storage, and facets specifications and shares its guest mechanism with the agent sandbox's `Native` tier (sandbox §5.4); only deployments and operator tools build on it.
+A machine is a persistent, name-addressed lightweight VM that a person reaches over SSH; its root filesystem survives disconnection, idle hibernation, migration, and node loss. It is an entity: identity, fence, placement, activation, hibernation, and failover are the entity layer's (entity §1). It builds on the entity, storage, and facets specifications and shares its guest mechanism with the agent sandbox's `Native` tier (machine-host §3.1); only deployments and operator tools build on it.
 
 ### 1.1 Non-goals
 
 - **An agent:** a machine has no run loop or autonomy and does nothing until a person attaches (agent §1).
 - **Per-keystroke durability:** the disk is durable to the last capture, crash-consistent like a VM after power loss (§6).
 - **Live process migration:** a migration or crash reboots the guest on the last captured image (§7).
-- **New consensus or isolation:** durability and the fence are the entity layer's, confinement the mechanism's (sandbox §5.4).
+- **New consensus or isolation:** durability and the fence are the entity layer's, confinement the mechanism's (machine-host §2).
 - **Network for the agent sandbox:** the machine's network seam is outside the sandbox's tier model (sandbox §1.1) and grants it nothing.
 
 ### 1.2 Conformance
@@ -20,9 +20,9 @@ Each class conforms by meeting:
 
 - *Machine:* §4, §6, §7, its side of §3.1 and §5.1, and the deterministic profile (actor §10); with its node's provider and front doors it upholds M1–M6, and its facets meet F1–F4 (facets §7).
 - *Provider:* §5.2 and its side of §3.1.
-- *Mechanism:* §3.2.
-- *Machine image*, with its guest agent: the format and its side of §3.3.
-- *Front door:* §5.1, and the format and the host's side of §3.3.
+- *Mechanism:* machine-host §1.2, and the pause and kill obligations of §3.2.
+- *Machine image*, with its guest agent: machine-host §1.2.
+- *Front door:* §5.1, and the format and the host's side of machine-host §3.2.
 - A deployment's *authority* and *channel backend*: §3.4.
 
 ## 2. Model
@@ -31,8 +31,8 @@ Each class conforms by meeting:
 - **Image:** the root filesystem as a fixed-size raw block image, first imported from a **base image** the owner supplies, which ships the guest agent.
 - **Workspace:** the tree the guest sees at `/workspace`, durable only in the workspace facet's directory.
 - **Guest:** the live VM running the image, with a **sizing** (vCPU count and memory). The guest and a client's connection are disposable: stopping either loses no committed block. A **quiescent** guest is paused or stopped: it writes nothing to the image.
-- **Guest agent:** the process inside the guest that answers the host (§3.3).
-- **Provider** and **mechanism:** a node's runtime binding (§3.1) and what it holds guests with (§3.2). A mechanism's **grade** is hardware-virtualized or shared-kernel (sandbox §5.4).
+- **Guest agent:** the process inside the guest that answers the host (machine-host §3.2).
+- **Provider** and **mechanism:** a node's runtime binding (§3.1) and what it holds guests with (machine-host §3.1). A mechanism's **grade** is hardware-virtualized or shared-kernel (machine-host §2).
 - **Capture:** a command that stages the image's changed blocks as one disk manifest (facets §5.4), with the workspace's delta in the same batch (§6).
 - **Checkpoint interval** and **lease interval:** durations fixed at provisioning (§6, §7).
 - **Front door:** a cluster member that terminates SSH for a machine (§5.1). Its **front-door member** is the actor it names as holder of its attachments.
@@ -79,98 +79,17 @@ The machine's side:
 - It MUST push once per boot, before it answers the first attach. On a failed push it MUST kill the guest and fail the command.
 - It MUST pull only while the guest runs.
 
-### 3.2 The guest mechanism: `MachineHost`, `MachineGuest`
+### 3.2 The guest mechanism
 
-A plug point between a guest's consumer (a provider, or the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's guests, and `MachineGuest` is one live guest.
-
-```rust
-pub trait MachineHost: Send + Sync + 'static {
-    fn isolation(&self) -> MachineIsolation;
-    fn accepts_tap(&self) -> bool;
-    async fn start(&self, spec: GuestSpec) -> Result<Arc<dyn MachineGuest>, GuestError>;
-    async fn connect_by_key(&self, key: &GuestKey, port: u32) -> Result<Box<dyn Duplex>, GuestError>;
-}
-
-pub trait MachineGuest: Send + Sync + 'static {
-    async fn alive(&self) -> bool;
-    async fn connect(&self, port: u32) -> Result<Box<dyn Duplex>, GuestError>;
-    async fn pause(&self) -> Result<(), GuestError>;
-    async fn resume(&self) -> Result<(), GuestError>;
-    async fn stop(&self);
-    async fn console_tail(&self) -> String;
-}
-```
-
-`GuestSpec` carries the guest's name on the node (`GuestKey`), the path of its image, its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
-
-The mechanism's side:
-
-- `isolation` yields the mechanism's grade: `MicroVm`, hardware-virtualized, or `Container`, shared-kernel.
-- `start` MUST run the guest on the image in place. It resolves once the guest is up, whether or not its agent serves.
-- `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one guest agent serves them all.
-- `connect_by_key` MUST answer `GuestError::Gone` for a guest this node does not hold.
-- `GuestError::Gone` means the guest is absent, `GuestError::Host` that the mechanism failed and the guest might be live.
-- `pause` and `stop` carry §3.1's pause and kill obligations.
-- `accepts_tap` MUST be true only where a guest can take a host network device.
-- `console_tail` yields the guest's diagnostic output.
-
-A deployment MUST choose each node's mechanism, and so its grade (sandbox §5.4), explicitly; a node MUST NOT select one by probing the host. Every property of §6 holds under either grade; confinement does not (§10).
+The guest mechanism, `MachineHost` and `MachineGuest`, is the machine host's (machine-host §3.1), and so is the choice of each node's mechanism and its grade (machine-host §4). A mechanism's `pause` and `stop` carry §3.1's pause and kill obligations. Every property of §6 holds under either grade; confinement does not (§10).
 
 ### 3.3 The guest-agent wire
 
-A boundary and interop surface between the host (a provider's runtime or a front door's channel backend) and the guest agent. Every host, and every guest agent a machine image ships, MUST speak it as defined here.
-
-| Constant | Value |
-|---|---|
-| `AGENT_PORT` | 62 |
-| `MAX_FRAME` | 1 MiB (1,048,576 bytes) |
-| `MAX_TAR` | 64 MiB (67,108,864 bytes), summed over a workspace stream's frames; equal to the workspace facet's tree bound (facets §5.1) |
-
-The host opens one channel per exchange to the guest listener `AGENT_PORT` (§3.2). It dials by writing the line "CONNECT 62" and reading a line that starts "OK ", each ended by a newline; both ends then exchange frames. Under the microVM mechanism the agent listens on that vsock port and the hypervisor answers the dial; under the container mechanism the agent listens on a Unix socket and answers the dial itself. A frame is a 32-bit little-endian payload length, then the payload. A channel's first frame is its header, which names its kind; every later payload is a one-byte tag, then a body.
-
-A header's payload is the kind's JSON encoding: the JSON string of its name for a kind without fields (`"Sftp"`), else an object whose one member, named for the kind, holds an object of its fields.
-
-| Kind | Fields | Exchange |
-|---|---|---|
-| `Pty` | `term`, `cols`, `rows`, `argv` | a process on a pseudo-terminal; an empty `argv` is the login shell |
-| `Exec` | `argv`, `env` (name and value pairs) | `argv` with piped standard streams |
-| `Sftp` | none | the image's SFTP server |
-| `Sync` | none | the agent flushes the guest's filesystem to its disk |
-| `WsPush` | none | the host sends a tar as `Data` frames then `Eof`, and the agent replaces the contents of `/workspace` with it |
-| `WsPull` | none | the agent sends a tar of `/workspace` as `Data` frames then `Eof` |
-
-A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. The host drops every other entry, and the set-user-id, set-group-id, and sticky bits.
-
-`Pty`, `Exec`, and `Sftp` channels serve the front door. `Sync`, `WsPush`, and `WsPull` serve the workspace and captures; they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data).
-
-| Tag | Frame | Body |
-|---|---|---|
-| 0 | `Data` | bytes, either direction |
-| 1 | `Stderr` | bytes from the guest; never on a `Pty` channel |
-| 2 | `WindowChange` | columns then rows, each 16-bit little-endian; `Pty` only |
-| 3 | `Signal` | a signal name in UTF-8, for the channel's processes |
-| 4 | `Eof` | empty, either direction: no more data follows |
-| 5 | `ExitStatus` | a 32-bit little-endian signed exit code from the guest, 255 when a signal ended the process; ends the channel |
-
-A receiver MUST skip a frame whose tag is not in this table, or whose body is shorter than its row gives, and read on.
-
-The machine image's side:
-
-- It MUST serve the protocol on `AGENT_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
-- It MUST mount `/workspace` as a volatile filesystem, never a directory of the image.
-- On `Sync`, the agent MUST flush the guest's filesystem to its disk before it answers.
-
-The host's side, treating the agent as untrusted (§10):
-
-- It MUST refuse a frame whose payload, tag included, is over `MAX_FRAME`, or a workspace stream over `MAX_TAR`, before allocating for it.
-- It MUST bound in time every exchange a boot or a capture waits on.
-- It MUST treat what the agent sends as data that widens nothing the host bridges or grants.
-- It MUST NOT pass authorized-key material into the guest: holding the channel is the authority, and the guest authenticates nothing.
-- A failed or missing agent MUST cost only front-door access and workspace captures, never disk captures.
+The guest-agent wire between a host and the guest agent is the machine host's (machine-host §3.2).
 
 ### 3.4 The front door's plug points: `MachineAuthority`, `ChannelBackend`
 
-Two plug points a deployment supplies to a front door: `MachineAuthority`, the cluster half, over `machine.DoorPolicy`, `machine.Attach`, and `machine.Detach` on the machine's leader; and `ChannelBackend`, the guest half, over the node's mechanism (§3.2).
+Two plug points a deployment supplies to a front door: `MachineAuthority`, the cluster half, over `machine.DoorPolicy`, `machine.Attach`, and `machine.Detach` on the machine's leader; and `ChannelBackend`, the guest half, over the node's mechanism (machine-host §3.1).
 
 ```rust
 pub trait MachineAuthority: Send + Sync + 'static {
@@ -184,7 +103,7 @@ pub trait ChannelBackend: Send + Sync + 'static {
 }
 ```
 
-`DoorKeys` carries a host-key seed and authorized keys; `ChannelKind` is a channel's kind and fields (§3.3). The door's side is §5.1. The deployment's side:
+`DoorKeys` carries a host-key seed and authorized keys; `ChannelKind` is a channel's kind and fields (machine-host §3.2). The door's side is §5.1. The deployment's side:
 
 - `keys` MUST return the machine's journaled host-key seed (§2) and its current authorized key set, each key an OpenSSH public key line, read per call. It MUST fail when the machine is unreachable.
 - `attach` MUST journal the attachment through `machine.Attach`, with the principal as given and the front-door member as holder, and return its id. A failed `attach` is the door's leadership refusal (§5.1), and its message reaches the client.
@@ -236,7 +155,7 @@ Each connection serves one machine, fixed before the SSH handshake.
 - **Attachments:** the door MUST journal the attachment before bridging any channel. It SHOULD journal the attachment's end when the connection closes. It MUST open channels only to its own machine's guest. `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the guest if none runs, and start the capture cadence (§6).
 - **Holder liveness:** the machine MUST death-watch the front-door member of every live attachment (actor §9) and journal `Detached` with reason `FrontDoorLost` for one that terminates without detaching.
 - **Host-key material** MUST stay inside the cluster's trust boundary, never reaching the guest; only `machine.DoorPolicy` returns it.
-- **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`. The `sftp` subsystem opens `Sftp`; the door MUST refuse any other subsystem. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of §3.3.
+- **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`. The `sftp` subsystem opens `Sftp`; the door MUST refuse any other subsystem. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of machine-host §3.2.
 
 Another ingress protocol MAY replace SSH where its door meets this section's authentication, attribution, and isolation requirements (M4).
 
@@ -283,7 +202,7 @@ A machine's disk is durable to its last committed capture. The guest's later wri
 | Command errors | the six of §4 |
 | Journal events | `Provisioned`, `KeyAdded`, `KeyRevoked`, `EgressChanged`, `Attached`, `Detached` (reason `Closed` or `FrontDoorLost`), `Captured`, `WsCaptured`, `WsCaptureSkipped` |
 | Workspace file cap | `MAX_WS_FILE`, 1 MiB (1,048,576 bytes) |
-| Guest-agent wire | the constants, channel kinds, and frames of §3.3 |
+| Guest-agent wire | the machine host's (machine-host §5) |
 
 ## 9. Invariants
 
@@ -302,7 +221,7 @@ M1–M3 cover the workspace: its delta commits in the disk's captures (§6).
 
 ## 10. Security considerations
 
-- **Untrusted guests:** the image and guest agent are the owner's code, and a compromise persists in the image across hibernation and failover; the host defends as §3.3 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (sandbox §5.4).
+- **Untrusted guests:** the image and guest agent are the owner's code, and a compromise persists in the image across hibernation and failover; the host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
 - **Front doors** are cluster members inside the cluster's trust boundary, as the HTTP edge is (edge §4): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
 - **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (cluster §3.6) bound who that is.
 - **The host-key seed at rest** sits in the clear in the machine's journal and snapshots on every replica of its shard, as confidential as the cluster's storage.

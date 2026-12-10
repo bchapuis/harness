@@ -32,8 +32,7 @@ A sandbox provider supplies the isolated environments in which the agent runtime
 - **Held set**: the tiers the current activation has acquired, each through a journaled `TierAcquired` (agent §5.4), which grants the egress allowlist by reference.
 - **Environment loss**: the sandbox itself is gone: its workspace directory or its state has vanished.
 - **Single-tier loss**: one tier environment is gone while the sandbox survives.
-- **Shared-kernel confinement**: a guest's processes run on the host's kernel, restricted by it; an escape takes a kernel privilege escalation.
-- **Hardware isolation**: a guest's processes run in a virtual machine and reach the host only through the virtual machine monitor.
+- **Shared-kernel confinement** and **hardware isolation**: the two grades of a machine host's mechanism (machine-host §2).
 
 ## 3. Seams
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the container mechanism's runner image (machine §3.2). It needs only
+# Build the container mechanism's runner image (machine-host §3.1). It needs only
 # docker: the guest agent ships in the machine's own rootfs
 # (guest/machine-rootfs/build.sh), not in this image.
 #

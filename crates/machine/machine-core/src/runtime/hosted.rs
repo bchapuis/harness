@@ -1,6 +1,6 @@
-//! The production runtime (machine §3.2): a guest held through a
-//! [`MachineHost`], its workspace synced through the guest agent (machine
-//! §3.3).
+//! The production runtime (machine-host §3.1): a guest held through a
+//! [`MachineHost`], its workspace synced through the guest agent (machine-host
+//! §3.2).
 //!
 //! The guest's drive is the disk facet's image, written in place. The agent
 //! ships in the user's own image, so every exchange with it is bounded in

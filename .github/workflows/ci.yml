@@ -80,7 +80,7 @@ jobs:
       - name: Vale (errors fail)
         run: vale .
 
-  # The suites that boot real guests (sandbox §5.4, machine §3.2). The microVM
+  # The suites that boot real guests (sandbox §5.4, machine-host §3.1). The microVM
   # mechanism needs /dev/kvm, which the udev rule below opens to the runner, and
   # the container mechanism needs the runner image. The guest build scripts
   # also run each guest agent's own tests. E2E_REQUIRE makes a missing

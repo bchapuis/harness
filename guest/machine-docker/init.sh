@@ -1,5 +1,5 @@
 #!/bin/sh
-# The container mechanism's init (`machine_host::container`, machine §3.2):
+# The container mechanism's init (`machine_host::container`, machine-host §3.1):
 # loop-mount the machine's own disk image, bind-mounted from the host, and
 # chroot the guest agent into it, so the guest's writes land in the image a
 # capture reads (machine §3.1), as they do under Firecracker.
@@ -61,7 +61,7 @@ mount -t ext4 "$DEV" "$ROOT"
 
 test -x "$ROOT/usr/sbin/machine-agent" || {
   echo "machine runner: $IMAGE has no /usr/sbin/machine-agent: the guest agent is \
-part of the rootfs (machine §3.3); build it with guest/machine-rootfs/build.sh" >&2
+part of the rootfs (machine-host §3.2); build it with guest/machine-rootfs/build.sh" >&2
   exit 1
 }
 
@@ -80,7 +80,7 @@ mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts "$ROOT/dev/pts"
 ln -sf pts/ptmx "$ROOT/dev/ptmx"
 mount -t proc proc "$ROOT/proc"
 mount -t sysfs -o ro sysfs "$ROOT/sys" 2>/dev/null || true
-# /workspace is volatile (machine §3.3): the host pushes it at boot and pulls
+# /workspace is volatile (machine-host §3.2): the host pushes it at boot and pulls
 # it at every capture. Under Firecracker the rootfs's own fstab mounts it.
 mount -t tmpfs -o size=128m,mode=0777 tmpfs "$ROOT/workspace"
 # The agent binds the socket inside the chroot; the host dials it from outside.

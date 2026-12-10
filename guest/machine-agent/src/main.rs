@@ -1,4 +1,4 @@
-//! The machine's guest agent (machine spec §3.3): serves each connection as
+//! The machine's guest agent (machine-host spec §3.2): serves each connection as
 //! one channel of the [`machine_proto`] wire protocol, on its own thread.
 //!
 //! It ships in the machine's own rootfs and that rootfs's init starts it. It

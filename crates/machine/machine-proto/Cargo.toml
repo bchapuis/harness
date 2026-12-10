@@ -1,6 +1,6 @@
 [package]
 name = "machine-proto"
-description = "The wire between a host and the agent inside a guest: the machine's guest-agent protocol (machine spec §3.3) and the sandbox microVM tier's, shared by every host and by the guest agents under guest/."
+description = "The wire between a host and the agent inside a guest: the machine's guest-agent protocol (machine-host spec §3.2) and the sandbox microVM tier's, shared by every host and by the guest agents under guest/."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

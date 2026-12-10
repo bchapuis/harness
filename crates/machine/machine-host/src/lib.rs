@@ -1,4 +1,4 @@
-//! The guest mechanism (machine spec §3.2): what a node holds guests with.
+//! The guest mechanism (machine-host §3.1): what a node holds guests with.
 //!
 //! The **host** is the node side, the **guest** is the box (a microVM or a
 //! container), and the **agent** is the process inside the guest that answers
@@ -29,7 +29,7 @@ pub mod ws_sync;
 /// What the two traits' methods return, so both stay object-safe.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The isolation grade a mechanism gives (sandbox §5.4).
+/// The isolation grade a mechanism gives (machine-host §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineIsolation {
     /// Hardware virtualization.
@@ -118,7 +118,7 @@ pub struct GuestSpec {
     pub tap: Option<Tap>,
 }
 
-/// A node's mechanism (machine §3.2).
+/// A node's mechanism (machine-host §3.1).
 pub trait MachineHost: Send + Sync + 'static {
     fn isolation(&self) -> MachineIsolation;
 
@@ -143,7 +143,7 @@ pub trait MachineHost: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>>;
 }
 
-/// One live guest (machine §3.2). Dropping it stops the guest.
+/// One live guest (machine-host §3.1). Dropping it stops the guest.
 pub trait MachineGuest: Send + Sync + 'static {
     fn alive(&self) -> BoxFuture<'_, bool>;
 

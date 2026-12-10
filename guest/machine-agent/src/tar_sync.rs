@@ -1,4 +1,4 @@
-//! The guest half of the workspace sync (machine spec §3.3): `/workspace` as
+//! The guest half of the workspace sync (machine-host spec §3.2): `/workspace` as
 //! a tar stream, in the format of the host's codec (`machine_host::ws_sync`).
 //! Entries are sorted and carry zero `mtime`s; a symlink is archived as a
 //! symlink; fifos, sockets, and devices are skipped before any open.

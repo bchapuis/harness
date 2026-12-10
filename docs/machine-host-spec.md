@@ -1,0 +1,134 @@
+# Machine Host: Specification
+
+The key words **MUST** and **MUST NOT** carry the meanings defined in RFC 2119.
+
+## 1. Scope
+
+The machine host runs a machine for either product. A node's mechanism starts and holds its guests, and a host speaks to the guest agent inside each over the guest-agent wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (facets §5.1). Its consumers are the persistent machine's runtime binding and front door, and the agent sandbox's `Native` tier.
+
+### 1.1 Non-goals
+
+- **Authentication inside the guest:** holding a channel is the authority, and the guest authenticates nothing (§3.2).
+- **Durability of the image:** a guest runs on its image in place (§3.1); what of the image outlives the guest is its consumer's concern.
+
+### 1.2 Conformance classes
+
+- *Mechanism:* §3.1.
+- *Machine image*, with its guest agent: the format and its side of §3.2.
+- *Host:* the format and the host's side of §3.2.
+- A deployment's *node*: §4.
+
+## 2. Model
+
+- **Image:** a guest's root filesystem, a fixed-size raw block image.
+- **Workspace:** the tree the guest sees at `/workspace`.
+- **Guest:** the live VM running the image, with a **sizing** (vCPU count and memory).
+- **Guest agent:** the process inside the guest that answers the host (§3.2).
+- **Mechanism:** what a node holds guests with (§3.1).
+- **Grade:** a mechanism's confinement, hardware-virtualized or shared-kernel:
+  - **Hardware isolation:** a guest's processes run in a virtual machine and reach the host only through the virtual machine monitor.
+  - **Shared-kernel confinement:** a guest's processes run on the host's kernel, restricted by it; an escape takes a kernel privilege escalation.
+
+## 3. Seams
+
+### 3.1 The guest mechanism: `MachineHost`, `MachineGuest`
+
+A plug point between a guest's consumer (a provider, or the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's guests, and `MachineGuest` is one live guest.
+
+```rust
+pub trait MachineHost: Send + Sync + 'static {
+    fn isolation(&self) -> MachineIsolation;
+    fn accepts_tap(&self) -> bool;
+    async fn start(&self, spec: GuestSpec) -> Result<Arc<dyn MachineGuest>, GuestError>;
+    async fn connect_by_key(&self, key: &GuestKey, port: u32) -> Result<Box<dyn Duplex>, GuestError>;
+}
+
+pub trait MachineGuest: Send + Sync + 'static {
+    async fn alive(&self) -> bool;
+    async fn connect(&self, port: u32) -> Result<Box<dyn Duplex>, GuestError>;
+    async fn pause(&self) -> Result<(), GuestError>;
+    async fn resume(&self) -> Result<(), GuestError>;
+    async fn stop(&self);
+    async fn console_tail(&self) -> String;
+}
+```
+
+`GuestSpec` carries the guest's name on the node (`GuestKey`), the path of its image, its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
+
+The mechanism's side:
+
+- `isolation` yields the mechanism's grade: `MicroVm`, hardware-virtualized, or `Container`, shared-kernel.
+- `start` MUST run the guest on the image in place. It resolves once the guest is up, whether or not its agent serves.
+- `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one guest agent serves them all.
+- `connect_by_key` MUST answer `GuestError::Gone` for a guest this node does not hold.
+- `GuestError::Gone` means the guest is absent, `GuestError::Host` that the mechanism failed and the guest might be live.
+- `accepts_tap` MUST be true only where a guest can take a host network device.
+- `console_tail` yields the guest's diagnostic output.
+
+
+### 3.2 The guest-agent wire
+
+A boundary and interop surface between the host (a provider's runtime or a front door's channel backend) and the guest agent. Every host, and every guest agent a machine image ships, MUST speak it as defined here.
+
+| Constant | Value |
+|---|---|
+| `AGENT_PORT` | 62 |
+| `MAX_FRAME` | 1 MiB (1,048,576 bytes) |
+| `MAX_TAR` | 64 MiB (67,108,864 bytes), summed over a workspace stream's frames; equal to the workspace facet's tree bound (facets §5.1) |
+
+The host opens one channel per exchange to the guest listener `AGENT_PORT` (§3.1). It dials by writing the line "CONNECT 62" and reading a line that starts "OK ", each ended by a newline; both ends then exchange frames. Under the microVM mechanism the agent listens on that vsock port and the hypervisor answers the dial; under the container mechanism the agent listens on a Unix socket and answers the dial itself. A frame is a 32-bit little-endian payload length, then the payload. A channel's first frame is its header, which names its kind; every later payload is a one-byte tag, then a body.
+
+A header's payload is the kind's JSON encoding: the JSON string of its name for a kind without fields (`"Sftp"`), else an object whose one member, named for the kind, holds an object of its fields.
+
+| Kind | Fields | Exchange |
+|---|---|---|
+| `Pty` | `term`, `cols`, `rows`, `argv` | a process on a pseudo-terminal; an empty `argv` is the login shell |
+| `Exec` | `argv`, `env` (name and value pairs) | `argv` with piped standard streams |
+| `Sftp` | none | the image's SFTP server |
+| `Sync` | none | the agent flushes the guest's filesystem to its disk |
+| `WsPush` | none | the host sends a tar as `Data` frames then `Eof`, and the agent replaces the contents of `/workspace` with it |
+| `WsPull` | none | the agent sends a tar of `/workspace` as `Data` frames then `Eof` |
+
+A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. The host drops every other entry, and the set-user-id, set-group-id, and sticky bits.
+
+`Pty`, `Exec`, and `Sftp` channels serve the front door. `Sync`, `WsPush`, and `WsPull` serve the workspace and captures; they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data).
+
+| Tag | Frame | Body |
+|---|---|---|
+| 0 | `Data` | bytes, either direction |
+| 1 | `Stderr` | bytes from the guest; never on a `Pty` channel |
+| 2 | `WindowChange` | columns then rows, each 16-bit little-endian; `Pty` only |
+| 3 | `Signal` | a signal name in UTF-8, for the channel's processes |
+| 4 | `Eof` | empty, either direction: no more data follows |
+| 5 | `ExitStatus` | a 32-bit little-endian signed exit code from the guest, 255 when a signal ended the process; ends the channel |
+
+A receiver MUST skip a frame whose tag is not in this table, or whose body is shorter than its row gives, and read on.
+
+The machine image's side:
+
+- It MUST serve the protocol on `AGENT_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
+- It MUST mount `/workspace` as a volatile filesystem, never a directory of the image.
+- On `Sync`, the agent MUST flush the guest's filesystem to its disk before it answers.
+
+The host's side, treating the agent as untrusted (§6):
+
+- It MUST refuse a frame whose payload, tag included, is over `MAX_FRAME`, or a workspace stream over `MAX_TAR`, before allocating for it.
+- It MUST bound in time every exchange a boot or a capture waits on.
+- It MUST treat what the agent sends as data that widens nothing the host bridges or grants.
+- It MUST NOT pass authorized-key material into the guest: holding the channel is the authority, and the guest authenticates nothing.
+- A failed or missing agent MUST cost only front-door access and workspace captures, never disk captures.
+
+## 4. Choosing a grade
+
+A deployment MUST choose each node's mechanism, and so its grade (§2), explicitly; a node MUST NOT select one by probing the host.
+
+## 5. Registries
+
+| Name | Value |
+|---|---|
+| Guest-agent wire | the constants, channel kinds, and frames of §3.2 |
+
+## 6. Security considerations
+
+- **Untrusted guests:** what runs in a guest, its guest agent included, is not the host's code; the host defends as §3.2 requires.
+- **The shared-kernel grade:** a guest under it runs on the host's kernel, and an escape takes a kernel privilege escalation (§2).

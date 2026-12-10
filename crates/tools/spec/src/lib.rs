@@ -114,6 +114,12 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "sandbox",
     },
     Document {
+        id: "machine-host",
+        path: "docs/machine-host-spec.md",
+        aliases: &["machine-host"],
+        bare: "machine-host",
+    },
+    Document {
         id: "machine",
         path: "docs/machine-spec.md",
         aliases: &["machine"],
@@ -200,8 +206,8 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("agent-tui", &["agent"]),
     ("agent-sandbox", &["sandbox", "agent"]),
     ("machine-core", &["machine"]),
-    ("machine-host", &["machine"]),
-    ("machine-proto", &["machine"]),
+    ("machine-host", &["machine-host"]),
+    ("machine-proto", &["machine-host"]),
     ("machine-gateway", &["machine"]),
     ("machine-node", &["machine"]),
 ];

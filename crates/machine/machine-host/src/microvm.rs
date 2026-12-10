@@ -1,4 +1,4 @@
-//! The Firecracker mechanism (machine spec §3.2, sandbox spec §5).
+//! The Firecracker mechanism (machine-host §3.1, sandbox spec §5).
 //!
 //! [`MicroVm`] is one VMM process and its control directory, which holds the
 //! boot document, the API and vsock sockets, the console log, and a PID file.

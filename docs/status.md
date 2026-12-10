@@ -90,21 +90,25 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Compute timeouts:** a compute guest runs to completion under its CPU bound; interrupting it needs a clock source the actor system owns (actor §10).
 - **Not built:** ingress to a sandboxed server (sandbox §1.1); tiers that grant a device such as a browser (sandbox §4.1); provider cost joined to the journal's `TierAcquired` records.
 
-## 12. Machine
+## 12. Machine host
+
+- No entry: nothing is recorded against the machine host spec.
+
+## 13. Machine
 
 - **Defect:** a door's leadership refusal (machine §5.1) rests on its node's view of the shard leader when the client authenticates. When no leader is known, or leadership moves before the attach commits, a door whose node does not lead the machine journals an attachment and the leader boots a guest the door cannot reach; the connection ends at the client's first channel request instead of a refusal. No test.
 - **Capture before a planned handoff:** a cooperative handoff captures nothing, so a rolling restart costs an attached machine with uncaptured writes M3's window (machine §7).
 - **Connections across a move:** a leadership change severs established connections (machine §7), and a door bridges only the machines its own node leads, so clients reconnect to another node.
 - **Ending live connections:** no command ends an attached connection; a revocation acts at the next authentication (machine §4).
 - **Host keys at rest:** the host-key seed is journaled and snapshotted in the clear on every replica, so its confidentiality is that of the cluster's storage (machine §10).
-- **Signals:** the door forwards, and the stock guest agent honours, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine §5.1, §3.3).
+- **Signals:** the door forwards, and the stock guest agent honours, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine §5.1; machine-host §3.2).
 - **IPv6 egress:** a guest gets an IPv4 address only, an allowlist names IPv4 destinations only, and the node drops every IPv6 packet a guest sends, under every policy; a `machine.SetEgress` naming an IPv6 prefix fails to decode (machine §2, §5.2).
 - **Egress on a real guest:** the tests of machine §5.2 (M6) assert the ruleset's text; none boots a guest and sends packets from it.
 - **Image cost:** an activation materializes the whole image before its first command, a status query included, and each machine stores its own copy of its base image's blocks on every replica of its shard (§7, §8).
 - **Warm resume:** a hibernated or migrated machine reboots its guest; resuming its processes would need memory snapshots stored as blobs.
 - **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, disk, CPU, or egress; a command that deletes a machine.
 
-## 13. Edge
+## 14. Edge
 
 - **Defect:** a request whose query string or path fails to parse is answered `400` with a plain-text body before its bearer token is checked, and an unmatched route or method is answered without a body. An unauthenticated request can therefore draw a `400` instead of the `401` of edge §5, and none of these answers is the error envelope edge §3.1 requires for every failure. No test.
 - **Unregistered stream error:** a streamed prompt whose submit task panics ends with an `error` event whose code, `internal`, edge §7.3 does not register.

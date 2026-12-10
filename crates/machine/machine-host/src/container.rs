@@ -1,4 +1,4 @@
-//! The container mechanism (machine spec §3.2, sandbox spec §5.4): OCI
+//! The container mechanism (machine-host §3.1, §2): OCI
 //! containers driven through the `docker` CLI. The guest shares the host's
 //! kernel, so this is what a host without `/dev/kvm` runs.
 //!

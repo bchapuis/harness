@@ -387,6 +387,31 @@ mod tests {
         }
     }
 
+    /// `machine-host §3` names the machine host spec, never the machine spec
+    /// that its last part spells: a word runs through its hyphens.
+    #[test]
+    fn a_hyphenated_alias_is_read_whole() {
+        let hyphenated = DOCUMENTS
+            .iter()
+            .flat_map(|doc| doc.aliases.iter().map(move |alias| (doc.id, *alias)))
+            .filter(|(_, alias)| alias.contains('-'));
+        let mut checked = 0;
+        for (id, alias) in hyphenated {
+            for text in [
+                format!("the seam ({alias} §3.1) is"),
+                format!("as {alias}\n  §3 says"),
+            ] {
+                assert_eq!(targets(&text), [Some(id)], "{text:?}");
+            }
+            checked += 1;
+        }
+        assert!(checked >= 2, "only {checked} hyphenated aliases");
+        assert_eq!(targets("a machine-host §3"), [Some("machine-host")]);
+        // A hyphenated word that is no alias names nothing, whatever its parts.
+        assert_eq!(targets("the pre-machine §3 is"), [None]);
+        assert_eq!(targets("the machine-hosted §3 is"), [None]);
+    }
+
     #[test]
     fn a_link_or_a_backticked_path_to_a_registered_file_is_a_prefix() {
         for (text, target) in [

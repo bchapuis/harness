@@ -1,4 +1,4 @@
-# The machine's guest agent (machine spec §3.3). Its own workspace: it targets
+# The machine's guest agent (machine-host spec §3.2). Its own workspace: it targets
 # static musl Linux and guest/machine-rootfs/build.sh builds it.
 [package]
 name = "machine-agent"

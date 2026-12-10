@@ -1,6 +1,6 @@
 [package]
 name = "machine-host"
-description = "The host side of a machine: the Firecracker microVM and OCI container mechanisms behind one seam (machine spec §3.2; sandbox spec §5.4)."
+description = "The host side of a machine: the Firecracker microVM and OCI container mechanisms behind one seam (machine-host spec §3.1, §4)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

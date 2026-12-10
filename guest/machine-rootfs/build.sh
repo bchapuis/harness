@@ -71,7 +71,7 @@ docker run --rm --platform "$PLATFORM" \
     mkdir -p /rootfs/dev /rootfs/proc /rootfs/sys /rootfs/tmp /rootfs/run
     install -m 0755 /out/machine-agent /rootfs/usr/sbin/machine-agent
 
-    # /workspace is volatile (machine §3.3): the host pushes and pulls it.
+    # /workspace is volatile (machine-host §3.2): the host pushes and pulls it.
     # Sized past the 64 MiB sync cap, for headroom.
     mkdir -p /rootfs/workspace
     echo "tmpfs /workspace tmpfs rw,size=128m,mode=0777 0 0" >> /rootfs/etc/fstab

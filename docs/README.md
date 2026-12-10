@@ -23,12 +23,13 @@ The specs are grouped by the step of the build ladder they specify ([architectur
 | | [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | defines a subset of E1–E21 |
 | | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the six facets | F1–F4, and a subset of E1–E21 |
 | Workflow | [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | W1–W7 |
+| Machine host | [machine-host-spec](machine-host-spec.md) | the guest mechanism a node holds guests with and its grades, and the wire to the agent inside a guest; both products build on it | stated as obligations, no catalogue |
 | Agent | [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | A1–A7 |
 | | [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | S1–S5 |
 | Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
 | Gateway | [edge-spec](edge-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
 
-The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4. The machine host and the machine's gateway have no spec of their own yet: machine §3.2 and §3.3 state the machine host's seams, and machine §3.4 and §5.1 the front door.
+The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4. The machine's gateway has no spec of its own yet: machine §3.4 and §5.1 state the front door.
 
 ### How a spec is written
 
