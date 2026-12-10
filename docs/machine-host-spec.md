@@ -4,12 +4,12 @@ The key words **MUST** and **MUST NOT** carry the meanings defined in RFC 2119.
 
 ## 1. Scope
 
-The machine host runs a machine for either product. A node's mechanism starts and holds its guests, and a host speaks to the guest agent inside each over the guest-agent wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (facets §5.1). Its consumers are the persistent machine's runtime binding and front door, and the agent sandbox's `Native` tier.
+The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest agent inside each over the guest-agent wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (facets §5.1). Its consumers are the persistent machine's runtime binding and front door, and the agent sandbox's `Native` tier.
 
 ### 1.1 Non-goals
 
 - **Authentication inside the guest:** holding a channel is the authority, and the guest authenticates nothing (§3.2).
-- **Durability of the image:** a guest runs on its image in place (§3.1); what of the image outlives the guest is its consumer's concern.
+- **Durability of the image:** a machine runs on its image in place (§3.1); what of the image outlives the machine is its consumer's concern.
 
 ### 1.2 Conformance classes
 
@@ -22,18 +22,19 @@ The machine host runs a machine for either product. A node's mechanism starts an
 
 - **Image:** a guest's root filesystem, a fixed-size raw block image.
 - **Workspace:** the tree the guest sees at `/workspace`.
-- **Guest:** the live VM running the image, with a **sizing** (vCPU count and memory).
+- **Machine:** the isolated box a node runs on the image, a microVM or a container, with a **sizing** (vCPU count and memory).
+- **Guest:** what runs inside a machine.
 - **Guest agent:** the process inside the guest that answers the host (§3.2).
-- **Mechanism:** what a node holds guests with (§3.1).
+- **Mechanism:** what a node holds machines with (§3.1).
 - **Grade:** a mechanism's confinement, hardware-virtualized or shared-kernel:
   - **Hardware isolation:** a guest's processes run in a virtual machine and reach the host only through the virtual machine monitor.
   - **Shared-kernel confinement:** a guest's processes run on the host's kernel, restricted by it; an escape takes a kernel privilege escalation.
 
 ## 3. Seams
 
-### 3.1 The guest mechanism: `MachineHost`, `MachineGuest`
+### 3.1 The mechanism: `MachineHost`, `MachineGuest`
 
-A plug point between a guest's consumer (a provider, or the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's guests, and `MachineGuest` is one live guest.
+A plug point between a machine's consumer (a provider, or the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's machines, and `MachineGuest` is one live machine. The seam's type names say guest where this document says machine.
 
 ```rust
 pub trait MachineHost: Send + Sync + 'static {
@@ -53,16 +54,16 @@ pub trait MachineGuest: Send + Sync + 'static {
 }
 ```
 
-`GuestSpec` carries the guest's name on the node (`GuestKey`), the path of its image, its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
+`GuestSpec` carries the machine's name on the node (`GuestKey`), the path of its image, its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
 
 The mechanism's side:
 
 - `isolation` yields the mechanism's grade: `MicroVm`, hardware-virtualized, or `Container`, shared-kernel.
-- `start` MUST run the guest on the image in place. It resolves once the guest is up, whether or not its agent serves.
+- `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its agent serves.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one guest agent serves them all.
-- `connect_by_key` MUST answer `GuestError::Gone` for a guest this node does not hold.
-- `GuestError::Gone` means the guest is absent, `GuestError::Host` that the mechanism failed and the guest might be live.
-- `accepts_tap` MUST be true only where a guest can take a host network device.
+- `connect_by_key` MUST answer `GuestError::Gone` for a machine this node does not hold.
+- `GuestError::Gone` means the machine is absent, `GuestError::Host` that the mechanism failed and the machine might be live.
+- `accepts_tap` MUST be true only where a machine can take a host network device.
 - `console_tail` yields the guest's diagnostic output.
 
 
@@ -130,5 +131,5 @@ A deployment MUST choose each node's mechanism, and so its grade (§2), explicit
 
 ## 6. Security considerations
 
-- **Untrusted guests:** what runs in a guest, its guest agent included, is not the host's code; the host defends as §3.2 requires.
-- **The shared-kernel grade:** a guest under it runs on the host's kernel, and an escape takes a kernel privilege escalation (§2).
+- **Untrusted guests:** a guest, its guest agent included, is not the host's code; the host defends as §3.2 requires.
+- **The shared-kernel grade:** a machine under it runs on the host's kernel, and an escape takes a kernel privilege escalation (§2).
