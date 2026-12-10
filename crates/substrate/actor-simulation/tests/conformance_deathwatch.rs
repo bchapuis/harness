@@ -10,21 +10,21 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use actor::Actor;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::BoxError;
+use actor::Clock;
+use actor::Ctx;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::Manifest;
+use actor::Message;
+use actor::NodeId;
+use actor::Terminated;
+use actor::TerminationReason;
 use actor_cluster::DowningPolicy;
 use actor_cluster::SwimConfig;
-use actor_core::Actor;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::BoxError;
-use actor_core::Clock;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::NodeId;
-use actor_core::Terminated;
-use actor_core::TerminationReason;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
@@ -71,7 +71,7 @@ impl<S: ActorSystem> Watcher<S> {
 
 impl<S: ActorSystem> Actor for Watcher<S> {
     type System = S;
-    async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), actor_core::BoxError> {
+    async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), actor::BoxError> {
         ctx.watch(self.target.id());
         Ok(())
     }
@@ -171,8 +171,8 @@ fn remote_graceful_stop_notifies_a_remote_watcher() {
     // gracefully, B sends a `Terminated` frame to A and the watcher is notified,
     // not only on node-down (spec §9).
     let (sim, net) = support::cluster(8, None);
-    let node_a = net.join(actor_core::NodeId::new(1));
-    let node_b = net.join(actor_core::NodeId::new(2));
+    let node_a = net.join(actor::NodeId::new(1));
+    let node_b = net.join(actor::NodeId::new(2));
     let log: Log = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&log);
 

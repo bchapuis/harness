@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 actor-simulation = { workspace = true, optional = true }
-actor-core.workspace = true
+actor.workspace = true
 actor-cluster.workspace = true
 actor-serialization.workspace = true
 compat.workspace = true

@@ -7,17 +7,17 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use actor::ActorSystem;
+use actor::Clock;
+use actor::Entropy;
+use actor::Event;
+use actor::LocalSystem;
+use actor::NodeId;
+use actor::Spawner;
 use actor_cluster::ClusterSystem;
 use actor_cluster::GroupId;
 use actor_cluster::RaftConsensus;
 use actor_cluster::Transport;
-use actor_core::ActorSystem;
-use actor_core::Clock;
-use actor_core::Entropy;
-use actor_core::Event;
-use actor_core::LocalSystem;
-use actor_core::NodeId;
-use actor_core::Spawner;
 
 use crate::blocking::NodeStore;
 use crate::config::EntityConfig;

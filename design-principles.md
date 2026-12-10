@@ -139,7 +139,7 @@ Combine code that shares information, is always used together, or cannot be unde
 alone. Separate unrelated concerns. Splitting adds interfaces; split only for a clean
 sub-task with a simple interface. The crate layout is this judgment applied
 ([docs/architecture.md](docs/architecture.md)):
-`actor-core` (the model), `actor-cluster` (the reference distributed runtime),
+`actor` (the model), `actor-cluster` (the reference distributed runtime),
 `actor-runtime` and `actor-simulation` (the production and test seams), each a concern
 that stands alone behind a small interface.
 

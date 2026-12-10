@@ -33,10 +33,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::Event;
+use actor::NodeId;
 use actor_cluster::DowningPolicy;
 use actor_cluster::MemberStatus;
-use actor_core::Event;
-use actor_core::NodeId;
 use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;

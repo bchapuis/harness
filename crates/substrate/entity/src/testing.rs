@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use actor_core::Event;
-use actor_core::NodeId;
+use actor::Event;
+use actor::NodeId;
 use actor_simulation::Invariant;
 
 use crate::Entities;

@@ -10,11 +10,11 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use actor_core::Entropy;
-use actor_core::Event;
-use actor_core::EventSink;
-use actor_core::Instant;
-use actor_core::NodeId;
+use actor::Entropy;
+use actor::Event;
+use actor::EventSink;
+use actor::Instant;
+use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 

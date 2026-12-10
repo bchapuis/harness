@@ -7,13 +7,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::BoxFuture;
+use actor::Clock;
+use actor::Entropy;
+use actor::Manifest;
+use actor::Message;
 use actor_cluster::DowningPolicy;
-use actor_core::ActorSystem;
-use actor_core::BoxFuture;
-use actor_core::Clock;
-use actor_core::Entropy;
-use actor_core::Manifest;
-use actor_core::Message;
 use actor_simulation::ClusterCtx;
 use actor_simulation::ClusterModeSpec;
 use actor_simulation::ClusterWorkload;

@@ -9,13 +9,13 @@
 use std::time::Duration;
 
 use entity::Entities;
-use machine_core::AddKey;
-use machine_core::MachineError;
-use machine_core::Provision;
-use machine_core::RevokeKey;
-use machine_core::SetEgress;
-use machine_core::Status;
-use machine_core::StatusReply;
+use machine::AddKey;
+use machine::MachineError;
+use machine::Provision;
+use machine::RevokeKey;
+use machine::SetEgress;
+use machine::Status;
+use machine::StatusReply;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::io::AsyncBufReadExt;

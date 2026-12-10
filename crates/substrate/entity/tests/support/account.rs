@@ -1,8 +1,8 @@
 //! A bank `Account` entity on the clustered `SimNode`, shared by the cluster
 //! suites.
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use actor_simulation::SimNode;
 use entity::Entity;
 use entity::EntityCtx;

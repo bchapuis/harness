@@ -14,10 +14,10 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::BoxFuture;
+use actor::Clock;
 use actor_cluster::DowningPolicy;
-use actor_core::ActorSystem;
-use actor_core::BoxFuture;
-use actor_core::Clock;
 use actor_simulation::ClusterCtx;
 use actor_simulation::ClusterModeSpec;
 use actor_simulation::ClusterWorkload;

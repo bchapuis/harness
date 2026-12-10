@@ -1,8 +1,8 @@
 //! The `Ledger` entity, whose durable state is all its SQLite database
 //! (facets §5.3), and the messages both SQL suites send it.
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use actor_simulation::SimSystem;
 use entity::Entity;
 use entity::EntityCtx;

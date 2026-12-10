@@ -7,8 +7,8 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::NodeId;
 use actor_cluster::DowningPolicy;
-use actor_core::NodeId;
 use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;

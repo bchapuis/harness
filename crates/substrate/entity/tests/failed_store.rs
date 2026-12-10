@@ -10,8 +10,8 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_core::EventSink;
-use actor_core::LocalSystemBuilder;
+use actor::EventSink;
+use actor::LocalSystemBuilder;
 use actor_serialization::Codec;
 use actor_simulation::Recorder;
 use actor_simulation::Simulation;

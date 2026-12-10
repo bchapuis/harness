@@ -12,20 +12,20 @@
 
 use std::time::Duration;
 
+use actor::Actor;
+use actor::ActorSystem;
+use actor::BoxFuture;
+use actor::Clock;
+use actor::Ctx;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::Key;
+use actor::Manifest;
+use actor::Message;
 use actor_cluster::DowningPolicy;
 use actor_cluster::RouteStrategy;
 use actor_cluster::Router;
 use actor_cluster::SwimConfig;
-use actor_core::Actor;
-use actor_core::ActorSystem;
-use actor_core::BoxFuture;
-use actor_core::Clock;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::Key;
-use actor_core::Manifest;
-use actor_core::Message;
 use actor_simulation::ClusterCtx;
 use actor_simulation::ClusterModeSpec;
 use actor_simulation::ClusterWorkload;

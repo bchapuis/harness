@@ -1,8 +1,8 @@
 //! E10: `ask` with a command the entity has no `EntityHandler` for does not
 //! compile.
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use entity::Entity;
 use entity::EntityCtx;
 use entity::EntityHandler;

@@ -37,12 +37,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+use actor::NodeId;
 use actor_cluster::GroupId;
 use actor_cluster::PersistedRaft;
 use actor_cluster::RaftEntry;
 use actor_cluster::RaftWAL;
 use actor_cluster::WalAck;
-use actor_core::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 use wal::Wal;

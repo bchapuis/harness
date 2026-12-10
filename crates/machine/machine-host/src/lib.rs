@@ -6,7 +6,7 @@
 //! word for the box: [`MachineGuest`] is the handle on one live machine,
 //! [`GuestKey`] its name on the host, and [`GuestError`] its failure.
 //!
-//! Two consumers hold machines: persistent machines (`machine-core`), through
+//! Two consumers hold machines: persistent machines (`machine`), through
 //! [`MachineHost`], and the agent sandbox's `Native` tier (`agent-sandbox`),
 //! which drives [`container`] and [`microvm`] itself. A persistent machine's
 //! agent and the sandbox's microVM agent each speak their own protocol;

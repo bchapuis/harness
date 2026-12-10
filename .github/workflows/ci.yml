@@ -127,11 +127,11 @@ jobs:
       - name: Clippy (features native and host)
         run: |
           cargo clippy -p agent-sandbox --features native --all-targets -- -D warnings
-          cargo clippy -p machine-core --features host --all-targets -- -D warnings
+          cargo clippy -p machine --features host --all-targets -- -D warnings
 
       - name: Test the sandbox tier (protocol suite + KVM-gated conformance)
         run: cargo test -p agent-sandbox --features native
 
       - name: Test the machine binding (ws sync suite + microVM and container e2e)
         if: ${{ !cancelled() }}
-        run: cargo test -p machine-core --features host --lib --test hosted_e2e
+        run: cargo test -p machine --features host --lib --test hosted_e2e

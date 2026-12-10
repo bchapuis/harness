@@ -7,17 +7,17 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use actor_core::Actor;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::CallError;
-use actor_core::Clock;
-use actor_core::Entropy;
-use actor_core::Event;
-use actor_core::Handler;
-use actor_core::Key;
-use actor_core::Message;
-use actor_core::Spawner;
+use actor::Actor;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::CallError;
+use actor::Clock;
+use actor::Entropy;
+use actor::Event;
+use actor::Handler;
+use actor::Key;
+use actor::Message;
+use actor::Spawner;
 
 use crate::protocol::Transport;
 use crate::router;

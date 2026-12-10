@@ -86,7 +86,7 @@ jobs:
         env:
           SWARM_SEED_BASE: ${{ steps.seeds.outputs.base }}
           SWARM_SEEDS: ${{ steps.seeds.outputs.heavy }}
-        run: cargo test -p agent-core -p machine-core --no-fail-fast
+        run: cargo test -p agent -p machine --no-fail-fast
 
       - name: Report the replay command on failure
         if: failure()

@@ -8,12 +8,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_core::ActorSystem;
-use actor_core::Clock;
-use actor_core::EventSink;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::Spawner;
+use actor::ActorSystem;
+use actor::Clock;
+use actor::EventSink;
+use actor::Manifest;
+use actor::Message;
+use actor::Spawner;
 use actor_simulation::History;
 use actor_simulation::Recorder;
 use actor_simulation::SimNode;

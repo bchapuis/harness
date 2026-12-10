@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::EventSink;
+use actor::Message;
+use actor::NodeId;
 use actor_cluster::DowningPolicy;
-use actor_core::EventSink;
-use actor_core::Message;
-use actor_core::NodeId;
 use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;

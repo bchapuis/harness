@@ -7,12 +7,12 @@ mod support;
 
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::CallError;
+use actor::Message;
+use actor::NodeId;
 use actor_cluster::CallId;
 use actor_cluster::Frame;
-use actor_core::ActorSystem;
-use actor_core::CallError;
-use actor_core::Message;
-use actor_core::NodeId;
 use actor_simulation::SimNode;
 use support::Greet;
 use support::Greeter;

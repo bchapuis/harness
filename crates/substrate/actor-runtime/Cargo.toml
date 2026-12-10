@@ -12,7 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-actor-core.workspace = true
+actor.workspace = true
 actor-cluster.workspace = true
 actor-serialization.workspace = true
 compat.workspace = true

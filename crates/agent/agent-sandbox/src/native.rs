@@ -30,10 +30,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
-use agent_core::OnOrphan;
-use agent_core::Tier;
-use agent_core::ToolDecl;
-use agent_core::ToolError;
+use agent::OnOrphan;
+use agent::Tier;
+use agent::ToolDecl;
+use agent::ToolError;
 use cap_std::fs::Dir;
 use machine_host::GuestError;
 use machine_host::GuestKey;

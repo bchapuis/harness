@@ -14,10 +14,10 @@ workspace = true
 [dependencies]
 # The binary's: the door joins the cluster as a client, and reaches a
 # machine's commands and its node's relay.
-actor-core.workspace = true
+actor.workspace = true
 actor-cluster.workspace = true
 actor-runtime.workspace = true
-machine-core = { workspace = true, features = ["host"] }
+machine = { workspace = true, features = ["host"] }
 entity.workspace = true
 machine-proto = { workspace = true, features = ["tokio"] }
 machine-host.workspace = true

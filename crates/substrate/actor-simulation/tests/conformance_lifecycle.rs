@@ -8,19 +8,19 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use actor_core::Actor;
-use actor_core::ActorId;
-use actor_core::ActorSystem;
-use actor_core::BoxError;
-use actor_core::CallError;
-use actor_core::Clock;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::NodeId;
-use actor_core::StopReason;
+use actor::Actor;
+use actor::ActorId;
+use actor::ActorSystem;
+use actor::BoxError;
+use actor::CallError;
+use actor::Clock;
+use actor::Ctx;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::Manifest;
+use actor::Message;
+use actor::NodeId;
+use actor::StopReason;
 use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
 use serde::Deserialize;
@@ -121,9 +121,9 @@ fn failed_startup_emits_assign_then_resign_no_ready() {
         .events()
         .iter()
         .filter_map(|e| match e {
-            actor_core::Event::AssignId { .. } => Some("assign"),
-            actor_core::Event::ActorReady { .. } => Some("ready"),
-            actor_core::Event::ResignId { .. } => Some("resign"),
+            actor::Event::AssignId { .. } => Some("assign"),
+            actor::Event::ActorReady { .. } => Some("ready"),
+            actor::Event::ResignId { .. } => Some("resign"),
             _ => None,
         })
         .collect();
@@ -277,15 +277,15 @@ fn locality_is_classified_from_the_id_without_a_network_call() {
 mod local_lifecycle {
     use std::sync::Arc;
 
-    use actor_core::Actor;
-    use actor_core::ActorSystem;
-    use actor_core::Ctx;
-    use actor_core::Event;
-    use actor_core::Handler;
-    use actor_core::LocalSystem;
-    use actor_core::LocalSystemBuilder;
-    use actor_core::Manifest;
-    use actor_core::Message;
+    use actor::Actor;
+    use actor::ActorSystem;
+    use actor::Ctx;
+    use actor::Event;
+    use actor::Handler;
+    use actor::LocalSystem;
+    use actor::LocalSystemBuilder;
+    use actor::Manifest;
+    use actor::Message;
     use actor_simulation::Recorder;
     use actor_simulation::SimClock;
     use actor_simulation::SimEntropy;

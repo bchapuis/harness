@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use serde::Deserialize;
 use serde::Serialize;
 

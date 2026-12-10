@@ -6,8 +6,8 @@
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 
-use agent_core::Sandbox;
-use agent_core::Tier;
+use agent::Sandbox;
+use agent::Tier;
 use machine_proto::ChannelKind;
 use machine_proto::Frame;
 

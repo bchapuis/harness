@@ -12,7 +12,7 @@ use std::sync::Barrier;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use actor_core::LocalSystemBuilder;
+use actor::LocalSystemBuilder;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
@@ -69,7 +69,7 @@ fn contend<T>(threads: usize, prepare: impl Fn() -> T + Sync, work: impl Fn(T) +
 struct Cached;
 
 impl Entity for Cached {
-    type System = actor_core::LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
+    type System = actor::LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
     type State = ();
     type Event = NoEvent;
     type Facets = ();

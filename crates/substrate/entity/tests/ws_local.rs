@@ -7,9 +7,9 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use actor_core::LocalSystemBuilder;
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::LocalSystemBuilder;
+use actor::Manifest;
+use actor::Message;
 use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;

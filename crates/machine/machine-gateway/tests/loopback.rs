@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use entity::EntityName;
-use machine_core::relay;
-use machine_core::relay::Relays;
+use machine::relay;
+use machine::relay::Relays;
 use machine_gateway::ChannelBackend;
 use machine_gateway::ChannelKind;
 use machine_gateway::DoorKeys;

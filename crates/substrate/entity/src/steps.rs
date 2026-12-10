@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -123,9 +123,7 @@ where
             None => Ok(None),
             Some(bytes) => decode_payload("steps result", &bytes)
                 .map(Some)
-                .map_err(|e| {
-                    EntityError::Call(actor_core::CallError::Serialization(e.to_string()))
-                }),
+                .map_err(|e| EntityError::Call(actor::CallError::Serialization(e.to_string()))),
         }
     }
 

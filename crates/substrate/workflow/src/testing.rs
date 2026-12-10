@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-use actor_core::Event;
-use actor_core::NodeId;
+use actor::Event;
+use actor::NodeId;
 use actor_simulation::Invariant;
 use actor_simulation::default_invariants;
 use entity::EntityEvent;

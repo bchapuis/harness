@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use actor_core::NodeId;
+use actor::NodeId;
 use async_channel::Receiver;
 
 use crate::raft::Committed;

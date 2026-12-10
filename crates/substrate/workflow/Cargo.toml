@@ -12,7 +12,7 @@ rust-version.workspace = true
 actor-simulation = { workspace = true, optional = true }
 entity.workspace = true
 actor-serialization.workspace = true
-actor-core.workspace = true
+actor.workspace = true
 serde.workspace = true
 futures.workspace = true
 

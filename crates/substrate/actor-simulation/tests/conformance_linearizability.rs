@@ -21,12 +21,12 @@
 
 mod support;
 
-use actor_core::Actor;
-use actor_core::ActorSystem;
-use actor_core::BoxFuture;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
+use actor::Actor;
+use actor::ActorSystem;
+use actor::BoxFuture;
+use actor::Ctx;
+use actor::Handler;
+use actor::HandlerRegistry;
 use actor_simulation::History;
 use actor_simulation::Register;
 use actor_simulation::RegisterOp;
@@ -48,7 +48,7 @@ use support::client;
 // --- Single-node workload -----------------------------------------------------
 
 #[derive(Clone)]
-struct LocalReg(actor_core::ActorRef<RegisterActorIn<SimSystem>>);
+struct LocalReg(actor::ActorRef<RegisterActorIn<SimSystem>>);
 
 impl RegisterRef for LocalReg {
     fn read(&self) -> BoxFuture<'static, Result<i64, ()>> {
@@ -126,7 +126,7 @@ impl Handler<Read> for BuggyRegister {
 
 #[test]
 fn the_checker_catches_a_non_linearizable_register() {
-    use actor_core::LocalSystem;
+    use actor::LocalSystem;
     use actor_simulation::Simulation;
 
     let sim = Simulation::new(0);

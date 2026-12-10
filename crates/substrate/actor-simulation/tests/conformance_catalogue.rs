@@ -133,7 +133,7 @@ fn the_declared_checkers_are_exactly_the_live_ones() {
 /// out from under the catalogue unnoticed, and the method §12 assigns that
 /// invariant stops being mechanically true. `SimTest`/`Differential` pointers are comma-separated
 /// `*.rs` files under this crate's `tests/` directory; a `CompileFail` pointer is
-/// a path relative to the `crates/` directory (e.g. `substrate/actor-core/tests/compile_fail`).
+/// a path relative to the `crates/` directory (e.g. `substrate/actor/tests/compile_fail`).
 #[test]
 fn every_file_pointer_references_a_real_file() {
     let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -168,7 +168,7 @@ fn every_file_pointer_references_a_real_file() {
                 Verify::TestFn(_) => panic!(
                     "invariant #{} points at a test function, and this catalogue points at \
                      files: nothing here scans for a function's definition. Give it a \
-                     name gate of its own first, as wal and machine-core have.",
+                     name gate of its own first, as wal and machine have.",
                     e.invariant
                 ),
                 Verify::Checker(_) | Verify::CompileTime(_) | Verify::Deferred(_) => {}

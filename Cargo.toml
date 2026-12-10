@@ -19,7 +19,7 @@ rust-version = "1.88"
 # One version of each dependency for the whole workspace. docs/architecture.md
 # maps the crates and the edges between them.
 [workspace.dependencies]
-actor-core = { path = "crates/substrate/actor-core", version = "0.1.0" }
+actor = { path = "crates/substrate/actor", version = "0.1.0" }
 actor-serialization = { path = "crates/substrate/actor-serialization", version = "0.1.0" }
 actor-cluster = { path = "crates/substrate/actor-cluster", version = "0.1.0" }
 actor-simulation = { path = "crates/substrate/actor-simulation", version = "0.1.0" }
@@ -33,11 +33,11 @@ agent-http = { path = "crates/agent/agent-http", version = "0.1.0" }
 entity = { path = "crates/substrate/entity", version = "0.1.0" }
 workflow = { path = "crates/substrate/workflow", version = "0.1.0" }
 machine-host = { path = "crates/machine/machine-host", version = "0.1.0" }
-machine-core = { path = "crates/machine/machine-core", version = "0.1.0" }
+machine = { path = "crates/machine/machine", version = "0.1.0" }
 # Also a path dependency of guest/machine-agent.
 machine-proto = { path = "crates/machine/machine-proto", version = "0.1.0" }
 machine-gateway = { path = "crates/machine/machine-gateway", version = "0.1.0" }
-agent-core = { path = "crates/agent/agent-core", version = "0.1.0" }
+agent = { path = "crates/agent/agent", version = "0.1.0" }
 agent-anthropic = { path = "crates/agent/agent-anthropic", version = "0.1.0" }
 agent-sandbox = { path = "crates/agent/agent-sandbox", version = "0.1.0" }
 # A library too: `agent-tui` takes its `wire` module, the edge's declarations.
@@ -62,7 +62,7 @@ rusqlite = { version = "0.40.1", default-features = false, features = ["bundled"
 rand = "0.8"
 rand_chacha = "0.3"
 
-# The deployment layer only. The core and cluster crates take no runtime.
+# The deployment layer only. The actor and cluster crates take no runtime.
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "sync"] }
 # `ring`, here and on russh, not the default aws-lc-rs, which needs a slow C
 # build. This gives up post-quantum key exchange and FIPS, neither of which the

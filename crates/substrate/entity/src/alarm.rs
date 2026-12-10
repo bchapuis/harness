@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use actor_core::ActorSystem;
-use actor_core::Instant;
+use actor::ActorSystem;
+use actor::Instant;
 use serde::Deserialize;
 use serde::Serialize;
 

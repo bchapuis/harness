@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use actor_core::BoxFuture;
+use actor::BoxFuture;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -68,7 +68,7 @@ pub enum AppendOutcome {
     Committed(Seq),
     /// No replica can hold the batch, so it provably did not commit. An append a
     /// peer may have stored is `Unavailable` instead.
-    NotLeader(actor_core::NodeId),
+    NotLeader(actor::NodeId),
     /// No quorum, or a timeout: the batch may still commit (storage §10).
     Unavailable(String),
 }

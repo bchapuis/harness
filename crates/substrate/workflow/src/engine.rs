@@ -9,10 +9,10 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::time::Duration;
 
-use actor_core::ActorSystem;
-use actor_core::Event;
-use actor_core::Instant;
-use actor_core::Message;
+use actor::ActorSystem;
+use actor::Event;
+use actor::Instant;
+use actor::Message;
 use entity::EntityCtx;
 use entity::EntityHandler;
 use entity::HookCtx;
@@ -36,7 +36,7 @@ const CAP: Duration = Duration::from_secs(8);
 /// to rest and no timer is armed, so a quiescent activation is not woken by its
 /// own stale timer.
 fn backoff(failures: u32, jitter: u64) -> Option<Duration> {
-    let base = actor_core::Backoff::Exponential {
+    let base = actor::Backoff::Exponential {
         base: BASE,
         max: CAP,
     }

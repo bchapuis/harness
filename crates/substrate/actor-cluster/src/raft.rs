@@ -11,9 +11,9 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::time::Duration;
 
-use actor_core::Entropy;
-use actor_core::Instant;
-use actor_core::NodeId;
+use actor::Entropy;
+use actor::Instant;
+use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 

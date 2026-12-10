@@ -63,7 +63,7 @@ impl NodeCapabilities {
     pub(crate) fn open_store(
         &self,
         entity_type: &str,
-        node: actor_core::NodeId,
+        node: actor::NodeId,
     ) -> Arc<dyn EntityStore> {
         match &self.store {
             Some(factory) => factory(entity_type, node),

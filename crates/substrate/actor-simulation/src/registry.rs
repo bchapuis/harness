@@ -5,15 +5,15 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use actor::BoxFuture;
+use actor::Clock;
+use actor::Entropy;
+use actor::NodeId;
 use actor_cluster::RegistryClient;
 use actor_cluster::RegistryEntry;
 use actor_cluster::RegistryError;
 use actor_cluster::RegistrySnapshot;
 use actor_cluster::RegistryState;
-use actor_core::BoxFuture;
-use actor_core::Clock;
-use actor_core::Entropy;
-use actor_core::NodeId;
 
 use crate::FaultStats;
 use crate::SimClock;

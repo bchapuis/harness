@@ -7,13 +7,13 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_core::ActorId;
-use actor_core::BoxError;
-use actor_core::LocalSystemBuilder;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::Spawner;
-use actor_core::TerminationReason;
+use actor::ActorId;
+use actor::BoxError;
+use actor::LocalSystemBuilder;
+use actor::Manifest;
+use actor::Message;
+use actor::Spawner;
+use actor::TerminationReason;
 use actor_simulation::Counter;
 use actor_simulation::CounterOp;
 use actor_simulation::CounterRet;
@@ -411,13 +411,13 @@ fn a_failed_on_activate_fails_the_triggering_command() {
 /// event commits through the barrier.
 #[test]
 fn a_watch_on_a_dead_peer_runs_on_peer_terminated_through_the_barrier() {
-    use actor_core::ActorSystem;
+    use actor::ActorSystem;
 
     let (sim, _, system) = local(13);
     let watcher = system
         .entities::<Quirky<WATCHER>>(EntityConfig::default())
         .entity("w/0");
-    let ghost = ActorId::new(system.node(), actor_core::Path::new("/user/ghost"), 0);
+    let ghost = ActorId::new(system.node(), actor::Path::new("/user/ghost"), 0);
     let watching = watcher.clone();
     sim.block_on(async move { watching.ask(WatchPeer(ghost)).await.expect("watch") });
     sim.run();

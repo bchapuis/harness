@@ -9,16 +9,16 @@
 
 use std::hint::black_box;
 
-use actor_core::Actor;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::LocalSystem;
-use actor_core::LocalSystemBuilder;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::NodeId;
+use actor::Actor;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::Ctx;
+use actor::Handler;
+use actor::LocalSystem;
+use actor::LocalSystemBuilder;
+use actor::Manifest;
+use actor::Message;
+use actor::NodeId;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;

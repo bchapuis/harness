@@ -6,15 +6,15 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use actor_core::ActorId;
+use actor::ActorId;
 use actor_runtime::TcpCluster;
 use entity::Entities;
 use entity::EntityName;
-use machine_core::Attach;
-use machine_core::Detach;
-use machine_core::DoorPolicy;
-use machine_core::Machine;
-use machine_core::relay::Relays;
+use machine::Attach;
+use machine::Detach;
+use machine::DoorPolicy;
+use machine::Machine;
+use machine::relay::Relays;
 use machine_gateway::ChannelBackend;
 use machine_gateway::ChannelKind;
 use machine_gateway::DoorKeys;
@@ -33,7 +33,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub struct FrontDoorMember;
 
-impl actor_core::Actor for FrontDoorMember {
+impl actor::Actor for FrontDoorMember {
     type System = TcpCluster;
 }
 

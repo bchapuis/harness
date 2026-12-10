@@ -66,7 +66,7 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   detection, rendezvous placement, and a mutual-TLS-capable TCP transport. Seeded deterministic simulation tests all of
   it, FoundationDB-style: one seed reproduces an entire multi-node run,
   partitions and all.
-- An **agent runtime** on top (`crates/agent/agent-core`): each agent is an
+- An **agent runtime** on top (`crates/agent/agent`): each agent is an
   actor whose only state is a fenced, append-only journal. Model and sandbox are
   the two injected seams (`crates/agent/agent-anthropic` is the Anthropic
   model); the journal is the entity's.
@@ -92,7 +92,7 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   that is not in the cluster. It speaks the gateway's HTTP/SSE surface and
   nothing else: it opens an agent by its id, or a new one, submits a prompt,
   and streams the run's records live.
-- **Persistent machines** (`crates/machine/machine-core`,
+- **Persistent machines** (`crates/machine/machine`,
   `crates/machine/machine-host`, `crates/machine/machine-gateway`): a
   lightweight VM you address by name and reach over SSH, whose *home directory*
   is the durable state. Every boot starts from the machine's base image, so

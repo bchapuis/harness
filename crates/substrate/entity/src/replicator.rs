@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use actor::BoxFuture;
+use actor::CallError;
+use actor::NodeId;
 use actor_cluster::GroupId;
 use actor_cluster::RaftConsensus;
-use actor_core::BoxFuture;
-use actor_core::CallError;
-use actor_core::NodeId;
 use futures::StreamExt;
 use futures::future::join_all;
 use futures::stream::FuturesUnordered;
@@ -1394,7 +1394,7 @@ mod tests {
     struct PeersWithSlowReads {
         unreadable: Vec<NodeId>,
         /// Each listed peer's answer to a record store; an unlisted peer stores.
-        record_replies: Vec<(NodeId, Result<StoreAck, actor_core::CallError>)>,
+        record_replies: Vec<(NodeId, Result<StoreAck, actor::CallError>)>,
     }
 
     impl ReplicaTransport for PeersWithSlowReads {
@@ -1403,7 +1403,7 @@ mod tests {
             node: NodeId,
             msg: StoreRecord,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<StoreAck, actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<StoreAck, actor::CallError>> {
             let head = Seq::new(msg.after.value() + msg.records.len() as u64);
             let reply = self
                 .record_replies
@@ -1417,13 +1417,13 @@ mod tests {
             node: NodeId,
             _: Prepare,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<ReadOutcome, actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<ReadOutcome, actor::CallError>> {
             let answers = !self.unreadable.contains(&node);
             Box::pin(async move {
                 if answers {
                     Ok(ReadOutcome::Prepared(crate::store::ReadReply::default()))
                 } else {
-                    Err(actor_core::CallError::Timeout)
+                    Err(actor::CallError::Timeout)
                 }
             })
         }
@@ -1432,7 +1432,7 @@ mod tests {
             _: NodeId,
             msg: StoreSnapshot,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<StoreAck, actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<StoreAck, actor::CallError>> {
             Box::pin(async move { Ok(StoreAck::Stored(msg.at)) })
         }
         fn seal_range(
@@ -1440,7 +1440,7 @@ mod tests {
             _: NodeId,
             _: SealRange,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<(), actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<(), actor::CallError>> {
             Box::pin(async { Ok(()) })
         }
         fn put_blob(
@@ -1448,7 +1448,7 @@ mod tests {
             _: NodeId,
             _: PutBlob,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<BlobAck, actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<BlobAck, actor::CallError>> {
             Box::pin(async { Ok(BlobAck::Stored) })
         }
         fn get_blob(
@@ -1456,8 +1456,7 @@ mod tests {
             _: NodeId,
             _: GetBlob,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<Option<Vec<u8>>, actor_core::CallError>>
-        {
+        ) -> actor::BoxFuture<'static, Result<Option<Vec<u8>>, actor::CallError>> {
             Box::pin(async { Ok(None) })
         }
         fn has_blob(
@@ -1465,7 +1464,7 @@ mod tests {
             _: NodeId,
             _: HasBlob,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<bool, actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<bool, actor::CallError>> {
             Box::pin(async { Ok(false) })
         }
         fn sweep_blobs(
@@ -1473,7 +1472,7 @@ mod tests {
             _: NodeId,
             _: SweepBlobs,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<(), actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<(), actor::CallError>> {
             Box::pin(async { Ok(()) })
         }
         fn entities(
@@ -1481,8 +1480,7 @@ mod tests {
             _: NodeId,
             _: ListEntities,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<Vec<EntityName>, actor_core::CallError>>
-        {
+        ) -> actor::BoxFuture<'static, Result<Vec<EntityName>, actor::CallError>> {
             Box::pin(async { Ok(Vec::new()) })
         }
         fn blob_ids(
@@ -1490,10 +1488,10 @@ mod tests {
             _: NodeId,
             _: ListBlobs,
             _: Duration,
-        ) -> actor_core::BoxFuture<'static, Result<Vec<BlobId>, actor_core::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<Vec<BlobId>, actor::CallError>> {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn launch(&self, _: actor_core::BoxFuture<'static, ()>) {}
+        fn launch(&self, _: actor::BoxFuture<'static, ()>) {}
     }
 
     /// A migrating shard led by `a`: `current` {a, b, c}, `target` {a, d, e}.
@@ -1559,7 +1557,7 @@ mod tests {
     /// A shard {a, b, c} led by `a`, whose own store fences every write (a newer
     /// leader reached it), and whose peers answer a record store as listed.
     fn deposed_replicator(
-        record_replies: Vec<(NodeId, Result<StoreAck, actor_core::CallError>)>,
+        record_replies: Vec<(NodeId, Result<StoreAck, actor::CallError>)>,
     ) -> Arc<QuorumReplicator<AlwaysLeading>> {
         let [a, b, c] = [1, 2, 3].map(NodeId::new);
         let allocation = Arc::new(Mutex::new(Allocation {
@@ -1620,7 +1618,7 @@ mod tests {
         let fenced = (NodeId::new(2), Ok(StoreAck::Fenced(Term::new(9))));
         for other in [
             Ok(StoreAck::Stored(Seq::new(1))),
-            Err(actor_core::CallError::Timeout),
+            Err(actor::CallError::Timeout),
         ] {
             let replicator =
                 deposed_replicator(vec![fenced.clone(), (NodeId::new(3), other.clone())]);

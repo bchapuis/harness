@@ -559,10 +559,10 @@ mod tests {
             ),
             ("wal::checksum(&bytes)", vec![("wal::checksum", "checksum")]),
             (
-                "actor_core::Event::Undelivered",
+                "actor::Event::Undelivered",
                 vec![
-                    ("actor_core::Event::Undelivered", "Event"),
-                    ("actor_core::Event::Undelivered", "Undelivered"),
+                    ("actor::Event::Undelivered", "Event"),
+                    ("actor::Event::Undelivered", "Undelivered"),
                 ],
             ),
             (

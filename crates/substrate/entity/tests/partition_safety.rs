@@ -10,11 +10,11 @@ mod support;
 
 use std::time::Duration;
 
-use actor_core::ActorSystem;
-use actor_core::Clock;
-use actor_core::Entropy;
-use actor_core::NodeId;
-use actor_core::Spawner;
+use actor::ActorSystem;
+use actor::Clock;
+use actor::Entropy;
+use actor::NodeId;
+use actor::Spawner;
 use actor_simulation::CounterOp;
 use actor_simulation::CounterRet;
 use actor_simulation::History;

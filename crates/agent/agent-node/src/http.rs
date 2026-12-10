@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use actor_core::BoxFuture;
+use actor::BoxFuture;
 use agent_anthropic::HttpError;
 use agent_anthropic::HttpPost;
 use agent_anthropic::HttpResponse;

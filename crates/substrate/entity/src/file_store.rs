@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use actor_core::NodeId;
+use actor::NodeId;
 use actor_serialization::Codec;
 use serde::Deserialize;
 use serde::Serialize;

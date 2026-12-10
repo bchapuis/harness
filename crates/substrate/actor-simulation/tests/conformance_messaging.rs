@@ -6,22 +6,22 @@ mod support;
 
 use std::time::Duration;
 
-use actor_core::Actor;
-use actor_core::ActorId;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::CallError;
-use actor_core::Clock;
-use actor_core::Codec;
-use actor_core::Ctx;
-use actor_core::Event;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::LocalSystemBuilder;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::NodeId;
-use actor_core::Path;
+use actor::Actor;
+use actor::ActorId;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::CallError;
+use actor::Clock;
+use actor::Codec;
+use actor::Ctx;
+use actor::Event;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::LocalSystemBuilder;
+use actor::Manifest;
+use actor::Message;
+use actor::NodeId;
+use actor::Path;
 use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
@@ -492,17 +492,17 @@ mod local_model {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use actor_core::Actor;
-    use actor_core::ActorSystem;
-    use actor_core::CallError;
-    use actor_core::Clock;
-    use actor_core::Ctx;
-    use actor_core::Handler;
-    use actor_core::HandlerRegistry;
-    use actor_core::LocalSystem;
-    use actor_core::LocalSystemBuilder;
-    use actor_core::Manifest;
-    use actor_core::Message;
+    use actor::Actor;
+    use actor::ActorSystem;
+    use actor::CallError;
+    use actor::Clock;
+    use actor::Ctx;
+    use actor::Handler;
+    use actor::HandlerRegistry;
+    use actor::LocalSystem;
+    use actor::LocalSystemBuilder;
+    use actor::Manifest;
+    use actor::Message;
     use actor_simulation::SimClock;
     use actor_simulation::SimEntropy;
     use actor_simulation::SimSpawner;
@@ -696,16 +696,16 @@ mod local_model {
 // failures surface as the right `CallError`.
 // =============================================================================
 mod remote_routing {
-    use actor_core::Actor;
-    use actor_core::ActorSystem;
-    use actor_core::CallError;
-    use actor_core::Ctx;
-    use actor_core::Handler;
-    use actor_core::HandlerRegistry;
-    use actor_core::Manifest;
-    use actor_core::Message;
-    use actor_core::NodeId;
-    use actor_core::Path;
+    use actor::Actor;
+    use actor::ActorSystem;
+    use actor::CallError;
+    use actor::Ctx;
+    use actor::Handler;
+    use actor::HandlerRegistry;
+    use actor::Manifest;
+    use actor::Message;
+    use actor::NodeId;
+    use actor::Path;
     use actor_simulation::SimNetwork;
     use actor_simulation::SimNode;
     use actor_simulation::Simulation;
@@ -855,7 +855,7 @@ mod remote_routing {
         let (sim, _node_a, node_b) = two_nodes(4);
         let result = sim.block_on(async move {
             // A well-formed id on node 1, but no such actor was ever spawned.
-            let ghost = actor_core::ActorId::new(NodeId::new(1), Path::new("/user/404"), 0);
+            let ghost = actor::ActorId::new(NodeId::new(1), Path::new("/user/404"), 0);
             node_b
                 .resolve::<Greeter>(ghost)
                 .ask(Greet { name: "x".into() })
@@ -869,7 +869,7 @@ mod remote_routing {
         let (sim, _node_a, node_b) = two_nodes(5);
         let result = sim.block_on(async move {
             // Node 99 never joined the network.
-            let nowhere = actor_core::ActorId::new(NodeId::new(99), Path::new("/user/0"), 0);
+            let nowhere = actor::ActorId::new(NodeId::new(99), Path::new("/user/0"), 0);
             node_b
                 .resolve::<Greeter>(nowhere)
                 .ask(Greet { name: "x".into() })

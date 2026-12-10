@@ -3,11 +3,11 @@
 
 use std::future::Future;
 
-use actor_core::ActorId;
-use actor_core::NodeId;
-use actor_core::Registration;
-use actor_core::ReplyResult;
-use actor_core::TerminationReason;
+use actor::ActorId;
+use actor::NodeId;
+use actor::Registration;
+use actor::ReplyResult;
+use actor::TerminationReason;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -221,8 +221,8 @@ impl RaftBeatReply {
 /// `Result` layout is written out twice: borrowing to encode, owning to decode.
 /// The two must keep the same variants in the same order.
 mod reply_bytes {
-    use actor_core::CallError;
-    use actor_core::ReplyResult;
+    use actor::CallError;
+    use actor::ReplyResult;
     use serde::Deserialize;
     use serde::Deserializer;
     use serde::Serialize;
@@ -263,7 +263,7 @@ mod reply_bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actor_core::CallError;
+    use actor::CallError;
     use actor_serialization::Codec;
 
     #[derive(Serialize, Deserialize)]
@@ -289,7 +289,7 @@ mod tests {
         }
     }
 
-    /// A registration is defined in `actor-core`, and these are the bytes it
+    /// A registration is defined in `actor`, and these are the bytes it
     /// takes in the frame at [`WIRE`] version 1. A change there that moves
     /// them is a new version.
     #[test]

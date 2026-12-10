@@ -14,15 +14,15 @@ use std::net::IpAddr;
 use std::net::ToSocketAddrs;
 use std::time::Duration;
 
-use actor_core::NodeId;
-use machine_core::AddKey;
-use machine_core::Cidr;
-use machine_core::EgressConfig;
-use machine_core::EgressPolicy;
-use machine_core::MachineError;
-use machine_core::Provision;
-use machine_core::RevokeKey;
-use machine_core::SetEgress;
+use actor::NodeId;
+use machine::AddKey;
+use machine::Cidr;
+use machine::EgressConfig;
+use machine::EgressPolicy;
+use machine::MachineError;
+use machine::Provision;
+use machine::RevokeKey;
+use machine::SetEgress;
 
 use crate::admin::AdminReply;
 use crate::admin::AdminRequest;

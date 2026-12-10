@@ -24,11 +24,11 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::time::Duration;
 
+use actor::NodeId;
 use actor_cluster::Frame;
 use actor_cluster::Transport;
 use actor_cluster::TransportError;
 use actor_cluster::WIRE;
-use actor_core::NodeId;
 use actor_serialization::Codec;
 use serde::Deserialize;
 use serde::Serialize;

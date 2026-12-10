@@ -8,8 +8,8 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use entity::Entity;
 use entity::EntityCtx;
 use entity::EntityHandler;

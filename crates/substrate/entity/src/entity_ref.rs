@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::CallError;
-use actor_core::Message;
-use actor_core::NodeId;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::CallError;
+use actor::Message;
+use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -412,7 +412,7 @@ impl<G: Entity> EntityRef<G> {
     async fn resolve(
         &self,
         use_cache: bool,
-        deadline: actor_core::Instant,
+        deadline: actor::Instant,
     ) -> Result<ActorRef<Host<G>>, EntityError> {
         if use_cache && let Some(host) = self.cache.as_ref().and_then(|cache| cache.get(&self.name))
         {
@@ -436,11 +436,11 @@ impl<G: Entity> EntityRef<G> {
         &self,
         target: &mut ActorRef<Gateway<G>>,
         make: impl Fn() -> M,
-        deadline: actor_core::Instant,
+        deadline: actor::Instant,
     ) -> Result<T, EntityError>
     where
         M: Message<Reply = Result<T, EntityError>>,
-        Gateway<G>: actor_core::Handler<M>,
+        Gateway<G>: actor::Handler<M>,
     {
         let mut hint = target.id().node();
         for _ in 0..RESOLVE_ATTEMPTS {
@@ -497,7 +497,7 @@ impl<G: Entity> EntityRef<G> {
     /// tell must never report.
     async fn on_host<T, F>(
         &self,
-        deadline: actor_core::Instant,
+        deadline: actor::Instant,
         guard_budget: bool,
         call: impl Fn(ActorRef<Host<G>>) -> F,
     ) -> Result<T, EntityError>

@@ -4,7 +4,7 @@
 //!
 //! Every `Serialize` type here is the HTTP API, so its fields and their names
 //! are a format. A [`Record`] is declared here and not borrowed from the
-//! agent, whose `agent_core::Record` is the journal's format: the conversion from
+//! agent, whose `agent::Record` is the journal's format: the conversion from
 //! one to the other names every field, so a change to the journal stops the
 //! build here and reaches a front end only as this module decides. The values
 //! a record carries are the agent's own, and the tests below pin their JSON.
@@ -13,20 +13,20 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-pub use agent_core::AgentId;
-pub use agent_core::Budget;
-pub use agent_core::CallId;
-pub use agent_core::Completion;
-pub use agent_core::KindId;
-pub use agent_core::Lineage;
-pub use agent_core::RunError;
-pub use agent_core::RunOutcome;
-pub use agent_core::Seq;
-pub use agent_core::Tier;
-pub use agent_core::ToolCall;
-pub use agent_core::ToolError;
-pub use agent_core::TurnId;
-pub use agent_core::Usage;
+pub use agent::AgentId;
+pub use agent::Budget;
+pub use agent::CallId;
+pub use agent::Completion;
+pub use agent::KindId;
+pub use agent::Lineage;
+pub use agent::RunError;
+pub use agent::RunOutcome;
+pub use agent::Seq;
+pub use agent::Tier;
+pub use agent::ToolCall;
+pub use agent::ToolError;
+pub use agent::TurnId;
+pub use agent::Usage;
 
 /// The routes (agent-gateway §7.1), as the router matches them.
 pub const PROMPT: &str = "/v1/{kind}/{agent}/prompt";
@@ -269,10 +269,10 @@ pub enum RecordBody {
 }
 
 // No arm takes `..`: a field the journal gains has to be placed here.
-impl From<agent_core::Record> for Record {
-    fn from(record: agent_core::Record) -> Record {
-        use agent_core::RecordBody as Journaled;
-        let agent_core::Record { at_nanos, body } = record;
+impl From<agent::Record> for Record {
+    fn from(record: agent::Record) -> Record {
+        use agent::RecordBody as Journaled;
+        let agent::Record { at_nanos, body } = record;
         let body = match body {
             Journaled::AgentCreated {
                 kind,
@@ -342,15 +342,15 @@ impl From<agent_core::Record> for Record {
 }
 
 /// A batch or a page of journaled records, as the edge serves it.
-pub(crate) fn served(records: Vec<(Seq, agent_core::Record)>) -> Vec<(Seq, Record)> {
-    let serve = |(seq, record): (Seq, agent_core::Record)| (seq, record.into());
+pub(crate) fn served(records: Vec<(Seq, agent::Record)>) -> Vec<(Seq, Record)> {
+    let serve = |(seq, record): (Seq, agent::Record)| (seq, record.into());
     records.into_iter().map(serve).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use agent_core::ModelError;
-    use agent_core::RecordBody as Journaled;
+    use agent::ModelError;
+    use agent::RecordBody as Journaled;
     use serde_json::json;
 
     use super::*;
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn every_record_kind_is_served_in_its_registered_shape() {
         for (body, json) in every_kind() {
-            let journaled = agent_core::Record { at_nanos: 9, body };
+            let journaled = agent::Record { at_nanos: 9, body };
             let served = Record::from(journaled);
             let expected = format!(r#"{{"at_nanos":9,"body":{json}}}"#);
             assert_eq!(serde_json::to_string(&served).unwrap(), expected);
@@ -586,7 +586,7 @@ mod tests {
             base: Seq::new(3),
             records: served(vec![(
                 Seq::new(4),
-                agent_core::Record {
+                agent::Record {
                     at_nanos: 7,
                     body: Journaled::WorkspaceReset,
                 },
@@ -612,7 +612,7 @@ mod tests {
     fn a_stream_event_reads_back_from_its_name_and_data() {
         let records = served(vec![(
             Seq::new(7),
-            agent_core::Record {
+            agent::Record {
                 at_nanos: 2,
                 body: Journaled::TurnStarted { turn: turn() },
             },

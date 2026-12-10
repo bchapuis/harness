@@ -11,19 +11,19 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::Codec;
+use actor::Event;
+use actor::EventSink;
+use actor::NodeId;
 use actor_cluster::MembershipMode;
-use actor_core::ActorSystem;
-use actor_core::Codec;
-use actor_core::Event;
-use actor_core::EventSink;
-use actor_core::NodeId;
 use actor_runtime::Encryption;
 use actor_runtime::JoinOptions;
 use actor_runtime::TcpCluster;
 use entity::EntityExt;
 use entity::EntityName;
-use machine_core::MACHINE_TYPE;
-use machine_core::relay::Relays;
+use machine::MACHINE_TYPE;
+use machine::relay::Relays;
 use machine_gateway::serve_connection;
 
 use crate::edge::Edge;

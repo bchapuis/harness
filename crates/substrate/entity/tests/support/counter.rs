@@ -4,9 +4,9 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use actor_core::Entropy;
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Entropy;
+use actor::Manifest;
+use actor::Message;
 use actor_simulation::Counter;
 use actor_simulation::CounterOp;
 use actor_simulation::CounterRet;

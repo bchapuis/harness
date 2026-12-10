@@ -12,11 +12,11 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::ActorId;
+use actor::CallError;
+use actor::Event;
+use actor::NodeId;
 use actor_cluster::DowningPolicy;
-use actor_core::ActorId;
-use actor_core::CallError;
-use actor_core::Event;
-use actor_core::NodeId;
 use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;

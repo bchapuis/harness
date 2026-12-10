@@ -5,18 +5,18 @@
 //! `.await` before the reply. The output gate is the reply itself, returned only
 //! after the commit (**E5**).
 
-use actor_core::Actor;
-use actor_core::ActorId;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::BoxError;
-use actor_core::CallError;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::Terminated;
+use actor::Actor;
+use actor::ActorId;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::BoxError;
+use actor::CallError;
+use actor::Ctx;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::Manifest;
+use actor::Message;
+use actor::Terminated;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde::Deserialize;
@@ -148,7 +148,7 @@ pub struct Host<G: Entity> {
     /// The node's directory for physical facets.
     facets_dir: std::path::PathBuf,
     /// The time of the last decision, not of a tick.
-    last_active: actor_core::Instant,
+    last_active: actor::Instant,
     /// Dropped with the host, which ends every subscription (§7.2).
     sinks: Vec<async_channel::Sender<Arc<RecordBatch>>>,
     alarm_epoch: u64,
@@ -179,7 +179,7 @@ impl<G: Entity> Host<G> {
             metrics: Arc::clone(capabilities.metrics()),
             facets_dir: capabilities.facets_dir(),
             config,
-            last_active: actor_core::Instant::ZERO,
+            last_active: actor::Instant::ZERO,
             sinks: Vec::new(),
             alarm_epoch: 0,
             alarm_index,
@@ -566,7 +566,7 @@ impl<G: Entity> Host<G> {
             return;
         };
         let epoch = self.alarm_epoch;
-        let at = actor_core::Instant::from_nanos(due_nanos);
+        let at = actor::Instant::from_nanos(due_nanos);
         let delay = at.duration_since(ctx.system().now());
         let me: ActorRef<Host<G>> = ctx.this();
         let sleep = ctx.system().sleep(delay);
@@ -664,7 +664,7 @@ impl<G: Entity> Handler<AlarmDue> for Host<G> {
         let now = ctx.system().now();
         match self.activation.facets.alarm_due() {
             // A failed commit steps down; the next activation re-arms.
-            Some(nanos) if actor_core::Instant::from_nanos(nanos) <= now => {
+            Some(nanos) if actor::Instant::from_nanos(nanos) <= now => {
                 let _ = self
                     .run_decision(ctx, (), |entity, state, ectx, ()| {
                         // Consume on fire, unless `on_alarm` re-arms.

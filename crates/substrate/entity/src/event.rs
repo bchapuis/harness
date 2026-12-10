@@ -1,7 +1,7 @@
 //! Entity and shard events (spec §9), emitted as application events on the
 //! actor event stream.
 
-use actor_core::NodeId;
+use actor::NodeId;
 
 use crate::entity::EntityName;
 use crate::journal::Seq;

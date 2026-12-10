@@ -2,7 +2,7 @@
 //! deployment chose (spec §3.4).
 //!
 //! Which types are built from network bytes is decided by the dispatch
-//! registry in `actor-core`, not here (spec §6).
+//! registry in `actor`, not here (spec §6).
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;

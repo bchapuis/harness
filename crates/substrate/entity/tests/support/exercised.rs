@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use actor_core::Event;
+use actor::Event;
 use actor_simulation::Invariant;
 use actor_simulation::NodeRestarted;
 use entity::EntityEvent;

@@ -9,9 +9,9 @@
 
 use std::time::Duration;
 
+use actor::NodeId;
 use actor_cluster::DowningPolicy;
 use actor_cluster::placement;
-use actor_core::NodeId;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimRegistry;
 use actor_simulation::Simulation;

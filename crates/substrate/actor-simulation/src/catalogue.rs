@@ -214,9 +214,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
         invariant: 20,
         spec: "§3.2",
         property: "Type-safety: an ask/tell of a message the actor has no Handler for does not compile",
-        verify: &[Verify::CompileFail(
-            "substrate/actor-core/tests/compile_fail",
-        )],
+        verify: &[Verify::CompileFail("substrate/actor/tests/compile_fail")],
     },
     CatalogueEntry {
         invariant: 21,

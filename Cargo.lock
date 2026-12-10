@@ -3,21 +3,7 @@
 version = 4
 
 [[package]]
-name = "actor-cluster"
-version = "0.1.0"
-dependencies = [
- "actor-core",
- "actor-serialization",
- "async-channel",
- "compat",
- "divan",
- "futures",
- "serde",
- "serde_bytes",
-]
-
-[[package]]
-name = "actor-core"
+name = "actor"
 version = "0.1.0"
 dependencies = [
  "actor-serialization",
@@ -28,11 +14,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "actor-cluster"
+version = "0.1.0"
+dependencies = [
+ "actor",
+ "actor-serialization",
+ "async-channel",
+ "compat",
+ "divan",
+ "futures",
+ "serde",
+ "serde_bytes",
+]
+
+[[package]]
 name = "actor-runtime"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-serialization",
  "async-channel",
  "compat",
@@ -63,8 +63,8 @@ dependencies = [
 name = "actor-simulation"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "async-channel",
  "futures",
  "rand 0.8.6",
@@ -126,23 +126,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-anthropic"
+name = "agent"
 version = "0.1.0"
 dependencies = [
- "actor-simulation",
- "agent-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "agent-core"
-version = "0.1.0"
-dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-simulation",
- "agent-core",
+ "agent",
  "entity",
  "futures",
  "serde",
@@ -152,13 +142,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-anthropic"
+version = "0.1.0"
+dependencies = [
+ "actor-simulation",
+ "agent",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agent-gateway"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-runtime",
- "agent-core",
+ "agent",
  "axum",
  "entity",
  "futures",
@@ -182,11 +182,11 @@ dependencies = [
 name = "agent-node"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-runtime",
+ "agent",
  "agent-anthropic",
- "agent-core",
  "agent-http",
  "agent-sandbox",
  "entity",
@@ -198,7 +198,7 @@ name = "agent-sandbox"
 version = "0.1.0"
 dependencies = [
  "actor-simulation",
- "agent-core",
+ "agent",
  "cap-std",
  "futures",
  "machine-host",
@@ -1177,8 +1177,8 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 name = "entity"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-runtime",
  "actor-serialization",
  "actor-simulation",
@@ -1914,11 +1914,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "machine-core"
+name = "machine"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-simulation",
  "cap-std",
  "compat",
@@ -1936,12 +1936,12 @@ dependencies = [
 name = "machine-gateway"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-runtime",
  "bytes",
  "entity",
- "machine-core",
+ "machine",
  "machine-host",
  "machine-proto",
  "russh",
@@ -1964,11 +1964,11 @@ dependencies = [
 name = "machine-node"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-runtime",
  "entity",
- "machine-core",
+ "machine",
  "machine-gateway",
  "machine-host",
  "serde",
@@ -4125,8 +4125,8 @@ dependencies = [
 name = "workflow"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-cluster",
- "actor-core",
  "actor-serialization",
  "actor-simulation",
  "entity",

@@ -1,7 +1,7 @@
 //! facets §3.2: a hook's context has no facet accessor, so a hook that would
 //! stage a write does not compile, even on an entity that declares the facet.
 
-use actor_core::BoxError;
+use actor::BoxError;
 use entity::Entity;
 use entity::HookCtx;
 use entity::NoEvent;

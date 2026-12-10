@@ -3,14 +3,14 @@
 //!
 //! Run with: `cargo run --example greeter -p actor-simulation`
 
-use actor_core::Actor;
-use actor_core::ActorSystem;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::LocalSystem;
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Actor;
+use actor::ActorSystem;
+use actor::Ctx;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::LocalSystem;
+use actor::Manifest;
+use actor::Message;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
 use serde::Deserialize;

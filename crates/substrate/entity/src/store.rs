@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
-use actor_core::NodeId;
+use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 

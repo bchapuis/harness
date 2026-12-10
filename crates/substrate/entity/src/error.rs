@@ -2,8 +2,8 @@
 //! command's reply, never here. The set is closed on purpose, so a caller handles
 //! every kind.
 
-use actor_core::CallError;
-use actor_core::NodeId;
+use actor::CallError;
+use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 

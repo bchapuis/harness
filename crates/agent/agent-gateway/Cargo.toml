@@ -9,11 +9,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-actor-core.workspace = true
+actor.workspace = true
 actor-cluster.workspace = true
 actor-runtime.workspace = true
 entity.workspace = true
-agent-core.workspace = true
+agent.workspace = true
 axum.workspace = true
 # `signal`: shutdown on SIGTERM and SIGINT, and the token reload on SIGHUP.
 tokio = { workspace = true, features = ["signal"] }

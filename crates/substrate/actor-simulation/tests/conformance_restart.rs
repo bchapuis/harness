@@ -14,13 +14,13 @@ mod support;
 
 use std::time::Duration;
 
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::CallError;
+use actor::NodeId;
 use actor_cluster::DowningPolicy;
 use actor_cluster::MemberStatus;
 use actor_cluster::Reachability;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::CallError;
-use actor_core::NodeId;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimRegistry;
 use actor_simulation::Simulation;

@@ -9,14 +9,14 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-actor-core.workspace = true
+actor.workspace = true
 actor-cluster.workspace = true
 actor-runtime.workspace = true
 entity.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 machine-host.workspace = true
-machine-core = { workspace = true, features = ["host"] }
+machine = { workspace = true, features = ["host"] }
 # A key's fingerprint, for the one-shot `key` subcommand.
 machine-gateway.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal"] }

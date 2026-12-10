@@ -16,8 +16,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use entity::Entity;
 use entity::EntityCtx;
 use entity::EntityHandler;
@@ -258,7 +258,7 @@ impl<S: EntitySystem> Entity for Pipeline<S> {
         r.accept::<ReadMemo>();
     }
 
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor_core::BoxError> {
+    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
         self.eph.lock().unwrap().guard.reset();
         self.schedule_drive(ctx);
         Ok(())

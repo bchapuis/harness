@@ -1,5 +1,5 @@
 //! The cluster runtime: [`ClusterSystem`], an
-//! [`ActorSystem`](actor_core::ActorSystem) across nodes, with its membership
+//! [`ActorSystem`](actor::ActorSystem) across nodes, with its membership
 //! modes, failure detector, consensus engine, and the utilities built on them.
 //! Specified by `docs/cluster-spec.md` and `docs/cluster-utilities-spec.md`.
 //!

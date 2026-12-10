@@ -5,18 +5,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::BoxFuture;
-use agent_core::CallId;
-use agent_core::Clock;
-use agent_core::Entropy;
-use agent_core::Entry;
-use agent_core::Model;
-use agent_core::ModelError;
-use agent_core::ModelRequest;
-use agent_core::ModelResponse;
-use agent_core::ToolCall;
-use agent_core::Usage;
-use agent_core::WORKSPACE_RESET_NOTICE;
+use agent::BoxFuture;
+use agent::CallId;
+use agent::Clock;
+use agent::Entropy;
+use agent::Entry;
+use agent::Model;
+use agent::ModelError;
+use agent::ModelRequest;
+use agent::ModelResponse;
+use agent::ToolCall;
+use agent::Usage;
+use agent::WORKSPACE_RESET_NOTICE;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -278,9 +278,9 @@ mod tests {
 
     use actor_simulation::SimEntropy;
     use actor_simulation::Simulation;
-    use agent_core::ModelParams;
-    use agent_core::ToolError;
-    use agent_core::ToolSpec;
+    use agent::ModelParams;
+    use agent::ToolError;
+    use agent::ToolSpec;
 
     use super::*;
 

@@ -1,7 +1,7 @@
 //! The external registry of registry-based membership (cluster §3.3, §5.4.2).
 
-use actor_core::BoxFuture;
-use actor_core::NodeId;
+use actor::BoxFuture;
+use actor::NodeId;
 
 /// A registered member's desired state. Absence from the registry means down.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

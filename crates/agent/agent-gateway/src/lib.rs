@@ -19,20 +19,20 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use actor_core::CallError;
-use agent_core::AgentId;
-use agent_core::AgentRef;
-use agent_core::AgentSystem;
-use agent_core::EntityError;
-use agent_core::Followed;
-use agent_core::KindId;
-use agent_core::PromptError;
-use agent_core::RunOutcome;
-use agent_core::Seq;
-use agent_core::SubmitReject;
-use agent_core::Turn;
-use agent_core::TurnFollower;
-use agent_core::TurnId;
+use actor::CallError;
+use agent::AgentId;
+use agent::AgentRef;
+use agent::AgentSystem;
+use agent::EntityError;
+use agent::Followed;
+use agent::KindId;
+use agent::PromptError;
+use agent::RunOutcome;
+use agent::Seq;
+use agent::SubmitReject;
+use agent::Turn;
+use agent::TurnFollower;
+use agent::TurnId;
 use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -507,7 +507,7 @@ mod tests {
             call(CallError::Unreachable),
             call(CallError::MailboxFull),
             EntityError::Unavailable("no quorum".into()),
-            EntityError::NotLeader(actor_core::NodeId::new(2)),
+            EntityError::NotLeader(actor::NodeId::new(2)),
         ] {
             assert_eq!(row(transient), (503, "unavailable"));
         }

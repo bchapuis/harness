@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use actor_core::LocalSystemBuilder;
-use actor_core::Message;
-use actor_core::Spawner;
+use actor::LocalSystemBuilder;
+use actor::Message;
+use actor::Spawner;
 use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;

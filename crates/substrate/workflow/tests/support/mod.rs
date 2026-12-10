@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use actor_core::Event;
-use actor_core::EventSink;
-use actor_core::LocalSystemBuilder;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::NodeId;
+use actor::Event;
+use actor::EventSink;
+use actor::LocalSystemBuilder;
+use actor::Manifest;
+use actor::Message;
+use actor::NodeId;
 use actor_simulation::Checker;
 use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
@@ -192,7 +192,7 @@ impl<S: EntitySystem> Entity for Fanout<S> {
         r.accept::<Status>();
     }
 
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor_core::BoxError> {
+    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
         self.engine.on_activate(ctx);
         Ok(())
     }

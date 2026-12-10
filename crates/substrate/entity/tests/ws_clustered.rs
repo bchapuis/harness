@@ -10,12 +10,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::BoxError;
+use actor::Manifest;
+use actor::Message;
+use actor::NodeId;
 use actor_cluster::DowningPolicy;
-use actor_core::ActorSystem;
-use actor_core::BoxError;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::NodeId;
 use actor_serialization::Codec;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;

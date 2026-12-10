@@ -6,11 +6,11 @@
 //! latency optimization and the journal is the truth (E16), so it backfills by
 //! `load` and re-checks the journal whenever the stream goes quiet.
 
-use actor_core::ActorSystem;
+use actor::ActorSystem;
 use std::time::Duration;
 
-use actor_core::Manifest;
-use actor_core::Message;
+use actor::Manifest;
+use actor::Message;
 use actor_simulation::SimNode;
 use entity::Entity;
 use entity::EntityCtx;

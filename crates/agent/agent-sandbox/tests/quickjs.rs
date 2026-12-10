@@ -6,11 +6,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::AgentId;
-use agent_core::Sandbox;
-use agent_core::SandboxProfile;
-use agent_core::SandboxProvider;
-use agent_core::Tier;
+use agent::AgentId;
+use agent::Sandbox;
+use agent::SandboxProfile;
+use agent::SandboxProvider;
+use agent::Tier;
 use agent_sandbox::TieredSandboxes;
 use futures::executor::block_on;
 use serde_json::Value;

@@ -13,13 +13,13 @@ use std::net::ToSocketAddrs;
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::Clock;
+use actor::EventSink;
+use actor::NodeId;
 use actor_cluster::ClusterConfig;
 use actor_cluster::ClusterSystem;
 use actor_cluster::MembershipMode;
-use actor_core::ActorSystem;
-use actor_core::Clock;
-use actor_core::EventSink;
-use actor_core::NodeId;
 use actor_serialization::Codec;
 use tokio::net::TcpListener;
 
@@ -237,7 +237,7 @@ pub async fn depart(system: &TcpCluster, handoff: impl Future<Output = usize>) {
 
 #[cfg(test)]
 mod tests {
-    use actor_core::NodeId;
+    use actor::NodeId;
 
     use super::node_addr;
 

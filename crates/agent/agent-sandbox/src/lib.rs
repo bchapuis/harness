@@ -30,15 +30,15 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::AgentId;
-use agent_core::BoxFuture;
-use agent_core::Sandbox;
-use agent_core::SandboxError;
-use agent_core::SandboxProfile;
-use agent_core::SandboxProvider;
-use agent_core::Tier;
-use agent_core::ToolDecl;
-use agent_core::ToolError;
+use agent::AgentId;
+use agent::BoxFuture;
+use agent::Sandbox;
+use agent::SandboxError;
+use agent::SandboxProfile;
+use agent::SandboxProvider;
+use agent::Tier;
+use agent::ToolDecl;
+use agent::ToolError;
 use cap_std::fs::Dir;
 use serde_json::Value;
 

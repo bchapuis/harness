@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use actor_core::Actor;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::CallError;
-use actor_core::Handler;
-use actor_core::Key;
-use actor_core::Message;
+use actor::Actor;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::CallError;
+use actor::Handler;
+use actor::Key;
+use actor::Message;
 
 use crate::placement;
 

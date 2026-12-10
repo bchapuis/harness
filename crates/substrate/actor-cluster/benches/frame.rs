@@ -5,11 +5,11 @@
 //! the byte-identity tests cannot see. The sizes span three orders of magnitude
 //! because a per-element loop costs nothing at 1 KiB and everything at 1 MiB.
 
+use actor::ActorId;
+use actor::NodeId;
+use actor::Path;
 use actor_cluster::CallId;
 use actor_cluster::Frame;
-use actor_core::ActorId;
-use actor_core::NodeId;
-use actor_core::Path;
 use actor_serialization::Codec;
 use divan::Bencher;
 use divan::black_box;

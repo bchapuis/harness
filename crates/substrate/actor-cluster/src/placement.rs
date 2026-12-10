@@ -4,8 +4,8 @@
 
 use std::cmp::Reverse;
 
-use actor_core::ActorId;
-use actor_core::NodeId;
+use actor::ActorId;
+use actor::NodeId;
 
 /// The owner of `key` among `nodes`: the heaviest, ties to the lower id.
 pub fn owner(nodes: &[NodeId], key: &[u8]) -> Option<NodeId> {

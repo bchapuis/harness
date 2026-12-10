@@ -16,12 +16,12 @@ mod support;
 
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::BoxFuture;
+use actor::Clock;
+use actor::Key;
 use actor_cluster::DowningPolicy;
 use actor_cluster::SwimConfig;
-use actor_core::ActorSystem;
-use actor_core::BoxFuture;
-use actor_core::Clock;
-use actor_core::Key;
 use actor_simulation::ClusterCtx;
 use actor_simulation::ClusterModeSpec;
 use actor_simulation::ClusterWorkload;
@@ -53,7 +53,7 @@ struct RemoteRegisterWorkload {
 }
 
 #[derive(Clone)]
-struct RemoteReg(actor_core::ActorRef<RegisterActorIn<SimNode>>);
+struct RemoteReg(actor::ActorRef<RegisterActorIn<SimNode>>);
 
 impl RegisterRef for RemoteReg {
     fn read(&self) -> BoxFuture<'static, Result<i64, ()>> {

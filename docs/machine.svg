@@ -22,7 +22,7 @@
 <text x="162.0" y="621.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">WAL-SPEC</text>
 <rect x="210.0" y="462.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="472.0" width="160.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="300.0" y="496.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR-CORE</text>
+<text x="300.0" y="496.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR</text>
 <circle cx="231.4" cy="512.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="305.5" y="515.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Actor, Handler, Message</text>
 <circle cx="274.2" cy="525.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
@@ -62,7 +62,7 @@
 <text x="878.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">MACHINE-HOST-SPEC</text>
 <rect x="210.0" y="218.0" width="620.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="228.0" width="600.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="520.0" y="252.0" font-size="14" fill="#4a43e0" text-anchor="middle">MACHINE-CORE</text>
+<text x="520.0" y="252.0" font-size="14" fill="#4a43e0" text-anchor="middle">MACHINE</text>
 <circle cx="408.7" cy="268.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="525.5" y="271.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MachineRuntimeProvider, MachineRuntime</text>
 <circle cx="502.8" cy="281.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>

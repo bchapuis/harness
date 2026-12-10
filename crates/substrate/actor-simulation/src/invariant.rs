@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use actor_core::ActorId;
-use actor_core::Event;
-use actor_core::EventSink;
-use actor_core::Message;
-use actor_core::NodeId;
-use actor_core::Terminated;
+use actor::ActorId;
+use actor::Event;
+use actor::EventSink;
+use actor::Message;
+use actor::NodeId;
+use actor::Terminated;
 
 use crate::CheckerCoverage;
 use crate::NodeRestarted;
@@ -375,8 +375,8 @@ impl Invariant for SingletonAtMostOnePerNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actor_core::Manifest;
-    use actor_core::Path;
+    use actor::Manifest;
+    use actor::Path;
 
     fn id(node: u64, n: u64) -> ActorId {
         ActorId::new(NodeId::new(node), Path::new(format!("/user/{n}")), 0)

@@ -12,23 +12,23 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use actor_core::Actor;
-use actor_core::ActorId;
-use actor_core::ActorSystem;
-use actor_core::Backoff;
-use actor_core::BoxError;
-use actor_core::CallError;
-use actor_core::Clock;
-use actor_core::Ctx;
-use actor_core::Event;
-use actor_core::Fault;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::Instant;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::SupervisionDecision;
-use actor_core::SupervisionDirective;
+use actor::Actor;
+use actor::ActorId;
+use actor::ActorSystem;
+use actor::Backoff;
+use actor::BoxError;
+use actor::CallError;
+use actor::Clock;
+use actor::Ctx;
+use actor::Event;
+use actor::Fault;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::Instant;
+use actor::Manifest;
+use actor::Message;
+use actor::SupervisionDecision;
+use actor::SupervisionDirective;
 use actor_simulation::SimClock;
 use actor_simulation::SimSystem;
 use serde::Deserialize;
@@ -450,19 +450,19 @@ mod restart_and_resume {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use actor_core::Actor;
-    use actor_core::ActorRef;
-    use actor_core::ActorSystem;
-    use actor_core::Backoff;
-    use actor_core::BoxError;
-    use actor_core::CallError;
-    use actor_core::Ctx;
-    use actor_core::Fault;
-    use actor_core::Handler;
-    use actor_core::LocalSystem;
-    use actor_core::Manifest;
-    use actor_core::Message;
-    use actor_core::SupervisionDirective;
+    use actor::Actor;
+    use actor::ActorRef;
+    use actor::ActorSystem;
+    use actor::Backoff;
+    use actor::BoxError;
+    use actor::CallError;
+    use actor::Ctx;
+    use actor::Fault;
+    use actor::Handler;
+    use actor::LocalSystem;
+    use actor::Manifest;
+    use actor::Message;
+    use actor::SupervisionDirective;
     use actor_simulation::SimClock;
     use actor_simulation::SimEntropy;
     use actor_simulation::SimSpawner;
@@ -795,18 +795,18 @@ mod escalation {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use actor_core::Actor;
-    use actor_core::ActorId;
-    use actor_core::ActorSystem;
-    use actor_core::Backoff;
-    use actor_core::Clock;
-    use actor_core::Ctx;
-    use actor_core::Fault;
-    use actor_core::Handler;
-    use actor_core::LocalSystem;
-    use actor_core::Manifest;
-    use actor_core::Message;
-    use actor_core::SupervisionDirective;
+    use actor::Actor;
+    use actor::ActorId;
+    use actor::ActorSystem;
+    use actor::Backoff;
+    use actor::Clock;
+    use actor::Ctx;
+    use actor::Fault;
+    use actor::Handler;
+    use actor::LocalSystem;
+    use actor::Manifest;
+    use actor::Message;
+    use actor::SupervisionDirective;
     use actor_simulation::SimClock;
     use actor_simulation::SimEntropy;
     use actor_simulation::SimSpawner;
@@ -891,7 +891,7 @@ mod escalation {
             parent.ask(Ping).await
         });
         // The parent stopped because the child escalated, so it dead-letters.
-        assert_eq!(result, Err(actor_core::CallError::DeadLetter));
+        assert_eq!(result, Err(actor::CallError::DeadLetter));
     }
 
     // --- A parent that restarts when a child escalates ---------------------------
@@ -901,7 +901,7 @@ mod escalation {
     }
     impl Actor for RestartParent {
         type System = Sys;
-        async fn started(&mut self, _ctx: &Ctx<Self>) -> Result<(), actor_core::BoxError> {
+        async fn started(&mut self, _ctx: &Ctx<Self>) -> Result<(), actor::BoxError> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -1000,7 +1000,7 @@ mod escalation {
             // child → parent escalates → grandparent stops.
             grandparent.ask(Ping).await
         });
-        assert_eq!(result, Err(actor_core::CallError::DeadLetter));
+        assert_eq!(result, Err(actor::CallError::DeadLetter));
     }
 }
 
@@ -1012,17 +1012,17 @@ mod escalation {
 mod local_containment {
     use std::sync::Arc;
 
-    use actor_core::Actor;
-    use actor_core::ActorSystem;
-    use actor_core::CallError;
-    use actor_core::Ctx;
-    use actor_core::Event;
-    use actor_core::Handler;
-    use actor_core::HandlerRegistry;
-    use actor_core::LocalSystem;
-    use actor_core::LocalSystemBuilder;
-    use actor_core::Manifest;
-    use actor_core::Message;
+    use actor::Actor;
+    use actor::ActorSystem;
+    use actor::CallError;
+    use actor::Ctx;
+    use actor::Event;
+    use actor::Handler;
+    use actor::HandlerRegistry;
+    use actor::LocalSystem;
+    use actor::LocalSystemBuilder;
+    use actor::Manifest;
+    use actor::Message;
     use actor_simulation::Recorder;
     use actor_simulation::SimClock;
     use actor_simulation::SimEntropy;

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use actor_core::NodeId;
+use actor::NodeId;
 use actor_serialization::Codec;
 use actor_simulation::Simulation;
 use entity::Entities;

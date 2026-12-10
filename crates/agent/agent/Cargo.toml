@@ -1,0 +1,32 @@
+[package]
+name = "agent"
+description = "The agent runtime: agents as journaled entities that drive themselves as workflows, with a model seam and a sandbox seam (agent spec)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+actor-simulation = { workspace = true, optional = true }
+entity.workspace = true
+workflow.workspace = true
+actor.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+spec.workspace = true
+# Its own `testing` module, for the swarm suites.
+agent = { path = ".", features = ["testing"] }
+actor-simulation.workspace = true
+actor-cluster.workspace = true
+
+[features]
+# The stream checkers of `agent::testing`: test support.
+testing = ["dep:actor-simulation"]
+
+[lints]
+workspace = true

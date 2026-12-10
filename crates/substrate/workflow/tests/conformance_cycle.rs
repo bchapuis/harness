@@ -78,7 +78,7 @@ fn every_launch_follows_the_commit_that_admitted_its_own_key() {
 
     let events = recorder.events();
     let commit_after = |from: usize| {
-        let committed = |e: &actor_core::Event| {
+        let committed = |e: &actor::Event| {
             matches!(
                 e.as_app::<EntityEvent>(),
                 Some(EntityEvent::Committed { .. })

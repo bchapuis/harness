@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
-use actor_core::ActorId;
-use actor_core::BoxError;
-use actor_core::HandlerRegistry;
-use actor_core::Message;
-use actor_core::TerminationReason;
+use actor::ActorId;
+use actor::BoxError;
+use actor::HandlerRegistry;
+use actor::Message;
+use actor::TerminationReason;
 use actor_serialization::SerializationRequirement;
 use serde::Deserialize;
 use serde::Serialize;

@@ -5,11 +5,11 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use std::time::SystemTime;
 
-use actor_core::BoxFuture;
-use actor_core::Clock;
-use actor_core::Entropy;
-use actor_core::Instant;
-use actor_core::Spawner;
+use actor::BoxFuture;
+use actor::Clock;
+use actor::Entropy;
+use actor::Instant;
+use actor::Spawner;
 use tokio::runtime::Handle;
 
 /// The wall-clock time when this process first read the clock, in nanoseconds

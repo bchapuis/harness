@@ -201,7 +201,7 @@ pub const DOCUMENTS: &[Document] = &[
 /// `§N` in its comments is tried against, in order. `tests/citations.rs` holds
 /// this table equal to `crates/` less [`UNSCANNED_CRATES`].
 pub const CRATES: &[(&str, &[&str])] = &[
-    ("actor-core", &["actor"]),
+    ("actor", &["actor"]),
     ("actor-serialization", &["actor"]),
     ("actor-cluster", &["actor"]),
     ("actor-runtime", &["actor"]),
@@ -210,14 +210,14 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("compat", &["compatibility"]),
     ("entity", &["entity"]),
     ("workflow", &["workflow"]),
-    ("agent-core", &["agent"]),
+    ("agent", &["agent"]),
     ("agent-anthropic", &["agent"]),
     ("agent-http", &["agent"]),
     ("agent-gateway", &["agent"]),
     ("agent-node", &["agent"]),
     ("agent-tui", &["agent"]),
     ("agent-sandbox", &["sandbox", "agent"]),
-    ("machine-core", &["machine"]),
+    ("machine", &["machine"]),
     ("machine-host", &["machine-host"]),
     ("machine-proto", &["machine-host"]),
     ("machine-gateway", &["machine-gateway"]),

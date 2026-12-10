@@ -4,21 +4,21 @@
 
 use std::time::Duration;
 
+use actor::Actor;
+use actor::ActorRef;
+use actor::ActorSystem;
+use actor::BoxError;
+use actor::BoxFuture;
+use actor::Clock;
+use actor::Ctx;
+use actor::Handler;
+use actor::HandlerRegistry;
+use actor::Key;
+use actor::Manifest;
+use actor::Message;
+use actor::Terminated;
 use actor_cluster::DowningPolicy;
 use actor_cluster::SwimConfig;
-use actor_core::Actor;
-use actor_core::ActorRef;
-use actor_core::ActorSystem;
-use actor_core::BoxError;
-use actor_core::BoxFuture;
-use actor_core::Clock;
-use actor_core::Ctx;
-use actor_core::Handler;
-use actor_core::HandlerRegistry;
-use actor_core::Key;
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::Terminated;
 use actor_simulation::ClusterCtx;
 use actor_simulation::ClusterModeSpec;
 use actor_simulation::ClusterWorkload;
@@ -230,12 +230,12 @@ struct Flaky;
 impl Actor for Flaky {
     type System = SimSystem;
 
-    fn supervise(_fault: actor_core::Fault) -> actor_core::SupervisionDirective {
+    fn supervise(_fault: actor::Fault) -> actor::SupervisionDirective {
         // A generous window so injected faults restart rather than escalate.
-        actor_core::SupervisionDirective::Restart {
+        actor::SupervisionDirective::Restart {
             max: 1000,
             within: Duration::from_secs(3600),
-            backoff: actor_core::Backoff::None,
+            backoff: actor::Backoff::None,
         }
     }
 }
@@ -646,7 +646,7 @@ fn watch_under_chaos_never_double_delivers_a_terminated() {
             let events = record_cluster_seed(&workload, seed);
             let mut delivered: BTreeMap<(String, String), usize> = BTreeMap::new();
             for event in &events {
-                if let actor_core::Event::TerminatedDelivered {
+                if let actor::Event::TerminatedDelivered {
                     target, watcher, ..
                 } = event
                 {
@@ -777,7 +777,7 @@ const SINGLETON: &str = "swarm-highlander";
 /// at zero and fails.
 #[derive(Default)]
 struct SingletonConverged {
-    open: Vec<actor_core::ActorId>,
+    open: Vec<actor::ActorId>,
     ever_started: bool,
 }
 
@@ -786,14 +786,13 @@ impl actor_simulation::Invariant for SingletonConverged {
         "singleton-converged-exactly-one"
     }
 
-    fn observe(&mut self, event: &actor_core::Event) -> Result<(), String> {
+    fn observe(&mut self, event: &actor::Event) -> Result<(), String> {
         match event {
-            actor_core::Event::SingletonStarted { actor, .. } => {
+            actor::Event::SingletonStarted { actor, .. } => {
                 self.ever_started = true;
                 self.open.push(actor.clone());
             }
-            actor_core::Event::SingletonStopped { actor, .. }
-            | actor_core::Event::ResignId { id: actor } => {
+            actor::Event::SingletonStopped { actor, .. } | actor::Event::ResignId { id: actor } => {
                 self.open.retain(|a| a != actor);
             }
             _ => {}

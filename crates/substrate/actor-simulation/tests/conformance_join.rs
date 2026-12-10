@@ -7,9 +7,9 @@ mod support;
 
 use std::time::Duration;
 
+use actor::NodeId;
 use actor_cluster::MemberStatus;
 use actor_cluster::SwimConfig;
-use actor_core::NodeId;
 use support::drive;
 
 /// A brisk SWIM config so gossip and coordinator transitions converge quickly in

@@ -14,12 +14,12 @@ use std::sync::MutexGuard;
 use std::sync::Weak;
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::BoxFuture;
+use actor::NodeId;
 use actor_cluster::Committed;
 use actor_cluster::GroupId;
 use actor_cluster::RaftConsensus;
-use actor_core::ActorSystem;
-use actor_core::BoxFuture;
-use actor_core::NodeId;
 use async_channel::Receiver;
 use serde::Deserialize;
 use serde::Serialize;

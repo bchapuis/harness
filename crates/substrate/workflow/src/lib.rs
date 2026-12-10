@@ -21,9 +21,9 @@ pub mod testing;
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use actor_core::Manifest;
-use actor_core::Message;
-use actor_core::NodeId;
+use actor::Manifest;
+use actor::Message;
+use actor::NodeId;
 use actor_serialization::SerializationRequirement;
 use entity::Entity;
 use entity::EntityCtx;

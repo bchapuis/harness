@@ -3,8 +3,8 @@
 
 use std::fmt::Debug;
 
-use actor_core::CallError;
-use actor_core::NodeId;
+use actor::CallError;
+use actor::NodeId;
 use entity::EntityError;
 use entity::EntityName;
 use entity::Seq;
