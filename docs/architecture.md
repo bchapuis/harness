@@ -17,6 +17,12 @@ Agent     gateway > agent > workflow > entity > actor > wal
 Machine   gateway > machine > entity > actor > wal
 ```
 
+The two figures draw each product's build ladder from the tables of this page, one band per layer, with the layer's crates and its contract. A figure shows only the spine: it leaves out a crate the product reaches only through an optional dependency, a crate that implements a plug point another crate owns, a crate that owns no seam, and a crate that depends on no workspace crate. The spec gate holds each figure to the tables ([README](README.md), Testing).
+
+![Figure 1, the Agent product's build ladder: one band per layer from the write-ahead log at the bottom to the gateway at the top, each with the crates drawn in it, its number, its name, and its spec.](agent.svg)
+
+![Figure 2, the Machine product's build ladder: one band per layer from the write-ahead log at the bottom to the gateway at the top, each with the crates drawn in it, its number, its name, and its spec.](machine.svg)
+
 The **execution ladder** says what one tool call of an agent needs to run. A session climbs only as far as a call requires, and a machine is its last rung. The rungs are the sandbox's four tiers ([sandbox](sandbox-spec.md) §4.1):
 
 | Rung | The call runs in | A machine |
