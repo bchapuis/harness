@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use actor_simulation::Verify;
 use actor_simulation::default_invariants;
-use agent::testing::checker_coverage;
+use agent_core::testing::checker_coverage;
 use spec::catalogue;
 
 use support::A_CATALOGUE;

@@ -31,40 +31,40 @@ use actor_simulation::Simulation;
 use actor_simulation::Verify;
 use actor_simulation::Workload;
 use actor_simulation::run_seed;
-use agent::Budget;
-use agent::CallId;
-use agent::DELEGATE;
-use agent::EntityConfig;
-use agent::Entry;
-use agent::Harness;
-use agent::HarnessConfig;
-use agent::Kind;
-use agent::KindId;
-use agent::Kinds;
-use agent::Model;
-use agent::ModelError;
-use agent::ModelRequest;
-use agent::ModelResponse;
-use agent::RecordBody;
-use agent::RunOutcome;
-use agent::Sandbox;
-use agent::SandboxError;
-use agent::SandboxProfile;
-use agent::SandboxProvider;
-use agent::Seq;
-use agent::SessionId;
-use agent::SessionRef;
-use agent::Tier;
-use agent::ToolCall;
-use agent::ToolError;
-use agent::Turn;
-use agent::TurnId;
-use agent::Usage;
+use agent_core::Budget;
+use agent_core::CallId;
+use agent_core::DELEGATE;
+use agent_core::EntityConfig;
+use agent_core::Entry;
+use agent_core::Harness;
+use agent_core::HarnessConfig;
+use agent_core::Kind;
+use agent_core::KindId;
+use agent_core::Kinds;
+use agent_core::Model;
+use agent_core::ModelError;
+use agent_core::ModelRequest;
+use agent_core::ModelResponse;
+use agent_core::RecordBody;
+use agent_core::RunOutcome;
+use agent_core::Sandbox;
+use agent_core::SandboxError;
+use agent_core::SandboxProfile;
+use agent_core::SandboxProvider;
+use agent_core::Seq;
+use agent_core::SessionId;
+use agent_core::SessionRef;
+use agent_core::Tier;
+use agent_core::ToolCall;
+use agent_core::ToolError;
+use agent_core::Turn;
+use agent_core::TurnId;
+use agent_core::Usage;
 use entity::EntitySystem;
 use serde_json::Value;
 use serde_json::json;
 
-pub use agent::testing::agent_invariants;
+pub use agent_core::testing::agent_invariants;
 
 // -- running ------------------------------------------------------------------
 
@@ -479,10 +479,10 @@ impl Sandbox for ScriptedSandboxes {
 /// A session's journal, read through the client view's tail. Its sequence
 /// numbers are journal slots (§3.4), so they ascend.
 pub async fn journal<S: EntitySystem>(session: &SessionRef<S>) -> Vec<RecordBody> {
-    let page = session.tail(Seq::ZERO, agent::TAIL_PAGE).await;
+    let page = session.tail(Seq::ZERO, agent_core::TAIL_PAGE).await;
     let events = page.expect("tail").events;
     assert!(
-        events.len() < agent::TAIL_PAGE as usize,
+        events.len() < agent_core::TAIL_PAGE as usize,
         "one page holds it"
     );
     assert!(events.windows(2).all(|w| w[0].0 < w[1].0));
@@ -568,7 +568,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         spec: "agent §4.1, §4.4",
         property: "Deterministic fold and resume: state is a pure fold of the journal; a session resumed from any committed prefix behaves identically to one that never stopped, given the same subsequent outcomes",
         verify: &[Verify::SimTest(
-            "agent/tests/conformance_resume.rs, agent/tests/agent_swarm.rs",
+            "agent-core/tests/conformance_resume.rs, agent-core/tests/agent_swarm.rs",
         )],
     },
     CatalogueEntry {
@@ -577,7 +577,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and a caller re-contacts the session, no run remains pending past its budget's bound",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/tests/conformance_run.rs, agent/tests/cluster.rs"),
+            Verify::SimTest("agent-core/tests/conformance_run.rs, agent-core/tests/cluster.rs"),
         ],
     },
     CatalogueEntry {
@@ -586,7 +586,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Budget bound: no model call after exhaustion; output spend never exceeds the remainder at call time; own spend plus carve-outs exceeds the budget by at most one model call's input at every tree level",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/tests/conformance_budget.rs"),
+            Verify::SimTest("agent-core/tests/conformance_budget.rs"),
         ],
     },
     CatalogueEntry {
@@ -595,7 +595,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Cancellation: after a cancel is journaled, the run and (once faults cease) every descendant run end Cancelled in bounded logical time, issuing no further model calls",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/tests/conformance_cancel.rs, agent/tests/cluster.rs"),
+            Verify::SimTest("agent-core/tests/conformance_cancel.rs, agent-core/tests/cluster.rs"),
         ],
     },
     CatalogueEntry {
@@ -604,7 +604,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Single autonomous activation: per-node activations never overlap; a converged healed cluster runs at most one activation per session; an addressed session activates within bounded logical time of contact",
         verify: &[
             Verify::Checker("agent-event-grammar"),
-            Verify::SimTest("agent/tests/cluster.rs"),
+            Verify::SimTest("agent-core/tests/cluster.rs"),
         ],
     },
     CatalogueEntry {
@@ -613,7 +613,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Idempotent submission: a re-submitted TurnId never starts a second run; it returns the recorded outcome or attaches to the live run",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/tests/conformance_run.rs, agent/tests/cluster.rs"),
+            Verify::SimTest("agent-core/tests/conformance_run.rs, agent-core/tests/cluster.rs"),
         ],
     },
     CatalogueEntry {
@@ -622,7 +622,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Effect containment: at most one live sandbox per activation, released on deactivation; sandboxed calls execute in their activation's sandbox; loss surfaces in the journal, never as silent corruption",
         verify: &[
             Verify::Checker("agent-event-grammar"),
-            Verify::SimTest("agent/tests/conformance_sandbox.rs"),
+            Verify::SimTest("agent-core/tests/conformance_sandbox.rs"),
         ],
     },
 ];

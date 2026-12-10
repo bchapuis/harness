@@ -16,7 +16,7 @@ use actor_core::NodeId;
 use actor_runtime::Encryption;
 use actor_runtime::JoinOptions;
 use actor_runtime::TcpCluster;
-use agent::KindId;
+use agent_core::KindId;
 use agent_gateway::Limits;
 use agent_gateway::auth::InsecureTokens;
 use agent_gateway::auth::StaticTokens;

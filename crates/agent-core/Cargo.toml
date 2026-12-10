@@ -1,5 +1,5 @@
 [package]
-name = "agent"
+name = "agent-core"
 description = "The agent runtime: compound AI sessions as journaled actors on the cluster"
 version.workspace = true
 edition.workspace = true
@@ -20,7 +20,7 @@ futures.workspace = true
 [dev-dependencies]
 spec.workspace = true
 # Its own `testing` module, for the swarm suites.
-agent = { path = ".", features = ["testing"] }
+agent-core = { path = ".", features = ["testing"] }
 actor-simulation.workspace = true
 actor-cluster.workspace = true
 

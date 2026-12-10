@@ -126,13 +126,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent"
+name = "agent-anthropic"
+version = "0.1.0"
+dependencies = [
+ "actor-simulation",
+ "agent-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-core"
 version = "0.1.0"
 dependencies = [
  "actor-cluster",
  "actor-core",
  "actor-simulation",
- "agent",
+ "agent-core",
  "entity",
  "futures",
  "serde",
@@ -142,23 +152,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-anthropic"
-version = "0.1.0"
-dependencies = [
- "actor-simulation",
- "agent",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "agent-gateway"
 version = "0.1.0"
 dependencies = [
  "actor-cluster",
  "actor-core",
  "actor-runtime",
- "agent",
+ "agent-core",
  "axum",
  "entity",
  "futures",
@@ -185,8 +185,8 @@ dependencies = [
  "actor-cluster",
  "actor-core",
  "actor-runtime",
- "agent",
  "agent-anthropic",
+ "agent-core",
  "agent-http",
  "agent-sandbox",
  "entity",
@@ -198,7 +198,7 @@ name = "agent-sandbox"
 version = "0.1.0"
 dependencies = [
  "actor-simulation",
- "agent",
+ "agent-core",
  "cap-std",
  "futures",
  "machine-host",

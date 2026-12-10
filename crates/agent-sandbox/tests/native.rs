@@ -14,12 +14,12 @@ use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use agent::Sandbox;
-use agent::SandboxProfile;
-use agent::SandboxProvider;
-use agent::SessionId;
-use agent::Tier;
-use agent::ToolError;
+use agent_core::Sandbox;
+use agent_core::SandboxProfile;
+use agent_core::SandboxProvider;
+use agent_core::SessionId;
+use agent_core::Tier;
+use agent_core::ToolError;
 use agent_sandbox::TieredSandboxes;
 use serde_json::Value;
 use serde_json::json;

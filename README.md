@@ -52,7 +52,7 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   SWIM failure detection, rendezvous placement, a mutual-TLS-capable TCP
   transport. Seeded deterministic simulation tests all of it, FoundationDB-style:
   one seed reproduces an entire multi-node run, partitions and all.
-- An **agent runtime** on top (`crates/agent`): each session is an actor
+- An **agent runtime** on top (`crates/agent-core`): each session is an actor
   whose only state is a fenced, append-only journal. Model and sandbox are the
   two injected seams (`crates/agent-anthropic` is the Anthropic model); the
   journal is the entity's.

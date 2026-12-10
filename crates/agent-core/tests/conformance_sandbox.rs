@@ -8,16 +8,16 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use actor_core::ActorSystem;
-use agent::Kind;
-use agent::KindId;
-use agent::Kinds;
-use agent::OnOrphan;
-use agent::RecordBody;
-use agent::SandboxProfile;
-use agent::SessionId;
-use agent::Tier;
-use agent::ToolDecl;
-use agent::ToolError;
+use agent_core::Kind;
+use agent_core::KindId;
+use agent_core::Kinds;
+use agent_core::OnOrphan;
+use agent_core::RecordBody;
+use agent_core::SandboxProfile;
+use agent_core::SessionId;
+use agent_core::Tier;
+use agent_core::ToolDecl;
+use agent_core::ToolError;
 use serde_json::json;
 
 use support::*;
@@ -150,7 +150,7 @@ fn tiered() -> Kind {
 fn run_tiered(
     seed: u64,
     sandboxes: ScriptedSandboxes,
-    responses: Vec<agent::ModelResponse>,
+    responses: Vec<agent_core::ModelResponse>,
 ) -> (Vec<RecordBody>, Seen) {
     let provider = sandboxes.clone();
     let records = scenario(seed, |system| async move {

@@ -20,17 +20,17 @@ use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
 use actor_simulation::raft_config;
-use agent::EntityConfig;
-use agent::Harness;
-use agent::KindId;
-use agent::Kinds;
-use agent::RecordBody;
-use agent::RunError;
-use agent::Seq;
-use agent::SessionId;
-use agent::SessionRef;
-use agent::ToolError;
-use agent::TurnId;
+use agent_core::EntityConfig;
+use agent_core::Harness;
+use agent_core::KindId;
+use agent_core::Kinds;
+use agent_core::RecordBody;
+use agent_core::RunError;
+use agent_core::Seq;
+use agent_core::SessionId;
+use agent_core::SessionRef;
+use agent_core::ToolError;
+use agent_core::TurnId;
 use entity::EntityEvent;
 use serde_json::json;
 
@@ -136,7 +136,7 @@ impl Cluster {
         let clock = self.sim.clock();
         self.sim.run_for_output(settle, async move {
             loop {
-                if let Ok(page) = session.tail(Seq::ZERO, agent::TAIL_PAGE).await {
+                if let Ok(page) = session.tail(Seq::ZERO, agent_core::TAIL_PAGE).await {
                     let records: Vec<_> = page.events.into_iter().map(|(_, r)| r.body).collect();
                     if ready(&records) {
                         return records;

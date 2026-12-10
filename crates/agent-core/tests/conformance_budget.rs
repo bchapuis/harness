@@ -7,15 +7,15 @@ use std::time::Duration;
 
 use actor_core::Clock;
 use actor_simulation::Simulation;
-use agent::Budget;
-use agent::HarnessConfig;
-use agent::KindId;
-use agent::ModelError;
-use agent::ModelResponse;
-use agent::RecordBody;
-use agent::RunError;
-use agent::SessionId;
-use agent::ToolError;
+use agent_core::Budget;
+use agent_core::HarnessConfig;
+use agent_core::KindId;
+use agent_core::ModelError;
+use agent_core::ModelResponse;
+use agent_core::RecordBody;
+use agent_core::RunError;
+use agent_core::SessionId;
+use agent_core::ToolError;
 use serde_json::Value;
 use serde_json::json;
 

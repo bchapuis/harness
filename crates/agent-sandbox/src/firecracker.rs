@@ -61,7 +61,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use agent::ToolError;
+use agent_core::ToolError;
 use cap_std::fs::Dir;
 use machine_host::microvm;
 use machine_host::microvm::MicroVm;

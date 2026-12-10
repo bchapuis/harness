@@ -10,19 +10,19 @@ use std::time::Duration;
 use actor_core::ActorSystem;
 use actor_core::CallError;
 use actor_core::Clock;
-use agent::CallId;
-use agent::EntityError;
-use agent::Entry;
-use agent::KindId;
-use agent::Kinds;
-use agent::ModelError;
-use agent::ModelResponse;
-use agent::PromptError;
-use agent::RecordBody;
-use agent::RunError;
-use agent::SessionId;
-use agent::ToolError;
-use agent::TurnId;
+use agent_core::CallId;
+use agent_core::EntityError;
+use agent_core::Entry;
+use agent_core::KindId;
+use agent_core::Kinds;
+use agent_core::ModelError;
+use agent_core::ModelResponse;
+use agent_core::PromptError;
+use agent_core::RecordBody;
+use agent_core::RunError;
+use agent_core::SessionId;
+use agent_core::ToolError;
+use agent_core::TurnId;
 use serde_json::json;
 
 use support::*;
@@ -31,7 +31,7 @@ const fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-fn awake() -> agent::EntityConfig {
+fn awake() -> agent_core::EntityConfig {
     idle(AWAKE)
 }
 

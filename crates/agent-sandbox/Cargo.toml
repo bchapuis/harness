@@ -18,7 +18,7 @@ quickjs = ["dep:wasmtime"]
 native = ["dep:tokio", "dep:rustix", "dep:machine-host", "dep:machine-proto"]
 
 [dependencies]
-agent.workspace = true
+agent-core.workspace = true
 serde_json.workspace = true
 cap-std.workspace = true
 wasmtime = { workspace = true, optional = true }

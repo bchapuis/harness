@@ -36,11 +36,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
-use agent::ComputeLimits;
-use agent::OnOrphan;
-use agent::Tier;
-use agent::ToolDecl;
-use agent::ToolError;
+use agent_core::ComputeLimits;
+use agent_core::OnOrphan;
+use agent_core::Tier;
+use agent_core::ToolDecl;
+use agent_core::ToolError;
 use cap_std::fs::Dir;
 use serde_json::Value;
 use serde_json::json;

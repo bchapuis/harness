@@ -52,7 +52,7 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
         invariant: 4,
         spec: "sandbox §4.2, §6; agent §5.4, §4.2",
         property: "Journaled, monotone, capped acquisition: a TierAcquired record precedes the first effect at its tier within the activation; the held set only grows within an activation, never crosses an activation boundary, and never leaves the kind's cap",
-        verify: &[Verify::SimTest("agent/tests/conformance_sandbox.rs")],
+        verify: &[Verify::SimTest("agent-core/tests/conformance_sandbox.rs")],
     },
     CatalogueEntry {
         invariant: 5,

@@ -183,7 +183,7 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("compat", &["compatibility"]),
     ("entity", &["entity"]),
     ("workflow", &["workflow"]),
-    ("agent", &["agent"]),
+    ("agent-core", &["agent"]),
     ("agent-anthropic", &["agent"]),
     ("agent-http", &["agent"]),
     ("agent-gateway", &["agent"]),
