@@ -33,38 +33,38 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 
 ## 2. Dependencies
 
-Every crate depends only on crates listed above it, and a row lists its dependencies in that order. The `spec` crate checks this table against each crate's manifest, so an edge that this table does not show, or that points down it, fails the build. Only normal dependencies on workspace crates are listed; `?` marks an optional one.
+The crates are grouped as they are under `crates/`: the substrate first, then the Machine product, then the Agent product, which uses the lower half of Machine, and the tools last. Within a group they follow the layers of §1. Every crate depends only on crates listed above it, and a row lists its dependencies in that order. The `spec` crate checks this table against each crate's manifest, so an edge that this table does not show, or that points down it, fails the build. Only normal dependencies on workspace crates are listed; `?` marks an optional one.
 
-| Crate | Depends on |
-|---|---|
-| `actor-serialization` | |
-| `compat` | |
-| `wal` | `compat` |
-| `actor-core` | `actor-serialization` |
-| `actor-cluster` | `compat`, `actor-core` |
-| `actor-simulation` | `actor-core`, `actor-cluster` |
-| `actor-runtime` | `actor-serialization`, `compat`, `wal`, `actor-core`, `actor-cluster` |
-| `entity` | `actor-serialization`, `compat`, `wal`, `actor-core`, `actor-cluster`, `actor-simulation?` |
-| `workflow` | `actor-serialization`, `actor-core`, `actor-simulation?`, `entity` |
-| `agent-http` | |
-| `agent-core` | `actor-core`, `actor-simulation?`, `entity`, `workflow` |
-| `agent-anthropic` | `agent-core` |
-| `machine-proto` | |
-| `machine-host` | `machine-proto` |
-| `agent-sandbox` | `agent-core`, `machine-proto?`, `machine-host?` |
-| `machine-core` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` |
-| `machine-gateway` | `entity`, `machine-proto`, `machine-host` |
-| `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-core` |
-| `agent-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent-core`, `agent-anthropic`, `agent-sandbox` |
-| `agent-tui` | `agent-http`, `agent-gateway` |
-| `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-core`, `machine-gateway` |
-| `spec` | |
+| Crate | Depends on | Group | Layer |
+|---|---|---|---|
+| `compat` | | substrate | WAL |
+| `wal` | `compat` | | |
+| `actor-serialization` | | | actor |
+| `actor-core` | `actor-serialization` | | |
+| `actor-cluster` | `compat`, `actor-core` | | |
+| `actor-simulation` | `actor-core`, `actor-cluster` | | |
+| `actor-runtime` | `compat`, `wal`, `actor-serialization`, `actor-core`, `actor-cluster` | | |
+| `entity` | `compat`, `wal`, `actor-serialization`, `actor-core`, `actor-cluster`, `actor-simulation?` | | entity |
+| `workflow` | `actor-serialization`, `actor-core`, `actor-simulation?`, `entity` | | workflow |
+| `machine-proto` | | machine | machine host |
+| `machine-host` | `machine-proto` | | |
+| `machine-core` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` | | machine |
+| `machine-gateway` | `entity`, `machine-proto`, `machine-host` | | gateway |
+| `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-core`, `machine-gateway` | | |
+| `agent-http` | | agent | agent |
+| `agent-core` | `actor-core`, `actor-simulation?`, `entity`, `workflow` | | |
+| `agent-anthropic` | `agent-core` | | |
+| `agent-sandbox` | `machine-proto?`, `machine-host?`, `agent-core` | | |
+| `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-core` | | gateway |
+| `agent-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent-core`, `agent-anthropic`, `agent-sandbox` | | |
+| `agent-tui` | `agent-http`, `agent-gateway` | | |
+| `spec` | | tools | tools |
 
 Four edges are worth knowing before changing one:
 
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through the cluster's consensus groups and implements the entity system for `ClusterSystem` itself, so the quorum tier is tied to `actor-cluster`, not to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent-core`, behind each crate's `testing` feature, so the crates above them can reuse their test support.
-- **`machine-host` and `machine-proto` are shared** by machines and by the agent's microVM and container tiers: `machine-host` is the guest layer under both products, and `machine-proto` the wire to each product's guest agent.
+- **`machine-host` and `machine-proto` are shared** by machines and by the agent's `Native` tier: `machine-host` boots and holds the box for both products, and `machine-proto` is the wire to the agent inside its guest.
 - **`machine-gateway` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (edge §7), and no part of the cluster client.
 
 ## 3. Seams
