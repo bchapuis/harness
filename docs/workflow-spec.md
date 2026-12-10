@@ -6,9 +6,9 @@ The key words **MUST**, **MUST NOT**, and **MAY** carry the meanings defined in 
 
 **Step:** Workflow ([architecture](architecture.md) §1.2).
 
-A **workflow** is an entity that drives itself: each activation launches the work its committed state calls for, folds each outcome back into records, and stops when nothing is left. It builds on the entity runtime (entity §4, §6, §8) and adds no journal, fence, or resume protocol. The agent runtime builds on it (agent §4.2).
+A **workflow** is an entity that drives itself: each activation launches the work its committed state calls for, folds each outcome back into records, and stops when nothing is left. It builds on the entity runtime (entity §4, §6, §8) and adds no journal, fence, or resume protocol. The [agent runtime](agent-spec.md) builds on it.
 
-**Non-goals:** models, tools, and transcripts (agent §1); memoization (facets §5.6); a submission or cancellation protocol; exactly-once effects (§4.2); and scheduling beyond the per-key backoff (§4.3).
+**Non-goals:** models, tools, and transcripts (the [agent spec](agent-spec.md)); memoization (facets §5.6); a submission or cancellation protocol; exactly-once effects (§4.2); and scheduling beyond the per-key backoff (§4.3).
 
 **Conformance:**
 

@@ -19,8 +19,6 @@ use spec::direction::upward;
 /// Citations that point up and stay, as `(citing spec, cited spec, section,
 /// reason)`. Every citation of that section by that spec is allowed.
 const ALLOWED: &[(&str, &str, &str, &str)] = &[
-    ("workflow", "agent", "1", UNFIXED),
-    ("workflow", "agent", "4.2", UNFIXED),
     ("agent", "agent-gateway", "1", UNFIXED),
     ("agent", "agent-gateway", "4", UNFIXED),
     ("agent", "agent-gateway", "5", UNFIXED),
