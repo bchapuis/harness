@@ -23,7 +23,7 @@ The machine host runs a machine for either product. A node's mechanism starts an
 ## 2. Model
 
 - **Image:** a guest's root filesystem, a fixed-size raw block image.
-- **Workspace:** the tree the guest sees at `/workspace`.
+- **Workspace:** the tree the guest sees at `/workspace`, the home directory of every process its guest agent starts.
 - **Machine:** the isolated box a node runs on the image, a microVM or a container, with a **sizing** (vCPU count and memory).
 - **Guest:** what runs inside a machine.
 - **Guest agent:** the process inside the guest that answers the host (§3.2).
@@ -111,6 +111,7 @@ The machine image's side:
 
 - It MUST serve the protocol on `AGENT_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
 - It MUST mount `/workspace` as a volatile filesystem, never a directory of the image.
+- A process a `Pty`, `Exec`, or `Sftp` channel starts MUST start in `/workspace`, and its environment MUST name `/workspace` as its home directory unless the channel's `env` names another.
 - On `Sync`, the agent MUST flush the guest's filesystem to its disk before it answers.
 
 The host's side, treating the agent as untrusted (§6):

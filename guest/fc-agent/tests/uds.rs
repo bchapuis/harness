@@ -154,6 +154,21 @@ fn ping_push_exec_pull_round_trip() {
     );
 }
 
+/// The workspace is a command's home directory: it starts there and `HOME`
+/// names it, and its caches go outside. The two paths are compared resolved,
+/// since a temporary directory is often reached through a symlink.
+#[test]
+fn a_command_starts_in_the_workspace_as_its_home() {
+    let agent = spawn();
+    let mut stream = connect(&agent.sock);
+    let command = r#"echo "$HOME"; echo "$XDG_CACHE_HOME"; test "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" && echo home"#;
+    send_json(&mut stream, json!({"op": "exec", "command": command}));
+    let outcome = recv_json(&mut stream);
+    assert_eq!(outcome["exit_code"], 0, "{outcome}");
+    let home = agent.workspace.to_str().expect("ws path");
+    assert_eq!(outcome["stdout"], format!("{home}\n/var/cache\nhome\n"));
+}
+
 #[test]
 fn errors_are_replies_and_the_connection_survives_them() {
     let agent = spawn();

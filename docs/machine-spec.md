@@ -30,7 +30,7 @@ Each class conforms by meeting:
 
 - **Persistent machine:** a machine whose storage an entity backs: an entity of type `machine` keyed by its name, with three facets: disk for its image (facets §5.4), workspace for its workspace (facets §5.1), and alarm (facets §5.5). Its registered names keep the shorter word: the `machine` entity type and the `machine.*` commands.
 - **Image:** the root filesystem as a fixed-size raw block image, first imported from a **base image** the owner supplies, which ships the guest agent.
-- **Workspace:** the tree the guest sees at `/workspace`, durable only in the workspace facet's directory.
+- **Workspace:** the tree the guest sees at `/workspace`, the home directory of its processes (machine-host §3.2), durable only in the workspace facet's directory.
 - **Machine:** the live VM running the image, with a **sizing** (vCPU count and memory); its **guest** is what runs inside it (machine-host §2). The machine and a client's connection are disposable: stopping either loses no committed block. A **quiescent** machine is paused or stopped: it writes nothing to the image.
 - **Guest agent:** the process inside the guest that answers the host (machine-host §3.2).
 - **Provider** and **mechanism:** a node's runtime binding (§3.1) and what it holds machines with (machine-host §3.1). A mechanism's **grade** is hardware-virtualized or shared-kernel (machine-host §2).

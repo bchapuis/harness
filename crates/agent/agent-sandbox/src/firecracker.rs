@@ -9,7 +9,7 @@
 //!
 //! 1. **push**: the workspace is packed through its capability handle (S1) and
 //!    replaces the guest's `/workspace`;
-//! 2. **exec**: `/bin/sh -c <command>` runs in `/workspace`;
+//! 2. **exec**: `/bin/sh -c <command>` runs in `/workspace`, its home directory;
 //! 3. **pull**: the guest's `/workspace` comes back and replaces the
 //!    workspace's contents.
 //!

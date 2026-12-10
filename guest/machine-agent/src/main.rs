@@ -7,6 +7,10 @@
 //! answers the handshake Firecracker performs host-side
 //! (`machine_proto::answer_dial`): the container mechanism and the tests
 //! reach it that way.
+//!
+//! `/workspace` is the home directory of every process a channel starts: the
+//! process starts there, and `HOME` names it. Caches go to [`CACHE`], outside
+//! the workspace, so a workspace pull does not carry them.
 
 mod tar_sync;
 
@@ -29,6 +33,9 @@ use std::thread;
 use machine_proto::ChannelKind;
 use machine_proto::Frame;
 use machine_proto::AGENT_PORT;
+
+/// Where a process's caches go: on the root, outside the workspace.
+const CACHE: &str = "/var/cache";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -112,14 +119,14 @@ fn serve<S: Read + Write + AsRawFd + Send + 'static>(
             }
             report(&mut stream, packed.map(drop))
         }
-        ChannelKind::Exec { argv, env } => serve_piped(stream, argv, env),
-        ChannelKind::Sftp => serve_piped(stream, vec![sftp_server()], Vec::new()),
+        ChannelKind::Exec { argv, env } => serve_piped(stream, workspace, argv, env),
+        ChannelKind::Sftp => serve_piped(stream, workspace, vec![sftp_server()], Vec::new()),
         ChannelKind::Pty {
             term,
             cols,
             rows,
             argv,
-        } => serve_pty(stream, &term, cols, rows, &argv),
+        } => serve_pty(stream, workspace, &term, cols, rows, &argv),
     }
 }
 
@@ -188,17 +195,26 @@ fn signal_group(pgid: i32, name: &str) {
     }
 }
 
+/// Start `command` at home: in the workspace, with `HOME` naming it. The
+/// caller's own environment comes after, so a channel's `env` can override.
+fn at_home<'a>(command: &'a mut Command, workspace: &Path) -> &'a mut Command {
+    command
+        .current_dir(workspace)
+        .env("HOME", workspace)
+        .env("XDG_CACHE_HOME", CACHE)
+}
+
 /// An `Exec` or `Sftp` channel: `argv` with piped stdio.
 fn serve_piped<S: Read + Write + AsRawFd + Send + 'static>(
     mut stream: S,
+    workspace: &Path,
     argv: Vec<String>,
     env: Vec<(String, String)>,
 ) -> io::Result<()> {
     let Some((program, args)) = argv.split_first() else {
         return machine_proto::send(&mut stream, &Frame::ExitStatus(255));
     };
-    let spawned = Command::new(program)
-        .args(args)
+    let spawned = at_home(Command::new(program).args(args), workspace)
         .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -258,12 +274,13 @@ fn serve_piped<S: Read + Write + AsRawFd + Send + 'static>(
 /// A `Pty` channel: `argv`, or the login shell, on a new terminal.
 fn serve_pty<S: Read + Write + AsRawFd + Send + 'static>(
     mut stream: S,
+    workspace: &Path,
     term: &str,
     cols: u16,
     rows: u16,
     argv: &[String],
 ) -> io::Result<()> {
-    let Ok((mut master, pid)) = fork_pty(term, cols, rows, argv) else {
+    let Ok((mut master, pid)) = fork_pty(workspace, term, cols, rows, argv) else {
         return machine_proto::send(&mut stream, &Frame::ExitStatus(255));
     };
     let mut input = dup(&stream);
@@ -313,7 +330,13 @@ fn winsize(cols: u16, rows: u16) -> libc::winsize {
 
 /// Fork `argv`, or the login shell, onto a new terminal: its master and the
 /// child's PID.
-fn fork_pty(term: &str, cols: u16, rows: u16, argv: &[String]) -> io::Result<(File, libc::pid_t)> {
+fn fork_pty(
+    workspace: &Path,
+    term: &str,
+    cols: u16,
+    rows: u16,
+    argv: &[String],
+) -> io::Result<(File, libc::pid_t)> {
     let mut master: RawFd = -1;
     let mut size = winsize(cols, rows);
     let pid = unsafe {
@@ -330,8 +353,7 @@ fn fork_pty(term: &str, cols: u16, rows: u16, argv: &[String]) -> io::Result<(Fi
     if pid == 0 {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         let program = argv.first().unwrap_or(&shell);
-        let failed = Command::new(program)
-            .args(argv.iter().skip(1))
+        let failed = at_home(Command::new(program).args(argv.iter().skip(1)), workspace)
             .env("TERM", term)
             .exec();
         eprintln!("machine-agent: exec {program}: {failed}");
@@ -406,6 +428,57 @@ mod tests {
         let (code, stdout, _) = finish(&mut stream);
         assert_eq!(code, 7);
         assert_eq!(stdout, b"hi\n");
+    }
+
+    /// Prints `home`, the cache directory, and whether the process started in
+    /// its home. The two paths are compared resolved, since a temporary
+    /// directory is often reached through a symlink.
+    const WHERE: &str = r#"echo "$HOME"; echo "$XDG_CACHE_HOME"; test "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" && echo home"#;
+
+    fn lines(bytes: &[u8]) -> Vec<String> {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(|line| line.trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn an_exec_channel_starts_in_the_workspace_as_its_home() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut stream = agent(workspace.path())(&ChannelKind::Exec {
+            argv: vec!["/bin/sh".into(), "-c".into(), WHERE.into()],
+            env: Vec::new(),
+        });
+        let (code, stdout, _) = finish(&mut stream);
+        assert_eq!(code, 0);
+        let home = workspace.path().to_str().expect("utf8 path");
+        assert_eq!(lines(&stdout), [home, CACHE, "home"]);
+    }
+
+    #[test]
+    fn a_channels_own_environment_comes_after_the_agents() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut stream = agent(workspace.path())(&ChannelKind::Exec {
+            argv: vec!["/bin/sh".into(), "-c".into(), "echo $XDG_CACHE_HOME".into()],
+            env: vec![("XDG_CACHE_HOME".into(), "/elsewhere".into())],
+        });
+        let (_, stdout, _) = finish(&mut stream);
+        assert_eq!(stdout, b"/elsewhere\n");
+    }
+
+    #[test]
+    fn a_pty_channel_starts_in_the_workspace_as_its_home() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut stream = agent(workspace.path())(&ChannelKind::Pty {
+            term: "xterm".into(),
+            cols: 200,
+            rows: 24,
+            argv: vec!["/bin/sh".into(), "-c".into(), WHERE.into()],
+        });
+        let (code, stdout, _) = finish(&mut stream);
+        assert_eq!(code, 0);
+        let home = workspace.path().to_str().expect("utf8 path");
+        assert_eq!(lines(&stdout), [home, CACHE, "home"]);
     }
 
     #[test]

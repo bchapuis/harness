@@ -102,13 +102,20 @@ Each phase leaves the gates green and updates the documents it makes false. The 
 
 | Phase | What | Done when |
 |---|---|---|
-| 1 | Home. Both guest agents and the container start commands in `/workspace` with `HOME` set to it, and cache directories outside it. | A command in either product prints the mount as its home. |
+| 1, done | Home. Both guest agents and the container start commands in `/workspace` with `HOME` set to it, and cache directories outside it. | A command in either product prints the mount as its home. |
 | 2 | The persistent machine drops its durable root. It boots from its base image, keeps the image's name in its state, and captures only the workspace, `.git` included. M1 to M3 are restated for the workspace. The README and the demo stop claiming that installed packages survive. | A machine re-activates after a node loss with its home intact and its root fresh. No call to the disk facet remains. |
 | 3 | Remove the disk facet: code, tests, bench, §5.4 of the facets spec, its registry row, its status entries. | The facets are five. `cargo test -p spec` passes. |
 | 4 | The mount as a seam of the machine host. The start of a machine takes the directory. The container grade bind-mounts it for both products. The microVM grade keeps the bracket, under the lock of §4.1. | The recorded sandbox defect is gone from the status page, with a test that a file write during a command survives. |
 | 5 | Trial of a served filesystem for microVMs, time-boxed, ending in a written decision. | The three questions of §4.1 are answered with numbers. |
 | 6 | One guest agent and one image recipe for both products, on the machine protocol. The sandbox protocol is retired. | `guest/` holds one agent. |
 | 7 | Review the documents top down, regenerate the figures, and delete this file. | The architecture page states the model of §1. |
+
+Phase 1, as done:
+
+- A guest agent sets `HOME` and the working directory on each process it starts, so an image needs no account for it. A channel's own `env` comes after and can override.
+- Only `XDG_CACHE_HOME` is redirected: to `/var/cache` in a guest agent, which runs as root, and to `/tmp/.cache` in a container, whose user is the node's. A tool that keeps its cache elsewhere under home, as `npm` and `cargo` do, still writes it into the workspace.
+- The machine image still creates an account whose home is elsewhere, and still mounts a 128 MB `tmpfs` at `/workspace`. Both go with the image work of phases 2 and 6.
+- A built guest image holds the old agent until it is rebuilt.
 
 Order: 1 stands alone. 2 comes before 3 and 4. 5 and 6 follow 4 and are independent of each other. Phase 5 may end in a phase of its own that replaces the bracket.
 

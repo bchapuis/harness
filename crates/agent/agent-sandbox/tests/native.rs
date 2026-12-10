@@ -110,6 +110,19 @@ async fn shell_runs_in_a_container_over_the_mounted_workspace() {
     sandbox.release().await;
 }
 
+/// The workspace is a command's home directory, and its caches go outside it.
+#[tokio::test]
+async fn a_command_starts_in_the_workspace_as_its_home() {
+    require_docker!();
+    let root = tempfile::tempdir().expect("tempdir");
+    let sandbox = open("home", IMAGE, &root.path().join("home")).await;
+    let out = shell(&sandbox, "echo $HOME; pwd; echo $XDG_CACHE_HOME")
+        .await
+        .expect("shell");
+    assert_eq!(out["stdout"], "/workspace\n/workspace\n/tmp/.cache\n");
+    sandbox.release().await;
+}
+
 #[tokio::test]
 async fn a_container_reaches_the_workspace_and_no_network() {
     require_docker!();

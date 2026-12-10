@@ -8,6 +8,11 @@
 //! `/workspace`, and a pull tars `/workspace` back. A transport failure drops
 //! the connection, and the host provisions the tier again.
 //!
+//! `/workspace` is the home directory of every command: it starts there, and
+//! `HOME` names it. Only the workspace returns to the host, so what a command
+//! leaves in its home lasts, and the rest of the root lasts for the machine's
+//! life. Caches go to [`CACHE`], outside the workspace.
+//!
 //! Each connection has its own thread. The host enforces a tool timeout by
 //! dropping its client, so a command that runs on must wedge only its own
 //! connection.
@@ -24,6 +29,10 @@ use std::sync::RwLock;
 use machine_proto::sandbox;
 use machine_proto::sandbox::ExecOutcome;
 use machine_proto::sandbox::PORT;
+
+/// Where a command's caches go: on the root, so they are not pulled back with
+/// the workspace.
+const CACHE: &str = "/var/cache";
 
 /// Keeps the reaper off a child `exec` is waiting on. As PID 1 the agent
 /// inherits every orphan, but `waitpid(-1)` could take the exit status
@@ -65,7 +74,6 @@ fn setup_as_init() {
     mount("devtmpfs", "/dev", "devtmpfs");
     mount("tmpfs", "/tmp", "tmpfs");
     std::env::set_var("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
-    std::env::set_var("HOME", "/root");
 }
 
 #[cfg(target_os = "linux")]
@@ -254,6 +262,8 @@ fn exec(workspace: &Path, command: &str) -> std::io::Result<ExecOutcome> {
     let output = Command::new("/bin/sh")
         .args(["-c", command])
         .current_dir(workspace)
+        .env("HOME", workspace)
+        .env("XDG_CACHE_HOME", CACHE)
         .output()?;
     Ok(ExecOutcome {
         exit_code: output.status.code(),

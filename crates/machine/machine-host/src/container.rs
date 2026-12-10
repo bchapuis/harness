@@ -204,6 +204,12 @@ impl ContainerSpec {
         self.option(&["-w", dir])
     }
 
+    /// One variable of the environment every process in the container starts
+    /// with, an `exec` included.
+    pub fn env(self, name: &str, value: &str) -> ContainerSpec {
+        self.option(&["-e", &format!("{name}={value}")])
+    }
+
     /// `uid:gid`. Without it, files the guest writes into a mount are
     /// root-owned on Linux.
     pub fn user(self, user: impl AsRef<str>) -> ContainerSpec {
@@ -485,11 +491,12 @@ mod tests {
             .pids_limit(512)
             .mount("/h", "/g", true)
             .workdir("/g")
+            .env("HOME", "/g")
             .entrypoint("sleep", ["9".to_string()]);
         assert_eq!(
             spec.run_args("c").join(" "),
             "run -d --name c --network none --user 1000:1000 --pids-limit 512 \
-             -v /h:/g:ro -w /g --entrypoint sleep img 9"
+             -v /h:/g:ro -w /g -e HOME=/g --entrypoint sleep img 9"
         );
     }
 }

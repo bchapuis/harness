@@ -246,7 +246,12 @@ impl ContainerTier {
         self.attempted.store(true, Ordering::SeqCst);
         let spec = ContainerSpec::image(self.key.clone(), &self.image)
             .mount(&self.workspace, "/workspace", false)
+            // The workspace is every command's home directory: it starts
+            // there and `HOME` names it. Caches go outside the mount, where
+            // this process's user can write and no capture reads.
             .workdir("/workspace")
+            .env("HOME", "/workspace")
+            .env("XDG_CACHE_HOME", "/tmp/.cache")
             .pids_limit(PIDS_LIMIT)
             // Not the image's own command. 2147483647 seconds, because
             // `busybox` rejects `infinity`.
