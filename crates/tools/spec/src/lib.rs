@@ -15,6 +15,8 @@
 //!   tables draw.
 //! - [`steps`]: each spec's step of the build ladder, as the index gives it
 //!   and its Scope states it.
+//! - [`direction`]: a spec cites only its own step or a lower one, and the
+//!   products' specs stay apart.
 //!
 //! Test-only. The checks run from this crate's `tests/`. The comparison with a
 //! Rust catalogue runs from the owning crate's `conformance_catalogue.rs`
@@ -27,6 +29,7 @@
 pub mod architecture;
 pub mod catalogue;
 pub mod citations;
+pub mod direction;
 pub mod figures;
 pub mod identifiers;
 mod markdown;
