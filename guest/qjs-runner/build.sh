@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 TARGET=wasm32-wasip1
-OUT=../../crates/agent-sandbox/modules/qjs.wasm
+OUT=../../crates/agent/agent-sandbox/modules/qjs.wasm
 
 if [[ -z "${WASI_SDK_PATH:-}" ]]; then
   echo "set WASI_SDK_PATH to a WASI SDK install (https://github.com/WebAssembly/wasi-sdk/releases)" >&2

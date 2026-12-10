@@ -12,7 +12,7 @@ publish = false
 [dependencies]
 libc = "0.2"
 # The wire protocol, shared with the host by path.
-machine-proto = { path = "../../crates/machine-proto" }
+machine-proto = { path = "../../crates/machine/machine-proto" }
 # The same major as the host's `tar`: both ends exchange one stream.
 tar = "0.4"
 

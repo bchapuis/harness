@@ -48,40 +48,42 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 
 ## What you are looking at
 
-- A **distributed actor framework** (`crates/actor-*`): runtime-agnostic core,
-  SWIM failure detection, rendezvous placement, a mutual-TLS-capable TCP
-  transport. Seeded deterministic simulation tests all of it, FoundationDB-style:
-  one seed reproduces an entire multi-node run, partitions and all.
-- An **agent runtime** on top (`crates/agent-core`): each session is an actor
-  whose only state is a fenced, append-only journal. Model and sandbox are the
-  two injected seams (`crates/agent-anthropic` is the Anthropic model); the
-  journal is the entity's.
-- A **standalone deployment** (`crates/agent-node`): the binary the demo
+- A **distributed actor framework** (`crates/substrate/actor-*`):
+  runtime-agnostic core, SWIM failure detection, rendezvous placement, a
+  mutual-TLS-capable TCP transport. Seeded deterministic simulation tests all of
+  it, FoundationDB-style: one seed reproduces an entire multi-node run,
+  partitions and all.
+- An **agent runtime** on top (`crates/agent/agent-core`): each session is an
+  actor whose only state is a fenced, append-only journal. Model and sandbox are
+  the two injected seams (`crates/agent/agent-anthropic` is the Anthropic
+  model); the journal is the entity's.
+- A **standalone deployment** (`crates/agent/agent-node`): the binary the demo
   runs. A file-backed, replicated journal fenced by a per-shard term written
   beside it (`fences/<shard>`), tokio/rustls HTTP to the Messages API, and
   per-session workspaces behind an explicit `--sandbox` choice: a `docker`
   container, a `firecracker` microVM (Linux/KVM), or `durable`, the typed file
   tools over the same durable workspace, with no shell at all. There is no
   unconfined mode.
-- A **gateway-as-cluster-client edge** (`crates/agent-gateway`): an `axum`
+- A **gateway-as-cluster-client edge** (`crates/agent/agent-gateway`): an `axum`
   HTTP/SSE tier that is the single public boundary. It joins the actor transport
   as a non-voting, non-hosting member (the Orleans cluster-client pattern),
   terminates tenant auth (a bearer token → a principal), and addresses the
   session's entity **directly**: no control protocol, no per-node listener, no
   forwarding hop. It holds no durable state, so it scales independently; SSE
   carries the live record stream.
-- **Multi-tenant isolation** (`crates/agent-gateway`): each tenant's sessions
-  stay isolated under a principal-scoped entity name. The gateway is where auth
-  terminates, so it joins inside the cluster's trust boundary; untrusted
-  callers reach it only over HTTP with a bearer token.
-- **A terminal client** (`crates/agent-tui`): the only part of the tree that
-  is not in the cluster. It speaks the gateway's HTTP/SSE surface and nothing
-  else: it opens a session by its id, or a new one, submits a prompt, and
-  streams the run's records live.
-- **Persistent machines** (`crates/machine-core`, `crates/machine-host`,
-  `crates/machine-gateway`): a lightweight VM you address by name and reach
-  over SSH, whose *whole rootfs* is the durable state. Not an agent: no run
-  loop and no model, just a box that survives.
+- **Multi-tenant isolation** (`crates/agent/agent-gateway`): each tenant's
+  sessions stay isolated under a principal-scoped entity name. The gateway is
+  where auth terminates, so it joins inside the cluster's trust boundary;
+  untrusted callers reach it only over HTTP with a bearer token.
+- **A terminal client** (`crates/agent/agent-tui`): the only part of the tree
+  that is not in the cluster. It speaks the gateway's HTTP/SSE surface and
+  nothing else: it opens a session by its id, or a new one, submits a prompt,
+  and streams the run's records live.
+- **Persistent machines** (`crates/machine/machine-core`,
+  `crates/machine/machine-host`, `crates/machine/machine-gateway`): a
+  lightweight VM you address by name and reach over SSH, whose *whole rootfs* is
+  the durable state. Not an agent: no run loop and no model, just a box that
+  survives.
 
 ## The other demo: a machine you SSH into
 

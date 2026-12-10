@@ -35,7 +35,7 @@ mkdir -p out
 echo "--- fc-agent: build + test (rust:alpine, static musl)"
 # An explicit --target keeps the crt-static RUSTFLAGS off proc-macros, which
 # cannot be built static. The whole repository is mounted because the agent
-# path-depends on crates/machine-proto.
+# path-depends on crates/machine/machine-proto.
 docker run --rm --platform "$PLATFORM" \
   -v "$(cd ../.. && pwd)":/repo -w /repo/guest/fc-agent \
   -e CARGO_TARGET_DIR=/repo/guest/fc-agent/target-linux-"$ARCH" \

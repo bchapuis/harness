@@ -1,8 +1,11 @@
 [workspace]
 resolver = "3"
-# The trailing slash keeps a stray file under `crates/` from being read as a
-# member.
-members = ["crates/*/"]
+# Each crate sits in a group: `crates/<group>/<crate>`. The two `[a-z]*`
+# segments keep a hidden directory, such as the empty `.claude` folders tools
+# leave behind, from matching: a `*` matches one, and a member without a
+# `Cargo.toml` breaks every cargo command. The trailing slash keeps a stray file
+# from being read as a member.
+members = ["crates/[a-z]*/[a-z]*/"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,29 +19,29 @@ rust-version = "1.88"
 # One version of each dependency for the whole workspace. docs/architecture.md
 # maps the crates and the edges between them.
 [workspace.dependencies]
-actor-core = { path = "crates/actor-core", version = "0.1.0" }
-actor-serialization = { path = "crates/actor-serialization", version = "0.1.0" }
-actor-cluster = { path = "crates/actor-cluster", version = "0.1.0" }
-actor-simulation = { path = "crates/actor-simulation", version = "0.1.0" }
-actor-runtime = { path = "crates/actor-runtime", version = "0.1.0" }
+actor-core = { path = "crates/substrate/actor-core", version = "0.1.0" }
+actor-serialization = { path = "crates/substrate/actor-serialization", version = "0.1.0" }
+actor-cluster = { path = "crates/substrate/actor-cluster", version = "0.1.0" }
+actor-simulation = { path = "crates/substrate/actor-simulation", version = "0.1.0" }
+actor-runtime = { path = "crates/substrate/actor-runtime", version = "0.1.0" }
 # Test-only: holds `docs/` to the tree. Depends on nothing.
-spec = { path = "crates/spec", version = "0.1.0" }
+spec = { path = "crates/tools/spec", version = "0.1.0" }
 # Depends on nothing, so it can sit below `wal`.
-compat = { path = "crates/compat", version = "0.1.0" }
-wal = { path = "crates/wal", version = "0.1.0" }
-agent-http = { path = "crates/agent-http", version = "0.1.0" }
-entity = { path = "crates/entity", version = "0.1.0" }
-workflow = { path = "crates/workflow", version = "0.1.0" }
-machine-host = { path = "crates/machine-host", version = "0.1.0" }
-machine-core = { path = "crates/machine-core", version = "0.1.0" }
+compat = { path = "crates/substrate/compat", version = "0.1.0" }
+wal = { path = "crates/substrate/wal", version = "0.1.0" }
+agent-http = { path = "crates/agent/agent-http", version = "0.1.0" }
+entity = { path = "crates/substrate/entity", version = "0.1.0" }
+workflow = { path = "crates/substrate/workflow", version = "0.1.0" }
+machine-host = { path = "crates/machine/machine-host", version = "0.1.0" }
+machine-core = { path = "crates/machine/machine-core", version = "0.1.0" }
 # Also a path dependency of guest/machine-agent and guest/fc-agent.
-machine-proto = { path = "crates/machine-proto", version = "0.1.0" }
-machine-gateway = { path = "crates/machine-gateway", version = "0.1.0" }
-agent-core = { path = "crates/agent-core", version = "0.1.0" }
-agent-anthropic = { path = "crates/agent-anthropic", version = "0.1.0" }
-agent-sandbox = { path = "crates/agent-sandbox", version = "0.1.0" }
+machine-proto = { path = "crates/machine/machine-proto", version = "0.1.0" }
+machine-gateway = { path = "crates/machine/machine-gateway", version = "0.1.0" }
+agent-core = { path = "crates/agent/agent-core", version = "0.1.0" }
+agent-anthropic = { path = "crates/agent/agent-anthropic", version = "0.1.0" }
+agent-sandbox = { path = "crates/agent/agent-sandbox", version = "0.1.0" }
 # A library too: `agent-tui` takes its `wire` module, the edge's declarations.
-agent-gateway = { path = "crates/agent-gateway", version = "0.1.0" }
+agent-gateway = { path = "crates/agent/agent-gateway", version = "0.1.0" }
 
 # `wal`'s frame digest. A log verifies every frame on open, so the digest's
 # throughput bounds a node's recovery time.

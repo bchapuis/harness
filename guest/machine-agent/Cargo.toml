@@ -11,8 +11,8 @@ publish = false
 [dependencies]
 libc = "0.2"
 # The wire protocol, shared with the host by path.
-machine-proto = { path = "../../crates/machine-proto" }
-# The host codec's major (crates/machine-host): both ends read each other's tar.
+machine-proto = { path = "../../crates/machine/machine-proto" }
+# The host codec's major (crates/machine/machine-host): both ends read each other's tar.
 tar = "0.4"
 
 [dev-dependencies]

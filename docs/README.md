@@ -50,12 +50,12 @@ Every spec has the same skeleton, in this order: **Scope** (what the component i
 - [standalone-deployment](standalone-deployment.md): install `agent-node`, run a three-node cluster behind the gateway, and walk the failure drill. Each binary's `--help` is its flag reference.
 - [k8s/README](../k8s/README.md): the same cluster as a Kubernetes StatefulSet.
 - [deploy/systemd/README](../deploy/systemd/README.md): the same cluster on bare metal.
-- [`crates/agent-tui`](../crates/agent-tui/README.md): the terminal client of the edge. It holds no durable state and has no spec; the edge spec binds it.
+- [`crates/agent/agent-tui`](../crates/agent/agent-tui/README.md): the terminal client of the edge. It holds no durable state and has no spec; the edge spec binds it.
 - [design-principles](../design-principles.md): the design rubric the specs were written against, and the defaults for writing and reviewing code here.
 
 ## Testing
 
-[`crates/spec`](../crates/spec/) is the gate that holds these documents to the tree (`cargo test -p spec`). It reads every document in its `DOCUMENTS` table and every crate in its `CRATES` table, so a new spec is registered there. It checks:
+[`crates/tools/spec`](../crates/tools/spec/) is the gate that holds these documents to the tree (`cargo test -p spec`). It reads every document in its `DOCUMENTS` table and every crate in its `CRATES` table, so a new spec is registered there. It checks:
 
 - **citations**: every `§N`, in the documents and in the code's comments, resolves to a section that exists;
 - **catalogues**: each spec's invariant table names the same invariants, defined in the same sections, as the Rust copy in its crate;

@@ -9,6 +9,7 @@ specs come from the page's tables, and a binary is a crate with a src/main.rs.
 Nothing is positioned by hand.
 """
 
+import glob
 import os
 import re
 import sys
@@ -66,7 +67,8 @@ for row in table("Seam", "Owner"):
 
 
 def is_binary(crate):
-    return os.path.exists(os.path.join(ROOT, "crates", crate, "src/main.rs"))
+    # Each crate sits in a group: crates/<group>/<crate>.
+    return bool(glob.glob(os.path.join(ROOT, "crates", "[a-z]*", crate, "src/main.rs")))
 
 
 def reach(roots, follow_optional, exclude=EXCLUDE):

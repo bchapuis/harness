@@ -2,7 +2,7 @@
 
 A hermetic QuickJS interpreter for the Compute tier, compiled to
 `wasm32-wasip1` and shipped as the committed artifact
-`crates/agent-sandbox/modules/qjs.wasm`. It turns `run_js` tool calls into
+`crates/agent/agent-sandbox/modules/qjs.wasm`. It turns `run_js` tool calls into
 deterministic JavaScript execution: the model writes JS (inline or as a
 workspace file), and this module runs it under the same fuel bound, workspace
 handle, and injected seed as any other Compute guest.

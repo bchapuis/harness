@@ -111,14 +111,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: guest/fc-rootfs/out
-          key: fc-assets-${{ runner.os }}-${{ hashFiles('guest/fc-rootfs/build.sh', 'guest/fc-agent/src/**', 'guest/fc-agent/tests/**', 'guest/fc-agent/Cargo.*', 'crates/machine-proto/**') }}
+          key: fc-assets-${{ runner.os }}-${{ hashFiles('guest/fc-rootfs/build.sh', 'guest/fc-agent/src/**', 'guest/fc-agent/tests/**', 'guest/fc-agent/Cargo.*', 'crates/machine/machine-proto/**') }}
 
       - name: Cache the machine microVM assets
         id: machine-assets
         uses: actions/cache@v4
         with:
           path: guest/machine-rootfs/out
-          key: machine-assets-${{ runner.os }}-${{ env.MACHINE_MB }}-${{ hashFiles('guest/machine-rootfs/build.sh', 'guest/machine-agent/src/**', 'guest/machine-agent/Cargo.*', 'crates/machine-proto/**') }}
+          key: machine-assets-${{ runner.os }}-${{ env.MACHINE_MB }}-${{ hashFiles('guest/machine-rootfs/build.sh', 'guest/machine-agent/src/**', 'guest/machine-agent/Cargo.*', 'crates/machine/machine-proto/**') }}
 
       - name: Build the sandbox assets (agent, rootfs, kernel, VMM)
         if: steps.fc-assets.outputs.cache-hit != 'true'
