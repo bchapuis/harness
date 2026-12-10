@@ -51,7 +51,7 @@ Mark a phase done here when its last step passes the gates.
 | 5 | Gates for the structure | code in `spec` | small | done |
 | 6 | Figures | code in `spec` | medium | done |
 | 7 | The specs | documents | large | done |
-| 8 | Gate the direction of citations | documents and `spec` | medium | |
+| 8 | Gate the direction of citations | documents and `spec` | medium | done |
 | 9 | Clean up | deletion | trivial | |
 
 Phases 1 to 3 touch code and are the risky ones. Phases 4 to 6 give the structure its page, its gates, and its figures. Phases 7 and 8 are editorial work on the specs and can wait without leaving the tree inconsistent.
@@ -221,6 +221,10 @@ Found: the gate already read a hyphenated word whole, and a test in `src/citatio
 3. Fix what it reports. Fourteen citations point up today: agent to agent gateway five, facets to machine two, workflow to agent two, utilities to storage two, and one each from cluster to storage, sandbox to agent gateway, and machine to agent gateway. Each needs its requirement moved, or its sentence reworded so that it no longer cites.
 
 Decision: the form of the line in step 1.
+
+Decided: the line is `**Step:** <step> ([architecture](architecture.md) §1.2).`, first in each spec's Scope, with the step named as the index names it. The compatibility spec's step is `Beside the ladder`, the one step that is no layer.
+
+Found: the gate is two tests in `crates/tools/spec`. `tests/steps.rs` holds every step of the index to a layer of the architecture page and each spec's line to the index. `tests/direction.rs` holds the rule, ranking the steps as the layers and taking a spec's product from the group of the crates the layer table names it the contract of; a gateway's spec needs no rule of its own, since the step order and the two product rules imply it. The compatibility spec is the one exemption: it registers formats that specs of every step own and cites each owner, so it cites and is cited freely. The test first reported seventeen citations, not fourteen: the earlier count read the prefix lists of the agent and facets specs as citations and `storage §5, §6` as one, and the product rule added four from the machine spec to the agent and sandbox specs. Sixteen were remarks that orient the reader and became links with no section mark, and no requirement moved. One stays allowed: machine §4 holds its workspace file commands to the sandbox's confinement by capability handle (sandbox §5.1), a definition that binds a sandbox provider and has no home below both products without rewording.
 
 ### Phase 9: clean up
 
