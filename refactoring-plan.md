@@ -48,7 +48,7 @@ Mark a phase done here when its last step passes the gates.
 | 2 | Rename five crates in place | mechanical | five steps, the last the largest | done |
 | 3 | Group the crates in directories | mechanical | one wide step | done |
 | 4 | The architecture page and the index | documents | small | done |
-| 5 | Gates for the structure | code in `spec` | small | |
+| 5 | Gates for the structure | code in `spec` | small | done |
 | 6 | Figures | code in `spec` | medium | |
 | 7 | The specs | documents | large | |
 | 8 | Gate the direction of citations | documents and `spec` | medium | |
@@ -159,6 +159,8 @@ Add to `crates/tools/spec`, each as a test that fails with the offending names. 
 2. **Layer order.** In the layer table of the architecture page, every crate's dependencies sit in its own layer or an earlier one.
 
 Both hold on the tree as phase 4 leaves it, so neither needs a fix elsewhere.
+
+Found: the rule on gateways first read "only `agent-tui` depends on a gateway", which the tree breaks: `machine-node` serves `machine-gateway` in process, while `agent-gateway` is a binary of its own. The rule was restated, not the dependency changed. The tests are `tests/products.rs`, which counts normal, optional, dev, and build dependencies (no crate has build dependencies today) and lets the `tools` group be a dev dependency of any crate, and two tests in `tests/architecture.rs`, which read the layer table and count normal dependencies only, as the dependency table does.
 
 ### Phase 6: figures
 
