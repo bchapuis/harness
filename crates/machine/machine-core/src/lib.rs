@@ -3,9 +3,9 @@
 //!
 //! [`Machine`] is the entity: its commands, its journal, and the capture
 //! cadence that makes its disk and workspace durable. It reaches its live
-//! guest through a [`MachineRuntimeProvider`]: [`fake`] in simulation, and
+//! machine through a [`MachineRuntimeProvider`]: [`fake`] in simulation, and
 //! `hosted` (feature `host`) in production, over a `machine-host` mechanism.
-//! An [`EgressConfig`] gives a node's guests a network.
+//! An [`EgressConfig`] gives a node's machines a network.
 
 mod entity;
 // Only the hosted runtime installs egress, but its ruleset tests always run.

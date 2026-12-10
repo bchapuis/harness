@@ -1,4 +1,4 @@
-//! The production runtime against a real guest (machine-host §3.1), once per
+//! The production runtime against a real machine (machine-host §3.1), once per
 //! mechanism: boot the base image, round-trip the workspace, pause, resume,
 //! kill.
 //!

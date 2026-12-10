@@ -263,7 +263,7 @@ impl ContainerGuest {
 }
 
 impl Drop for ContainerGuest {
-    /// A dropped guest leaves no container running. Not awaited: the next
+    /// A dropped machine leaves no container running. Not awaited: the next
     /// start removes one that never went.
     fn drop(&mut self) {
         if !self.stopped.swap(true, Ordering::SeqCst) {
@@ -342,7 +342,7 @@ async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, Gu
     let Err(e) = machine_proto::aio::dial(&mut channel, port).await else {
         return Ok(Box::new(channel));
     };
-    // The relay could not reach the socket: no agent serves, so the guest is
+    // The relay could not reach the socket: no agent serves, so the machine is
     // as good as gone. The relay's stderr says why; it is exiting, so the read
     // ends, and the cap bounds one that does not.
     let mut said = Vec::new();

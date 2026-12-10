@@ -1,12 +1,16 @@
-//! The guest mechanism (machine-host §3.1): what a node holds guests with.
+//! The mechanism (machine-host §3.1): what a node holds machines with.
 //!
-//! The **host** is the node side, the **guest** is the box (a microVM or a
-//! container), and the **agent** is the process inside the guest that answers
-//! a protocol. Two consumers hold guests: machines (`machine-core`),
-//! through [`MachineHost`], and the agent sandbox's `Native` tier
-//! (`agent-sandbox`), which drives [`container`] and [`microvm`] itself. A
-//! machine's agent and the sandbox's microVM agent each speak their own
-//! protocol; `machine_proto` defines both.
+//! The **host** is the node side, the **machine** is the box (a microVM or a
+//! container), its **guest** is what runs inside it, and the **agent** is the
+//! process inside the guest that answers a protocol. The types keep an older
+//! word for the box: [`MachineGuest`] is the handle on one live machine,
+//! [`GuestKey`] its name on the host, and [`GuestError`] its failure.
+//!
+//! Two consumers hold machines: persistent machines (`machine-core`), through
+//! [`MachineHost`], and the agent sandbox's `Native` tier (`agent-sandbox`),
+//! which drives [`container`] and [`microvm`] itself. A persistent machine's
+//! agent and the sandbox's microVM agent each speak their own protocol;
+//! `machine_proto` defines both.
 //!
 //! [`MachineHost`] is a node's mechanism, chosen by the operator and never
 //! probed: [`microvm`] boots Firecracker, [`container`] drives the `docker`
@@ -50,9 +54,9 @@ impl std::fmt::Display for MachineIsolation {
 /// A mechanism failure, split by what the caller does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuestError {
-    /// The guest is absent: the caller provisions again.
+    /// The machine is absent: the caller provisions again.
     Gone(String),
-    /// The mechanism failed, and the guest may still be live.
+    /// The mechanism failed, and the machine may still be live.
     Host(String),
 }
 
@@ -65,7 +69,7 @@ impl std::fmt::Display for GuestError {
     }
 }
 
-/// A guest's name on its host, fit for a path and a container name: any
+/// A machine's name on its host, fit for a path and a container name: any
 /// character but an ASCII letter, a digit, `.`, `_`, or `-` is written `_`.
 /// Two names that differ only there are one key, so a caller whose names can
 /// hold such characters makes them unique with a digest.
@@ -73,13 +77,13 @@ impl std::fmt::Display for GuestError {
 pub struct GuestKey(String);
 
 impl GuestKey {
-    /// The guest `guest` of `node`. Several nodes can share a host, where one
-    /// node's sweep must not take another's guest.
+    /// The machine `guest` of `node`. Several nodes can share a host, where one
+    /// node's sweep must not take another's machine.
     pub fn on_node(node: &str, guest: &str) -> GuestKey {
         GuestKey(Self::fit(&format!("{node}-{guest}")))
     }
 
-    /// A guest no node scopes: `guest` is already unique on its host.
+    /// A machine no node scopes: `guest` is already unique on its host.
     pub fn unscoped(guest: &str) -> GuestKey {
         GuestKey(Self::fit(guest))
     }
@@ -96,7 +100,7 @@ impl GuestKey {
     }
 }
 
-/// A host tap for the guest's one network device (machine §5.2).
+/// A host tap for the machine's one network device (machine §5.2).
 #[derive(Clone, Debug)]
 pub struct Tap {
     /// The tap's interface name on the host.
@@ -107,7 +111,7 @@ pub struct Tap {
     pub boot_arg: String,
 }
 
-/// What varies per guest. The mechanism's own assets are the host's.
+/// What varies per machine. The mechanism's own assets are the host's.
 #[derive(Clone, Debug)]
 pub struct GuestSpec {
     pub key: GuestKey,
@@ -122,20 +126,20 @@ pub struct GuestSpec {
 pub trait MachineHost: Send + Sync + 'static {
     fn isolation(&self) -> MachineIsolation;
 
-    /// Whether a guest here can take a [`Tap`].
+    /// Whether a machine here can take a [`Tap`].
     fn accepts_tap(&self) -> bool {
         false
     }
 
-    /// Start a guest on `spec.disk`. It resolves once the guest is up, not
+    /// Start a machine on `spec.disk`. It resolves once the machine is up, not
     /// once its agent serves: [`wait_ready`] waits for that.
     fn start(
         &self,
         spec: GuestSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn MachineGuest>, GuestError>>;
 
-    /// A stream to listener `port` of the guest named `key`, or
-    /// [`GuestError::Gone`] when this node holds no such guest.
+    /// A stream to listener `port` of the machine named `key`, or
+    /// [`GuestError::Gone`] when this node holds no such machine.
     fn connect_by_key<'a>(
         &'a self,
         key: &'a GuestKey,
@@ -143,7 +147,7 @@ pub trait MachineHost: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>>;
 }
 
-/// One live guest (machine-host §3.1). Dropping it stops the guest.
+/// One live machine (machine-host §3.1). Dropping it stops the machine.
 pub trait MachineGuest: Send + Sync + 'static {
     fn alive(&self) -> BoxFuture<'_, bool>;
 
@@ -165,7 +169,7 @@ pub trait MachineGuest: Send + Sync + 'static {
     fn console_tail(&self) -> BoxFuture<'_, String>;
 }
 
-/// Wait until `guest`'s agent answers on `port`. A guest that died fails at
+/// Wait until `guest`'s agent answers on `port`. A machine that died fails at
 /// once as [`GuestError::Gone`]; the poll backs off from 50 ms to 1 s because
 /// a container's probe spawns a process.
 pub async fn wait_ready(

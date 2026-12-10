@@ -18,7 +18,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 2,
         spec: "machine §6, §7",
-        property: "Lossless across idle hibernation: a machine that goes idle re-activates with the disk as of the final capture command the idle path runs when the last attachment goes; a cooperative handoff runs no capture of its own, so it is lossless only for a machine already captured",
+        property: "Lossless across idle hibernation: a persistent machine that goes idle re-activates with the disk as of the final capture command the idle path runs when the last attachment goes; a cooperative handoff runs no capture of its own, so it is lossless only for a persistent machine already captured",
         verify: &[Verify::TestFn(
             "attach_capture_detach_hibernate_reattach_round_trips, \
              workspace_files_survive_boot_capture_and_hibernation",
@@ -47,7 +47,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 5,
         spec: "machine §6, §7",
-        property: "A deposed activation self-fences within the lease: while attached it commits a fenced append at least once per lease interval, and failing that stops its guest and severs its attachments",
+        property: "A deposed activation self-fences within the lease: while attached it commits a fenced append at least once per lease interval, and failing that stops its machine and severs its attachments",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
              machine_invariants_hold_under_the_cluster_swarm",
@@ -56,7 +56,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 6,
         spec: "machine §5.2",
-        property: "Policy-bound, attributable, isolated egress: a guest's outbound path is at most what its journaled policy grants, attributable per machine, and can never reach another machine's guest, a sandbox environment, the host's services, or cluster-internal addresses",
+        property: "Policy-bound, attributable, isolated egress: a guest's outbound path is at most what its journaled policy grants, attributable per persistent machine, and can never reach another machine's guest, a sandbox environment, the host's services, or cluster-internal addresses",
         verify: &[Verify::TestFn(
             "every_forbidden_class_is_dropped_regardless_of_policy, \
              a_guest_reaches_no_address_of_its_node, a_guest_leaves_only_by_the_uplink, \

@@ -165,7 +165,7 @@ impl MicroVm {
         self.control.join("v.sock")
     }
 
-    /// Poll `probe` until it reports the guest ready. A VMM that exits, or a
+    /// Poll `probe` until it reports the machine ready. A VMM that exits, or a
     /// `timeout` that passes (which kills the VMM), fails with the console
     /// tail.
     pub async fn wait_ready<F, Fut>(
@@ -285,7 +285,7 @@ fn kill_stale_vm(control: &Path) {
     }
 }
 
-/// A node's Firecracker mechanism: the assets every guest boots with.
+/// A node's Firecracker mechanism: the assets every machine boots with.
 #[derive(Clone, Debug)]
 pub struct MicroVmHost {
     binary: PathBuf,
@@ -384,8 +384,8 @@ impl MachineGuest for MicroVmGuest {
     }
 }
 
-/// Connect to listener `port` of the guest whose control directory is
-/// `control`. A socket that is missing or refuses is a guest that is gone.
+/// Connect to listener `port` of the machine whose control directory is
+/// `control`. A socket that is missing or refuses is a machine that is gone.
 async fn dial(control: PathBuf, port: u32) -> Result<Box<dyn Duplex>, GuestError> {
     let socket = control.join("v.sock");
     match crate::vsock::connect(&socket, port).await {

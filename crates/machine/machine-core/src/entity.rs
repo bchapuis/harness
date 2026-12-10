@@ -8,9 +8,9 @@
 //! while an attachment is live, and every fire stages a fenced append: that
 //! append is the session lease, so a deposed activation's next fire cannot
 //! commit and the host steps it down (M5). A fire captures once a checkpoint
-//! interval has passed, pausing the guest around the disk scan. When the last
+//! interval has passed, pausing the machine around the disk scan. When the last
 //! attachment goes the alarm fires at once for the final capture, which stops
-//! the guest and leaves the machine clean enough to hibernate (M2).
+//! the machine and leaves the entity clean enough to hibernate (M2).
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -56,7 +56,7 @@ pub enum MachineError {
     NotProvisioned,
     Disk(String),
     Runtime(String),
-    /// A workspace file command while a guest runs: the guest owns
+    /// A workspace file command while a machine runs: its guest owns
     /// `/workspace`, and the next pull would overwrite a host write.
     Running,
     Ws(String),
@@ -196,7 +196,7 @@ pub enum MachineEvent {
 #[derive(Default)]
 struct Activation {
     runtime: Option<Arc<dyn MachineRuntime>>,
-    /// A guest has run since the last committed capture. The host cannot see
+    /// A machine has run since the last committed capture. The host cannot see
     /// guest writes, so "has run" stands in for "has written".
     dirty: bool,
     last_capture: Option<Instant>,
@@ -222,8 +222,8 @@ impl<S: EntitySystem> Machine<S> {
         self.act.lock().expect("machine activation lock")
     }
 
-    /// Boot a guest if none runs, and push the workspace into it. A failed
-    /// push kills the guest: it must not serve a stale workspace.
+    /// Boot a machine if none runs, and push the workspace into it. A failed
+    /// push kills the machine: it must not serve a stale workspace.
     async fn ensure_guest(
         &self,
         state: &MachineState,
@@ -301,8 +301,8 @@ impl<S: EntitySystem> Machine<S> {
     }
 
     /// One capture (machine §6): pull the workspace while the guest still
-    /// answers, quiesce the guest, capture the disk in the same batch. `stop`
-    /// is the final capture, which stops the guest; otherwise the guest is
+    /// answers, quiesce the machine, capture the disk in the same batch. `stop`
+    /// is the final capture, which stops the machine; otherwise the machine is
     /// paused and resumed. Returns the events and whether the disk capture
     /// succeeded.
     async fn capture(
@@ -325,7 +325,7 @@ impl<S: EntitySystem> Machine<S> {
         } else if let Some(runtime) = paused
             && runtime.pause().await.is_err()
         {
-            // A running guest's image is never captured. The guest is lost,
+            // A running machine's image is never captured. It is lost,
             // and the image keeps its writes for the next capture. The pulled
             // workspace delta still commits.
             self.kill_guest().await;
@@ -518,7 +518,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
                 .is_none_or(|last| now.duration_since(last) >= checkpoint);
             (due, act.runtime.is_none() && !act.dirty)
         };
-        // An attached machine that booted no guest here, as after a failover,
+        // An attachment whose machine never booted here, as after a failover,
         // has nothing to capture: a scan would hash the whole image for
         // nothing.
         if !due || idle {
@@ -605,7 +605,7 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
     }
 }
 
-/// Journal an attachment, booting the guest if none runs. The reply is the
+/// Journal an attachment, booting the machine if none runs. The reply is the
 /// attachment's id.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Attach {
@@ -726,7 +726,7 @@ impl<S: EntitySystem> EntityHandler<RevokeKey> for Machine<S> {
     }
 }
 
-/// Change the egress policy. A running guest keeps the one it booted under.
+/// Change the egress policy. A running machine keeps the one it booted under.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SetEgress {
     pub policy: EgressPolicy,
@@ -797,7 +797,7 @@ pub struct StatusReply {
     pub ws_captures: u64,
     pub ws_capture_skips: u64,
     pub image_bytes: u64,
-    /// Whether a guest runs.
+    /// Whether its machine runs.
     pub running: bool,
     /// The committed image's digest, from its block index; `None` before
     /// provisioning.

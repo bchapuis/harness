@@ -1,7 +1,7 @@
 //! One node of the deployment: a cluster member that hosts machine entities
 //! and runs their SSH front doors in process.
 //!
-//! The door is in process because a bridged channel ends at a guest on the
+//! The door is in process because a bridged channel ends at a machine on the
 //! same node: each node's door serves the machines that node leads, and a
 //! client reconnects when leadership moves.
 
@@ -42,10 +42,10 @@ use crate::door::Door;
 use crate::door::FrontDoorMember;
 use crate::door::NodeMachine;
 
-/// What a node holds its guests with.
+/// What a node holds its machines with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineKind {
-    /// No guest at all: a task that writes the disk, for durability alone.
+    /// No machine at all: a task that writes the disk, for durability alone.
     Fake,
     Firecracker,
     Docker,
@@ -70,7 +70,7 @@ pub struct NodeOptions {
     pub secret: String,
     /// The same on every node: a name must hash to the same shard.
     pub shards: usize,
-    /// Required: nobody gets the fake guest by not saying.
+    /// Required: nobody gets the fake machine by not saying.
     pub machine: Option<MachineKind>,
     pub fc_binary: String,
     pub fc_kernel: String,
@@ -111,7 +111,7 @@ impl Default for NodeOptions {
 /// probe intervals and elections.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How often the fake guest writes: enough for captures to hold something.
+/// How often the fake machine writes: enough for captures to hold something.
 const FAKE_WRITE_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Join the cluster, open the doors, and host machines until SIGTERM or
@@ -160,7 +160,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         membership: Box::new(move |roster| {
             let mut raft = RaftConfig::new(roster.to_vec());
             raft.storage = FileRaftWAL::factory(raft_dir);
-            // An election deposes the activation that owns a guest and ends
+            // An election deposes the activation that owns a machine and ends
             // its sessions, so both detectors are patient enough for three
             // debug builds sharing one laptop.
             raft.election_timeout = Duration::from_secs(2);
@@ -180,7 +180,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     })
     .await?;
 
-    // The door opens its channels through the provider that boots the guests.
+    // The door opens its channels through the provider that boots the machines.
     let guests = host.as_ref().map(|host| {
         let (host, egress) = (Arc::clone(host), opts.egress.clone());
         Arc::new(hosted::HostedRuntimeProvider::new(
@@ -256,7 +256,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     }
     actor_runtime::shutdown_signal().await;
     // Without the handoff a restart costs one failover per shard this node
-    // leads, and each failover ends a guest.
+    // leads, and each failover ends a machine.
     actor_runtime::depart(&system, entity_node.hand_off_leadership()).await;
     Ok(())
 }

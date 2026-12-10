@@ -1,6 +1,6 @@
 //! This deployment's two halves of the front door (machine-gateway §3.1): the
 //! authority, over the machine entity's commands, and the backend, over the
-//! node's own guests.
+//! node's own machines.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,8 +43,8 @@ pub struct Door {
     pub machines: Entities<NodeMachine>,
     pub member: ActorId,
     pub node: NodeId,
-    /// What boots this node's guests, so a channel finds the guest a boot
-    /// named. `None` on a node with fake guests.
+    /// What boots this node's machines, so a channel finds the machine a boot
+    /// named. `None` on a node with fake machines.
     pub guests: Option<Arc<HostedRuntimeProvider>>,
 }
 
@@ -63,8 +63,8 @@ impl MachineAuthority for Door {
     }
 
     async fn attach(&self, machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError> {
-        // A channel ends at a guest on this node, so refuse a machine another
-        // node leads before an attach boots a guest there that no channel
+        // A channel ends at a machine on this node, so refuse an entity another
+        // node leads before an attach boots a machine there that no channel
         // here could reach. Leadership can still move a moment later, and
         // then the backend reports it.
         if let Some(leader) = self.machines.leader(machine.key())

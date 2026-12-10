@@ -1,4 +1,4 @@
-//! The simulation's runtime: a guest that is a task writing the image and its
+//! The simulation's runtime: a machine that is a task writing the image and its
 //! workspace on the system's clock, from a stream seeded by the machine's
 //! name. One simulation seed so reproduces a whole run, guest writes included.
 

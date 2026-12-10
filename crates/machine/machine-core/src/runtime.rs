@@ -1,4 +1,4 @@
-//! The runtime binding (machine §3.1): how the machine reaches its live guest.
+//! The runtime binding (machine §3.1): how the entity reaches its live machine.
 //! Simulation binds [`fake`]; production binds `hosted` (feature `host`).
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ pub mod fake;
 pub mod hosted;
 
 /// A runtime operation failed. One message and no kinds: whatever failed, the
-/// machine kills the guest or skips the capture.
+/// entity kills the machine or skips the capture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeError(pub String);
 
@@ -41,7 +41,7 @@ pub struct BootSpec {
     pub egress: EgressPolicy,
 }
 
-/// One live guest (machine §3.1). Dropping it stops the guest.
+/// One live machine (machine §3.1). Dropping it stops the machine.
 pub trait MachineRuntime: Send + Sync + 'static {
     /// Once this resolves the guest writes nothing to the image until
     /// [`resume`](MachineRuntime::resume).
@@ -63,7 +63,7 @@ pub trait MachineRuntime: Send + Sync + 'static {
 
 /// A node's runtime binding (machine §3.1), shared by its machines.
 pub trait MachineRuntimeProvider: Send + Sync + 'static {
-    /// Boot a guest on `spec.image`.
+    /// Boot a machine on `spec.image`.
     fn boot(
         &self,
         spec: BootSpec,

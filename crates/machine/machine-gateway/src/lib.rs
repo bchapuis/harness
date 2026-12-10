@@ -38,7 +38,7 @@ impl std::fmt::Display for FrontDoorError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DoorKeys {
     /// The machine's 32-byte host-key seed. The same seed gives the same host
-    /// key, so a client's `known_hosts` entry outlives the guest.
+    /// key, so a client's `known_hosts` entry outlives the live machine.
     pub host_key_seed: Vec<u8>,
     /// The authorized key set: each key as an OpenSSH public key line, its
     /// comment included or not. A line that does not parse authorizes nobody.

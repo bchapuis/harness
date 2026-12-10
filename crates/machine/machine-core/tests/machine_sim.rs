@@ -68,7 +68,7 @@ impl Handler<Die> for DoorStub {
 /// Three disk blocks, the last one partial.
 const IMAGE_LEN: u64 = 5 << 19;
 
-/// One simulated node hosting machines whose fake guests write every 10 ms.
+/// One simulated node hosting machines whose fake machines write every 10 ms.
 struct Rig {
     scratch: tempfile::TempDir,
     sim: Simulation,
@@ -171,7 +171,7 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
 
         let id = entity.ask(attach).await.expect("ask").expect("attach");
         let status = entity.ask(Status).await.expect("status");
-        assert!(status.running, "an attach boots the guest");
+        assert!(status.running, "an attach boots the machine");
         assert_eq!(status.attachments, vec![(id, "alice".into())]);
 
         // Three checkpoint intervals of guest writes.
@@ -182,7 +182,7 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
         entity.ask(Detach { attachment: id }).await.expect("detach");
         system.sleep(Duration::from_millis(50)).await;
         let status = entity.ask(Status).await.expect("status");
-        assert!(!status.running, "the final capture stops the guest");
+        assert!(!status.running, "the final capture stops the machine");
         assert!(status.attachments.is_empty());
         status.image_digest.expect("the settled image's digest")
     });
@@ -197,7 +197,7 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
             Some(settled),
             "the image is the final capture"
         );
-        assert!(!status.running, "a status boots no guest");
+        assert!(!status.running, "a status boots no machine");
     });
 }
 
@@ -214,13 +214,13 @@ fn workspace_files_survive_boot_capture_and_hibernation() {
             .expect("ask")
             .expect("provision");
 
-        // Without a guest, file commands act on the workspace directly.
+        // Without a machine, file commands act on the workspace directly.
         let hello = write("notes/hello.txt", b"written while hibernated");
         entity.ask(hello).await.expect("ask").expect("write");
         let escape = entity.ask(write("../escape", b"x")).await.expect("ask");
         assert!(matches!(escape, Err(MachineError::Ws(_))));
 
-        // A running guest owns the workspace.
+        // A running machine's guest owns the workspace.
         let id = entity.ask(attach).await.expect("ask").expect("attach");
         let blocked = entity.ask(write("blocked.txt", b"x")).await.expect("ask");
         assert_eq!(blocked, Err(MachineError::Running));
@@ -316,7 +316,7 @@ fn front_door_death_folds_detached_and_releases_the_pin() {
             status.attachments.is_empty(),
             "the door's attachment is detached"
         );
-        assert!(!status.running, "the final capture stops the guest");
+        assert!(!status.running, "the final capture stops the machine");
     });
 
     assert!(rig.hibernates(), "nothing pins the machine");

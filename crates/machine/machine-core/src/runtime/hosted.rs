@@ -1,4 +1,4 @@
-//! The production runtime (machine-host §3.1): a guest held through a
+//! The production runtime (machine-host §3.1): a machine held through a
 //! [`MachineHost`], its workspace synced through the guest agent (machine-host
 //! §3.2).
 //!
@@ -42,7 +42,7 @@ use crate::net::Wired;
 /// A microVM boots the image's own init from its first drive.
 const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw";
 
-/// Names machine guests apart from any other guest on the host.
+/// Names the machines of persistent machines apart from any other on the host.
 const GUEST_PREFIX: &str = "harness-machine";
 
 /// How long a boot may take to answer: a full distribution's init is slow.
@@ -70,7 +70,7 @@ pub fn container_host(
 }
 
 /// Boots a node's machines on its [`MachineHost`], and reaches their agents.
-/// One value does both because both must name a machine's guest alike.
+/// One value does both because both must give a machine the same name.
 pub struct HostedRuntimeProvider {
     host: Arc<dyn MachineHost>,
     node: String,
@@ -78,7 +78,7 @@ pub struct HostedRuntimeProvider {
 }
 
 impl HostedRuntimeProvider {
-    /// `node` scopes the guests' names. Guests get a network device only with
+    /// `node` scopes the machines' names. One gets a network device only with
     /// an `egress` configuration and a host that accepts a tap.
     pub fn new(
         host: Arc<dyn MachineHost>,
@@ -90,7 +90,7 @@ impl HostedRuntimeProvider {
         HostedRuntimeProvider { host, node, egress }
     }
 
-    /// The guest's name: a digest, because a machine's name may hold
+    /// The machine's name on its host: a digest, because the entity's may hold
     /// characters a path or a container name cannot.
     fn guest_key(&self, machine: &EntityName) -> GuestKey {
         let digest = BlobId::of(machine.to_string().as_bytes());
@@ -98,7 +98,7 @@ impl HostedRuntimeProvider {
     }
 
     /// Open a channel of `kind` to `machine`'s guest agent, from the name
-    /// alone. [`GuestError::Gone`] when no guest of that machine runs on this
+    /// alone. [`GuestError::Gone`] when no machine of that entity runs on this
     /// node.
     pub async fn open_channel(
         &self,

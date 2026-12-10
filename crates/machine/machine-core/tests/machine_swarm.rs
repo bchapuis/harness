@@ -84,7 +84,7 @@ fn provision(dir: &Path, owner: &str, interval: Duration) -> Provision {
     }
 }
 
-/// Host machines on every node, their fake guests writing every 50 ms.
+/// Host machines on every node, their fake machines writing every 50 ms.
 fn host(nodes: &[SimNode], dir: &Path) -> Vec<Entities<Machine<SimNode>>> {
     let host = |node: &SimNode| {
         let tick = Duration::from_millis(50);
@@ -346,7 +346,7 @@ impl ClusterWorkload for Story {
                 if let Ok(status) = entity.ask_timeout(Status, ASK).await {
                     committed.extend(status.image_digest);
                     if status.captures >= 1 {
-                        assert!(status.running, "a session keeps its guest");
+                        assert!(status.running, "a session keeps its machine");
                         captured = true;
                         break;
                     }
@@ -354,7 +354,7 @@ impl ClusterWorkload for Story {
             }
             assert!(captured, "the alarm captures mid-session");
 
-            // Cut the node running the guest off from the other two. Its
+            // Cut the node running the machine off from the other two. Its
             // alarm's append cannot reach a quorum, so it steps down (M5).
             let holder = *live.lock().expect("live").iter().next().expect("active");
             let others: Vec<NodeId> = nodes.iter().map(SimNode::node).collect();

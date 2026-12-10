@@ -265,9 +265,9 @@ impl ContainerTier {
             .map_err(|e| ToolError::Sandbox(format!("native: provision: {e}")))
     }
 
-    /// Stops the guest it holds, which latches the handle so that its `Drop`
+    /// Stops the machine it holds, which latches the handle so that its `Drop`
     /// starts no second removal still in flight when this returns. The sweep
-    /// by name is for a provision dropped before it recorded its guest.
+    /// by name is for a provision dropped before it recorded its machine.
     async fn release(&self) {
         if let Some(guest) = self.container.lock().await.take() {
             guest.stop().await;
