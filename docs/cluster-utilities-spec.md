@@ -6,13 +6,13 @@ The key words **MUST**, **MUST NOT**, and **SHOULD** carry the meanings defined 
 
 **Step:** Actor ([architecture](architecture.md) §1.2).
 
-The cluster utilities are three helpers on the [actor framework](actor-spec.md): deterministic placement of keys on members, group routers over the actors registered under one receptionist key, and the cluster singleton, one instance of an actor cluster-wide. They build on the membership view (cluster §3.2), the receptionist (actor §3.7), and the event stream (actor §3.6), and change no core semantics. Entity storage ranks each shard's replicas by placement (storage §6).
+The cluster utilities are three helpers on the [actor framework](actor-spec.md): deterministic placement of keys on members, group routers over the actors registered under one receptionist key, and the cluster singleton, one instance of an actor cluster-wide. They build on the membership view (cluster §3.2), the receptionist (actor §3.7), and the event stream (actor §3.6), and change no core semantics. [Entity storage](entity-storage-spec.md) ranks each shard's replicas by placement.
 
 Non-goals:
 
 - **Quorums and leases:** every utility is eventually consistent, taking no quorum or lease and granting no exclusivity.
 - **Masking failure:** a call a utility cannot route fails at once, with no buffering and no retry (§3.1, §3.2).
-- **Sharding:** addressing entities by type and id belongs to entity storage (storage §4).
+- **Sharding:** addressing entities by type and id belongs to [entity storage](entity-storage-spec.md).
 
 Conformance classes:
 
