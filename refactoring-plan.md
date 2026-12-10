@@ -30,11 +30,11 @@ vale .
 
 `cargo test -p spec` alone is the fast check while editing documents. A rename changes `Cargo.lock`, so drop `--locked` for the first build after one and restore it for the rest.
 
-The firecracker job in CI needs KVM and does not run on a Mac. Its two feature builds do, and every phase must keep them compiling. The second names a crate that step 2.4 renames:
+The firecracker job in CI needs KVM and does not run on a Mac. Its two feature builds do, and every phase must keep them compiling:
 
 ```sh
 cargo clippy -p agent-sandbox --features native --all-targets -- -D warnings
-cargo clippy -p machine-entity --features host --all-targets -- -D warnings
+cargo clippy -p machine-core --features host --all-targets -- -D warnings
 ```
 
 ## 3. Progress
@@ -45,7 +45,7 @@ Mark a phase done here when its last step passes the gates.
 |---|---|---|---|---|
 | 0 | Baseline | setup | trivial | done |
 | 1 | Remove tenancy | removes a feature | medium, one decision | done |
-| 2 | Rename five crates in place | mechanical | five steps, the last the largest | |
+| 2 | Rename five crates in place | mechanical | five steps, the last the largest | done |
 | 3 | Group the crates in directories | mechanical | one wide step | |
 | 4 | The architecture page and the index | documents | small | |
 | 5 | Gates for the structure | code in `spec` | small | |
@@ -115,7 +115,7 @@ What to watch:
 
 Decision: whether `docs/standalone-deployment.md` keeps its name. It names the deployment, a cluster on one host, not the crate, so the plan leaves it.
 
-Done when the five old names appear nowhere but in git history and in this plan.
+Done when the five old names appear nowhere but in git history, in this plan, and in the target. One exception is accepted: `agent-standalone` and `machine-standalone` stay where they are the value of a default cluster secret, which crosses the wire in the transport handshake. They are the `--secret` defaults of `agent-node` and `agent-gateway`, the default in `NodeOptions` of `machine-node`, and the secrets of `demo-agent.sh`, `demo-machine.sh`, and `scripts/bench-machine-cost.sh`. The help text of the two agent binaries shows the default as it is.
 
 ### Phase 3: group the crates
 
