@@ -10,24 +10,25 @@ Each spec is the **contract** of one component: what it promises at its seams, w
 - **Verification**, which suites exercise each invariant, is the crate's Rust catalogue beside its tests.
 - **Status**, what the code does not yet meet, is [status](status.md).
 
-The specs cite downward, so they read in this order; [architecture](architecture.md) §1 names the crates behind each.
+The specs are grouped by the step of the build ladder they specify ([architecture](architecture.md) §1.1), lowest first: each step's entry spec, then its parts. The specs cite downward, so they read in this order; [architecture](architecture.md) §1.2 names the crates behind each.
 
-| Spec | Owns | Invariants |
-|---|---|---|
-| [actor-spec](actor-spec.md) | the actor model: actors, messages, references, the actor system, the codec, the host environment, the event stream, the receptionist, supervision, death watch, determinism | #1–#22 |
-| [cluster-spec](cluster-spec.md) | the clustered actor system: transport, associations, membership and its four control planes, failure detection, consensus groups, authorization | defines a subset of #1–#22 |
-| [cluster-utilities-spec](cluster-utilities-spec.md) | rendezvous placement, group routers, the cluster singleton | U1–U2 |
-| [compatibility-spec](compatibility-spec.md) | format stamps, the format registry, refusal by name | V1–V3 |
-| [entity-spec](entity-spec.md) | entities: the model, the gates, activation, lifecycle, observation, and the whole E catalogue | E1–E21 |
-| [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | defines a subset of E1–E21 |
-| [entity-facets-spec](entity-facets-spec.md) | the facet contract and the six facets | F1–F4, and a subset of E1–E21 |
-| [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | W1–W7 |
-| [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | A1–A7 |
-| [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | S1–S5 |
-| [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
-| [edge-spec](edge-spec.md) | the HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
+| Step | Spec | Owns | Invariants |
+|---|---|---|---|
+| Beside the ladder | [compatibility-spec](compatibility-spec.md) | format stamps, the format registry, refusal by name; every step uses it | V1–V3 |
+| WAL | the `wal` crate docs | the framed, checksummed write-ahead log | L1–L4 |
+| Actor | [actor-spec](actor-spec.md) | the actor model: actors, messages, references, the actor system, the codec, the host environment, the event stream, the receptionist, supervision, death watch, determinism | #1–#22 |
+| | [cluster-spec](cluster-spec.md) | the clustered actor system: transport, associations, membership and its four control planes, failure detection, consensus groups, authorization | defines a subset of #1–#22 |
+| | [cluster-utilities-spec](cluster-utilities-spec.md) | rendezvous placement, group routers, the cluster singleton | U1–U2 |
+| Entity | [entity-spec](entity-spec.md) | entities: the model, the gates, activation, lifecycle, observation, and the whole E catalogue | E1–E21 |
+| | [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | defines a subset of E1–E21 |
+| | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the six facets | F1–F4, and a subset of E1–E21 |
+| Workflow | [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | W1–W7 |
+| Agent | [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | A1–A7 |
+| | [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | S1–S5 |
+| Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
+| Gateway | [edge-spec](edge-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
 
-The write-ahead log (`wal`) is specified by its own crate docs, L1–L4 included: its only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4.
+The write-ahead log is specified by its own crate docs: its only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4. The machine host and the machine's gateway have no spec of their own yet: machine §3.2 and §3.3 state the machine host's seams, and machine §3.4 and §5.1 the front door.
 
 ### How a spec is written
 
