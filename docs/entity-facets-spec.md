@@ -2,7 +2,7 @@
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings defined in RFC 2119.
 
-A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), `storage §N` is [`entity-storage-spec.md`](entity-storage-spec.md), and `machine §N` is [`machine-spec.md`](machine-spec.md).
+A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), and `storage §N` is [`entity-storage-spec.md`](entity-storage-spec.md).
 
 ---
 
@@ -180,7 +180,7 @@ A block image. A capture or import puts its blocks in the entity's blob area, th
 - The consumer MUST drive every capture through an explicit command, MUST capture only while the guest is not writing (§4.3), and its hibernation veto MUST refuse eviction while the image holds uncaptured writes.
 - A capture MUST obtain exactly the blocks changed since the last committed capture or import.
 - A capture or import MUST NOT run on a task that drives the node's consensus (storage §3.4).
-- Uncaptured writes are visible to the guest and whoever is attached, never to entity-level observers (**E20**); bounding that exposure is the consumer's (machine §6).
+- Uncaptured writes are visible to the guest and whoever is attached, never to entity-level observers (**E20**); bounding that exposure is the consumer's (the [machine spec](machine-spec.md)).
 - The contribution is a manifest of the committed image; an uncovered region restores as zeros.
 - The root set is the blocks that manifest and every later one name (**F3**), applied in record order (**F1**).
 
