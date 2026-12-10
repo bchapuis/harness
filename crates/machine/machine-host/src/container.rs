@@ -39,12 +39,12 @@ use tokio::process::Command;
 
 use crate::BoxFuture;
 use crate::Duplex;
-use crate::GuestError;
-use crate::GuestKey;
-use crate::GuestSpec;
-use crate::MachineGuest;
+use crate::HostError;
+use crate::LiveMachine;
 use crate::MachineHost;
 use crate::MachineIsolation;
+use crate::MachineKey;
+use crate::MachineSpec;
 use crate::Mount;
 use crate::WORKSPACE;
 
@@ -87,24 +87,24 @@ impl ContainerHost {
         self
     }
 
-    fn name(&self, key: &GuestKey) -> String {
+    fn name(&self, key: &MachineKey) -> String {
         format!("{}-{}", self.prefix, key.slug())
     }
 
     /// Remove `key`'s container if there is one.
-    pub async fn remove(&self, key: &GuestKey) {
+    pub async fn remove(&self, key: &MachineKey) {
         let _ = run(&self.cli, &["rm", "-f", &self.name(key)]).await;
     }
 
     /// Run a container, replacing any earlier one of the same key.
-    pub async fn start_container(&self, spec: ContainerSpec) -> Result<ContainerGuest, GuestError> {
+    pub async fn start_container(&self, spec: ContainerSpec) -> Result<LiveContainer, HostError> {
         let name = self.name(&spec.key);
         self.remove(&spec.key).await;
         let output = run(&self.cli, &spec.run_args(&name)).await?;
         if !output.status.success() {
             return Err(classify(&output, &format!("run {}", spec.image)));
         }
-        let guest = ContainerGuest {
+        let container = LiveContainer {
             cli: self.cli.clone(),
             name,
             stopped: AtomicBool::new(false),
@@ -112,16 +112,16 @@ impl ContainerHost {
         // A runner whose mount or chroot failed exits moments after a
         // successful `run`: watch for it for 1.5 s.
         for _ in 0..6 {
-            if guest.running().await {
-                return Ok(guest);
+            if container.running().await {
+                return Ok(container);
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let said = guest.console_tail().await;
-        guest.stop().await;
-        Err(GuestError::Gone(format!(
+        let said = container.console_tail().await;
+        container.stop().await;
+        Err(HostError::Gone(format!(
             "container {} exited during start: {said}",
-            guest.name
+            container.name
         )))
     }
 }
@@ -133,24 +133,26 @@ impl MachineHost for ContainerHost {
 
     fn start(
         &self,
-        spec: GuestSpec,
-    ) -> BoxFuture<'static, Result<Arc<dyn MachineGuest>, GuestError>> {
+        spec: MachineSpec,
+    ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
         let host = self.clone();
         Box::pin(async move {
             if host.runner_image.is_empty() {
-                return Err(GuestError::Host("no runner image configured".to_string()));
+                return Err(HostError::Mechanism(
+                    "no runner image configured".to_string(),
+                ));
             }
             if spec.tap.is_some() {
-                return Err(GuestError::Host(
+                return Err(HostError::Mechanism(
                     "a container cannot take a host tap".to_string(),
                 ));
             }
             // Absolute: docker reads a relative bind source as a volume name.
             let disk = spec.disk.canonicalize().map_err(|e| {
-                GuestError::Host(format!("guest disk {}: {e}", spec.disk.display()))
+                HostError::Mechanism(format!("machine disk {}: {e}", spec.disk.display()))
             })?;
             let workspace = spec.workspace.canonicalize().map_err(|e| {
-                GuestError::Host(format!("workspace {}: {e}", spec.workspace.display()))
+                HostError::Mechanism(format!("workspace {}: {e}", spec.workspace.display()))
             })?;
             // `--privileged` is what the runner's `losetup` and `mount` cost.
             let container = ContainerSpec::image(spec.key, &host.runner_image)
@@ -162,21 +164,19 @@ impl MachineHost for ContainerHost {
                 .option(&["-e", &format!("MACHINE_WORKSPACE={GUEST_WORKSPACE}")])
                 .mount(disk, GUEST_DISK, false)
                 .mount(workspace, GUEST_WORKSPACE, false);
-            Ok(Arc::new(host.start_container(container).await?) as Arc<dyn MachineGuest>)
+            Ok(Arc::new(host.start_container(container).await?) as Arc<dyn LiveMachine>)
         })
     }
 
     fn connect_by_key<'a>(
         &'a self,
-        key: &'a GuestKey,
+        key: &'a MachineKey,
         port: u32,
-    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>> {
+    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
         Box::pin(async move {
             let name = self.name(key);
             if !running(&self.cli, &name).await {
-                return Err(GuestError::Gone(format!(
-                    "no container {name} on this node"
-                )));
+                return Err(HostError::Gone(format!("no container {name} on this node")));
             }
             connect(&self.cli, &name, port).await
         })
@@ -186,7 +186,7 @@ impl MachineHost for ContainerHost {
 /// One `docker run`: an image, with no network.
 #[derive(Clone, Debug)]
 pub struct ContainerSpec {
-    key: GuestKey,
+    key: MachineKey,
     image: String,
     options: Vec<String>,
     /// What follows the image on the command line.
@@ -194,7 +194,7 @@ pub struct ContainerSpec {
 }
 
 impl ContainerSpec {
-    pub fn image(key: GuestKey, image: impl Into<String>) -> ContainerSpec {
+    pub fn image(key: MachineKey, image: impl Into<String>) -> ContainerSpec {
         ContainerSpec {
             key,
             image: image.into(),
@@ -262,7 +262,7 @@ impl ContainerSpec {
 }
 
 /// One live container.
-pub struct ContainerGuest {
+pub struct LiveContainer {
     cli: String,
     name: String,
     /// Set by `stop`, so `Drop` does not remove a later container of the
@@ -270,15 +270,15 @@ pub struct ContainerGuest {
     stopped: AtomicBool,
 }
 
-impl ContainerGuest {
+impl LiveContainer {
     /// Run a command in the container. A nonzero exit is `Ok`, the command's
     /// outcome; only the container being gone is an error.
-    pub async fn exec(&self, argv: &[&str]) -> Result<Output, GuestError> {
+    pub async fn exec(&self, argv: &[&str]) -> Result<Output, HostError> {
         let output = run(&self.cli, &[&["exec", &self.name][..], argv].concat()).await?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if daemon_error(output.status.code(), &stderr) {
             let said = stderr.trim();
-            return Err(GuestError::Gone(format!("container {}: {said}", self.name)));
+            return Err(HostError::Gone(format!("container {}: {said}", self.name)));
         }
         Ok(output)
     }
@@ -288,7 +288,7 @@ impl ContainerGuest {
     }
 }
 
-impl Drop for ContainerGuest {
+impl Drop for LiveContainer {
     /// A dropped machine leaves no container running. Not awaited: the next
     /// start removes one that never went.
     fn drop(&mut self) {
@@ -304,12 +304,12 @@ impl Drop for ContainerGuest {
     }
 }
 
-impl MachineGuest for ContainerGuest {
+impl LiveMachine for LiveContainer {
     fn alive(&self) -> BoxFuture<'_, bool> {
         Box::pin(self.running())
     }
 
-    fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, GuestError>> {
+    fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, HostError>> {
         Box::pin(connect(&self.cli, &self.name, port))
     }
 
@@ -340,7 +340,7 @@ impl MachineGuest for ContainerGuest {
 }
 
 /// Open a channel to the guest's listener for `port`.
-async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, GuestError> {
+async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, HostError> {
     let socket = format!("UNIX-CONNECT:{SOCKET_DIR}/{port}.sock");
     #[allow(clippy::disallowed_methods)]
     let mut child = Command::new(cli)
@@ -350,7 +350,7 @@ async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, Gu
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| GuestError::Host(format!("container {name}: exec relay: {e}")))?;
+        .map_err(|e| HostError::Mechanism(format!("container {name}: exec relay: {e}")))?;
     let mut channel = ExecChannel {
         stdin: child.stdin.take().expect("piped stdin"),
         stdout: child.stdout.take().expect("piped stdout"),
@@ -366,7 +366,7 @@ async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, Gu
     let mut said = Vec::new();
     let _ = (&mut channel.stderr).take(512).read_to_end(&mut said).await;
     let said = String::from_utf8_lossy(&said);
-    Err(GuestError::Gone(
+    Err(HostError::Gone(
         format!(
             "container {name}: agent on port {port}: {e} {}",
             said.trim()
@@ -421,7 +421,7 @@ async fn running(cli: &str, name: &str) -> bool {
 }
 
 /// One CLI invocation, output captured, killed if the caller abandons it.
-async fn run(cli: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Output, GuestError> {
+async fn run(cli: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Output, HostError> {
     #[allow(clippy::disallowed_methods)]
     Command::new(cli)
         .args(args)
@@ -431,19 +431,19 @@ async fn run(cli: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Output, 
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|e| GuestError::Host(format!("spawn {cli}: {e}")))
+        .map_err(|e| HostError::Mechanism(format!("spawn {cli}: {e}")))
 }
 
-fn classify(output: &Output, what: &str) -> GuestError {
+fn classify(output: &Output, what: &str) -> HostError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let message = match stderr.trim() {
         "" => format!("{what}: exit {}", output.status),
         said => format!("{what}: {said}"),
     };
     if daemon_error(output.status.code(), &stderr) {
-        GuestError::Gone(message)
+        HostError::Gone(message)
     } else {
-        GuestError::Host(message)
+        HostError::Mechanism(message)
     }
 }
 
@@ -478,13 +478,16 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_becomes_one_docker_run_named_for_its_node_and_guest() {
+    fn a_spec_becomes_one_docker_run_named_for_its_node_and_machine() {
         let host = ContainerHost::new("docker", "harness-machine");
-        let key = GuestKey::on_node("n1", "abc");
+        let key = MachineKey::on_node("n1", "abc");
         assert_eq!(host.name(&key), "harness-machine-n1-abc");
-        assert_ne!(host.name(&key), host.name(&GuestKey::on_node("n2", "abc")));
+        assert_ne!(
+            host.name(&key),
+            host.name(&MachineKey::on_node("n2", "abc"))
+        );
         assert_eq!(
-            host.name(&GuestKey::unscoped("a b/c:d.e_f-g")),
+            host.name(&MachineKey::unscoped("a b/c:d.e_f-g")),
             "harness-machine-a_b_c_d.e_f-g",
             "a name fits a path and a container name"
         );

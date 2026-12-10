@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use entity::EntityName;
 use machine_host::Duplex;
-use machine_host::GuestError;
+use machine_host::HostError;
 use machine_proto::ChannelKind;
 use machine_proto::aio;
 use tokio::io::AsyncRead;
@@ -169,12 +169,12 @@ async fn ask(
 }
 
 /// Serve relayed channels on `listener` until dropped. `agent` gives a
-/// stream to the agent of a machine this node runs, [`GuestError::Gone`] for
+/// stream to the agent of a machine this node runs, [`HostError::Gone`] for
 /// one it does not.
 pub async fn serve<F, Fut>(listener: TcpListener, secret: String, agent: F)
 where
     F: Fn(EntityName) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Box<dyn Duplex>, GuestError>> + Send,
+    Fut: Future<Output = Result<Box<dyn Duplex>, HostError>> + Send,
 {
     let shared = Arc::new((secret, agent));
     loop {
@@ -200,7 +200,7 @@ async fn answer<F, Fut>(
 ) -> io::Result<()>
 where
     F: Fn(EntityName) -> Fut,
-    Fut: Future<Output = Result<Box<dyn Duplex>, GuestError>>,
+    Fut: Future<Output = Result<Box<dyn Duplex>, HostError>>,
 {
     let asked = async {
         if let Err(refusal) = read_stamp(&mut stream).await? {
@@ -222,8 +222,8 @@ where
             let key = String::from_utf8_lossy(&key).into_owned();
             match agent(EntityName::new(MACHINE_TYPE, key)).await {
                 Ok(guest) => Ok(guest),
-                Err(GuestError::Gone(e)) => Err((ABSENT, e)),
-                Err(GuestError::Host(e)) => Err((REFUSED, e)),
+                Err(HostError::Gone(e)) => Err((ABSENT, e)),
+                Err(HostError::Mechanism(e)) => Err((REFUSED, e)),
             }
         }
     };
@@ -294,19 +294,19 @@ mod tests {
     const SECRET: &str = "s3cret";
 
     /// A node that runs `dev-box` alone, whose agent's end is `agent`.
-    fn node(agent: DuplexStream) -> impl Fn(EntityName) -> GuestAnswer {
+    fn node(agent: DuplexStream) -> impl Fn(EntityName) -> Dialed {
         let agent = std::sync::Mutex::new(Some(agent));
         move |machine| {
             let guest = match machine.key() {
                 "dev-box" => Ok(Box::new(agent.lock().unwrap().take().unwrap()) as Box<dyn Duplex>),
-                "broken" => Err(GuestError::Host("the socket is gone".to_string())),
-                other => Err(GuestError::Gone(format!("no machine {other}"))),
+                "broken" => Err(HostError::Mechanism("the socket is gone".to_string())),
+                other => Err(HostError::Gone(format!("no machine {other}"))),
             };
             Box::pin(async move { guest })
         }
     }
 
-    type GuestAnswer = std::pin::Pin<Box<dyn Future<Output = Result<Box<dyn Duplex>, GuestError>>>>;
+    type Dialed = std::pin::Pin<Box<dyn Future<Output = Result<Box<dyn Duplex>, HostError>>>>;
 
     #[tokio::test]
     async fn a_relayed_channel_carries_the_wire_both_ways() {
@@ -407,7 +407,7 @@ mod tests {
         let address = listener.local_addr().expect("address").to_string();
         let agent = move |machine: EntityName| async move {
             if !runs_the_machine {
-                return Err(GuestError::Gone(format!("no machine {machine}")));
+                return Err(HostError::Gone(format!("no machine {machine}")));
             }
             let (guest, mut agent) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {

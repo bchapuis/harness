@@ -84,7 +84,7 @@ The persistent machine's side:
 
 ### 3.2 The mechanism
 
-The mechanism, `MachineHost` and `MachineGuest`, is the machine host's (machine-host §3.1), and so is the choice of each node's mechanism and its grade (machine-host §4). A mechanism's `stop` carries §3.1's kill obligation. Every property of §6 holds under either grade; confinement does not (§10).
+The mechanism, `MachineHost` and `LiveMachine`, is the machine host's (machine-host §3.1), and so is the choice of each node's mechanism and its grade (machine-host §4). A mechanism's `stop` carries §3.1's kill obligation. Every property of §6 holds under either grade; confinement does not (§10).
 
 ### 3.3 The guest-agent wire
 

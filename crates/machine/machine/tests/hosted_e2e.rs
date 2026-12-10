@@ -135,7 +135,7 @@ async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
 }
 
 #[tokio::test]
-async fn a_microvm_guest_round_trips() {
+async fn a_microvm_round_trips() {
     let kvm = cfg!(target_os = "linux") && Path::new("/dev/kvm").exists();
     if !require(kvm, "linux with /dev/kvm") {
         return;
@@ -148,7 +148,7 @@ async fn a_microvm_guest_round_trips() {
 }
 
 #[tokio::test]
-async fn a_container_guest_round_trips() {
+async fn a_container_round_trips() {
     if !require(docker(&["version"]).await, "a docker daemon")
         || !require(
             docker(&["image", "inspect", RUNNER_IMAGE]).await,

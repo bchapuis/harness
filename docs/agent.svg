@@ -15,8 +15,8 @@
 <rect x="210.0" y="706.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="716.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="385.0" y="746.5" font-size="14" fill="#4a43e0" text-anchor="middle">WAL</text>
-<circle cx="373.4" cy="763.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="390.5" y="766.2" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Wal</text>
+<circle cx="373.0" cy="763.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="390.5" y="766.4" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Wal</text>
 <line x1="202.0" y1="722.0" x2="170.0" y2="722.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="210.0" cy="722.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="726.0" font-size="12" fill="#4a43e0" text-anchor="end">01&#160;&#160;WAL</text>
@@ -24,16 +24,16 @@
 <rect x="210.0" y="584.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="594.0" width="160.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="300.0" y="618.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR</text>
-<circle cx="231.4" cy="634.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="305.5" y="637.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Actor, Handler, Message</text>
-<circle cx="274.2" cy="647.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="305.5" y="650.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ActorRef</text>
+<circle cx="228.0" cy="634.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="305.5" y="637.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Actor, Handler, Message</text>
+<circle cx="273.0" cy="647.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="305.5" y="650.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ActorRef</text>
 <rect x="390.0" y="594.0" width="160.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="470.0" y="618.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR-CLUSTER</text>
-<circle cx="441.4" cy="634.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="475.5" y="637.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Transport</text>
-<circle cx="438.5" cy="647.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="475.5" y="650.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Membership</text>
+<circle cx="440.0" cy="634.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="475.5" y="637.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Transport</text>
+<circle cx="437.0" cy="647.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="475.5" y="650.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Membership</text>
 <line x1="202.0" y1="600.0" x2="170.0" y2="600.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="210.0" cy="600.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="604.0" font-size="12" fill="#4a43e0" text-anchor="end">02&#160;&#160;ACTOR</text>
@@ -42,10 +42,10 @@
 <rect x="210.0" y="462.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="472.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="385.0" y="496.0" font-size="14" fill="#4a43e0" text-anchor="middle">ENTITY</text>
-<circle cx="322.1" cy="512.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="390.5" y="515.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Entity, EntityHandler</text>
-<circle cx="356.4" cy="525.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="390.5" y="528.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">EntityRef</text>
+<circle cx="319.0" cy="512.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="390.5" y="515.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Entity, EntityHandler</text>
+<circle cx="355.0" cy="525.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="390.5" y="528.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">EntityRef</text>
 <line x1="202.0" y1="478.0" x2="170.0" y2="478.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="210.0" cy="478.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="482.0" font-size="12" fill="#4a43e0" text-anchor="end">03&#160;&#160;ENTITY</text>
@@ -53,10 +53,10 @@
 <rect x="210.0" y="340.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="350.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="385.0" y="374.0" font-size="14" fill="#4a43e0" text-anchor="middle">WORKFLOW</text>
-<circle cx="359.2" cy="390.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="390.5" y="393.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Workflow</text>
-<circle cx="342.1" cy="403.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="390.5" y="406.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WorkflowEngine</text>
+<circle cx="358.0" cy="390.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="390.5" y="393.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Workflow</text>
+<circle cx="340.0" cy="403.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="390.5" y="406.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WorkflowEngine</text>
 <line x1="202.0" y1="356.0" x2="170.0" y2="356.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="210.0" cy="356.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="360.0" font-size="12" fill="#4a43e0" text-anchor="end">04&#160;&#160;WORKFLOW</text>
@@ -64,10 +64,10 @@
 <rect x="640.0" y="340.0" width="190.0" height="214.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="650.0" y="350.0" width="170.0" height="194.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="735.0" y="435.0" font-size="14" fill="#4a43e0" text-anchor="middle">MACHINE-HOST</text>
-<circle cx="660.8" cy="451.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="740.5" y="454.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MachineHost, MachineGuest</text>
-<circle cx="686.4" cy="464.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="740.5" y="467.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">GUEST-AGENT WIRE</text>
+<circle cx="660.0" cy="451.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="740.5" y="454.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MachineHost, LiveMachine</text>
+<circle cx="684.0" cy="464.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="740.5" y="467.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">GUEST-AGENT WIRE</text>
 <line x1="838.0" y1="356.0" x2="870.0" y2="356.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="830.0" cy="356.0" r="2.5" fill="#4a43e0"/>
 <text x="878.0" y="360.0" font-size="12" fill="#4a43e0" text-anchor="start">05&#160;&#160;MACHINE HOST</text>
@@ -75,14 +75,14 @@
 <rect x="210.0" y="218.0" width="620.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="228.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="385.0" y="252.0" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT</text>
-<circle cx="367.8" cy="268.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="390.5" y="271.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Model</text>
-<circle cx="322.1" cy="281.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="390.5" y="284.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AgentSystem, AgentRef</text>
+<circle cx="367.0" cy="268.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="390.5" y="271.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Model</text>
+<circle cx="319.0" cy="281.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="390.5" y="284.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AgentSystem, AgentRef</text>
 <rect x="650.0" y="228.0" width="170.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="735.0" y="258.5" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT-SANDBOX</text>
-<circle cx="663.6" cy="275.0" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="740.5" y="278.2" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">SandboxProvider, Sandbox</text>
+<circle cx="660.0" cy="275.0" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="740.5" y="278.4" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">SandboxProvider, Sandbox</text>
 <line x1="202.0" y1="234.0" x2="170.0" y2="234.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="210.0" cy="234.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="238.0" font-size="12" fill="#4a43e0" text-anchor="end">06&#160;&#160;AGENT</text>
@@ -91,10 +91,10 @@
 <rect x="210.0" y="96.0" width="620.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="106.0" width="600.0" height="72.0" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="520.0" y="130.0" font-size="14" fill="#fbfbfb" text-anchor="middle">AGENT-GATEWAY</text>
-<circle cx="471.4" cy="146.5" r="2.5" fill="#fbfbfb" stroke="#fbfbfb"/>
-<text x="525.5" y="149.7" font-size="9" fill="#fbfbfb" text-anchor="middle" letter-spacing="0.3">HTTP/SSE SURFACE</text>
-<circle cx="479.9" cy="159.5" r="2.5" fill="#4a43e0" stroke="#fbfbfb"/>
-<text x="525.5" y="162.7" font-size="9" fill="#fbfbfb" text-anchor="middle" letter-spacing="0.3">TokenVerifier</text>
+<circle cx="469.0" cy="146.5" r="2.5" fill="#fbfbfb" stroke="#fbfbfb"/>
+<text x="525.5" y="149.9" font-size="9.5" fill="#fbfbfb" text-anchor="middle" letter-spacing="0.3">HTTP/SSE SURFACE</text>
+<circle cx="478.0" cy="159.5" r="2.5" fill="#4a43e0" stroke="#fbfbfb"/>
+<text x="525.5" y="162.9" font-size="9.5" fill="#fbfbfb" text-anchor="middle" letter-spacing="0.3">TokenVerifier</text>
 <line x1="202.0" y1="112.0" x2="170.0" y2="112.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="210.0" cy="112.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="116.0" font-size="12" fill="#4a43e0" text-anchor="end">07&#160;&#160;GATEWAY</text>

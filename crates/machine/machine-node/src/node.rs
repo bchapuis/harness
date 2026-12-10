@@ -3,7 +3,7 @@
 //!
 //! A node serves no client. A front door is a process of its own
 //! (`machine-gateway`), which the node admits as a cluster client, and whose
-//! channels reach this node's guests through the relay the node serves
+//! channels reach this node's runtimes through the relay the node serves
 //! (machine §3.5).
 
 use std::collections::BTreeMap;
@@ -36,7 +36,7 @@ use machine::MachineRuntimeProvider;
 use machine::fake::FakeRuntimeProvider;
 use machine::hosted;
 use machine::relay;
-use machine_host::GuestError;
+use machine_host::HostError;
 use machine_host::MachineHost;
 
 pub type NodeMachine = Machine<TcpCluster>;
@@ -129,7 +129,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     let kind = opts.machine.ok_or(
         "--machine is required: `firecracker` (a microVM per machine; Linux with /dev/kvm), \
          `docker` (the image in a privileged container; anywhere docker runs), or `fake` (no \
-         guest: durability only)",
+         machine: durability only)",
     )?;
     let host: Option<Arc<dyn MachineHost>> = match kind {
         MachineKind::Fake => None,
@@ -183,8 +183,8 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     })
     .await?;
 
-    // The relay reaches a guest through the provider that boots the machines.
-    let guests = host.as_ref().map(|host| {
+    // The relay reaches a machine through the provider that boots it.
+    let runtimes = host.as_ref().map(|host| {
         let (host, egress) = (Arc::clone(host), opts.egress.clone());
         Arc::new(hosted::HostedRuntimeProvider::new(
             host,
@@ -193,12 +193,12 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
             egress,
         ))
     });
-    let provider: Arc<dyn MachineRuntimeProvider> = match &guests {
+    let provider: Arc<dyn MachineRuntimeProvider> = match &runtimes {
         None => Arc::new(FakeRuntimeProvider::new(
             system.clone(),
             FAKE_WRITE_INTERVAL,
         )),
-        Some(guests) => Arc::clone(guests) as Arc<dyn MachineRuntimeProvider>,
+        Some(runtimes) => Arc::clone(runtimes) as Arc<dyn MachineRuntimeProvider>,
     };
     let entity_node = EntityNode::durable(system.clone(), &opts.data);
     let config = || EntityConfig {
@@ -214,7 +214,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     );
 
     let isolation = match &host {
-        None => "no guest: durability only".to_string(),
+        None => "no machine: durability only".to_string(),
         Some(host) => format!("{} isolation", host.isolation()),
     };
     eprintln!(
@@ -226,7 +226,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     if let Some(egress) = &opts.egress {
         let unused = match &host {
             Some(host) if host.accepts_tap() => "",
-            _ => ", unused: these guests take no network device",
+            _ => ", unused: these machines take no network device",
         };
         eprintln!("[{node}] egress {egress}{unused}");
     }
@@ -247,12 +247,12 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     let listener = listener.map_err(|e| format!("bind relay {addr}: {e}"))?;
     eprintln!("[{node}] relay for front doors on {addr}");
     let agent = move |machine: EntityName| {
-        let guests = guests.clone();
+        let runtimes = runtimes.clone();
         async move {
-            match guests {
-                Some(guests) => guests.agent(&machine).await,
-                None => Err(GuestError::Host(format!(
-                    "{machine}: its node runs --machine fake, which has no guest to reach. Run \
+            match runtimes {
+                Some(runtimes) => runtimes.agent(&machine).await,
+                None => Err(HostError::Mechanism(format!(
+                    "{machine}: its node runs --machine fake, which has no machine to reach. Run \
                      --machine docker or --machine firecracker for a real one."
                 ))),
             }

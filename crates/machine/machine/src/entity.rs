@@ -236,7 +236,7 @@ impl<S: EntitySystem> Machine<S> {
     }
 
     /// Boot a machine over the workspace directory if none runs.
-    async fn ensure_guest(
+    async fn ensure_runtime(
         &self,
         state: &MachineState,
         ctx: &EntityCtx<Self>,
@@ -260,7 +260,7 @@ impl<S: EntitySystem> Machine<S> {
         Ok(())
     }
 
-    async fn kill_guest(&self) {
+    async fn kill_runtime(&self) {
         let runtime = self.lock().runtime.take();
         if let Some(runtime) = runtime {
             runtime.kill().await;
@@ -300,7 +300,7 @@ impl<S: EntitySystem> Machine<S> {
             Some(runtime) => runtime.pull_ws().await.map_err(|e| e.to_string()),
         };
         if stop {
-            self.kill_guest().await;
+            self.kill_runtime().await;
         }
         let staged = self.stage_ws(ctx);
         self.lock().last_capture = Some(now);
@@ -465,7 +465,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
     }
 
     async fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) {
-        self.kill_guest().await;
+        self.kill_runtime().await;
     }
 
     async fn on_alarm(&self, state: &MachineState, ctx: &EntityCtx<Self>) -> Vec<MachineEvent> {
@@ -599,7 +599,7 @@ impl<S: EntitySystem> EntityHandler<Attach> for Machine<S> {
         if !state.provisioned {
             return (vec![], Err(MachineError::NotProvisioned));
         }
-        if let Err(e) = self.ensure_guest(state, ctx).await {
+        if let Err(e) = self.ensure_runtime(state, ctx).await {
             return (vec![], Err(e));
         }
         self.watch_attachments(state, ctx);

@@ -84,7 +84,7 @@ enum Pull {
 struct Scripted(Pull);
 
 /// One machine of a [`Scripted`] provider, and the directory it booted over.
-struct ScriptedGuest(Pull, PathBuf);
+struct ScriptedRuntime(Pull, PathBuf);
 
 impl MachineRuntimeProvider for Scripted {
     fn check_image(&self, _base_image: &str) -> Result<(), RuntimeError> {
@@ -95,12 +95,12 @@ impl MachineRuntimeProvider for Scripted {
         &self,
         spec: BootSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>> {
-        let runtime = Arc::new(ScriptedGuest(self.0, spec.workspace)) as Arc<dyn MachineRuntime>;
+        let runtime = Arc::new(ScriptedRuntime(self.0, spec.workspace)) as Arc<dyn MachineRuntime>;
         Box::pin(async move { Ok(runtime) })
     }
 }
 
-impl MachineRuntime for ScriptedGuest {
+impl MachineRuntime for ScriptedRuntime {
     fn kill(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }

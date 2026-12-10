@@ -2,9 +2,9 @@
 //!
 //! The **host** is the node side, the **machine** is the box (a microVM or a
 //! container), its **guest** is what runs inside it, and the **agent** is the
-//! process inside the guest that answers a protocol. The types keep an older
-//! word for the box: [`MachineGuest`] is the handle on one live machine,
-//! [`GuestKey`] its name on the host, and [`GuestError`] its failure.
+//! process inside the guest that answers a protocol. A [`LiveMachine`] is one
+//! live machine, a [`MachineKey`] its name on the host, a [`MachineSpec`] what
+//! it starts from, and a [`HostError`] the mechanism's failure.
 //!
 //! Two consumers hold machines: persistent machines (`machine`), through
 //! [`MachineHost`], and the agent sandbox's `Native` tier (`agent-sandbox`),
@@ -76,18 +76,18 @@ pub enum Mount {
 
 /// A mechanism failure, split by what the caller does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GuestError {
+pub enum HostError {
     /// The machine is absent: the caller provisions again.
     Gone(String),
     /// The mechanism failed, and the machine may still be live.
-    Host(String),
+    Mechanism(String),
 }
 
-impl std::fmt::Display for GuestError {
+impl std::fmt::Display for HostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GuestError::Gone(e) => write!(f, "guest gone: {e}"),
-            GuestError::Host(e) => write!(f, "host: {e}"),
+            HostError::Gone(e) => write!(f, "machine gone: {e}"),
+            HostError::Mechanism(e) => write!(f, "mechanism: {e}"),
         }
     }
 }
@@ -97,18 +97,18 @@ impl std::fmt::Display for GuestError {
 /// Two names that differ only there are one key, so a caller whose names can
 /// hold such characters makes them unique with a digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GuestKey(String);
+pub struct MachineKey(String);
 
-impl GuestKey {
-    /// The machine `guest` of `node`. Several nodes can share a host, where one
-    /// node's sweep must not take another's machine.
-    pub fn on_node(node: &str, guest: &str) -> GuestKey {
-        GuestKey(Self::fit(&format!("{node}-{guest}")))
+impl MachineKey {
+    /// The machine `machine` of `node`. Several nodes can share a host, where
+    /// one node's sweep must not take another's machine.
+    pub fn on_node(node: &str, machine: &str) -> MachineKey {
+        MachineKey(Self::fit(&format!("{node}-{machine}")))
     }
 
-    /// A machine no node scopes: `guest` is already unique on its host.
-    pub fn unscoped(guest: &str) -> GuestKey {
-        GuestKey(Self::fit(guest))
+    /// A machine no node scopes: `machine` is already unique on its host.
+    pub fn unscoped(machine: &str) -> MachineKey {
+        MachineKey(Self::fit(machine))
     }
 
     fn fit(name: &str) -> String {
@@ -136,8 +136,8 @@ pub struct Tap {
 
 /// What varies per machine. The mechanism's own assets are the host's.
 #[derive(Clone, Debug)]
-pub struct GuestSpec {
-    pub key: GuestKey,
+pub struct MachineSpec {
+    pub key: MachineKey,
     /// The root block image. The guest reads and writes this very file.
     pub disk: PathBuf,
     /// The host directory the guest sees at [`WORKSPACE`].
@@ -161,25 +161,25 @@ pub trait MachineHost: Send + Sync + 'static {
     /// that.
     fn start(
         &self,
-        spec: GuestSpec,
-    ) -> BoxFuture<'static, Result<Arc<dyn MachineGuest>, GuestError>>;
+        spec: MachineSpec,
+    ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>>;
 
     /// A stream to listener `port` of the machine named `key`, or
-    /// [`GuestError::Gone`] when this node holds no such machine.
+    /// [`HostError::Gone`] when this node holds no such machine.
     fn connect_by_key<'a>(
         &'a self,
-        key: &'a GuestKey,
+        key: &'a MachineKey,
         port: u32,
-    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>>;
+    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>>;
 }
 
 /// One live machine (machine-host §3.1). Dropping it stops the machine.
-pub trait MachineGuest: Send + Sync + 'static {
+pub trait LiveMachine: Send + Sync + 'static {
     fn alive(&self) -> BoxFuture<'_, bool>;
 
     /// A stream to listener `port` inside the guest, past the dial
     /// ([`machine_proto::aio::dial`]) under either mechanism.
-    fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, GuestError>>;
+    fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, HostError>>;
 
     /// How this machine holds its workspace.
     fn mount(&self) -> Mount;
@@ -192,27 +192,27 @@ pub trait MachineGuest: Send + Sync + 'static {
     fn console_tail(&self) -> BoxFuture<'_, String>;
 }
 
-/// Wait until `guest`'s agent answers on `port`. A machine that died fails at
-/// once as [`GuestError::Gone`]; the poll backs off from 50 ms to 1 s because
+/// Wait until `machine`'s agent answers on `port`. A machine that died fails at
+/// once as [`HostError::Gone`]; the poll backs off from 50 ms to 1 s because
 /// a container's probe spawns a process.
 pub async fn wait_ready(
-    guest: &dyn MachineGuest,
+    machine: &dyn LiveMachine,
     port: u32,
     timeout: Duration,
-) -> Result<(), GuestError> {
+) -> Result<(), HostError> {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut poll = Duration::from_millis(50);
     loop {
-        let Err(last) = guest.connect(port).await else {
+        let Err(last) = machine.connect(port).await else {
             return Ok(());
         };
-        if !guest.alive().await {
-            return Err(GuestError::Gone(format!(
-                "guest exited before its agent answered on port {port}: {last}"
+        if !machine.alive().await {
+            return Err(HostError::Gone(format!(
+                "machine exited before its agent answered on port {port}: {last}"
             )));
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(GuestError::Host(format!(
+            return Err(HostError::Mechanism(format!(
                 "agent not serving on port {port} within {timeout:?}: {last}"
             )));
         }

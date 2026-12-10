@@ -35,12 +35,12 @@ use agent::Tier;
 use agent::ToolDecl;
 use agent::ToolError;
 use cap_std::fs::Dir;
-use machine_host::GuestError;
-use machine_host::GuestKey;
-use machine_host::MachineGuest;
-use machine_host::container::ContainerGuest;
+use machine_host::HostError;
+use machine_host::LiveMachine;
+use machine_host::MachineKey;
 use machine_host::container::ContainerHost;
 use machine_host::container::ContainerSpec;
+use machine_host::container::LiveContainer;
 use serde_json::Value;
 use serde_json::json;
 
@@ -200,10 +200,10 @@ pub(crate) struct ContainerTier {
     /// digest of the workspace path. The digest makes it unique, since no two
     /// agents share a workspace. A name, so that a container whose
     /// provision was dropped after `run` succeeded can still be removed.
-    key: GuestKey,
+    key: MachineKey,
     /// `tokio`'s mutex, because provisioning awaits under it: two first calls
     /// make one container.
-    container: tokio::sync::Mutex<Option<Arc<ContainerGuest>>>,
+    container: tokio::sync::Mutex<Option<Arc<LiveContainer>>>,
     /// Set before the first CLI invocation. While unset, release starts no
     /// process, so an agent that made no `Native` call can be released
     /// outside a `tokio` runtime.
@@ -219,21 +219,21 @@ impl ContainerTier {
             image,
             workspace: workspace.to_path_buf(),
             // No node scope: the workspace path is already local to the node.
-            key: GuestKey::unscoped(&format!("{readable}-{digest:016x}")),
+            key: MachineKey::unscoped(&format!("{readable}-{digest:016x}")),
             container: tokio::sync::Mutex::new(None),
             attempted: AtomicBool::new(false),
         }
     }
 
     async fn run(&self, command: &str) -> Result<Value, ToolError> {
-        let guest = {
+        let container = {
             let mut slot = self.container.lock().await;
             match &*slot {
-                Some(guest) => Arc::clone(guest),
+                Some(held) => Arc::clone(held),
                 None => Arc::clone(slot.insert(Arc::new(self.provision().await?))),
             }
         };
-        match guest.exec(&["/bin/sh", "-c", command]).await {
+        match container.exec(&["/bin/sh", "-c", command]).await {
             // A nonzero exit is an outcome for the model, not an error.
             Ok(output) => Ok(json!({
                 "exit_code": output.status.code(),
@@ -241,12 +241,15 @@ impl ContainerTier {
                 "stderr": capped(&output.stderr),
             })),
             Err(e) => {
-                if matches!(e, GuestError::Gone(_)) {
+                if matches!(e, HostError::Gone(_)) {
                     // Forget the container only if the slot still holds this
                     // one: a concurrent call may already have provisioned its
                     // successor, under the same name.
                     let mut slot = self.container.lock().await;
-                    if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, &guest)) {
+                    if slot
+                        .as_ref()
+                        .is_some_and(|held| Arc::ptr_eq(held, &container))
+                    {
                         *slot = None;
                     }
                 }
@@ -255,7 +258,7 @@ impl ContainerTier {
         }
     }
 
-    async fn provision(&self) -> Result<ContainerGuest, ToolError> {
+    async fn provision(&self) -> Result<LiveContainer, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
         let spec = ContainerSpec::image(self.key.clone(), &self.image)
             // Shared, as every command's home directory. Caches go outside
@@ -284,8 +287,8 @@ impl ContainerTier {
     /// starts no second removal still in flight when this returns. The sweep
     /// by name is for a provision dropped before it recorded its machine.
     async fn release(&self) {
-        if let Some(guest) = self.container.lock().await.take() {
-            guest.stop().await;
+        if let Some(container) = self.container.lock().await.take() {
+            container.stop().await;
         } else if self.attempted.load(Ordering::SeqCst) {
             self.host.remove(&self.key).await;
         }

@@ -20,11 +20,11 @@ use actor::BoxFuture;
 use entity::EntityName;
 use entity::facet::BlobId;
 use machine_host::Duplex;
-use machine_host::GuestError;
-use machine_host::GuestKey;
-use machine_host::GuestSpec;
-use machine_host::MachineGuest;
+use machine_host::HostError;
+use machine_host::LiveMachine;
 use machine_host::MachineHost;
+use machine_host::MachineKey;
+use machine_host::MachineSpec;
 use machine_host::Tap;
 use machine_host::container::ContainerHost;
 use machine_host::microvm::MicroVmHost;
@@ -115,19 +115,19 @@ impl HostedRuntimeProvider {
 
     /// The machine's name on this node: a digest, because the entity's may
     /// hold characters a path or a container name cannot.
-    fn guest_name(machine: &EntityName) -> String {
+    fn name_on_node(machine: &EntityName) -> String {
         BlobId::of(machine.to_string().as_bytes()).to_string()
     }
 
-    fn guest_key(&self, machine: &EntityName) -> GuestKey {
-        GuestKey::on_node(&self.node, &Self::guest_name(machine))
+    fn key(&self, machine: &EntityName) -> MachineKey {
+        MachineKey::on_node(&self.node, &Self::name_on_node(machine))
     }
 
     /// A stream to `machine`'s guest agent, from the name alone, on which the
-    /// caller opens a channel. [`GuestError::Gone`] when no machine of that
+    /// caller opens a channel. [`HostError::Gone`] when no machine of that
     /// entity runs on this node.
-    pub async fn agent(&self, machine: &EntityName) -> Result<Box<dyn Duplex>, GuestError> {
-        let key = self.guest_key(machine);
+    pub async fn agent(&self, machine: &EntityName) -> Result<Box<dyn Duplex>, HostError> {
+        let key = self.key(machine);
         self.host.connect_by_key(&key, AGENT_PORT).await
     }
 
@@ -136,10 +136,10 @@ impl HostedRuntimeProvider {
         &self,
         machine: &EntityName,
         kind: &ChannelKind,
-    ) -> Result<Box<dyn Duplex>, GuestError> {
+    ) -> Result<Box<dyn Duplex>, HostError> {
         let mut channel = self.agent(machine).await?;
         let opened = aio::open(&mut channel, kind).await;
-        opened.map_err(|e| GuestError::Host(format!("{machine}: channel header: {e}")))?;
+        opened.map_err(|e| HostError::Mechanism(format!("{machine}: channel header: {e}")))?;
         Ok(channel)
     }
 }
@@ -179,9 +179,9 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
                 .inspect_err(|e| eprintln!("machine egress: {machine} boots without a NIC: {e}"))
                 .ok()
         });
-        let root = self.roots.join(Self::guest_name(&machine) + ".img");
-        let guest_spec = GuestSpec {
-            key: self.guest_key(&machine),
+        let root = self.roots.join(Self::name_on_node(&machine) + ".img");
+        let machine_spec = MachineSpec {
+            key: self.key(&machine),
             disk: root.clone(),
             workspace: spec.workspace.clone(),
             vcpus: spec.vcpus,
@@ -203,19 +203,19 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
                     base_image.display()
                 ))
             })?;
-            let started = host.start(guest_spec).await;
-            let guest = started.map_err(|e| RuntimeError(format!("{machine}: boot: {e}")))?;
-            if let Err(e) = machine_host::wait_ready(&*guest, AGENT_PORT, READY_TIMEOUT).await {
+            let started = host.start(machine_spec).await;
+            let live = started.map_err(|e| RuntimeError(format!("{machine}: boot: {e}")))?;
+            if let Err(e) = machine_host::wait_ready(&*live, AGENT_PORT, READY_TIMEOUT).await {
                 // The console is the guest's own account of why: a kernel
                 // panic, a root that would not mount, an image with no agent.
-                let console = guest.console_tail().await;
-                guest.stop().await;
+                let console = live.console_tail().await;
+                live.stop().await;
                 return Err(RuntimeError(format!(
                     "{machine}: {e}; guest said: {console}"
                 )));
             }
             let runtime = HostedRuntime {
-                guest,
+                live,
                 workspace: spec.workspace,
                 egress: Mutex::new(wired),
                 _root: root,
@@ -232,7 +232,7 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
 }
 
 struct HostedRuntime {
-    guest: Arc<dyn MachineGuest>,
+    live: Arc<dyn LiveMachine>,
     /// The directory the machine is mounted over.
     workspace: PathBuf,
     /// Removed at kill, or with the runtime.
@@ -247,13 +247,13 @@ impl HostedRuntime {
     async fn copy<'a, F>(
         &'a self,
         what: &str,
-        copy: impl FnOnce(&'a dyn MachineGuest, &'a Path) -> F,
+        copy: impl FnOnce(&'a dyn LiveMachine, &'a Path) -> F,
     ) -> Result<(), RuntimeError>
     where
-        F: Future<Output = Result<(), GuestError>>,
+        F: Future<Output = Result<(), HostError>>,
     {
         let timeout = self.agent_timeout;
-        match tokio::time::timeout(timeout, copy(&*self.guest, &self.workspace)).await {
+        match tokio::time::timeout(timeout, copy(&*self.live, &self.workspace)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(RuntimeError(format!("guest agent: {e}"))),
             Err(_) => Err(RuntimeError(format!(
@@ -266,7 +266,7 @@ impl HostedRuntime {
 impl MachineRuntime for HostedRuntime {
     fn kill(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.guest.stop().await;
+            self.live.stop().await;
             drop(self.egress.lock().expect("egress").take());
         })
     }
@@ -289,7 +289,7 @@ mod tests {
 
     use super::*;
 
-    /// A guest whose agent answers every channel with `reply`'s frames, or
+    /// A machine whose agent answers every channel with `reply`'s frames, or
     /// with nothing at all.
     struct Agent {
         mount: Mount,
@@ -298,12 +298,12 @@ mod tests {
         held: Mutex<Vec<DuplexStream>>,
     }
 
-    impl MachineGuest for Agent {
+    impl LiveMachine for Agent {
         fn alive(&self) -> BoxFuture<'_, bool> {
             Box::pin(async { true })
         }
 
-        fn connect(&self, _port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, GuestError>> {
+        fn connect(&self, _port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, HostError>> {
             Box::pin(async move {
                 let (host, mut agent) = tokio::io::duplex(2 * MAX_TAR);
                 for frame in self.reply.map(|reply| reply()).unwrap_or_default() {
@@ -341,23 +341,23 @@ mod tests {
 
         fn start(
             &self,
-            spec: GuestSpec,
-        ) -> BoxFuture<'static, Result<Arc<dyn MachineGuest>, GuestError>> {
+            spec: MachineSpec,
+        ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
             let found = std::fs::read(&spec.disk).expect("a root");
             self.found.lock().unwrap().push(found);
             std::fs::write(&spec.disk, b"scribbled by the guest").expect("write the root");
             let (mount, held) = (Mount::Shared, Mutex::new(Vec::new()));
             let reply = None;
-            let guest = Arc::new(Agent { mount, reply, held });
-            Box::pin(async move { Ok(guest as Arc<dyn MachineGuest>) })
+            let live = Arc::new(Agent { mount, reply, held });
+            Box::pin(async move { Ok(live as Arc<dyn LiveMachine>) })
         }
 
         fn connect_by_key<'a>(
             &'a self,
-            _key: &'a GuestKey,
+            _key: &'a MachineKey,
             _port: u32,
-        ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>> {
-            Box::pin(async { Err(GuestError::Gone("no such machine".into())) })
+        ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
+            Box::pin(async { Err(HostError::Gone("no such machine".into())) })
         }
     }
 
@@ -438,7 +438,7 @@ mod tests {
         let held = Mutex::new(Vec::new());
         let agent = Arc::new(Agent { mount, reply, held });
         let runtime = HostedRuntime {
-            guest: agent.clone(),
+            live: agent.clone(),
             workspace: ws.path().to_path_buf(),
             egress: Mutex::new(None),
             _root: Root(ws.path().join("no-root.img")),

@@ -18,12 +18,12 @@ use serde_json::json;
 
 use crate::BoxFuture;
 use crate::Duplex;
-use crate::GuestError;
-use crate::GuestKey;
-use crate::GuestSpec;
-use crate::MachineGuest;
+use crate::HostError;
+use crate::LiveMachine;
 use crate::MachineHost;
 use crate::MachineIsolation;
+use crate::MachineKey;
+use crate::MachineSpec;
 use crate::Mount;
 use crate::Tap;
 
@@ -62,8 +62,8 @@ impl VmConfig {
     }
 }
 
-fn host(e: impl std::fmt::Display) -> GuestError {
-    GuestError::Host(format!("microvm: {e}"))
+fn host(e: impl std::fmt::Display) -> HostError {
+    HostError::Mechanism(format!("microvm: {e}"))
 }
 
 /// A VM's control directory: `<temp>/<prefix>-<key>`. Under the OS temp
@@ -75,7 +75,7 @@ pub fn control_path(prefix: &str, key: &str) -> PathBuf {
 
 /// Empty the [`control_path`] directory for a launch. The previous VM is
 /// killed first: its PID file is inside.
-pub async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, GuestError> {
+pub async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, HostError> {
     let dir = control_path(prefix, key);
     kill_stale_vm(&dir);
     let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -129,7 +129,7 @@ pub struct MicroVm {
 impl MicroVm {
     /// Spawn Firecracker against `control`, an existing directory. The VM is
     /// still booting when this returns.
-    pub async fn launch(config: &VmConfig, control: &Path) -> Result<MicroVm, GuestError> {
+    pub async fn launch(config: &VmConfig, control: &Path) -> Result<MicroVm, HostError> {
         kill_stale_vm(control);
         let config_path = control.join("config.json");
         tokio::fs::write(&config_path, config_json(config, control).to_string())
@@ -171,7 +171,7 @@ impl MicroVm {
         timeout: Duration,
         poll: Duration,
         mut probe: F,
-    ) -> Result<(), GuestError>
+    ) -> Result<(), HostError>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = bool>,
@@ -179,7 +179,7 @@ impl MicroVm {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if let Some(status) = self.try_exited() {
-                return Err(GuestError::Gone(format!(
+                return Err(HostError::Gone(format!(
                     "firecracker exited during boot ({status}): {}",
                     console_tail(&self.control)
                 )));
@@ -279,8 +279,8 @@ impl MachineHost for MicroVmHost {
 
     fn start(
         &self,
-        spec: GuestSpec,
-    ) -> BoxFuture<'static, Result<Arc<dyn MachineGuest>, GuestError>> {
+        spec: MachineSpec,
+    ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
         let mut config = VmConfig::rooted(&self.binary, &self.kernel, &self.boot_args, &spec.disk);
         config.vcpus = spec.vcpus.max(1) as u32;
         config.mem_mib = spec.mem_mib;
@@ -291,24 +291,24 @@ impl MachineHost for MicroVmHost {
         Box::pin(async move {
             let control = control_dir(&prefix, key.slug()).await?;
             let vm = MicroVm::launch(&config, &control).await?;
-            Ok(Arc::new(MicroVmGuest {
+            Ok(Arc::new(LiveMicroVm {
                 vm: tokio::sync::Mutex::new(vm),
                 control,
-            }) as Arc<dyn MachineGuest>)
+            }) as Arc<dyn LiveMachine>)
         })
     }
 
     fn connect_by_key<'a>(
         &'a self,
-        key: &'a GuestKey,
+        key: &'a MachineKey,
         port: u32,
-    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, GuestError>> {
+    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
         Box::pin(dial(control_path(&self.prefix, key.slug()), port))
     }
 }
 
 /// One live microVM.
-struct MicroVmGuest {
+struct LiveMicroVm {
     /// One lifecycle call at a time.
     vm: tokio::sync::Mutex<MicroVm>,
     /// Held beside the lock: a channel opens, and the console reads, while a
@@ -316,12 +316,12 @@ struct MicroVmGuest {
     control: PathBuf,
 }
 
-impl MachineGuest for MicroVmGuest {
+impl LiveMachine for LiveMicroVm {
     fn alive(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move { self.vm.lock().await.try_exited().is_none() })
     }
 
-    fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, GuestError>> {
+    fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, HostError>> {
         Box::pin(dial(self.control.clone(), port))
     }
 
@@ -341,15 +341,15 @@ impl MachineGuest for MicroVmGuest {
 
 /// Connect to listener `port` of the machine whose control directory is
 /// `control`. A socket that is missing or refuses is a machine that is gone.
-async fn dial(control: PathBuf, port: u32) -> Result<Box<dyn Duplex>, GuestError> {
+async fn dial(control: PathBuf, port: u32) -> Result<Box<dyn Duplex>, HostError> {
     let socket = control.join("v.sock");
     match crate::vsock::connect(&socket, port).await {
         Ok(stream) => Ok(Box::new(stream)),
         Err(e) => {
             let message = format!("vsock {} port {port}: {e}", socket.display());
             Err(match e.kind() {
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused => GuestError::Gone(message),
-                _ => GuestError::Host(message),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused => HostError::Gone(message),
+                _ => HostError::Mechanism(message),
             })
         }
     }

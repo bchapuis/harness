@@ -36,36 +36,36 @@ The machine host runs a machine for either product. A node's mechanism starts an
 
 ## 3. Seams
 
-### 3.1 The mechanism: `MachineHost`, `MachineGuest`
+### 3.1 The mechanism: `MachineHost`, `LiveMachine`
 
-A plug point between a machine's consumer (a provider, or the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's machines, and `MachineGuest` is one live machine. The seam's type names say guest where this document says machine.
+A plug point between a machine's consumer (a provider, or the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's machines, and `LiveMachine` is one live machine.
 
 ```rust
 pub trait MachineHost: Send + Sync + 'static {
     fn isolation(&self) -> MachineIsolation;
     fn accepts_tap(&self) -> bool;
-    async fn start(&self, spec: GuestSpec) -> Result<Arc<dyn MachineGuest>, GuestError>;
-    async fn connect_by_key(&self, key: &GuestKey, port: u32) -> Result<Box<dyn Duplex>, GuestError>;
+    async fn start(&self, spec: MachineSpec) -> Result<Arc<dyn LiveMachine>, HostError>;
+    async fn connect_by_key(&self, key: &MachineKey, port: u32) -> Result<Box<dyn Duplex>, HostError>;
 }
 
-pub trait MachineGuest: Send + Sync + 'static {
+pub trait LiveMachine: Send + Sync + 'static {
     async fn alive(&self) -> bool;
-    async fn connect(&self, port: u32) -> Result<Box<dyn Duplex>, GuestError>;
+    async fn connect(&self, port: u32) -> Result<Box<dyn Duplex>, HostError>;
     fn mount(&self) -> Mount;
     async fn stop(&self);
     async fn console_tail(&self) -> String;
 }
 ```
 
-`GuestSpec` carries the machine's name on the node (`GuestKey`), the path of its image, the host directory mounted as its workspace (§3.3), its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
+`MachineSpec` carries the machine's name on the node (`MachineKey`), the path of its image, the host directory mounted as its workspace (§3.3), its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
 
 The mechanism's side:
 
 - `isolation` yields the mechanism's grade: `MicroVm`, hardware-virtualized, or `Container`, shared-kernel.
 - `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its agent serves.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one guest agent serves them all.
-- `connect_by_key` MUST answer `GuestError::Gone` for a machine this node does not hold.
-- `GuestError::Gone` means the machine is absent, `GuestError::Host` that the mechanism failed and the machine might be live.
+- `connect_by_key` MUST answer `HostError::Gone` for a machine this node does not hold.
+- `HostError::Gone` means the machine is absent, `HostError::Mechanism` that the mechanism failed and the machine might be live.
 - `accepts_tap` MUST be true only where a machine can take a host network device.
 - `console_tail` yields the guest's diagnostic output.
 
@@ -123,7 +123,7 @@ The host's side, treating the agent as untrusted (§6):
 
 ### 3.3 The mount
 
-A boundary between a machine's consumer and its mechanism. A machine starts over one host directory, its consumer's, which its guest sees as the workspace (§2). `MachineGuest::mount` yields how the mechanism holds it:
+A boundary between a machine's consumer and its mechanism. A machine starts over one host directory, its consumer's, which its guest sees as the workspace (§2). `LiveMachine::mount` yields how the mechanism holds it:
 
 | Mount | The guest sees | A write reaches the other side |
 |---|---|---|
