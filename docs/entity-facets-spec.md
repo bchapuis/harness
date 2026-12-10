@@ -8,6 +8,8 @@ A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.
 
 ## 1. Scope
 
+**Step:** Entity ([architecture](architecture.md) §1.2).
+
 A **facet** is a durable storage feature of one entity, built from records and blobs (storage §5.1, §9), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (storage §3.1). **Facet 0** is the event fold (entity §4); six more exist (§5).
 
 ### 1.1 Non-goals

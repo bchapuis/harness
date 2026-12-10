@@ -93,7 +93,7 @@ pub fn layer_rows() -> Vec<LayerRow> {
 
 /// The local documents a cell links to, in its order: the stem of each link
 /// target written in lowercase letters and hyphens and ending in `.md`.
-fn linked_documents(cell: &str) -> Vec<String> {
+pub(crate) fn linked_documents(cell: &str) -> Vec<String> {
     cell.split("](")
         .skip(1)
         .filter_map(|after| after.split_once(".md)"))

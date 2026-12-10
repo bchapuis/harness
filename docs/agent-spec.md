@@ -4,6 +4,8 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 ## 1. Scope
 
+**Step:** Agent ([architecture](architecture.md) §1.2).
+
 An agent runtime runs sessions (loops of model calls, tool calls, and delegation) on a shared cluster. A session is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the client view (§3.4), on which the HTTP edge builds (agent-gateway §1).
 
 ### 1.1 Non-goals

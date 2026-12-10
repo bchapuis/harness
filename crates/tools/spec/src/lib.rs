@@ -13,6 +13,8 @@
 //!   manifests, and every public trait cites its contract.
 //! - [`figures`]: the figures under `docs/` are what the architecture page's
 //!   tables draw.
+//! - [`steps`]: each spec's step of the build ladder, as the index gives it
+//!   and its Scope states it.
 //!
 //! Test-only. The checks run from this crate's `tests/`. The comparison with a
 //! Rust catalogue runs from the owning crate's `conformance_catalogue.rs`
@@ -29,6 +31,7 @@ pub mod figures;
 pub mod identifiers;
 mod markdown;
 pub mod ranges;
+pub mod steps;
 
 use std::collections::BTreeMap;
 use std::path::Path;

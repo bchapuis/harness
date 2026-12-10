@@ -4,6 +4,8 @@ The key words **MUST** and **MUST NOT** carry the meanings defined in RFC 2119.
 
 ## 1. Scope
 
+**Step:** Machine host ([architecture](architecture.md) §1.2).
+
 The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest agent inside each over the guest-agent wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (facets §5.1). Its consumers are the persistent machine's runtime binding and front door, and the agent sandbox's `Native` tier.
 
 ### 1.1 Non-goals

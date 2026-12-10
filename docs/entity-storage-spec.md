@@ -6,6 +6,8 @@ A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.
 
 ## 1. Scope
 
+**Step:** Entity ([architecture](architecture.md) §1.2).
+
 Entity storage is the durable layer an entity's host writes through: per-entity ordered, term-fenced records and content-addressed blobs, addressed by entity name (entity §2) and never interpreted. It builds on cluster consensus (cluster §3.5), actor messaging (actor §6), and the compatibility convention (compatibility §3). The entity runtime builds on it (entity §3.3).
 
 Non-goals: a shared log (§5.1), consensus per entity or on the data path (§4), a transport of its own (§3.3), and write availability under quorum loss (§10).

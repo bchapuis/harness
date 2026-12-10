@@ -4,6 +4,8 @@ The key words **MUST**, **MUST NOT**, and **MAY** carry the meanings defined in 
 
 ## 1. Scope
 
+**Step:** Beside the ladder ([architecture](architecture.md) §1.2).
+
 A build refuses, by name, any bytes or peer it cannot read. This document states that convention and registers the formats that follow it (§4). It builds on no other specification; the cluster, entity storage, and the write-ahead log build on it.
 
 Non-goals:

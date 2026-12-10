@@ -79,6 +79,34 @@ pub fn in_code() -> (usize, Vec<String>) {
     (found, unresolved)
 }
 
+/// A citation a document makes, with the document it names.
+#[derive(Debug, Clone)]
+pub struct Cited {
+    /// One-based.
+    pub line: usize,
+    /// The id of the document it names: its prefix, written or inherited, or
+    /// else the citing document's [`Document::bare`](crate::Document::bare).
+    pub target: &'static str,
+    /// The dotted section number, without the `§`.
+    pub number: String,
+    /// The text around it.
+    pub quote: String,
+}
+
+/// Every citation the document at `path` makes, in source order, each with
+/// the document it names, read as [`in_docs`] reads them.
+pub fn made_by(path: &str, bare: &'static str) -> Vec<Cited> {
+    citations(&read(path))
+        .into_iter()
+        .map(|cite| Cited {
+            line: cite.line,
+            target: cite.target.unwrap_or(bare),
+            number: cite.number,
+            quote: cite.quote,
+        })
+        .collect()
+}
+
 /// Every section number `text` makes addressable.
 pub fn anchors(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
