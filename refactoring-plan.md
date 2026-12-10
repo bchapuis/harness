@@ -46,7 +46,7 @@ Mark a phase done here when its last step passes the gates.
 | 0 | Baseline | setup | trivial | done |
 | 1 | Remove tenancy | removes a feature | medium, one decision | done |
 | 2 | Rename five crates in place | mechanical | five steps, the last the largest | done |
-| 3 | Group the crates in directories | mechanical | one wide step | |
+| 3 | Group the crates in directories | mechanical | one wide step | done |
 | 4 | The architecture page and the index | documents | small | |
 | 5 | Gates for the structure | code in `spec` | small | |
 | 6 | Figures | code in `spec` | medium | |
@@ -134,6 +134,8 @@ Move every crate one level down, into `crates/substrate/`, `crates/machine/`, `c
 
 Done when `cargo metadata` lists the same packages as before the move, and the gates pass.
 
+Found: the member list is `crates/[a-z]*/[a-z]*/`, not `crates/*/*/`. A `*` matches a hidden directory, and the empty `.claude` folders that tools leave in the tree then break every cargo command. The `spec` crate lists the crates through `crate_dirs()` in its `src/lib.rs`, which `rust_files`, `manifests()`, and `tests/citations.rs` share. Beyond the five gates above, the catalogue pointers of `actor-simulation`, `entity`, `agent-core`, and `agent-sandbox` name paths relative to `crates/` and gained their group, and two end-to-end tests and `figures/products.py` climb one level more to reach `guest/` or the crates.
+
 ### Phase 4: the architecture page and the index
 
 The page becomes the one place the structure is stated, and the tables on it are what phases 5 and 6 read.
@@ -149,7 +151,7 @@ What to watch: the `spec` gate and the figure prototype find the page's three ta
 
 ### Phase 5: gates for the structure
 
-Add to `crates/spec`, each as a test that fails with the offending names. These are the rules of the target's section 5.
+Add to `crates/tools/spec`, each as a test that fails with the offending names. These are the rules of the target's section 5.
 
 1. **Product independence.** No agent crate depends on a machine crate other than `machine-host` and `machine-proto`. No machine crate depends on an agent crate. No substrate crate depends on either. No crate depends on a node, and only `agent-tui` on a gateway.
 2. **Layer order.** In the layer table of the architecture page, every crate's dependencies sit in its own layer or an earlier one.
@@ -160,7 +162,7 @@ Both hold on the tree as phase 4 leaves it, so neither needs a fix elsewhere.
 
 `figures/products.py` draws one figure per product from the tables of the architecture page. It is a prototype in Python, kept only so that this phase has something to port. Run it as `python3 figures/products.py . <out dir>`.
 
-1. Port it into `crates/spec` as a function from the tables to an SVG string, with no dependency.
+1. Port it into `crates/tools/spec` as a function from the tables to an SVG string, with no dependency.
 2. Write `docs/agent.svg` and `docs/machine.svg`, and add a test that fails when a committed figure differs from what the function returns. A later phase that changes a table then regenerates the figure in the same step.
 3. Embed both in `docs/architecture.md`.
 4. Delete `figures/`.
@@ -181,7 +183,7 @@ Decisions:
 
 One step per spec, lowest first, so that each new spec can be cited downward by the next. After each, `cargo test -p spec` names every citation that went stale.
 
-1. **`wal-spec`, new.** Lift the contract section of the `wal` crate's rustdoc, L1 to L4 included, and leave the mechanism behind. `crates/wal/tests/conformance_catalogue.rs` holds the table in the crate docs to the tests today: point it at the spec's table.
+1. **`wal-spec`, new.** Lift the contract section of the `wal` crate's rustdoc, L1 to L4 included, and leave the mechanism behind. `crates/substrate/wal/tests/conformance_catalogue.rs` holds the table in the crate docs to the tests today: point it at the spec's table.
 2. **`machine-host-spec`, new.** It takes the mechanism seam and the guest-agent wire from `machine-spec`, and the grades from the sandbox spec's confinement section. `machine-spec` and `sandbox-spec` then cite it downward: today `machine-spec` cites the sandbox spec eight times.
 3. **`machine-gateway-spec`, new.** It takes the front door's plug points and ingress from `machine-spec`, and cites `machine-spec` downward for the commands it relies on.
 4. **`edge-spec` becomes `agent-gateway-spec`.** It is cited 59 times as `edge` and a section number, 40 of them in code comments.
@@ -189,7 +191,7 @@ One step per spec, lowest first, so that each new spec can be cited downward by 
 
 For each new or renamed spec:
 
-- Register it in `DOCUMENTS` in `crates/spec/src/lib.rs`. A document under `docs/` that is not registered fails the gate.
+- Register it in `DOCUMENTS` in `crates/tools/spec/src/lib.rs`. A document under `docs/` that is not registered fails the gate.
 - Give its crates a row in `CRATES` that names it.
 - Follow the skeleton in `docs/README.md`. `vale` applies the stricter style to any file matching `docs/*-spec.md`.
 - Add or rename its section in `docs/status.md`, which has one section per spec, and its row in the index of `docs/README.md`.
@@ -205,7 +207,7 @@ Decision: the word that cites each new spec. The gate reads one word before the 
 ### Phase 8: gate the direction of citations
 
 1. State the step in each spec's Scope as one line of fixed form.
-2. Add a test to `crates/spec`: a spec cites only its own step or a lower one.
+2. Add a test to `crates/tools/spec`: a spec cites only its own step or a lower one.
 3. Fix what it reports. Fourteen citations point up today: agent to edge five, facets to machine two, workflow to agent two, utilities to storage two, and one each from cluster to storage, sandbox to edge, and machine to edge. Each needs its requirement moved, or its sentence reworded so that it no longer cites.
 
 Decision: the form of the line in step 1.
