@@ -29,7 +29,7 @@ Each class conforms by meeting:
 
 ## 2. Model
 
-- **Persistent machine:** a machine whose home directory is an entity's workspace: an entity of type `machine` keyed by its name, with two facets, workspace for the home (facets §5.1) and alarm (facets §5.5). Its registered names keep the shorter word: the `machine` entity type and the `machine.*` commands.
+- **Persistent machine:** a machine whose home directory is an entity's workspace: an entity of type `machine` keyed by its name, with two facets, workspace for the home (facets §5.1) and alarm (facets §5.4). Its registered names keep the shorter word: the `machine` entity type and the `machine.*` commands.
 - **Base image** and **root:** the image a machine boots from, which the owner supplies and which ships the guest agent; and the machine's own copy of it, which the guest writes and which is discarded when the machine stops. A persistent machine journals its base image's name, and a node boots it only if it holds an image under that name.
 - **Workspace:** the tree the guest sees at `/workspace`, the home directory of its processes (machine-host §3.2), durable only in the workspace facet. Its captures skip the directories named `node_modules`, `target`, `.venv`, `__pycache__`, `dist`, and `build`, and keep a repository's `.git` (facets §2).
 - **Machine:** the live VM running on its root, with a **sizing** (vCPU count and memory); its **guest** is what runs inside it (machine-host §2). The machine and a client's connection are disposable: stopping either loses no committed file.
@@ -147,7 +147,7 @@ The front door, how it authenticates a client, and how it bridges channels are s
 
 A persistent machine's workspace is durable to its last committed capture, and nothing else of a machine is durable: its root is discarded when it stops (§3.1). What the guest writes to the workspace after a capture is uncaptured (facets §4.2, E20), and M3 bounds its loss.
 
-- A capture is a command the persistent machine's alarm delivers (facets §5.5), staged through the ordinary barrier (entity §6).
+- A capture is a command the persistent machine's alarm delivers (facets §5.4), staged through the ordinary barrier (entity §6).
 - **Sequence:** with a machine running, a capture pulls the workspace (§3.1), then stages the directory's delta in one batch (E19). The final capture stops the machine between the two.
 - A capture whose pull or staging fails journals `WsCaptureSkipped`, once. A failed pull leaves the directory as the last pull left it, and the capture stages the directory all the same.
 - Workspace state MUST be staged only by captures and workspace file commands (§4), and never at deactivation (facets §3.2).

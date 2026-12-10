@@ -1,4 +1,4 @@
-//! Alarms under the cluster fault swarm (facets §5.5, invariant **E21**).
+//! Alarms under the cluster fault swarm (facets §5.4, invariant **E21**).
 //!
 //! Each entity is armed once and sent no other mutating command, so its folded
 //! `fired` count can only end at 0 or 1. The run reads the folded count back,
@@ -120,7 +120,7 @@ struct AlarmSwarm {
     fired: Fired,
 }
 
-/// The pending-alarm veto keeps an armed entity resident anyway (facets §5.5).
+/// The pending-alarm veto keeps an armed entity resident anyway (facets §5.4).
 fn config() -> EntityConfig {
     EntityConfig {
         shards: 2,

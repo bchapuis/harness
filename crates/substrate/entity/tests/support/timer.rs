@@ -3,7 +3,7 @@
 //!
 //! Its alarm journals one `Fired` and does not re-arm, so `fired` counts the
 //! fires that committed, not the handler invocations, which under faults are
-//! many more (facets §5.5).
+//! many more (facets §5.4).
 
 use std::marker::PhantomData;
 use std::time::Duration;

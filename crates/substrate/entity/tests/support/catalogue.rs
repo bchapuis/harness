@@ -31,7 +31,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §1, storage §8",
         property: "EntityJournal is the source of truth: head and state derive only from journal/snapshot returns, never from a prior activation's memory",
         verify: &[Verify::SimTest(
-            "entities.rs, entity_swarm.rs, disk_swarm.rs, sql_swarm.rs, subscription_swarm.rs",
+            "entities.rs, entity_swarm.rs, sql_swarm.rs, subscription_swarm.rs",
         )],
     },
     CatalogueEntry {
@@ -45,7 +45,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §6",
         property: "Reply iff durable: a reply is released, and its events folded, only after the entry commits; a NotLeader/Unavailable outcome yields an error, no fold, no success reply",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entities.rs, entity_swarm.rs, disk_swarm.rs, sql_swarm.rs, subscription_swarm.rs",
+            "clustered_entities.rs, entities.rs, entity_swarm.rs, sql_swarm.rs, subscription_swarm.rs",
         )],
     },
     CatalogueEntry {
@@ -53,7 +53,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §5.1",
         property: "Exactly-once activation per node: the serial gateway activates a name at most once; concurrent requests find the same host (a count of Activated events in entities.rs, the ActivationSingletonPerNode checker in the swarm suites)",
         verify: &[Verify::SimTest(
-            "entities.rs, entity_swarm.rs, disk_swarm.rs, sql_swarm.rs",
+            "entities.rs, entity_swarm.rs, sql_swarm.rs",
         )],
     },
     CatalogueEntry {
@@ -93,7 +93,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "storage §8, entity §8",
         property: "Hibernation round-trip: an entity evicted when idle re-activates with identical state via snapshot + replay; no acknowledged write is lost",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entities.rs, entity_swarm.rs, facets.rs, disk_local.rs, sql.rs, ws_local.rs",
+            "clustered_entities.rs, entities.rs, entity_swarm.rs, facets.rs, sql.rs, ws_local.rs",
         )],
     },
     CatalogueEntry {
@@ -101,7 +101,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §5.2",
         property: "Location transparency: a call to a local versus remote entity produces observably identical replies and ordering",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entity_swarm.rs, blobs.rs, blob_swarm.rs, disk_swarm.rs, sql_swarm.rs, subscription_swarm.rs, ws_clustered.rs, ws_swarm.rs",
+            "clustered_entities.rs, entity_swarm.rs, blobs.rs, blob_swarm.rs, sql_swarm.rs, subscription_swarm.rs, ws_clustered.rs, ws_swarm.rs",
         )],
     },
     CatalogueEntry {
@@ -130,9 +130,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         invariant: 17,
         spec: "storage §9",
         property: "Blob address integrity: get returns bytes whose BLAKE3 hash equals the id, or an error, verified after any network transfer; a corrupt copy falls through to a verifying replica",
-        verify: &[Verify::SimTest(
-            "blobs.rs, blob_swarm.rs, disk_local.rs, disk_swarm.rs, sql_swarm.rs",
-        )],
+        verify: &[Verify::SimTest("blobs.rs, blob_swarm.rs, sql_swarm.rs")],
     },
     CatalogueEntry {
         invariant: 18,
@@ -144,9 +142,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         invariant: 19,
         spec: "facets §4",
         property: "Facet atomicity and interpretation safety: a command's records across all facets commit as one atomic batch; replay dispatches by tag and aborts on an unrecognized one; the composite snapshot restores every facet to one seq",
-        verify: &[Verify::SimTest(
-            "facets.rs, disk_swarm.rs, sql_swarm.rs, ws_local.rs",
-        )],
+        verify: &[Verify::SimTest("facets.rs, sql_swarm.rs, ws_local.rs")],
     },
     CatalogueEntry {
         invariant: 20,
@@ -156,7 +152,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 21,
-        spec: "facets §5.5",
+        spec: "facets §5.4",
         property: "An alarm fires at most once per arm: the fired deadline's Clear joins the same atomic batch as on_alarm's records and the epoch guard voids a superseded timer, so one armed deadline commits at most one callerless effect; the bound is on effects that commit, not on handler invocations",
         verify: &[Verify::SimTest(
             "alarm.rs, alarm_cluster.rs, alarm_swarm.rs",

@@ -156,7 +156,7 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 - A decision sees the state before its input and persists nothing.
 - Only the host changes state, one decision at a time (§6).
 - A command that can fail in the application carries the failure in its reply (actor §7).
-- A callerless decision runs through §6: the alarm decision when the entity's alarm is due (facets §5.5), and the peer-termination decision when a watched actor terminates (actor §9).
+- A callerless decision runs through §6: the alarm decision when the entity's alarm is due (facets §5.4), and the peer-termination decision when a watched actor terminates (actor §9).
 - A watch is installed before the requesting decision's reply and belongs to the activation.
 
 ---
@@ -185,7 +185,7 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 
 - A node MAY host one behavior under several type names; each type name MUST be stable cluster-wide and across runs.
 - A node MAY instead be a routing-only client of a type, finding a hosting node's gateway in the receptionist (§5.1).
-- A node MUST share one blocking-I/O provider (storage §3.4), one metrics sink (§3.4), and one alarm index (facets §5.5) across every type it hosts.
+- A node MUST share one blocking-I/O provider (storage §3.4), one metrics sink (§3.4), and one alarm index (facets §5.4) across every type it hosts.
 
 A hosting node can request, by shard index, a split of a shard or a merge of a shard with the shard whose range starts just above its own (storage §7).
 
@@ -240,7 +240,7 @@ A command whose batch is empty is answered from the activation without a leaders
 ## 8. Lifecycle
 
 - **Activation:** the first message reaching the shard leader's gateway starts rehydration (storage §8), then the activation hook (**E8**).
-- **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (facets §5.5), the host runs the deactivation hook, snapshots, and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
+- **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (facets §5.4), the host runs the deactivation hook, snapshots, and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
 - **Forced step-down** (§6): the host discards its physical facets' local forms (facets §4.2), runs the deactivation hook, and stops without a snapshot.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.
 
@@ -289,7 +289,7 @@ A conforming implementation upholds every row; **E10** holds at compile time.
 | **E18** | **Blob durability and entity-scoped reclamation.** A put is acknowledged only once on a write quorum including the leader, with no consensus; equal content stores once; reclamation is entity-scoped, idempotent, and never removes a referenced blob. | storage §9 |
 | **E19** | **Facet atomicity and interpretation safety.** A command's records across facets commit as one batch or not at all; replay aborts on an unknown tag; the composite snapshot restores every facet to one sequence number. | facets §4 |
 | **E20** | **Physical facets expose only durable state.** Uncommitted local mutations are invisible to entity-level observers and discarded on any outcome but a commit; rehydration reproduces the form exactly. | facets §4, §5.3 |
-| **E21** | **An alarm fires at most once per arm.** One armed deadline commits at most one alarm decision; a failed commit leaves it pending. | facets §5.5 |
+| **E21** | **An alarm fires at most once per arm.** One armed deadline commits at most one alarm decision; a failed commit leaves it pending. | facets §5.4 |
 
 ---
 

@@ -30,7 +30,7 @@ impl RootSet {
 }
 
 /// Chunk transfers in flight at once. Each is a quorum put to every replica, so
-/// an unbounded 16 GiB image would exhaust buffers long before the link.
+/// an unbounded set would exhaust buffers long before the link.
 const IN_FLIGHT_CHUNKS: usize = 16;
 
 /// Await every future, then report the first error. Unlike `try_join_all`, it
@@ -47,56 +47,19 @@ where
         .collect()
 }
 
-/// Store `chunks`, returning their ids in order.
+/// Store `chunks`, returning their ids in order. Every put runs to completion
+/// even after one fails.
 pub(crate) async fn put_chunked(
     blobs: &EntityBlobs,
     chunks: Vec<Vec<u8>>,
     what: &str,
 ) -> Result<Vec<BlobId>, FacetError> {
-    put_pulled(blobs, chunks.into_iter().map(Ok), what).await
-}
-
-/// Store chunks pulled from `chunks` only as transfer slots free, so peak memory
-/// is [`IN_FLIGHT_CHUNKS`] chunks whatever the artifact's size. A source error
-/// stops the pull; transfers already started still run to completion.
-pub(crate) async fn put_pulled<I>(
-    blobs: &EntityBlobs,
-    mut chunks: I,
-    what: &str,
-) -> Result<Vec<BlobId>, FacetError>
-where
-    I: Iterator<Item = Result<Vec<u8>, FacetError>>,
-{
-    // `scan` would pull the chunk after an error before stopping.
-    let mut stopped = false;
-    let source = std::iter::from_fn(move || {
-        if stopped {
-            return None;
-        }
-        let chunk = chunks.next()?;
-        stopped = chunk.is_err();
-        Some(chunk)
-    });
-
-    // `buffer_unordered` pulls from `source` only while under capacity. Tagged
-    // with positions because completion order is not submission order.
-    let mut done: Vec<(usize, Result<BlobId, FacetError>)> =
-        futures::stream::iter(source.enumerate())
-            .map(|(i, chunk)| async move {
-                let put = match chunk {
-                    Ok(bytes) => blobs
-                        .put(bytes)
-                        .await
-                        .map_err(|e| FacetError(format!("{what} put: {e:?}"))),
-                    Err(source) => Err(source),
-                };
-                (i, put)
-            })
-            .buffer_unordered(IN_FLIGHT_CHUNKS)
-            .collect()
-            .await;
-    done.sort_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, r)| r).collect()
+    let work = chunks.into_iter().map(|chunk| blobs.put(chunk)).collect();
+    in_order(work)
+        .await
+        .into_iter()
+        .map(|r| r.map_err(|e| FacetError(format!("{what} put: {e:?}"))))
+        .collect()
 }
 
 /// Fetch `ids` and concatenate them in order. It holds the whole artifact in

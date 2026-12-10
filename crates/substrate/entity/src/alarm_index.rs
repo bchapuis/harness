@@ -1,4 +1,4 @@
-//! The per-shard alarm index (spec facets §5.5): the pending deadlines of one
+//! The per-shard alarm index (spec facets §5.4): the pending deadlines of one
 //! entity type's entities in one shard, so a new shard leader can wake them
 //! without scanning every entity.
 //!

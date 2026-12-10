@@ -1,4 +1,4 @@
-//! The node's alarm index and its driver on the `Local` tier (facets §5.5): a
+//! The node's alarm index and its driver on the `Local` tier (facets §5.4): a
 //! host registering its deadline as it arms, and alarm hibernation, which only
 //! an acknowledged registration permits and only the driver ends. The index's
 //! own ordering rule is unit-tested beside it.

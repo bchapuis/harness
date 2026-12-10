@@ -239,7 +239,6 @@ impl<G: Entity> Gateway<G> {
                 journal: journal.clone(),
                 facets: Arc::new(FacetCell::new()),
                 watches: std::sync::Mutex::new(Vec::new()),
-                blocking_io: Arc::clone(capabilities.blocking_io()),
             });
             Host::new(
                 (factory)(),

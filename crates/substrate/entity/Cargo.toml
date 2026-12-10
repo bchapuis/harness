@@ -48,10 +48,6 @@ name = "store"
 harness = false
 
 [[bench]]
-name = "disk_capture"
-harness = false
-
-[[bench]]
 name = "flush"
 harness = false
 

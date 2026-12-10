@@ -56,17 +56,17 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 8. Entity facets
 
 - **Defect:** a workspace capture that fails part-way through its scan, on a file read error after earlier changed files were found, returns the error but leaves the writes it already staged, which commit with the decision. Facets §3.2 requires an accessor to stage only after its fallible work succeeds.
-- **Third-party facets:** an entity type cannot supply a facet of its own; the six built-in facets are the only ones, and the tag range storage §11 reserves for others is unallocated.
-- **Facet test coverage:** F1 to F4 are exercised per facet, not by one harness over every facet. F3 is tested for the KV and workspace facets only: no test runs a sweep against the SQL, disk, or state-chunk roots.
+- **Third-party facets:** an entity type cannot supply a facet of its own; the five built-in facets are the only ones, and the tag range storage §11 reserves for others is unallocated.
+- **Facet test coverage:** F1 to F4 are exercised per facet, not by one harness over every facet. F3 is tested for the KV and workspace facets only: no test runs a sweep against the SQL or state-chunk roots.
 - **SQL size:** an activation materializes its whole database before the first command, and neither one transaction's captured pages nor the database's size is capped.
 - **Workspace size:** a file travels as one record, files are not faulted in on first access, and file times do not survive a guest round trip, so a capture after one rereads every file.
-- **Disk size:** rehydration fetches every block the manifests name, and a capture reads the whole image to find what changed.
+- **Blob puts in flight:** no test holds a snapshot's blob puts to their overlap or to its bound. The test that priced them in round trips drove the disk facet and was removed with it.
 - **The alarm decision:** an entity type without the alarm facet can implement the alarm decision, which is then never called (entity §4).
 
 ## 9. Workflow
 
 - **Defect:** the engine answers the quiescence question with its last tick's conclusion, so between a commit that adds work and the tick that commit queues, the answer is a stale yes (workflow §6). An activation hibernates on it only if that tick lags the idle window. No test.
-- **Alarm-driven ticks:** no tick is fired by the alarm facet (facets §5.5), so a key at rest waits for a caller's message to wake it (workflow §4.3, §6).
+- **Alarm-driven ticks:** no tick is fired by the alarm facet (facets §5.4), so a key at rest waits for a caller's message to wake it (workflow §4.3, §6).
 - **Effect priority and bounds:** the desired set launches in full, with no priority and no bound on effects in flight; a consumer with one scarce resource bounds its own effects.
 - **Post-commit staging:** the engine stages its `Settled` events owed after a commit (workflow §9.2), and a consumer stages its own separately, as the agent does (agent §9.4); one staging could serve both.
 - **Not built:** a linear step, sleep, and retry surface over the cycle, so a consumer writes the re-entrant form; any rule for effects aimed at another entity, which are ordinary effects.
@@ -89,12 +89,12 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Boot cost:** a boot copies the whole base image to the machine's root before the machine starts, and no pool of roots or copy-on-write layer shortens it (machine §3.1).
 - **Unused surface:** nothing calls the mechanism's `pause` and `resume` or the guest-agent wire's `Sync` channel since a capture stopped reading a disk (machine-host §3.1, §3.2).
 - **Warm resume:** a hibernated or migrated persistent machine reboots; resuming its guest's processes would need memory snapshots stored as blobs.
-- **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, disk, CPU, or egress; a command that deletes a machine.
+- **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, home size, CPU, or egress; a command that deletes a machine.
 
 ## 12. Agent
 
 - **Defect:** a call refused before it runs still captures the workspace. With the workspace over the durable cap or its root gone, a call naming an unknown tool, or a declared tool given a non-object input, resolves as `ToolError::Sandbox` or `EnvironmentLost` instead of the `UnknownTool` or `InvalidArguments` that agent §5.1 requires. No test.
-- **Resumption without a caller:** nothing reactivates a session on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (facets §5.5).
+- **Resumption without a caller:** nothing reactivates a session on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (facets §5.4).
 - **Stale tail page:** a deposed leader can serve a stale tail page (agent §3.4) until entities offer linearizable reads (§6).
 - **Context compaction:** an over-long transcript fails the run (agent §3.1); a checkpoint record that replaces earlier transcript would have to preserve A1.
 - **Token streaming:** a model call is one request and one response, so a client sees a step only once it commits.

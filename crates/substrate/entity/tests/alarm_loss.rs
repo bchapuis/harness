@@ -1,4 +1,4 @@
-//! Alarm wiring costs an entity no commit progress under frame loss (facets §5.5).
+//! Alarm wiring costs an entity no commit progress under frame loss (facets §5.4).
 //!
 //! Adding the alarm index and its driver to an entity type must not cost that
 //! type its ability to commit under plain frame loss (no partition, no crash),
@@ -85,7 +85,7 @@ fn lossy(one_in: u64) -> FaultPolicy {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Wiring {
     /// As deployed: the host registers deadlines in the node's index and the
-    /// per-type driver sweeps the shards this node leads (facets §5.5).
+    /// per-type driver sweeps the shards this node leads (facets §5.4).
     Alarms,
     /// The same entity and the same index, with no registration and no driver.
     Plain,

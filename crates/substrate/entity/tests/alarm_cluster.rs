@@ -1,4 +1,4 @@
-//! Durable alarms on the clustered `Quorum` tier (facets §5.5): an alarm fires
+//! Durable alarms on the clustered `Quorum` tier (facets §5.4): an alarm fires
 //! with no caller after the leader that armed it crashes, and after a split
 //! moves its entity. `alarm_index.rs` covers each mechanism alone.
 

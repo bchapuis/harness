@@ -1,4 +1,4 @@
-//! What a node gives every entity type it hosts (spec storage §3.2, facets §5.5):
+//! What a node gives every entity type it hosts (spec storage §3.2, facets §5.4):
 //! the durable store, the facets' directory, the blocking-I/O pool, the metrics
 //! sink, and the alarm index. The first four are set once on the node, not per
 //! type, because a type that omitted one would fail silently: records kept in
@@ -168,7 +168,7 @@ impl<S: EntitySystem> EntityNode<S> {
     /// Host `G` under `G::ENTITY_TYPE`, building each activation with `G::default`.
     ///
     /// A `G` that declares the alarm facet is wired to the node's alarm index
-    /// (spec facets §5.5), which the node hosts on the first such call, as an
+    /// (spec facets §5.4), which the node hosts on the first such call, as an
     /// entity type of its own under that call's `config`. Every node of a
     /// cluster MUST therefore host its first such type under the same `config`.
     pub fn entities<G>(&self, config: EntityConfig) -> Entities<G>
@@ -220,7 +220,7 @@ impl<S: EntitySystem> EntityNode<S> {
         entities
     }
 
-    /// The node's alarm index (spec facets §5.5), hosted on first use under
+    /// The node's alarm index (spec facets §5.4), hosted on first use under
     /// `config`, so it is replicated as the type that first needed it is.
     ///
     /// Another `EntityNode` of this system may host it already, since

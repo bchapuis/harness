@@ -24,7 +24,6 @@ mod blobs;
 mod blocking;
 mod cdc;
 mod config;
-mod disk;
 mod entity;
 mod entity_ref;
 mod error;

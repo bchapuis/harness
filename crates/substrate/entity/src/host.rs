@@ -101,7 +101,7 @@ impl Message for AlarmSynced {
     const MANIFEST: Manifest = Manifest::new("entity.AlarmSynced");
 }
 
-/// Where the deadline stands with the shard's alarm index (facets §5.5). Only
+/// Where the deadline stands with the shard's alarm index (facets §5.4). Only
 /// `Acked` lets an alarmed entity hibernate: the index replies after its commit,
 /// so the ack proves the driver will find the deadline.
 #[derive(Clone, Copy)]
@@ -129,7 +129,6 @@ pub(crate) struct Activation<G: Entity> {
     pub(crate) facets: Arc<FacetCell<G::Facets>>,
     /// Watches a decision requested, installed after it.
     pub(crate) watches: std::sync::Mutex<Vec<ActorId>>,
-    pub(crate) blocking_io: Arc<dyn crate::blocking::BlockingIo>,
 }
 
 /// An entity's live activation (spec §8): state folded from the journal and
@@ -577,7 +576,7 @@ impl<G: Entity> Host<G> {
         }));
     }
 
-    /// Register the current deadline with the shard's alarm index (facets §5.5),
+    /// Register the current deadline with the shard's alarm index (facets §5.4),
     /// off the command path, unless it is already acked or in flight. A failed
     /// attempt falls back to `Unsynced`, and the idle tick retries.
     fn sync_alarm_index(&mut self, ctx: &Ctx<Host<G>>) {
@@ -715,7 +714,7 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
     async fn handle(&mut self, _msg: CheckIdle, ctx: &Ctx<Host<G>>) {
         let now = ctx.system().now();
         // A pending alarm keeps the entity resident, where its timer fires,
-        // until the index has acked the current deadline (facets §5.5).
+        // until the index has acked the current deadline (facets §5.4).
         let alarm_covered = match self.activation.facets.alarm_due() {
             None => true,
             due => matches!(self.index_sync, IndexSync::Acked { due: acked } if acked == due),

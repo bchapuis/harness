@@ -227,12 +227,6 @@ impl<G: Entity> EntityCtx<G> {
     pub(crate) fn facet_cell(&self) -> &Arc<FacetCell<G::Facets>> {
         &self.hook.activation.facets
     }
-
-    /// The node's blocking-I/O pool, so a physical facet's scan stays off the
-    /// executor that drives Raft.
-    pub(crate) fn blocking_io(&self) -> &Arc<dyn crate::blocking::BlockingIo> {
-        &self.hook.activation.blocking_io
-    }
 }
 
 /// The commands an entity accepts: its deserialization allowlist (§5.2).

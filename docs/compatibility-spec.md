@@ -55,7 +55,7 @@ A version refusal MUST differ from a corruption report in wording (V3) and MUST 
 An owner stamps at the coarsest grain that still identifies everything it writes. V1 exempts:
 
 - **Content-addressed blobs**, each named by the digest of its bytes and verified on every read (storage §9).
-- **Node-local materializations** (facet scratch files, the disk facet's raw image), rebuilt on each activation.
+- **Node-local materializations** (facet scratch files, a machine's root), rebuilt on each activation or boot.
 - **Process control files** (a microVM's configuration, PID, and console files), which one process owns.
 
 ## 4. The registry

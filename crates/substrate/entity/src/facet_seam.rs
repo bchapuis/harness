@@ -38,6 +38,11 @@ pub(crate) const MAX_TAG: u8 = 0x7F;
 /// half is left for facets defined elsewhere.
 pub(crate) const MAX_BUILTIN_TAG: u8 = 0x3F;
 
+/// Tags of facets since removed (facets §6.1): 6, the disk facet's. No facet
+/// takes one again, so a journal that holds its records is refused and never
+/// misread.
+pub(crate) const RETIRED_TAGS: &[u8] = &[6];
+
 /// A record, contribution, or tag a facet cannot interpret. The host aborts the
 /// activation rather than misread the entity's history.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,6 +581,10 @@ impl<FS: FacetSet> FacetCell<FS> {
             assert!(
                 (1..=MAX_BUILTIN_TAG).contains(&tag),
                 "facet tag {tag} is outside the built-in range 1..={MAX_BUILTIN_TAG}"
+            );
+            assert!(
+                !RETIRED_TAGS.contains(&tag),
+                "facet tag {tag} is retired: journals written before its facet was removed hold it"
             );
             assert!(seen.insert(tag), "duplicate facet tag {tag} in facet set");
         }

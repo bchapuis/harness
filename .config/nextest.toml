@@ -1,8 +1,8 @@
 # Which tests run by default. Every target still compiles.
 #
 # The default profile is the edit loop, and skips the slow suites: the seed
-# sweeps, agent-sandbox against real containers, and entity's quorum-round and
-# store-oracle suites.
+# sweeps, agent-sandbox against real containers, and entity's store-oracle
+# suite.
 #
 # - `cargo nextest run`: the fast suite.
 # - `cargo nextest run -p agent-sandbox --ignore-default-filter`: a skipped
@@ -12,7 +12,7 @@
 # - `cargo nextest run --profile ci`: everything, as CI runs it.
 
 [profile.default]
-default-filter = "not (binary(/swarm/) | binary(native) | binary(quickjs) | binary(disk_rounds) | binary(store_oracle))"
+default-filter = "not (binary(/swarm/) | binary(native) | binary(quickjs) | binary(store_oracle))"
 
 [profile.ci]
 default-filter = "all()"

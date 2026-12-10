@@ -21,7 +21,7 @@ The specs are grouped by the layer they specify ([architecture](architecture.md)
 | | [cluster-utilities-spec](cluster-utilities-spec.md) | rendezvous placement, group routers, the cluster singleton | U1–U2 |
 | Entity | [entity-spec](entity-spec.md) | entities: the model, the gates, activation, lifecycle, observation, and the whole E catalogue | E1–E21 |
 | | [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | defines a subset of E1–E21 |
-| | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the six facets | F1–F4, and a subset of E1–E21 |
+| | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the five facets | F1–F4, and a subset of E1–E21 |
 | Workflow | [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | W1–W7 |
 | Machine host | [machine-host-spec](machine-host-spec.md) | the mechanism a node holds machines with and its grades, and the wire to the guest agent inside one; both products build on it | stated as obligations, no catalogue |
 | Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |

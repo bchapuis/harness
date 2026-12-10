@@ -1,4 +1,4 @@
-//! Durable workflows under the cluster fault swarm (facets §5.6): the step memo
+//! Durable workflows under the cluster fault swarm (facets §5.5): the step memo
 //! is write-once.
 //!
 //! Not "the effect ran once": `LaunchGuard` is per activation, so a
@@ -105,7 +105,7 @@ impl Invariant for MemoWriteOnce {
             .collect();
         if !changed.is_empty() {
             return Err(format!(
-                "a committed step memo changed after the fact (facets §5.6): {changed:?}",
+                "a committed step memo changed after the fact (facets §5.5): {changed:?}",
             ));
         }
         Ok(())

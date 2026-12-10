@@ -123,7 +123,7 @@ impl Invariant for ActivationSingletonPerNode {
 }
 
 /// `node`, with the types it hosts afterwards left out of the alarm index it
-/// hosts all the same (facets §5.5): no deadline is registered and no driver
+/// hosts all the same (facets §5.4): no deadline is registered and no driver
 /// sweeps. No deployment can be built this way; it is the control arm of a test
 /// that asks what the wiring costs.
 pub fn unwired_alarms<S: EntitySystem>(node: EntityNode<S>) -> EntityNode<S> {

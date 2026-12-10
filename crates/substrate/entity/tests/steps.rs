@@ -1,4 +1,4 @@
-//! Durable-workflow scenarios on the `Local` tier (facets §5.6), one seed each,
+//! Durable-workflow scenarios on the `Local` tier (facets §5.5), one seed each,
 //! through the self-driving `Pipeline`: `sleep` resumes with no caller, a failed
 //! step re-launches, and the step memo is write-once across hibernation.
 

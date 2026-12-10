@@ -1,4 +1,4 @@
-//! The facets an entity can declare (facets §5): the six markers that go in
+//! The facets an entity can declare (facets §5): the five markers that go in
 //! [`Entity::Facets`](crate::Entity::Facets), the [`FacetSet`] they form, and
 //! what their accessors on [`EntityCtx`](crate::EntityCtx) hand out, each
 //! facet's handle, errors, and bounds.
@@ -10,11 +10,6 @@ pub use crate::alarm::Alarm;
 pub use crate::alarm::AlarmHandle;
 pub use crate::blobs::BlobId;
 pub use crate::blobs::EntityBlobs;
-pub use crate::disk::Disk;
-pub use crate::disk::DiskCaptureStats;
-pub use crate::disk::DiskError;
-pub use crate::disk::DiskHandle;
-pub use crate::disk::MAX_IMAGE_BYTES;
 pub use crate::facet_seam::FacetSet;
 pub use crate::kv::INLINE_MAX;
 pub use crate::kv::Kv;

@@ -1,6 +1,6 @@
 # Plan: the machine and the entity as separate concepts, joined by a mount
 
-Status: proposed on 2026-12-10. Phases 1 and 2 are done. This file is a working document, deleted when the last phase lands.
+Status: proposed on 2026-12-10. Phases 1 to 3 are done. This file is a working document, deleted when the last phase lands.
 
 ## 1. The model
 
@@ -104,7 +104,7 @@ Each phase leaves the gates green and updates the documents it makes false. The 
 |---|---|---|
 | 1, done | Home. Both guest agents and the container start commands in `/workspace` with `HOME` set to it, and cache directories outside it. | A command in either product prints the mount as its home. |
 | 2, done | The persistent machine drops its durable root. It boots from its base image, keeps the image's name in its state, and captures only the workspace, `.git` included. M1 to M3 are restated for the workspace. The README and the demo stop claiming that installed packages survive. | A machine re-activates after a node loss with its home intact and its root fresh. No call to the disk facet remains. |
-| 3 | Remove the disk facet: code, tests, bench, §5.4 of the facets spec, its registry row, its status entries. | The facets are five. `cargo test -p spec` passes. |
+| 3, done | Remove the disk facet: code, tests, bench, §5.4 of the facets spec, its registry row, its status entries. | The facets are five. `cargo test -p spec` passes. |
 | 4 | The mount as a seam of the machine host. The start of a machine takes the directory. The container grade bind-mounts it for both products. The microVM grade keeps the bracket, under the lock of §4.1. | The recorded sandbox defect is gone from the status page, with a test that a file write during a command survives. |
 | 5 | Trial of a served filesystem for microVMs, time-boxed, ending in a written decision. | The three questions of §4.1 are answered with numbers. |
 | 6 | One guest agent and one image recipe for both products, on the machine protocol. The sandbox protocol is retired. | `guest/` holds one agent. |
@@ -127,6 +127,13 @@ Phase 2, as done:
 - The journal of a persistent machine written by an earlier build does not replay: its events and facets changed. No migration was written, as §4.2 proposes.
 - The machine image recipe is untouched: it still creates an unused account and mounts a 128 MB `tmpfs`. Both go with phase 6.
 - `scripts/bench-machine-cost.sh` priced the import of a base image, which no longer happens, and is removed.
+
+Phase 3, as done:
+
+- The facet's module, its three test files, and its bench are gone, with the blocking-pool plumbing only it used. The blob put pipeline is folded into its one remaining caller.
+- Tag 6 is retired in the registry, and a facet set that declares it is refused at start.
+- The facets spec lost its §5.4, so alarm is now §5.4 and steps §5.5, and every citation moved with them.
+- One of the removed tests held the overlap of blob puts to a bound. Nothing replaces it; the status page says so.
 
 Order: 1 stands alone. 2 comes before 3 and 4. 5 and 6 follow 4 and are independent of each other. Phase 5 may end in a phase of its own that replaces the bracket.
 

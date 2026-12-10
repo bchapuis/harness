@@ -10,7 +10,7 @@ A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.
 
 **Layer:** Entity ([architecture](architecture.md) §1.2).
 
-A **facet** is a durable storage feature of one entity, built from records and blobs (storage §5.1, §9), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (storage §3.1). **Facet 0** is the event fold (entity §4); six more exist (§5).
+A **facet** is a durable storage feature of one entity, built from records and blobs (storage §5.1, §9), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (storage §3.1). **Facet 0** is the event fold (entity §4); five more exist (§5).
 
 ### 1.1 Non-goals
 
@@ -34,7 +34,6 @@ A **facet** is a durable storage feature of one entity, built from records and b
 - **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the record order.
 - **Accessor:** a declared facet's operations (§5) on a decision's context.
 - **Durable tree, exclusions:** the workspace directory's regular files with a valid UTF-8 path and no component among the facet's exclusions; the names an entity type declares with the facet, by default `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, and `build`.
-- **Block image, manifest:** the disk facet's fixed-size image, which a guest mounts as its root filesystem; an image size with each covered block's index and blob id.
 - **Deadline, alarm decision, alarm index:** the instant an entity's alarm is due; the decision a due deadline runs (entity §4); the pending deadlines of one hosted type's entities in one shard, held by an entity of type `entity.AlarmIndex` (§6.2).
 - **Step, step id, memo, launch guard:** an external effect whose result returns to its entity as an `entity.StepDone` command (§6.2); the step's name; the committed results by step id; the steps the current activation has launched, never journaled.
 
@@ -93,7 +92,7 @@ A boundary between a consumer and the host.
 ### 4.2 Logical and physical facets
 
 - A logical facet MUST fold a record only after its batch commits (**E1**).
-- A physical facet's form can run ahead of committed state only until the decision's outcome (the workspace's and the disk facet's, until the next capture, §5.1, §5.4).
+- A physical facet's form can run ahead of committed state only until the decision's outcome (the workspace's, until the next capture, §5.1).
 - On any outcome but a commit or an empty batch (entity §6), the host MUST discard a physical facet's form before the entity serves again (**E20**).
 
 ### 4.3 The composite snapshot and capture
@@ -163,30 +162,7 @@ A private database in the SQLite dialect. Every operation returns failure as an 
 - A query yielding more than 10,000 rows MUST fail with an error, never truncate.
 - A consumer SHOULD split a bulk load across decisions.
 
-### 5.4 Disk (physical)
-
-A block image. A capture or import puts its blocks in the entity's blob area, then stages exactly one manifest (**E19**).
-
-| Operation | Takes | Yields |
-|---|---|---|
-| path | | the image file's path; the file exists once an import has committed |
-| size | | the committed image size in bytes, zero before an import commits |
-| content digest | | an identifier of the committed content, none before an import commits, unchanged by a rehydration that reproduces the same blocks |
-| import | a source image | the count of blocks and bytes staged, or an error |
-| capture | | as import |
-
-- An import replaces the whole image.
-- An import larger than 16 GiB (2^34 bytes) MUST be refused.
-- A replayed or restored manifest naming a larger image, or a block outside its image, MUST abort the activation.
-- A decision stages at most one capture or import.
-- The consumer MUST drive every capture through an explicit command, MUST capture only while the guest is not writing (§4.3), and its hibernation veto MUST refuse eviction while the image holds uncaptured writes.
-- A capture MUST obtain exactly the blocks changed since the last committed capture or import.
-- A capture or import MUST NOT run on a task that drives the node's consensus (storage §3.4).
-- Uncaptured writes are visible to the guest and whoever is attached, never to entity-level observers (**E20**); bounding that exposure is the consumer's (the [machine spec](machine-spec.md)).
-- The contribution is a manifest of the committed image; an uncovered region restores as zeros.
-- The root set is the blocks that manifest and every later one name (**F3**), applied in record order (**F1**).
-
-### 5.5 Alarm (logical)
+### 5.4 Alarm (logical)
 
 At most one pending deadline per entity.
 
@@ -205,7 +181,7 @@ At most one pending deadline per entity.
 - An entity with a pending deadline MUST stay resident until its shard's alarm index has acknowledged that deadline.
 - Registration with the alarm index MUST NOT delay a decision, and the folded deadline, not the index, decides when the alarm decision runs.
 
-### 5.6 Steps (logical)
+### 5.5 Steps (logical)
 
 The memo of step results.
 
@@ -234,16 +210,18 @@ The memo of step results.
 | 1 | KV | §5.2 |
 | 2 | workspace | §5.1 |
 | 3 | SQL | §5.3 |
-| 4 | alarm | §5.5 |
-| 5 | steps | §5.6 |
-| 6 | disk | §5.4 |
+| 4 | alarm | §5.4 |
+| 5 | steps | §5.5 |
+| 6 | retired with the disk facet | none |
+
+A retired tag MUST NOT be assigned again: a journal written while its facet existed holds its records, which §4.1 refuses.
 
 ### 6.2 Manifests and entity types
 
 | Name | Kind | Meaning |
 |---|---|---|
-| `entity.StepDone` | command | a step's result returning to its entity: the step id and the encoded result (§5.6) |
-| `entity.AlarmIndex` | entity type | the alarm index (§5.5): one entity per hosted type and shard, keyed by the type name, `/`, and the shard index in decimal |
+| `entity.StepDone` | command | a step's result returning to its entity: the step id and the encoded result (§5.5) |
+| `entity.AlarmIndex` | entity type | the alarm index (§5.4): one entity per hosted type and shard, keyed by the type name, `/`, and the shard index in decimal |
 | `entity.AlarmIndex.Sync` | command | a target entity's deadline, or its absence, as of a head of the target's journal |
 | `entity.AlarmIndex.DueBefore` | command | the registered entities whose deadline is at or before an instant; a read |
 | `entity.AlarmIndex.AllPending` | command | every registered entity and its deadline; a read |
@@ -252,7 +230,7 @@ The memo of step results.
 
 ## 7. Invariants
 
-This document defines the catalogue rows **E19** (§4.1, §4.3), **E20** (§4.2, §5.3), and **E21** (§5.5); the catalogue is entity §10. The facet obligations are:
+This document defines the catalogue rows **E19** (§4.1, §4.3), **E20** (§4.2, §5.3), and **E21** (§5.4); the catalogue is entity §10. The facet obligations are:
 
 | | Obligation |
 |---|---|
@@ -267,5 +245,5 @@ This document defines the catalogue rows **E19** (§4.1, §4.3), **E20** (§4.2,
 
 - The host, its facets, and the consumer's code share one trusted process.
 - A facet reads only what the host wrote under the entity's fence (storage §5), and blob reads are verified (**E17**).
-- Replay stays inside the workspace directory and the disk bound (§5.1, §5.4), and a SQL statement inside its database (§5.3).
+- Replay stays inside the workspace directory (§5.1), and a SQL statement inside its database (§5.3).
 - Transport security, the deserialization allowlist, and authorization are entity §11's.

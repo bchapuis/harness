@@ -745,7 +745,7 @@ where
     (handle, shard_map)
 }
 
-/// Fire alarms across hibernation and failover (facets §5.5): sweep the shards
+/// Fire alarms across hibernation and failover (facets §5.4): sweep the shards
 /// this node leads, every [`ALARM_DRIVE_INTERVAL`], for as long as there may be
 /// an alarm to fire.
 ///

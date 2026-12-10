@@ -1,4 +1,4 @@
-//! The steps facet (spec facets §5.6): a write-once memo of step results, so a
+//! The steps facet (spec facets §5.5): a write-once memo of step results, so a
 //! re-drive or replay resolves a completed step instead of re-running it.
 //!
 //! The entity launches each step's effect itself and returns its result as a

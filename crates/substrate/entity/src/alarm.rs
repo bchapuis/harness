@@ -1,4 +1,4 @@
-//! The alarm facet (spec facets §5.5): at most one durable deadline per entity,
+//! The alarm facet (spec facets §5.4): at most one durable deadline per entity,
 //! which runs [`on_alarm`](crate::Entity::on_alarm) when due.
 //!
 //! The folded deadline is the source of truth; the host arms a timer from it,
