@@ -106,7 +106,7 @@ The runtime journals `TierAcquired` before the first call at a tier the activati
 
 ### 5.4 `Native`: confinement
 
-- A native environment MUST hold the workspace as a machine's mount (machine-host §3.3), and MUST start each command in it, as the command's home directory.
+- A native environment MUST start each command in the workspace, as the command's home directory. One that runs in a machine MUST hold the workspace as the machine's mount (machine-host §3.3).
 - A native environment that boots a machine image (machine-host §2) MUST reach it over the guest-agent wire (machine-host §3.2), so that one image serves a session's commands and a persistent machine alike.
 - Where the mount is copied, the provider MUST keep every other tier's call out of the interval from a command's push to its pull (machine-host §3.3): such a call waits for the command.
 - A native tool's effects MUST be confined to its environment: host files outside the workspace, processes beyond the environment's lifetime, and network beyond the held tiers' grants are unreachable from it (agent A7).

@@ -73,7 +73,9 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 10. Machine host
 
-- No entry: nothing is recorded against the machine host spec.
+- **The `Native` tier beside the seam:** machine-host §3.1 names the agent sandbox's `Native` tier as a consumer of `MachineHost`, but the tier starts its microVM and its container with the mechanisms' own types and never through the trait. Its container grade runs an image reference under the container engine and runs each command with the engine's own exec. Only its microVM grade boots a machine image and speaks the guest-agent wire, so one image serves both products on that grade alone.
+- **A wire without a version:** the guest-agent wire names no version and is absent from the registry of compatibility §4. An image holds the guest agent as it was built, and a host cannot refuse, by name, an image built against another layout of the wire. Its one rule for change is that a receiver skips a frame it does not know (machine-host §3.2).
+- **A filesystem shared with a microVM:** the microVM mechanism copies the workspace, since its virtual machine monitor has no device that shares a filesystem (machine-host §3.3). A home is therefore copied at boot and at each capture, and a session's command sits between two copies. A filesystem the node serves to the guest over the wire would make the mount shared. It is not tried. A trial needs Linux with KVM, and has three questions to answer: whether the prebuilt guest kernel has FUSE or 9P, what a served tree costs on a command that builds, and how the node confines the server to the directory's capability handle.
 
 ## 11. Machine
 
@@ -89,6 +91,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Boot cost:** a boot copies the whole base image to the machine's root before the machine starts, and no pool of roots or copy-on-write layer shortens it (machine §3.1).
 - **Captures of a running home:** under the container mechanism the home is shared with its guest, so every capture but the final one reads a directory the guest is writing. A file caught in mid-write is captured as read, and the next capture corrects it. A capture that fails on a file removed under it is journaled as skipped (machine §6). Under the microVM mechanism a capture stages the copy its pull made, and the guest's agent packs that copy while the guest writes.
 - **File ownership under a container:** the guest agent runs as root in the runner's container, over the node's own directory. On an engine that maps no users, what the guest creates in its home is root's on the host, so a node that is not root can neither capture a file it cannot read nor clear the directory (machine-host §3.3). An engine that maps users, as a desktop engine does, is unaffected.
+- **Journals of an earlier build:** the persistent machine's events and facets changed on 2026-12-10, when its root stopped being durable, under no new version of a registered format (compatibility §3.2). A data directory written before that is not refused by name, and no migration reads it.
 - **Warm resume:** a hibernated or migrated persistent machine reboots; resuming its guest's processes would need memory snapshots stored as blobs.
 - **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, home size, CPU, or egress; a command that deletes a machine.
 

@@ -8,7 +8,9 @@ The system is two products, Agent and Machine, on one shared substrate. Two ladd
 
 ### 1.1 The ladders
 
-An entity is the durable object: it is read and written with no machine running. A machine is an isolated box that a node runs, a microVM or, in development, a container. Nothing inside a machine is durable. What outlives it is an entity's workspace, which the machine holds as its home directory. What runs inside a machine is its guest.
+An entity is the durable object: it is read and written with no machine running. A machine is an isolated box that a node starts from a base image, a microVM or, in development, a container. Nothing inside a machine is durable, and what runs inside it is its guest. Neither concept depends on the other. A **mount** joins them: it puts an entity's workspace in a machine as the home directory of whoever works there, so the workspace is what outlives the machine.
+
+One rule ties the two. An entity has one writer at a time, so a mount lasts no longer than the activation that made it: when the activation loses its lease, its machine stops ([machine-host](machine-host-spec.md) §3.3).
 
 The **build ladder** says what is built on what, each step on the one after it:
 
@@ -61,7 +63,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | | Binaries: the agent node, the agent gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
-`compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: the machine node serves its gateway in process (§4.2), the agent gateway is a binary of its own that joins the cluster as a client (§4.1), and the terminal client is a client of its wire. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
+`compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: the machine node serves its gateway in process (§4.2), the agent gateway is a binary of its own that joins the cluster as a client (§4.1), and the terminal client is a client of its wire. What runs inside a guest is built apart from the workspace, under `guest/`: one guest agent, against `machine-proto`, and one machine image, which both products boot.
 
 ## 2. Dependencies
 
@@ -135,7 +137,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
 | `Engine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |
 | `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine-host §3.1 |
-| The guest-agent wire | `machine-proto` | the guest agent under `guest/` | a runtime binding, a front door's channels, the agent sandbox's microVM tier | boundary | machine-host §3.2 |
+| The guest-agent wire | `machine-proto` | the guest agent under `guest/` | a runtime binding, a front door's channels, the agent's `Native` tier | boundary | machine-host §3.2 |
 | The mount | `machine-host` | the container mechanism, which shares the directory, and the microVM mechanism, which copies it | a runtime binding, the agent's `Native` tier | boundary | machine-host §3.3 |
 | `MachineRuntimeProvider`, `MachineRuntime` | `machine-core` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
 | `Model` | `agent-core` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |

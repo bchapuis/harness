@@ -6,7 +6,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 **Layer:** Machine ([architecture](architecture.md) §1.2).
 
-A persistent machine is a name-addressed machine, a lightweight VM that a person reaches over SSH, whose home directory survives disconnection, idle hibernation, migration, and node loss. It is an entity: identity, fence, placement, activation, hibernation, and failover are the entity layer's (entity §1). It builds on the entity, storage, and facets specifications and shares its mechanism with the agent sandbox's `Native` tier (machine-host §3.1); only deployments and operator tools build on it.
+A persistent machine is a name-addressed machine, a lightweight VM that a person reaches over SSH, whose home directory survives disconnection, idle hibernation, migration, and node loss. It is an entity: identity, fence, placement, activation, hibernation, and failover are the entity layer's (entity §1). It builds on the entity, storage, and facets specifications and shares its mechanism, its guest agent, and the format of its image with the agent sandbox's `Native` tier (machine-host §3.1, §3.2); only deployments and operator tools build on it.
 
 ### 1.1 Non-goals
 

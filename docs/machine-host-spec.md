@@ -72,7 +72,7 @@ The mechanism's side:
 
 ### 3.2 The guest-agent wire
 
-A boundary and interop surface between the host (a provider's runtime or a front door's channel backend) and the guest agent. Every host, and every guest agent a machine image ships, MUST speak it as defined here.
+A boundary and interop surface between the host (a provider's runtime, a front door's channel backend, or the agent sandbox's `Native` tier) and the guest agent. Every host, and every guest agent a machine image ships, MUST speak it as defined here.
 
 | Constant | Value |
 |---|---|
@@ -103,7 +103,7 @@ A workspace tar holds regular files, directories, and relative symbolic links un
 | 2 | `WindowChange` | columns then rows, each 16-bit little-endian; `Pty` only |
 | 3 | `Signal` | a signal name in UTF-8, for the channel's processes |
 | 4 | `Eof` | empty, either direction: no more data follows |
-| 5 | `ExitStatus` | a 32-bit little-endian signed exit code from the guest, 255 when a signal ended the process; ends the channel |
+| 5 | `ExitStatus` | a 32-bit little-endian signed exit code from the guest, 255 when a signal ended the process and 127 when it could not start; ends the channel |
 
 A receiver MUST skip a frame whose tag is not in this table, or whose body is shorter than its row gives, and read on.
 
@@ -119,7 +119,7 @@ The host's side, treating the agent as untrusted (§6):
 - It MUST bound in time every exchange a boot, a push, or a pull waits on.
 - It MUST treat what the agent sends as data that widens nothing the host bridges or grants.
 - It MUST NOT pass authorized-key material into the guest: holding the channel is the authority, and the guest authenticates nothing.
-- A failed or missing agent MUST cost only front-door access and the copies of a copied workspace.
+- A failed or missing agent MUST cost only what its channels would have served: front-door access, a consumer's commands, and the copies of a copied workspace.
 
 ### 3.3 The mount
 
