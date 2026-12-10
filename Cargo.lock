@@ -1932,7 +1932,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "machine-frontdoor"
+name = "machine-gateway"
 version = "0.1.0"
 dependencies = [
  "bytes",
@@ -1964,7 +1964,7 @@ dependencies = [
  "actor-runtime",
  "entity",
  "machine-entity",
- "machine-frontdoor",
+ "machine-gateway",
  "machine-host",
  "serde",
  "serde_json",

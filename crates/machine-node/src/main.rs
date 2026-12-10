@@ -410,7 +410,7 @@ async fn run_egress(args: &[String]) -> Result<(), String> {
 fn read_public_key(path: &str) -> Result<(String, String), String> {
     let line = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
     let line = line.trim().to_string();
-    let fingerprint = machine_frontdoor::fingerprint(&line);
+    let fingerprint = machine_gateway::fingerprint(&line);
     Ok((fingerprint.map_err(|e| format!("{path}: {}", e.0))?, line))
 }
 

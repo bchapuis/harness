@@ -63,7 +63,7 @@ mod tests {
     /// As `ssh-keygen` writes a public key file, comment and newline included.
     const LINE: &str = "ssh-ed25519 \
         AAAAC3NzaC1lZDI1NTE5AAAAIEkzZYdEwvDR8o8ZY/aaZUFEPcNMBwYrqMK1YvTJerNo \
-        machine-frontdoor-test\n";
+        machine-gateway-test\n";
     const OTHER: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJN9X7fpWdp5R6dj0ZjKrNu7Gikc25+5DDH+WJzTl+pk";
 

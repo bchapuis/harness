@@ -8,13 +8,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use entity::EntityName;
-use machine_frontdoor::ChannelBackend;
-use machine_frontdoor::ChannelKind;
-use machine_frontdoor::DoorKeys;
-use machine_frontdoor::Duplex;
-use machine_frontdoor::FrontDoorError;
-use machine_frontdoor::MachineAuthority;
-use machine_frontdoor::serve_connection;
+use machine_gateway::ChannelBackend;
+use machine_gateway::ChannelKind;
+use machine_gateway::DoorKeys;
+use machine_gateway::Duplex;
+use machine_gateway::FrontDoorError;
+use machine_gateway::MachineAuthority;
+use machine_gateway::serve_connection;
 use machine_proto::Frame;
 use machine_proto::aio;
 use russh::client::DisconnectReason;
@@ -218,7 +218,7 @@ async fn an_authorized_key_attaches_and_bridges_an_exec_channel() {
         .public_key()
         .fingerprint(HashAlg::Sha256);
     assert_eq!(
-        machine_frontdoor::fingerprint(&line).expect("fingerprint"),
+        machine_gateway::fingerprint(&line).expect("fingerprint"),
         fingerprint.to_string()
     );
     assert_eq!(

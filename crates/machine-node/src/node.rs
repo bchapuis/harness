@@ -35,7 +35,7 @@ use machine_entity::Machine;
 use machine_entity::MachineRuntimeProvider;
 use machine_entity::fake::FakeRuntimeProvider;
 use machine_entity::hosted;
-use machine_frontdoor::serve_connection;
+use machine_gateway::serve_connection;
 use machine_host::MachineHost;
 
 use crate::door::Door;

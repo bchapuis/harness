@@ -20,7 +20,7 @@ Six layers, each built only on the ones above it in this table.
 | Autonomous entities | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
 | Products | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
-| | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-frontdoor` | [machine](machine-spec.md) |
+| | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-gateway` | [machine](machine-spec.md) |
 | Edge and deployment | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 
@@ -48,11 +48,11 @@ Every crate depends only on crates listed above it, and a row lists its dependen
 | `machine-host` | `machine-proto` |
 | `agent-sandbox` | `agent`, `machine-proto?`, `machine-host?` |
 | `machine-entity` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` |
-| `machine-frontdoor` | `entity`, `machine-proto`, `machine-host` |
+| `machine-gateway` | `entity`, `machine-proto`, `machine-host` |
 | `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent` |
 | `agent-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
 | `agent-tui` | `agent-http`, `agent-gateway` |
-| `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-frontdoor` |
+| `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-gateway` |
 | `spec` | |
 
 Four edges are worth knowing before changing one:
@@ -60,7 +60,7 @@ Four edges are worth knowing before changing one:
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through the cluster's consensus groups and implements the entity system for `ClusterSystem` itself, so the quorum tier is tied to `actor-cluster`, not to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent`, behind each crate's `testing` feature, so the crates above them can reuse their test support.
 - **`machine-host` and `machine-proto` are shared** by machines and by the agent's microVM and container tiers: `machine-host` is the guest layer under both products, and `machine-proto` the wire to each product's guest agent.
-- **`machine-frontdoor` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (edge §7), and no part of the cluster client.
+- **`machine-gateway` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (edge §7), and no part of the cluster client.
 
 ## 3. Seams
 
@@ -103,7 +103,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `MachineRuntimeProvider`, `MachineRuntime` | `machine-entity` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
 | `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine §3.2 |
 | The guest-agent wire | `machine-proto` | the guest agents under `guest/` | a runtime binding, a front door's channels | boundary | machine §3.3 |
-| `MachineAuthority`, `ChannelBackend` | `machine-frontdoor` | `machine-node` | the SSH front door | plug point | machine §3.4 |
+| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | edge §3.1 |
 | `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | edge §3.2 |
 

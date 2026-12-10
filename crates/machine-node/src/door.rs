@@ -15,12 +15,12 @@ use machine_entity::Detach;
 use machine_entity::DoorPolicy;
 use machine_entity::Machine;
 use machine_entity::hosted::HostedRuntimeProvider;
-use machine_frontdoor::ChannelBackend;
-use machine_frontdoor::ChannelKind;
-use machine_frontdoor::DoorKeys;
-use machine_frontdoor::Duplex;
-use machine_frontdoor::FrontDoorError;
-use machine_frontdoor::MachineAuthority;
+use machine_gateway::ChannelBackend;
+use machine_gateway::ChannelKind;
+use machine_gateway::DoorKeys;
+use machine_gateway::Duplex;
+use machine_gateway::FrontDoorError;
+use machine_gateway::MachineAuthority;
 use machine_host::GuestError;
 
 pub type NodeMachine = Machine<TcpCluster>;

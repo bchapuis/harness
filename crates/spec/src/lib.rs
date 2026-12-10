@@ -193,7 +193,7 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("machine-entity", &["machine"]),
     ("machine-host", &["machine"]),
     ("machine-proto", &["machine"]),
-    ("machine-frontdoor", &["machine"]),
+    ("machine-gateway", &["machine"]),
     ("machine-node", &["machine"]),
 ];
 

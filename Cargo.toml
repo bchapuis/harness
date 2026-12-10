@@ -33,7 +33,7 @@ machine-host = { path = "crates/machine-host", version = "0.1.0" }
 machine-entity = { path = "crates/machine-entity", version = "0.1.0" }
 # Also a path dependency of guest/machine-agent and guest/fc-agent.
 machine-proto = { path = "crates/machine-proto", version = "0.1.0" }
-machine-frontdoor = { path = "crates/machine-frontdoor", version = "0.1.0" }
+machine-gateway = { path = "crates/machine-gateway", version = "0.1.0" }
 agent = { path = "crates/agent", version = "0.1.0" }
 agent-anthropic = { path = "crates/agent-anthropic", version = "0.1.0" }
 agent-sandbox = { path = "crates/agent-sandbox", version = "0.1.0" }

@@ -56,6 +56,6 @@ An invariant lives with the contract it states: the framework's in `actor-simula
 
 ## Gaps
 
-- No sweep for `agent-sandbox`, `agent-gateway`, or `machine-frontdoor`: a sweep needs the seam's own fault model first (sandbox §6).
+- No sweep for `agent-sandbox`, `agent-gateway`, or `machine-gateway`: a sweep needs the seam's own fault model first (sandbox §6).
 - No fuzz target for the production transport's framing and codec.
 - No `loom` model check of the executor; the seeded scheduler stands in.

@@ -35,7 +35,7 @@ fn the_catalogue_lists_m1_to_m6_and_every_test_it_names_exists() {
             panic!("M{} names no tests", entry.invariant);
         };
         for name in names.split(',').map(str::trim) {
-            let found = ["machine-entity", "machine-frontdoor"]
+            let found = ["machine-entity", "machine-gateway"]
                 .iter()
                 .any(|krate| defines(&crates.join(krate), name));
             assert!(
