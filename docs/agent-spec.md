@@ -1,12 +1,12 @@
 # Agent: Specification
 
-The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED**, and **MAY** carry the meanings defined in RFC 2119. Sections of this document are cited as plain **§N**; other documents carry a prefix: **actor §N**, **cluster §N**, **entity §N**, **storage §N**, **facets §N**, **workflow §N**, **sandbox §N**, **agent-gateway §N**. Invariants defined here are **A1–A7** (§10).
+The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED**, and **MAY** carry the meanings defined in RFC 2119. Sections of this document are cited as plain **§N**; other documents carry a prefix: **actor §N**, **cluster §N**, **entity §N**, **storage §N**, **facets §N**, **workflow §N**, **sandbox §N**. Invariants defined here are **A1–A7** (§10).
 
 ## 1. Scope
 
 **Step:** Agent ([architecture](architecture.md) §1.2).
 
-An agent runtime runs sessions (loops of model calls, tool calls, and delegation) on a shared cluster. A session is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the client view (§3.4), on which the HTTP edge builds (agent-gateway §1).
+An agent runtime runs sessions (loops of model calls, tool calls, and delegation) on a shared cluster. A session is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the client view (§3.4), on which the HTTP edge builds ([agent gateway](agent-gateway-spec.md)).
 
 ### 1.1 Non-goals
 
@@ -130,7 +130,7 @@ The runtime:
 
 ### 3.4 The client view
 
-A boundary between the runtime and its callers: applications, the HTTP edge (agent-gateway §4), and delegating parents (§7).
+A boundary between the runtime and its callers: applications, the HTTP edge ([agent gateway](agent-gateway-spec.md)), and delegating parents (§7).
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -357,10 +357,10 @@ The fence (E1) and the write-ahead obligation (E5) are wholly the entity's, and 
 
 ## 11. Security considerations
 
-The runtime runs inside the cluster's trust boundary (cluster §10). Outside callers reach sessions only through the edge (agent-gateway §4). Model output and tool behavior are untrusted.
+The runtime runs inside the cluster's trust boundary (cluster §10). Outside callers reach sessions only through the edge ([agent gateway](agent-gateway-spec.md)). Model output and tool behavior are untrusted.
 
 - **Model output reaches code only through the registry** (§5.1, §6.1).
 - **Tools are confined to their session's sandbox** (§3.3), under the provider's tier obligations (sandbox §5).
 - **Capabilities are granted only as declared and journaled** (§5.1, §5.4, §7; sandbox S4): a locked-down kind cannot escalate by delegating to a permissive one.
 - **Peers cannot inject outcomes:** a session MUST accept only `agent.Submit`, `agent.Cancel`, and `agent.TurnOutcome` from the network (entity §5.2). The workflow commands carrying effects' outcomes are local-only (workflow §3.2).
-- **Turn ids and digests authenticate nothing** (§6.2, §4.3): the comparison of a re-submission guards against accidental turn-id reuse, not a crafted collision. Isolating callers is the edge's (agent-gateway §5).
+- **Turn ids and digests authenticate nothing** (§6.2, §4.3): the comparison of a re-submission guards against accidental turn-id reuse, not a crafted collision. Isolating callers is the edge's ([agent gateway](agent-gateway-spec.md)).
