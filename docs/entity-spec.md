@@ -8,7 +8,7 @@ A `§` with no document name refers to this spec. `actor §N` is [`actor-spec.md
 
 ## 1. Scope
 
-**Step:** Entity ([architecture](architecture.md) §1.2).
+**Layer:** Entity ([architecture](architecture.md) §1.2).
 
 An **entity** is a durable actor (actor §3.1–§3.7) with a global name and at most one live activation, whose state is a cache folded from its journal in entity storage (storage §1, **E3**) and whose reply waits for durability. Facets extend it (facets §1). The workflow, agent, machine, and agent gateway specs build on it.
 

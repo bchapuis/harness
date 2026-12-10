@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 ## 1. Scope
 
-**Step:** Actor ([architecture](architecture.md) §1.2).
+**Layer:** Actor ([architecture](architecture.md) §1.2).
 
 An actor system hosts actors, isolated units of state that exchange typed messages. It builds on no other specification. The [cluster](cluster-spec.md) builds a multi-node actor system on it; the [cluster utilities](cluster-utilities-spec.md) use its receptionist and event stream; the entity, workflow, and agent layers use the actor system (§3.3), determinism (§10), and the event stream (§3.6).
 

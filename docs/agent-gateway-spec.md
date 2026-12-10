@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 ## 1. Scope
 
-**Step:** Gateway ([architecture](architecture.md) §1.2).
+**Layer:** Gateway ([architecture](architecture.md) §1.2).
 
 The edge, served by the agent gateway, is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (cluster §4) as a non-voting member hosting no entity, and addresses each caller's session directly (§4). It scopes every session a request names under the principal its bearer token proves.
 

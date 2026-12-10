@@ -13,9 +13,9 @@
 //!   manifests, and every public trait cites its contract.
 //! - [`figures`]: the figures under `docs/` are what the architecture page's
 //!   tables draw.
-//! - [`steps`]: each spec's step of the build ladder, as the index gives it
-//!   and its Scope states it.
-//! - [`direction`]: a spec cites only its own step or a lower one, and the
+//! - [`index`]: each spec's layer, as the index gives it, the layer table
+//!   names it, and its Scope states it.
+//! - [`direction`]: a spec cites only its own layer or an earlier one, and the
 //!   products' specs stay apart.
 //!
 //! Test-only. The checks run from this crate's `tests/`. The comparison with a
@@ -32,9 +32,9 @@ pub mod citations;
 pub mod direction;
 pub mod figures;
 pub mod identifiers;
+pub mod index;
 mod markdown;
 pub mod ranges;
-pub mod steps;
 
 use std::collections::BTreeMap;
 use std::path::Path;

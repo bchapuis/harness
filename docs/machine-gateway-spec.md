@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 ## 1. Scope
 
-**Step:** Gateway ([architecture](architecture.md) §1.2).
+**Layer:** Gateway ([architecture](architecture.md) §1.2).
 
 The machine gateway is a persistent machine's front door: it terminates SSH for one persistent machine per connection and bridges the connection's channels to the machine's guest agent. The machine node serves it in process, beside the persistent machines it hosts. It builds on the persistent machine, whose commands it relies on (machine §4), and on the machine host's mechanism and guest-agent wire (machine-host §3.1, §3.2). Only clients build on it, over SSH.
 

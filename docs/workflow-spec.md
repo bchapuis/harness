@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, and **MAY** carry the meanings defined in 
 
 ## 1. Scope
 
-**Step:** Workflow ([architecture](architecture.md) §1.2).
+**Layer:** Workflow ([architecture](architecture.md) §1.2).
 
 A **workflow** is an entity that drives itself: each activation launches the work its committed state calls for, folds each outcome back into records, and stops when nothing is left. It builds on the entity runtime (entity §4, §6, §8) and adds no journal, fence, or resume protocol. The [agent runtime](agent-spec.md) builds on it.
 

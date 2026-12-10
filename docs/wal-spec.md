@@ -4,7 +4,7 @@ The key words **MUST** and **MUST NOT** carry the meanings defined in RFC 2119. 
 
 ## 1. Scope
 
-**Step:** WAL ([architecture](architecture.md) §1.2).
+**Layer:** WAL ([architecture](architecture.md) §1.2).
 
 A write-ahead log is an append-only log of records in one file. This document states how a record is framed, what recovery returns, and what survives a crash, for the log and for the atomic replacement of a whole file. What a record means stays with the caller. It builds on the compatibility specification for its stamp (compatibility §4). Its callers are the file-backed Raft log and the file-backed entity store, and nothing else reads its files.
 

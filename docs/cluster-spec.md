@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 ## 1. Scope
 
-**Step:** Actor ([architecture](architecture.md) §1.2).
+**Layer:** Actor ([architecture](architecture.md) §1.2).
 
 A clustered system is an actor system (actor §3.3) whose nodes form one cluster: envelopes cross authenticated associations, members agree on the member set through one of four control planes, a failure detector senses reachability, and consensus groups agree on more than membership.
 

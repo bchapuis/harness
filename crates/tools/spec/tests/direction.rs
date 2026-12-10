@@ -1,18 +1,18 @@
-//! A spec cites only its own step of the build ladder or a lower one, and the
+//! A spec cites only its own layer or an earlier one, and the
 //! products stay apart as their crates do: a spec of the Machine product cites
 //! no spec of the Agent product, and a spec of the Agent product cites the
 //! Machine family only through the machine host spec. A gateway's spec then
 //! cites only its own product and what lies below it.
 //!
-//! One exemption: the compatibility spec sits beside the ladder. Any spec may
-//! cite it, and it may cite any spec, since its registry names formats that
-//! specs of every step own and cites each owner.
+//! One exemption: the compatibility spec may cite any spec, since its registry
+//! names formats that specs of every layer own and cites each owner. It is in
+//! the first layer, so any spec may cite it.
 //!
 //! A failure names the citation, with the citing spec's file and line and
-//! both steps. Fix the documents, smallest first: a remark that only orients
+//! both layers. Fix the documents, smallest first: a remark that only orients
 //! the reader becomes a link with no section mark; a definition a lower spec
 //! leans on moves down; a requirement a lower spec holds only for a higher
-//! step's sake moves up. When none fits without changing what a requirement
+//! layer's sake moves up. When none fits without changing what a requirement
 //! means, list the citation in `ALLOWED` with the reason.
 
 use std::collections::BTreeSet;
@@ -49,7 +49,7 @@ fn every_citation_between_specs_points_down() {
         .collect();
     assert!(
         unlisted.is_empty(),
-        "{} citations point up a ladder or across the products:\n\n{}\n",
+        "{} citations point up the layers or across the products:\n\n{}\n",
         unlisted.len(),
         unlisted.join("\n\n"),
     );

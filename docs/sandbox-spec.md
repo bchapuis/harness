@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** ca
 
 ## 1. Scope
 
-**Step:** Agent ([architecture](architecture.md) §1.2).
+**Layer:** Agent ([architecture](architecture.md) §1.2).
 
 A sandbox provider supplies the isolated environments in which the agent runtime's tools run, behind the runtime's sandbox seam (agent §3.3). The runtime is its only caller. This document is the provider's side: the execution tiers, what a provider guarantees at each, and how it reports loss. The seam's signature, the runtime's side, and the records `TierAcquired` and `WorkspaceReset` are the agent's (agent §3.3, §5.2–§5.4).
 

@@ -1,32 +1,28 @@
-//! The step of the build ladder each spec specifies, read so
-//! `tests/steps.rs` can hold the index, the specs, and the architecture page
-//! to one answer.
+//! The layer each spec specifies, read so `tests/index.rs` can hold the index,
+//! the specs, and the architecture page to one answer.
 //!
 //! The index of specs in `docs/README.md` is the source: a table headed
-//! `Step` and `Spec`, where a row whose first cell is empty continues the step
-//! above. A step is a layer of the architecture page's layer table, or
-//! [`BESIDE_THE_LADDER`]. Each spec repeats its step in its Scope, in the one
-//! line [`scope_line`] writes, so that a reader who opens it sees where it
-//! sits.
+//! `Layer` and `Spec`, where a row whose first cell is empty continues the
+//! layer above. A layer is one of the architecture page's layer table, and a
+//! spec's layer is the one whose row of that table names the spec as a
+//! contract. Each spec repeats its layer in its Scope, in the one line
+//! [`scope_line`] writes, so that a reader who opens it sees where it sits.
 
 use crate::DOCUMENTS;
 use crate::Document;
+use crate::architecture::layer_rows;
 use crate::architecture::linked_documents;
 use crate::read;
 
-/// The step of a document that is no step of the ladder, because every step
-/// uses it: the compatibility spec.
-pub const BESIDE_THE_LADDER: &str = "Beside the ladder";
-
-/// The heading of the section a spec states its step in.
+/// The heading of the section a spec states its layer in.
 const SCOPE: &str = "## 1. Scope";
 
-/// What opens the line that states a spec's step.
-const LABEL: &str = "**Step:**";
+/// What opens the line that states a spec's layer.
+const LABEL: &str = "**Layer:**";
 
-/// The line a spec's Scope states its step in.
-pub fn scope_line(step: &str) -> String {
-    format!("{LABEL} {step} ([architecture](architecture.md) §1.2).")
+/// The line a spec's Scope states its layer in.
+pub fn scope_line(layer: &str) -> String {
+    format!("{LABEL} {layer} ([architecture](architecture.md) §1.2).")
 }
 
 /// Whether `path` names a spec: a file under `docs/` named `*-spec.md`.
@@ -45,22 +41,22 @@ pub fn specs() -> impl Iterator<Item = &'static Document> {
 pub struct IndexRow {
     /// One-based, in `docs/README.md`.
     pub line: usize,
-    /// The step, carried down from the row above when the cell is empty.
-    pub step: String,
+    /// The layer, carried down from the row above when the cell is empty.
+    pub layer: String,
     /// The paths, relative to the root, of the documents its Spec cell links to.
     pub documents: Vec<String>,
 }
 
-/// The rows of the table in `docs/README.md` headed `Step` and `Spec`, in
+/// The rows of the table in `docs/README.md` headed `Layer` and `Spec`, in
 /// page order.
 pub fn index() -> Vec<IndexRow> {
     let page = read("docs/README.md");
-    let mut step = String::new();
+    let mut layer = String::new();
     let mut out = Vec::new();
     let mut in_table = false;
     for (i, line) in page.lines().enumerate() {
         if !in_table {
-            in_table = line.starts_with("| Step | Spec |");
+            in_table = line.starts_with("| Layer | Spec |");
             continue;
         }
         if line.starts_with("|---") {
@@ -71,7 +67,7 @@ pub fn index() -> Vec<IndexRow> {
         }
         let cells: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
         if let Some(name) = cells.first().filter(|name| !name.is_empty()) {
-            step = (*name).to_string();
+            layer = (*name).to_string();
         }
         let documents = cells.get(1).map_or_else(Vec::new, |cell| {
             linked_documents(cell)
@@ -81,27 +77,40 @@ pub fn index() -> Vec<IndexRow> {
         });
         out.push(IndexRow {
             line: i + 1,
-            step: step.clone(),
+            layer: layer.clone(),
             documents,
         });
     }
     out
 }
 
-/// The step the index gives the document at `path`, if one row lists it.
-pub fn step_of(path: &str) -> Option<String> {
+/// The layer the index gives the document at `path`, if one row lists it.
+pub fn layer_of(path: &str) -> Option<String> {
     let rows: Vec<IndexRow> = index()
         .into_iter()
         .filter(|row| row.documents.iter().any(|d| d == path))
         .collect();
     match rows.as_slice() {
-        [row] => Some(row.step.clone()),
+        [row] => Some(row.layer.clone()),
         _ => None,
     }
 }
 
+/// The layers of the architecture page's layer table whose rows name the
+/// document at `path` as a contract, each once, in page order.
+pub fn layers_naming(path: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for row in layer_rows() {
+        let named = row.documents.iter().any(|stem| format!("docs/{stem}.md") == path);
+        if named && !out.contains(&row.layer) {
+            out.push(row.layer);
+        }
+    }
+    out
+}
+
 /// The lines of the Scope section of the document at `path` that open with
-/// the step's label, each with its one-based number.
+/// the layer's label, each with its one-based number.
 pub fn stated(path: &str) -> Vec<(usize, String)> {
     let text = read(path);
     let mut in_scope = false;
@@ -130,10 +139,10 @@ mod tests {
     }
 
     #[test]
-    fn the_scope_line_names_the_step_and_where_the_steps_are() {
+    fn the_scope_line_names_the_layer_and_where_the_layers_are() {
         assert_eq!(
             scope_line("Machine host"),
-            "**Step:** Machine host ([architecture](architecture.md) §1.2).",
+            "**Layer:** Machine host ([architecture](architecture.md) §1.2).",
         );
     }
 }
