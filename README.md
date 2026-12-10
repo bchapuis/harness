@@ -42,10 +42,9 @@ named. Quit, reboot everything, and prompt
 `demo` again to continue the same transcript.
 
 Sessions are also multi-tenant. A bearer token names the tenant, and every
-session is scoped under it, so tenants never see each other's work;
-`GET /v1/sessions?kind=assistant` lists yours. The demo runs the gateway on
-loopback in an insecure dev mode (the token *is* the tenant); `k8s/` shows the
-authenticated form with opaque per-tenant tokens.
+session is scoped under it, so tenants never see each other's work. The demo
+runs the gateway on loopback in an insecure dev mode (the token *is* the
+tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 
 ## What you are looking at
 
@@ -71,15 +70,14 @@ authenticated form with opaque per-tenant tokens.
   session's entity **directly**: no control protocol, no per-node listener, no
   forwarding hop. It holds no durable state, so it scales independently; SSE
   carries the live record stream.
-- **Multi-tenant isolation** (`crates/tenancy`): each tenant's sessions stay
-  isolated under a principal-scoped entity name and are listed through an
-  ownership-index entity (`tenancy`, itself another journaled actor). The gateway
-  is where auth terminates, so it joins inside the cluster's trust boundary;
-  untrusted callers reach it only over HTTP with a bearer token.
+- **Multi-tenant isolation** (`crates/agent-gateway`): each tenant's sessions
+  stay isolated under a principal-scoped entity name. The gateway is where auth
+  terminates, so it joins inside the cluster's trust boundary; untrusted
+  callers reach it only over HTTP with a bearer token.
 - **A terminal client** (`crates/agent-tui`): the only part of the tree that
   is not in the cluster. It speaks the gateway's HTTP/SSE surface and nothing
-  else: it lists a tenant's sessions, submits a prompt, and streams the run's
-  records live.
+  else: it opens a session by its id, or a new one, submits a prompt, and
+  streams the run's records live.
 - **Persistent machines** (`crates/machine-entity`, `crates/machine-host`,
   `crates/machine-frontdoor`): a lightweight VM you address by name and reach
   over SSH, whose *whole rootfs* is the durable state. Not an agent: no run
@@ -124,8 +122,7 @@ the guides, and the testing conventions. The paths worth taking first:
   deployment guide, with configuration, the failure drill step by step, and
   limits.
 - [docs/edge-spec.md](docs/edge-spec.md): the HTTP/SSE edge: bearer-token auth,
-  per-tenant isolation, the tenancy directory, and the
-  gateway-as-cluster-client trust model.
+  per-tenant isolation, and the gateway-as-cluster-client trust model.
 - [k8s/README.md](k8s/README.md): the cluster as a Kubernetes StatefulSet of
   nodes, with the gateway joining it as a cluster client.
 - [docs/agent-spec.md](docs/agent-spec.md): why the journal

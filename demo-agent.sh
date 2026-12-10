@@ -86,7 +86,6 @@ cat <<EOF
       -d '{"turn":"t-1","content":"Create numbers.txt holding 1..10, then tell me their sum."}'
 
   Other endpoints (same Bearer header):
-    GET  /v1/sessions?kind=assistant                 this tenant's sessions
     GET  /v1/assistant/http-demo/records?from=0      the journal IS the session
     GET  /v1/assistant/http-demo/stream?turn=t-1     observe a run live (SSE)
     POST /v1/assistant/http-demo/cancel?turn=t-1     cancel a run

@@ -102,9 +102,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 12. Edge
 
-- **Defect:** a sessions listing that names a kind the edge does not route is answered `200` with an empty list, not the `404` that edge §4 requires. No test.
 - **Defect:** a request whose query string or path fails to parse is answered `400` with a plain-text body before its bearer token is checked, and an unmatched route or method is answered without a body. An unauthenticated request can therefore draw a `400` instead of the `401` of edge §5, and none of these answers is the error envelope edge §3.1 requires for every failure. No test.
 - **Unregistered stream error:** a streamed prompt whose submit task panics ends with an `error` event whose code, `internal`, edge §7.3 does not register.
 - **Signed tokens:** the only verifiers are a static token file and a development one, so every replica needs the whole token map; a stateless signed-token verifier behind the seam of edge §3.2 would remove that.
 - **Mutual TLS from configuration:** the gateway and both node binaries fix the cluster transport to plaintext, so a deployment that needs mutual TLS (edge §8) rebuilds.
-- **Not built:** per-tenant quotas, deleting a session or forgetting its directory entry, a WebSocket transport, and token introspection (edge §1.1).
+- **Not built:** per-tenant quotas, listing a principal's sessions, deleting a session, a WebSocket transport, and token introspection (edge §1.1).
