@@ -63,7 +63,7 @@ All pods start at once (`podManagementPolicy: Parallel`): a node resolves every 
 
 ## 4. Talk to it
 
-The gateway's HTTP API (edge §7.1) is the only tenant-facing path:
+The gateway's HTTP API (agent-gateway §7.1) is the only tenant-facing path:
 
 ```sh
 token=$(kubectl get secret agent-auth -o jsonpath='{.data.tenants}' | base64 -d | awk 'NR==1{print $2}')
@@ -104,7 +104,7 @@ The manifest runs `--sandbox durable`: the typed file tools over the session's w
 - **The roster is fixed at three.** `--nodes`, the `--peer` list, and `replicas` must agree; `kubectl scale` alone will not form a larger cluster.
 - **Scale the gateways by id.** Each gateway pod needs a distinct non-voting node id the nodes admit: raise `agent-gw`'s `replicas` and extend the nodes' `--client` flags (ids `102`, `103`, …).
 - **Tenants:** each line of the tenants file (`agent-auth`) is one tenant; rotate tokens by editing the Secret and restarting.
-- **Public TLS terminates in front of the gateway** (edge §8): the gateway Service is `ClusterIP`; expose it with an Ingress or `LoadBalancer`.
+- **Public TLS terminates in front of the gateway** (agent-gateway §8): the gateway Service is `ClusterIP`; expose it with an Ingress or `LoadBalancer`.
 - **The transport is plaintext, guarded by the cluster secret.** It supports mutual TLS (`Encryption::MutualTls`), but neither binary exposes a flag for it.
 - **`storage: 1Gi` per pod** is arbitrary; size it to your sessions.
 

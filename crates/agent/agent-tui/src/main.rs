@@ -2,7 +2,7 @@
 //!
 //! It opens one session, the one its argument names or a new one, sends it a
 //! turn, shows the records the run commits as they stream in, and cancels the
-//! run. It speaks the edge's HTTP/SSE surface (`docs/edge-spec.md`) and holds
+//! run. It speaks the edge's HTTP/SSE surface (`docs/agent-gateway-spec.md`) and holds
 //! no durable state: [`client`] makes the calls, [`app`] holds what they
 //! return, and [`ui`] draws it.
 

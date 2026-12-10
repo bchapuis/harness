@@ -147,4 +147,4 @@ Guest code and the paths a workspace tool receives are hostile input: a model wr
 | Working state passing between sessions through pooled environments | §4.2 |
 | A loss absorbed, leaving the journal asserting a workspace or a grant that is gone | §6 |
 | A tier above `Workspace` running for an undeclared tool, outside the kind's cap, or before its journaled acquisition | S4 |
-| Who can cause sandboxed calls, by addressing a session | the edge (edge §5) |
+| Who can cause sandboxed calls, by addressing a session | the edge (agent-gateway §5) |

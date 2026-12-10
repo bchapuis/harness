@@ -4,7 +4,7 @@
 //! entities under `--data`, and serves until SIGTERM or SIGINT. Its model is
 //! the Anthropic Messages API and its sandbox the mode `--sandbox` names.
 //! Clients reach it through `agent-gateway`, a cluster client the node admits
-//! with `--client` (edge §4). `docs/standalone-deployment.md` is the
+//! with `--client` (agent-gateway §4). `docs/standalone-deployment.md` is the
 //! walkthrough.
 
 mod http;

@@ -534,7 +534,7 @@ mod tests {
                 row("Log", &["leaf", "log"], &["log-spec"]),
                 row("", &["extra"], &[]),
                 row("Core", &["x-core", "x-plugin", "x-helper"], &["core-spec"]),
-                row("Edge", &["x-node"], &["edge-spec"]),
+                row("Gateway", &["x-node"], &["gateway-spec"]),
             ],
             seams: vec![
                 seam(&["leaf"], &["leaf"], false),

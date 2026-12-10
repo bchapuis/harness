@@ -56,7 +56,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | Machine | Persistent machines: a lightweight VM whose storage an entity backs | `machine-core` | [machine](machine-spec.md) |
 | Agent | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent-core`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
-| Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
+| Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
 | | The SSH front door of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
@@ -98,7 +98,7 @@ Five edges are worth knowing before changing one:
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent-core`, behind each crate's `testing` feature, so the crates above them can reuse their test support.
 - **`machine-host` and `machine-proto` are shared** by machines and by the agent's `Native` tier: `machine-host` boots and holds the box for both products, and `machine-proto` is the wire to the agent inside its guest.
 - **`machine-node` on `machine-gateway` is the one edge from a node to a gateway.** The machine node serves the SSH front door in process, while `agent-gateway` is a binary of its own, so `agent-node` does not depend on it. A gateway is depended on only by a node of its own product and by a client of its wire.
-- **`machine-gateway` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (edge §7), and no part of the cluster client.
+- **`machine-gateway` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (agent-gateway §7), and no part of the cluster client.
 
 ## 3. Seams
 
@@ -141,8 +141,8 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent-core` | `TieredSandboxes` in `agent-sandbox` | the run loop | plug point | agent §3.3, sandbox §3.1 |
 | `SessionRef` | `agent-core` | `agent-core` | the gateway, parent sessions | boundary | agent §3.4 |
-| The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | edge §3.1 |
-| `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | edge §3.2 |
+| The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | agent-gateway §3.1 |
+| `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | agent-gateway §3.2 |
 | `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine-gateway §3.1 |
 
 A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and `Invariant` ([simulation-testing](simulation-testing.md)).

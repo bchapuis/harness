@@ -159,10 +159,10 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "agent",
     },
     Document {
-        id: "edge",
-        path: "docs/edge-spec.md",
-        aliases: &["edge"],
-        bare: "edge",
+        id: "agent-gateway",
+        path: "docs/agent-gateway-spec.md",
+        aliases: &["agent-gateway"],
+        bare: "agent-gateway",
     },
     Document {
         id: "status",

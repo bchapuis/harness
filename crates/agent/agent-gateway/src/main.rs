@@ -1,6 +1,6 @@
-//! `agent-gateway`: the edge of `docs/edge-spec.md` as a process. It joins the
+//! `agent-gateway`: the edge of `docs/agent-gateway-spec.md` as a process. It joins the
 //! cluster transport under a node id outside the voter roster, which each node
-//! admits with `--client` (edge §4), and serves HTTP until a signal drains it.
+//! admits with `--client` (agent-gateway §4), and serves HTTP until a signal drains it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -122,7 +122,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let tokens: Arc<dyn TokenVerifier> = match &auth_tokens {
         Some(path) => Arc::new(load_tokens(path)?),
         // The token is taken as the tenant, unverified, so the bind must be
-        // loopback: an unauthenticated edge never faces the network (edge §8).
+        // loopback: an unauthenticated edge never faces the network (agent-gateway §8).
         None if !bind_is_loopback(&bind) => {
             return Err(format!(
                 "--auth-tokens is required when --bind is {bind} (not loopback): an \
@@ -150,7 +150,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         secret,
         codec: Codec::Json,
         events: Arc::new(MembershipLog(node)),
-        // The gateway sits inside the cluster's trust boundary (edge §8).
+        // The gateway sits inside the cluster's trust boundary (agent-gateway §8).
         encryption: Encryption::PlaintextTrusted,
         // `Static` without a detector observes membership and never drives
         // it: a client has nothing to elect and nothing to down.

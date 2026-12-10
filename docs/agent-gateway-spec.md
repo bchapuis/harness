@@ -1,10 +1,10 @@
-# Edge: Specification
+# Agent Gateway: Specification
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings defined in RFC 2119.
 
 ## 1. Scope
 
-The edge is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (cluster §4) as a non-voting member hosting no entity, and addresses each caller's session directly (§4). It scopes every session a request names under the principal its bearer token proves.
+The edge, served by the agent gateway, is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (cluster §4) as a non-voting member hosting no entity, and addresses each caller's session directly (§4). It scopes every session a request names under the principal its bearer token proves.
 
 Principals exist only at the edge; the entity layer carries none. An edge holds no durable state: a deployment MAY run any number of edges, each joined under its own node id.
 

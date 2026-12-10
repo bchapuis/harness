@@ -106,13 +106,13 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Warm resume:** a hibernated or migrated machine reboots its guest; resuming its processes would need memory snapshots stored as blobs.
 - **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, disk, CPU, or egress; a command that deletes a machine.
 
-## 14. Edge
+## 14. Agent gateway
 
-- **Defect:** a request whose query string or path fails to parse is answered `400` with a plain-text body before its bearer token is checked, and an unmatched route or method is answered without a body. An unauthenticated request can therefore draw a `400` instead of the `401` of edge §5, and none of these answers is the error envelope edge §3.1 requires for every failure. No test.
-- **Unregistered stream error:** a streamed prompt whose submit task panics ends with an `error` event whose code, `internal`, edge §7.3 does not register.
-- **Signed tokens:** the only verifiers are a static token file and a development one, so every replica needs the whole token map; a stateless signed-token verifier behind the seam of edge §3.2 would remove that.
-- **Mutual TLS from configuration:** the gateway and both node binaries fix the cluster transport to plaintext, so a deployment that needs mutual TLS (edge §8) rebuilds.
-- **Not built:** per-tenant quotas, listing a principal's sessions, deleting a session, a WebSocket transport, and token introspection (edge §1.1).
+- **Defect:** a request whose query string or path fails to parse is answered `400` with a plain-text body before its bearer token is checked, and an unmatched route or method is answered without a body. An unauthenticated request can therefore draw a `400` instead of the `401` of agent-gateway §5, and none of these answers is the error envelope agent-gateway §3.1 requires for every failure. No test.
+- **Unregistered stream error:** a streamed prompt whose submit task panics ends with an `error` event whose code, `internal`, agent-gateway §7.3 does not register.
+- **Signed tokens:** the only verifiers are a static token file and a development one, so every replica needs the whole token map; a stateless signed-token verifier behind the seam of agent-gateway §3.2 would remove that.
+- **Mutual TLS from configuration:** the gateway and both node binaries fix the cluster transport to plaintext, so a deployment that needs mutual TLS (agent-gateway §8) rebuilds.
+- **Not built:** per-tenant quotas, listing a principal's sessions, deleting a session, a WebSocket transport, and token introspection (agent-gateway §1.1).
 
 ## 15. Machine gateway
 

@@ -196,6 +196,6 @@ M1–M3 cover the workspace: its delta commits in the disk's captures (§6).
 ## 10. Security considerations
 
 - **Untrusted guests:** the image and guest agent are the owner's code, and a compromise persists in the image across hibernation and failover; the host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
-- **Front doors** are cluster members inside the cluster's trust boundary, as the HTTP edge is (edge §4): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
+- **Front doors** are cluster members inside the cluster's trust boundary, as the HTTP edge is (agent-gateway §4): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
 - **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (cluster §3.6) bound who that is.
 - **The host-key seed at rest** sits in the clear in the machine's journal and snapshots on every replica of its shard, as confidential as the cluster's storage.

@@ -136,7 +136,7 @@ the guides, and the testing conventions. The paths worth taking first:
 - [docs/standalone-deployment.md](docs/standalone-deployment.md): the full
   deployment guide, with configuration, the failure drill step by step, and
   limits.
-- [docs/edge-spec.md](docs/edge-spec.md): the HTTP/SSE edge: bearer-token auth,
+- [docs/agent-gateway-spec.md](docs/agent-gateway-spec.md): the HTTP/SSE edge: bearer-token auth,
   per-tenant isolation, and the gateway-as-cluster-client trust model.
 - [k8s/README.md](k8s/README.md): the cluster as a Kubernetes StatefulSet of
   nodes, with the gateway joining it as a cluster client.

@@ -1,4 +1,4 @@
-//! The edge's wire (edge §7): its routes, its JSON bodies, and its stream
+//! The edge's wire (agent-gateway §7): its routes, its JSON bodies, and its stream
 //! events, declared once for the gateway that serves them and the clients
 //! that call them.
 //!
@@ -28,7 +28,7 @@ pub use agent_core::ToolError;
 pub use agent_core::TurnId;
 pub use agent_core::Usage;
 
-/// The routes (edge §7.1), as the router matches them.
+/// The routes (agent-gateway §7.1), as the router matches them.
 pub const PROMPT: &str = "/v1/{kind}/{session}/prompt";
 pub const RECORDS: &str = "/v1/{kind}/{session}/records";
 pub const STREAM: &str = "/v1/{kind}/{session}/stream";
@@ -37,7 +37,7 @@ pub const HEALTHZ: &str = "/healthz";
 pub const READYZ: &str = "/readyz";
 
 /// The request target of each route, as a client writes it: the path and the
-/// query, percent-encoded. `session` is the client session id (edge §2).
+/// query, percent-encoded. `session` is the client session id (agent-gateway §2).
 pub mod target {
     use super::CANCEL;
     use super::KindId;
@@ -66,7 +66,7 @@ pub mod target {
     }
 
     /// Percent-encode what would break the request line. `/` passes: the edge
-    /// refuses a session id that holds one (edge §5), and says so.
+    /// refuses a session id that holds one (agent-gateway §5), and says so.
     fn encode(segment: &str) -> String {
         let mut out = String::new();
         for byte in segment.bytes() {
@@ -91,7 +91,7 @@ pub const DEFAULT_LIMIT: u32 = 500;
 pub struct Prompt {
     pub content: String,
     pub turn: TurnId,
-    /// The caller's wait (edge §6). Left out of the body when it is the
+    /// The caller's wait (agent-gateway §6). Left out of the body when it is the
     /// default.
     #[serde(default = "default_within", skip_serializing_if = "is_default_within")]
     pub within_secs: u64,
@@ -129,20 +129,20 @@ pub struct Records {
     pub records: Vec<(Seq, Record)>,
 }
 
-/// The envelope every failure answers with (edge §3.1).
+/// The envelope every failure answers with (agent-gateway §3.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub error: Failure,
 }
 
-/// A failure: a code of edge §7.3, and a message for a person.
+/// A failure: a code of agent-gateway §7.3, and a message for a person.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub code: String,
     pub message: String,
 }
 
-/// One stream event (edge §7.2).
+/// One stream event (agent-gateway §7.2).
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
     Records(Vec<(Seq, Record)>),
@@ -182,7 +182,7 @@ impl StreamEvent {
         json.unwrap_or_default()
     }
 
-    /// The cursor a reconnect resumes after (edge §6), on the events that
+    /// The cursor a reconnect resumes after (agent-gateway §6), on the events that
     /// move it.
     pub fn id(&self) -> Option<Seq> {
         match self {

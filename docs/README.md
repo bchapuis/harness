@@ -27,7 +27,7 @@ The specs are grouped by the step of the build ladder they specify ([architectur
 | Agent | [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | A1–A7 |
 | | [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | S1–S5 |
 | Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
-| Gateway | [edge-spec](edge-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
+| Gateway | [agent-gateway-spec](agent-gateway-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
 | | [machine-gateway-spec](machine-gateway-spec.md) | the persistent machine's SSH front door: its plug points and its ingress | defines M4 in part |
 
 The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4.
@@ -53,7 +53,7 @@ Every spec has the same skeleton, in this order: **Scope** (what the component i
 - [standalone-deployment](standalone-deployment.md): install `agent-node`, run a three-node cluster behind the gateway, and walk the failure drill. Each binary's `--help` is its flag reference.
 - [k8s/README](../k8s/README.md): the same cluster as a Kubernetes StatefulSet.
 - [deploy/systemd/README](../deploy/systemd/README.md): the same cluster on bare metal.
-- [`crates/agent/agent-tui`](../crates/agent/agent-tui/README.md): the terminal client of the edge. It holds no durable state and has no spec; the edge spec binds it.
+- [`crates/agent/agent-tui`](../crates/agent/agent-tui/README.md): the terminal client of the edge. It holds no durable state and has no spec; the agent gateway spec binds it.
 - [design-principles](../design-principles.md): the design rubric the specs were written against, and the defaults for writing and reviewing code here.
 
 ## Testing

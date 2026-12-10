@@ -1,4 +1,4 @@
-//! The edge's obligations (`docs/edge-spec.md`), driven through the router
+//! The edge's obligations (`docs/agent-gateway-spec.md`), driven through the router
 //! with no socket. One `LocalSystem` both hosts the session entities and
 //! serves as the gateway's client system: the single-node analogue of nodes
 //! that host and a gateway that routes.
@@ -168,7 +168,7 @@ fn code(body: &str) -> Value {
     serde_json::from_str::<Value>(body).unwrap()["error"]["code"].take()
 }
 
-/// Edge §5, §3.1: a prompt runs under the scoped key, and another principal
+/// Agent-gateway §5, §3.1: a prompt runs under the scoped key, and another principal
 /// does not reach it.
 #[tokio::test]
 async fn a_prompt_runs_its_session_under_its_principal() {
@@ -187,7 +187,7 @@ async fn a_prompt_runs_its_session_under_its_principal() {
     assert_eq!((status, code(&body)), (409, json!("turn_conflict")));
 }
 
-/// Edge §7.1: the target a client writes for each route reaches it, and the
+/// Agent-gateway §7.1: the target a client writes for each route reaches it, and the
 /// reply reads back as the body the edge declares.
 #[tokio::test]
 async fn a_client_target_reaches_its_route() {
@@ -210,7 +210,7 @@ async fn a_client_target_reaches_its_route() {
     assert_eq!(send(&gw, "POST", &target, &[ALICE], "").await.0, 204);
 }
 
-/// Edge §3.1, §5: no route under `/v1` answers without a verified token.
+/// Agent-gateway §3.1, §5: no route under `/v1` answers without a verified token.
 #[tokio::test]
 async fn every_v1_route_requires_a_token() {
     let gw = gateway(Limits::default()).await;
@@ -238,7 +238,7 @@ async fn every_v1_route_requires_a_token() {
     );
 }
 
-/// Edge §4, §5: an unknown kind, a malformed session id, and a malformed
+/// Agent-gateway §4, §5: an unknown kind, a malformed session id, and a malformed
 /// body each fail in the envelope before anything is recorded.
 #[tokio::test]
 async fn a_malformed_or_unknown_request_records_nothing() {
@@ -261,7 +261,7 @@ async fn a_malformed_or_unknown_request_records_nothing() {
     assert_eq!(records, json!({ "records": [], "base": 0 }));
 }
 
-/// Edge §6: a requested wait is clamped to the ceiling, and the body is
+/// Agent-gateway §6: a requested wait is clamped to the ceiling, and the body is
 /// bounded.
 #[tokio::test]
 async fn the_limits_bound_the_wait_and_the_body() {
@@ -285,7 +285,7 @@ async fn readiness_fails_once_draining_and_liveness_does_not() {
     assert_eq!(send(&gw, "GET", "/healthz", &[], "").await.0, 200);
 }
 
-/// Edge §6: a streamed prompt ends with `outcome` after the run's records,
+/// Agent-gateway §6: a streamed prompt ends with `outcome` after the run's records,
 /// with `outcome` alone when the run ended behind the cursor, and with
 /// `error` when its submit is refused.
 #[tokio::test]
@@ -312,7 +312,7 @@ async fn a_streamed_prompt_ends_with_its_outcome_or_its_error() {
     assert!(!stream.contains("event: outcome"), "{stream}");
 }
 
-/// Edge §6: a follow stream ends after the batch holding its turn's
+/// Agent-gateway §6: a follow stream ends after the batch holding its turn's
 /// `RunEnded`, or at once when the turn ended behind the cursor.
 #[tokio::test]
 async fn a_follow_stream_ends_once_its_turn_has() {
@@ -337,7 +337,7 @@ async fn a_follow_stream_ends_once_its_turn_has() {
     assert!(stream.starts_with("event: end"), "{stream}");
 }
 
-/// Edge §6, §7.1: once a snapshot subsumes a session's oldest records, a
+/// Agent-gateway §6, §7.1: once a snapshot subsumes a session's oldest records, a
 /// page reports the base and a stream says `truncated` before the records
 /// that survive; neither passes the gap off as the whole history.
 #[tokio::test]
