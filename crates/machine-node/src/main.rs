@@ -16,14 +16,14 @@ use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 use actor_core::NodeId;
-use machine_entity::AddKey;
-use machine_entity::Cidr;
-use machine_entity::EgressConfig;
-use machine_entity::EgressPolicy;
-use machine_entity::MachineError;
-use machine_entity::Provision;
-use machine_entity::RevokeKey;
-use machine_entity::SetEgress;
+use machine_core::AddKey;
+use machine_core::Cidr;
+use machine_core::EgressConfig;
+use machine_core::EgressPolicy;
+use machine_core::MachineError;
+use machine_core::Provision;
+use machine_core::RevokeKey;
+use machine_core::SetEgress;
 
 use crate::admin::AdminReply;
 use crate::admin::AdminRequest;

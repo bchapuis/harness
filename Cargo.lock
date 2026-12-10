@@ -1914,7 +1914,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "machine-entity"
+name = "machine-core"
 version = "0.1.0"
 dependencies = [
  "actor-cluster",
@@ -1963,7 +1963,7 @@ dependencies = [
  "actor-core",
  "actor-runtime",
  "entity",
- "machine-entity",
+ "machine-core",
  "machine-gateway",
  "machine-host",
  "serde",

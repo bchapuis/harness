@@ -78,7 +78,7 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   is not in the cluster. It speaks the gateway's HTTP/SSE surface and nothing
   else: it opens a session by its id, or a new one, submits a prompt, and
   streams the run's records live.
-- **Persistent machines** (`crates/machine-entity`, `crates/machine-host`,
+- **Persistent machines** (`crates/machine-core`, `crates/machine-host`,
   `crates/machine-gateway`): a lightweight VM you address by name and reach
   over SSH, whose *whole rootfs* is the durable state. Not an agent: no run
   loop and no model, just a box that survives.

@@ -15,9 +15,9 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use machine_entity::BootSpec;
-use machine_entity::MachineRuntimeProvider;
-use machine_entity::hosted;
+use machine_core::BootSpec;
+use machine_core::MachineRuntimeProvider;
+use machine_core::hosted;
 use machine_host::MachineHost;
 
 const RUNNER_IMAGE: &str = "harness-machine-runner:1";
@@ -60,8 +60,8 @@ async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
         image,
         vcpus: 1,
         mem_mib: 256,
-        machine: entity::EntityName::new(machine_entity::MACHINE_TYPE, name),
-        egress: machine_entity::EgressPolicy::Open,
+        machine: entity::EntityName::new(machine_core::MACHINE_TYPE, name),
+        egress: machine_core::EgressPolicy::Open,
     });
     let runtime = booted.await.expect("boot");
 

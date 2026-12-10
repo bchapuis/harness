@@ -19,23 +19,23 @@ use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityEvent;
 use entity::EntityExt;
-use machine_entity::AddKey;
-use machine_entity::Attach;
-use machine_entity::Detach;
-use machine_entity::DoorPolicy;
-use machine_entity::EgressPolicy;
-use machine_entity::Machine;
-use machine_entity::MachineError;
-use machine_entity::MachineRuntimeProvider;
-use machine_entity::Provision;
-use machine_entity::RevokeKey;
-use machine_entity::SetEgress;
-use machine_entity::Status;
-use machine_entity::WsList;
-use machine_entity::WsRead;
-use machine_entity::WsRemove;
-use machine_entity::WsWrite;
-use machine_entity::fake::FakeRuntimeProvider;
+use machine_core::AddKey;
+use machine_core::Attach;
+use machine_core::Detach;
+use machine_core::DoorPolicy;
+use machine_core::EgressPolicy;
+use machine_core::Machine;
+use machine_core::MachineError;
+use machine_core::MachineRuntimeProvider;
+use machine_core::Provision;
+use machine_core::RevokeKey;
+use machine_core::SetEgress;
+use machine_core::Status;
+use machine_core::WsList;
+use machine_core::WsRead;
+use machine_core::WsRemove;
+use machine_core::WsWrite;
+use machine_core::fake::FakeRuntimeProvider;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -100,7 +100,7 @@ impl Rig {
             .entity_node()
             .facets_dir(scratch.path())
             .entities_named(
-                machine_entity::MACHINE_TYPE,
+                machine_core::MACHINE_TYPE,
                 config,
                 Arc::new(move || Machine::new(Arc::clone(&provider))),
             );

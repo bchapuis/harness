@@ -20,7 +20,7 @@ Six layers, each built only on the ones above it in this table.
 | Autonomous entities | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
 | Products | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
-| | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-gateway` | [machine](machine-spec.md) |
+| | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-core`, `machine-host`, `machine-proto`, `machine-gateway` | [machine](machine-spec.md) |
 | Edge and deployment | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 
@@ -47,12 +47,12 @@ Every crate depends only on crates listed above it, and a row lists its dependen
 | `machine-proto` | |
 | `machine-host` | `machine-proto` |
 | `agent-sandbox` | `agent`, `machine-proto?`, `machine-host?` |
-| `machine-entity` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` |
+| `machine-core` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` |
 | `machine-gateway` | `entity`, `machine-proto`, `machine-host` |
 | `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent` |
 | `agent-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
 | `agent-tui` | `agent-http`, `agent-gateway` |
-| `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-gateway` |
+| `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-core`, `machine-gateway` |
 | `spec` | |
 
 Four edges are worth knowing before changing one:
@@ -100,7 +100,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent` | `TieredSandboxes` in `agent-sandbox` | the run loop | plug point | agent §3.3, sandbox §3.1 |
 | `SessionRef` | `agent` | `agent` | the gateway, parent sessions | boundary | agent §3.4 |
-| `MachineRuntimeProvider`, `MachineRuntime` | `machine-entity` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
+| `MachineRuntimeProvider`, `MachineRuntime` | `machine-core` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
 | `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine §3.2 |
 | The guest-agent wire | `machine-proto` | the guest agents under `guest/` | a runtime binding, a front door's channels | boundary | machine §3.3 |
 | `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine §3.4 |

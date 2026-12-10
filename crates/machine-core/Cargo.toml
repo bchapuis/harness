@@ -1,5 +1,5 @@
 [package]
-name = "machine-entity"
+name = "machine-core"
 description = "Persistent machines: a durable, name-addressed lightweight VM as an entity (machine spec)."
 version.workspace = true
 edition.workspace = true

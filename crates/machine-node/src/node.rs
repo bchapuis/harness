@@ -29,12 +29,12 @@ use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityName;
 use entity::cluster::EntityNode;
-use machine_entity::EgressConfig;
-use machine_entity::MACHINE_TYPE;
-use machine_entity::Machine;
-use machine_entity::MachineRuntimeProvider;
-use machine_entity::fake::FakeRuntimeProvider;
-use machine_entity::hosted;
+use machine_core::EgressConfig;
+use machine_core::MACHINE_TYPE;
+use machine_core::Machine;
+use machine_core::MachineRuntimeProvider;
+use machine_core::fake::FakeRuntimeProvider;
+use machine_core::hosted;
 use machine_gateway::serve_connection;
 use machine_host::MachineHost;
 

@@ -37,13 +37,13 @@ use entity::EntityEvent;
 use entity::EntityExt;
 use entity::testing::ActivationSingletonPerNode;
 use entity::testing::CommitMonotonic;
-use machine_entity::Attach;
-use machine_entity::Detach;
-use machine_entity::Machine;
-use machine_entity::MachineRuntimeProvider;
-use machine_entity::Provision;
-use machine_entity::Status;
-use machine_entity::fake::FakeRuntimeProvider;
+use machine_core::Attach;
+use machine_core::Detach;
+use machine_core::Machine;
+use machine_core::MachineRuntimeProvider;
+use machine_core::Provision;
+use machine_core::Status;
+use machine_core::fake::FakeRuntimeProvider;
 
 const ASK: Duration = Duration::from_secs(2);
 
@@ -91,7 +91,7 @@ fn host(nodes: &[SimNode], dir: &Path) -> Vec<Entities<Machine<SimNode>>> {
         let provider: Arc<dyn MachineRuntimeProvider> =
             Arc::new(FakeRuntimeProvider::new(node.clone(), tick));
         node.entity_node().facets_dir(dir).entities_named(
-            machine_entity::MACHINE_TYPE,
+            machine_core::MACHINE_TYPE,
             config(),
             Arc::new(move || Machine::new(Arc::clone(&provider))),
         )

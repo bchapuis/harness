@@ -2,7 +2,7 @@
 //!
 //! The **host** is the node side, the **guest** is the box (a microVM or a
 //! container), and the **agent** is the process inside the guest that answers
-//! a protocol. Two consumers hold guests: machines (`machine-entity`),
+//! a protocol. Two consumers hold guests: machines (`machine-core`),
 //! through [`MachineHost`], and the agent sandbox's `Native` tier
 //! (`agent-sandbox`), which drives [`container`] and [`microvm`] itself. A
 //! machine's agent and the sandbox's microVM agent each speak their own

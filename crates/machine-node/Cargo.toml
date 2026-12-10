@@ -16,7 +16,7 @@ entity.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 machine-host.workspace = true
-machine-entity = { workspace = true, features = ["host"] }
+machine-core = { workspace = true, features = ["host"] }
 machine-gateway.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal"] }
 
