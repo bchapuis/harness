@@ -235,8 +235,7 @@ impl<S: EntitySystem> Machine<S> {
         self.act.lock().expect("machine activation lock")
     }
 
-    /// Boot a machine if none runs, and push the workspace into it. A failed
-    /// push kills the machine: it must not serve a stale workspace.
+    /// Boot a machine over the workspace directory if none runs.
     async fn ensure_guest(
         &self,
         state: &MachineState,
@@ -245,9 +244,9 @@ impl<S: EntitySystem> Machine<S> {
         if self.lock().runtime.is_some() {
             return Ok(());
         }
-        let ws = ctx.ws().dir_path().map_err(ws_err)?;
         let spec = BootSpec {
             base_image: state.base_image.clone(),
+            workspace: ctx.ws().dir_path().map_err(ws_err)?,
             vcpus: state.vcpus,
             mem_mib: state.mem_mib,
             machine: ctx.name().clone(),
@@ -255,10 +254,6 @@ impl<S: EntitySystem> Machine<S> {
         };
         let booted = self.provider.boot(spec).await;
         let runtime = booted.map_err(|e| MachineError::Runtime(e.to_string()))?;
-        if let Err(e) = runtime.push_ws(ws).await {
-            runtime.kill().await;
-            return Err(MachineError::Runtime(format!("workspace push: {e}")));
-        }
         let mut act = self.lock();
         act.runtime = Some(runtime);
         act.dirty = true;
@@ -300,10 +295,9 @@ impl<S: EntitySystem> Machine<S> {
     async fn capture(&self, ctx: &EntityCtx<Self>, now: Instant, stop: bool) -> Vec<MachineEvent> {
         let at_nanos = now.as_nanos();
         let runtime = self.lock().runtime.clone();
-        let pulled = match (&runtime, ctx.ws().dir_path()) {
-            (None, _) => Ok(()),
-            (Some(runtime), Ok(ws)) => runtime.pull_ws(ws).await.map_err(|e| e.to_string()),
-            (Some(_), Err(e)) => Err(format!("workspace facet: {e}")),
+        let pulled = match &runtime {
+            None => Ok(()),
+            Some(runtime) => runtime.pull_ws().await.map_err(|e| e.to_string()),
         };
         if stop {
             self.kill_guest().await;

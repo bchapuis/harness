@@ -35,6 +35,9 @@ impl From<std::io::Error> for RuntimeError {
 pub struct BootSpec {
     /// The image the machine's root starts from. The guest never writes it.
     pub base_image: String,
+    /// The directory mounted as the machine's home (machine-host §3.3): the
+    /// workspace facet's.
+    pub workspace: PathBuf,
     pub vcpus: u8,
     pub mem_mib: u32,
     pub machine: EntityName,
@@ -46,13 +49,10 @@ pub trait MachineRuntime: Send + Sync + 'static {
     /// Idempotent.
     fn kill(&self) -> BoxFuture<'_, ()>;
 
-    /// Replace the guest's `/workspace` with the contents of `ws`.
-    fn push_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>>;
-
-    /// Replace the contents of `ws` with the guest's `/workspace`. A failure
-    /// leaves `ws` unchanged. Only a running guest answers, so the final
-    /// capture pulls before it stops the machine.
-    fn pull_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>>;
+    /// Make the directory the machine booted over hold the guest's
+    /// `/workspace`. A failure leaves the directory unchanged. Only a running
+    /// guest answers, so the final capture pulls before it stops the machine.
+    fn pull_ws(&self) -> BoxFuture<'_, Result<(), RuntimeError>>;
 }
 
 /// A node's runtime binding (machine §3.1), shared by its machines.
@@ -60,7 +60,8 @@ pub trait MachineRuntimeProvider: Send + Sync + 'static {
     /// Whether this node can boot `base_image`, with the reason when not.
     fn check_image(&self, base_image: &str) -> Result<(), RuntimeError>;
 
-    /// Boot a machine on a fresh root holding `spec.base_image`'s contents.
+    /// Boot a machine on a fresh root holding `spec.base_image`'s contents,
+    /// its `/workspace` holding `spec.workspace`'s.
     fn boot(
         &self,
         spec: BootSpec,

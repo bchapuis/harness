@@ -101,10 +101,6 @@ fn serve<S: Read + Write + AsRawFd + Send + 'static>(
     workspace: &Path,
 ) -> io::Result<()> {
     match machine_proto::accept(&mut stream)? {
-        ChannelKind::Sync => {
-            unsafe { libc::sync() };
-            report(&mut stream, Ok(()))
-        }
         ChannelKind::WsPush => {
             // Received whole before the directory is touched, so an aborted
             // stream never half-clears the workspace.

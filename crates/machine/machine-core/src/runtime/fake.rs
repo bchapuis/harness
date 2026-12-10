@@ -42,10 +42,17 @@ impl<S: EntitySystem> MachineRuntimeProvider for FakeRuntimeProvider<S> {
         &self,
         spec: BootSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>> {
+        // The guest takes a copy of the directory, as a microVM does.
+        let copied = read_tree(&spec.workspace);
         let runtime = Arc::new(FakeRuntime {
             killed: AtomicBool::new(false),
-            ws: Mutex::new(BTreeMap::new()),
+            dir: spec.workspace,
+            ws: Mutex::new(copied.as_ref().cloned().unwrap_or_default()),
         });
+        if let Err(e) = copied {
+            let failed = RuntimeError(format!("workspace push: {e}"));
+            return Box::pin(async move { Err(failed) });
+        }
         let name = BlobId::of(spec.machine.to_string().as_bytes());
         let mut n = u64::from_le_bytes(name.as_bytes()[..8].try_into().expect("eight bytes"));
         // The task dies with the runtime: it holds no strong reference.
@@ -68,6 +75,8 @@ impl<S: EntitySystem> MachineRuntimeProvider for FakeRuntimeProvider<S> {
 
 struct FakeRuntime {
     killed: AtomicBool,
+    /// The directory the machine booted over.
+    dir: PathBuf,
     /// The guest's `/workspace`: bytes by relative path.
     ws: Mutex<BTreeMap<String, Vec<u8>>>,
 }
@@ -112,16 +121,10 @@ impl MachineRuntime for FakeRuntime {
         Box::pin(async {})
     }
 
-    fn push_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
+    fn pull_ws(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
-            *self.lock_ws() = read_tree(&ws)?;
-            Ok(())
-        })
-    }
-
-    fn pull_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async move {
-            for entry in std::fs::read_dir(&ws)? {
+            let ws = &self.dir;
+            for entry in std::fs::read_dir(ws)? {
                 let entry = entry?;
                 if entry.file_type()?.is_dir() {
                     std::fs::remove_dir_all(entry.path())?;

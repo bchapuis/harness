@@ -71,7 +71,9 @@ docker run --rm --platform "$PLATFORM" \
     mkdir -p /rootfs/dev /rootfs/proc /rootfs/sys /rootfs/tmp /rootfs/run
     install -m 0755 /out/machine-agent /rootfs/usr/sbin/machine-agent
 
-    # /workspace is volatile (machine-host §3.2): the host pushes and pulls it.
+    # /workspace is never part of the image (machine-host §3.2, §3.3): under
+    # Firecracker a volatile filesystem the host copies in and out, and under
+    # the container runner a directory of the host, bound over it.
     # Sized past the 64 MiB sync cap, for headroom.
     mkdir -p /rootfs/workspace
     echo "tmpfs /workspace tmpfs rw,size=128m,mode=0777 0 0" >> /rootfs/etc/fstab

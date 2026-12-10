@@ -1,8 +1,9 @@
 #!/bin/sh
 # The container mechanism's init (`machine_host::container`, machine-host §3.1):
 # loop-mount the machine's own disk image, bind-mounted from the host, and
-# chroot the guest agent into it, so the guest's writes land in the image a
-# capture reads (machine §3.1), as they do under Firecracker.
+# chroot the guest agent into it, so the guest's writes land in that image, as
+# they do under Firecracker. The host's workspace directory, bind-mounted
+# beside it, is bound on at /workspace of the guest's root (machine-host §3.3).
 #
 # - `losetup --direct-io` keeps the guest's blocks out of this kernel's page
 #   cache, so a sync leaves nothing between the guest and the file.
@@ -13,11 +14,12 @@
 #   development, not the microVM boundary (machine §10).
 set -eu
 
-# `machine_host::container` passes both in; the defaults are for
+# `machine_host::container` passes all three in; the defaults are for
 # running this image by hand. It dials <sock dir>/<port>.sock through `docker
 # exec`, and the bind mount below makes that path the same inside the chroot.
 IMAGE=${MACHINE_DISK:-/machine/disk.img}
 SOCK_DIR=${MACHINE_SOCK_DIR:-/run/guest}
+WORKSPACE=${MACHINE_WORKSPACE:-/machine/workspace}
 # machine_proto::AGENT_PORT.
 AGENT_PORT=62
 ROOT=/rootfs
@@ -80,15 +82,20 @@ mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts "$ROOT/dev/pts"
 ln -sf pts/ptmx "$ROOT/dev/ptmx"
 mount -t proc proc "$ROOT/proc"
 mount -t sysfs -o ro sysfs "$ROOT/sys" 2>/dev/null || true
-# /workspace is volatile (machine-host §3.2): the host pushes it at boot and pulls
-# it at every capture. Under Firecracker the rootfs's own fstab mounts it.
-mount -t tmpfs -o size=128m,mode=0777 tmpfs "$ROOT/workspace"
+# /workspace is the host's directory, shared (machine-host §3.3). Under
+# Firecracker the rootfs's own fstab mounts a volatile filesystem there, which
+# the host copies in and out. Run by hand with no directory, this does the same.
+if test -d "$WORKSPACE"; then
+  mount --bind "$WORKSPACE" "$ROOT/workspace"
+else
+  mount -t tmpfs -o size=128m,mode=0777 tmpfs "$ROOT/workspace"
+fi
 # The agent binds the socket inside the chroot; the host dials it from outside.
 mkdir -p "$SOCK_DIR" "$ROOT$SOCK_DIR"
 mount --bind "$SOCK_DIR" "$ROOT$SOCK_DIR"
 
-# `docker stop`: flush the guest's writes into the image, then unwind. `docker
-# rm -f` skips this, which is the crash the capture cadence bounds (M3).
+# `docker stop`: unwind. `docker rm -f` skips this; the next start detaches
+# the loop device it leaves.
 stop() {
   kill "$AGENT" 2>/dev/null || true
   sync

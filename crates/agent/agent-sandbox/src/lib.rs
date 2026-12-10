@@ -21,8 +21,10 @@
 //! execute as configured (sandbox §3.1).
 //!
 //! `Workspace` and `Compute` calls run to completion inside one poll of the
-//! returned future. A file tool is small and capped. A guest is bounded by
-//! fuel, not by the runtime's timeout, which bounds the outcome only.
+//! returned future, once they hold the workspace: under a microVM they first
+//! wait out a `shell` call in flight, whose end replaces the directory
+//! (machine-host §3.3). A file tool is small and capped. A guest is bounded
+//! by fuel, not by the runtime's timeout, which bounds the outcome only.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -205,6 +207,11 @@ impl Sandbox for TieredSandbox {
     ) -> BoxFuture<'static, Result<Value, ToolError>> {
         let (tiers, name) = (Arc::clone(&self.0), name.to_string());
         Box::pin(async move {
+            #[cfg(feature = "native")]
+            let _held = match tier {
+                Tier::Workspace | Tier::Compute => tiers.native.hold_workspace().await,
+                _ => None,
+            };
             let result = match tier {
                 Tier::Workspace => workspace::call(&tiers.dir, &name, &input),
                 #[cfg(feature = "quickjs")]

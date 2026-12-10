@@ -1,12 +1,13 @@
 //! The production runtime (machine-host §3.1): a machine held through a
-//! [`MachineHost`], its workspace synced through the guest agent (machine-host
-//! §3.2).
+//! [`MachineHost`], over the workspace facet's directory as its mount
+//! (machine-host §3.3).
 //!
 //! The guest's drive is a copy of its base image, made at boot and removed
-//! with the runtime, so a root never outlives its machine. The agent ships in
-//! the user's own image, so every exchange with it is bounded in size and in
-//! time: an agent that stops answering costs a capture its workspace delta,
-//! never the alarm that is the session lease.
+//! with the runtime, so a root never outlives its machine. Where the
+//! mechanism copies the workspace, the copy moves through the guest agent.
+//! The agent ships in the user's own image, so every exchange with it is
+//! bounded in size and in time: an agent that stops answering costs a capture
+//! its workspace delta, never the alarm that is the session lease.
 
 use std::io;
 use std::path::Path;
@@ -16,7 +17,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use actor_core::BoxFuture;
-use cap_std::fs::Dir;
 use entity::EntityName;
 use entity::facet::BlobId;
 use machine_host::Duplex;
@@ -28,7 +28,7 @@ use machine_host::MachineHost;
 use machine_host::Tap;
 use machine_host::container::ContainerHost;
 use machine_host::microvm::MicroVmHost;
-use machine_host::ws_sync;
+use machine_host::mount;
 use machine_proto::AGENT_PORT;
 use machine_proto::ChannelKind;
 use machine_proto::aio;
@@ -50,7 +50,7 @@ const GUEST_PREFIX: &str = "harness-machine";
 /// How long a boot may take to answer: a full distribution's init is slow.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The bound on one workspace exchange, several times what a full workspace
+/// The bound on one copy of the workspace, several times what a full one
 /// needs over a slow channel.
 const AGENT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -178,6 +178,7 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
         let guest_spec = GuestSpec {
             key: self.guest_key(&machine),
             disk: root.clone(),
+            workspace: spec.workspace.clone(),
             vcpus: spec.vcpus,
             mem_mib: spec.mem_mib,
             tap: wired.as_ref().map(|wired| Tap {
@@ -208,18 +209,27 @@ impl MachineRuntimeProvider for HostedRuntimeProvider {
                     "{machine}: {e}; guest said: {console}"
                 )));
             }
-            Ok(Arc::new(HostedRuntime {
+            let runtime = HostedRuntime {
                 guest,
+                workspace: spec.workspace,
                 egress: Mutex::new(wired),
                 _root: root,
                 agent_timeout: AGENT_TIMEOUT,
-            }) as Arc<dyn MachineRuntime>)
+            };
+            // A machine must not serve a stale workspace.
+            if let Err(e) = runtime.copy("push", mount::push).await {
+                runtime.kill().await;
+                return Err(RuntimeError(format!("{machine}: {e}")));
+            }
+            Ok(Arc::new(runtime) as Arc<dyn MachineRuntime>)
         })
     }
 }
 
 struct HostedRuntime {
     guest: Arc<dyn MachineGuest>,
+    /// The directory the machine is mounted over.
+    workspace: PathBuf,
     /// Removed at kill, or with the runtime.
     egress: Mutex<Option<Wired>>,
     _root: Root,
@@ -227,26 +237,22 @@ struct HostedRuntime {
 }
 
 impl HostedRuntime {
-    /// One exchange with the agent, within the timeout: `call` gets a fresh
-    /// stream to it. `what` names the exchange in an error.
-    async fn agent<T, F>(
-        &self,
+    /// One copy of the workspace, `push` or `pull`, within the timeout. Under
+    /// a mechanism that shares the directory there is nothing to copy.
+    async fn copy<'a, F>(
+        &'a self,
         what: &str,
-        call: impl FnOnce(Box<dyn Duplex>) -> F,
-    ) -> Result<T, RuntimeError>
+        copy: impl FnOnce(&'a dyn MachineGuest, &'a Path) -> F,
+    ) -> Result<(), RuntimeError>
     where
-        F: Future<Output = io::Result<T>>,
+        F: Future<Output = Result<(), GuestError>>,
     {
-        let exchange = async {
-            let connected = self.guest.connect(AGENT_PORT).await;
-            call(connected.map_err(|e| io::Error::other(e.to_string()))?).await
-        };
         let timeout = self.agent_timeout;
-        match tokio::time::timeout(timeout, exchange).await {
-            Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(e)) => Err(RuntimeError(format!("guest agent, {what}: {e}"))),
+        match tokio::time::timeout(timeout, copy(&*self.guest, &self.workspace)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(RuntimeError(format!("guest agent: {e}"))),
             Err(_) => Err(RuntimeError(format!(
-                "guest agent, {what}: did not finish within {timeout:?}"
+                "guest agent, workspace {what}: did not finish within {timeout:?}"
             ))),
         }
     }
@@ -260,28 +266,17 @@ impl MachineRuntime for HostedRuntime {
         })
     }
 
-    fn push_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async move {
-            let dir = Dir::open_ambient_dir(&ws, cap_std::ambient_authority())?;
-            let tar = ws_sync::tar_workspace(&dir)?;
-            self.agent("workspace push", |agent| aio::ws_push(agent, &tar))
-                .await
-        })
-    }
-
-    fn pull_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async move {
-            let tar = self.agent("workspace pull", aio::ws_pull).await?;
-            // The directory is touched only once the whole tar has arrived.
-            let restored = ws_sync::restore_workspace(&ws, &tar);
-            restored.map_err(|e| RuntimeError(format!("workspace restore: {e}")))
-        })
+    fn pull_ws(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(self.copy("pull", mount::pull))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use cap_std::fs::Dir;
     use machine_host::MachineIsolation;
+    use machine_host::Mount;
+    use machine_host::ws_sync;
     use machine_proto::Frame;
     use machine_proto::MAX_FRAME;
     use machine_proto::MAX_TAR;
@@ -292,6 +287,7 @@ mod tests {
     /// A guest whose agent answers every channel with `reply`'s frames, or
     /// with nothing at all.
     struct Agent {
+        mount: Mount,
         reply: Option<fn() -> Vec<Frame>>,
         /// The agent's ends, kept open: a closed channel fails at once.
         held: Mutex<Vec<DuplexStream>>,
@@ -313,12 +309,8 @@ mod tests {
             })
         }
 
-        fn pause(&self) -> BoxFuture<'_, Result<(), GuestError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn resume(&self) -> BoxFuture<'_, Result<(), GuestError>> {
-            Box::pin(async { Ok(()) })
+        fn mount(&self) -> Mount {
+            self.mount
         }
 
         fn stop(&self) -> BoxFuture<'_, ()> {
@@ -349,8 +341,9 @@ mod tests {
             let found = std::fs::read(&spec.disk).expect("a root");
             self.found.lock().unwrap().push(found);
             std::fs::write(&spec.disk, b"scribbled by the guest").expect("write the root");
-            let held = Mutex::new(Vec::new());
-            let guest = Arc::new(Agent { reply: None, held });
+            let (mount, held) = (Mount::Shared, Mutex::new(Vec::new()));
+            let reply = None;
+            let guest = Arc::new(Agent { mount, reply, held });
             Box::pin(async move { Ok(guest as Arc<dyn MachineGuest>) })
         }
 
@@ -366,6 +359,7 @@ mod tests {
     fn boot_spec(base_image: &Path) -> BootSpec {
         BootSpec {
             base_image: base_image.to_str().expect("a UTF-8 path").to_owned(),
+            workspace: base_image.parent().expect("a directory").to_path_buf(),
             vcpus: 1,
             mem_mib: 64,
             machine: EntityName::new(crate::MACHINE_TYPE, "box"),
@@ -428,17 +422,19 @@ mod tests {
         assert!(!roots.join("stale.img").exists());
     }
 
-    /// A workspace holding one file, and a runtime whose agent answers
-    /// `reply`.
+    /// A workspace holding one file, and a runtime over it whose machine
+    /// holds it as `mount` and whose agent answers `reply`.
     fn fixture(
+        mount: Mount,
         reply: Option<fn() -> Vec<Frame>>,
     ) -> (tempfile::TempDir, Arc<Agent>, HostedRuntime) {
         let ws = tempfile::tempdir().expect("tempdir");
         std::fs::write(ws.path().join("notes.txt"), b"committed").expect("seed");
         let held = Mutex::new(Vec::new());
-        let agent = Arc::new(Agent { reply, held });
+        let agent = Arc::new(Agent { mount, reply, held });
         let runtime = HostedRuntime {
             guest: agent.clone(),
+            workspace: ws.path().to_path_buf(),
             egress: Mutex::new(None),
             _root: Root(ws.path().join("no-root.img")),
             agent_timeout: match reply {
@@ -449,10 +445,11 @@ mod tests {
         (ws, agent, runtime)
     }
 
-    /// The pull's outcome, and whether the workspace still holds its file.
+    /// The outcome of a pull from a machine that copies, and whether the
+    /// workspace still holds its file.
     async fn pull(reply: Option<fn() -> Vec<Frame>>) -> (Result<(), RuntimeError>, bool) {
-        let (ws, _agent, runtime) = fixture(reply);
-        let pulled = runtime.pull_ws(ws.path().to_path_buf()).await;
+        let (ws, _agent, runtime) = fixture(Mount::Copied, reply);
+        let pulled = runtime.pull_ws().await;
         (pulled, ws.path().join("notes.txt").exists())
     }
 
@@ -463,11 +460,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_push_sends_the_workspace_as_a_tar() {
-        let (ws, agent, runtime) = fixture(Some(|| vec![Frame::ExitStatus(0)]));
-        runtime
-            .push_ws(ws.path().to_path_buf())
-            .await
-            .expect("push");
+        let (ws, agent, runtime) = fixture(Mount::Copied, Some(|| vec![Frame::ExitStatus(0)]));
+        runtime.copy("push", mount::push).await.expect("push");
 
         let mut channel = agent.held.lock().unwrap().pop().expect("a channel");
         let kind = aio::accept(&mut channel).await.expect("header");
@@ -482,6 +476,16 @@ mod tests {
         }
         let dir = Dir::open_ambient_dir(ws.path(), cap_std::ambient_authority()).expect("open");
         assert_eq!(sent, ws_sync::tar_workspace(&dir).expect("tar"));
+    }
+
+    #[tokio::test]
+    async fn a_shared_workspace_is_never_copied() {
+        // A silent agent: any exchange with it would fail.
+        let (ws, agent, runtime) = fixture(Mount::Shared, None);
+        runtime.copy("push", mount::push).await.expect("push");
+        runtime.pull_ws().await.expect("pull");
+        assert!(agent.held.lock().unwrap().is_empty(), "no channel opened");
+        assert!(ws.path().join("notes.txt").exists());
     }
 
     #[tokio::test]

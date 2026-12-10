@@ -75,14 +75,8 @@ pub async fn recv(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Frame> {
     }
 }
 
-/// Have the agent flush the guest's filesystems to its disk. `channel` is a
-/// dialed stream, spent by the exchange, as for the two calls below.
-pub async fn sync(mut channel: impl AsyncRead + AsyncWrite + Unpin) -> io::Result<()> {
-    open(&mut channel, &ChannelKind::Sync).await?;
-    finish(&mut channel).await.map(drop)
-}
-
-/// Replace the guest's `/workspace` with `tar`.
+/// Replace the guest's `/workspace` with `tar`. `channel` is a dialed stream,
+/// spent by the exchange, as for the call below.
 pub async fn ws_push(
     mut channel: impl AsyncRead + AsyncWrite + Unpin,
     tar: &[u8],

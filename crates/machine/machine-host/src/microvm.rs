@@ -15,9 +15,6 @@ use std::time::Duration;
 
 use serde_json::Value;
 use serde_json::json;
-use tokio::io::AsyncReadExt;
-use tokio::io::AsyncWriteExt;
-use tokio::net::UnixStream;
 
 use crate::BoxFuture;
 use crate::Duplex;
@@ -27,6 +24,7 @@ use crate::GuestSpec;
 use crate::MachineGuest;
 use crate::MachineHost;
 use crate::MachineIsolation;
+use crate::Mount;
 use crate::Tap;
 
 /// What one boot needs: one writable root drive, a vsock device, and at most
@@ -205,48 +203,6 @@ impl MicroVm {
         self.child.try_wait().ok().flatten()
     }
 
-    /// Stop the vCPUs: the guest writes nothing more to its drive. The guest's
-    /// page cache is not flushed.
-    async fn pause(&self) -> Result<(), GuestError> {
-        self.patch_state("Paused").await
-    }
-
-    async fn resume(&self) -> Result<(), GuestError> {
-        self.patch_state("Resumed").await
-    }
-
-    /// `PATCH /vm` on the API socket.
-    async fn patch_state(&self, state: &str) -> Result<(), GuestError> {
-        let fail = |e: String| host(format!("patch vm state: {e}"));
-        let mut stream = UnixStream::connect(self.control.join("api.sock"))
-            .await
-            .map_err(|e| fail(format!("api socket: {e}")))?;
-        let body = format!("{{\"state\":\"{state}\"}}");
-        let request = format!(
-            "PATCH /vm HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|e| fail(e.to_string()))?;
-        // The status line is the whole answer: `204 No Content`.
-        let mut line = Vec::new();
-        while line.len() <= 256 {
-            match stream.read_u8().await.map_err(|e| fail(e.to_string()))? {
-                b'\n' => break,
-                byte => line.push(byte),
-            }
-        }
-        let status = String::from_utf8_lossy(&line);
-        if status.contains("204") {
-            Ok(())
-        } else {
-            Err(fail(format!("unexpected response: {}", status.trim())))
-        }
-    }
-
     /// Kill the VMM and reap it.
     pub async fn kill(&mut self) {
         let _ = self.child.start_kill();
@@ -329,6 +285,8 @@ impl MachineHost for MicroVmHost {
         config.vcpus = spec.vcpus.max(1) as u32;
         config.mem_mib = spec.mem_mib;
         config.tap = spec.tap;
+        // `spec.workspace` reaches the guest as a copy ([`Mount::Copied`]),
+        // which the caller moves once the agent serves.
         let (prefix, key) = (self.prefix.clone(), spec.key);
         Box::pin(async move {
             let control = control_dir(&prefix, key.slug()).await?;
@@ -367,12 +325,9 @@ impl MachineGuest for MicroVmGuest {
         Box::pin(dial(self.control.clone(), port))
     }
 
-    fn pause(&self) -> BoxFuture<'_, Result<(), GuestError>> {
-        Box::pin(async move { self.vm.lock().await.pause().await })
-    }
-
-    fn resume(&self) -> BoxFuture<'_, Result<(), GuestError>> {
-        Box::pin(async move { self.vm.lock().await.resume().await })
+    /// Firecracker shares no filesystem with its host.
+    fn mount(&self) -> Mount {
+        Mount::Copied
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {

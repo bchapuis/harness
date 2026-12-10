@@ -35,7 +35,7 @@ Each class conforms by meeting:
 - **Machine:** the live VM running on its root, with a **sizing** (vCPU count and memory); its **guest** is what runs inside it (machine-host §2). The machine and a client's connection are disposable: stopping either loses no committed file.
 - **Guest agent:** the process inside the guest that answers the host (machine-host §3.2).
 - **Provider** and **mechanism:** a node's runtime binding (§3.1) and what it holds machines with (machine-host §3.1). A mechanism's **grade** is hardware-virtualized or shared-kernel (machine-host §2).
-- **Capture:** a command that pulls the workspace from the running machine and stages its delta (facets §5.1, §6).
+- **Capture:** a command that pulls the workspace from the running machine (machine-host §3.3) and stages its delta (facets §5.1, §6).
 - **Checkpoint interval** and **lease interval:** durations fixed at provisioning (§6, §7).
 - **Front door:** a cluster member that terminates SSH for a persistent machine (§5.1). Its **front-door member** is the actor it names as holder of its attachments.
 - **Attachment:** a journaled record that a **principal** is connected through a front-door member, live from its `Attached` event to its `Detached` event.
@@ -59,25 +59,25 @@ pub trait MachineRuntimeProvider: Send + Sync + 'static {
 
 pub trait MachineRuntime: Send + Sync + 'static {
     async fn kill(&self);
-    async fn push_ws(&self, ws: PathBuf) -> Result<(), RuntimeError>;
-    async fn pull_ws(&self, ws: PathBuf) -> Result<(), RuntimeError>;
+    async fn pull_ws(&self) -> Result<(), RuntimeError>;
 }
 ```
 
-`BootSpec` carries the base image's name, the persistent machine's name, and its journaled sizing and egress policy. `push_ws` and `pull_ws` take the path of the workspace facet's directory.
+`BootSpec` carries the base image's name, the workspace facet's directory, the persistent machine's name, and its journaled sizing and egress policy.
 
 The provider's side:
 
 - `check_image` MUST fail for a base image its node cannot boot.
 - `boot` MUST run the machine on a root that holds the base image's contents and that no earlier machine wrote. It MUST NOT write the base image, and the root MUST NOT outlive the machine (§6).
 - `boot` MUST realize the egress policy as §5.2 requires.
+- `boot` MUST mount the directory as the machine's workspace (machine-host §3.3), and MUST resolve only once the guest's workspace holds the directory's contents. If it cannot, it MUST stop the machine and fail.
 - `kill` MUST be idempotent. A runtime discarded without `kill` MUST still stop its machine and release its egress path.
-- `push_ws` MUST replace the guest's workspace with the directory's contents.
-- `pull_ws` MUST replace the directory's contents with the guest's workspace. A failed pull MUST leave the directory unchanged.
+- `pull_ws` MUST leave the directory holding the guest's workspace: under a shared mount it already does, and under a copied one this is the pull. A failed pull MUST leave the directory unchanged.
 
 The persistent machine's side:
 
-- It MUST push once per boot, before it answers the first attach. On a failed push it MUST kill the machine and fail the command.
+- It MUST boot over the workspace facet's directory, before it answers the first attach.
+- While a machine runs it MUST NOT write the directory itself (machine-host §3.3): the workspace file commands answer `Running` (§4).
 - It MUST pull only while the machine runs.
 
 ### 3.2 The mechanism
@@ -123,7 +123,7 @@ Every command but `machine.Detach` and `machine.Status` can answer an error inst
 - **State is metadata:** a persistent machine's state holds its owner, base image's name, authorized key set, host-key seed, egress policy, sizing, checkpoint and lease intervals, live attachments, and capture counts, never workspace bytes.
 - **Provisioning:** `machine.Provision` checks the base image with its node's provider (§3.1) and journals `Provisioned` with the image's name and a fresh host-key seed. The seed MUST be drawn from the actor system's randomness (actor §10.1).
 - **Access policy:** a key revocation takes effect at the next authentication (§5.1) and does not end a live connection.
-- **Workspace file commands:** the four act on the workspace facet's directory and need no machine; a running machine owns `/workspace`. A write or removal commits its delta in the command's batch (facets §5.1). A command's path MUST be confined to the workspace by capability handle (sandbox §5.1). One command carries at most `MAX_WS_FILE` bytes either way.
+- **Workspace file commands:** the four act on the workspace facet's directory and need no machine; a running machine owns `/workspace`. A write or removal commits its delta in the command's batch (facets §5.1). A command's path MUST be confined to the workspace by capability handle (machine-host §3.3). One command carries at most `MAX_WS_FILE` bytes either way.
 
 ## 5. The network seam
 
@@ -148,7 +148,7 @@ The front door, how it authenticates a client, and how it bridges channels are s
 A persistent machine's workspace is durable to its last committed capture, and nothing else of a machine is durable: its root is discarded when it stops (§3.1). What the guest writes to the workspace after a capture is uncaptured (facets §4.2, E20), and M3 bounds its loss.
 
 - A capture is a command the persistent machine's alarm delivers (facets §5.4), staged through the ordinary barrier (entity §6).
-- **Sequence:** with a machine running, a capture pulls the workspace (§3.1), then stages the directory's delta in one batch (E19). The final capture stops the machine between the two.
+- **Sequence:** with a machine running, a capture pulls the workspace (§3.1), then stages the directory's delta in one batch (E19). The final capture stops the machine between the two, so it stages a directory nothing writes. Under a shared mount any other capture stages a directory the guest is writing.
 - A capture whose pull or staging fails journals `WsCaptureSkipped`, once. A failed pull leaves the directory as the last pull left it, and the capture stages the directory all the same.
 - Workspace state MUST be staged only by captures and workspace file commands (§4), and never at deactivation (facets §3.2).
 - **The final capture:** when the last attachment ends, a capture runs at once and stops the machine. If its pull fails, the writes since the last pull are lost with the machine. If its staging fails, the directory keeps them, and the persistent machine cannot hibernate until a capture or a workspace file command stages the directory (§7).

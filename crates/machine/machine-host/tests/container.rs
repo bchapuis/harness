@@ -35,7 +35,7 @@ fn idle(name: &str) -> ContainerSpec {
 }
 
 #[tokio::test]
-async fn a_container_execs_pauses_and_stops() {
+async fn a_container_execs_and_stops() {
     let Some(host) = docker().await else { return };
     let guest = host.start_container(idle("exec")).await.expect("start");
 
@@ -50,8 +50,6 @@ async fn a_container_execs_pauses_and_stops() {
         .expect("an outcome");
     assert_eq!(output.status.code(), Some(3));
 
-    guest.pause().await.expect("pause");
-    guest.resume().await.expect("resume");
     guest.stop().await;
     guest.stop().await;
     assert!(!guest.running().await);
@@ -82,6 +80,7 @@ async fn a_tap_is_refused_not_ignored() {
         .start(GuestSpec {
             key: GuestKey::on_node("n1", "tap"),
             disk: "/nonexistent.img".into(),
+            workspace: "/nonexistent".into(),
             vcpus: 1,
             mem_mib: 64,
             tap: Some(Tap {

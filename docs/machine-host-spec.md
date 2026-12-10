@@ -12,18 +12,20 @@ The machine host runs a machine for either product. A node's mechanism starts an
 
 - **Authentication inside the guest:** holding a channel is the authority, and the guest authenticates nothing (§3.2).
 - **Durability of the image:** a machine runs on its image in place (§3.1); what of the image outlives the machine is its consumer's concern.
+- **Durability of the workspace:** a machine runs over a directory its consumer owns (§3.3); what captures the directory, and what gives the consumer the right to write it, is the consumer's concern.
 
 ### 1.2 Conformance classes
 
-- *Mechanism:* §3.1.
+- *Mechanism:* §3.1, and its side of §3.3.
 - *Machine image*, with its guest agent: the format and its side of §3.2.
-- *Host:* the format and the host's side of §3.2.
+- *Host:* the format, the host's side of §3.2, and the consumer's side of §3.3.
 - A deployment's *node*: §4.
 
 ## 2. Model
 
 - **Image:** a guest's root filesystem, a fixed-size raw block image.
 - **Workspace:** the tree the guest sees at `/workspace`, the home directory of every process its guest agent starts.
+- **Mount:** what puts a host directory in a machine as its workspace (§3.3): **shared** when the guest sees the directory itself, **copied** when it sees a copy the host moves.
 - **Machine:** the isolated box a node runs on the image, a microVM or a container, with a **sizing** (vCPU count and memory).
 - **Guest:** what runs inside a machine.
 - **Guest agent:** the process inside the guest that answers the host (§3.2).
@@ -49,14 +51,13 @@ pub trait MachineHost: Send + Sync + 'static {
 pub trait MachineGuest: Send + Sync + 'static {
     async fn alive(&self) -> bool;
     async fn connect(&self, port: u32) -> Result<Box<dyn Duplex>, GuestError>;
-    async fn pause(&self) -> Result<(), GuestError>;
-    async fn resume(&self) -> Result<(), GuestError>;
+    fn mount(&self) -> Mount;
     async fn stop(&self);
     async fn console_tail(&self) -> String;
 }
 ```
 
-`GuestSpec` carries the machine's name on the node (`GuestKey`), the path of its image, its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
+`GuestSpec` carries the machine's name on the node (`GuestKey`), the path of its image, the host directory mounted as its workspace (§3.3), its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
 
 The mechanism's side:
 
@@ -88,13 +89,12 @@ A header's payload is the kind's JSON encoding: the JSON string of its name for 
 | `Pty` | `term`, `cols`, `rows`, `argv` | a process on a pseudo-terminal; an empty `argv` is the login shell |
 | `Exec` | `argv`, `env` (name and value pairs) | `argv` with piped standard streams |
 | `Sftp` | none | the image's SFTP server |
-| `Sync` | none | the agent flushes the guest's filesystem to its disk |
 | `WsPush` | none | the host sends a tar as `Data` frames then `Eof`, and the agent replaces the contents of `/workspace` with it |
 | `WsPull` | none | the agent sends a tar of `/workspace` as `Data` frames then `Eof` |
 
 A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. The host drops every other entry, and the set-user-id, set-group-id, and sticky bits.
 
-`Pty`, `Exec`, and `Sftp` channels serve the front door. `Sync`, `WsPush`, and `WsPull` serve the workspace and captures; they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data).
+`Pty`, `Exec`, and `Sftp` channels serve the front door. `WsPush` and `WsPull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data).
 
 | Tag | Frame | Body |
 |---|---|---|
@@ -110,17 +110,40 @@ A receiver MUST skip a frame whose tag is not in this table, or whose body is sh
 The machine image's side:
 
 - It MUST serve the protocol on `AGENT_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
-- It MUST mount `/workspace` as a volatile filesystem, never a directory of the image.
+- It MUST keep the workspace out of the image: `/workspace` is a mount point, where the image mounts a volatile filesystem of its own unless the mechanism shares a directory there (§3.3).
 - A process a `Pty`, `Exec`, or `Sftp` channel starts MUST start in `/workspace`, and its environment MUST name `/workspace` as its home directory unless the channel's `env` names another.
-- On `Sync`, the agent MUST flush the guest's filesystem to its disk before it answers.
 
 The host's side, treating the agent as untrusted (§6):
 
 - It MUST refuse a frame whose payload, tag included, is over `MAX_FRAME`, or a workspace stream over `MAX_TAR`, before allocating for it.
-- It MUST bound in time every exchange a boot or a capture waits on.
+- It MUST bound in time every exchange a boot, a push, or a pull waits on.
 - It MUST treat what the agent sends as data that widens nothing the host bridges or grants.
 - It MUST NOT pass authorized-key material into the guest: holding the channel is the authority, and the guest authenticates nothing.
-- A failed or missing agent MUST cost only front-door access and workspace captures.
+- A failed or missing agent MUST cost only front-door access and the copies of a copied workspace.
+
+### 3.3 The mount
+
+A boundary between a machine's consumer and its mechanism. A machine starts over one host directory, its consumer's, which its guest sees as the workspace (§2). `MachineGuest::mount` yields how the mechanism holds it:
+
+| Mount | The guest sees | A write reaches the other side |
+|---|---|---|
+| `Shared` | the directory itself | at once, in both directions |
+| `Copied` | a copy | the guest with a push, the host with a pull |
+
+A **push** sends the directory's tree to the guest on a `WsPush` channel, and a **pull** replaces the directory's contents with the guest's workspace, read on a `WsPull` channel (§3.2). Under `Shared` both are empty. The container mechanism shares the directory. The microVM mechanism copies it, since its virtual machine monitor shares no filesystem with the host.
+
+The mechanism's side:
+
+- Under `Shared`, `start` MUST mount the directory at `/workspace`, writable, and MUST give the guest no other path of the host's filesystem but its image.
+- Once `stop` resolves, nothing of the machine writes the directory: a mount ends with its machine.
+
+The consumer's side:
+
+- Under `Copied`, it MUST push before it starts a process in the guest that is to see the host's writes, and MUST pull before it reads the directory for what the guest wrote.
+- Under `Copied`, it MUST NOT write the directory between a push and the pull that follows: the pull replaces the directory, so a write made meanwhile would be erased. It MUST NOT read the directory while a pull replaces it. How it keeps its own readers and writers out is the consumer's.
+- A pull that fails MUST leave the directory unchanged.
+- It MUST reach the directory through a capability handle on it, in the copies and in every operation of its own, so that no relative component, absolute path, symbolic link, or tar entry names a file outside the directory.
+- The mount carries no fence of its own. A consumer that loses the right to write the directory MUST stop the machine.
 
 ## 4. Choosing a grade
 

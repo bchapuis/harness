@@ -2,11 +2,14 @@
 //! or microVM. This module holds what the two realizations share and the
 //! container; the microVM is [`crate::firecracker`].
 //!
-//! A container is shared-kernel confinement: it sees the workspace mounted at
-//! `/workspace`, no network, and nothing else, but its processes run on the
-//! host's kernel, so a multi-tenant deployment should not rely on it alone
-//! (§5.4). Docker Desktop's Linux VM on macOS is incidental, not the microVM
-//! grade.
+//! Either way the workspace is the machine's mount (machine-host §3.3), its
+//! home at `/workspace`: a container shares the directory, and a microVM
+//! holds a copy that each call moves in and back.
+//!
+//! A container is shared-kernel confinement: it sees the workspace, no
+//! network, and nothing else, but its processes run on the host's kernel, so
+//! a multi-tenant deployment should not rely on it alone (§5.4). Docker
+//! Desktop's Linux VM on macOS is incidental, not the microVM grade.
 //!
 //! - The runtime's timeout bounds the outcome, not the effect. Dropping a call
 //!   kills the `exec` client, and the process in the container runs on until
@@ -154,6 +157,16 @@ impl Native {
         }
     }
 
+    /// What a `Workspace` or `Compute` call holds while it reads or writes
+    /// the directory. Only a microVM's copy needs waiting out: a container
+    /// shares the directory, so its calls and theirs overlap freely.
+    pub(crate) async fn hold_workspace(&self) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        match self {
+            Native::MicroVm(tier) => Some(tier.hold_workspace().await),
+            Native::Unconfigured(_) | Native::Container(_) => None,
+        }
+    }
+
     /// Idempotent, and awaited: when it returns the environment is gone.
     pub(crate) async fn release(&self) {
         match self {
@@ -245,12 +258,9 @@ impl ContainerTier {
     async fn provision(&self) -> Result<ContainerGuest, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
         let spec = ContainerSpec::image(self.key.clone(), &self.image)
-            .mount(&self.workspace, "/workspace", false)
-            // The workspace is every command's home directory: it starts
-            // there and `HOME` names it. Caches go outside the mount, where
-            // this process's user can write and no capture reads.
-            .workdir("/workspace")
-            .env("HOME", "/workspace")
+            // Shared, as every command's home directory. Caches go outside
+            // it, where this process's user can write and no capture reads.
+            .workspace(&self.workspace)
             .env("XDG_CACHE_HOME", "/tmp/.cache")
             .pids_limit(PIDS_LIMIT)
             // Not the image's own command. 2147483647 seconds, because

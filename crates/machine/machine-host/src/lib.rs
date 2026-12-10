@@ -14,8 +14,13 @@
 //!
 //! [`MachineHost`] is a node's mechanism, chosen by the operator and never
 //! probed: [`microvm`] boots Firecracker, [`container`] drives the `docker`
-//! CLI. [`vsock`] dials a microVM's listener, and [`ws_sync`] (feature `ws`)
-//! is the tar codec both consumers move a workspace with.
+//! CLI. [`vsock`] dials a microVM's listener.
+//!
+//! A machine runs over one host directory, its workspace, which its guest
+//! sees at [`WORKSPACE`] (the mount, machine-host §3.3). A container shares
+//! the directory. A microVM holds a copy, which [`mount`] moves through the
+//! guest agent; [`ws_sync`] is the tar codec both consumers copy with. Both
+//! modules are behind the feature `ws`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,9 +31,15 @@ use tokio::io::AsyncWrite;
 
 pub mod container;
 pub mod microvm;
+#[cfg(feature = "ws")]
+pub mod mount;
 pub mod vsock;
 #[cfg(feature = "ws")]
 pub mod ws_sync;
+
+/// Where a guest sees its workspace: the home directory of every process its
+/// guest agent starts (machine-host §2).
+pub const WORKSPACE: &str = "/workspace";
 
 /// What the two traits' methods return, so both stay object-safe.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -49,6 +60,18 @@ impl std::fmt::Display for MachineIsolation {
             MachineIsolation::Container => "container",
         })
     }
+}
+
+/// How a machine holds its workspace (machine-host §3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mount {
+    /// The guest sees the host's directory itself: a write on either side is
+    /// the other's at once.
+    Shared,
+    /// The guest sees a copy, which [`mount::push`] and [`mount::pull`] move.
+    /// A pull replaces the directory, so the host writes nothing there
+    /// between a push and the pull that follows.
+    Copied,
 }
 
 /// A mechanism failure, split by what the caller does next.
@@ -117,6 +140,8 @@ pub struct GuestSpec {
     pub key: GuestKey,
     /// The root block image. The guest reads and writes this very file.
     pub disk: PathBuf,
+    /// The host directory the guest sees at [`WORKSPACE`].
+    pub workspace: PathBuf,
     pub vcpus: u8,
     pub mem_mib: u32,
     pub tap: Option<Tap>,
@@ -131,8 +156,9 @@ pub trait MachineHost: Send + Sync + 'static {
         false
     }
 
-    /// Start a machine on `spec.disk`. It resolves once the machine is up, not
-    /// once its agent serves: [`wait_ready`] waits for that.
+    /// Start a machine on `spec.disk`, over `spec.workspace`. It resolves once
+    /// the machine is up, not once its agent serves: [`wait_ready`] waits for
+    /// that.
     fn start(
         &self,
         spec: GuestSpec,
@@ -155,11 +181,8 @@ pub trait MachineGuest: Send + Sync + 'static {
     /// ([`machine_proto::aio::dial`]) under either mechanism.
     fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, GuestError>>;
 
-    /// Once this resolves the guest writes nothing to its disk until
-    /// [`resume`](MachineGuest::resume).
-    fn pause(&self) -> BoxFuture<'_, Result<(), GuestError>>;
-
-    fn resume(&self) -> BoxFuture<'_, Result<(), GuestError>>;
+    /// How this machine holds its workspace.
+    fn mount(&self) -> Mount;
 
     /// Idempotent.
     fn stop(&self) -> BoxFuture<'_, ()>;

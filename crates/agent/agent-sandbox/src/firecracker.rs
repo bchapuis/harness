@@ -5,7 +5,7 @@
 //!
 //! # The workspace travels as a tar stream
 //!
-//! Firecracker shares no filesystem, so every call is a bracket:
+//! Firecracker shares no filesystem with its host, so every call is a bracket:
 //!
 //! 1. **push**: the workspace is packed through its capability handle (S1) and
 //!    replaces the guest's `/workspace`;
@@ -32,27 +32,15 @@
 //! As in a container, the runtime's timeout bounds the outcome, not the
 //! effect: the guest's process runs on until release.
 //!
-//! # Known gap: a concurrent workspace write is erased
+//! # The other tiers wait out a call
 //!
-//! The pull replaces the workspace with a copy the guest took when the call
-//! began, and nothing orders a bracket against the other tiers. The runtime
-//! overlaps the calls of one step (agent §3.3), so a `write_file` that lands
-//! while a `shell` runs returns `Ok`, is journaled, and is then erased by the
-//! pull. This breaks sandbox §3.1. A container mounts the directory and is
-//! unaffected. Two fixes, neither chosen:
-//!
-//! - **Serialize writers against the bracket.** A lock per session, shared by
-//!   `Workspace` and `Compute` calls and exclusive for a bracket. Small and
-//!   plainly correct; a file tool then waits behind a long command.
-//! - **Pull a delta.** Apply only the paths the guest changed since the push,
-//!   so a write to any other path survives. A path both sides changed needs a
-//!   rule, and the guest's copy, finishing later, is the natural winner.
-//!
-//! Either is testable without KVM against the fake guest of this module's
-//! tests: give it an `exec` that blocks, write a host file meanwhile, release
-//! it, and assert the file survives the pull. That assertion fails today. The
-//! end-to-end check, a `shell` and a `write_file` in one step, belongs in
-//! `tests/firecracker.rs`.
+//! The workspace is mounted as a copy (machine-host §3.3), and the pull
+//! replaces the directory with what the guest holds. A file the host wrote
+//! between the push and the pull would be erased after its call succeeded.
+//! So a call holds the tier's lock from before its push until after its pull,
+//! and a `Workspace` or `Compute` call holds it shared: a file tool waits
+//! behind a running command, and the runtime's timeout counts the wait. A
+//! container shares the directory and takes no lock.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -132,7 +120,11 @@ pub(crate) struct FirecrackerTier {
     control_key: String,
     /// `tokio`'s mutex, held for the whole call: provisioning awaits under
     /// it, and two brackets on one VM must not interleave.
-    vm: tokio::sync::Mutex<Option<MicroVm>>,
+    vm: tokio::sync::Mutex<Option<Booted>>,
+    /// Held exclusively from a call's push to its pull, and shared by the
+    /// other tiers' calls (module docs). Taken after `vm`, never before, so
+    /// a boot delays no file tool.
+    copy: tokio::sync::RwLock<()>,
     /// Set before the first boot. While unset, release touches no `tokio`
     /// runtime.
     attempted: AtomicBool,
@@ -153,22 +145,33 @@ impl FirecrackerTier {
             workspace: workspace.to_path_buf(),
             control_key: format!("{digest:016x}"),
             vm: tokio::sync::Mutex::new(None),
+            copy: tokio::sync::RwLock::new(()),
             attempted: AtomicBool::new(false),
         }
+    }
+
+    /// What a `Workspace` or `Compute` call holds while it reads or writes
+    /// the directory: no pull replaces it meanwhile.
+    pub(crate) async fn hold_workspace(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.copy.read().await
     }
 
     pub(crate) async fn run(&self, command: &str) -> Result<Value, ToolError> {
         let mut slot = self.vm.lock().await;
         // A VM that exited is single-tier loss now, not a connect timeout
         // later.
-        if slot.as_mut().is_some_and(|vm| vm.try_exited().is_some()) {
+        if slot.as_mut().is_some_and(Booted::exited) {
             kill(&mut slot).await;
         }
         let vsock = match &*slot {
-            Some(vm) => vm.vsock_path(),
-            None => slot.insert(self.provision().await?).vsock_path(),
+            Some(booted) => booted.vsock.clone(),
+            None => slot.insert(self.provision().await?).vsock.clone(),
         };
-        match bracket(&self.dir, &self.workspace, &vsock, command).await {
+        let outcome = {
+            let _copied = self.copy.write().await;
+            bracket(&self.dir, &self.workspace, &vsock, command).await
+        };
+        match outcome {
             Ok(outcome) => Ok(outcome),
             Err(e @ CallError::Refused(_)) => Err(ToolError::Sandbox(format!("firecracker: {e}"))),
             Err(e @ CallError::Transport(_)) => {
@@ -178,7 +181,7 @@ impl FirecrackerTier {
         }
     }
 
-    async fn provision(&self) -> Result<MicroVm, ToolError> {
+    async fn provision(&self) -> Result<Booted, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
         let fail = |e: String| ToolError::Sandbox(format!("firecracker: provision: {e}"));
         let control = microvm::control_dir(CONTROL_PREFIX, &self.control_key)
@@ -201,7 +204,10 @@ impl FirecrackerTier {
         })
         .await
         .map_err(|e| fail(e.to_string()))?;
-        Ok(vm)
+        Ok(Booted {
+            vsock,
+            vmm: Some(vm),
+        })
     }
 
     /// Kills the VM and removes its control directory (S5). Idempotent.
@@ -215,8 +221,23 @@ impl FirecrackerTier {
     }
 }
 
-async fn kill(slot: &mut Option<MicroVm>) {
-    if let Some(mut vm) = slot.take() {
+/// A booted guest.
+struct Booted {
+    /// Where its agent answers.
+    vsock: PathBuf,
+    /// The VMM behind it. A test attaches a fake guest's socket with none.
+    vmm: Option<MicroVm>,
+}
+
+impl Booted {
+    fn exited(&mut self) -> bool {
+        let vmm = self.vmm.as_mut();
+        vmm.is_some_and(|vm| vm.try_exited().is_some())
+    }
+}
+
+async fn kill(slot: &mut Option<Booted>) {
+    if let Some(mut vm) = slot.take().and_then(|booted| booted.vmm) {
         vm.kill().await;
     }
 }

@@ -66,8 +66,6 @@ pub enum ChannelKind {
     },
     /// The rootfs's `sftp-server`, stdio relayed.
     Sftp,
-    /// Flush the guest's filesystems; the reply is `ExitStatus(0)`.
-    Sync,
     /// Replace `/workspace` with the tar the host sends as `Data` frames then
     /// `Eof`. The reply is `ExitStatus(0)`, or `Stderr` then `ExitStatus(1)`.
     WsPush,
@@ -206,7 +204,6 @@ mod tests {
                 env: vec![("K".to_string(), "v".to_string())],
             },
             ChannelKind::Sftp,
-            ChannelKind::Sync,
             ChannelKind::WsPush,
             ChannelKind::WsPull,
         ] {

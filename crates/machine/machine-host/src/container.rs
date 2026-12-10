@@ -8,6 +8,10 @@
 //! loop-mounts the disk and chroots into it, so the guest's writes land in
 //! that file.
 //!
+//! Either way the workspace is shared (machine-host §3.3): the daemon binds
+//! the host's directory into the container, and the runner binds it on into
+//! the chroot.
+//!
 //! The host cannot dial a socket the guest creates, so a channel is a
 //! `docker exec` relaying through `socat`, past the same handshake as vsock:
 //! one agent binary serves either mechanism.
@@ -41,14 +45,20 @@ use crate::GuestSpec;
 use crate::MachineGuest;
 use crate::MachineHost;
 use crate::MachineIsolation;
+use crate::Mount;
+use crate::WORKSPACE;
 
 /// Where the runner binds the agent's sockets, one per port. The runner reads
-/// this and [`GUEST_DISK`] from its environment (`MACHINE_SOCK_DIR`,
-/// `MACHINE_DISK`).
+/// this, [`GUEST_DISK`], and [`GUEST_WORKSPACE`] from its environment
+/// (`MACHINE_SOCK_DIR`, `MACHINE_DISK`, `MACHINE_WORKSPACE`).
 const SOCKET_DIR: &str = "/run/guest";
 
 /// Where the runner finds the guest's block image.
 const GUEST_DISK: &str = "/machine/disk.img";
+
+/// Where the runner finds the host's workspace directory, which it binds at
+/// [`WORKSPACE`] of the guest's root.
+const GUEST_WORKSPACE: &str = "/machine/workspace";
 
 /// A node's container mechanism.
 #[derive(Clone, Debug)]
@@ -139,6 +149,9 @@ impl MachineHost for ContainerHost {
             let disk = spec.disk.canonicalize().map_err(|e| {
                 GuestError::Host(format!("guest disk {}: {e}", spec.disk.display()))
             })?;
+            let workspace = spec.workspace.canonicalize().map_err(|e| {
+                GuestError::Host(format!("workspace {}: {e}", spec.workspace.display()))
+            })?;
             // `--privileged` is what the runner's `losetup` and `mount` cost.
             let container = ContainerSpec::image(spec.key, &host.runner_image)
                 .option(&["--privileged"])
@@ -146,7 +159,9 @@ impl MachineHost for ContainerHost {
                 .option(&["--memory", &format!("{}m", spec.mem_mib.max(64))])
                 .option(&["-e", &format!("MACHINE_DISK={GUEST_DISK}")])
                 .option(&["-e", &format!("MACHINE_SOCK_DIR={SOCKET_DIR}")])
-                .mount(disk, GUEST_DISK, false);
+                .option(&["-e", &format!("MACHINE_WORKSPACE={GUEST_WORKSPACE}")])
+                .mount(disk, GUEST_DISK, false)
+                .mount(workspace, GUEST_WORKSPACE, false);
             Ok(Arc::new(host.start_container(container).await?) as Arc<dyn MachineGuest>)
         })
     }
@@ -200,8 +215,13 @@ impl ContainerSpec {
         self.option(&["-v", &format!("{host}:{guest}{mode}")])
     }
 
-    pub fn workdir(self, dir: &str) -> ContainerSpec {
-        self.option(&["-w", dir])
+    /// Share the host directory `dir` as the container's workspace (the
+    /// mount, machine-host §3.3): bound at [`WORKSPACE`], where every process
+    /// starts and which its environment names as home.
+    pub fn workspace(self, dir: impl AsRef<Path>) -> ContainerSpec {
+        self.mount(dir, WORKSPACE, false)
+            .option(&["-w", WORKSPACE])
+            .env("HOME", WORKSPACE)
     }
 
     /// One variable of the environment every process in the container starts
@@ -293,22 +313,14 @@ impl MachineGuest for ContainerGuest {
         Box::pin(connect(&self.cli, &self.name, port))
     }
 
-    fn pause(&self) -> BoxFuture<'_, Result<(), GuestError>> {
-        Box::pin(async move {
-            // Freezing flushes nothing: the guest's blocks sit in this
-            // kernel's cache, not in the image file. So sync first.
-            self.exec(&["sync"]).await?;
-            succeed(&self.cli, &["pause", &self.name]).await
-        })
-    }
-
-    fn resume(&self) -> BoxFuture<'_, Result<(), GuestError>> {
-        Box::pin(async move { succeed(&self.cli, &["unpause", &self.name]).await })
+    fn mount(&self) -> Mount {
+        Mount::Shared
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            // `rm -f`, not `stop`: a paused container cannot stop gracefully.
+            // `rm -f`, not `stop`: the guest's root is discarded with it, and
+            // its workspace is the host's own directory.
             self.stopped.store(true, Ordering::SeqCst);
             let _ = run(&self.cli, &["rm", "-f", &self.name]).await;
         })
@@ -422,15 +434,6 @@ async fn run(cli: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Output, 
         .map_err(|e| GuestError::Host(format!("spawn {cli}: {e}")))
 }
 
-/// [`run`], where any nonzero exit is a failure.
-async fn succeed(cli: &str, args: &[&str]) -> Result<(), GuestError> {
-    let output = run(cli, args).await?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(classify(&output, &args.join(" ")))
-}
-
 fn classify(output: &Output, what: &str) -> GuestError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let message = match stderr.trim() {
@@ -490,13 +493,14 @@ mod tests {
             .user("1000:1000")
             .pids_limit(512)
             .mount("/h", "/g", true)
-            .workdir("/g")
-            .env("HOME", "/g")
+            .workspace("/ws")
+            .env("K", "v")
             .entrypoint("sleep", ["9".to_string()]);
         assert_eq!(
             spec.run_args("c").join(" "),
             "run -d --name c --network none --user 1000:1000 --pids-limit 512 \
-             -v /h:/g:ro -w /g -e HOME=/g --entrypoint sleep img 9"
+             -v /h:/g:ro -v /ws:/workspace -w /workspace -e HOME=/workspace -e K=v \
+             --entrypoint sleep img 9"
         );
     }
 }

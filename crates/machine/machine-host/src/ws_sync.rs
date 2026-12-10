@@ -1,5 +1,5 @@
-//! A workspace directory as a tar stream (sandbox spec §5.1, S1; feature
-//! `ws`): what both consumers move in and out of a machine.
+//! A workspace directory as a tar stream (machine-host §3.3; feature `ws`):
+//! what both consumers copy in and out of a machine that cannot share it.
 //!
 //! Every byte crosses a `cap_std::fs::Dir` handle, so a path outside the
 //! workspace cannot be named. A pack is deterministic (sorted entries, zero

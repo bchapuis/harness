@@ -52,6 +52,8 @@ pub const EXEMPT: &[(&str, &str)] = &[
     ("Default", "std, a derive"),
     ("Debug", "std, a derive"),
     ("Send", "std, an auto trait"),
+    // The tree's one `Sync` is a crate-private command of the alarm index.
+    ("Sync", "std, an auto trait"),
     ("Sized", "std, a bound in the trait fences"),
     ("Ord", "std, a bound on a workflow key"),
     ("FnMut", "std, a closure bound"),
@@ -131,11 +133,13 @@ pub fn unknown(index: &Index) -> Vec<String> {
 }
 
 /// The exemptions `index` holds, each with its reason: the tree has started to
-/// declare them, so the reason no longer stands.
+/// declare them, so the reason no longer stands. A crate-private type of the
+/// same name is not what a document means, and leaves the exemption standing.
 pub fn stale(index: &Index) -> Vec<(&'static str, &'static str)> {
+    let declared = |name: &str| index.names.contains(name) && !index.is_private_type(name);
     EXEMPT
         .iter()
-        .filter(|(name, _)| index.names.contains(claimed(name).unwrap_or(name)))
+        .filter(|(name, _)| declared(claimed(name).unwrap_or(name)))
         .copied()
         .collect()
 }

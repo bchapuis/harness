@@ -1,6 +1,6 @@
-//! The production runtime against a real machine (machine-host §3.1), once per
-//! mechanism: boot the base image, round-trip the workspace, kill, and find
-//! the base image as it was.
+//! The production runtime against a real machine (machine-host §3.1, §3.3),
+//! once per mechanism: boot the base image over a workspace, read and write
+//! it from inside the guest, kill, and find the base image as it was.
 //!
 //! A mechanism whose prerequisites are missing is skipped, unless
 //! `E2E_REQUIRE` is set, which makes that a failure. The microVM needs Linux,
@@ -19,6 +19,10 @@ use machine_core::BootSpec;
 use machine_core::MachineRuntimeProvider;
 use machine_core::hosted;
 use machine_host::MachineHost;
+use machine_host::MachineIsolation;
+use machine_proto::ChannelKind;
+use machine_proto::Frame;
+use machine_proto::aio;
 
 const RUNNER_IMAGE: &str = "harness-machine-runner:1";
 
@@ -48,35 +52,75 @@ async fn docker(args: &[&str]) -> bool {
     docker.status().await.is_ok_and(|status| status.success())
 }
 
-/// Everything the entity drives through the runtime seam.
+/// Run `script` in the machine's shell, and return what it printed.
+async fn sh(
+    provider: &hosted::HostedRuntimeProvider,
+    machine: &entity::EntityName,
+    script: &str,
+) -> String {
+    let argv = ["/bin/sh", "-c", script].map(String::from).to_vec();
+    let kind = ChannelKind::Exec { argv, env: vec![] };
+    let mut channel = provider.open_channel(machine, &kind).await.expect("exec");
+    let mut printed = Vec::new();
+    loop {
+        match aio::recv(&mut channel).await.expect("frame") {
+            Frame::Data(bytes) => printed.extend(bytes),
+            Frame::ExitStatus(code) => {
+                assert_eq!(code, 0, "{script}");
+                return String::from_utf8(printed).expect("UTF-8");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Everything the entity drives through the runtime seam, and the mount as
+/// the guest sees it.
 async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
     let scratch = tempfile::tempdir().expect("tempdir");
     let base_image = assets.join("machine.ext4");
     let before = std::fs::metadata(&base_image).expect("base image");
     let roots = scratch.path().join("roots");
 
+    let shared = host.isolation() == MachineIsolation::Container;
+    let ws = scratch.path().join("ws");
+    std::fs::create_dir(&ws).expect("ws dir");
+    std::fs::write(ws.join("hello.txt"), b"through the guest").expect("seed");
+
     let provider = hosted::HostedRuntimeProvider::new(host, "e2e", &roots, None);
     let base_image = base_image.to_str().expect("a UTF-8 path");
     provider.check_image(base_image).expect("the base image");
+    let machine = entity::EntityName::new(machine_core::MACHINE_TYPE, name);
     let booted = provider.boot(BootSpec {
         base_image: base_image.to_owned(),
+        workspace: ws.clone(),
         vcpus: 1,
         mem_mib: 256,
-        machine: entity::EntityName::new(machine_core::MACHINE_TYPE, name),
+        machine: machine.clone(),
         egress: machine_core::EgressPolicy::Open,
     });
     let runtime = booted.await.expect("boot");
 
-    let ws = scratch.path().join("ws");
-    std::fs::create_dir(&ws).expect("ws dir");
-    std::fs::write(ws.join("hello.txt"), b"through the guest").expect("seed");
-    runtime.push_ws(ws.clone()).await.expect("push");
-    std::fs::remove_file(ws.join("hello.txt")).expect("clear the host side");
-    runtime.pull_ws(ws.clone()).await.expect("pull");
-    assert_eq!(
-        std::fs::read(ws.join("hello.txt")).expect("pulled"),
-        b"through the guest"
-    );
+    // The guest starts over the directory, and its writes come back.
+    let seen = sh(&provider, &machine, "cat /workspace/hello.txt").await;
+    assert_eq!(seen, "through the guest");
+    sh(
+        &provider,
+        &machine,
+        "echo from the guest > /workspace/reply.txt",
+    )
+    .await;
+    runtime.pull_ws().await.expect("pull");
+    let reply = std::fs::read(ws.join("reply.txt")).expect("the guest's write");
+    assert_eq!(reply, b"from the guest\n");
+    let kept = std::fs::read(ws.join("hello.txt")).expect("the host's file");
+    assert_eq!(kept, b"through the guest");
+    // A shared directory needs no copy: the host's later write is the guest's.
+    if shared {
+        std::fs::write(ws.join("later.txt"), b"while it runs").expect("write");
+        let seen = sh(&provider, &machine, "cat /workspace/later.txt").await;
+        assert_eq!(seen, "while it runs");
+    }
 
     runtime.kill().await;
     runtime.kill().await;

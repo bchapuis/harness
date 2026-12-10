@@ -1,6 +1,6 @@
 # Plan: the machine and the entity as separate concepts, joined by a mount
 
-Status: proposed on 2026-12-10. Phases 1 to 3 are done. This file is a working document, deleted when the last phase lands.
+Status: proposed on 2026-12-10. Phases 1 to 4 are done. This file is a working document, deleted when the last phase lands.
 
 ## 1. The model
 
@@ -105,7 +105,7 @@ Each phase leaves the gates green and updates the documents it makes false. The 
 | 1, done | Home. Both guest agents and the container start commands in `/workspace` with `HOME` set to it, and cache directories outside it. | A command in either product prints the mount as its home. |
 | 2, done | The persistent machine drops its durable root. It boots from its base image, keeps the image's name in its state, and captures only the workspace, `.git` included. M1 to M3 are restated for the workspace. The README and the demo stop claiming that installed packages survive. | A machine re-activates after a node loss with its home intact and its root fresh. No call to the disk facet remains. |
 | 3, done | Remove the disk facet: code, tests, bench, §5.4 of the facets spec, its registry row, its status entries. | The facets are five. `cargo test -p spec` passes. |
-| 4 | The mount as a seam of the machine host. The start of a machine takes the directory. The container grade bind-mounts it for both products. The microVM grade keeps the bracket, under the lock of §4.1. | The recorded sandbox defect is gone from the status page, with a test that a file write during a command survives. |
+| 4, done | The mount as a seam of the machine host. The start of a machine takes the directory. The container grade bind-mounts it for both products. The microVM grade keeps the bracket, under the lock of §4.1. | The recorded sandbox defect is gone from the status page, with a test that a file write during a command survives. |
 | 5 | Trial of a served filesystem for microVMs, time-boxed, ending in a written decision. | The three questions of §4.1 are answered with numbers. |
 | 6 | One guest agent and one image recipe for both products, on the machine protocol. The sandbox protocol is retired. | `guest/` holds one agent. |
 | 7 | Review the documents top down, regenerate the figures, and delete this file. | The architecture page states the model of §1. |
@@ -134,6 +134,17 @@ Phase 3, as done:
 - Tag 6 is retired in the registry, and a facet set that declares it is refused at start.
 - The facets spec lost its §5.4, so alarm is now §5.4 and steps §5.5, and every citation moved with them.
 - One of the removed tests held the overlap of blob puts to a bound. Nothing replaces it; the status page says so.
+
+Phase 4, as done:
+
+- The machine host spec has a section for the mount, §3.3. A machine starts over a host directory, and its mechanism says how it holds it: shared by a container, copied by a microVM. The consumer's side holds the rules of the copy, confinement by capability handle, and the duty to stop the machine when the right to write ends.
+- The container mechanism binds the directory for both products. For a persistent machine the runner binds it on into the guest's root, so a boot and a capture copy nothing there.
+- The copy through the guest agent is one module of the machine host. The persistent machine's runtime calls it whatever the mechanism, and a boot now resolves with the workspace in place.
+- The sandbox's microVM keeps its own bracket, on the sandbox protocol, until phase 6. A lock orders it against the other tiers: a file tool waits for a command in flight. A test holds a command open, writes a file, and finds it after the command's pull.
+- `pause`, `resume`, and the wire's `Sync` channel are removed.
+- The machine spec cites the mount for confinement by capability handle, so the one upward citation, to sandbox §5.1, is gone, with its entry in the gate.
+- Found and recorded on the status page, not fixed: a session's capture can read the directory while a pull replaces it; a capture under a shared mount reads a home its guest is writing; and on an engine that maps no users, a root guest's files in a shared home are root's on the host.
+- Not run here: the container mechanism end to end. The runner image could not be built on this machine, whose engine reaches no package mirror. CI builds it and runs the test.
 
 Order: 1 stands alone. 2 comes before 3 and 4. 5 and 6 follow 4 and are independent of each other. Phase 5 may end in a phase of its own that replaces the bracket.
 

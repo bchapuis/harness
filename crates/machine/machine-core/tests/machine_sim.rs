@@ -80,8 +80,11 @@ enum Pull {
     Oversized,
 }
 
-/// A provider, and the runtime of each machine it boots.
+/// A provider whose machines answer a pull as scripted.
 struct Scripted(Pull);
+
+/// One machine of a [`Scripted`] provider, and the directory it booted over.
+struct ScriptedGuest(Pull, PathBuf);
 
 impl MachineRuntimeProvider for Scripted {
     fn check_image(&self, _base_image: &str) -> Result<(), RuntimeError> {
@@ -90,24 +93,21 @@ impl MachineRuntimeProvider for Scripted {
 
     fn boot(
         &self,
-        _spec: BootSpec,
+        spec: BootSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>> {
-        let runtime = Arc::new(Scripted(self.0)) as Arc<dyn MachineRuntime>;
+        let runtime = Arc::new(ScriptedGuest(self.0, spec.workspace)) as Arc<dyn MachineRuntime>;
         Box::pin(async move { Ok(runtime) })
     }
 }
 
-impl MachineRuntime for Scripted {
+impl MachineRuntime for ScriptedGuest {
     fn kill(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 
-    fn push_ws(&self, _ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn pull_ws(&self, ws: PathBuf) -> BoxFuture<'_, Result<(), RuntimeError>> {
+    fn pull_ws(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
+            let ws = &self.1;
             match self.0 {
                 Pull::Fails => Err(RuntimeError("the agent is gone".into())),
                 Pull::Oversized => {

@@ -6,6 +6,9 @@
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 
+use agent_core::Sandbox;
+use agent_core::Tier;
+
 use super::*;
 
 struct FakeGuest {
@@ -161,6 +164,70 @@ async fn the_bracket_carries_the_workspace_in_and_back() {
     let long = host.run(&guest, "head -c 100000 /dev/zero | tr '\\0' a");
     let stdout = long.await.expect("bracket")["stdout"].to_string();
     assert!(stdout.contains("[truncated"), "{} bytes", stdout.len());
+}
+
+/// A session's sandbox over `host`'s workspace, whose microVM is `guest`.
+fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
+    let dir = Arc::new(host.dir.try_clone().expect("clone the handle"));
+    let config = Arc::new(FirecrackerConfig::new("/no/firecracker", "/no/kernel"));
+    let image = "/no/rootfs.ext4".to_string();
+    let tier = FirecrackerTier::new(config, image, Arc::clone(&dir), host.root.path());
+    *tier.vm.try_lock().expect("unshared") = Some(Booted {
+        vsock: guest.sock.clone(),
+        vmm: None,
+    });
+    crate::TieredSandbox(Arc::new(crate::Tiers {
+        path: host.root.path().to_path_buf(),
+        dir,
+        #[cfg(feature = "quickjs")]
+        compute: crate::compute::Compute::new(0, Default::default(), None),
+        native: crate::native::Native::MicroVm(tier),
+    }))
+}
+
+/// The recorded defect of the copied mount (machine-host §3.3): a file tool
+/// that ran inside a command's bracket was erased by the pull, after its
+/// success. It now waits for the pull.
+#[tokio::test]
+async fn a_file_written_during_a_command_survives_its_pull() {
+    let guest = FakeGuest::spawn();
+    let host = Host::new();
+    let sandbox = sandbox(&host, &guest);
+    let gate = tempfile::tempdir().expect("gate");
+    let (started, go) = (gate.path().join("started"), gate.path().join("go"));
+
+    // A command that says it runs, then runs until released.
+    let command = format!(
+        "touch {}; until [ -e {} ]; do sleep 0.02; done; echo made > made.txt",
+        started.display(),
+        go.display()
+    );
+    let mut shell = sandbox.call(Tier::Native, "shell", json!({ "command": command }));
+    while !started.exists() {
+        let ended = tokio::time::timeout(Duration::from_millis(20), &mut shell).await;
+        assert!(ended.is_err(), "the command ended before its release");
+    }
+
+    let note = json!({ "path": "note.txt", "content": "kept" });
+    let mut write = sandbox.call(Tier::Workspace, "write_file", note);
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut write).await;
+    assert!(early.is_err(), "a file tool ran inside a command's bracket");
+
+    std::fs::write(&go, b"").expect("release the command");
+    let outcome = shell.await.expect("shell");
+    assert_eq!(outcome["exit_code"], 0, "{outcome}");
+    write.await.expect("write_file");
+    let read = |name: &str| host.dir.read_to_string(name);
+    assert_eq!(read("note.txt").expect("the host's write"), "kept");
+    assert_eq!(read("made.txt").expect("the guest's write"), "made\n");
+
+    // The next command's push carries the host's write to the guest.
+    let cat = json!({ "command": "cat note.txt" });
+    let seen = sandbox
+        .call(Tier::Native, "shell", cat)
+        .await
+        .expect("shell");
+    assert_eq!(seen["stdout"], "kept", "{seen}");
 }
 
 #[tokio::test]

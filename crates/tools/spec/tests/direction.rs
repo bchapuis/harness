@@ -22,14 +22,7 @@ use spec::direction::upward;
 
 /// Citations that point up and stay, as `(citing spec, cited spec, section,
 /// reason)`. Every citation of that section by that spec is allowed.
-const ALLOWED: &[(&str, &str, &str, &str)] = &[(
-    "machine",
-    "sandbox",
-    "5.1",
-    "the persistent machine's workspace file commands are held to the confinement by \
-         capability handle that the sandbox defines for its workspace tools; the definition \
-         binds a sandbox provider, and no spec below both products could hold it unreworded",
-)];
+const ALLOWED: &[(&str, &str, &str, &str)] = &[];
 
 #[test]
 fn every_citation_between_specs_points_down() {
