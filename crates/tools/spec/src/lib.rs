@@ -11,6 +11,8 @@
 //!   names, and some range reaches each catalogue's last invariant.
 //! - [`architecture`]: the architecture page's dependency table equals the
 //!   manifests, and every public trait cites its contract.
+//! - [`figures`]: the figures under `docs/` are what the architecture page's
+//!   tables draw.
 //!
 //! Test-only. The checks run from this crate's `tests/`. The comparison with a
 //! Rust catalogue runs from the owning crate's `conformance_catalogue.rs`
@@ -23,6 +25,7 @@
 pub mod architecture;
 pub mod catalogue;
 pub mod citations;
+pub mod figures;
 pub mod identifiers;
 mod markdown;
 pub mod ranges;

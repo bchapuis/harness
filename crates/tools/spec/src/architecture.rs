@@ -1,7 +1,8 @@
 //! The architecture page's dependency and layer tables and the manifests, read
 //! so `tests/architecture.rs` can hold them equal, the crates' groups, read so
-//! `tests/products.rs` can hold the products apart, and the public traits, read
-//! so the first can hold each to a cited contract.
+//! `tests/products.rs` can hold the products apart, the public traits, read so
+//! the first can hold each to a cited contract, and the seams table and the
+//! binaries, read with the other tables so [`crate::figures`] can draw them.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -45,19 +46,99 @@ pub fn table() -> Vec<(String, BTreeSet<String>)> {
 
 /// The layers of the first table in `docs/architecture.md` headed `Layer` and
 /// `Component`, in page order: each layer's name and the crates its rows list.
-/// A row whose first cell is empty continues the layer above it.
 pub fn layers() -> Vec<(String, BTreeSet<String>)> {
     let mut out: Vec<(String, BTreeSet<String>)> = Vec::new();
-    for cells in rows("Layer", "Component") {
-        let name = cells.first().cloned().unwrap_or_default();
-        if !name.is_empty() || out.is_empty() {
-            out.push((name, BTreeSet::new()));
+    for row in layer_rows() {
+        if out.last().is_none_or(|(name, _)| *name != row.layer) {
+            out.push((row.layer.clone(), BTreeSet::new()));
         }
-        let crates = cells.get(2).map(|c| backticked(c)).unwrap_or_default();
         let (_, layer) = out.last_mut().expect("a layer was pushed above");
-        layer.extend(crates.into_iter().map(String::from));
+        layer.extend(row.crates);
     }
     out
+}
+
+/// One row of the layer table.
+#[derive(Debug, Clone)]
+pub struct LayerRow {
+    /// The layer's name. A row whose first cell is empty continues the layer
+    /// above it, and carries that layer's name here.
+    pub layer: String,
+    /// The crates the row lists, in its order.
+    pub crates: Vec<String>,
+    /// The documents its contract cell links to, without `.md`, in its order:
+    /// `[actor](actor-spec.md) §10` gives `actor-spec`.
+    pub documents: Vec<String>,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Layer` and
+/// `Component`, in page order.
+pub fn layer_rows() -> Vec<LayerRow> {
+    let mut layer = String::new();
+    rows("Layer", "Component")
+        .into_iter()
+        .map(|cells| {
+            if let Some(name) = cells.first().filter(|name| !name.is_empty()) {
+                layer.clone_from(name);
+            }
+            let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+            LayerRow {
+                layer: layer.clone(),
+                crates: backticked(cell(2)).into_iter().map(String::from).collect(),
+                documents: linked_documents(cell(3)),
+            }
+        })
+        .collect()
+}
+
+/// The local documents a cell links to, in its order: the stem of each link
+/// target written in lowercase letters and hyphens and ending in `.md`.
+fn linked_documents(cell: &str) -> Vec<String> {
+    cell.split("](")
+        .skip(1)
+        .filter_map(|after| after.split_once(".md)"))
+        .map(|(stem, _)| stem)
+        .filter(|stem| !stem.is_empty() && stem.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+        .map(String::from)
+        .collect()
+}
+
+/// One row of the seams table.
+#[derive(Debug, Clone)]
+pub struct Seam {
+    /// The backticked names of its owner cell.
+    pub owners: Vec<String>,
+    /// The backticked names of its implementer cell: crates and types alike.
+    pub implementers: Vec<String>,
+    /// Whether its kind is a plug point rather than a boundary.
+    pub plug_point: bool,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Seam` and
+/// `Owner`, in page order.
+pub fn seams() -> Vec<Seam> {
+    rows("Seam", "Owner")
+        .iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+            let names = |i: usize| backticked(cell(i)).into_iter().map(String::from).collect();
+            Seam {
+                owners: names(1),
+                implementers: names(2),
+                plug_point: cell(4).starts_with("plug point"),
+            }
+        })
+        .collect()
+}
+
+/// The crates that build an executable: those with a `src/main.rs`. No crate
+/// declares a `[[bin]]` of its own.
+pub fn binaries() -> BTreeSet<String> {
+    crate_dirs()
+        .into_iter()
+        .filter(|(_, path)| path.join("src/main.rs").is_file())
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Every crate under `crates/<group>/` with its normal dependencies on other
@@ -227,6 +308,14 @@ mod tests {
             dependencies(manifest, &workspace, Tables::Normal),
             ["compat", "entity", "wal?"].map(String::from).into(),
         );
+    }
+
+    #[test]
+    fn a_contract_cell_gives_the_documents_it_links_to() {
+        let cell = "[actor](actor-spec.md) §10, [simulation-testing](simulation-testing.md), \
+                    [README](README.md), [paper](https://example.com/x.md)";
+        assert_eq!(linked_documents(cell), ["actor-spec", "simulation-testing"]);
+        assert!(linked_documents("its crate docs").is_empty());
     }
 
     #[test]
