@@ -47,7 +47,7 @@ Mark a phase done here when its last step passes the gates.
 | 1 | Remove tenancy | removes a feature | medium, one decision | done |
 | 2 | Rename five crates in place | mechanical | five steps, the last the largest | done |
 | 3 | Group the crates in directories | mechanical | one wide step | done |
-| 4 | The architecture page and the index | documents | small | |
+| 4 | The architecture page and the index | documents | small | done |
 | 5 | Gates for the structure | code in `spec` | small | |
 | 6 | Figures | code in `spec` | medium | |
 | 7 | The specs | documents | large | |
@@ -148,6 +148,8 @@ The page becomes the one place the structure is stated, and the tables on it are
 6. The root `README.md`: tell the same story in its opening, two products on one substrate.
 
 What to watch: the `spec` gate and the figure prototype find the page's three tables by their header cells (`Layer` and `Component`, `Crate` and `Depends on`, `Seam` and `Owner`). Keep those cells, or change the readers in the same step.
+
+Found: the ladders sit in §1.1 and the layer table in §1.2, so sections 1 to 4 keep their numbers. The layers are WAL, actor, entity, workflow, machine host, machine, agent, and gateway, and a ninth, tools, holds `spec`: it is no step of either ladder, and depends on nothing. `compat` sits in the WAL layer, which depends on it; `actor-simulation` in the actor layer it simulates; `agent-http` and `agent-sandbox` in the agent layer; and the nodes and `agent-tui` in the gateway layer. The dependency table gained a group and a layer column, which neither reader reads, and the seams table follows the new layer order. In the `entity` crate the store and the SQL facet's WAL no longer use the word "substrate". No crate has a build script or build dependencies.
 
 ### Phase 5: gates for the structure
 
