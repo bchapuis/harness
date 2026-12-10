@@ -50,7 +50,7 @@ Mark a phase done here when its last step passes the gates.
 | 4 | The architecture page and the index | documents | small | done |
 | 5 | Gates for the structure | code in `spec` | small | done |
 | 6 | Figures | code in `spec` | medium | done |
-| 7 | The specs | documents | large | |
+| 7 | The specs | documents | large | done |
 | 8 | Gate the direction of citations | documents and `spec` | medium | |
 | 9 | Clean up | deletion | trivial | |
 
@@ -210,13 +210,15 @@ What to watch:
 - **Invariant identifiers are stable.** M1 to M6 keep their numbers. A new spec that takes a requirement says it defines a subset, as the cluster and storage specs already do.
 - **Each catalogue has a copy in Rust** beside its crate's tests, and the gate holds the two equal. A requirement that moves takes its row with it.
 
-Decision: the word that cites each new spec. The gate reads one word before the section mark. If it takes a hyphenated word whole, use `agent-gateway`, `machine-gateway`, and `machine-host`; if not, extend it to.
+Decided: the words that cite the new specs are `wal`, `machine-host`, `machine-gateway`, and `agent-gateway`.
+
+Found: the gate already read a hyphenated word whole, and a test in `src/citations.rs` now holds that every hyphenated alias names its own document, never the one its last part spells. `machine host §3`, with a space, still reads as a citation of `machine`, since the gate looks back two words for a name. The machine spec keeps section numbers 3.2 to 3.4 and 5.1 as pointers. A pointer to a spec on a lower step cites it, and a pointer to the machine gateway, a step above, names it by a link without a section mark, so that the step adds no citation pointing up the ladder. For the same reason M4 stays defined in machine §5.1, which keeps the machine's side of ingress (journaling an attachment, holder liveness, host-key material), and the machine gateway spec says it defines M4 in part. The pause and kill obligations of a mechanism stay in machine §3.2, since the runtime binding of machine §3.1 states them. The sandbox spec keeps its confinement requirements on native environments (§5.4) and cites the machine host for the two grades they name. The `wal` crate's catalogue test reads the spec through `spec::catalogue`, so `spec` became a dev dependency of `wal`. The status page has a section for each new spec, and the door's two entries moved from the machine's section to the machine gateway's.
 
 ### Phase 8: gate the direction of citations
 
 1. State the step in each spec's Scope as one line of fixed form.
 2. Add a test to `crates/tools/spec`: a spec cites only its own step or a lower one.
-3. Fix what it reports. Fourteen citations point up today: agent to edge five, facets to machine two, workflow to agent two, utilities to storage two, and one each from cluster to storage, sandbox to edge, and machine to edge. Each needs its requirement moved, or its sentence reworded so that it no longer cites.
+3. Fix what it reports. Fourteen citations point up today: agent to agent gateway five, facets to machine two, workflow to agent two, utilities to storage two, and one each from cluster to storage, sandbox to agent gateway, and machine to agent gateway. Each needs its requirement moved, or its sentence reworded so that it no longer cites.
 
 Decision: the form of the line in step 1.
 
