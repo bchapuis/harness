@@ -1,6 +1,6 @@
 # Plan: the machine and the entity as separate concepts, joined by a mount
 
-Status: proposed on 2026-12-10. Phases 1 to 4 are done. This file is a working document, deleted when the last phase lands.
+Status: proposed on 2026-12-10. Phases 1 to 4 and 6 are done, and phase 5 waits for a Linux host with KVM. This file is a working document, deleted when the last phase lands.
 
 ## 1. The model
 
@@ -107,7 +107,7 @@ Each phase leaves the gates green and updates the documents it makes false. The 
 | 3, done | Remove the disk facet: code, tests, bench, §5.4 of the facets spec, its registry row, its status entries. | The facets are five. `cargo test -p spec` passes. |
 | 4, done | The mount as a seam of the machine host. The start of a machine takes the directory. The container grade bind-mounts it for both products. The microVM grade keeps the bracket, under the lock of §4.1. | The recorded sandbox defect is gone from the status page, with a test that a file write during a command survives. |
 | 5 | Trial of a served filesystem for microVMs, time-boxed, ending in a written decision. | The three questions of §4.1 are answered with numbers. |
-| 6 | One guest agent and one image recipe for both products, on the machine protocol. The sandbox protocol is retired. | `guest/` holds one agent. |
+| 6, done | One guest agent and one image recipe for both products, on the machine protocol. The sandbox protocol is retired. | `guest/` holds one agent. |
 | 7 | Review the documents top down, regenerate the figures, and delete this file. | The architecture page states the model of §1. |
 
 Phase 1, as done:
@@ -145,6 +145,17 @@ Phase 4, as done:
 - The machine spec cites the mount for confinement by capability handle, so the one upward citation, to sandbox §5.1, is gone, with its entry in the gate.
 - Found and recorded on the status page, not fixed: a session's capture can read the directory while a pull replaces it; a capture under a shared mount reads a home its guest is writing; and on an engine that maps no users, a root guest's files in a shared home are root's on the host.
 - Not run here: the container mechanism end to end. The runner image could not be built on this machine, whose engine reaches no package mirror. CI builds it and runs the test.
+
+Phase 6, as done:
+
+- `guest/` holds one agent, `guest/machine-agent`, and one image recipe, `guest/machine-rootfs`. The sandbox's agent, its image recipe, and the sandbox protocol are removed.
+- The sandbox's microVM boots the machine image through the image's own init, and its bracket is three channels of the machine protocol: a push, an `Exec` of `/bin/sh -c`, and a pull. The capability handle and the lock of phase 4 are unchanged.
+- The wire tells a refusal from a lost agent. A push or pull the agent refuses, such as a workspace over the bound, fails the call and keeps the machine. Only a channel that fails is loss.
+- A command a signal ends now reports exit code 255, as the wire gives it, where the old protocol reported none.
+- The image holds no account, and `/workspace` is an empty directory of the root in place of a 128 MB `tmpfs`, so a workspace no longer takes the guest's memory.
+- The node keeps its `--fc-kernel` and `--fc-rootfs` flags. An image built for the old agent boots under this build and never answers, so its first command fails at provisioning. A session's kind digest covers the image's path, not its contents.
+- Not fixed: the capture that can read the directory while a pull replaces it. It needs the session's capture ordered with the provider's calls, which is the agent seam's, not the guest's.
+- Not run here: anything that boots. The image could not be built on this machine, and a microVM needs Linux with KVM. CI builds the image and boots it for both products.
 
 Order: 1 stands alone. 2 comes before 3 and 4. 5 and 6 follow 4 and are independent of each other. Phase 5 may end in a phase of its own that replaces the bracket.
 

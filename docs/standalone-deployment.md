@@ -167,5 +167,5 @@ let config = EntityConfig {
 ## Limitations
 
 - **The transport is plaintext.** The transport supports mutual TLS (`Encryption::MutualTls`), but this deployment names `Encryption::PlaintextTrusted`, exposes no flag for the other, and provisions no certificates. Do not point the roster across untrusted networks.
-- **There is no unconfined sandbox mode.** `--sandbox docker --sandbox-image <ref>` runs `shell` in a per-session OCI container: the workspace bind-mounted, no network, shared-kernel confinement (sandbox spec §5.4). On Linux with `/dev/kvm`, `--sandbox firecracker --fc-kernel <vmlinux> --fc-rootfs <ext4>` (both built by `guest/fc-rootfs/build.sh`) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
+- **There is no unconfined sandbox mode.** `--sandbox docker --sandbox-image <ref>` runs `shell` in a per-session OCI container: the workspace bind-mounted, no network, shared-kernel confinement (sandbox spec §5.4). On Linux with `/dev/kvm`, `--sandbox firecracker --fc-kernel <vmlinux> --fc-rootfs <ext4>` (both built by `guest/machine-rootfs/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
 - **One model request is bounded** by a 300 s timeout, under the model client's retry policy.

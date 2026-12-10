@@ -22,11 +22,10 @@ pub async fn push(guest: &dyn MachineGuest, dir: &Path) -> Result<(), GuestError
     if guest.mount() == Mount::Shared {
         return Ok(());
     }
-    let fail = |e: std::io::Error| GuestError::Host(format!("workspace push: {e}"));
-    let handle = Dir::open_ambient_dir(dir, cap_std::ambient_authority()).map_err(fail)?;
-    let tar = ws_sync::tar_workspace(&handle).map_err(fail)?;
+    let handle = Dir::open_ambient_dir(dir, cap_std::ambient_authority()).map_err(pushing)?;
+    let tar = ws_sync::tar_workspace(&handle).map_err(pushing)?;
     let agent = guest.connect(AGENT_PORT).await?;
-    aio::ws_push(agent, &tar).await.map_err(fail)
+    aio::ws_push(agent, &tar).await.map_err(pushing)
 }
 
 /// Make `dir` hold what the guest's workspace holds. `dir` is touched only
@@ -35,8 +34,15 @@ pub async fn pull(guest: &dyn MachineGuest, dir: &Path) -> Result<(), GuestError
     if guest.mount() == Mount::Shared {
         return Ok(());
     }
-    let fail = |e: std::io::Error| GuestError::Host(format!("workspace pull: {e}"));
     let agent = guest.connect(AGENT_PORT).await?;
-    let tar = aio::ws_pull(agent).await.map_err(fail)?;
-    ws_sync::restore_workspace(dir, &tar).map_err(fail)
+    let tar = aio::ws_pull(agent).await.map_err(pulling)?;
+    ws_sync::restore_workspace(dir, &tar).map_err(pulling)
+}
+
+fn pushing(e: impl std::fmt::Display) -> GuestError {
+    GuestError::Host(format!("workspace push: {e}"))
+}
+
+fn pulling(e: impl std::fmt::Display) -> GuestError {
+    GuestError::Host(format!("workspace pull: {e}"))
 }

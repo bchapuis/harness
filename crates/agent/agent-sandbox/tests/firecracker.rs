@@ -2,8 +2,9 @@
 //! single-tier loss of sandbox §6.
 //!
 //! A test that boots a VM needs Linux, `/dev/kvm`, and the assets
-//! `guest/fc-rootfs/build.sh` produces, under `guest/fc-rootfs/out` or
-//! `AGENT_FC_ASSETS`. Where one is missing the test skips itself, or panics
+//! `guest/machine-rootfs/build.sh` produces, under `guest/machine-rootfs/out`
+//! or `MACHINE_ASSETS`: the sandbox boots the image a persistent machine
+//! boots. Where one is missing the test skips itself, or panics
 //! if `E2E_REQUIRE` is set, so that the CI job that exists to run this suite
 //! cannot pass on a broken environment. The last test runs everywhere.
 
@@ -33,7 +34,7 @@ fn missing<T>(reason: String) -> Option<T> {
     None
 }
 
-/// The node's assets and the base rootfs.
+/// The node's assets and the base image.
 fn assets() -> Option<(FirecrackerConfig, String)> {
     if !cfg!(target_os = "linux") {
         return missing("firecracker runs on linux only".to_string());
@@ -41,25 +42,25 @@ fn assets() -> Option<(FirecrackerConfig, String)> {
     if !Path::new("/dev/kvm").exists() {
         return missing("/dev/kvm is absent".to_string());
     }
-    let dir = std::env::var("AGENT_FC_ASSETS")
+    let dir = std::env::var("MACHINE_ASSETS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../guest/fc-rootfs/out")
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../guest/machine-rootfs/out")
         });
-    let (binary, kernel, rootfs) = (
+    let (binary, kernel, image) = (
         dir.join("firecracker"),
         dir.join("vmlinux"),
-        dir.join("rootfs.ext4"),
+        dir.join("machine.ext4"),
     );
-    if !(binary.exists() && kernel.exists() && rootfs.exists()) {
+    if !(binary.exists() && kernel.exists() && image.exists()) {
         return missing(format!(
-            "assets missing under {} (run guest/fc-rootfs/build.sh)",
+            "assets missing under {} (run guest/machine-rootfs/build.sh)",
             dir.display()
         ));
     }
     Some((
         FirecrackerConfig::new(binary, kernel),
-        rootfs.display().to_string(),
+        image.display().to_string(),
     ))
 }
 

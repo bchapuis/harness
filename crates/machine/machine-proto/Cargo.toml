@@ -1,6 +1,6 @@
 [package]
 name = "machine-proto"
-description = "The wire between a host and the agent inside a guest: the machine's guest-agent protocol (machine-host spec §3.2) and the sandbox microVM tier's, shared by every host and by the guest agents under guest/."
+description = "The wire between a host and the agent inside a guest (machine-host spec §3.2), shared by every host and by the guest agent under guest/."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,8 +12,8 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# The host's half, async over `tokio` (`aio`, and the sandbox protocol's
-# calls). Off by default: a guest agent blocks and links no runtime.
+# The host's half, async over `tokio` (`aio`). Off by default: a guest agent
+# blocks and links no runtime.
 tokio = ["dep:tokio"]
 
 [dependencies]

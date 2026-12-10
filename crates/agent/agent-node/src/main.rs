@@ -69,8 +69,8 @@ node options (defaults in parentheses; every node must agree on all of them):
   --container-cli <c>  container CLI binary               (docker)
   --fc-binary <path>   firecracker executable, --sandbox firecracker (firecracker)
   --fc-kernel <path>   vmlinux for --sandbox firecracker  (required there)
-  --fc-rootfs <path>   base rootfs ext4 with /sbin/fc-agent (required there;
-                       guest/fc-rootfs/build.sh produces both assets)
+  --fc-rootfs <path>   base machine image, ext4           (required there;
+                       guest/machine-rootfs/build.sh produces both assets)
 
 environment:
   ANTHROPIC_API_KEY    required by `node`";
@@ -161,7 +161,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     // another mode is an error, not ignored: it would change nothing while
     // looking like it did.
     let fc_assets = "--sandbox firecracker requires --fc-kernel and --fc-rootfs \
-                     (guest/fc-rootfs/build.sh produces both)";
+                     (guest/machine-rootfs/build.sh produces both)";
     let sandbox = match sandbox {
         Some("docker") => {
             if fc_kernel.is_some() || fc_rootfs.is_some() {

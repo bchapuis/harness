@@ -107,7 +107,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 - **File tools behind a command:** on the microVM grade a `Workspace` or `Compute` call waits for a `shell` call in flight, whose end replaces the workspace with the guest's copy (machine-host §3.3, sandbox §5.4), and the runtime's timeout counts the wait. The container grade shares the directory, and its calls overlap.
 - **Defect:** on the microVM grade a capture can read the workspace while a pull replaces it. The session captures after every call (agent §5.2), outside the provider's ordering, so a capture that lands inside another call's pull stages a partial tree, against machine-host §3.3. The next capture corrects it, and a crash between the two leaves the partial tree durable. No test.
-- **Cold provisioning:** every activation provisions each tier cold on first use, a microVM boot included, though sandbox §4.2 permits pooling.
+- **Cold provisioning:** every activation provisions each tier cold on first use, though sandbox §4.2 permits pooling. On the microVM grade that is a copy of the whole machine image and a boot through the image's own init, where the guest it replaced ran its agent as init. Neither boot is measured.
 - **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any profile that names egress or whose cap holds `Network` (sandbox §3.1).
 - **Compute timeouts:** a compute guest runs to completion under its CPU bound; interrupting it needs a clock source the actor system owns (actor §10).
 - **Not built:** ingress to a sandboxed server (sandbox §1.1); tiers that grant a device such as a browser (sandbox §4.1); provider cost joined to the journal's `TierAcquired` records.

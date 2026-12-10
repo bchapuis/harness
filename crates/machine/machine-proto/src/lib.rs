@@ -1,18 +1,12 @@
-//! The wire between a host and the agent inside a guest, defined once for
-//! every peer. Two protocols share one frame and one handshake:
-//!
-//! - the **machine** protocol (machine-host §3.2), at this crate's root:
-//!   `guest/machine-agent` serves it, and the front door's relay and the
-//!   machine's workspace sync speak it;
-//! - the **sandbox** protocol ([`sandbox`]): `guest/fc-agent` serves it to the
-//!   agent sandbox's microVM tier.
+//! The wire between a host and the agent inside a guest (machine-host §3.2),
+//! defined once for every peer: `guest/machine-agent` serves it, and a front
+//! door's relay, a persistent machine's runtime, and the agent sandbox's
+//! microVM tier speak it.
 //!
 //! A caller names a message and never a byte: a host dials a listener and then
-//! sends typed requests; a guest answers the dial and serves them. The
-//! functions here block, so a guest agent needs no async runtime. [`aio`]
-//! (feature `tokio`) holds the same calls for a host on `tokio`.
-//!
-//! # The machine protocol
+//! opens a channel; a guest answers the dial and serves it. The functions
+//! here block, so a guest agent needs no async runtime. [`aio`] (feature
+//! `tokio`) holds the same calls for a host on `tokio`.
 //!
 //! One stream carries one channel. The host [`open`]s it with a header naming
 //! its [`ChannelKind`], and the guest [`accept`]s that; then both ends [`send`]
@@ -29,7 +23,6 @@ use serde::Serialize;
 #[cfg(feature = "tokio")]
 pub mod aio;
 mod frame;
-pub mod sandbox;
 
 pub use frame::answer_dial;
 pub use frame::dial;
@@ -37,12 +30,11 @@ pub use frame::dial;
 /// The vsock port the machine's agent listens on.
 pub const AGENT_PORT: u32 = 62;
 
-/// Cap on one frame body, a workspace tar's single frame in the sandbox
-/// protocol excepted. A reader checks it before allocating.
+/// Cap on one frame body. A reader checks it before allocating.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
-/// Cap on one workspace tar, either direction, under either protocol: summed
-/// over a stream's `Data` frames, or the one frame the sandbox protocol sends.
+/// Cap on one workspace tar, either direction, summed over a stream's `Data`
+/// frames.
 pub const MAX_TAR: usize = 64 * 1024 * 1024;
 
 /// A `Data` frame's payload in a tar stream, well under [`MAX_FRAME`].

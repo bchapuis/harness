@@ -34,7 +34,7 @@ entity = { path = "crates/substrate/entity", version = "0.1.0" }
 workflow = { path = "crates/substrate/workflow", version = "0.1.0" }
 machine-host = { path = "crates/machine/machine-host", version = "0.1.0" }
 machine-core = { path = "crates/machine/machine-core", version = "0.1.0" }
-# Also a path dependency of guest/machine-agent and guest/fc-agent.
+# Also a path dependency of guest/machine-agent.
 machine-proto = { path = "crates/machine/machine-proto", version = "0.1.0" }
 machine-gateway = { path = "crates/machine/machine-gateway", version = "0.1.0" }
 agent-core = { path = "crates/agent/agent-core", version = "0.1.0" }

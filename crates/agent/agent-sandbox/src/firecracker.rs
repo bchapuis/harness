@@ -5,7 +5,8 @@
 //!
 //! # The workspace travels as a tar stream
 //!
-//! Firecracker shares no filesystem with its host, so every call is a bracket:
+//! Firecracker shares no filesystem with its host, so the workspace is
+//! mounted as a copy (machine-host §3.3) and every call is a bracket:
 //!
 //! 1. **push**: the workspace is packed through its capability handle (S1) and
 //!    replaces the guest's `/workspace`;
@@ -22,12 +23,13 @@
 //!
 //! # The guest's agent
 //!
-//! `guest/fc-agent` is the other end, and [`machine_proto::sandbox`] is the
-//! protocol between the two. A call the agent refuses fails, and the VM is
-//! kept. A transport failure (a refused connection, a short read, a frame over
-//! its cap) is single-tier loss (sandbox §6): the VM is killed and
-//! forgotten, the call fails, and the next call boots another under the
-//! acquisition already journaled.
+//! The guest is a machine like any other (machine-host §3.2): the image's
+//! init starts `guest/machine-agent`, and each step of the bracket is one
+//! channel of [`machine_proto`]. A push or a pull the agent refuses fails
+//! the call, and the VM is kept. A transport failure (a refused connection, a
+//! short read, a frame over its cap) is single-tier loss (sandbox §6): the VM
+//! is killed and forgotten, the call fails, and the next call boots another
+//! under the acquisition already journaled.
 //!
 //! As in a container, the runtime's timeout bounds the outcome, not the
 //! effect: the guest's process runs on until release.
@@ -55,8 +57,9 @@ use machine_host::microvm;
 use machine_host::microvm::MicroVm;
 use machine_host::vsock;
 use machine_host::ws_sync;
-use machine_proto::sandbox;
-use machine_proto::sandbox::CallError;
+use machine_proto::AGENT_PORT;
+use machine_proto::aio;
+use machine_proto::aio::CallError;
 use serde_json::Value;
 use serde_json::json;
 
@@ -65,24 +68,29 @@ use crate::native::capped;
 /// Names this tier's control directories apart from the machine's.
 const CONTROL_PREFIX: &str = "agent-fc";
 
-/// How long a boot may take to answer a ping, and how often it is asked.
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a boot may take until the agent listens, and how often it is
+/// dialed. The image's own init starts the agent, and a distribution's init
+/// is slow.
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const READY_POLL: Duration = Duration::from_millis(100);
+
+/// What the host keeps of each output stream, well past what a result
+/// reports ([`capped`]).
+const KEPT: usize = 256 * 1024;
 
 const VCPUS: u32 = 1;
 const MEM_MIB: u32 = 256;
 
-/// The agent as init, over the root drive. Not configurable: a VM booted any
-/// other way never answers a ping. `quiet`, because the serial console is
-/// emulated and kernel messages slow the boot; a panic still prints.
-const BOOT_ARGS: &str =
-    "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw init=/sbin/fc-agent";
+/// The image's own init, over the root drive, as a persistent machine boots.
+/// `quiet`, because the serial console is emulated and kernel messages slow
+/// the boot; a panic still prints.
+const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw";
 
 /// A node's Firecracker assets, for
 /// [`TieredSandboxes::with_firecracker`](crate::TieredSandboxes::with_firecracker).
 /// The base rootfs is not among them: it is the profile's `image`, a host path
-/// to an ext4 image holding `/sbin/fc-agent`, so that the kind digest covers
-/// it (agent §6.2).
+/// to an ext4 machine image (machine-host §3.2), so that the kind digest
+/// covers it (agent §6.2).
 pub struct FirecrackerConfig {
     binary: PathBuf,
     kernel: PathBuf,
@@ -200,7 +208,8 @@ impl FirecrackerTier {
         let vsock = vm.vsock_path();
         vm.wait_ready(READY_TIMEOUT, READY_POLL, || {
             let vsock = vsock.clone();
-            async move { ping(&vsock).await.is_ok() }
+            // The muxer answers the dial only once the agent listens.
+            async move { vsock::connect(&vsock, AGENT_PORT).await.is_ok() }
         })
         .await
         .map_err(|e| fail(e.to_string()))?;
@@ -242,7 +251,7 @@ async fn kill(slot: &mut Option<Booted>) {
     }
 }
 
-/// One call's push, exec, and pull, over one connection. Only a
+/// One call's push, exec, and pull, a channel each. Only a
 /// [`CallError::Transport`] is single-tier loss.
 async fn bracket(
     dir: &Dir,
@@ -254,24 +263,20 @@ async fn bracket(
         CallError::Transport(std::io::Error::other(format!("{what}: {e}")))
     };
     let tar = ws_sync::tar_workspace(dir).map_err(|e| transport("pack", e))?;
-    let mut agent = vsock::connect(vsock, sandbox::PORT).await?;
-    sandbox::push(&mut agent, &tar).await?;
-    let outcome = sandbox::exec(&mut agent, command).await?;
-    let tar = sandbox::pull(&mut agent).await?;
+    let channel = || vsock::connect(vsock, AGENT_PORT);
+    aio::ws_push(channel().await?, &tar).await?;
+    let argv = ["/bin/sh", "-c", command].map(String::from).to_vec();
+    let output = aio::exec(channel().await?, argv, KEPT).await?;
+    let tar = aio::ws_pull(channel().await?).await?;
     // Staged: the workspace is captured after every call, so a truncated tar
     // must leave it untouched, never half replaced.
     ws_sync::restore_workspace(workspace, &tar).map_err(|e| transport("unpack", e))?;
     // A nonzero exit is an outcome for the model, not an error.
     Ok(json!({
-        "exit_code": outcome.exit_code,
-        "stdout": capped(outcome.stdout.as_bytes()),
-        "stderr": capped(outcome.stderr.as_bytes()),
+        "exit_code": output.status,
+        "stdout": capped(&output.stdout),
+        "stderr": capped(&output.stderr),
     }))
-}
-
-async fn ping(vsock: &Path) -> Result<(), CallError> {
-    let mut agent = vsock::connect(vsock, sandbox::PORT).await?;
-    sandbox::ping(&mut agent).await
 }
 
 #[cfg(test)]

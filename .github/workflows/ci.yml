@@ -82,8 +82,8 @@ jobs:
 
   # The suites that boot real guests (sandbox §5.4, machine-host §3.1). The microVM
   # mechanism needs /dev/kvm, which the udev rule below opens to the runner, and
-  # the container mechanism needs the runner image. The guest build scripts
-  # also run each guest agent's own tests. E2E_REQUIRE makes a missing
+  # the container mechanism needs the runner image. The image's build script
+  # also runs the guest agent's own tests. E2E_REQUIRE makes a missing
   # prerequisite a failure here, where the tests would otherwise skip.
   firecracker:
     name: firecracker microVM conformance
@@ -106,23 +106,14 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
-      - name: Cache the sandbox microVM assets
-        id: fc-assets
-        uses: actions/cache@v4
-        with:
-          path: guest/fc-rootfs/out
-          key: fc-assets-${{ runner.os }}-${{ hashFiles('guest/fc-rootfs/build.sh', 'guest/fc-agent/src/**', 'guest/fc-agent/tests/**', 'guest/fc-agent/Cargo.*', 'crates/machine/machine-proto/**') }}
-
-      - name: Cache the machine microVM assets
+      # One image for both products: the sandbox's microVM tier boots what a
+      # persistent machine boots.
+      - name: Cache the machine assets
         id: machine-assets
         uses: actions/cache@v4
         with:
           path: guest/machine-rootfs/out
           key: machine-assets-${{ runner.os }}-${{ env.MACHINE_MB }}-${{ hashFiles('guest/machine-rootfs/build.sh', 'guest/machine-agent/src/**', 'guest/machine-agent/Cargo.*', 'crates/machine/machine-proto/**') }}
-
-      - name: Build the sandbox assets (agent, rootfs, kernel, VMM)
-        if: steps.fc-assets.outputs.cache-hit != 'true'
-        run: guest/fc-rootfs/build.sh
 
       - name: Build the machine assets (agent, rootfs, kernel, VMM)
         if: steps.machine-assets.outputs.cache-hit != 'true'

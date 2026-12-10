@@ -135,7 +135,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
 | `Engine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |
 | `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine-host §3.1 |
-| The guest-agent wire | `machine-proto` | the guest agents under `guest/` | a runtime binding, a front door's channels | boundary | machine-host §3.2 |
+| The guest-agent wire | `machine-proto` | the guest agent under `guest/` | a runtime binding, a front door's channels, the agent sandbox's microVM tier | boundary | machine-host §3.2 |
 | The mount | `machine-host` | the container mechanism, which shares the directory, and the microVM mechanism, which copies it | a runtime binding, the agent's `Native` tier | boundary | machine-host §3.3 |
 | `MachineRuntimeProvider`, `MachineRuntime` | `machine-core` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
 | `Model` | `agent-core` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |

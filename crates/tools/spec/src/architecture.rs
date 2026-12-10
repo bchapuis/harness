@@ -254,11 +254,6 @@ pub const NOT_SEAMS: &[(&str, &str, &str)] = &[
         "the object-safe twin of `EntityJournal`, which carries the contract",
     ),
     (
-        "machine-proto",
-        "Guest",
-        "the three requests a sandbox guest agent answers, the callback half of `sandbox::serve`",
-    ),
-    (
         "machine-host",
         "Duplex",
         "names the byte stream a guest channel is, an alias over tokio's traits",

@@ -82,13 +82,11 @@ mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts "$ROOT/dev/pts"
 ln -sf pts/ptmx "$ROOT/dev/ptmx"
 mount -t proc proc "$ROOT/proc"
 mount -t sysfs -o ro sysfs "$ROOT/sys" 2>/dev/null || true
-# /workspace is the host's directory, shared (machine-host §3.3). Under
-# Firecracker the rootfs's own fstab mounts a volatile filesystem there, which
-# the host copies in and out. Run by hand with no directory, this does the same.
+# /workspace is the host's directory, shared (machine-host §3.3). Run by hand
+# with no directory, the image's own empty one serves, as it does under
+# Firecracker, where the host copies the workspace in and out.
 if test -d "$WORKSPACE"; then
   mount --bind "$WORKSPACE" "$ROOT/workspace"
-else
-  mount -t tmpfs -o size=128m,mode=0777 tmpfs "$ROOT/workspace"
 fi
 # The agent binds the socket inside the chroot; the host dials it from outside.
 mkdir -p "$SOCK_DIR" "$ROOT$SOCK_DIR"

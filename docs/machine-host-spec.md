@@ -94,7 +94,7 @@ A header's payload is the kind's JSON encoding: the JSON string of its name for 
 
 A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. The host drops every other entry, and the set-user-id, set-group-id, and sticky bits.
 
-`Pty`, `Exec`, and `Sftp` channels serve the front door. `WsPush` and `WsPull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data).
+`Pty`, `Exec`, and `Sftp` channels start a process for the host: a front door's session, or a command a consumer runs to its end. `WsPush` and `WsPull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data). That status is the agent's refusal, and the guest is as it was. A channel that ends without a status says the agent is gone.
 
 | Tag | Frame | Body |
 |---|---|---|
@@ -110,7 +110,7 @@ A receiver MUST skip a frame whose tag is not in this table, or whose body is sh
 The machine image's side:
 
 - It MUST serve the protocol on `AGENT_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
-- It MUST keep the workspace out of the image: `/workspace` is a mount point, where the image mounts a volatile filesystem of its own unless the mechanism shares a directory there (§3.3).
+- It MUST keep the workspace out of the image: `/workspace` ships as an empty directory, which a copied mount fills and a shared mount covers (§3.3).
 - A process a `Pty`, `Exec`, or `Sftp` channel starts MUST start in `/workspace`, and its environment MUST name `/workspace` as its home directory unless the channel's `env` names another.
 
 The host's side, treating the agent as untrusted (§6):

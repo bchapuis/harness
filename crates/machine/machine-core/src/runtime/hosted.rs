@@ -502,9 +502,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_pull_carries_the_agents_stderr_and_touches_nothing() {
-        let reply = || vec![Frame::Stderr(b"tmpfs full".to_vec()), Frame::ExitStatus(1)];
+        let reply = || vec![Frame::Stderr(b"disk full".to_vec()), Frame::ExitStatus(1)];
         let (pulled, kept) = pull(Some(reply)).await;
-        assert!(pulled.expect_err("refused").0.contains("tmpfs full"));
+        assert!(pulled.expect_err("refused").0.contains("disk full"));
         assert!(kept);
     }
 

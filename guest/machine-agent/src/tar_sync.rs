@@ -9,8 +9,8 @@ use std::path::Path;
 
 use machine_proto::MAX_TAR;
 
-/// Replace the workspace's children with `tar`; the directory itself is a
-/// mount and stays. No path is filtered: only the host reaches the agent, and
+/// Replace the workspace's children with `tar`; the directory itself stays,
+/// since a host may have bound its own over it. No path is filtered: only the host reaches the agent, and
 /// its codec emits no absolute or `..` entry.
 pub fn unpack(workspace: &Path, tar: &[u8]) -> io::Result<()> {
     for entry in std::fs::read_dir(workspace)? {

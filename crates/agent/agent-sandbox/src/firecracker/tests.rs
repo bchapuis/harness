@@ -1,6 +1,6 @@
-//! The bracket against a fake guest, with no KVM: a thread serves the sandbox
-//! protocol over a Unix socket as `guest/fc-agent` does, muxer handshake
-//! included, and runs `/bin/sh` in a directory of its own. The VM's lifecycle
+//! The bracket against a fake guest, with no KVM: a thread serves the machine
+//! protocol over a Unix socket as `guest/machine-agent` does, muxer handshake
+//! included, and runs commands in a directory of its own. The VM's lifecycle
 //! is in `tests/firecracker.rs`.
 
 use std::io::Write;
@@ -8,6 +8,8 @@ use std::os::unix::net::UnixStream;
 
 use agent_core::Sandbox;
 use agent_core::Tier;
+use machine_proto::ChannelKind;
+use machine_proto::Frame;
 
 use super::*;
 
@@ -41,63 +43,67 @@ impl FakeGuest {
     }
 }
 
-/// Answer the muxer's handshake, then serve the connection as a guest does.
+/// A file the guest's workspace may hold: while it does, the agent refuses a
+/// pull, as the real one refuses a workspace over the cap.
+const REFUSE: &str = "refuse-the-pull";
+
+/// Answer the muxer's handshake, then serve one channel as the agent does.
 fn serve(mut stream: UnixStream, workspace: &Path) -> std::io::Result<()> {
-    machine_proto::answer_dial(&mut stream, sandbox::PORT)?;
-    let raw = stream.try_clone()?;
-    sandbox::serve(stream, &mut FakeAgent { workspace, raw })
-}
-
-/// What `guest/fc-agent` does, in a directory, with two commands of its own
-/// for what no command can make a guest do.
-struct FakeAgent<'a> {
-    workspace: &'a Path,
-    /// The connection, for writing what the protocol never would.
-    raw: UnixStream,
-}
-
-impl sandbox::Guest for FakeAgent<'_> {
-    fn push(&mut self, tar: &[u8]) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(self.workspace)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
-            } else {
-                std::fs::remove_file(entry.path())?;
-            }
+    machine_proto::answer_dial(&mut stream, AGENT_PORT)?;
+    let done = match machine_proto::accept(&mut stream)? {
+        ChannelKind::WsPush => {
+            let tar = machine_proto::recv_tar(&mut stream)?;
+            unpack(workspace, &tar)
         }
-        tar::Archive::new(tar).unpack(self.workspace)
+        ChannelKind::WsPull if workspace.join(REFUSE).exists() => {
+            Err(std::io::Error::other("refused for the test"))
+        }
+        ChannelKind::WsPull => {
+            let mut builder = tar::Builder::new(Vec::new());
+            // As the real agent does: following a symlink would copy its
+            // target into the stream.
+            builder.follow_symlinks(false);
+            builder.append_dir_all("", workspace)?;
+            machine_proto::send_tar(&mut stream, &builder.into_inner()?)
+        }
+        ChannelKind::Exec { argv, .. } => return exec(stream, workspace, &argv),
+        other => panic!("the bracket opened {other:?}"),
+    };
+    if let Err(e) = &done {
+        machine_proto::send(&mut stream, &Frame::Stderr(e.to_string().into_bytes()))?;
     }
+    machine_proto::send(&mut stream, &Frame::ExitStatus(i32::from(done.is_err())))
+}
 
-    fn exec(&mut self, command: &str) -> std::io::Result<sandbox::ExecOutcome> {
-        let command = match command {
-            "@error" => return Err(std::io::Error::other("refused for the test")),
-            // A frame prefix that lies about its size, ahead of the reply.
-            "@hugeframe" => {
-                self.raw.write_all(&u32::MAX.to_le_bytes())?;
-                "true"
-            }
-            command => command,
-        };
-        let output = std::process::Command::new("/bin/sh")
-            .args(["-c", command])
-            .current_dir(self.workspace)
-            .output()?;
-        Ok(sandbox::ExecOutcome {
-            exit_code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+fn unpack(workspace: &Path, tar: &[u8]) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(workspace)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
     }
+    tar::Archive::new(tar).unpack(workspace)
+}
 
-    fn pull(&mut self) -> std::io::Result<Vec<u8>> {
-        let mut builder = tar::Builder::new(Vec::new());
-        // As the real agent does: following a symlink would copy its target
-        // into the stream.
-        builder.follow_symlinks(false);
-        builder.append_dir_all("", self.workspace)?;
-        builder.into_inner()
+/// Run `argv` in the workspace and report it as frames. One command is the
+/// fake's own, for what no command can make a guest do.
+fn exec(mut stream: UnixStream, workspace: &Path, argv: &[String]) -> std::io::Result<()> {
+    if argv.last().is_some_and(|command| command == "@hugeframe") {
+        // A frame prefix that lies about its size.
+        return stream.write_all(&u32::MAX.to_le_bytes());
     }
+    let output = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(workspace)
+        .output()?;
+    for chunk in output.stdout.chunks(32 * 1024) {
+        machine_proto::send(&mut stream, &Frame::Data(chunk.to_vec()))?;
+    }
+    machine_proto::send(&mut stream, &Frame::Stderr(output.stderr))?;
+    let status = output.status.code().unwrap_or(255);
+    machine_proto::send(&mut stream, &Frame::ExitStatus(status))
 }
 
 /// A host workspace, and one bracket on it against `guest`.
@@ -246,11 +252,17 @@ async fn suid_bits_do_not_survive_the_pull() {
 async fn only_a_transport_failure_is_loss() {
     let guest = FakeGuest::spawn();
     let host = Host::new();
-    let refused = host.run(&guest, "@error").await;
+    host.dir.write("kept.txt", "kept").expect("seed");
+    // The agent answers that it cannot pull: the guest is still there, and
+    // the workspace is as the push left it.
+    let refused = host
+        .run(&guest, &format!("touch {REFUSE}; rm kept.txt"))
+        .await;
     assert!(
         matches!(&refused, Err(CallError::Refused(e)) if e.contains("refused")),
         "{refused:?}"
     );
+    assert_eq!(host.dir.read_to_string("kept.txt").expect("kept"), "kept");
     // Refused by the cap, before anything is allocated.
     let huge = host.run(&guest, "@hugeframe").await;
     assert!(
@@ -262,16 +274,26 @@ async fn only_a_transport_failure_is_loss() {
     assert!(matches!(dead, Err(CallError::Transport(_))), "{dead:?}");
 }
 
+/// A command that cannot start, or that a signal ends, is an outcome with the
+/// agent's status for it, never an error.
+#[tokio::test]
+async fn a_command_a_signal_ends_is_an_outcome() {
+    let guest = FakeGuest::spawn();
+    let host = Host::new();
+    let killed = host.run(&guest, "kill -9 $$").await.expect("bracket");
+    assert_eq!(killed["exit_code"], 255, "{killed}");
+}
+
 #[test]
-fn the_boot_document_names_the_agent_the_rootfs_and_no_network() {
+fn the_boot_document_names_the_rootfs_and_no_network() {
     let config = FirecrackerConfig::new("/usr/bin/firecracker", "/k/vmlinux");
     let document =
         microvm::config_json(&config.vm(Path::new("/ctl/rootfs.ext4")), Path::new("/ctl"));
     assert_eq!(document["boot-source"]["kernel_image_path"], "/k/vmlinux");
     assert_eq!(document["boot-source"]["boot_args"], BOOT_ARGS);
     assert!(
-        BOOT_ARGS.contains("init=/sbin/fc-agent"),
-        "the agent is PID 1"
+        !BOOT_ARGS.contains("init="),
+        "the image's own init starts the agent"
     );
     assert_eq!(document["drives"][0]["path_on_host"], "/ctl/rootfs.ext4");
     assert_eq!(document["drives"][0]["is_root_device"], true);

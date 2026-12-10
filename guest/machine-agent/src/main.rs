@@ -1,9 +1,11 @@
 //! The machine's guest agent (machine-host spec §3.2): serves each connection as
 //! one channel of the [`machine_proto`] wire protocol, on its own thread.
 //!
-//! It ships in the machine's own rootfs and that rootfs's init starts it. It
-//! listens on vsock port 62, which only the host can reach, so it
-//! authenticates nothing. `--uds <path>` listens on a Unix socket instead and
+//! It is the one agent of every guest: a persistent machine's, and the
+//! microVM an agent session's sandbox runs commands in. It ships in the
+//! image's own rootfs and that rootfs's init starts it. It listens on vsock
+//! port 62, which only the host can reach, so it authenticates nothing.
+//! `--uds <path>` listens on a Unix socket instead and
 //! answers the handshake Firecracker performs host-side
 //! (`machine_proto::answer_dial`): the container mechanism and the tests
 //! reach it that way.
@@ -513,6 +515,53 @@ mod tests {
         let mut stream = open(&ChannelKind::WsPull);
         assert_eq!(machine_proto::recv_tar(&mut stream).expect("recv tar"), tar);
         assert_eq!(finish(&mut stream).0, 0);
+    }
+
+    // A host enforces a timeout by dropping its end, so a command that runs
+    // on must hold up only its own channel.
+    #[test]
+    fn a_slow_exec_delays_no_other_channel() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let open = agent(workspace.path());
+        let sh = |command: &str| ChannelKind::Exec {
+            argv: vec!["/bin/sh".into(), "-c".into(), command.into()],
+            env: Vec::new(),
+        };
+        let _slow = open(&sh("sleep 5"));
+        let started = std::time::Instant::now();
+        let (code, stdout, _) = finish(&mut open(&sh("echo alive")));
+        assert_eq!(code, 0);
+        assert_eq!(stdout, b"alive\n");
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    // Following the symlink would copy its target into the stream, and
+    // opening a fifo with no writer blocks forever.
+    #[test]
+    fn a_pull_archives_a_symlink_and_skips_a_fifo() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("beside.txt"), b"ok").expect("file");
+        std::os::unix::fs::symlink("/etc/hosts", workspace.path().join("leak")).expect("symlink");
+        let fifo = workspace.path().join("wedge");
+        let fifo = std::ffi::CString::new(fifo.to_str().expect("utf8 path")).expect("path");
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0, "mkfifo");
+
+        let mut stream = agent(workspace.path())(&ChannelKind::WsPull);
+        let tar = machine_proto::recv_tar(&mut stream).expect("recv tar");
+        assert_eq!(finish(&mut stream).0, 0);
+        let mut archive = tar::Archive::new(&tar[..]);
+        let entries = archive.entries().expect("entries").map(|entry| {
+            let entry = entry.expect("entry");
+            let path = entry.path().expect("path").display().to_string();
+            (path, entry.header().entry_type())
+        });
+        assert_eq!(
+            entries.collect::<Vec<_>>(),
+            [
+                ("beside.txt".to_string(), tar::EntryType::Regular),
+                ("leak".to_string(), tar::EntryType::Symlink),
+            ]
+        );
     }
 
     #[test]
