@@ -1,6 +1,6 @@
 # Standalone deployment: a three-node agent runtime
 
-Install `agent-standalone`, run a three-node cluster (one OS process and data directory per node, sessions backed by the Anthropic API), and walk the failure drill: kill a node, watch its sessions resume on a survivor. It starts on one host; two flags span machines ("Across machines"). [architecture](architecture.md) §4 draws the topology.
+Install `agent-node`, run a three-node cluster (one OS process and data directory per node, sessions backed by the Anthropic API), and walk the failure drill: kill a node, watch its sessions resume on a survivor. It starts on one host; two flags span machines ("Across machines"). [architecture](architecture.md) §4 draws the topology.
 
 ## What runs
 
@@ -30,10 +30,10 @@ Every `--sandbox` mode carries the typed file tools (`read_file`, `write_file`, 
 ## Install
 
 ```sh
-cargo install --path crates/agent-standalone
+cargo install --path crates/agent-node
 ```
 
-Or run uninstalled with `cargo run -p agent-standalone --` in place of `agent-standalone` below.
+Or run uninstalled with `cargo run -p agent-node --` in place of `agent-node` below.
 
 ## Start the cluster
 
@@ -44,11 +44,11 @@ export ANTHROPIC_API_KEY=sk-ant-…
 docker pull python:3.12-slim   # once; the first shell call would otherwise eat its timeout
 
 # terminal 1
-agent-standalone node --id 1 --data ./agent-data/node1 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
+agent-node node --id 1 --data ./agent-data/node1 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
 # terminal 2
-agent-standalone node --id 2 --data ./agent-data/node2 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
+agent-node node --id 2 --data ./agent-data/node2 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
 # terminal 3
-agent-standalone node --id 3 --data ./agent-data/node3 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
+agent-node node --id 3 --data ./agent-data/node3 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
 ```
 
 On one host the nodes find each other on loopback (the default). `--client 100=127.0.0.1` admits the gateway (node id 100, outside the `1..=3` voter roster) as a non-voting member. The image decides what `shell` finds on its `PATH`. Without docker (or `/dev/kvm` for firecracker), run `--sandbox durable`.
@@ -62,7 +62,7 @@ Two flags span hosts, the same on every node except `--id`:
 
 ```sh
 # on host-a (the others are identical but for --id):
-agent-standalone node --id 1 --data ./agent-data \
+agent-node node --id 1 --data ./agent-data \
   --bind-host 0.0.0.0 \
   --peer 1=host-a --peer 2=host-b --peer 3=host-c \
   --sandbox docker --sandbox-image python:3.12-slim
@@ -128,7 +128,7 @@ LimitNOFILE=131072
 
 ### Timeouts by topology
 
-`EntityConfig::quorum_timeout` and `EntityConfig::recover_timeout` default to 2 s. No flag reaches them: tuning them is an edit to the `EntityConfig` that `agent-standalone` builds. Set them from the p99.9 commit latency you measure, never from a median. Starting points, against the round trips in hardware-envelope §2:
+`EntityConfig::quorum_timeout` and `EntityConfig::recover_timeout` default to 2 s. No flag reaches them: tuning them is an edit to the `EntityConfig` that `agent-node` builds. Set them from the p99.9 commit latency you measure, never from a median. Starting points, against the round trips in hardware-envelope §2:
 
 | topology | round trip | commit p99.9 (expect) | timeouts |
 |---|---|---|---|
@@ -139,7 +139,7 @@ LimitNOFILE=131072
 
 ### Failure domains
 
-`EntityConfig::failure_domains` defaults to every node being its own domain, so nothing stops all *R* replicas of a shard landing in one rack. Map each host to its rack or site from static metadata, identically on every node; this too is an edit to the `EntityConfig` that `agent-standalone` builds:
+`EntityConfig::failure_domains` defaults to every node being its own domain, so nothing stops all *R* replicas of a shard landing in one rack. Map each host to its rack or site from static metadata, identically on every node; this too is an edit to the `EntityConfig` that `agent-node` builds:
 
 ```rust
 let racks: entity::FailureDomains = std::sync::Arc::new(|node: NodeId| match node.uid() {
@@ -155,7 +155,7 @@ let config = EntityConfig {
 
 ## Configuration
 
-`agent-standalone node --help` and `agent-gateway --help` list every flag with its default. Beyond the flags the walkthrough uses:
+`agent-node node --help` and `agent-gateway --help` list every flag with its default. Beyond the flags the walkthrough uses:
 
 - `--model`, `--sandbox`, `--sandbox-image`, and `--fc-rootfs` shape the kind digest every session pins. Every node flag but `--id` and `--data` is deployment configuration (spec §6.2): start all nodes with the same values.
 - `--secret` is the cluster association secret; the gateway's must match the nodes'.

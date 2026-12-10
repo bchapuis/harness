@@ -179,6 +179,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-node"
+version = "0.1.0"
+dependencies = [
+ "actor-cluster",
+ "actor-core",
+ "actor-runtime",
+ "agent",
+ "agent-anthropic",
+ "agent-http",
+ "agent-sandbox",
+ "entity",
+ "tokio",
+]
+
+[[package]]
 name = "agent-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -196,21 +211,6 @@ dependencies = [
  "tokio",
  "wasmtime",
  "wat",
-]
-
-[[package]]
-name = "agent-standalone"
-version = "0.1.0"
-dependencies = [
- "actor-cluster",
- "actor-core",
- "actor-runtime",
- "agent",
- "agent-anthropic",
- "agent-http",
- "agent-sandbox",
- "entity",
- "tokio",
 ]
 
 [[package]]

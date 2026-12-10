@@ -187,7 +187,7 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("agent-anthropic", &["agent"]),
     ("agent-http", &["agent"]),
     ("agent-gateway", &["agent"]),
-    ("agent-standalone", &["agent"]),
+    ("agent-node", &["agent"]),
     ("agent-tui", &["agent"]),
     ("agent-sandbox", &["sandbox", "agent"]),
     ("machine-entity", &["machine"]),

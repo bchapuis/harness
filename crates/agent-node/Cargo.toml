@@ -1,5 +1,5 @@
 [package]
-name = "agent-standalone"
+name = "agent-node"
 description = "One node of an agent cluster: a voter that hosts the agent kinds as entities, over the Anthropic model and a sandbox"
 version.workspace = true
 edition.workspace = true

@@ -15,8 +15,8 @@ if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
 fi
 
 echo "▸ building"
-cargo build -q -p agent-standalone -p agent-gateway
-BIN=target/debug/agent-standalone
+cargo build -q -p agent-node -p agent-gateway
+BIN=target/debug/agent-node
 GATEWAY_BIN=target/debug/agent-gateway
 SECRET=${AGENT_SECRET:-agent-standalone}
 # Outside the voter roster 1..=3; each node admits it with --client.

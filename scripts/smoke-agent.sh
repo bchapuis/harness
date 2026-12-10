@@ -1,12 +1,12 @@
 #!/bin/bash
-# Smoke test: three agent-standalone nodes against a fake Messages API, behind
+# Smoke test: three agent-node nodes against a fake Messages API, behind
 # agent-gateway. One prompt, a records read, then a node kill and a resume of
 # the same turn, all through the gateway. Expects both binaries built.
 set -u
 cd "$(dirname "$0")/.."
 
 DATA=$(mktemp -d)
-BIN=target/debug/agent-standalone
+BIN=target/debug/agent-node
 GATEWAY_BIN=target/debug/agent-gateway
 GATEWAY_ID=100
 PIDS=()

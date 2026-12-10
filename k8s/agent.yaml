@@ -1,4 +1,4 @@
-# Three agent-standalone nodes and two agent-gateway pods, each a StatefulSet.
+# Three agent-node nodes and two agent-gateway pods, each a StatefulSet.
 # The walkthrough, the Secrets this expects, and the failure drill are in
 # k8s/README.md; k8s/deploy.sh does all of it.
 ---
@@ -41,7 +41,7 @@ spec:
       terminationGracePeriodSeconds: 10
       containers:
         - name: node
-          image: agent-standalone:latest
+          image: agent-node:latest
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -55,7 +55,7 @@ spec:
               done
               echo "[$HOSTNAME] peers resolved; starting node"
               # --client admits the two gateway pods as non-voting members.
-              exec agent-standalone node \
+              exec agent-node node \
                 --id "$ID" \
                 --nodes 3 \
                 --data /data \
@@ -149,7 +149,7 @@ spec:
       terminationGracePeriodSeconds: 10
       containers:
         - name: gateway
-          image: agent-standalone:latest
+          image: agent-node:latest
           imagePullPolicy: IfNotPresent
           # The image ships both binaries; its entrypoint is the node's.
           command: ["/bin/sh", "-c"]

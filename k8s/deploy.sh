@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # build context is the whole workspace
 
-IMAGE=${AGENT_IMAGE:-agent-standalone:latest}
+IMAGE=${AGENT_IMAGE:-agent-node:latest}
 
 if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
   echo "Set ANTHROPIC_API_KEY first:  export ANTHROPIC_API_KEY=sk-ant-…" >&2

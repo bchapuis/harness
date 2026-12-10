@@ -47,7 +47,7 @@ Every spec has the same skeleton, in this order: **Scope** (what the component i
 
 ## Guides
 
-- [standalone-deployment](standalone-deployment.md): install `agent-standalone`, run a three-node cluster behind the gateway, and walk the failure drill. Each binary's `--help` is its flag reference.
+- [standalone-deployment](standalone-deployment.md): install `agent-node`, run a three-node cluster behind the gateway, and walk the failure drill. Each binary's `--help` is its flag reference.
 - [k8s/README](../k8s/README.md): the same cluster as a Kubernetes StatefulSet.
 - [deploy/systemd/README](../deploy/systemd/README.md): the same cluster on bare metal.
 - [`crates/agent-tui`](../crates/agent-tui/README.md): the terminal client of the edge. It holds no durable state and has no spec; the edge spec binds it.

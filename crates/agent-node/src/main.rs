@@ -1,4 +1,4 @@
-//! `agent-standalone`: one node of an agent cluster.
+//! `agent-node`: one node of an agent cluster.
 //!
 //! `node` joins the cluster transport as a voter, hosts every agent kind as
 //! entities under `--data`, and serves until SIGTERM or SIGINT. Its model is
@@ -46,7 +46,7 @@ use entity::cluster::EntityNode;
 
 const USAGE: &str = "\
 usage:
-  agent-standalone node --id <n> [options]   run one cluster node
+  agent-node node --id <n> [options]   run one cluster node
 
 node options (defaults in parentheses; every node must agree on all of them):
   --id <n>             this node's id, 1..=--nodes        (required)
@@ -102,6 +102,8 @@ async fn node(args: &[String]) -> Result<(), String> {
     let mut clients = BTreeMap::new();
     let mut port_base = 7401u16;
     let mut model_id = "claude-sonnet-4-6".to_string();
+    // A fixed wire default, older than the node crate's rename: nodes and
+    // gateways that rely on it must keep agreeing.
     let mut secret = "agent-standalone".to_string();
     let mut api_url = "https://api.anthropic.com".to_string();
     let mut sandbox = None;

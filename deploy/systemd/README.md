@@ -1,4 +1,4 @@
-# agent-standalone on bare metal (systemd)
+# agent-node on bare metal (systemd)
 
 Three nodes as `agent-node.service`, fronted by one or more `agent-gateway.service`: the topology of [architecture](../../docs/architecture.md) §4 and of [`k8s/`](../../k8s/). The sizing, timeout, and failure-domain guidance is in [`docs/standalone-deployment.md`](../../docs/standalone-deployment.md).
 
@@ -7,7 +7,7 @@ Three nodes as `agent-node.service`, fronted by one or more `agent-gateway.servi
 One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes share nothing on disk: each holds its own replica, and the journal replicates over the transport (storage §5.1).
 
 ```
-/usr/local/bin/agent-standalone      the node binary
+/usr/local/bin/agent-node            the node binary
 /usr/local/bin/agent-gateway         the gateway binary
 /etc/agent/node.env                  0640 root:agent   a node's config + secrets
 /etc/agent/gateway.env               0640 root:agent   a gateway's config + secret
@@ -41,7 +41,7 @@ useradd --system --home-dir /var/lib/agent --shell /usr/sbin/nologin agent
 install -d -m 0750 -o agent -g agent /var/lib/agent /var/lib/agent/node
 install -d -m 0750 -o root    -g agent /etc/agent
 
-install -m 0755 target/release/agent-standalone /usr/local/bin/
+install -m 0755 target/release/agent-node /usr/local/bin/
 install -m 0644 deploy/systemd/agent-node.service /etc/systemd/system/
 install -m 0640 -o root -g agent deploy/systemd/node.env.example /etc/agent/node.env
 # edit /etc/agent/node.env: AGENT_NODE_ID differs per machine; everything

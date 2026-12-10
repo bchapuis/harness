@@ -56,7 +56,7 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   whose only state is a fenced, append-only journal. Model and sandbox are the
   two injected seams (`crates/agent-anthropic` is the Anthropic model); the
   journal is the entity's.
-- A **standalone deployment** (`crates/agent-standalone`): the binary the demo
+- A **standalone deployment** (`crates/agent-node`): the binary the demo
   runs. A file-backed, replicated journal fenced by a per-shard term written
   beside it (`fences/<shard>`), tokio/rustls HTTP to the Messages API, and
   per-session workspaces behind an explicit `--sandbox` choice: a `docker`

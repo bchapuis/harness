@@ -22,7 +22,7 @@ Six layers, each built only on the ones above it in this table.
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-entity`, `machine-host`, `machine-proto`, `machine-frontdoor` | [machine](machine-spec.md) |
 | Edge and deployment | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
-| | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-standalone`, `agent-gateway`, `machine-standalone`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
+| | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-standalone`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 
 The `spec` crate is tooling: it holds these documents to the tree. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
 
@@ -50,7 +50,7 @@ Every crate depends only on crates listed above it, and a row lists its dependen
 | `machine-entity` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` |
 | `machine-frontdoor` | `entity`, `machine-proto`, `machine-host` |
 | `agent-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent` |
-| `agent-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
+| `agent-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `agent-http`, `agent`, `agent-anthropic`, `agent-sandbox` |
 | `agent-tui` | `agent-http`, `agent-gateway` |
 | `machine-standalone` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-entity`, `machine-frontdoor` |
 | `spec` | |
@@ -97,7 +97,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
 | `Engine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |
 | `Model` | `agent` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |
-| `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-standalone` | `AnthropicModel` | plug point | agent §3.2 |
+| `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent` | `TieredSandboxes` in `agent-sandbox` | the run loop | plug point | agent §3.3, sandbox §3.1 |
 | `SessionRef` | `agent` | `agent` | the gateway, parent sessions | boundary | agent §3.4 |
 | `MachineRuntimeProvider`, `MachineRuntime` | `machine-entity` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
@@ -113,14 +113,14 @@ A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and
 
 ### 4.1 The agent cluster
 
-Three or more `agent-standalone` nodes form the cluster. Each is a voting member that hosts agent sessions as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each session's tools in a sandbox local to the node hosting the session. One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses session entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
+Three or more `agent-node` nodes form the cluster. Each is a voting member that hosts agent sessions as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each session's tools in a sandbox local to the node hosting the session. One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses session entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
 ```text
  clients ── HTTP/SSE ──▶ agent-gateway ──┐ (cluster client: no votes, no entities)
                                          ▼
           ┌──────────── actor transport (TCP, optional mutual TLS) ────────────┐
           ▼                         ▼                         ▼
-   agent-standalone          agent-standalone          agent-standalone
+   agent-node                agent-node                agent-node
    sessions, store,          sessions, store,          sessions, store,
    sandboxes                 sandboxes                 sandboxes
           │ HTTPS                   │                         │

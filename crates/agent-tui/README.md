@@ -6,7 +6,7 @@ It speaks the gateway's HTTP and Server-Sent Events surface ([edge spec](../../d
 
 ## Run
 
-Start a cluster and a gateway first. From the repository root, `./demo-agent.sh` boots three `agent-standalone` nodes and a gateway on `127.0.0.1:8080`; it needs `ANTHROPIC_API_KEY` and Docker. Then:
+Start a cluster and a gateway first. From the repository root, `./demo-agent.sh` boots three `agent-node` nodes and a gateway on `127.0.0.1:8080`; it needs `ANTHROPIC_API_KEY` and Docker. Then:
 
 ```sh
 cargo run -p agent-tui -- demo

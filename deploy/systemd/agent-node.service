@@ -1,9 +1,9 @@
-# One agent-standalone node. Its identity, roster, and secrets come from
+# One agent-node node. Its identity, roster, and secrets come from
 # /etc/agent/node.env (node.env.example), so the same unit ships to every
 # machine. Install, layout, and restart procedure: deploy/systemd/README.md.
 
 [Unit]
-Description=agent-standalone node
+Description=agent-node node
 Documentation=file:///usr/share/doc/agent/standalone-deployment.md
 # A node started on an empty directory, because its disk was not mounted yet,
 # looks to the cluster like a node that lost its state.
@@ -18,7 +18,7 @@ Group=agent
 EnvironmentFile=/etc/agent/node.env
 # The secret is an argument, so `ps` shows it to local users: the machine is
 # assumed trusted, as it also holds the API key and every tenant's data.
-ExecStart=/usr/local/bin/agent-standalone node \
+ExecStart=/usr/local/bin/agent-node node \
     --id ${AGENT_NODE_ID} \
     --nodes ${AGENT_NODES} \
     --data /var/lib/agent/node \

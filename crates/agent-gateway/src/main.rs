@@ -43,7 +43,7 @@ options (defaults in parentheses):
   --port-base <p>       node/client i's transport port = p+i-1     (7401)
   --kind <name>         a kind the nodes host; repeat per kind. MUST match the
                         nodes' deployment: an unknown name fails discovery.
-                        (assistant worker, the kinds agent-standalone hosts)
+                        (assistant worker, the kinds agent-node hosts)
   --auth-tokens <path>  tenants file (`<principal> <token>` per line). Without it
                         the gateway runs INSECURE: the bearer token IS the tenant.
                         Reloaded on SIGHUP (rotate tokens without a restart).
@@ -68,6 +68,8 @@ async fn main() {
 
 async fn run(args: &[String]) -> Result<(), String> {
     let mut bind = "127.0.0.1:8080".to_string();
+    // A fixed wire default, older than the node crate's rename: nodes and
+    // gateways that rely on it must keep agreeing.
     let mut secret = "agent-standalone".to_string();
     let mut node_id: u64 = 100;
     let mut nodes: u64 = 3;
@@ -113,7 +115,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     if kinds.is_empty() {
-        // The default: the kinds `agent-standalone` hosts.
+        // The default: the kinds `agent-node` hosts.
         kinds = vec![KindId::new("assistant"), KindId::new("worker")];
     }
 

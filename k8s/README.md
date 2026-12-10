@@ -1,6 +1,6 @@
-# agent-standalone on Kubernetes
+# agent-node on Kubernetes
 
-A three-node `agent-standalone` cluster as a StatefulSet, fronted by an `agent-gateway` StatefulSet that joins the same cluster as a non-voting client: the topology of [architecture](../docs/architecture.md) §4. Each pod has its own data volume and stable DNS name, and the nodes share nothing on disk.
+A three-node `agent-node` cluster as a StatefulSet, fronted by an `agent-gateway` StatefulSet that joins the same cluster as a non-voting client: the topology of [architecture](../docs/architecture.md) §4. Each pod has its own data volume and stable DNS name, and the nodes share nothing on disk.
 
 The gateway is a StatefulSet, not a Deployment, because a cluster client needs a stable transport identity: gateway pod *N* takes the non-voting node id `100+N` at the DNS name `agent-gw-N.agent-gw`, which the nodes admit with `--client <id>=<host>`.
 
@@ -22,9 +22,9 @@ The numbered steps are the manual path the script automates.
 From the repository root:
 
 ```sh
-docker build -t agent-standalone:latest .
-kind load docker-image agent-standalone:latest       # kind
-minikube image load agent-standalone:latest          # minikube
+docker build -t agent-node:latest .
+kind load docker-image agent-node:latest             # kind
+minikube image load agent-node:latest                # minikube
 ```
 
 For a remote cluster, push to a registry and set `image:` in `agent.yaml`.
