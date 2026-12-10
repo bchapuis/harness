@@ -4,6 +4,10 @@
 //! Machine family only through the machine host spec. A gateway's spec then
 //! cites only its own product and what lies below it.
 //!
+//! One exemption: the compatibility spec sits beside the ladder. Any spec may
+//! cite it, and it may cite any spec, since its registry names formats that
+//! specs of every step own and cites each owner.
+//!
 //! A failure names the citation, with the citing spec's file and line and
 //! both steps. Fix the documents, smallest first: a remark that only orients
 //! the reader becomes a link with no section mark; a definition a lower spec
@@ -19,15 +23,15 @@ use spec::direction::upward;
 /// Citations that point up and stay, as `(citing spec, cited spec, section,
 /// reason)`. Every citation of that section by that spec is allowed.
 const ALLOWED: &[(&str, &str, &str, &str)] = &[
-    ("machine", "agent", "1", UNFIXED),
-    ("machine", "sandbox", "1.1", UNFIXED),
-    ("machine", "sandbox", "5.1", UNFIXED),
-    ("machine", "sandbox", "6", UNFIXED),
-    ("machine", "agent-gateway", "4", UNFIXED),
+    (
+        "machine",
+        "sandbox",
+        "5.1",
+        "the persistent machine's workspace file commands are held to the confinement by \
+         capability handle that the sandbox defines for its workspace tools; the definition \
+         binds a sandbox provider, and no spec below both products could hold it unreworded",
+    ),
 ];
-
-/// The reason of a citation the rule found when it landed, until it is fixed.
-const UNFIXED: &str = "found when the rule landed, and not yet fixed";
 
 #[test]
 fn every_citation_between_specs_points_down() {

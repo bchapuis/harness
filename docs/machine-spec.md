@@ -10,11 +10,11 @@ A persistent machine is a name-addressed machine, a lightweight VM that a person
 
 ### 1.1 Non-goals
 
-- **An agent:** a persistent machine has no run loop or autonomy and does nothing until a person attaches (agent §1).
+- **An agent:** a persistent machine has no run loop or autonomy and does nothing until a person attaches (the [agent spec](agent-spec.md)).
 - **Per-keystroke durability:** the disk is durable to the last capture, crash-consistent like a VM after power loss (§6).
 - **Live process migration:** a migration or crash reboots the machine on the last captured image (§7).
 - **New consensus or isolation:** durability and the fence are the entity layer's, confinement the mechanism's (machine-host §2).
-- **Network for the agent sandbox:** the persistent machine's network seam is outside the sandbox's tier model (sandbox §1.1) and grants it nothing.
+- **Network for the agent sandbox:** the persistent machine's network seam is outside the sandbox's tier model (the [sandbox spec](sandbox-spec.md)) and grants it nothing.
 
 ### 1.2 Conformance
 
@@ -167,7 +167,7 @@ A persistent machine's disk is durable to its last committed capture. The guest'
 - **Crash and failover:** the new leader boots the last captured image on the next attach (storage §5, E14); later writes are lost and the connection dropped, and the disk never forks or corrupts (storage §10, E11).
 - **Planned migration:** a cooperative handoff (storage §5.2) is a forced step-down, which stages nothing (facets §3.2): lossless for a persistent machine already captured, M3's window for an attached persistent machine with uncaptured writes.
 - **Routing:** the door of the persistent machine's current leader serves a connection (§5.1). A leadership change severs the connection and never moves it; the client reconnects to the new leader's door.
-- **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (sandbox §6).
+- **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (the [sandbox spec](sandbox-spec.md)).
 
 ## 8. Registries
 
@@ -198,6 +198,6 @@ M1–M3 cover the workspace: its delta commits in the disk's captures (§6).
 ## 10. Security considerations
 
 - **Untrusted guests:** the image and guest agent are the owner's code, and a compromise persists in the image across hibernation and failover; the host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
-- **Front doors** are cluster members inside the cluster's trust boundary, as the HTTP edge is (agent-gateway §4): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
+- **Front doors** are cluster members inside the cluster's trust boundary, as the HTTP edge is ([agent gateway](agent-gateway-spec.md)): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
 - **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a persistent machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (cluster §3.6) bound who that is.
 - **The host-key seed at rest** sits in the clear in the persistent machine's journal and snapshots on every replica of its shard, as confidential as the cluster's storage.
