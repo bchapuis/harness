@@ -62,7 +62,8 @@ Every spec has the same skeleton, in this order: **Scope** (what the component i
 - **catalogues**: each spec's invariant table names the same invariants, defined in the same sections, as the Rust copy in its crate;
 - **ranges**: a cited extent such as `E1–E21` stays inside the catalogue it names, and some range reaches each catalogue's last invariant;
 - **identifiers**: every backticked name shaped like one the tree would own, and every name a Rust fence uses without declaring, exists under `crates/`;
-- **architecture**: the dependency table in [architecture](architecture.md) §2 equals the manifests and points only up the table, and every public trait's rustdoc cites the section that states its contract or is listed as not a seam.
+- **architecture**: the dependency table in [architecture](architecture.md) §2 equals the manifests and points only up the table, and every public trait's rustdoc cites the section that states its contract or is listed as not a seam;
+- **figures**: `agent.svg` and `machine.svg` in this directory are what the tables of [architecture](architecture.md) draw. A change to a table regenerates them in the same commit, with `FIGURES=overwrite cargo test -p spec --test figures`.
 
 [`.vale.ini`](../.vale.ini) is the prose gate: `vale .` from the root checks every Markdown file and every Rust comment (`vale sync` once fetches the grammar that finds the comments). Its two styles are this tree's own, one for every document and comment and one for the specs; an error fails CI, and a warning is advice.
 

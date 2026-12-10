@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="726" viewBox="0 0 1040 726" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#eeeef6"/></pattern><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs><rect width="1040" height="726" fill="#fbfbfb"/><rect width="1040" height="726" fill="url(#grid)"/>
+<text x="40.0" y="44.0" font-size="10" fill="#4a43e0" text-anchor="start">FIG_002</text>
+<text x="1000.0" y="44.0" font-size="10" fill="#4a43e0" text-anchor="end">[ MACHINE ]</text>
+<line x1="100.0" y1="74.0" x2="100.0" y2="558.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<line x1="660.0" y1="74.0" x2="660.0" y2="558.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<path d="M374.0 454.0l6 6l6 -6" fill="none" stroke="#4a43e0"/>
+<path d="M374.0 360.0l6 6l6 -6" fill="none" stroke="#4a43e0"/>
+<path d="M374.0 266.0l6 6l6 -6" fill="none" stroke="#4a43e0"/>
+<path d="M374.0 172.0l6 6l6 -6" fill="none" stroke="#4a43e0"/>
+<rect x="60.0" y="472.0" width="640.0" height="64.0" fill="url(#hatch)" stroke="#4a43e0"/>
+<rect x="70.0" y="482.0" width="620.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="380.0" y="509.0" font-size="14" fill="#4a43e0" text-anchor="middle">WAL</text>
+<line x1="708.0" y1="488.0" x2="740.0" y2="488.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<circle cx="700.0" cy="488.0" r="2.5" fill="#4a43e0"/>
+<text x="748.0" y="492.0" font-size="12" fill="#4a43e0" text-anchor="start">01&#160;&#160;WAL</text>
+<rect x="60.0" y="378.0" width="640.0" height="64.0" fill="url(#hatch)" stroke="#4a43e0"/>
+<rect x="70.0" y="388.0" width="305.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="222.5" y="415.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR-CORE</text>
+<rect x="385.0" y="388.0" width="305.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="537.5" y="415.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR-CLUSTER</text>
+<line x1="708.0" y1="394.0" x2="740.0" y2="394.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<circle cx="700.0" cy="394.0" r="2.5" fill="#4a43e0"/>
+<text x="748.0" y="398.0" font-size="12" fill="#4a43e0" text-anchor="start">02&#160;&#160;ACTOR</text>
+<text x="748.0" y="415.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">ACTOR-SPEC</text>
+<text x="748.0" y="428.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">CLUSTER-SPEC</text>
+<rect x="60.0" y="284.0" width="640.0" height="64.0" fill="url(#hatch)" stroke="#4a43e0"/>
+<rect x="70.0" y="294.0" width="620.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="380.0" y="321.0" font-size="14" fill="#4a43e0" text-anchor="middle">ENTITY</text>
+<line x1="708.0" y1="300.0" x2="740.0" y2="300.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<circle cx="700.0" cy="300.0" r="2.5" fill="#4a43e0"/>
+<text x="748.0" y="304.0" font-size="12" fill="#4a43e0" text-anchor="start">03&#160;&#160;ENTITY</text>
+<text x="748.0" y="321.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">ENTITY-SPEC</text>
+<rect x="60.0" y="190.0" width="640.0" height="64.0" fill="url(#hatch)" stroke="#4a43e0"/>
+<rect x="70.0" y="200.0" width="620.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="380.0" y="227.0" font-size="14" fill="#4a43e0" text-anchor="middle">MACHINE-CORE</text>
+<line x1="708.0" y1="206.0" x2="740.0" y2="206.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<circle cx="700.0" cy="206.0" r="2.5" fill="#4a43e0"/>
+<text x="748.0" y="210.0" font-size="12" fill="#4a43e0" text-anchor="start">04&#160;&#160;MACHINE</text>
+<text x="748.0" y="227.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">MACHINE-SPEC</text>
+<rect x="60.0" y="96.0" width="640.0" height="64.0" fill="url(#hatch)" stroke="#4a43e0"/>
+<rect x="70.0" y="106.0" width="620.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="380.0" y="133.0" font-size="14" fill="#4a43e0" text-anchor="middle">MACHINE-GATEWAY</text>
+<line x1="708.0" y1="112.0" x2="740.0" y2="112.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<circle cx="700.0" cy="112.0" r="2.5" fill="#4a43e0"/>
+<text x="748.0" y="116.0" font-size="12" fill="#4a43e0" text-anchor="start">05&#160;&#160;GATEWAY</text>
+<text x="748.0" y="133.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">MACHINE-SPEC</text>
+<rect x="60.0" y="586.0" width="300.0" height="110.0" fill="#fbfbfb" stroke="#4a43e0"/>
+<line x1="60.0" y1="630.0" x2="360.0" y2="630.0" stroke="#4a43e0"/>
+<line x1="60.0" y1="663.0" x2="360.0" y2="663.0" stroke="#4a43e0"/>
+<text x="74.0" y="615.0" font-size="18" fill="#4a43e0" text-anchor="start" letter-spacing="4">MACHINE</text>
+<text x="74.0" y="651.0" font-size="10" fill="#4a43e0" text-anchor="start">5 LAYERS&#160;&#160;·&#160;&#160;6 OF 13 CRATES</text>
+<text x="74.0" y="684.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">DRAWN FROM DOCS/ARCHITECTURE.MD</text>
+<rect x="550.0" y="594.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="606.0" y="608.0" font-size="10" fill="#4a43e0" text-anchor="start">LIBRARY</text>
+</svg>

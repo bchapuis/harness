@@ -1,6 +1,6 @@
 [package]
 name = "spec"
-description = "Test-only gate that reads docs/ mechanically so stale prose fails the build: section citations in the documents and in Rust comments, identifiers the tree no longer declares, invariant catalogues and the ranges that cite them, and the architecture page's tables."
+description = "Test-only gate that reads docs/ mechanically so stale prose fails the build: section citations in the documents and in Rust comments, identifiers the tree no longer declares, invariant catalogues and the ranges that cite them, the architecture page's tables, and the figures drawn from them."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
