@@ -46,6 +46,32 @@ fn every_step_in_the_index_is_a_layer() {
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }
 
+/// The index lists its steps in the order of the architecture page's layer
+/// table, the step beside the ladder first, so the two pages read the same
+/// way down.
+#[test]
+fn the_index_lists_the_steps_in_layer_order() {
+    let layers: Vec<String> = layers().into_iter().map(|(name, _)| name).collect();
+    let rank = |step: &str| match step {
+        BESIDE_THE_LADDER => Some(0),
+        step => layers.iter().position(|layer| layer == step).map(|at| at + 1),
+    };
+    let rows = index();
+    let mut wrong = Vec::new();
+    for pair in rows.windows(2) {
+        if let (Some(before), Some(after)) = (rank(&pair[0].step), rank(&pair[1].step))
+            && after < before
+        {
+            wrong.push(format!(
+                "docs/README.md:{}: the step {:?} is listed after {:?}, and the layer table \
+                 of docs/architecture.md lists it before",
+                pair[1].line, pair[1].step, pair[0].step,
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+}
+
 /// Every registered spec has exactly one row in the index, and every spec
 /// under `docs/` is registered (`tests/citations.rs`).
 #[test]

@@ -1,6 +1,6 @@
-//! A standalone deployment of persistent machines (`docs/machine-spec.md`):
-//! lightweight VMs addressed by name and reached over SSH. `./demo-machine.sh`
-//! drives it.
+//! `machine-node`: one node of a machine cluster. It hosts persistent machines
+//! (`docs/machine-spec.md`): lightweight VMs addressed by name and reached over
+//! SSH. `./demo-machine.sh` drives it.
 //!
 //! `node` is a cluster member that hosts machines and their SSH front doors
 //! ([`node`], [`door`]). The other subcommands are one-shot: each sends one

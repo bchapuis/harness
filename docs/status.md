@@ -71,7 +71,23 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Post-commit staging:** the engine stages its `Settled` events owed after a commit (workflow §9.2), and a consumer stages its own separately, as the agent does (agent §9.4); one staging could serve both.
 - **Not built:** a linear step, sleep, and retry surface over the cycle, so a consumer writes the re-entrant form; any rule for effects aimed at another entity, which are ordinary effects.
 
-## 10. Agent
+## 10. Machine host
+
+- No entry: nothing is recorded against the machine host spec.
+
+## 11. Machine
+
+- **Capture before a planned handoff:** a cooperative handoff captures nothing, so a rolling restart costs an attached machine with uncaptured writes M3's window (machine §7).
+- **Connections across a move:** a leadership change severs established connections (machine §7), and a door bridges only the machines its own node leads, so clients reconnect to another node.
+- **Ending live connections:** no command ends an attached connection; a revocation acts at the next authentication (machine §4).
+- **Host keys at rest:** the host-key seed is journaled and snapshotted in the clear on every replica, so its confidentiality is that of the cluster's storage (machine §10).
+- **IPv6 egress:** a guest gets an IPv4 address only, an allowlist names IPv4 destinations only, and the node drops every IPv6 packet a guest sends, under every policy; a `machine.SetEgress` naming an IPv6 prefix fails to decode (machine §2, §5.2).
+- **Egress on a real machine:** the tests of machine §5.2 (M6) assert the ruleset's text; none boots a machine and sends packets from its guest.
+- **Image cost:** an activation materializes the whole image before its first command, a status query included, and each machine stores its own copy of its base image's blocks on every replica of its shard (§7, §8).
+- **Warm resume:** a hibernated or migrated persistent machine reboots; resuming its guest's processes would need memory snapshots stored as blobs.
+- **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, disk, CPU, or egress; a command that deletes a machine.
+
+## 12. Agent
 
 - **Defect:** a call refused before it runs still captures the workspace. With the workspace over the durable cap or its root gone, a call naming an unknown tool, or a declared tool given a non-object input, resolves as `ToolError::Sandbox` or `EnvironmentLost` instead of the `UnknownTool` or `InvalidArguments` that agent §5.1 requires. No test.
 - **Resumption without a caller:** nothing reactivates a session on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (facets §5.5).
@@ -82,7 +98,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Trace interop:** root and parent links (agent §7) are not mapped onto W3C trace-context ids.
 - **Not built:** tools that run in the loop other than `delegate`; a toolset the model programs against at the `Compute` tier; quotas and fair share across tenants (agent §1.1); coordination above the single-session boundary.
 
-## 11. Sandbox
+## 13. Sandbox
 
 - **Defect:** on the microVM grade of the `Native` tier, a call copies the workspace into the guest when it starts and copies the guest's copy back over the workspace when it ends. A `Workspace` or `Compute` call that writes the workspace meanwhile is erased after its success was journaled, and the next capture records the erasure as durable, against sandbox §3.1 (overlapping calls MUST NOT corrupt one another). The runtime overlaps a step's calls (agent §3.3), so one model response asking for a shell command and a file write can trigger it. The container grade shares the directory and is unaffected. The crate documents two fixes and a test recipe; no test.
 - **A machine backed by the session's entity:** the `Native` tier's machine takes a copy of the workspace, where a persistent machine's storage is backed by its entity, and the defect above follows from the copy. The code that backs a machine by an entity is in `machine-core`, and an agent crate reaches the Machine family only through the machine host ([architecture](architecture.md) §2). Backing the tier's machine by the session's entity means moving that code into the machine host, or changing that boundary.
@@ -90,22 +106,6 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any profile that names egress or whose cap holds `Network` (sandbox §3.1).
 - **Compute timeouts:** a compute guest runs to completion under its CPU bound; interrupting it needs a clock source the actor system owns (actor §10).
 - **Not built:** ingress to a sandboxed server (sandbox §1.1); tiers that grant a device such as a browser (sandbox §4.1); provider cost joined to the journal's `TierAcquired` records.
-
-## 12. Machine host
-
-- No entry: nothing is recorded against the machine host spec.
-
-## 13. Machine
-
-- **Capture before a planned handoff:** a cooperative handoff captures nothing, so a rolling restart costs an attached machine with uncaptured writes M3's window (machine §7).
-- **Connections across a move:** a leadership change severs established connections (machine §7), and a door bridges only the machines its own node leads, so clients reconnect to another node.
-- **Ending live connections:** no command ends an attached connection; a revocation acts at the next authentication (machine §4).
-- **Host keys at rest:** the host-key seed is journaled and snapshotted in the clear on every replica, so its confidentiality is that of the cluster's storage (machine §10).
-- **IPv6 egress:** a guest gets an IPv4 address only, an allowlist names IPv4 destinations only, and the node drops every IPv6 packet a guest sends, under every policy; a `machine.SetEgress` naming an IPv6 prefix fails to decode (machine §2, §5.2).
-- **Egress on a real guest:** the tests of machine §5.2 (M6) assert the ruleset's text; none boots a guest and sends packets from it.
-- **Image cost:** an activation materializes the whole image before its first command, a status query included, and each machine stores its own copy of its base image's blocks on every replica of its shard (§7, §8).
-- **Warm resume:** a hibernated or migrated machine reboots its guest; resuming its processes would need memory snapshots stored as blobs.
-- **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, disk, CPU, or egress; a command that deletes a machine.
 
 ## 14. Agent gateway
 
@@ -117,5 +117,5 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 15. Machine gateway
 
-- **Defect:** a door's leadership refusal (machine-gateway §4) rests on its node's view of the shard leader when the client authenticates. When no leader is known, or leadership moves before the attach commits, a door whose node does not lead the machine journals an attachment and the leader boots a guest the door cannot reach; the connection ends at the client's first channel request instead of a refusal. No test.
+- **Defect:** a door's leadership refusal (machine-gateway §4) rests on its node's view of the shard leader when the client authenticates. When no leader is known, or leadership moves before the attach commits, a door whose node does not lead the machine journals an attachment and the leader boots a machine the door cannot reach; the connection ends at the client's first channel request instead of a refusal. No test.
 - **Signals:** the door forwards, and the stock guest agent honours, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine-gateway §4; machine-host §3.2).

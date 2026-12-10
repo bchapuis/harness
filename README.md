@@ -70,8 +70,8 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   actor whose only state is a fenced, append-only journal. Model and sandbox are
   the two injected seams (`crates/agent/agent-anthropic` is the Anthropic
   model); the journal is the entity's.
-- A **standalone deployment** (`crates/agent/agent-node`): the binary the demo
-  runs. A file-backed, replicated journal fenced by a per-shard term written
+- The **agent node** (`crates/agent/agent-node`): the binary the demo runs,
+  one node of the cluster. A file-backed, replicated journal fenced by a per-shard term written
   beside it (`fences/<shard>`), tokio/rustls HTTP to the Messages API, and
   per-session workspaces behind an explicit `--sandbox` choice: a `docker`
   container, a `firecracker` microVM (Linux/KVM), or `durable`, the typed file
@@ -116,7 +116,7 @@ The failure drill is the same shape as the agent runtime's: kill the node
 holding your session, reconnect through another node's door, and find your
 files where you left them, rewound at most to the last capture, never forked.
 
-The node's `--machine` flag picks what holds the guest, and the script fills it
+The node's `--machine` flag picks what runs the machine, and the script fills it
 in (set `MACHINE_KIND` to choose yourself). `firecracker` is a microVM per
 machine, and needs Linux with `/dev/kvm` and the assets
 `guest/machine-rootfs/build.sh` builds. `docker` runs the machine's own rootfs
@@ -128,7 +128,7 @@ missing.
 
 ## Going deeper
 
-[docs/README.md](docs/README.md) indexes everything: the twelve specifications,
+[docs/README.md](docs/README.md) indexes everything: the fifteen specifications,
 the guides, and the testing conventions. The paths worth taking first:
 
 - [docs/architecture.md](docs/architecture.md): the map. The components, the
@@ -152,7 +152,10 @@ the guides, and the testing conventions. The paths worth taking first:
   every storage feature is built from).
 - [docs/machine-spec.md](docs/machine-spec.md): why a machine is an entity plus
   durable storage and a network seam: the disk facet, the session-grained
-  capture cadence, the self-fencing lease, and the SSH front door.
+  capture cadence, and the self-fencing lease. Its SSH front door is
+  [docs/machine-gateway-spec.md](docs/machine-gateway-spec.md), and what runs
+  the box, for either product, is
+  [docs/machine-host-spec.md](docs/machine-host-spec.md).
 - [docs/sandbox-spec.md](docs/sandbox-spec.md): the execution tiers a tool call
   runs at, what each grants and withholds, and what a provider must guarantee.
 - [docs/actor-spec.md](docs/actor-spec.md),

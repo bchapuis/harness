@@ -4,7 +4,7 @@
 #
 # Boots three nodes on this host, each with its own journal, provisions a
 # machine, and opens an SSH front door on each node. The best mechanism the
-# host can run holds the guest, or set MACHINE_KIND:
+# host can run holds the machine, or set MACHINE_KIND:
 #
 #   firecracker  Linux with /dev/kvm: a microVM per machine.
 #   docker       anywhere docker runs: the machine's own rootfs in a privileged
@@ -29,7 +29,7 @@ echo "▸ building"
 cargo build -q -p machine-node
 BIN=target/debug/machine-node
 
-# --- Which mechanism holds the guest? ---------------------------------------
+# --- Which mechanism holds the machine? -------------------------------------
 # Firecracker needs Linux, /dev/kvm, and the three assets
 # guest/machine-rootfs/build.sh builds; docker needs only the rootfs.
 ROOTFS="$ASSETS/machine.ext4"
@@ -221,7 +221,7 @@ else
   DEBUG="docker logs \$(docker ps -aq --filter name=harness-machine | head -1)"
 fi
 cat <<EOF
-  SSH in. The first connection boots the guest on the machine's disk, so expect
+  SSH in. The first connection boots the machine on its disk, so expect
   a few seconds. Your username is journaled as the principal, and the host key
   you pin is the machine's own (machine-gateway §4):
 

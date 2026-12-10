@@ -23,10 +23,10 @@ The specs are grouped by the step of the build ladder they specify ([architectur
 | | [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | defines a subset of E1–E21 |
 | | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the six facets | F1–F4, and a subset of E1–E21 |
 | Workflow | [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | W1–W7 |
-| Machine host | [machine-host-spec](machine-host-spec.md) | the guest mechanism a node holds guests with and its grades, and the wire to the agent inside a guest; both products build on it | stated as obligations, no catalogue |
+| Machine host | [machine-host-spec](machine-host-spec.md) | the mechanism a node holds machines with and its grades, and the wire to the guest agent inside one; both products build on it | stated as obligations, no catalogue |
+| Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
 | Agent | [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | A1–A7 |
 | | [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | S1–S5 |
-| Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
 | Gateway | [agent-gateway-spec](agent-gateway-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
 | | [machine-gateway-spec](machine-gateway-spec.md) | the persistent machine's SSH front door: its plug points and its ingress | defines M4 in part |
 
@@ -66,7 +66,7 @@ Every spec has the same skeleton, in this order: **Scope** (first its step, in o
 - **ranges**: a cited extent such as `E1–E21` stays inside the catalogue it names, and some range reaches each catalogue's last invariant;
 - **identifiers**: every backticked name shaped like one the tree would own, and every name a Rust fence uses without declaring, exists under `crates/`;
 - **architecture**: the dependency table in [architecture](architecture.md) §2 equals the manifests and points only up the table, and every public trait's rustdoc cites the section that states its contract or is listed as not a seam;
-- **steps**: every spec has one row in the table above, its step is a layer of [architecture](architecture.md) §1.2 or sits beside the ladder, and its Scope states that step in the one line of fixed form;
+- **steps**: every spec has one row in the table above, its step is a layer of [architecture](architecture.md) §1.2 or sits beside the ladder, the rows follow the order of those layers, and its Scope states that step in the one line of fixed form;
 - **direction**: every citation of one spec by another points down a ladder and keeps the products apart (rule 6 above), but for the few the gate lists, each with its reason;
 - **figures**: `agent.svg` and `machine.svg` in this directory are what the tables of [architecture](architecture.md) draw. A change to a table regenerates them in the same commit, with `FIGURES=overwrite cargo test -p spec --test figures`.
 

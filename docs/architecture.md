@@ -58,14 +58,14 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
 | | The SSH front door of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
-| | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
+| | Binaries: the agent node, the agent gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
 `compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: the machine node serves its gateway in process (§4.2), the agent gateway is a binary of its own that joins the cluster as a client (§4.1), and the terminal client is a client of its wire. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
 
 ## 2. Dependencies
 
-The crates are grouped as they are under `crates/`: the substrate first, then the Machine product, then the Agent product, which uses the lower half of Machine, and the tools last. Within a group they follow the layers of §1. Every crate depends only on crates listed above it, and a row lists its dependencies in that order. The `spec` crate checks this table against each crate's manifest, so an edge that this table does not show, or that points down it, fails the build. Only normal dependencies on workspace crates are listed; `?` marks an optional one.
+The crates are grouped as they are under `crates/`: the substrate first, then the Machine product, then the Agent product, which uses the machine host from the Machine group, and the tools last. Within a group they follow the layers of §1. Every crate depends only on crates listed above it, and a row lists its dependencies in that order. The `spec` crate checks this table against each crate's manifest, so an edge that this table does not show, or that points down it, fails the build. Only normal dependencies on workspace crates are listed; `?` marks an optional one.
 
 | Crate | Depends on | Group | Layer |
 |---|---|---|---|
@@ -168,7 +168,7 @@ Three or more `agent-node` nodes form the cluster. Each is a voting member that 
 
 ### 4.2 The machine cluster
 
-Three or more `machine-node` nodes host machine entities. Each node runs its SSH front doors in process and an admin socket. A door bridges an attachment only for a machine whose shard its node leads, so a client tries each node. A machine's guest (a microVM, or a container in development) runs on the node hosting the entity, which reaches it through its guest agent.
+Three or more `machine-node` nodes host machine entities. Each node runs its SSH front doors in process and an admin socket. A door bridges an attachment only for a machine whose shard its node leads, so a client tries each node. The machine itself (a microVM, or a container in development) runs on the node hosting its entity, which reaches the guest through its guest agent.
 
 ```text
  ssh ──▶ front door (node leading the machine's shard) ──▶ guest agent ──▶ guest

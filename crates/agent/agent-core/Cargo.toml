@@ -1,6 +1,6 @@
 [package]
 name = "agent-core"
-description = "The agent runtime: compound AI sessions as journaled actors on the cluster"
+description = "The agent runtime: sessions as journaled entities that drive themselves as workflows, with a model seam and a sandbox seam (agent spec)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
