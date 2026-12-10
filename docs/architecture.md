@@ -4,7 +4,33 @@ The system runs durable, journaled agent sessions and persistent machines on a c
 
 ## 1. Components
 
-The system is two products, Agent and Machine, on one shared substrate. Each product is a ladder of steps, each step built on the one below it, and the layers below follow the steps: the WAL, actor, entity, and workflow layers are the **substrate**, the crates under `crates/substrate/` that both products build on; the machine host and machine layers are the Machine product's own; the agent layer is the Agent product's; and the gateway layer holds each product's public edge and its binaries. The tools come last and are part of neither product.
+The system is two products, Agent and Machine, on one shared substrate. Two ladders describe it, and the layers follow the first.
+
+### 1.1 The ladders
+
+An entity is the durable object: it is read and written with no machine running. A machine is an isolated box that a node runs, a microVM or, in development, a container. A machine's storage is either backed by an entity, and then outlives the machine, or a plain volume, and then does not. What runs inside a machine is its guest.
+
+The **build ladder** says what is built on what, each step on the one after it:
+
+```text
+Agent     gateway > agent > workflow > entity > actor > wal
+Machine   gateway > machine > entity > actor > wal
+```
+
+The **execution ladder** says what one tool call of an agent needs to run. A session climbs only as far as a call requires, and a machine is its last rung. The rungs are the sandbox's four tiers ([sandbox](sandbox-spec.md) §4.1):
+
+| Rung | The call runs in | A machine |
+|---|---|---|
+| `Workspace` | the entity's workspace, through typed file tools | none |
+| `Compute` | QuickJS, in a wasm guest | none |
+| `Network` | not offered yet | |
+| `Native` | a machine, started when a call first needs it | one |
+
+The Machine product is the same box put to another use: a machine backed by an entity, which a person reaches over SSH. The machine host is what runs a machine, for either product. It depends on no actor or entity crate, so it is a rung of the execution ladder and not a step of the build ladder; it still has a layer of its own in §1.2, after the substrate's, because both products build on its crates.
+
+### 1.2 Layers
+
+The layers follow the steps of the build ladder. The WAL, actor, entity, and workflow layers are the **substrate**, the shared group under `crates/substrate/`: Machine builds on it up to the entity, and Agent up to the workflow. The machine host layer runs a machine for either product, the machine layer is the Machine product's, the agent layer is the Agent product's, and the gateway layer holds each product's public edge and its binaries. The tools come last and belong to neither product.
 
 Each crate depends only on crates of its own layer or of a layer listed before it in this table.
 
