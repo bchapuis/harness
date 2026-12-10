@@ -94,7 +94,7 @@ The StatefulSet recreates `agent-1` with the same name, DNS, and PVC, so it rejo
 
 ## Sandbox boundary
 
-The manifest runs `--sandbox durable`: the typed file tools over the session's workspace facet (facets §5.1), with no `shell` and no `run_js`. It needs no in-cluster runtime. The confined modes need plumbing this manifest leaves out:
+The manifest runs `--sandbox durable`: the typed file tools over the agent's workspace facet (facets §5.1), with no `shell` and no `run_js`. It needs no in-cluster runtime. The confined modes need plumbing this manifest leaves out:
 
 - **docker**: a Docker-in-Docker sidecar (`docker:dind`, `privileged: true`, sharing a volume), with `--container-cli docker` pointed at it and `--sandbox-image` pre-pulled.
 - **firecracker**: `/dev/kvm` on the node and a privileged context; best on bare-metal node pools.
@@ -106,7 +106,7 @@ The manifest runs `--sandbox durable`: the typed file tools over the session's w
 - **Tenants:** each line of the tenants file (`agent-auth`) is one tenant; rotate tokens by editing the Secret and restarting.
 - **Public TLS terminates in front of the gateway** (agent-gateway §8): the gateway Service is `ClusterIP`; expose it with an Ingress or `LoadBalancer`.
 - **The transport is plaintext, guarded by the cluster secret.** It supports mutual TLS (`Encryption::MutualTls`), but neither binary exposes a flag for it.
-- **`storage: 1Gi` per pod** is arbitrary; size it to your sessions.
+- **`storage: 1Gi` per pod** is arbitrary; size it to your agents.
 
 ## Tear down
 

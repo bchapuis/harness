@@ -9,7 +9,7 @@
 #   firecracker     the VMM release binary
 #
 # Both products boot this one image: a persistent machine (`machine-node
-# --machine firecracker | docker`) and the microVM an agent session runs its
+# --machine firecracker | docker`) and the microVM an agent runs its
 # commands in (`agent-node --sandbox firecracker`). The last two assets are
 # for Firecracker; VMM_ASSETS=0 skips them for a host that only runs
 # `--machine docker`.

@@ -14,10 +14,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agent_core::AgentId;
 use agent_core::Sandbox;
 use agent_core::SandboxProfile;
 use agent_core::SandboxProvider;
-use agent_core::SessionId;
 use agent_core::Tier;
 use agent_core::ToolError;
 use agent_sandbox::FirecrackerConfig;
@@ -76,7 +76,7 @@ macro_rules! require_assets {
 async fn open(config: FirecrackerConfig, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
     let provider = TieredSandboxes::new().with_firecracker(config);
     let profile = SandboxProfile::image(image);
-    let opened = provider.open(&SessionId::new("s"), &profile, workspace);
+    let opened = provider.open(&AgentId::new("s"), &profile, workspace);
     opened.await.expect("open")
 }
 

@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agent_core::AgentId;
 use agent_core::Sandbox;
 use agent_core::SandboxProfile;
 use agent_core::SandboxProvider;
-use agent_core::SessionId;
 use agent_core::Tier;
 use agent_sandbox::TieredSandboxes;
 use futures::executor::block_on;
@@ -22,12 +22,12 @@ struct Bench {
     _root: tempfile::TempDir,
 }
 
-fn bench(session: &str) -> Bench {
+fn bench(agent: &str) -> Bench {
     let root = tempfile::tempdir().expect("tempdir");
     let provider = TieredSandboxes::new().with_quickjs();
     let workspace = root.path().join("s");
     let profile = SandboxProfile::default();
-    let sandbox = block_on(provider.open(&SessionId::new(session), &profile, &workspace));
+    let sandbox = block_on(provider.open(&AgentId::new(agent), &profile, &workspace));
     Bench {
         sandbox: sandbox.expect("open"),
         workspace,
@@ -68,9 +68,9 @@ fn the_runner_imports_only_the_host_surface() {
 }
 
 #[test]
-fn a_session_reproduces_its_random_stream_and_its_effects() {
-    let observe = |session: &str| {
-        let bench = bench(session);
+fn an_agent_reproduces_its_random_stream_and_its_effects() {
+    let observe = |agent: &str| {
+        let bench = bench(agent);
         let script = "const r = Math.random(); workspace.write('r.txt', String(r)); \
                       ({ r, t: Date.now() })";
         let out = run_js(&bench, json!({"code": script}));

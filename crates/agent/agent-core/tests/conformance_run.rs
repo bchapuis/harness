@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use actor_core::Clock;
 use actor_simulation::Simulation;
+use agent_core::AgentId;
 use agent_core::Budget;
 use agent_core::Completion;
 use agent_core::Entry;
@@ -18,7 +19,6 @@ use agent_core::PromptError;
 use agent_core::RecordBody;
 use agent_core::RunOutcome;
 use agent_core::Seq;
-use agent_core::SessionId;
 use agent_core::SubmitReject;
 use agent_core::Tier;
 use agent_core::ToolError;
@@ -41,19 +41,19 @@ fn a_run_journals_each_step_before_its_effect() {
             final_message("the answer"),
         ]);
         let harness = harness(&system, &solo(worker()), model, sandboxes);
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
-        let outcome = session.prompt(turn("t-1", "go")).await.unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap();
         let completion = outcome.clone().unwrap();
         assert_eq!(completion.text(), "the answer");
         assert_eq!(completion.tokens(), 130 + 120, "the journaled spend");
-        let read = session.outcome(&TurnId::new("t-1")).await;
+        let read = agent.outcome(&TurnId::new("t-1")).await;
         assert_eq!(read.unwrap(), Some(outcome));
-        let never_accepted = session.outcome(&TurnId::new("t-9")).await;
+        let never_accepted = agent.outcome(&TurnId::new("t-9")).await;
         assert_eq!(never_accepted.unwrap(), None);
-        journal(&session).await
+        journal(&agent).await
     });
 
     assert_eq!(
@@ -76,8 +76,8 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
     let records = scenario(13, |system| async move {
         let model = ScriptedModel::new(|_| Ok(final_message("once")));
         let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let once: Result<RunOutcome, PromptError> = Ok(Ok(Completion::new("once", 120)));
         let conflict = |id| {
@@ -88,19 +88,19 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
         };
 
         let plain = turn("t-1", "go");
-        let (a, b) = futures::join!(session.prompt(plain.clone()), session.prompt(plain.clone()));
+        let (a, b) = futures::join!(agent.prompt(plain.clone()), agent.prompt(plain.clone()));
         assert_eq!((a, b), (once.clone(), once.clone()));
-        assert_eq!(session.prompt(plain.clone()).await, once);
-        assert_eq!(session.prompt(turn("t-1", "other")).await, conflict("t-1"));
+        assert_eq!(agent.prompt(plain.clone()).await, once);
+        assert_eq!(agent.prompt(turn("t-1", "other")).await, conflict("t-1"));
         let kind_default = plain.with_budget(Budget::new(10_000, 10));
-        assert_eq!(session.prompt(kind_default).await, conflict("t-1"));
+        assert_eq!(agent.prompt(kind_default).await, conflict("t-1"));
 
         let budgeted = turn("t-2", "go").with_budget(Budget::new(9_000, 9));
-        assert_eq!(session.prompt(budgeted.clone()).await, once);
-        assert_eq!(session.prompt(budgeted.clone()).await, once);
+        assert_eq!(agent.prompt(budgeted.clone()).await, once);
+        assert_eq!(agent.prompt(budgeted.clone()).await, once);
         let changed = budgeted.with_budget(Budget::new(8_000, 9));
-        assert_eq!(session.prompt(changed).await, conflict("t-2"));
-        journal(&session).await
+        assert_eq!(agent.prompt(changed).await, conflict("t-2"));
+        journal(&agent).await
     });
 
     assert_eq!(
@@ -112,7 +112,7 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
     );
 }
 
-/// §3.4: following a turn yields the session's records after the
+/// §3.4: following a turn yields the agent's records after the
 /// cursor through the turn's `RunEnded`, as they commit or replayed, and
 /// nothing once that record is at or behind the cursor.
 #[test]
@@ -120,12 +120,12 @@ fn following_a_turn_ends_with_its_run() {
     scenario(17, |system| async move {
         let model = ScriptedModel::new(|_| Ok(final_message("once")));
         let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let first = TurnId::new("t-1");
         let followed = |from| {
-            let mut follower = session.follow_turn(&first, from);
+            let mut follower = agent.follow_turn(&first, from);
             async move {
                 let mut records = Vec::new();
                 while let Some(next) = follower.next().await.unwrap() {
@@ -139,13 +139,13 @@ fn following_a_turn_ends_with_its_run() {
         };
 
         // Opened before the turn is accepted, the follow waits for it.
-        let prompt = session.prompt(turn("t-1", "go"));
+        let prompt = agent.prompt(turn("t-1", "go"));
         let (live, outcome) = futures::join!(followed(Seq::ZERO), prompt);
         outcome.unwrap().unwrap();
         let (end, last) = live.last().expect("the run's records");
         assert!(matches!(&last.body, RecordBody::RunEnded { turn, .. } if turn == &first));
-        assert_eq!(live.len(), 5, "the session's record and the run's four");
-        session.prompt(turn("t-2", "go")).await.unwrap().unwrap();
+        assert_eq!(live.len(), 5, "the agent's record and the run's four");
+        agent.prompt(turn("t-2", "go")).await.unwrap().unwrap();
 
         // Replayed, the batch holding `RunEnded` is the last, whatever else
         // it holds.
@@ -167,16 +167,16 @@ fn turns_queue_in_acceptance_order_and_run_one_at_a_time() {
             Ok(final_message(if turns == 1 { "first" } else { "second" }))
         });
         let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let (a, b) = futures::join!(
-            session.prompt(turn("t-1", "one")),
-            session.prompt(turn("t-2", "two"))
+            agent.prompt(turn("t-1", "one")),
+            agent.prompt(turn("t-2", "two"))
         );
         assert_eq!(a.unwrap().unwrap().text(), "first");
         assert_eq!(b.unwrap().unwrap().text(), "second");
-        journal(&session).await
+        journal(&agent).await
     });
 
     assert_eq!(
@@ -210,12 +210,12 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
             final_message("recovered"),
         ]);
         let harness = harness(&system, &kinds, model, sandboxes);
-        let session = harness
-            .session(KindId::new("parent"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("parent"), AgentId::new("s"))
             .unwrap();
-        let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "recovered");
-        journal(&session).await
+        journal(&agent).await
     });
 
     let outcomes = outcomes(&records);
@@ -237,12 +237,12 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
 /// §3.4: a kind the node neither hosts nor routes is an error value. Kind
 /// names arrive from outside, so the miss must not panic.
 #[test]
-fn opening_a_session_of_an_unknown_kind_is_an_error_value() {
+fn opening_a_agent_of_an_unknown_kind_is_an_error_value() {
     let (system, _) = node(&Simulation::new(1));
     let model = ScriptedModel::steps(vec![]);
     let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
     let miss = harness
-        .session(KindId::new("wroker"), SessionId::new("s"))
+        .agent(KindId::new("wroker"), AgentId::new("s"))
         .err();
     assert!(miss.unwrap().to_string().contains("wroker"));
 }
@@ -275,14 +275,14 @@ fn a_rejected_resubmission_leaves_no_reply_mailbox() {
     let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     sim.block_on(async move {
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
-        session.prompt(turn("t-1", "one")).await.unwrap().unwrap();
+        agent.prompt(turn("t-1", "one")).await.unwrap().unwrap();
         clock.sleep(SETTLE).await;
         let before = live_actors(&stream.events());
         for _ in 0..8 {
-            let rejected = session.prompt(turn("t-1", "changed")).await;
+            let rejected = agent.prompt(turn("t-1", "changed")).await;
             assert!(matches!(rejected, Err(PromptError::Rejected(_))));
         }
         clock.sleep(SETTLE).await;

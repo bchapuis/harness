@@ -1,4 +1,4 @@
-//! The screen: the session's transcript, the prompt under it, and a status
+//! The screen: the agent's transcript, the prompt under it, and a status
 //! line.
 
 use agent_gateway::wire::Record;
@@ -39,8 +39,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     let tail = rows.len().saturating_sub(height);
     app.scroll_back = app.scroll_back.min(tail);
     let title = match app.scroll_back {
-        0 => app.session.clone(),
-        back => format!("{} · ↑{back}", app.session),
+        0 => app.agent.clone(),
+        back => format!("{} · ↑{back}", app.agent),
     };
     let visible = rows[tail - app.scroll_back..].iter().take(height);
     let visible = visible.map(|row| row.as_str().into()).collect::<Vec<_>>();

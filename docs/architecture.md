@@ -1,6 +1,6 @@
 # Architecture
 
-The system runs durable, journaled agent sessions and persistent machines on a cluster of nodes that place, replicate, and fail over their state without a coordinator. This page is the map: the components, the order they depend in, the seams between them, and how a deployment wires them. A component's contract is its spec; [README](README.md) indexes the specs and says how one is written.
+The system runs durable, journaled agents and persistent machines on a cluster of nodes that place, replicate, and fail over their state without a coordinator. This page is the map: the components, the order they depend in, the seams between them, and how a deployment wires them. A component's contract is its spec; [README](README.md) indexes the specs and says how one is written.
 
 ## 1. Components
 
@@ -25,7 +25,7 @@ The two figures draw each product from the tables of this page. A band is a laye
 
 ![Figure 2, the Machine product: the layers from the write-ahead log to the entity in one column, the machine host in a second, the mount joining the two, and above them the machine and the gateway, each over both columns, each crate with the first plug point and the first boundary of its specification.](machine.svg)
 
-The **execution ladder** says what one tool call of an agent needs to run. A session climbs only as far as a call requires, and a machine is its last rung. The rungs are the sandbox's four tiers ([sandbox](sandbox-spec.md) §4.1):
+The **execution ladder** says what one tool call of an agent needs to run. An agent climbs only as far as a call requires, and a machine is its last rung. The rungs are the sandbox's four tiers ([sandbox](sandbox-spec.md) §4.1):
 
 | Rung | The call runs in | A machine |
 |---|---|---|
@@ -56,7 +56,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | Workflow | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
 | Machine host | What runs a machine for either product: the microVM and container mechanisms, the mount that puts a directory in a machine as its home, and the wire to the agent inside a guest | `machine-proto`, `machine-host` | [machine-host](machine-host-spec.md) |
 | Machine | Persistent machines: a lightweight VM whose home directory an entity keeps | `machine-core` | [machine](machine-spec.md) |
-| Agent | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent-core`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
+| Agent | Agents: an entity with a run loop, a model seam, and a sandbox seam | `agent-core`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
 | | The SSH front door of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
@@ -135,7 +135,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | The facet seam | `entity` | the five facets | the entity host | boundary, private to the crate | facets §3.1 |
 | `FacetSet` and the facet handles | `entity` | `entity` | entity types that declare facets | boundary | facets §3.2 |
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
-| `Engine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |
+| `WorkflowEngine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |
 | `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine-host §3.1 |
 | The guest-agent wire | `machine-proto` | the guest agent under `guest/` | a runtime binding, a front door's channels, the agent's `Native` tier | boundary | machine-host §3.2 |
 | The mount | `machine-host` | the container mechanism, which shares the directory, and the microVM mechanism, which copies it | a runtime binding, the agent's `Native` tier | boundary | machine-host §3.3 |
@@ -144,7 +144,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Model` | `agent-core` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent-core` | `TieredSandboxes` in `agent-sandbox` | the run loop | plug point | agent §3.3, sandbox §3.1 |
-| `SessionRef` | `agent-core` | `agent-core` | the gateway, parent sessions | boundary | agent §3.4 |
+| `AgentRef` | `agent-core` | `agent-core` | the gateway, parent agents | boundary | agent §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | agent-gateway §3.1 |
 | `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | agent-gateway §3.2 |
 | `MachineAuthority`, `ChannelBackend` | `machine-gateway` | the gateway's process, over the machine's commands and the nodes' relays | the SSH front door | plug point | machine-gateway §3.1 |
@@ -155,7 +155,7 @@ A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and
 
 ### 4.1 The agent cluster
 
-Three or more `agent-node` nodes form the cluster. Each is a voting member that hosts agent sessions as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each session's tools in a sandbox local to the node hosting the session. One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses session entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
+Three or more `agent-node` nodes form the cluster. Each is a voting member that hosts agents as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each agent's tools in a sandbox local to the node hosting the agent. One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses agent entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
 ```text
  clients ── HTTP/SSE ──▶ agent-gateway ──┐ (cluster client: no votes, no entities)
@@ -163,7 +163,7 @@ Three or more `agent-node` nodes form the cluster. Each is a voting member that 
           ┌──────────── actor transport (TCP, optional mutual TLS) ────────────┐
           ▼                         ▼                         ▼
    agent-node                agent-node                agent-node
-   sessions, store,          sessions, store,          sessions, store,
+   agents, store,            agents, store,            agents, store,
    sandboxes                 sandboxes                 sandboxes
           │ HTTPS                   │                         │
           ▼                         ▼                         ▼

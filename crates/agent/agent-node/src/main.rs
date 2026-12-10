@@ -156,7 +156,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         return Err("--id is required".to_string());
     }
     // The sandbox provider, and the profile image its kinds run under. Every
-    // mode keeps the workspace in the session entity (facets §5.1); the
+    // mode keeps the workspace in the agent entity (facets §5.1); the
     // shell-capable ones add `run_js` on QuickJS (sandbox §5.2). A flag for
     // another mode is an error, not ignored: it would change nothing while
     // looking like it did.
@@ -280,14 +280,14 @@ where
     value.parse().map_err(|e| format!("{flag} {value}: {e}"))
 }
 
-/// The kinds every node registers. A session pins its kind's digest, so every
+/// The kinds every node registers. An agent pins its kind's digest, so every
 /// node must register the same definitions (agent §6.2): hence the same
 /// `--model` and sandbox flags cluster-wide. The tools are the provider's own
 /// declarations, so a kind cannot declare an environment the node lacks.
 fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfile>) -> Kinds {
     let guidance = if sandboxes.has_shell() {
         "Use the `shell` tool for anything you need to inspect, compute, or build; it runs in \
-         your session's private workspace directory, which persists across your turns. To \
+         your agent's private workspace directory, which persists across your turns. To \
          create, read, or edit a file you can also use the typed file tools (`read_file`, \
          `write_file`, `edit_file`, `list_dir`, `remove`) directly, without spinning up a \
          container. To run \
@@ -295,7 +295,7 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfil
          `node` binary through `shell`."
     } else {
         "Use the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove`) to work \
-         with files in your session's private workspace, which persists across your turns. \
+         with files in your agent's private workspace, which persists across your turns. \
          There is no shell in this environment."
     };
     let tools: Vec<ToolDecl> = sandboxes.tools();

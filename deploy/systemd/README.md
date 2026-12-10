@@ -24,7 +24,7 @@ One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes s
 │   ├── term                         current term + vote
 │   ├── log                          framed, checksummed entries
 │   └── snapshot                     the compacted prefix
-└── facets/<node-id>/                per-session workspace directories, and any SQL
+└── facets/<node-id>/                per-agent workspace directories, and any SQL
                                      database files or disk images beside them
 ```
 
@@ -63,7 +63,7 @@ A mismatch here is not always a startup failure:
 |---|---|
 | `AGENT_SECRET` | the transport handshake refuses a peer that does not present it |
 | `AGENT_NODES` and the `--peer` roster | how each node knows it has discovered enough peers to serve |
-| `AGENT_MODEL`, `AGENT_SANDBOX` | covered by the kind digest `SessionCreated` pins (agent §6.2) |
+| `AGENT_MODEL`, `AGENT_SANDBOX` | covered by the kind digest `AgentCreated` pins (agent §6.2) |
 | `AGENT_PORT_BASE` | member i binds base + i - 1, so a gateway on another base dials the wrong ports and discovers nothing |
 
 Node ids are the opposite: unique per machine, and stable across restarts.

@@ -6,14 +6,14 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 **Layer:** Gateway ([architecture](architecture.md) §1.2).
 
-The edge, served by the agent gateway, is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (cluster §4) as a non-voting member hosting no entity, and addresses each caller's session directly (§4). It scopes every session a request names under the principal its bearer token proves.
+The edge, served by the agent gateway, is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (cluster §4) as a non-voting member hosting no entity, and addresses each caller's agent directly (§4). It scopes every agent a request names under the principal its bearer token proves.
 
 Principals exist only at the edge; the entity layer carries none. An edge holds no durable state: a deployment MAY run any number of edges, each joined under its own node id.
 
 ### 1.1 Non-goals
 
 - Per-tenant budgets and quotas: a budget bounds a run (agent §8.1).
-- Session deletion.
+- Agent deletion.
 - Token formats and introspection: a token means what the verifier says (§3.2).
 - Any transport but HTTP and Server-Sent Events.
 
@@ -27,9 +27,9 @@ Principals exist only at the edge; the entity layer carries none. An edge holds 
 
 - **Front end**: an HTTP client of the edge.
 - **Principal**: the tenant identity a request acts as, named by a **principal id** (§5).
-- **Kind**, **session**, **record**, **turn**, **run**, **run outcome**: the agent's terms (agent §2).
-- **Client session id**: the session id a front end names in a request path, beside a kind. The **scoped session key** is the key the edge addresses for it (§5).
-- **Root session**: a session a front end names. A **child session** is one a delegation derived (agent §7).
+- **Kind**, **agent**, **record**, **turn**, **run**, **run outcome**: the agent's terms (agent §2).
+- **Client agent id**: the agent id a front end names in a request path, beside a kind. The **scoped agent key** is the key the edge addresses for it (§5).
+- **Root agent**: an agent a front end names. A **child agent** is one a delegation derived (agent §7).
 - **Cursor**: a journal sequence number (agent §3.4). A read or a stream yields only records strictly after it, and none at or below the **compaction base**.
 - **Prompt**, **follow stream**: a request on the prompt route, and the response of the stream route (§7.1). A **streamed prompt** is one answered as a stream.
 - **Wait**: how long a prompt holds its caller for the run outcome.
@@ -44,7 +44,7 @@ A boundary: the edge implements it, and front ends consume it. Its routes, bodie
 - Every route under `/v1` MUST authenticate (§5).
 - The edge MUST answer every failure with the error envelope (§7.1) carrying a stable code (§7.3), and on a stream with the `error` event (§7.2).
 - A run that ran and failed MUST answer `200` with an outcome carrying the run's error, never an error status (agent §4.3).
-- The JSON of a served record (§7.1) belongs to this surface, not to the session's journal: a change to how a session stores its records (agent §2) MUST NOT by itself change what the edge serves.
+- The JSON of a served record (§7.1) belongs to this surface, not to the agent's journal: a change to how an agent stores its records (agent §2) MUST NOT by itself change what the edge serves.
 
 ### 3.2 Token verification (`TokenVerifier`)
 
@@ -65,23 +65,23 @@ pub trait TokenVerifier: Send + Sync {
 
 ## 4. Cluster membership
 
-- The edge MUST reach sessions through a routing-only client view (agent §3.4), resolved through discovery (actor §3.7).
+- The edge MUST reach agents through a routing-only client view (agent §3.4), resolved through discovery (actor §3.7).
 - The edge's node id MUST lie outside the voter roster, and each node MUST admit it explicitly.
 - The edge MUST NOT vote, and MUST NOT host an entity.
 - The edge MUST route only kinds the nodes host.
 - The edge MUST NOT serve before every kind it routes has resolved.
 - A request naming a kind the edge does not route MUST fail with `404` (§7.3).
 
-## 5. Identity and session keys
+## 5. Identity and agent keys
 
 - A request names its principal by a bearer token (§7.1): one without a token, or with one the verifier rejects, MUST fail with `401` and the bearer challenge (§7.1), before any other effect.
-- For a request authenticated as principal `P` naming client session id `s`, the edge MUST address the session `(kind, P/s)`.
+- For a request authenticated as principal `P` naming client agent id `s`, the edge MUST address the agent `(kind, P/s)`.
 - The edge MUST take the prefix from the verified principal alone, never from the front end.
 - A principal id MUST be non-empty and consist of ASCII letters and digits, `_`, `-`, and `.` only.
-- A client session id MUST be non-empty and free of `/`; a request naming any other MUST fail with `400`.
-- The edge MUST validate the session id and resolve the kind before any side effect.
-- A child session id (agent §7) MUST differ from every scoped session key an edge can admit.
-- The edge MUST NOT address a child session for a front end.
+- A client agent id MUST be non-empty and free of `/`; a request naming any other MUST fail with `400`.
+- The edge MUST validate the agent id and resolve the kind before any side effect.
+- A child agent id (agent §7) MUST differ from every scoped agent key an edge can admit.
+- The edge MUST NOT address a child agent for a front end.
 - Children of distinct principals have distinct ids (agent §7).
 
 ## 6. Prompts and streams
@@ -101,14 +101,14 @@ A stream carries committed records as Server-Sent Events (§7.2).
 
 ### 7.1 Routes, bodies, and headers
 
-`{kind}` is a kind and `{session}` a client session id. `from` is a cursor (0 when absent), `limit` a page size (500 when absent), and `turn` a turn id (agent §4.3).
+`{kind}` is a kind and `{agent}` a client agent id. `from` is a cursor (0 when absent), `limit` a page size (500 when absent), and `turn` a turn id (agent §4.3).
 
 | Route | Query | Effect |
 |---|---|---|
-| `POST /v1/{kind}/{session}/prompt` | `from` | Submit a turn and answer its run outcome, or stream the run from `from` (§6). |
-| `GET /v1/{kind}/{session}/records` | `from`, `limit` | One page of committed records after `from`. |
-| `GET /v1/{kind}/{session}/stream` | `turn`, `from` | Stream committed records after `from` until `turn` has ended (§6). |
-| `POST /v1/{kind}/{session}/cancel` | `turn` | Cancel the named run (agent §8.2); `204` on success. |
+| `POST /v1/{kind}/{agent}/prompt` | `from` | Submit a turn and answer its run outcome, or stream the run from `from` (§6). |
+| `GET /v1/{kind}/{agent}/records` | `from`, `limit` | One page of committed records after `from`. |
+| `GET /v1/{kind}/{agent}/stream` | `turn`, `from` | Stream committed records after `from` until `turn` has ended (§6). |
+| `POST /v1/{kind}/{agent}/cancel` | `turn` | Cancel the named run (agent §8.2); `204` on success. |
 | `GET /healthz`, `GET /readyz` | none | Unauthenticated liveness, and readiness (`503` once a shutdown drain begins). |
 
 | Body | JSON |
@@ -123,12 +123,12 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 
 | Record kind | Fields |
 |---|---|
-| `SessionCreated` | `kind`, `digest`, `parent` (null, or `session`, `turn`, and `root`), `root` |
+| `AgentCreated` | `kind`, `digest`, `parent` (null, or `agent`, `turn`, and `root`), `root` |
 | `TurnSubmitted` | `turn`, `content`, `budget` (`tokens` and `steps`), `explicit` |
 | `TurnStarted` | `turn` |
 | `ModelResponse` | `turn`, `content`, `calls` (each `id`, `name`, and `input`), `usage` (`input_tokens` and `output_tokens`) |
 | `ToolOutcome` | `turn`, `call`, `outcome` |
-| `ChildRun` | `turn`, `call`, `child_kind`, `child_session`, `child_turn`, `budget` |
+| `ChildRun` | `turn`, `call`, `child_kind`, `child_agent`, `child_turn`, `budget` |
 | `WorkspaceReset` | none |
 | `TierAcquired` | `turn`, `tier` (the tier's name) |
 | `RunEnded` | `turn`, `outcome` |
@@ -155,11 +155,11 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 
 | Status | `code` | Cause |
 |---|---|---|
-| `400` | `bad_request` | malformed session id or body, or a body over the bound (§6) |
+| `400` | `bad_request` | malformed agent id or body, or a body over the bound (§6) |
 | `401` | `unauthorized` | missing or rejected token |
 | `404` | `unknown_kind` | a kind the edge does not route |
 | `409` | `turn_conflict` | the turn id is held with different content or budget |
-| `409` | `kind_mismatch` | the session is not of the named kind |
+| `409` | `kind_mismatch` | the agent is not of the named kind |
 | `502` | `upstream` | any other failure reaching the cluster |
 | `503` | `unavailable` | unreachable, backpressure, no quorum, or a leadership move: retryable |
 | `504` | `timeout` | the wait lapsed: re-submitting the same turn id re-attaches |
@@ -168,7 +168,7 @@ Both `409` codes are permanent submit rejections, which a front end MUST NOT ret
 
 ## 8. Security considerations
 
-- **Trust boundary:** holding session references and the cluster secret, the edge sits inside the cluster's trust boundary; untrusted callers reach it only over HTTP.
+- **Trust boundary:** holding agent references and the cluster secret, the edge sits inside the cluster's trust boundary; untrusted callers reach it only over HTTP.
 - **Identity and isolation:** the edge alone decides identity, and key prefixing isolates principals (§5).
 - **Tokens:** the edge MUST NOT log tokens, and MUST refuse to serve a development verifier on a non-loopback bind. A deployment SHOULD supply tokens by file or secret store, not on a command line.
 - **Transport:** public TLS terminates in front of the edge: a bearer token is readable over plaintext. The cluster transport is plaintext on a trusted network, guarded by the cluster secret; a deployment whose transport crosses untrusted links MUST provision mutual TLS on it.

@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use agent_core::AgentId;
 use agent_core::Sandbox;
 use agent_core::SandboxProfile;
 use agent_core::SandboxProvider;
-use agent_core::SessionId;
 use agent_core::Tier;
 use agent_core::ToolError;
 use agent_sandbox::TieredSandboxes;
@@ -17,7 +17,7 @@ use serde_json::json;
 
 fn open(workspace: &Path) -> Arc<dyn Sandbox> {
     let profile = SandboxProfile::default();
-    block_on(TieredSandboxes::new().open(&SessionId::new("s"), &profile, workspace)).expect("open")
+    block_on(TieredSandboxes::new().open(&AgentId::new("s"), &profile, workspace)).expect("open")
 }
 
 fn call(sandbox: &Arc<dyn Sandbox>, name: &str, input: Value) -> Result<Value, ToolError> {
@@ -167,8 +167,7 @@ fn what_the_provider_cannot_run_or_grant_it_refuses() {
     let capped = SandboxProfile::default().cap([Tier::Workspace, Tier::Network]);
     for profile in [egress, capped] {
         let refused = root.path().join("refused");
-        let opened =
-            block_on(TieredSandboxes::new().open(&SessionId::new("s"), &profile, &refused));
+        let opened = block_on(TieredSandboxes::new().open(&AgentId::new("s"), &profile, &refused));
         assert!(opened.is_err(), "{profile:?} must be refused");
         assert!(!refused.exists(), "a refused open creates nothing");
     }
@@ -185,7 +184,7 @@ fn release_is_idempotent_and_keeps_the_workspace() {
     block_on(b.release());
     let kept = std::fs::read_to_string(root.path().join("b/f")).expect("the workspace is kept");
     assert_eq!(kept, "b's");
-    let read = call(&a, "read_file", json!({"path": "f"})).expect("another session is untouched");
+    let read = call(&a, "read_file", json!({"path": "f"})).expect("another agent is untouched");
     assert_eq!(read["content"], "a's");
 }
 

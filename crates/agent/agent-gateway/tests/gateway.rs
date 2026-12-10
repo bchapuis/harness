@@ -1,5 +1,5 @@
 //! The edge's obligations (`docs/agent-gateway-spec.md`), driven through the router
-//! with no socket. One `LocalSystem` both hosts the session entities and
+//! with no socket. One `LocalSystem` both hosts the agent entities and
 //! serves as the gateway's client system: the single-node analogue of nodes
 //! that host and a gateway that routes.
 
@@ -11,6 +11,7 @@ use actor_core::LocalSystem;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
+use agent_core::AgentId;
 use agent_core::Budget;
 use agent_core::Harness;
 use agent_core::Kind;
@@ -26,7 +27,6 @@ use agent_core::SandboxError;
 use agent_core::SandboxProfile;
 use agent_core::SandboxProvider;
 use agent_core::Seq;
-use agent_core::SessionId;
 use agent_core::TurnId;
 use agent_core::Usage;
 use agent_gateway::Gateway;
@@ -65,7 +65,7 @@ struct NoSandbox;
 impl SandboxProvider for NoSandbox {
     fn open(
         &self,
-        _: &SessionId,
+        _: &AgentId,
         _: &SandboxProfile,
         _: &std::path::Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
@@ -145,14 +145,14 @@ async fn send(
     (status, challenge, String::from_utf8(body.to_vec()).unwrap())
 }
 
-/// Submit turn `t-1` of the `assistant` session `session` with `content`.
+/// Submit turn `t-1` of `agent`, of kind `assistant`, with `content`.
 async fn prompt(
     gw: &Arc<Gateway<Sys>>,
-    session: &str,
+    agent: &str,
     headers: &[(&str, &str)],
     content: &str,
 ) -> (u16, String) {
-    let uri = format!("/v1/assistant/{session}/prompt");
+    let uri = format!("/v1/assistant/{agent}/prompt");
     let body = json!({ "turn": "t-1", "content": content, "within_secs": 30 }).to_string();
     let (status, _, body) = send(gw, "POST", &uri, headers, &body).await;
     (status, body)
@@ -171,7 +171,7 @@ fn code(body: &str) -> Value {
 /// Agent-gateway §5, §3.1: a prompt runs under the scoped key, and another principal
 /// does not reach it.
 #[tokio::test]
-async fn a_prompt_runs_its_session_under_its_principal() {
+async fn a_prompt_runs_its_agent_under_its_principal() {
     let gw = gateway(Limits::default()).await;
     let (status, body) = prompt(&gw, "demo", &[ALICE], "hi").await;
     assert_eq!(status, 200, "{body}");
@@ -238,7 +238,7 @@ async fn every_v1_route_requires_a_token() {
     );
 }
 
-/// Agent-gateway §4, §5: an unknown kind, a malformed session id, and a malformed
+/// Agent-gateway §4, §5: an unknown kind, a malformed agent id, and a malformed
 /// body each fail in the envelope before anything is recorded.
 #[tokio::test]
 async fn a_malformed_or_unknown_request_records_nothing() {
@@ -337,7 +337,7 @@ async fn a_follow_stream_ends_once_its_turn_has() {
     assert!(stream.starts_with("event: end"), "{stream}");
 }
 
-/// Agent-gateway §6, §7.1: once a snapshot subsumes a session's oldest records, a
+/// Agent-gateway §6, §7.1: once a snapshot subsumes an agent's oldest records, a
 /// page reports the base and a stream says `truncated` before the records
 /// that survive; neither passes the gap off as the whole history.
 #[tokio::test]

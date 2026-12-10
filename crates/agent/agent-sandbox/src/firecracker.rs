@@ -124,7 +124,7 @@ pub(crate) struct FirecrackerTier {
     /// Where the pull is restored.
     workspace: PathBuf,
     /// Names the VM's control directory: a digest of the workspace path,
-    /// which no two sessions share.
+    /// which no two agents share.
     control_key: String,
     /// `tokio`'s mutex, held for the whole call: provisioning awaits under
     /// it, and two brackets on one VM must not interleave.

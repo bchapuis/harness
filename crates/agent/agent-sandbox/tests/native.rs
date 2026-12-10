@@ -14,10 +14,10 @@ use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 
+use agent_core::AgentId;
 use agent_core::Sandbox;
 use agent_core::SandboxProfile;
 use agent_core::SandboxProvider;
-use agent_core::SessionId;
 use agent_core::Tier;
 use agent_core::ToolError;
 use agent_sandbox::TieredSandboxes;
@@ -41,10 +41,10 @@ macro_rules! require_docker {
     };
 }
 
-async fn open(session: &str, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
+async fn open(agent: &str, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
     let provider = TieredSandboxes::new().with_container_cli("docker");
     let profile = SandboxProfile::image(image);
-    let opened = provider.open(&SessionId::new(session), &profile, workspace);
+    let opened = provider.open(&AgentId::new(agent), &profile, workspace);
     opened.await.expect("open")
 }
 
@@ -53,9 +53,9 @@ async fn shell(sandbox: &Arc<dyn Sandbox>, command: &str) -> Result<Value, ToolE
     sandbox.call(Tier::Native, "shell", input).await
 }
 
-/// The containers whose name starts `agent-sb-<session>`.
-fn containers(session: &str) -> Vec<String> {
-    let filter = format!("name=agent-sb-{session}");
+/// The containers whose name starts `agent-sb-<agent>`.
+fn containers(agent: &str) -> Vec<String> {
+    let filter = format!("name=agent-sb-{agent}");
     let output = Command::new("docker")
         .args(["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"])
         .output()

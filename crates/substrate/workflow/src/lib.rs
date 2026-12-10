@@ -1,11 +1,13 @@
 //! The autonomous entity: an entity whose committed state says what work is
 //! outstanding, and whose activation drives that work until none is left.
 //!
-//! A consumer implements [`Workflow`] beside its [`Entity`], holds an [`Engine`],
-//! and forwards to it: [`Engine::on_activate`] from `on_activate`,
-//! [`Engine::quiescent`] from `can_hibernate`, [`Engine::advance`] from its
-//! [`Tick`] handler, [`Engine::settled`] from its [`Settled`] handler, and
-//! [`Engine::tick`] from every handler of its own whose records call for work.
+//! A consumer implements [`Workflow`] beside its [`Entity`], holds a
+//! [`WorkflowEngine`], and forwards to it: [`WorkflowEngine::on_activate`]
+//! from `on_activate`, [`WorkflowEngine::quiescent`] from `can_hibernate`,
+//! [`WorkflowEngine::advance`] from its [`Tick`] handler,
+//! [`WorkflowEngine::settled`] from its [`Settled`] handler, and
+//! [`WorkflowEngine::tick`] from every handler of its own whose records call
+//! for work.
 //! [`Binding`] and [`Subscribers`] are components it keeps in activation state.
 //! The crate adds no journal, fence, or resume protocol: every record is the
 //! consumer's, and everything the engine holds is ephemeral.
@@ -30,7 +32,7 @@ use entity::EntityName;
 use serde::Deserialize;
 use serde::Serialize;
 
-pub use engine::Engine;
+pub use engine::WorkflowEngine;
 
 /// An entity that drives itself (spec §3.1).
 ///

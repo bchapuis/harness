@@ -28,7 +28,7 @@ API_URL=${AGENT_API_URL:-https://api.anthropic.com}
 IMAGE=${AGENT_SANDBOX_IMAGE:-python:3.12-slim}
 mkdir -p "$DATA"
 
-# The model composes the shell commands, so they run in a per-session
+# The model composes the shell commands, so they run in a per-agent
 # container, never as your user.
 if ! docker version >/dev/null 2>&1; then
   echo "The demo runs \`shell\` inside docker containers; start Docker (or colima) first." >&2
@@ -86,14 +86,14 @@ cat <<EOF
       -d '{"turn":"t-1","content":"Create numbers.txt holding 1..10, then tell me their sum."}'
 
   Other endpoints (same Bearer header):
-    GET  /v1/assistant/http-demo/records?from=0      the journal IS the session
+    GET  /v1/assistant/http-demo/records?from=0      the journal IS the agent
     GET  /v1/assistant/http-demo/stream?turn=t-1     observe a run live (SSE)
     POST /v1/assistant/http-demo/cancel?turn=t-1     cancel a run
 
-  A different bearer token is a wholly separate tenant, and its sessions never mix:
+  A different bearer token is a wholly separate tenant, and its agents never mix:
     curl ... -H 'Authorization: Bearer bob' ...
 
-  Failure drill (a session outlives its node):
+  Failure drill (an agent outlives its node):
     kill ${PIDS[0]}                  then re-issue the same prompt (same turn id);
                                   placement re-runs it on a survivor.
 

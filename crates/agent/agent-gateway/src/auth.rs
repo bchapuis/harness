@@ -1,5 +1,5 @@
 //! Identity at the edge: the principal a bearer token proves (agent-gateway §5), and
-//! the session key a principal's session id names (agent-gateway §5).
+//! the agent key a principal's agent id names (agent-gateway §5).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 
 /// The tenant identity a request acts as: ASCII letters, digits, `_`, `-`, and
 /// `.`, never empty (agent-gateway §5). It holds no `/`, so a scoped key splits at
-/// its first `/` into exactly the principal and the client's session id.
+/// its first `/` into exactly the principal and the client's agent id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrincipalId(String);
 
@@ -19,14 +19,14 @@ impl PrincipalId {
         ok.then(|| PrincipalId(s.to_string()))
     }
 
-    /// The scoped key for a client session id, or `None` for a malformed id:
+    /// The scoped key for a client agent id, or `None` for a malformed id:
     /// an empty one, or one holding `/`. The edge always supplies the prefix,
     /// so a client names only keys under its own principal. A delegated
     /// child's id opens with a decimal length and a `:` (agent §7), which no
     /// principal holds, so no client can name a child (agent-gateway §5).
-    pub(crate) fn scope(&self, session: &str) -> Option<String> {
-        let ok = !session.is_empty() && !session.contains('/');
-        ok.then(|| format!("{}/{session}", self.0))
+    pub(crate) fn scope(&self, agent: &str) -> Option<String> {
+        let ok = !agent.is_empty() && !agent.contains('/');
+        ok.then(|| format!("{}/{agent}", self.0))
     }
 }
 
@@ -111,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scoped_key_is_the_principal_then_the_session() {
+    fn a_scoped_key_is_the_principal_then_the_agent() {
         let alice = principal("alice");
         assert_eq!(
             alice.scope("demo-1.2_3").as_deref(),

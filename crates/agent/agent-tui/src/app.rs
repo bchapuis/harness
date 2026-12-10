@@ -30,10 +30,10 @@ pub enum Update {
 pub struct App {
     gateway: Gateway,
     updates: Sender<Update>,
-    /// The session this client opened. Its first prompt creates it.
-    pub session: String,
+    /// The agent this client opened. Its first prompt creates it.
+    pub agent: String,
     pub input: String,
-    /// The open session's records after `base`, in order.
+    /// The open agent's records after `base`, in order.
     pub records: Vec<(Seq, Record)>,
     /// The records up to here were compacted away.
     pub base: Seq,
@@ -46,13 +46,13 @@ pub struct App {
 }
 
 impl App {
-    /// Open `session`.
-    pub fn new(gateway: Gateway, updates: Sender<Update>, session: String) -> App {
+    /// Open `agent`.
+    pub fn new(gateway: Gateway, updates: Sender<Update>, agent: String) -> App {
         let app = App {
-            status: format!("loading {session}…"),
+            status: format!("loading {agent}…"),
             gateway,
             updates,
-            session,
+            agent,
             input: String::new(),
             records: Vec::new(),
             base: Seq::ZERO,
@@ -79,8 +79,8 @@ impl App {
     pub fn apply(&mut self, update: Update) {
         match update {
             // A load that lands during a run would overwrite what the run has
-            // streamed, and is not needed: a run submitted before its session
-            // loaded streams the session from the start.
+            // streamed, and is not needed: a run submitted before its agent
+            // loaded streams the agent from the start.
             Update::Loaded { base, records } => {
                 if self.running.is_none() {
                     (self.base, self.records) = (base, records);
@@ -105,14 +105,14 @@ impl App {
         }
     }
 
-    /// Read the session's first page of records.
+    /// Read the agent's first page of records.
     fn load(&self) {
         let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
-        let session = self.session.clone();
+        let agent = self.agent.clone();
         tokio::spawn(async move {
-            let _ = updates.send(match gateway.records(&session).await {
+            let _ = updates.send(match gateway.records(&agent).await {
                 Ok((base, records)) => Update::Loaded { base, records },
-                Err(e) => Update::Status(format!("load {session}: {e}")),
+                Err(e) => Update::Status(format!("load {agent}: {e}")),
             });
         });
     }
@@ -124,7 +124,7 @@ impl App {
         }
         self.input.clear();
         // A turn id is the run's idempotency key (agent §4.3), so a new prompt
-        // needs one no earlier run of the session holds. The process id sets
+        // needs one no earlier run of the agent holds. The process id sets
         // this process apart from earlier ones: the tree's lints keep the wall
         // clock out of reach.
         self.turns += 1;
@@ -133,13 +133,11 @@ impl App {
         self.scroll_back = 0;
         self.running = Some(turn.clone());
         let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
-        let session = self.session.clone();
+        let agent = self.agent.clone();
         let from = self.records.last().map_or(Seq::ZERO, |(seq, _)| *seq);
         tokio::spawn(async move {
             let stream = |event| drop(updates.send(Update::Stream(event)));
-            let outcome = gateway
-                .prompt(&session, &turn, &content, from, stream)
-                .await;
+            let outcome = gateway.prompt(&agent, &turn, &content, from, stream).await;
             let _ = updates.send(Update::Ended(outcome));
         });
     }
@@ -150,9 +148,9 @@ impl App {
         };
         self.status = format!("cancelling {turn}…");
         let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
-        let session = self.session.clone();
+        let agent = self.agent.clone();
         tokio::spawn(async move {
-            if let Err(e) = gateway.cancel(&session, &turn).await {
+            if let Err(e) = gateway.cancel(&agent, &turn).await {
                 let _ = updates.send(Update::Status(format!("cancel: {e}")));
             }
         });
@@ -184,10 +182,10 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_session_opens_and_its_load_lands() {
+    async fn the_agent_opens_and_its_load_lands() {
         let (mut app, _calls) = offline();
         assert_eq!(
-            (app.session.as_str(), app.status.as_str()),
+            (app.agent.as_str(), app.status.as_str()),
             ("demo", "loading demo…")
         );
         app.apply(Update::Loaded {

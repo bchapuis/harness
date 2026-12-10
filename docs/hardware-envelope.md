@@ -52,7 +52,7 @@ Four inversions follow.
 
 **I3: An fsync is cheaper than a round trip.** In 2012 it was twenty times more expensive; with PLP it is 30 µs against a 200 µs round trip, so the costly half of a quorum append is *agreement*, not durability. Without PLP the margin closes, which is why the drive line matters.
 
-**I4: The session's clock is the model's, not the machine's.** A quorum append at ~1 ms is 0.003% of an agent turn, so the storage and consensus layers are free from the session's point of view. What the session sees is measured in seconds: a failover window, a cold rehydrate that ships megabytes, a capture that takes minutes.
+**I4: The agent's clock is the model's, not the machine's.** A quorum append at ~1 ms is 0.003% of an agent turn, so the storage and consensus layers are free from the agent's point of view. What the agent sees is measured in seconds: a failover window, a cold rehydrate that ships megabytes, a capture that takes minutes.
 
 Two facts moved as expected: **memory holds the set, not a slice** (128 GB against entities measured in kilobytes), and **cores are abundant while coordination between them is not** (a shared mutex on a hot path is this decade's disk seek).
 
@@ -74,7 +74,7 @@ Defaults, each overridable by a measurement.
 
 **hw §3.7: Fast hardware buys nothing at the tail.** A median flush of 30 µs and a p99.99 of 200 ms coexist on one device. Every bound, deadline, and backpressure limit exists for the tail, which the median does not change. Removing one because the median is fast is the most likely misreading of this document.
 
-**hw §3.8: Below a millisecond on the session path is invisible; above a hundred is not.** From I4: no saved microseconds justify a weaker bound or a harder-to-read module. Failover windows, cold starts, capture and restore, and uplink saturation are user-visible latency and deserve the effort microseconds do not.
+**hw §3.8: Below a millisecond on the agent path is invisible; above a hundred is not.** From I4: no saved microseconds justify a weaker bound or a harder-to-read module. Failover windows, cold starts, capture and restore, and uplink saturation are user-visible latency and deserve the effort microseconds do not.
 
 **hw §3.9: Every replicated byte is billed R−1 times to the uplink.** Dedup, delta encoding, and compression pay R−1 times over; so does write amplification, in the wrong direction. A snapshot that ships whole state, a checkpoint that re-sends unchanged blocks, a rebalance that copies a shard: each costs 8 ms per megabyte per peer. This is why facet 0's state goes through content-defined chunking (facets §4): snapshotted whole, a 2 MB transcript would cost 16 ms of uplink per peer for one appended turn; chunked, it costs what the turn changed.
 
@@ -90,7 +90,7 @@ The decisions this envelope settled (no group commit, `sync_all` over `sync_data
 
 **The simulator does not run on this hardware.** Deterministic simulation (actor §10) runs production code on one logical thread over virtual time, so anything justified by real concurrency or real device behavior stays behind a seam it can replace; that is why store I/O is a `BlockingIo` seam defaulting to inline.
 
-**hw §3.8 is not an excuse.** "The model takes a second anyway" justifies the simpler design over the faster one, never one that is both slower *and* more complex. It says nothing about throughput: a node serving many sessions is bounded by aggregate work, not one session's patience.
+**hw §3.8 is not an excuse.** "The model takes a second anyway" justifies the simpler design over the faster one, never one that is both slower *and* more complex. It says nothing about throughput: a node serving many agents is bounded by aggregate work, not one agent's patience.
 
 ## 6. When this stops being true
 

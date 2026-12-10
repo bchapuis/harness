@@ -1,30 +1,30 @@
-//! The agent runtime: sessions that loop over model calls, tool calls, and
+//! The agent runtime: agents that loop over model calls, tool calls, and
 //! delegations, run as entities on a cluster. Specified by
 //! `docs/agent-spec.md`.
 //!
-//! A session is an [`entity`] that drives itself as a [`workflow`]. This
+//! An agent is an [`entity`] that drives itself as a [`workflow`]. This
 //! crate adds the transcript and its fold, the [`Model`] and [`Sandbox`]
 //! seams, kinds, budgets, delegation, and cancellation. [`Harness`] and
-//! [`SessionRef`] are the client view, and [`Record`] is the journal every
+//! [`AgentRef`] are the client view, and [`Record`] is the journal every
 //! reader depends on.
 
 mod agent;
 mod client;
 mod kind;
 mod model;
+mod record;
 mod sandbox;
-mod session;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 pub use agent::AgentEvent;
 pub use agent::SubmitReject;
+pub use client::AgentRef;
 pub use client::Followed;
 pub use client::Harness;
 pub use client::HarnessBuilder;
 pub use client::HarnessConfig;
 pub use client::PromptError;
-pub use client::SessionRef;
 pub use client::TAIL_PAGE;
 pub use client::TurnFollower;
 pub use client::UnknownKind;
@@ -40,6 +40,21 @@ pub use model::ModelRequest;
 pub use model::ModelResponse;
 pub use model::ToolCall;
 pub use model::ToolSpec;
+pub use record::AgentId;
+pub use record::Budget;
+pub use record::CallId;
+pub use record::Completion;
+pub use record::Entry;
+pub use record::KindId;
+pub use record::Lineage;
+pub use record::Record;
+pub use record::RecordBody;
+pub use record::RunError;
+pub use record::RunOutcome;
+pub use record::Turn;
+pub use record::TurnId;
+pub use record::Usage;
+pub use record::WORKSPACE_RESET_NOTICE;
 pub use sandbox::ComputeLimits;
 pub use sandbox::Sandbox;
 pub use sandbox::SandboxError;
@@ -47,21 +62,6 @@ pub use sandbox::SandboxProfile;
 pub use sandbox::SandboxProvider;
 pub use sandbox::Tier;
 pub use sandbox::ToolError;
-pub use session::Budget;
-pub use session::CallId;
-pub use session::Completion;
-pub use session::Entry;
-pub use session::KindId;
-pub use session::Lineage;
-pub use session::Record;
-pub use session::RecordBody;
-pub use session::RunError;
-pub use session::RunOutcome;
-pub use session::SessionId;
-pub use session::Turn;
-pub use session::TurnId;
-pub use session::Usage;
-pub use session::WORKSPACE_RESET_NOTICE;
 
 // What a seam's signature and a model adapter's retry need, so an adapter
 // depends on this crate alone.

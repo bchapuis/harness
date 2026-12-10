@@ -1,4 +1,4 @@
-//! The `Native` tier (sandbox spec §5.4): `shell`, in the session's container
+//! The `Native` tier (sandbox spec §5.4): `shell`, in the agent's container
 //! or microVM. This module holds what the two realizations share and the
 //! container; the microVM is [`crate::firecracker`].
 //!
@@ -53,7 +53,7 @@ const PIDS_LIMIT: u32 = 512;
 /// Names this tier's containers apart from any other consumer's on the host.
 const CONTAINER_PREFIX: &str = "agent-sb";
 
-/// How much of the session id a container's name keeps.
+/// How much of the agent id a container's name keeps.
 const NAME_PREFIX: usize = 80;
 
 /// Cap on a captured output stream: the journal carries it.
@@ -74,13 +74,13 @@ pub(crate) enum Realization {
 pub(crate) fn shell_tool(realization: &Realization) -> ToolDecl {
     let description = match realization {
         Realization::Container(_) => {
-            "Run a POSIX shell command (`/bin/sh -c`) inside the session's container. The \
-             session workspace is mounted at /workspace (the working directory); there is no \
+            "Run a POSIX shell command (`/bin/sh -c`) inside the agent's container. The \
+             agent workspace is mounted at /workspace (the working directory); there is no \
              network. Returns exit_code, stdout, and stderr."
         }
         Realization::MicroVm(_) => {
-            "Run a POSIX shell command (`/bin/sh -c`) inside the session's microVM. The \
-             session workspace is synchronized to /workspace (the working directory) before \
+            "Run a POSIX shell command (`/bin/sh -c`) inside the agent's microVM. The \
+             agent workspace is synchronized to /workspace (the working directory) before \
              the command and back after it; there is no network. Returns exit_code, stdout, \
              and stderr."
         }
@@ -101,7 +101,7 @@ pub(crate) fn shell_tool(realization: &Realization) -> ToolDecl {
     }
 }
 
-/// One session's native tier. The container or microVM is provisioned on the
+/// One agent's native tier. The container or microVM is provisioned on the
 /// first call (sandbox §4.2) and removed on release (S5).
 pub(crate) enum Native {
     /// Every call fails with this reason, and nothing is ever provisioned.
@@ -115,7 +115,7 @@ impl Native {
     pub(crate) fn new(
         realization: Option<Realization>,
         image: String,
-        session: &str,
+        agent: &str,
         dir: &Arc<Dir>,
         host_workspace: &Path,
     ) -> Native {
@@ -131,7 +131,7 @@ impl Native {
                  profile, so it has no native realization to run the image under",
             ),
             Some(Realization::Container(cli)) => {
-                Native::Container(ContainerTier::new(cli, image, host_workspace, session))
+                Native::Container(ContainerTier::new(cli, image, host_workspace, agent))
             }
             Some(Realization::MicroVm(config)) => Native::MicroVm(FirecrackerTier::new(
                 config,
@@ -196,23 +196,23 @@ pub(crate) struct ContainerTier {
     image: String,
     /// For the mount argument only (module docs).
     workspace: PathBuf,
-    /// The container's name: a readable prefix of the session id, then a
+    /// The container's name: a readable prefix of the agent id, then a
     /// digest of the workspace path. The digest makes it unique, since no two
-    /// sessions share a workspace. A name, so that a container whose
+    /// agents share a workspace. A name, so that a container whose
     /// provision was dropped after `run` succeeded can still be removed.
     key: GuestKey,
     /// `tokio`'s mutex, because provisioning awaits under it: two first calls
     /// make one container.
     container: tokio::sync::Mutex<Option<Arc<ContainerGuest>>>,
     /// Set before the first CLI invocation. While unset, release starts no
-    /// process, so a session that made no `Native` call can be released
+    /// process, so an agent that made no `Native` call can be released
     /// outside a `tokio` runtime.
     attempted: AtomicBool,
 }
 
 impl ContainerTier {
-    fn new(cli: String, image: String, workspace: &Path, session: &str) -> ContainerTier {
-        let readable: String = session.chars().take(NAME_PREFIX).collect();
+    fn new(cli: String, image: String, workspace: &Path, agent: &str) -> ContainerTier {
+        let readable: String = agent.chars().take(NAME_PREFIX).collect();
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
         ContainerTier {
             host: ContainerHost::new(cli, CONTAINER_PREFIX),

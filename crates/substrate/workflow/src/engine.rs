@@ -93,19 +93,19 @@ impl<K: Ord + Clone> Scope<K> {
 
 /// The reconciliation engine a workflow entity holds (spec §3.2). Internally
 /// synchronized, so handlers and `can_hibernate` reach it through `&self`.
-pub struct Engine<D: Workflow> {
+pub struct WorkflowEngine<D: Workflow> {
     scope: Mutex<Scope<D::Key>>,
 }
 
-impl<D: Workflow> Default for Engine<D> {
+impl<D: Workflow> Default for WorkflowEngine<D> {
     fn default() -> Self {
-        Engine {
+        WorkflowEngine {
             scope: Mutex::new(Scope::new()),
         }
     }
 }
 
-impl<D: Workflow> Engine<D> {
+impl<D: Workflow> WorkflowEngine<D> {
     fn lock(&self) -> MutexGuard<'_, Scope<D::Key>> {
         // `perform` runs outside the lock and its panics are caught, so poison
         // means a bug here; one bug should not fail every later command.

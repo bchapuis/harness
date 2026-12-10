@@ -35,13 +35,13 @@ use entity::HookCtx;
 use serde::Deserialize;
 use serde::Serialize;
 use workflow::EffectError;
-use workflow::Engine;
 use workflow::OnOrphan;
 use workflow::Pending;
 use workflow::Perform;
 use workflow::Settled;
 use workflow::Tick;
 use workflow::Workflow;
+use workflow::WorkflowEngine;
 use workflow::WorkflowEvent;
 use workflow::testing::WorkflowCycle;
 
@@ -147,14 +147,14 @@ pub enum FanoutRecord {
 
 pub struct Fanout<S: EntitySystem> {
     pub seam: Seam,
-    pub engine: Engine<Fanout<S>>,
+    pub engine: WorkflowEngine<Fanout<S>>,
 }
 
 impl<S: EntitySystem> Fanout<S> {
     pub fn new(seam: Seam) -> Self {
         Fanout {
             seam,
-            engine: Engine::default(),
+            engine: WorkflowEngine::default(),
         }
     }
 }

@@ -172,7 +172,7 @@ async fn the_bracket_carries_the_workspace_in_and_back() {
     assert!(stdout.contains("[truncated"), "{} bytes", stdout.len());
 }
 
-/// A session's sandbox over `host`'s workspace, whose microVM is `guest`.
+/// An agent's sandbox over `host`'s workspace, whose microVM is `guest`.
 fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
     let dir = Arc::new(host.dir.try_clone().expect("clone the handle"));
     let config = Arc::new(FirecrackerConfig::new("/no/firecracker", "/no/kernel"));

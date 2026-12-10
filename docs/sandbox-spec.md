@@ -21,8 +21,8 @@ A sandbox provider supplies the isolated environments in which the agent runtime
 
 ## 2. Model
 
-- **Workspace**: the session's workspace facet directory (facets §5.1). The runtime owns it, materializes it before the open, and captures it after each call (agent §5.2).
-- **Sandbox**: the isolated environment one open yields. Every sandboxed call of one session activation runs through it, over the workspace.
+- **Workspace**: the agent's workspace facet directory (facets §5.1). The runtime owns it, materializes it before the open, and captures it after each call (agent §5.2).
+- **Sandbox**: the isolated environment one open yields. Every sandboxed call of one agent activation runs through it, over the workspace.
 - **Tier**: the named capability set a sandboxed call requires and carries (§4.1).
 - **Tier environment**: what a provider provisions to execute calls at one tier.
 - **Guest**: the code a compute, network, or native environment executes for a call.
@@ -61,7 +61,7 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 
 | Tier | Grants | Withholds |
 |---|---|---|
-| `Workspace` | the session's confined filesystem, through typed tools the provider implements | guest code; network; ambient clock and entropy |
+| `Workspace` | the agent's confined filesystem, through typed tools the provider implements | guest code; network; ambient clock and entropy |
 | `Compute` | arbitrary guest code over the workspace | network; ambient clock, entropy, operating-system identity |
 | `Network` | compute, plus egress to the profile's allowlist | egress beyond the allowlist; all ingress |
 | `Native` | operating-system processes and native binaries inside the confined environment | everything outside the environment |
@@ -78,7 +78,7 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 The runtime journals `TierAcquired` before the first call at a tier the activation does not hold (agent §5.4). The provider's half:
 
 - **Provisioned on first use:** a provider provisions a tier environment on the first call at the tier.
-- **Pooled without shared state:** a provider MAY pool or pre-warm environments across sessions, provided no working state passes between them (agent A7).
+- **Pooled without shared state:** a provider MAY pool or pre-warm environments across agents, provided no working state passes between them (agent A7).
 - **Additive and activation-scoped:** the held set only grows within an activation and ends with it at release (§3.1). A fresh activation starts from `Workspace`.
 
 ## 5. Provider obligations per tier
@@ -100,14 +100,14 @@ The runtime journals `TierAcquired` before the first call at a tier the activati
 
 ### 5.3 `Network`: granted egress only
 
-- Egress MUST be default-deny: a network environment reaches only the hosts on the profile's egress allowlist that the session's `TierAcquired` record granted.
-- A provider MUST NOT widen that set per call or per session.
-- Every egress flow MUST be attributable to its session: the provider's records, joined with the journal, name the session that reached a host.
+- Egress MUST be default-deny: a network environment reaches only the hosts on the profile's egress allowlist that the agent's `TierAcquired` record granted.
+- A provider MUST NOT widen that set per call or per agent.
+- Every egress flow MUST be attributable to its agent: the provider's records, joined with the journal, name the agent that reached a host.
 
 ### 5.4 `Native`: confinement
 
 - A native environment MUST start each command in the workspace, as the command's home directory. One that runs in a machine MUST hold the workspace as the machine's mount (machine-host §3.3).
-- A native environment that boots a machine image (machine-host §2) MUST reach it over the guest-agent wire (machine-host §3.2), so that one image serves a session's commands and a persistent machine alike.
+- A native environment that boots a machine image (machine-host §2) MUST reach it over the guest-agent wire (machine-host §3.2), so that one image serves an agent's commands and a persistent machine alike.
 - Where the mount is copied, the provider MUST keep every other tier's call out of the interval from a command's push to its pull (machine-host §3.3): such a call waits for the command.
 - A native tool's effects MUST be confined to its environment: host files outside the workspace, processes beyond the environment's lifetime, and network beyond the held tiers' grants are unreachable from it (agent A7).
 - A production deployment SHOULD confine native environments by shared-kernel confinement or by hardware isolation.
@@ -133,9 +133,9 @@ The faults a sandbox can show at this seam are closed:
 
 | # | Invariant | Defined in |
 |---|---|---|
-| S1 | **Workspace confinement.** At every tier, no path outside the session's workspace is representable to a tool or a guest: confinement is by capability handle, never by sanitization of a representable escape. | §5.1, §5.2 |
+| S1 | **Workspace confinement.** At every tier, no path outside the agent's workspace is representable to a tool or a guest: confinement is by capability handle, never by sanitization of a representable escape. | §5.1, §5.2 |
 | S2 | **Compute hermeticity.** A `Compute` environment takes no ambient clock, entropy, network, or operating-system identity; its outputs are a function of the call, the workspace, and the injected seed. | §5.2 |
-| S3 | **Granted egress only.** A `Network` environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; attributable per session. | §5.3, §4.2 |
+| S3 | **Granted egress only.** A `Network` environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; attributable per agent. | §5.3, §4.2 |
 | S4 | **Journaled, monotone, capped acquisition.** A `TierAcquired` record precedes the first effect at its tier within the activation; the held set only grows within an activation, never crosses an activation boundary, and never leaves the kind's cap. | §4.2, §6; agent §5.4, §4.2 |
 | S5 | **Per-tier release.** A release tears down every provisioned tier's environment and is idempotent; deactivation releases all held tiers (the per-tier face of agent A7). | §4.2; agent §3.3 |
 
@@ -149,7 +149,7 @@ Guest code and the paths a workspace tool receives are hostile input: a model wr
 | Host resources a guest makes the host spend | §5.2 |
 | Egress that is not granted or not attributable | S3 |
 | The host kernel beneath a native environment | §5.4 |
-| Working state passing between sessions through pooled environments | §4.2 |
+| Working state passing between agents through pooled environments | §4.2 |
 | A loss absorbed, leaving the journal asserting a workspace or a grant that is gone | §6 |
 | A tier above `Workspace` running for an undeclared tool, outside the kind's cap, or before its journaled acquisition | S4 |
-| Who can cause sandboxed calls, by addressing a session | the edge ([agent gateway](agent-gateway-spec.md)) |
+| Who can cause sandboxed calls, by addressing an agent | the edge ([agent gateway](agent-gateway-spec.md)) |

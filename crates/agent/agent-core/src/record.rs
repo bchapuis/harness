@@ -1,4 +1,4 @@
-//! What a session journals, and the fold of it (agent spec §2, §4.1, §9.2).
+//! What an agent journals, and the fold of it (agent spec §2, §4.1, §9.2).
 //!
 //! Every `Serialize` type here is durable, in a journal or in a snapshot, so
 //! its fields and their order are a format. So are the two digests and the
@@ -44,8 +44,8 @@ macro_rules! id_string {
 }
 
 id_string! {
-    /// A session's application-chosen identity: its entity key (§2).
-    SessionId
+    /// An agent's application-chosen identity: its entity key (§2).
+    AgentId
 }
 id_string! {
     /// One turn and the run it triggers: the caller's idempotency key (§4.3).
@@ -57,7 +57,7 @@ id_string! {
     CallId
 }
 id_string! {
-    /// A kind's name: its sessions' entity type (§2).
+    /// A kind's name: its agents' entity type (§2).
     KindId
 }
 
@@ -152,13 +152,13 @@ impl Turn {
     }
 }
 
-/// A delegated session's parent session and turn, and its tree's root (§2,
+/// A delegated agent's parent agent and turn, and its tree's root (§2,
 /// §7). Nothing routes or folds on it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lineage {
-    pub session: SessionId,
+    pub agent: AgentId,
     pub turn: TurnId,
-    pub root: SessionId,
+    pub root: AgentId,
 }
 
 /// A run's final assistant message and its journaled token spend (§2).
@@ -218,11 +218,11 @@ pub struct Record {
 /// The record kinds (§9.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RecordBody {
-    SessionCreated {
+    AgentCreated {
         kind: KindId,
         digest: u64,
         parent: Option<Lineage>,
-        root: SessionId,
+        root: AgentId,
     },
     /// `budget` is resolved here, so replay never reads the kind's current
     /// default; `explicit` says whether the caller stated it (§4.3).
@@ -250,7 +250,7 @@ pub enum RecordBody {
         turn: TurnId,
         call: CallId,
         child_kind: KindId,
-        child_session: SessionId,
+        child_agent: AgentId,
         child_turn: TurnId,
         budget: Budget,
     },
@@ -329,13 +329,9 @@ pub(crate) fn turn_digest(content: &str, budget: Option<Budget>) -> u64 {
     content_digest(&canon)
 }
 
-/// A delegation's child session and turn ids (§7). Each part is framed, so
+/// A delegation's child agent and turn ids (§7). Each part is framed, so
 /// distinct triples derive distinct ids even from ids that contain `/`.
-pub(crate) fn derive_child(
-    parent: &SessionId,
-    turn: &TurnId,
-    call: &CallId,
-) -> (SessionId, TurnId) {
+pub(crate) fn derive_child(parent: &AgentId, turn: &TurnId, call: &CallId) -> (AgentId, TurnId) {
     let join = |parts: &[&str]| {
         let mut out = String::new();
         for (i, part) in parts.iter().enumerate() {
@@ -347,7 +343,7 @@ pub(crate) fn derive_child(
         out
     };
     (
-        SessionId::new(join(&[parent.as_str(), turn.as_str(), call.as_str()])),
+        AgentId::new(join(&[parent.as_str(), turn.as_str(), call.as_str()])),
         TurnId::new(join(&[turn.as_str(), call.as_str()])),
     )
 }
@@ -380,7 +376,7 @@ pub(crate) struct PendingCall {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ChildRef {
     pub kind: KindId,
-    pub session: SessionId,
+    pub agent: AgentId,
     pub turn: TurnId,
     pub budget: Budget,
 }
@@ -399,12 +395,12 @@ pub(crate) struct Created {
     pub kind: KindId,
     pub digest: u64,
     pub parent: Option<Lineage>,
-    pub root: SessionId,
+    pub root: AgentId,
 }
 
 /// The fold of a journal prefix (§4.1).
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct SessionState {
+pub struct AgentState {
     pub(crate) created: Option<Created>,
     /// Shared with each model request, so building one copies a pointer.
     #[serde(serialize_with = "ser_arc", deserialize_with = "de_arc")]
@@ -428,11 +424,11 @@ fn de_arc<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<Entry>>, D::Error> 
     Vec::deserialize(d).map(Arc::new)
 }
 
-impl SessionState {
+impl AgentState {
     /// Fold one record. Total: a record that fits no transition is ignored.
     pub(crate) fn apply(&mut self, record: &Record) {
         match &record.body {
-            RecordBody::SessionCreated {
+            RecordBody::AgentCreated {
                 kind,
                 digest,
                 parent,
@@ -522,7 +518,7 @@ impl SessionState {
                 turn,
                 call,
                 child_kind,
-                child_session,
+                child_agent,
                 child_turn,
                 budget,
             } => {
@@ -534,7 +530,7 @@ impl SessionState {
                 if let Some(pending) = live.pending.get_mut(call) {
                     pending.child = Some(ChildRef {
                         kind: child_kind.clone(),
-                        session: child_session.clone(),
+                        agent: child_agent.clone(),
                         turn: child_turn.clone(),
                         budget: *budget,
                     });
@@ -609,7 +605,7 @@ mod tests {
 
     const T1: &str = "t1";
 
-    fn apply(state: &mut SessionState, body: RecordBody) {
+    fn apply(state: &mut AgentState, body: RecordBody) {
         state.apply(&Record { at_nanos: 7, body });
     }
 
@@ -630,8 +626,8 @@ mod tests {
     }
 
     /// A live run `t1` whose one response requested `calls`, by id and name.
-    fn requested(calls: &[(&str, &str)]) -> SessionState {
-        let mut state = SessionState::default();
+    fn requested(calls: &[(&str, &str)]) -> AgentState {
+        let mut state = AgentState::default();
         apply(&mut state, submitted(T1, false));
         let turn = TurnId::new(T1);
         apply(&mut state, RecordBody::TurnStarted { turn: turn.clone() });
@@ -699,7 +695,7 @@ mod tests {
             turn: TurnId::new(T1),
             call: CallId::new("a"),
             child_kind: KindId::new("child"),
-            child_session: SessionId::new("s/t1/a"),
+            child_agent: AgentId::new("s/t1/a"),
             child_turn: TurnId::new("t1/a"),
             budget: Budget::new(100, 2),
         };
@@ -716,7 +712,7 @@ mod tests {
             [interrupted("c"), interrupted("a")],
         );
         let owed = &cancelled.cancels_owed[&TurnId::new(T1)][&CallId::new("a")];
-        assert_eq!(owed.session, SessionId::new("s/t1/a"));
+        assert_eq!(owed.agent, AgentId::new("s/t1/a"));
         let delivered = RecordBody::CancelDelivered {
             turn: TurnId::new(T1),
             call: CallId::new("a"),
@@ -783,11 +779,11 @@ mod tests {
         assert_ne!(turn_digest("gonone", None), turn_digest("go", None));
 
         let child = |s: &str, t: &str, c: &str| {
-            derive_child(&SessionId::new(s), &TurnId::new(t), &CallId::new(c))
+            derive_child(&AgentId::new(s), &TurnId::new(t), &CallId::new(c))
         };
         assert_eq!(child("s", "t", "c1"), child("s", "t", "c1"));
         assert_ne!(child("s", "t", "c1"), child("s", "t", "c2"));
-        // A bare `/` join would derive one child session for both.
+        // A bare `/` join would derive one child agent for both.
         let (a, b) = (child("s", "t/c", "d"), child("s/t", "c", "d"));
         assert!(a.0 != b.0 && a.1 != b.1);
         assert_eq!(a.0.as_str(), "1:s/3:t/c/1:d");

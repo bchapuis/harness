@@ -34,7 +34,7 @@ pub struct Gateway {
 
 impl Gateway {
     /// A client of the gateway at `base` (`http(s)://host[:port]`), acting as
-    /// the principal `token` proves and addressing sessions of `kind`.
+    /// the principal `token` proves and addressing agents of `kind`.
     pub fn new(base: &str, token: &str, kind: &str) -> Result<Gateway, String> {
         Ok(Gateway {
             origin: Origin::parse(base)?,
@@ -43,32 +43,32 @@ impl Gateway {
         })
     }
 
-    /// The first page of a session's records, and its compaction base: the
+    /// The first page of an agent's records, and its compaction base: the
     /// records up to the base cannot be served.
-    pub async fn records(&self, session: &str) -> Result<(Seq, Vec<(Seq, Record)>), String> {
-        let target = wire::target::records(&self.kind, session, Seq::ZERO);
+    pub async fn records(&self, agent: &str) -> Result<(Seq, Vec<(Seq, Record)>), String> {
+        let target = wire::target::records(&self.kind, agent, Seq::ZERO);
         let page = self.call("GET", &target).await?;
         let page: wire::Records = serde_json::from_slice(&page).map_err(undecodable)?;
         Ok((page.base, page.records))
     }
 
     /// Cancel a run. Cancelling one that has ended is not an error.
-    pub async fn cancel(&self, session: &str, turn: &str) -> Result<(), String> {
-        let target = wire::target::cancel(&self.kind, session, &TurnId::new(turn));
+    pub async fn cancel(&self, agent: &str, turn: &str) -> Result<(), String> {
+        let target = wire::target::cancel(&self.kind, agent, &TurnId::new(turn));
         self.call("POST", &target).await.map(drop)
     }
 
     /// Submit a turn and follow its run to the outcome, passing `on` what the
-    /// session commits after `from` on the way.
+    /// agent commits after `from` on the way.
     pub async fn prompt(
         &self,
-        session: &str,
+        agent: &str,
         turn: &str,
         content: &str,
         from: Seq,
         mut on: impl FnMut(Event),
     ) -> Result<RunOutcome, String> {
-        let path = wire::target::prompt(&self.kind, session, from);
+        let path = wire::target::prompt(&self.kind, agent, from);
         let body = wire::Prompt::new(TurnId::new(turn), content);
         let body = serde_json::to_string(&body).map_err(undecodable)?;
         let headers = [

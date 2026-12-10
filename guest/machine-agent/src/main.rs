@@ -2,7 +2,7 @@
 //! one channel of the [`machine_proto`] wire protocol, on its own thread.
 //!
 //! It is the one agent of every guest: a persistent machine's, and the
-//! microVM an agent session's sandbox runs commands in. It ships in the
+//! microVM an agent's sandbox runs commands in. It ships in the
 //! image's own rootfs and that rootfs's init starts it. It listens on vsock
 //! port 62, which only the host can reach, so it authenticates nothing.
 //! `--uds <path>` listens on a Unix socket instead and

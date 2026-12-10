@@ -1,5 +1,5 @@
-//! The client view (agent spec §3.4): a node's directory of session
-//! entities, a handle to one session, and the attach protocol that `prompt`
+//! The client view (agent spec §3.4): a node's directory of agent
+//! entities, a handle to one agent, and the attach protocol that `prompt`
 //! and a delegation share (§4.3).
 
 use std::collections::BTreeMap;
@@ -45,17 +45,17 @@ use crate::kind::Kind;
 use crate::kind::Kinds;
 use crate::model::Model;
 use crate::model::ModelParams;
+use crate::record::AgentId;
+use crate::record::ChildRef;
+use crate::record::KindId;
+use crate::record::Lineage;
+use crate::record::Record;
+use crate::record::RecordBody;
+use crate::record::RunOutcome;
+use crate::record::Turn;
+use crate::record::TurnId;
 use crate::sandbox::SandboxProvider;
 use crate::sandbox::ToolError;
-use crate::session::ChildRef;
-use crate::session::KindId;
-use crate::session::Lineage;
-use crate::session::Record;
-use crate::session::RecordBody;
-use crate::session::RunOutcome;
-use crate::session::SessionId;
-use crate::session::Turn;
-use crate::session::TurnId;
 
 /// Tuning (§4.4, §8.1), identical on every node.
 #[derive(Clone, Debug)]
@@ -87,26 +87,26 @@ impl Default for HarnessConfig {
     }
 }
 
-/// What a node's harness and every session it hosts share.
+/// What a node's harness and every agent it hosts share.
 pub(crate) struct Shared<S: EntitySystem> {
     pub(crate) kinds: Kinds,
     pub(crate) config: HarnessConfig,
-    /// The directory (§6.2): how to address each kind's sessions. Set once,
+    /// The directory (§6.2): how to address each kind's agents. Set once,
     /// after the entity types whose factories capture this are hosted.
     hosts: OnceLock<BTreeMap<KindId, Entities<Agent<S>>>>,
 }
 
 impl<S: EntitySystem> Shared<S> {
-    fn entity(&self, kind: &KindId, session: &SessionId) -> Option<EntityRef<Agent<S>>> {
+    fn entity(&self, kind: &KindId, agent: &AgentId) -> Option<EntityRef<Agent<S>>> {
         let hosts = self.hosts.get().expect("the directory is set at build");
-        Some(hosts.get(kind)?.entity(session.as_str()))
+        Some(hosts.get(kind)?.entity(agent.as_str()))
     }
 
-    /// A delegation's child session. The build checks that the directory
+    /// A delegation's child agent. The build checks that the directory
     /// covers every delegate, so a miss is a defect, reported and not thrown:
     /// this runs in a launched task.
     pub(crate) fn child(&self, child: &ChildRef) -> Result<EntityRef<Agent<S>>, String> {
-        self.entity(&child.kind, &child.session)
+        self.entity(&child.kind, &child.agent)
             .ok_or_else(|| format!("child kind '{}' is not hosted on this node", child.kind))
     }
 }
@@ -121,8 +121,8 @@ fn entity_type(kind: &KindId) -> &'static str {
         .or_insert_with(|| Box::leak(kind.as_str().to_string().into_boxed_str()))
 }
 
-/// One node's view of the sessions of every kind (§3.4). A node hosts kinds,
-/// running their sessions on its model and sandbox seams, or routes to nodes
+/// One node's view of the agents of every kind (§3.4). A node hosts kinds,
+/// running their agents on its model and sandbox seams, or routes to nodes
 /// that do.
 #[derive(Clone)]
 pub struct Harness<S: EntitySystem> {
@@ -164,13 +164,13 @@ impl<S: EntitySystem> Harness<S> {
         builder.assemble()
     }
 
-    /// A handle to `session` of `kind`. No I/O: the session is created by its
+    /// A handle to `agent` of `kind`. No I/O: the agent is created by its
     /// first turn. Kind names come from outside (a URL path), so one this
     /// node neither hosts nor routes is an error, not a panic.
-    pub fn session(&self, kind: KindId, session: SessionId) -> Result<SessionRef<S>, UnknownKind> {
-        match self.shared.entity(&kind, &session) {
+    pub fn agent(&self, kind: KindId, agent: AgentId) -> Result<AgentRef<S>, UnknownKind> {
+        match self.shared.entity(&kind, &agent) {
             None => Err(UnknownKind { kind }),
-            Some(entity) => Ok(SessionRef {
+            Some(entity) => Ok(AgentRef {
                 entity,
                 kind,
                 system: self.system.clone(),
@@ -196,7 +196,7 @@ impl std::fmt::Display for UnknownKind {
     }
 }
 
-/// Why [`SessionRef::prompt`] returned no outcome. The two arms want opposite
+/// Why [`AgentRef::prompt`] returned no outcome. The two arms want opposite
 /// handling: a retry can clear `Entity`, never `Rejected`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptError {
@@ -236,7 +236,7 @@ impl<S: EntitySystem> HarnessBuilder<S> {
         self
     }
 
-    /// Host `kind`, running its sessions on `model` and `sandbox`. Panics if
+    /// Host `kind`, running its agents on `model` and `sandbox`. Panics if
     /// the kind is not registered.
     pub fn host(
         mut self,
@@ -321,17 +321,17 @@ impl<S: EntitySystem> HarnessBuilder<S> {
     }
 }
 
-/// A handle to one session (§3.4).
+/// A handle to one agent (§3.4).
 #[derive(Clone)]
-pub struct SessionRef<S: EntitySystem> {
+pub struct AgentRef<S: EntitySystem> {
     entity: EntityRef<Agent<S>>,
     kind: KindId,
     system: S,
     submit_deadline: Duration,
 }
 
-impl<S: EntitySystem> SessionRef<S> {
-    /// The session's entity name: its kind's entity type and its id (§2).
+impl<S: EntitySystem> AgentRef<S> {
+    /// The agent's entity name: its kind's entity type and its id (§2).
     pub fn name(&self) -> &EntityName {
         self.entity.name()
     }
@@ -369,7 +369,7 @@ impl<S: EntitySystem> SessionRef<S> {
     }
 
     /// A turn's recorded outcome: `None` while it is queued or running, or
-    /// was never accepted. Activates the session, which
+    /// was never accepted. Activates the agent, which
     /// [`tail`](Self::tail) does not.
     pub async fn outcome(&self, turn: &TurnId) -> Result<Option<RunOutcome>, EntityError> {
         self.entity.ask(TurnOutcome { turn: turn.clone() }).await
@@ -377,7 +377,7 @@ impl<S: EntitySystem> SessionRef<S> {
 
     /// At most `limit` records after `from`, `limit` clamped to
     /// [`TAIL_PAGE`] (§3.4). It reads the leader's journal and never
-    /// activates the session, so polling a hibernated one leaves it asleep.
+    /// activates the agent, so polling a hibernated one leaves it asleep.
     /// A short page means the head was reached.
     ///
     /// The page's `base` is how far compaction has truncated the journal
@@ -389,7 +389,7 @@ impl<S: EntitySystem> SessionRef<S> {
             .await
     }
 
-    /// Follow `turn` from `from` (§3.4): the session's committed records
+    /// Follow `turn` from `from` (§3.4): the agent's committed records
     /// after `from`, up to the one that ends the turn.
     pub fn follow_turn(&self, turn: &TurnId, from: Seq) -> TurnFollower<S> {
         TurnFollower {
@@ -400,14 +400,14 @@ impl<S: EntitySystem> SessionRef<S> {
     }
 }
 
-/// The largest page [`SessionRef::tail`] asks for.
+/// The largest page [`AgentRef::tail`] asks for.
 pub const TAIL_PAGE: u32 = 1024;
 
 /// What a [`TurnFollower`] yields: the next records, or the compaction base
 /// its cursor jumped to (entity §7.2).
 pub type Followed = entity::Followed<Record>;
 
-/// One turn's records as they commit, from [`SessionRef::follow_turn`].
+/// One turn's records as they commit, from [`AgentRef::follow_turn`].
 pub struct TurnFollower<S: EntitySystem> {
     entity: EntityRef<Agent<S>>,
     turn: TurnId,
@@ -422,15 +422,15 @@ enum Following<S: EntitySystem> {
 }
 
 impl<S: EntitySystem> TurnFollower<S> {
-    /// The next of the session's records after the cursor, waiting for them,
+    /// The next of the agent's records after the cursor, waiting for them,
     /// and `None` once the turn has ended. The batch holding the turn's
     /// `RunEnded` is the last one. A turn that ended at or behind the cursor
     /// yields nothing: its records are behind too, where
-    /// [`tail`](SessionRef::tail) pages them. A turn not yet accepted is
+    /// [`tail`](AgentRef::tail) pages them. A turn not yet accepted is
     /// waited for, so only a caller that knows the turn was submitted is sure
     /// of an end.
     ///
-    /// An error means the session's shard cannot serve now; the caller may
+    /// An error means the agent's shard cannot serve now; the caller may
     /// call again. Dropping the future loses no record.
     pub async fn next(&mut self) -> Result<Option<Followed>, EntityError> {
         if let Following::Opening(from) = self.state {

@@ -1,6 +1,6 @@
 # Standalone deployment: a three-node agent runtime
 
-Install `agent-node`, run a three-node cluster (one OS process and data directory per node, sessions backed by the Anthropic API), and walk the failure drill: kill a node, watch its sessions resume on a survivor. It starts on one host; two flags span machines ("Across machines"). [architecture](architecture.md) §4 draws the topology.
+Install `agent-node`, run a three-node cluster (one OS process and data directory per node, agents backed by the Anthropic API), and walk the failure drill: kill a node, watch its agents resume on a survivor. It starts on one host; two flags span machines ("Across machines"). [architecture](architecture.md) §4 draws the topology.
 
 ## What runs
 
@@ -8,9 +8,9 @@ Each `node` process is a full cluster member: a TCP transport, a voter in the fi
 
 - **Model**: the Anthropic Messages API (`agent-anthropic`) over a small tokio/rustls HTTP client.
 - **Journal**: a file-backed store in the node's own `--data` directory, replicated and not shared: a record is appended to a quorum of its shard's replicas over the transport, fenced by the shard's term (storage §5.1, §5).
-- **Sandbox**: one private workspace directory per session under `--data/facets/<node-id>/`.
+- **Sandbox**: one private workspace directory per agent under `--data/facets/<node-id>/`.
 
-A session's name hashes to a shard, and the session activates on the shard's current leader (agent §4.4). The gateway joins the transport as a non-voting client and routes each request to that leader.
+An agent's name hashes to a shard, and the agent activates on the shard's current leader (agent §4.4). The gateway joins the transport as a non-voting client and routes each request to that leader.
 
 Two agent kinds are registered on every node:
 
@@ -19,7 +19,7 @@ Two agent kinds are registered on every node:
 | `assistant` | the file tools, `shell`, `run_js`, `delegate` | `worker`     | 200k tokens, 50 steps |
 | `worker`    | the file tools, `shell`, `run_js`             | none         | 100k tokens, 25 steps |
 
-Every `--sandbox` mode carries the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove`) over the session's workspace facet (facets §5.1), so its files survive hibernation, migration, and node loss. The `docker` and `firecracker` modes add `shell` (the Native tier) and `run_js` (the hermetic QuickJS Compute tier, sandbox spec §5.2). `--sandbox durable` has the file tools alone.
+Every `--sandbox` mode carries the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove`) over the agent's workspace facet (facets §5.1), so its files survive hibernation, migration, and node loss. The `docker` and `firecracker` modes add `shell` (the Native tier) and `run_js` (the hermetic QuickJS Compute tier, sandbox spec §5.2). `--sandbox durable` has the file tools alone.
 
 ## Prerequisites
 
@@ -83,7 +83,7 @@ cargo run -p agent-gateway -- --bind 127.0.0.1:8080 --node-id 100 --nodes 3
 
 ## Talk to it
 
-The bearer token names the tenant, and every session is scoped under it. Stream a turn as Server-Sent Events:
+The bearer token names the tenant, and every agent is scoped under it. Stream a turn as Server-Sent Events:
 
 ```sh
 curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
@@ -99,12 +99,12 @@ Re-issuing the same `turn` id is the resume primitive: a completed run returns i
 ## The failure drill
 
 1. Submit a long turn, such as `Write a fibonacci script, run it for n=1..20, and summarize the timing.`
-2. Find the owner: the node whose stderr shows `RunStarted { session: SessionId("alice/demo"), … }`.
+2. Find the owner: the node whose stderr shows `RunStarted { agent: AgentId("alice/demo"), … }`.
 3. Kill that process.
 4. Within a few seconds the survivors log `Suspected { … }` then `Unreachable { … }`.
 5. Re-issue the same prompt, with the same `turn` id, through the gateway.
-6. The new owner recovers the session from a quorum, folds the journal, resumes the run from its last committed record, and returns the outcome. A tool call in flight when the node died resolves by its declared policy (`shell` interrupts: the model is told and decides whether to re-run it).
-7. Restart the node with the same command and flags: survivors log `Reachable`, and new sessions place onto it again.
+6. The new owner recovers the agent from a quorum, folds the journal, resumes the run from its last committed record, and returns the outcome. A tool call in flight when the node died resolves by its declared policy (`shell` interrupts: the model is told and decides whether to re-run it).
+7. Restart the node with the same command and flags: survivors log `Reachable`, and new agents place onto it again.
 
 A node that is not dead (a partition, a pause) cannot fork the transcript: its next append loses the fence.
 
@@ -157,7 +157,7 @@ let config = EntityConfig {
 
 `agent-node node --help` and `agent-gateway --help` list every flag with its default. Beyond the flags the walkthrough uses:
 
-- `--model`, `--sandbox`, `--sandbox-image`, and `--fc-rootfs` shape the kind digest every session pins. Every node flag but `--id` and `--data` is deployment configuration (spec §6.2): start all nodes with the same values.
+- `--model`, `--sandbox`, `--sandbox-image`, and `--fc-rootfs` shape the kind digest every agent pins. Every node flag but `--id` and `--data` is deployment configuration (spec §6.2): start all nodes with the same values.
 - `--secret` is the cluster association secret; the gateway's must match the nodes'.
 - `--api-url` points the nodes at a fake Messages API for offline testing.
 - `--auth-tokens` gives the gateway a tenants file (`<principal> <token>` per line, reloaded on SIGHUP), required unless `--bind` is loopback.
@@ -167,5 +167,5 @@ let config = EntityConfig {
 ## Limitations
 
 - **The transport is plaintext.** The transport supports mutual TLS (`Encryption::MutualTls`), but this deployment names `Encryption::PlaintextTrusted`, exposes no flag for the other, and provisions no certificates. Do not point the roster across untrusted networks.
-- **There is no unconfined sandbox mode.** `--sandbox docker --sandbox-image <ref>` runs `shell` in a per-session OCI container: the workspace bind-mounted, no network, shared-kernel confinement (sandbox spec §5.4). On Linux with `/dev/kvm`, `--sandbox firecracker --fc-kernel <vmlinux> --fc-rootfs <ext4>` (both built by `guest/machine-rootfs/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
+- **There is no unconfined sandbox mode.** `--sandbox docker --sandbox-image <ref>` runs `shell` in a per-agent OCI container: the workspace bind-mounted, no network, shared-kernel confinement (sandbox spec §5.4). On Linux with `/dev/kvm`, `--sandbox firecracker --fc-kernel <vmlinux> --fc-rootfs <ext4>` (both built by `guest/machine-rootfs/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
 - **One model request is bounded** by a 300 s timeout, under the model client's retry policy.

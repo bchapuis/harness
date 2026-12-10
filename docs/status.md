@@ -75,7 +75,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 - **The `Native` tier beside the seam:** machine-host §3.1 names the agent sandbox's `Native` tier as a consumer of `MachineHost`, but the tier starts its microVM and its container with the mechanisms' own types and never through the trait. Its container grade runs an image reference under the container engine and runs each command with the engine's own exec. Only its microVM grade boots a machine image and speaks the guest-agent wire, so one image serves both products on that grade alone.
 - **A wire without a version:** the guest-agent wire names no version and is absent from the registry of compatibility §4. An image holds the guest agent as it was built, and a host cannot refuse, by name, an image built against another layout of the wire. Its one rule for change is that a receiver skips a frame it does not know (machine-host §3.2).
-- **A filesystem shared with a microVM:** the microVM mechanism copies the workspace, since its virtual machine monitor has no device that shares a filesystem (machine-host §3.3). A home is therefore copied at boot and at each capture, and a session's command sits between two copies. A filesystem the node serves to the guest over the wire would make the mount shared. It is not tried. A trial needs Linux with KVM, and has three questions to answer: whether the prebuilt guest kernel has FUSE or 9P, what a served tree costs on a command that builds, and how the node confines the server to the directory's capability handle.
+- **A filesystem shared with a microVM:** the microVM mechanism copies the workspace, since its virtual machine monitor has no device that shares a filesystem (machine-host §3.3). A home is therefore copied at boot and at each capture, and an agent's command sits between two copies. A filesystem the node serves to the guest over the wire would make the mount shared. It is not tried. A trial needs Linux with KVM, and has three questions to answer: whether the prebuilt guest kernel has FUSE or 9P, what a served tree costs on a command that builds, and how the node confines the server to the directory's capability handle.
 
 ## 11. Machine
 
@@ -98,18 +98,18 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 12. Agent
 
 - **Defect:** a call refused before it runs still captures the workspace. With the workspace over the durable cap or its root gone, a call naming an unknown tool, or a declared tool given a non-object input, resolves as `ToolError::Sandbox` or `EnvironmentLost` instead of the `UnknownTool` or `InvalidArguments` that agent §5.1 requires. No test.
-- **Resumption without a caller:** nothing reactivates a session on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (facets §5.4).
+- **Resumption without a caller:** nothing reactivates an agent on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (facets §5.4).
 - **Stale tail page:** a deposed leader can serve a stale tail page (agent §3.4) until entities offer linearizable reads (§6).
 - **Context compaction:** an over-long transcript fails the run (agent §3.1); a checkpoint record that replaces earlier transcript would have to preserve A1.
 - **Token streaming:** a model call is one request and one response, so a client sees a step only once it commits.
 - **Permission gating:** the tier cap is the only gate, and it is static; no hook authorizes a single call.
 - **Trace interop:** root and parent links (agent §7) are not mapped onto W3C trace-context ids.
-- **Not built:** tools that run in the loop other than `delegate`; a toolset the model programs against at the `Compute` tier; quotas and fair share across tenants (agent §1.1); coordination above the single-session boundary.
+- **Not built:** tools that run in the loop other than `delegate`; a toolset the model programs against at the `Compute` tier; quotas and fair share across tenants (agent §1.1); coordination above the single-agent boundary.
 
 ## 13. Sandbox
 
 - **File tools behind a command:** on the microVM grade a `Workspace` or `Compute` call waits for a `shell` call in flight, whose end replaces the workspace with the guest's copy (machine-host §3.3, sandbox §5.4), and the runtime's timeout counts the wait. The container grade shares the directory, and its calls overlap.
-- **Defect:** on the microVM grade a capture can read the workspace while a pull replaces it. The session captures after every call (agent §5.2), outside the provider's ordering, so a capture that lands inside another call's pull stages a partial tree, against machine-host §3.3. The next capture corrects it, and a crash between the two leaves the partial tree durable. No test.
+- **Defect:** on the microVM grade a capture can read the workspace while a pull replaces it. The agent captures after every call (agent §5.2), outside the provider's ordering, so a capture that lands inside another call's pull stages a partial tree, against machine-host §3.3. The next capture corrects it, and a crash between the two leaves the partial tree durable. No test.
 - **Cold provisioning:** every activation provisions each tier cold on first use, though sandbox §4.2 permits pooling. On the microVM grade that is a copy of the whole machine image and a boot through the image's own init, where the guest it replaced ran its agent as init. Neither boot is measured.
 - **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any profile that names egress or whose cap holds `Network` (sandbox §3.1).
 - **Compute timeouts:** a compute guest runs to completion under its CPU bound; interrupting it needs a clock source the actor system owns (actor §10).
@@ -121,7 +121,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Unregistered stream error:** a streamed prompt whose submit task panics ends with an `error` event whose code, `internal`, agent-gateway §7.3 does not register.
 - **Signed tokens:** the only verifiers are a static token file and a development one, so every replica needs the whole token map; a stateless signed-token verifier behind the seam of agent-gateway §3.2 would remove that.
 - **Mutual TLS from configuration:** the gateway and both node binaries fix the cluster transport to plaintext, so a deployment that needs mutual TLS (agent-gateway §8) rebuilds.
-- **Not built:** per-tenant quotas, listing a principal's sessions, deleting a session, a WebSocket transport, and token introspection (agent-gateway §1.1).
+- **Not built:** per-tenant quotas, listing a principal's agents, deleting an agent, a WebSocket transport, and token introspection (agent-gateway §1.1).
 
 ## 15. Machine gateway
 

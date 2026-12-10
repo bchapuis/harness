@@ -87,7 +87,7 @@ cat <<'EOF'
 
   cluster up. Three node pods (agent-0/1/2) and two gateway pods (agent-gw-0/1)
 
-  Drive sessions over HTTP through the gateway (the only tenant-facing path). The
+  Drive agents over HTTP through the gateway (the only tenant-facing path). The
   bearer token is verified against the tenants Secret; pull the demo token:
     token=$(kubectl get secret agent-auth -o jsonpath='{.data.tenants}' | base64 -d | awk 'NR==1{print $2}')
     kubectl port-forward service/agent-gateway 8080:8080            # another terminal
@@ -96,11 +96,11 @@ cat <<'EOF'
       -H "Accept: text/event-stream" \
       -d '{"turn":"t-1","content":"Create numbers.txt holding 1..10 and sum them."}'
 
-  Watch it form / find a session's owner:
+  Watch it form / find an agent's owner:
     kubectl logs agent-0 | tail            # "cluster ready (leader elected)"
     kubectl logs agent-gw-0 | tail         # "joined the cluster (client of nodes 1..=3)"
 
-  Failure drill (a session outlives its pod):
+  Failure drill (an agent outlives its pod):
     kubectl delete pod agent-1 --grace-period=5   # re-issue the same prompt;
                                                     # placement re-runs it on a survivor
 

@@ -7,9 +7,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::session::CallId;
-use crate::session::Entry;
-use crate::session::Usage;
+use crate::record::CallId;
+use crate::record::Entry;
+use crate::record::Usage;
 
 /// A kind's model identifier and per-call output ceiling (§2).
 #[derive(Clone, Debug, PartialEq)]

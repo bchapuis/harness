@@ -17,7 +17,7 @@
 //!   `{script, input}` at `alloc(len)`; `run` returns the output's location as
 //!   `(ptr << 32) | len`, UTF-8 JSON.
 //! - imports, module `harness`:
-//!   - `seed() -> i64`: the session's seed;
+//!   - `seed() -> i64`: the agent's seed;
 //!   - `ws_size(path_ptr, path_len) -> i64`: a file's length, or -1;
 //!   - `ws_read(path_ptr, path_len, dst_ptr, dst_cap) -> i64`: copies up to
 //!     `dst_cap` bytes and returns the file's length, or -1;
@@ -72,14 +72,14 @@ const WASI_CLOCK_STEP_NANOS: u64 = 1_000_000;
 pub(crate) fn run_js_tool() -> ToolDecl {
     ToolDecl {
         name: "run_js".to_string(),
-        description: "Run JavaScript (QuickJS) hermetically over the session workspace: no \
+        description: "Run JavaScript (QuickJS) hermetically over the agent workspace: no \
                       network, no Node APIs, no timers; files only through `workspace`. \
                       Provide the script inline as `code`, or name a workspace `file` \
                       (exactly one of the two). The optional `input` value is available to \
                       the script as the global `input`. The script's completion value \
                       returns as `result` with captured `console` output; a thrown \
                       exception returns `error` instead. Determinism: `Math.random()` is \
-                      seeded per session and `Date.now()` is frozen. Workspace access: \
+                      seeded per agent and `Date.now()` is frozen. Workspace access: \
                       `workspace.read(path)` returns a string or null; \
                       `workspace.write(path, content)` returns a boolean."
             .to_string(),
@@ -115,10 +115,10 @@ struct HostState {
     clock_reads: u64,
 }
 
-/// One session's compute tier. The engine and the compiled runner are built
+/// One agent's compute tier. The engine and the compiled runner are built
 /// on the first call and dropped on release (S5).
 pub(crate) struct Compute {
-    /// The session's seed (S2).
+    /// The agent's seed (S2).
     seed: u64,
     limits: ComputeLimits,
     runner: Option<Arc<[u8]>>,

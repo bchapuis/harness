@@ -2,8 +2,8 @@
 //!
 //! On a system that has joined the cluster transport as a client, [`connect`]
 //! resolves the kinds through discovery, and [`router`] serves the routes of
-//! agent-gateway §7.1 over them. Every session route verifies the bearer token, scopes
-//! the session id under its principal ([`auth`]), and calls the session's
+//! agent-gateway §7.1 over them. Every agent route verifies the bearer token, scopes
+//! the agent id under its principal ([`auth`]), and calls the agent's
 //! entity directly through the agent's client view (agent §3.4); a stream
 //! follows one turn there. The gateway
 //! hosts no entity and holds no durable state. What it puts on the wire is
@@ -20,6 +20,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor_core::CallError;
+use agent_core::AgentId;
+use agent_core::AgentRef;
 use agent_core::EntityError;
 use agent_core::Followed;
 use agent_core::Harness;
@@ -27,8 +29,6 @@ use agent_core::KindId;
 use agent_core::PromptError;
 use agent_core::RunOutcome;
 use agent_core::Seq;
-use agent_core::SessionId;
-use agent_core::SessionRef;
 use agent_core::SubmitReject;
 use agent_core::Turn;
 use agent_core::TurnFollower;
@@ -259,24 +259,24 @@ fn authenticate<S: EntitySystem>(
         .ok_or_else(|| unauthorized("invalid token"))
 }
 
-/// The preamble of every session route, in the order agent-gateway §5 fixes:
-/// the token, then the session id, then the kind, all before any side effect.
-/// Yields the session the scoped key names.
+/// The preamble of every agent route, in the order agent-gateway §5 fixes:
+/// the token, then the agent id, then the kind, all before any side effect.
+/// Yields the agent the scoped key names.
 fn open<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
     kind: KindId,
     id: &str,
-) -> Result<SessionRef<S>, Error> {
+) -> Result<AgentRef<S>, Error> {
     let principal = authenticate(gw, headers)?;
-    let key = principal.scope(id).ok_or_else(|| {
-        Error::bad_request("session id must be non-empty and must not contain '/'")
-    })?;
-    let session = gw
+    let key = principal
+        .scope(id)
+        .ok_or_else(|| Error::bad_request("agent id must be non-empty and must not contain '/'"))?;
+    let agent = gw
         .harness
-        .session(kind, SessionId::new(key))
+        .agent(kind, AgentId::new(key))
         .map_err(|e| Error::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
-    Ok(session)
+    Ok(agent)
 }
 
 /// The cursor a stream resumes after: `Last-Event-ID` when it is a number,
@@ -326,7 +326,7 @@ async fn prompt<S: EntitySystem>(
     headers: HeaderMap,
     body: Result<Json<wire::Prompt>, JsonRejection>,
 ) -> Result<Response, Error> {
-    let session = open(&gw, &headers, kind, &id)?;
+    let agent = open(&gw, &headers, kind, &id)?;
     let Json(body) = body.map_err(|e| Error::bad_request(e.body_text()))?;
     let turn = Turn::new(body.turn, body.content);
     let wait = Duration::from_secs(body.within_secs.min(gw.limits.max_within_secs));
@@ -335,14 +335,14 @@ async fn prompt<S: EntitySystem>(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
     if !wants_stream {
-        let outcome = session.prompt_within(turn, wait).await?;
+        let outcome = agent.prompt_within(turn, wait).await?;
         return Ok(Json(wire::Outcome { outcome }).into_response());
     }
     let cursor = resume_from(&headers, q.from);
-    let submit = session.clone();
+    let submit = agent.clone();
     Ok(sse(Live {
-        records: session.follow_turn(&turn.id, cursor),
-        session,
+        records: agent.follow_turn(&turn.id, cursor),
+        agent,
         cursor,
         turn: turn.id.clone(),
         last: Last::Prompt(tokio::spawn(async move {
@@ -357,8 +357,8 @@ async fn records<S: EntitySystem>(
     Query(q): Query<RecordsQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let session = open(&gw, &headers, kind, &id)?;
-    let page = session.tail(Seq::new(q.from), q.limit).await?;
+    let agent = open(&gw, &headers, kind, &id)?;
+    let page = agent.tail(Seq::new(q.from), q.limit).await?;
     let page = wire::Records {
         base: page.base,
         records: wire::served(page.events),
@@ -372,8 +372,8 @@ async fn cancel<S: EntitySystem>(
     Query(q): Query<CancelQuery>,
     headers: HeaderMap,
 ) -> Result<StatusCode, Error> {
-    let session = open(&gw, &headers, kind, &id)?;
-    session.cancel(&q.turn).await?;
+    let agent = open(&gw, &headers, kind, &id)?;
+    agent.cancel(&q.turn).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -383,21 +383,21 @@ async fn stream<S: EntitySystem>(
     Query(q): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let session = open(&gw, &headers, kind, &id)?;
+    let agent = open(&gw, &headers, kind, &id)?;
     let cursor = resume_from(&headers, q.from);
     Ok(sse(Live {
-        records: session.follow_turn(&q.turn, cursor),
-        session,
+        records: agent.follow_turn(&q.turn, cursor),
+        agent,
         cursor,
         turn: q.turn,
         last: Last::Event(StreamEvent::End),
     }))
 }
 
-/// One turn's stream (agent-gateway §6): the session's records until the turn has
+/// One turn's stream (agent-gateway §6): the agent's records until the turn has
 /// ended, then the last event.
 struct Live<S: EntitySystem> {
-    session: SessionRef<S>,
+    agent: AgentRef<S>,
     turn: TurnId,
     records: TurnFollower<S>,
     /// The last sequence number delivered, or the cursor the stream began at.
@@ -454,7 +454,7 @@ async fn next_event<S: EntitySystem>(
             // cursor ends: after that record when it is ahead, and at once
             // when it is behind, where nothing more of the run arrives.
             Either::Right(Ok(Ok(outcome))) => {
-                live.records = live.session.follow_turn(&live.turn, live.cursor);
+                live.records = live.agent.follow_turn(&live.turn, live.cursor);
                 live.last = Last::Event(StreamEvent::Outcome(outcome));
                 continue;
             }

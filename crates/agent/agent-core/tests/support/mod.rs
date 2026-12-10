@@ -31,6 +31,8 @@ use actor_simulation::Simulation;
 use actor_simulation::Verify;
 use actor_simulation::Workload;
 use actor_simulation::run_seed;
+use agent_core::AgentId;
+use agent_core::AgentRef;
 use agent_core::Budget;
 use agent_core::CallId;
 use agent_core::DELEGATE;
@@ -52,8 +54,6 @@ use agent_core::SandboxError;
 use agent_core::SandboxProfile;
 use agent_core::SandboxProvider;
 use agent_core::Seq;
-use agent_core::SessionId;
-use agent_core::SessionRef;
 use agent_core::Tier;
 use agent_core::ToolCall;
 use agent_core::ToolError;
@@ -168,15 +168,15 @@ pub fn turn(id: &str, content: &str) -> Turn {
 
 // -- kinds --------------------------------------------------------------------
 
-/// Short enough that a run's tail hibernates the session and releases its
+/// Short enough that a run's tail hibernates the agent and releases its
 /// sandbox (§4.4, A7).
 pub const BRISK: Duration = Duration::from_secs(1);
 
-/// The entity's default: a session stays active between a test's turns and
+/// The entity's default: an agent stays active between a test's turns and
 /// past its stragglers, so a late outcome meets a live activation (§4.2).
 pub const AWAKE: Duration = Duration::from_secs(300);
 
-/// Long enough that no session hibernates, so the set of live actors changes
+/// Long enough that no agent hibernates, so the set of live actors changes
 /// only with what a test does.
 pub const CALM: Duration = Duration::from_secs(100_000);
 
@@ -313,7 +313,7 @@ impl Model for ScriptedModel {
 
 /// One call of `shell` per turn, then `done`. The call carries no id, and the
 /// runtime's own is deterministic in the step and position (§3.1), so the
-/// first call of every run on a session has the same one.
+/// first call of every run on an agent has the same one.
 pub fn one_call_per_turn() -> ScriptedModel {
     ScriptedModel::new(|req| match req.transcript.last() {
         Some(Entry::ToolResult { .. }) => Ok(final_message("done")),
@@ -428,7 +428,7 @@ impl ScriptedSandboxes {
 impl SandboxProvider for ScriptedSandboxes {
     fn open(
         &self,
-        _session: &SessionId,
+        _agent: &AgentId,
         _profile: &SandboxProfile,
         _workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
@@ -476,10 +476,10 @@ impl Sandbox for ScriptedSandboxes {
 
 // -- reading the journal (§3.4) ----------------------------------------------
 
-/// A session's journal, read through the client view's tail. Its sequence
+/// An agent's journal, read through the client view's tail. Its sequence
 /// numbers are journal slots (§3.4), so they ascend.
-pub async fn journal<S: EntitySystem>(session: &SessionRef<S>) -> Vec<RecordBody> {
-    let page = session.tail(Seq::ZERO, agent_core::TAIL_PAGE).await;
+pub async fn journal<S: EntitySystem>(agent: &AgentRef<S>) -> Vec<RecordBody> {
+    let page = agent.tail(Seq::ZERO, agent_core::TAIL_PAGE).await;
     let events = page.expect("tail").events;
     assert!(
         events.len() < agent_core::TAIL_PAGE as usize,
@@ -492,7 +492,7 @@ pub async fn journal<S: EntitySystem>(session: &SessionRef<S>) -> Vec<RecordBody
 /// One short label per record, for asserting order (§4.2).
 pub fn shape(records: &[RecordBody]) -> Vec<&'static str> {
     let label = |body: &RecordBody| match body {
-        RecordBody::SessionCreated { .. } => "created",
+        RecordBody::AgentCreated { .. } => "created",
         RecordBody::TurnSubmitted { .. } => "turn",
         RecordBody::TurnStarted { .. } => "started",
         RecordBody::ModelResponse { .. } => "model",
@@ -539,16 +539,16 @@ pub fn outcomes(records: &[RecordBody]) -> BTreeMap<String, Result<Value, ToolEr
     records.iter().filter_map(outcome).collect()
 }
 
-/// The first delegation a journal records: the child's kind and session, and
+/// The first delegation a journal records: the child's kind and agent, and
 /// the budget carved for it (§7).
-pub fn child_run(records: &[RecordBody]) -> (KindId, SessionId, Budget) {
+pub fn child_run(records: &[RecordBody]) -> (KindId, AgentId, Budget) {
     let child = |body: &RecordBody| match body {
         RecordBody::ChildRun {
             child_kind,
-            child_session,
+            child_agent,
             budget,
             ..
-        } => Some((child_kind.clone(), child_session.clone(), *budget)),
+        } => Some((child_kind.clone(), child_agent.clone(), *budget)),
         _ => None,
     };
     records
@@ -566,7 +566,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
         spec: "agent §4.1, §4.4",
-        property: "Deterministic fold and resume: state is a pure fold of the journal; a session resumed from any committed prefix behaves identically to one that never stopped, given the same subsequent outcomes",
+        property: "Deterministic fold and resume: state is a pure fold of the journal; an agent resumed from any committed prefix behaves identically to one that never stopped, given the same subsequent outcomes",
         verify: &[Verify::SimTest(
             "agent/agent-core/tests/conformance_resume.rs, agent/agent-core/tests/agent_swarm.rs",
         )],
@@ -574,7 +574,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 2,
         spec: "agent §4.2, §4.4, §8",
-        property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and a caller re-contacts the session, no run remains pending past its budget's bound",
+        property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and a caller re-contacts the agent, no run remains pending past its budget's bound",
         verify: &[
             Verify::Checker("agent-run-discipline"),
             Verify::SimTest(
@@ -605,7 +605,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 5,
         spec: "agent §4.4",
-        property: "Single autonomous activation: per-node activations never overlap; a converged healed cluster runs at most one activation per session; an addressed session activates within bounded logical time of contact",
+        property: "Single autonomous activation: per-node activations never overlap; a converged healed cluster runs at most one activation per agent; an addressed agent activates within bounded logical time of contact",
         verify: &[
             Verify::Checker("agent-event-grammar"),
             Verify::SimTest("agent/agent-core/tests/cluster.rs"),

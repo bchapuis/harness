@@ -23,13 +23,13 @@ use actor_simulation::check_reproducible;
 use actor_simulation::run_swarm;
 use actor_simulation::scenario_sweep;
 use actor_simulation::sweep_seeds;
+use agent_core::AgentId;
 use agent_core::Harness;
 use agent_core::KindId;
 use agent_core::Model;
 use agent_core::ModelError;
 use agent_core::ModelRequest;
 use agent_core::ModelResponse;
-use agent_core::SessionId;
 use serde_json::json;
 
 use support::*;
@@ -65,13 +65,13 @@ impl Model for FaultyModel {
     }
 }
 
-/// `sessions` sessions through one tool step each under a [`FaultyModel`]. A
+/// `agents` agents through one tool step each under a [`FaultyModel`]. A
 /// model error that outlasts the model's own retries is a run outcome, not a
 /// hang, so a caller re-submits its turn only on an entity error (§4.4), and
 /// a bounded number of times.
 struct Faulted {
     name: &'static str,
-    sessions: usize,
+    agents: usize,
     fail_in_4: u64,
     /// Model faults fired across every seed, so a green sweep can show it met
     /// some.
@@ -79,10 +79,10 @@ struct Faulted {
 }
 
 impl Faulted {
-    fn new(name: &'static str, sessions: usize, fail_in_4: u64) -> Faulted {
+    fn new(name: &'static str, agents: usize, fail_in_4: u64) -> Faulted {
         Faulted {
             name,
-            sessions,
+            agents,
             fail_in_4,
             fired: Arc::default(),
         }
@@ -104,16 +104,16 @@ impl Workload for Faulted {
         };
         let sandboxes = Arc::new(ScriptedSandboxes::echo());
         let harness = Harness::cluster(system.clone(), &solo(worker()), Arc::new(model), sandboxes);
-        let sessions = self.sessions;
+        let agents = self.agents;
         Box::pin(async move {
             let clock = system.clock().clone();
-            let runs = (0..sessions).map(|i| {
-                let id = SessionId::new(format!("s-{i}"));
-                let session = harness.session(KindId::new("worker"), id).unwrap();
+            let runs = (0..agents).map(|i| {
+                let id = AgentId::new(format!("s-{i}"));
+                let agent = harness.agent(KindId::new("worker"), id).unwrap();
                 let clock = clock.clone();
                 async move {
                     for _ in 0..20 {
-                        if session.prompt(turn("t-1", "go")).await.is_ok() {
+                        if agent.prompt(turn("t-1", "go")).await.is_ok() {
                             return;
                         }
                         clock.sleep(Duration::from_millis(500)).await;
@@ -151,7 +151,7 @@ fn the_a_invariants_hold_across_a_faulted_seed_sweep() {
 }
 
 /// §4.2: the mailbox orders nothing between a caller's submit and the
-/// session's own messages. Run A takes two 10 s model calls, so the outcome
+/// agent's own messages. Run A takes two 10 s model calls, so the outcome
 /// that ends it lands at t=20, where B is submitted: three messages at one
 /// instant, in an order the seed picks. Where B's submit falls between A's
 /// `RunEnded` and the tick that follows it, B starts at once and must inherit
@@ -165,14 +165,14 @@ fn a_submit_racing_the_end_of_a_run_starts_clean() {
             let model = one_call_per_turn().slow(clock.clone(), Duration::from_secs(10));
             let kinds = solo(worker().entity(idle(AWAKE)));
             let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
-            let session = harness
-                .session(KindId::new("worker"), SessionId::new("s"))
+            let agent = harness
+                .agent(KindId::new("worker"), AgentId::new("s"))
                 .unwrap();
             let late = async {
                 clock.sleep(Duration::from_secs(20)).await;
-                session.prompt(turn("t-b", "go")).await
+                agent.prompt(turn("t-b", "go")).await
             };
-            let (a, b) = futures::join!(session.prompt(turn("t-a", "go")), late);
+            let (a, b) = futures::join!(agent.prompt(turn("t-a", "go")), late);
             assert_eq!(a.unwrap().unwrap().text(), "done");
             assert_eq!(b.unwrap().unwrap().text(), "done");
             clock.sleep(Duration::from_secs(60)).await;

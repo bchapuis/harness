@@ -1,5 +1,5 @@
-//! The sandbox seam (agent spec §3.3): the environment a session's tools run
-//! in. The fold never reads it, so losing one never loses the session (§5.3).
+//! The sandbox seam (agent spec §3.3): the environment an agent's tools run
+//! in. The fold never reads it, so losing one never loses the agent (§5.3).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::session::SessionId;
+use crate::record::AgentId;
 
 /// The capability set a call requires (sandbox §4.1).
 ///
@@ -129,12 +129,12 @@ pub trait Sandbox: Send + Sync + 'static {
 
 /// Opens a sandbox per activation (§3.3).
 pub trait SandboxProvider: Send + Sync + 'static {
-    /// Open over `workspace`, the session's materialized workspace directory.
+    /// Open over `workspace`, the agent's materialized workspace directory.
     /// The directory is the caller's: create it if missing, and never delete
     /// it on release.
     fn open(
         &self,
-        session: &SessionId,
+        agent: &AgentId,
         profile: &SandboxProfile,
         workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>>;

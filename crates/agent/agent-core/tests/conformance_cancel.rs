@@ -10,6 +10,7 @@ use std::time::Duration;
 use actor_core::ActorSystem;
 use actor_core::CallError;
 use actor_core::Clock;
+use agent_core::AgentId;
 use agent_core::CallId;
 use agent_core::EntityError;
 use agent_core::Entry;
@@ -20,7 +21,6 @@ use agent_core::ModelResponse;
 use agent_core::PromptError;
 use agent_core::RecordBody;
 use agent_core::RunError;
-use agent_core::SessionId;
 use agent_core::ToolError;
 use agent_core::TurnId;
 use serde_json::json;
@@ -79,17 +79,17 @@ fn a_cancelled_run_answers_its_open_calls_before_the_next_turn() {
         let responses = vec![tool_calls(&both), final_message("second turn done")];
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(60));
         let harness = harness(&system, &kinds(), strict(responses, transcript), sandboxes);
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
         let cancel = async {
             clock.sleep(secs(5)).await;
-            session.cancel(&TurnId::new("t-1")).await.unwrap();
+            agent.cancel(&TurnId::new("t-1")).await.unwrap();
         };
-        let (first, ()) = futures::join!(session.prompt(turn("t-1", "go")), cancel);
+        let (first, ()) = futures::join!(agent.prompt(turn("t-1", "go")), cancel);
         assert_eq!(first.unwrap(), Err(RunError::Cancelled));
-        let second = session.prompt(turn("t-2", "again")).await.unwrap().unwrap();
+        let second = agent.prompt(turn("t-2", "again")).await.unwrap().unwrap();
         assert_eq!(second.text(), "second turn done");
     });
 
@@ -120,33 +120,33 @@ fn cancelling_a_queued_turn_ends_it_without_a_run() {
         let clock = system.clock().clone();
         let model = ScriptedModel::new(|_| Ok(final_message("done"))).slow(clock.clone(), secs(10));
         let harness = harness(&system, &kinds(), model, ScriptedSandboxes::echo());
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
         let queued = async {
             clock.sleep(secs(1)).await;
-            session.prompt(turn("t-b", "b")).await
+            agent.prompt(turn("t-b", "b")).await
         };
         let driver = async {
             clock.sleep(secs(2)).await;
-            let conflict = session.prompt(turn("t-b", "not b")).await;
+            let conflict = agent.prompt(turn("t-b", "not b")).await;
             assert!(matches!(conflict, Err(PromptError::Rejected(_))));
             clock.sleep(secs(1)).await;
-            session.cancel(&TurnId::new("t-b")).await.unwrap();
+            agent.cancel(&TurnId::new("t-b")).await.unwrap();
         };
-        let (a, b, ()) = futures::join!(session.prompt(turn("t-a", "a")), queued, driver);
+        let (a, b, ()) = futures::join!(agent.prompt(turn("t-a", "a")), queued, driver);
         assert_eq!(a.unwrap().unwrap().text(), "done");
         assert_eq!(b.unwrap(), Err(RunError::Cancelled));
 
         for id in ["t-a", "t-b", "t-x"] {
-            session.cancel(&TurnId::new(id)).await.unwrap();
+            agent.cancel(&TurnId::new(id)).await.unwrap();
         }
-        let a = session.prompt(turn("t-a", "a")).await.unwrap();
+        let a = agent.prompt(turn("t-a", "a")).await.unwrap();
         assert_eq!(a.unwrap().text(), "done");
-        let b = session.prompt(turn("t-b", "b")).await.unwrap();
+        let b = agent.prompt(turn("t-b", "b")).await.unwrap();
         assert_eq!(b, Err(RunError::Cancelled));
-        journal(&session).await
+        journal(&agent).await
     });
 
     assert_eq!(
@@ -176,22 +176,22 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
         let model = tree_model(vec![delegation], answer).slow(clock.clone(), secs(3_600));
         let sandboxes = ScriptedSandboxes::echo();
         let harness = harness(&system, &tree_kinds(awake), model, sandboxes);
-        let session = harness
-            .session(KindId::new("parent"), SessionId::new("root"))
+        let agent = harness
+            .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
 
         let cancel = async {
             clock.sleep(secs(4_000)).await;
-            session.cancel(&TurnId::new("t-1")).await.unwrap();
+            agent.cancel(&TurnId::new("t-1")).await.unwrap();
         };
-        let run = session.prompt_within(turn("t-1", "go"), secs(20_000));
+        let run = agent.prompt_within(turn("t-1", "go"), secs(20_000));
         let (outcome, ()) = futures::join!(run, cancel);
         assert_eq!(outcome.unwrap(), Err(RunError::Cancelled));
         clock.sleep(secs(60)).await;
 
-        let parent = journal(&session).await;
+        let parent = journal(&agent).await;
         let (kind, id, _) = child_run(&parent);
-        let child = journal(&harness.session(kind, id).unwrap()).await;
+        let child = journal(&harness.agent(kind, id).unwrap()).await;
         (parent, child)
     });
 
@@ -208,7 +208,7 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
 /// - t=2: run B starts, and its model call flies until t=12.
 /// - t=9: the first wait on B lapses as the entity's timeout (§3.4); B runs on.
 /// - t=10: A's outcome lands. It must not release B's claim on its own call.
-/// - t=11: re-submitting B nudges the session. No second call for B's step
+/// - t=11: re-submitting B nudges the agent. No second call for B's step
 ///   launches, so no second `ModelResponse` is journaled.
 /// - t=12: B's response is journaled; its tool runs to t=42 and B completes.
 #[test]
@@ -218,27 +218,25 @@ fn a_cancelled_runs_straggler_leaves_the_next_run_alone() {
         let model = one_call_per_turn().slow(clock.clone(), secs(10));
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(30));
         let harness = harness(&system, &kinds(), model, sandboxes);
-        let session = harness
-            .session(KindId::new("worker"), SessionId::new("s"))
+        let agent = harness
+            .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
         let driver = async {
             clock.sleep(secs(1)).await;
-            session.cancel(&TurnId::new("t-a")).await.unwrap();
+            agent.cancel(&TurnId::new("t-a")).await.unwrap();
             clock.sleep(secs(1)).await;
-            let lapsed = session.prompt_within(turn("t-b", "go-b"), secs(7)).await;
+            let lapsed = agent.prompt_within(turn("t-b", "go-b"), secs(7)).await;
             let timeout = EntityError::Call(CallError::Timeout);
             assert_eq!(lapsed, Err(PromptError::Entity(timeout)));
             clock.sleep(secs(2)).await;
-            let b = session
-                .prompt_within(turn("t-b", "go-b"), secs(3_600))
-                .await;
+            let b = agent.prompt_within(turn("t-b", "go-b"), secs(3_600)).await;
             assert_eq!(b.unwrap().unwrap().text(), "done");
         };
-        let (a, ()) = futures::join!(session.prompt(turn("t-a", "go-a")), driver);
+        let (a, ()) = futures::join!(agent.prompt(turn("t-a", "go-a")), driver);
         assert_eq!(a.unwrap(), Err(RunError::Cancelled));
         clock.sleep(secs(120)).await;
-        journal(&session).await
+        journal(&agent).await
     });
 
     assert_eq!(

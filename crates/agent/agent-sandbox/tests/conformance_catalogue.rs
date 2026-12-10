@@ -12,7 +12,7 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
         spec: "sandbox §5.1, §5.2",
-        property: "Workspace confinement: at every tier, no path outside the session's workspace is representable to a tool or a guest; confinement is by capability handle, never by sanitization of a representable escape",
+        property: "Workspace confinement: at every tier, no path outside the agent's workspace is representable to a tool or a guest; confinement is by capability handle, never by sanitization of a representable escape",
         verify: &[
             Verify::CompileTime(
                 "the cap-std Dir is the only filesystem capability a tier holds; the crate uses \
@@ -40,7 +40,7 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 3,
         spec: "sandbox §5.3, §4.2",
-        property: "Granted egress only: a Network environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; per-session attributable",
+        property: "Granted egress only: a Network environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; per-agent attributable",
         verify: &[Verify::Deferred(
             "this provider offers no Network tier and refuses at open a profile that grants \
              egress (workspace.rs)",

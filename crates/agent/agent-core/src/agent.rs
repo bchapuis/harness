@@ -1,5 +1,5 @@
-//! The session entity (agent spec §4): one type, hosted under each kind's
-//! name, that folds [`Record`]s into [`SessionState`] and drives itself as a
+//! The agent entity (agent spec §4): one type, hosted under each kind's
+//! name, that folds [`Record`]s into [`AgentState`] and drives itself as a
 //! workflow (§4.2).
 //!
 //! `pending` derives the desired set from the fold alone, `perform` runs one
@@ -36,7 +36,6 @@ use serde_json::Value;
 use serde_json::json;
 use workflow::Binding;
 use workflow::EffectError;
-use workflow::Engine;
 use workflow::OnOrphan;
 use workflow::Pending;
 use workflow::Perform;
@@ -44,6 +43,7 @@ use workflow::Settled;
 use workflow::Subscribers;
 use workflow::Tick;
 use workflow::Workflow;
+use workflow::WorkflowEngine;
 
 use crate::client::ReplyMailbox;
 use crate::client::Shared;
@@ -56,27 +56,27 @@ use crate::model::ModelParams;
 use crate::model::ModelRequest;
 use crate::model::ModelResponse;
 use crate::model::ToolSpec;
+use crate::record::AgentId;
+use crate::record::AgentState;
+use crate::record::Budget;
+use crate::record::CallId;
+use crate::record::ChildRef;
+use crate::record::Completion;
+use crate::record::KindId;
+use crate::record::Lineage;
+use crate::record::LiveRun;
+use crate::record::Record;
+use crate::record::RecordBody;
+use crate::record::RunError;
+use crate::record::RunOutcome;
+use crate::record::Turn;
+use crate::record::TurnId;
+use crate::record::derive_child;
+use crate::record::turn_digest;
 use crate::sandbox::Sandbox;
 use crate::sandbox::SandboxProvider;
 use crate::sandbox::Tier;
 use crate::sandbox::ToolError;
-use crate::session::Budget;
-use crate::session::CallId;
-use crate::session::ChildRef;
-use crate::session::Completion;
-use crate::session::KindId;
-use crate::session::Lineage;
-use crate::session::LiveRun;
-use crate::session::Record;
-use crate::session::RecordBody;
-use crate::session::RunError;
-use crate::session::RunOutcome;
-use crate::session::SessionId;
-use crate::session::SessionState;
-use crate::session::Turn;
-use crate::session::TurnId;
-use crate::session::derive_child;
-use crate::session::turn_digest;
 
 /// `agent.Submit` (§4.3). `reply_to` is routing: never journaled, and outside
 /// the equality check.
@@ -172,7 +172,7 @@ impl Message for TurnOutcome {
 /// the truth; a lost tell is recovered by re-submitting.
 #[derive(Serialize, Deserialize)]
 pub struct RunCompleted {
-    pub session: SessionId,
+    pub agent: AgentId,
     pub turn: TurnId,
     pub outcome: RunOutcome,
 }
@@ -187,34 +187,34 @@ impl Message for RunCompleted {
 /// emits none again and a turn cancelled while queued emits none at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentEvent {
-    /// `parent` is the delegating session, if any.
+    /// `parent` is the delegating agent, if any.
     RunStarted {
-        session: SessionId,
+        agent: AgentId,
         turn: TurnId,
-        parent: Option<SessionId>,
+        parent: Option<AgentId>,
     },
     ModelCompleted {
-        session: SessionId,
+        agent: AgentId,
         turn: TurnId,
         node: NodeId,
     },
     ToolCompleted {
-        session: SessionId,
+        agent: AgentId,
         turn: TurnId,
         node: NodeId,
     },
     /// `outcome` is the run's, less its completion.
     RunEnded {
-        session: SessionId,
+        agent: AgentId,
         turn: TurnId,
         outcome: Result<(), RunError>,
     },
     SandboxBound {
-        session: SessionId,
+        agent: AgentId,
         node: NodeId,
     },
     SandboxReleased {
-        session: SessionId,
+        agent: AgentId,
         node: NodeId,
     },
 }
@@ -249,7 +249,7 @@ pub enum Effect {
         turn: TurnId,
         prompt: String,
         child: ChildRef,
-        root: SessionId,
+        root: AgentId,
     },
     /// A call the fold answers by itself: nothing executes (§5.1).
     Fail {
@@ -300,7 +300,7 @@ pub struct Agent<S: EntitySystem> {
     kind: Arc<Kind>,
     model: Arc<dyn Model>,
     provider: Arc<dyn SandboxProvider>,
-    engine: Engine<Agent<S>>,
+    engine: WorkflowEngine<Agent<S>>,
     act: Arc<Mutex<Activation<S>>>,
 }
 
@@ -324,7 +324,7 @@ impl<S: EntitySystem> Agent<S> {
             kind,
             model,
             provider,
-            engine: Engine::default(),
+            engine: WorkflowEngine::default(),
             act: Arc::new(Mutex::new(Activation {
                 sandbox: Binding::default(),
                 tiers: BTreeSet::from([Tier::Workspace]),
@@ -339,8 +339,8 @@ impl<S: EntitySystem> Agent<S> {
         self.act.lock().expect("agent activation mutex poisoned")
     }
 
-    fn session(ctx: &HookCtx<Self>) -> SessionId {
-        SessionId::new(ctx.name().key())
+    fn id(ctx: &HookCtx<Self>) -> AgentId {
+        AgentId::new(ctx.name().key())
     }
 
     fn fail_call(ctx: &EntityCtx<Self>, turn: &TurnId, call: &CallId, error: ToolError) -> Record {
@@ -380,7 +380,7 @@ impl<S: EntitySystem> Agent<S> {
         outcome: RunOutcome,
     ) -> Record {
         act.events.push(AgentEvent::RunEnded {
-            session: Self::session(ctx),
+            agent: Self::id(ctx),
             turn: turn.clone(),
             outcome: outcome.as_ref().map(drop).map_err(RunError::clone),
         });
@@ -395,7 +395,7 @@ impl<S: EntitySystem> Agent<S> {
         outcome: RunOutcome,
     ) {
         let msg = RunCompleted {
-            session: Self::session(ctx),
+            agent: Self::id(ctx),
             turn: turn.clone(),
             outcome,
         };
@@ -405,8 +405,8 @@ impl<S: EntitySystem> Agent<S> {
     }
 
     fn emit_released(ctx: &HookCtx<Self>) {
-        let (session, node) = (Self::session(ctx), ctx.system().node());
-        let released = AgentEvent::SandboxReleased { session, node };
+        let (agent, node) = (Self::id(ctx), ctx.system().node());
+        let released = AgentEvent::SandboxReleased { agent, node };
         ctx.system().emit(Event::app(released));
     }
 
@@ -417,7 +417,7 @@ impl<S: EntitySystem> Agent<S> {
     fn gate(
         &self,
         act: &mut Activation<S>,
-        state: &SessionState,
+        state: &AgentState,
         live: &LiveRun,
         ctx: &EntityCtx<Self>,
     ) -> Option<Vec<Record>> {
@@ -517,7 +517,7 @@ impl<S: EntitySystem> Agent<S> {
                 "delegated kind '{child_kind}' is not registered"
             )));
         };
-        let (child_session, child_turn) = derive_child(&Self::session(ctx), &live.turn, call);
+        let (child_agent, child_turn) = derive_child(&Self::id(ctx), &live.turn, call);
         let requested = input.budget.unwrap_or(definition.budget);
         Ok(record(
             ctx,
@@ -525,7 +525,7 @@ impl<S: EntitySystem> Agent<S> {
                 turn: live.turn.clone(),
                 call: call.clone(),
                 child_kind,
-                child_session,
+                child_agent,
                 child_turn,
                 budget: live.spend.carve(&live.budget, requested),
             },
@@ -537,9 +537,9 @@ impl<S: EntitySystem> Agent<S> {
         let (this, system, node) = (ctx.this(), ctx.system().clone(), ctx.system().node());
         let (provider, profile) = (Arc::clone(&self.provider), self.kind.sandbox.clone());
         let act = Arc::clone(&self.act);
-        let session = Self::session(ctx);
+        let agent = Self::id(ctx);
         ctx.system().launch(Box::pin(async move {
-            let opened = provider.open(&session, &profile, &workspace).await;
+            let opened = provider.open(&agent, &profile, &workspace).await;
             let bound = opened.is_ok();
             {
                 let mut act = act.lock().expect("agent activation mutex poisoned");
@@ -549,14 +549,14 @@ impl<S: EntitySystem> Agent<S> {
                 }
             }
             if bound {
-                system.emit(Event::app(AgentEvent::SandboxBound { session, node }));
+                system.emit(Event::app(AgentEvent::SandboxBound { agent, node }));
             }
             let _ = this.tell(Tick).await;
         }));
     }
 
     /// The model request of the live run's current step (§3.1).
-    fn request(&self, state: &SessionState, live: &LiveRun) -> ModelRequest {
+    fn request(&self, state: &AgentState, live: &LiveRun) -> ModelRequest {
         let kind = &self.kind;
         let mut tools: Vec<ToolSpec> = kind
             .tools
@@ -606,7 +606,7 @@ impl<S: EntitySystem> Agent<S> {
 
     fn settle_model(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         turn: &TurnId,
         step: u32,
         outcome: Result<StepOutcome, EffectError>,
@@ -644,7 +644,7 @@ impl<S: EntitySystem> Agent<S> {
             }
         }
         act.events.push(AgentEvent::ModelCompleted {
-            session: Self::session(ctx),
+            agent: Self::id(ctx),
             turn: turn.clone(),
             node: ctx.system().node(),
         });
@@ -668,7 +668,7 @@ impl<S: EntitySystem> Agent<S> {
 
     fn settle_call(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         turn: &TurnId,
         call: &CallId,
         outcome: Result<StepOutcome, EffectError>,
@@ -722,7 +722,7 @@ impl<S: EntitySystem> Agent<S> {
             act.reset_owed = true;
         }
         act.events.push(AgentEvent::ToolCompleted {
-            session: Self::session(ctx),
+            agent: Self::id(ctx),
             turn: turn.clone(),
             node: ctx.system().node(),
         });
@@ -740,14 +740,14 @@ impl<S: EntitySystem> Agent<S> {
 
 impl<S: EntitySystem> Entity for Agent<S> {
     type System = S;
-    type State = SessionState;
+    type State = AgentState;
     type Event = Record;
     /// The durable workspace the sandbox runs over (facets §5.1).
     type Facets = (Ws,);
     /// Unused: each kind is hosted under its own name (§4.1).
     const ENTITY_TYPE: &'static str = "agent.Agent";
 
-    fn apply(state: &mut SessionState, event: &Record) {
+    fn apply(state: &mut AgentState, event: &Record) {
         state.apply(event);
     }
 
@@ -781,9 +781,9 @@ impl<S: EntitySystem> Entity for Agent<S> {
     }
 
     /// The engine answers for every effect. Two things it cannot see also
-    /// keep a session awake: a queued turn, which no effect represents
+    /// keep an agent awake: a queued turn, which no effect represents
     /// (§4.4), and a sandbox open in flight (§3.3).
-    fn can_hibernate(&self, state: &SessionState) -> bool {
+    fn can_hibernate(&self, state: &AgentState) -> bool {
         state.queue.is_empty() && self.engine.quiescent() && !self.lock().sandbox.is_opening()
     }
 }
@@ -791,7 +791,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
 impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
     async fn handle(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         msg: Submit<S>,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, Result<Accepted, SubmitReject>) {
@@ -844,11 +844,11 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
             let root = msg.parent.as_ref().map(|p| p.root.clone());
             records.push(record(
                 ctx,
-                RecordBody::SessionCreated {
+                RecordBody::AgentCreated {
                     kind: addressed,
                     digest: self.kind.digest(),
                     parent: msg.parent,
-                    root: root.unwrap_or_else(|| Self::session(ctx)),
+                    root: root.unwrap_or_else(|| Self::id(ctx)),
                 },
             ));
         }
@@ -869,7 +869,7 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
 impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
     async fn handle(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         msg: Cancel,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, ()) {
@@ -896,7 +896,7 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
 impl<S: EntitySystem> EntityHandler<TurnOutcome> for Agent<S> {
     async fn handle(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         msg: TurnOutcome,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, Option<RunOutcome>) {
@@ -911,7 +911,7 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
     /// and only then the engine.
     async fn handle(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         _msg: Tick,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, ()) {
@@ -937,9 +937,9 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
                 let turn = next.turn.clone();
                 let parent = state.created.as_ref().and_then(|c| c.parent.as_ref());
                 act.events.push(AgentEvent::RunStarted {
-                    session: Self::session(ctx),
+                    agent: Self::id(ctx),
                     turn: turn.clone(),
-                    parent: parent.map(|l| l.session.clone()),
+                    parent: parent.map(|l| l.agent.clone()),
                 });
                 vec![record(ctx, RecordBody::TurnStarted { turn })]
             }),
@@ -947,7 +947,7 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
         drop(act);
         match records {
             // Also the round with no run and no queue: the set is empty, and
-            // the engine must see it to conclude that the session is at rest.
+            // the engine must see it to conclude that the agent is at rest.
             None => {
                 self.engine.advance(self, state, ctx);
                 (Vec::new(), ())
@@ -967,7 +967,7 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
 impl<S: EntitySystem> EntityHandler<Settled<Self>> for Agent<S> {
     async fn handle(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         msg: Settled<Self>,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, ()) {
@@ -984,7 +984,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     /// on every node, so a resumed activation derives the set its predecessor
     /// did (workflow §4.1). A queued turn is no member: starting it is a
     /// record, not an effect.
-    fn pending(&self, state: &SessionState) -> Vec<Pending<StepKey, Effect>> {
+    fn pending(&self, state: &AgentState) -> Vec<Pending<StepKey, Effect>> {
         // Owed cancels outlive their run (§8.2 item 2). The child ignores a
         // repeat, so an orphaned one executes again.
         let mut set = Vec::new();
@@ -1070,7 +1070,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         let model = Arc::clone(&self.model);
         let sandbox = self.lock().sandbox.get().cloned();
         let shared = Arc::clone(&self.shared);
-        let session = SessionId::new(cx.name().key());
+        let agent = AgentId::new(cx.name().key());
         let system = cx.system().clone();
         async move {
             Ok(match effect {
@@ -1105,11 +1105,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                 } => StepOutcome::Tool(match shared.child(&child) {
                     Err(why) => Err(ToolError::Delegation(why)),
                     Ok(entity) => {
-                        let parent = Lineage {
-                            session,
-                            turn,
-                            root,
-                        };
+                        let parent = Lineage { agent, turn, root };
                         run_child(&system, entity, child, prompt, parent, &shared.config).await
                     }
                 }),
@@ -1129,7 +1125,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     /// engine drops it (workflow §5).
     async fn settle(
         &self,
-        state: &SessionState,
+        state: &AgentState,
         key: &StepKey,
         outcome: Result<StepOutcome, EffectError>,
         ctx: &EntityCtx<Self>,

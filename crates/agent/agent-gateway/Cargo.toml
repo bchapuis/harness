@@ -1,6 +1,6 @@
 [package]
 name = "agent-gateway"
-description = "The public HTTP/SSE edge for the agent runtime: a non-voting cluster member that terminates tenant auth and addresses session entities directly"
+description = "The public HTTP/SSE edge for the agent runtime: a non-voting cluster member that terminates tenant auth and addresses agent entities directly"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

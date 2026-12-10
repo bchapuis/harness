@@ -25,9 +25,9 @@ The specs are grouped by the layer they specify ([architecture](architecture.md)
 | Workflow | [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | W1–W7 |
 | Machine host | [machine-host-spec](machine-host-spec.md) | the mechanism a node holds machines with and its grades, the mount that puts a directory in a machine as its home, and the wire to the guest agent inside one; both products build on it | stated as obligations, no catalogue |
 | Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
-| Agent | [agent-spec](agent-spec.md) | the agent: a session entity with a run loop, a model seam, and a sandbox seam | A1–A7 |
+| Agent | [agent-spec](agent-spec.md) | the agent: an entity with a run loop, a model seam, and a sandbox seam | A1–A7 |
 | | [sandbox-spec](sandbox-spec.md) | the execution tiers behind the agent's sandbox seam, provider side | S1–S5 |
-| Gateway | [agent-gateway-spec](agent-gateway-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
+| Gateway | [agent-gateway-spec](agent-gateway-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped agents | stated as obligations, no catalogue |
 | | [machine-gateway-spec](machine-gateway-spec.md) | the persistent machine's SSH front door: its plug points, its ingress, and its place in the cluster | defines M4 in part |
 
 The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4.

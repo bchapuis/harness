@@ -11,12 +11,12 @@ use serde_json::Value;
 use workflow::OnOrphan;
 
 use crate::model::ModelParams;
+use crate::record::Budget;
+use crate::record::KindId;
+use crate::record::content_digest;
+use crate::record::frame_field;
 use crate::sandbox::SandboxProfile;
 use crate::sandbox::Tier;
-use crate::session::Budget;
-use crate::session::KindId;
-use crate::session::content_digest;
-use crate::session::frame_field;
 
 /// The built-in delegation tool (§9.3): the one tool that runs in the loop,
 /// not in the sandbox.
@@ -150,7 +150,7 @@ impl Kind {
             .unwrap_or_else(|| self.tools.iter().map(|d| d.tier).collect())
     }
 
-    /// The kind digest `SessionCreated` pins (§6.1, §6.2). Journaled, so the
+    /// The kind digest `AgentCreated` pins (§6.1, §6.2). Journaled, so the
     /// canonical form is a format: framed fields, a count before each list,
     /// and nothing whose text the standard library could change.
     pub(crate) fn digest(&self) -> u64 {

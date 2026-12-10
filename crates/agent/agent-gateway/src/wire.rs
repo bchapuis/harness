@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
+pub use agent_core::AgentId;
 pub use agent_core::Budget;
 pub use agent_core::CallId;
 pub use agent_core::Completion;
@@ -21,7 +22,6 @@ pub use agent_core::Lineage;
 pub use agent_core::RunError;
 pub use agent_core::RunOutcome;
 pub use agent_core::Seq;
-pub use agent_core::SessionId;
 pub use agent_core::Tier;
 pub use agent_core::ToolCall;
 pub use agent_core::ToolError;
@@ -29,15 +29,15 @@ pub use agent_core::TurnId;
 pub use agent_core::Usage;
 
 /// The routes (agent-gateway §7.1), as the router matches them.
-pub const PROMPT: &str = "/v1/{kind}/{session}/prompt";
-pub const RECORDS: &str = "/v1/{kind}/{session}/records";
-pub const STREAM: &str = "/v1/{kind}/{session}/stream";
-pub const CANCEL: &str = "/v1/{kind}/{session}/cancel";
+pub const PROMPT: &str = "/v1/{kind}/{agent}/prompt";
+pub const RECORDS: &str = "/v1/{kind}/{agent}/records";
+pub const STREAM: &str = "/v1/{kind}/{agent}/stream";
+pub const CANCEL: &str = "/v1/{kind}/{agent}/cancel";
 pub const HEALTHZ: &str = "/healthz";
 pub const READYZ: &str = "/readyz";
 
 /// The request target of each route, as a client writes it: the path and the
-/// query, percent-encoded. `session` is the client session id (agent-gateway §2).
+/// query, percent-encoded. `agent` is the client agent id (agent-gateway §2).
 pub mod target {
     use super::CANCEL;
     use super::KindId;
@@ -46,27 +46,27 @@ pub mod target {
     use super::Seq;
     use super::TurnId;
 
-    pub fn prompt(kind: &KindId, session: &str, from: Seq) -> String {
-        format!("{}?from={}", path(PROMPT, kind, session), from.value())
+    pub fn prompt(kind: &KindId, agent: &str, from: Seq) -> String {
+        format!("{}?from={}", path(PROMPT, kind, agent), from.value())
     }
 
-    pub fn records(kind: &KindId, session: &str, from: Seq) -> String {
-        format!("{}?from={}", path(RECORDS, kind, session), from.value())
+    pub fn records(kind: &KindId, agent: &str, from: Seq) -> String {
+        format!("{}?from={}", path(RECORDS, kind, agent), from.value())
     }
 
-    pub fn cancel(kind: &KindId, session: &str, turn: &TurnId) -> String {
+    pub fn cancel(kind: &KindId, agent: &str, turn: &TurnId) -> String {
         let turn = encode(turn.as_str());
-        format!("{}?turn={turn}", path(CANCEL, kind, session))
+        format!("{}?turn={turn}", path(CANCEL, kind, agent))
     }
 
-    fn path(route: &str, kind: &KindId, session: &str) -> String {
+    fn path(route: &str, kind: &KindId, agent: &str) -> String {
         route
             .replace("{kind}", &encode(kind.as_str()))
-            .replace("{session}", &encode(session))
+            .replace("{agent}", &encode(agent))
     }
 
     /// Percent-encode what would break the request line. `/` passes: the edge
-    /// refuses a session id that holds one (agent-gateway §5), and says so.
+    /// refuses an agent id that holds one (agent-gateway §5), and says so.
     fn encode(segment: &str) -> String {
         let mut out = String::new();
         for byte in segment.bytes() {
@@ -122,7 +122,7 @@ pub struct Outcome {
     pub outcome: RunOutcome,
 }
 
-/// One page of a session's records, and its compaction base.
+/// One page of an agent's records, and its compaction base.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Records {
     pub base: Seq,
@@ -219,11 +219,11 @@ pub struct Record {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RecordBody {
-    SessionCreated {
+    AgentCreated {
         kind: KindId,
         digest: u64,
         parent: Option<Lineage>,
-        root: SessionId,
+        root: AgentId,
     },
     TurnSubmitted {
         turn: TurnId,
@@ -249,7 +249,7 @@ pub enum RecordBody {
         turn: TurnId,
         call: CallId,
         child_kind: KindId,
-        child_session: SessionId,
+        child_agent: AgentId,
         child_turn: TurnId,
         budget: Budget,
     },
@@ -274,12 +274,12 @@ impl From<agent_core::Record> for Record {
         use agent_core::RecordBody as Journaled;
         let agent_core::Record { at_nanos, body } = record;
         let body = match body {
-            Journaled::SessionCreated {
+            Journaled::AgentCreated {
                 kind,
                 digest,
                 parent,
                 root,
-            } => RecordBody::SessionCreated {
+            } => RecordBody::AgentCreated {
                 kind,
                 digest,
                 parent,
@@ -321,14 +321,14 @@ impl From<agent_core::Record> for Record {
                 turn,
                 call,
                 child_kind,
-                child_session,
+                child_agent,
                 child_turn,
                 budget,
             } => RecordBody::ChildRun {
                 turn,
                 call,
                 child_kind,
-                child_session,
+                child_agent,
                 child_turn,
                 budget,
             },
@@ -368,9 +368,9 @@ mod tests {
     fn every_kind() -> Vec<(Journaled, &'static str)> {
         let budget = Budget::new(1000, 5);
         let lineage = Lineage {
-            session: SessionId::new("p"),
+            agent: AgentId::new("p"),
             turn: TurnId::new("pt"),
-            root: SessionId::new("r"),
+            root: AgentId::new("r"),
         };
         let tool = |outcome| Journaled::ToolOutcome {
             turn: turn(),
@@ -386,22 +386,22 @@ mod tests {
         };
         vec![
             (
-                Journaled::SessionCreated {
+                Journaled::AgentCreated {
                     kind: KindId::new("worker"),
                     digest: 7,
                     parent: Some(lineage),
-                    root: SessionId::new("r"),
+                    root: AgentId::new("r"),
                 },
-                r#"{"SessionCreated":{"kind":"worker","digest":7,"parent":{"session":"p","turn":"pt","root":"r"},"root":"r"}}"#,
+                r#"{"AgentCreated":{"kind":"worker","digest":7,"parent":{"agent":"p","turn":"pt","root":"r"},"root":"r"}}"#,
             ),
             (
-                Journaled::SessionCreated {
+                Journaled::AgentCreated {
                     kind: KindId::new("worker"),
                     digest: 7,
                     parent: None,
-                    root: SessionId::new("s"),
+                    root: AgentId::new("s"),
                 },
-                r#"{"SessionCreated":{"kind":"worker","digest":7,"parent":null,"root":"s"}}"#,
+                r#"{"AgentCreated":{"kind":"worker","digest":7,"parent":null,"root":"s"}}"#,
             ),
             (
                 Journaled::TurnSubmitted {
@@ -469,11 +469,11 @@ mod tests {
                     turn: turn(),
                     call: call(),
                     child_kind: KindId::new("child"),
-                    child_session: SessionId::new("1:s/3:t-1/3:c-1"),
+                    child_agent: AgentId::new("1:s/3:t-1/3:c-1"),
                     child_turn: TurnId::new("3:t-1/3:c-1"),
                     budget,
                 },
-                r#"{"ChildRun":{"turn":"t-1","call":"c-1","child_kind":"child","child_session":"1:s/3:t-1/3:c-1","child_turn":"3:t-1/3:c-1","budget":{"tokens":1000,"steps":5}}}"#,
+                r#"{"ChildRun":{"turn":"t-1","call":"c-1","child_kind":"child","child_agent":"1:s/3:t-1/3:c-1","child_turn":"3:t-1/3:c-1","budget":{"tokens":1000,"steps":5}}}"#,
             ),
             (Journaled::WorkspaceReset, r#""WorkspaceReset""#),
             (

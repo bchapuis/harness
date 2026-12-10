@@ -55,8 +55,8 @@
 <text x="385.0" y="374.0" font-size="14" fill="#4a43e0" text-anchor="middle">WORKFLOW</text>
 <circle cx="359.2" cy="390.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="390.5" y="393.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Workflow</text>
-<circle cx="364.9" cy="403.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="390.5" y="406.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Engine</text>
+<circle cx="342.1" cy="403.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="390.5" y="406.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WorkflowEngine</text>
 <line x1="202.0" y1="356.0" x2="170.0" y2="356.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="210.0" cy="356.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="360.0" font-size="12" fill="#4a43e0" text-anchor="end">04&#160;&#160;WORKFLOW</text>
@@ -77,8 +77,8 @@
 <text x="385.0" y="252.0" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT-CORE</text>
 <circle cx="367.8" cy="268.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="390.5" y="271.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Model</text>
-<circle cx="353.5" cy="281.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="390.5" y="284.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">SessionRef</text>
+<circle cx="359.2" cy="281.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="390.5" y="284.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AgentRef</text>
 <rect x="650.0" y="228.0" width="170.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="735.0" y="258.5" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT-SANDBOX</text>
 <circle cx="663.6" cy="275.0" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>

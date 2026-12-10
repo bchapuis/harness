@@ -1,5 +1,5 @@
 //! The tiered sandbox provider: [`TieredSandboxes`] is a
-//! [`SandboxProvider`] (agent §3.3) that opens one sandbox per session
+//! [`SandboxProvider`] (agent §3.3) that opens one sandbox per agent
 //! activation over the workspace directory its caller owns. Its contract is
 //! `docs/sandbox-spec.md`; its catalogue of S1 to S5 is
 //! `tests/conformance_catalogue.rs`.
@@ -30,12 +30,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agent_core::AgentId;
 use agent_core::BoxFuture;
 use agent_core::Sandbox;
 use agent_core::SandboxError;
 use agent_core::SandboxProfile;
 use agent_core::SandboxProvider;
-use agent_core::SessionId;
 use agent_core::Tier;
 use agent_core::ToolDecl;
 use agent_core::ToolError;
@@ -127,7 +127,7 @@ impl SandboxProvider for TieredSandboxes {
     fn open(
         &self,
         #[allow(unused_variables)] // Unused in a build with `Workspace` alone.
-        session: &SessionId,
+        agent: &AgentId,
         profile: &SandboxProfile,
         workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
@@ -137,20 +137,20 @@ impl SandboxProvider for TieredSandboxes {
                 .as_ref()
                 .is_some_and(|cap| cap.contains(&Tier::Network));
         let path = workspace.to_path_buf();
-        // The session's seed (S2). The zeros stand for a base seed that no
+        // The agent's seed (S2). The zeros stand for a base seed that no
         // deployment set; they stay because a script's `Math.random` stream
         // is a function of this digest.
         #[cfg(feature = "quickjs")]
         let compute = compute::Compute::new(
-            fnv64(format!("0000000000000000|{}", session.as_str()).as_bytes()),
+            fnv64(format!("0000000000000000|{}", agent.as_str()).as_bytes()),
             profile.compute,
             self.runner.clone(),
         );
         #[cfg(feature = "native")]
-        let (realization, image, session) = (
+        let (realization, image, agent) = (
             self.native.clone(),
             profile.image.clone(),
-            session.as_str().to_string(),
+            agent.as_str().to_string(),
         );
         Box::pin(async move {
             if refused {
@@ -174,7 +174,7 @@ impl SandboxProvider for TieredSandboxes {
             let dir = Arc::new(dir);
             Ok(Arc::new(TieredSandbox(Arc::new(Tiers {
                 #[cfg(feature = "native")]
-                native: native::Native::new(realization, image, &session, &dir, &host_path),
+                native: native::Native::new(realization, image, &agent, &dir, &host_path),
                 #[cfg(feature = "quickjs")]
                 compute,
                 path,
@@ -184,7 +184,7 @@ impl SandboxProvider for TieredSandboxes {
     }
 }
 
-/// One session's sandbox. The inner `Arc` is what a call's future holds.
+/// One agent's sandbox. The inner `Arc` is what a call's future holds.
 struct TieredSandbox(Arc<Tiers>);
 
 struct Tiers {
@@ -261,7 +261,7 @@ fn unknown_tool(name: &str) -> ToolError {
     ToolError::Sandbox(format!("tool not provided by this sandbox: {name}"))
 }
 
-/// FNV-1a 64: the session seed, and the digest in a container's name and a
+/// FNV-1a 64: the agent seed, and the digest in a container's name and a
 /// VM's control directory. All three are visible outside the process, so the
 /// function must not change. Not collision-resistant, and no use needs it to
 /// be.

@@ -2,9 +2,9 @@
 
 Two products, Agent and Machine, on one shared substrate.
 
-- **Agent** runs agentic sessions as journaled entities. The journal is the
-  session. Everything else (the agent's actor, its sandbox, the node it runs
-  on) is replaceable while the session lives.
+- **Agent** runs agents as journaled entities. The journal is the
+  agent. Everything else (the agent's actor, its sandbox, the node it runs
+  on) is replaceable while the agent lives.
 - **Machine** runs persistent machines: lightweight VMs you address by name and
   reach over SSH, whose home directory an entity keeps, so it outlives the node
   the machine runs on.
@@ -25,9 +25,9 @@ export ANTHROPIC_API_KEY=sk-ant-…
 
 That builds the workspace and boots a three-node cluster: three OS processes on
 your machine, each with its own data directory (the journal replicates between
-them; nothing is shared on disk), each `shell` call inside a per-session
+them; nothing is shared on disk), each `shell` call inside a per-agent
 container. In front of it sits the HTTP gateway on `127.0.0.1:8080`. Drive a
-session with `curl`, streaming the run as Server-Sent Events:
+agent with `curl`, streaming the run as Server-Sent Events:
 
 ```sh
 curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
@@ -41,20 +41,20 @@ event: records   …the transcript, one committed record at a time…
 event: outcome    {"Ok":{"content":"…Their sum is 55.","tokens":1843}}
 ```
 
-The script printed each node's PID. Kill the one hosting the session, then
+The script printed each node's PID. Kill the one hosting the agent, then
 re-issue the **same** prompt (same `turn` id): within seconds the survivors
 detect the death, placement routes around it, the new owner recovers the
-journal's head from a quorum of its replicas, folds the session back out of it,
+journal's head from a quorum of its replicas, folds the agent back out of it,
 and the run finishes as if nothing happened. No coordinator, no session server,
 no state lost.
 
 `GET /v1/assistant/demo/records` shows what exists: the journal as a JSON page
-of `(seq, record)` pairs plus its compaction `base`. Sessions are durable and
+of `(seq, record)` pairs plus its compaction `base`. Agents are durable and
 named. Quit, reboot everything, and prompt
 `demo` again to continue the same transcript.
 
-Sessions are also multi-tenant. A bearer token names the tenant, and every
-session is scoped under it, so tenants never see each other's work. The demo
+Agents are also multi-tenant. A bearer token names the tenant, and every
+agent is scoped under it, so tenants never see each other's work. The demo
 runs the gateway on loopback in an insecure dev mode (the token *is* the
 tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 
@@ -66,14 +66,14 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   detection, rendezvous placement, and a mutual-TLS-capable TCP transport. Seeded deterministic simulation tests all of
   it, FoundationDB-style: one seed reproduces an entire multi-node run,
   partitions and all.
-- An **agent runtime** on top (`crates/agent/agent-core`): each session is an
+- An **agent runtime** on top (`crates/agent/agent-core`): each agent is an
   actor whose only state is a fenced, append-only journal. Model and sandbox are
   the two injected seams (`crates/agent/agent-anthropic` is the Anthropic
   model); the journal is the entity's.
 - The **agent node** (`crates/agent/agent-node`): the binary the demo runs,
   one node of the cluster. A file-backed, replicated journal fenced by a per-shard term written
   beside it (`fences/<shard>`), tokio/rustls HTTP to the Messages API, and
-  per-session workspaces behind an explicit `--sandbox` choice: a `docker`
+  per-agent workspaces behind an explicit `--sandbox` choice: a `docker`
   container, a `firecracker` microVM (Linux/KVM), or `durable`, the typed file
   tools over the same durable workspace, with no shell at all. There is no
   unconfined mode.
@@ -81,16 +81,16 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
   HTTP/SSE tier that is the single public boundary. It joins the actor transport
   as a non-voting, non-hosting member (the Orleans cluster-client pattern),
   terminates tenant auth (a bearer token → a principal), and addresses the
-  session's entity **directly**: no control protocol, no per-node listener, no
+  agent's entity **directly**: no control protocol, no per-node listener, no
   forwarding hop. It holds no durable state, so it scales independently; SSE
   carries the live record stream.
 - **Multi-tenant isolation** (`crates/agent/agent-gateway`): each tenant's
-  sessions stay isolated under a principal-scoped entity name. The gateway is
+  agents stay isolated under a principal-scoped entity name. The gateway is
   where auth terminates, so it joins inside the cluster's trust boundary;
   untrusted callers reach it only over HTTP with a bearer token.
 - **A terminal client** (`crates/agent/agent-tui`): the only part of the tree
   that is not in the cluster. It speaks the gateway's HTTP/SSE surface and
-  nothing else: it opens a session by its id, or a new one, submits a prompt,
+  nothing else: it opens an agent by its id, or a new one, submits a prompt,
   and streams the run's records live.
 - **Persistent machines** (`crates/machine/machine-core`,
   `crates/machine/machine-host`, `crates/machine/machine-gateway`): a
@@ -143,7 +143,7 @@ the guides, and the testing conventions. The paths worth taking first:
 - [k8s/README.md](k8s/README.md): the cluster as a Kubernetes StatefulSet of
   nodes, with the gateway joining it as a cluster client.
 - [docs/agent-spec.md](docs/agent-spec.md): why the journal
-  is the session. It is one policy over
+  is the agent. It is one policy over
   [docs/workflow-spec.md](docs/workflow-spec.md), the autonomous entity.
 - [docs/entity-spec.md](docs/entity-spec.md): the durable object under both
   products:

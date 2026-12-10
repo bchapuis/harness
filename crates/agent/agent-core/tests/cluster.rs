@@ -1,8 +1,8 @@
-//! Sessions on a three-node cluster (agent spec §4.2, §5.3, §4.4, §8.2; A2, A4,
+//! Agents on a three-node cluster (agent spec §4.2, §5.3, §4.4, §8.2; A2, A4,
 //! A5, A6). Placement, the fence, and failover are the entity's (§4.4), so the
 //! runtime's part is what a new leader does with the journal it finds: each
 //! crash test kills a shard leader inside one window and re-contacts the
-//! session from a survivor (§4.4). Consensus under a continuous nemesis is the
+//! agent from a survivor (§4.4). Consensus under a continuous nemesis is the
 //! entity's own sweeps'.
 
 mod support;
@@ -20,6 +20,8 @@ use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
 use actor_simulation::raft_config;
+use agent_core::AgentId;
+use agent_core::AgentRef;
 use agent_core::EntityConfig;
 use agent_core::Harness;
 use agent_core::KindId;
@@ -27,8 +29,6 @@ use agent_core::Kinds;
 use agent_core::RecordBody;
 use agent_core::RunError;
 use agent_core::Seq;
-use agent_core::SessionId;
-use agent_core::SessionRef;
 use agent_core::ToolError;
 use agent_core::TurnId;
 use entity::EntityEvent;
@@ -42,7 +42,7 @@ const fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// Two replicated shards, so sessions spread over more than one leader.
+/// Two replicated shards, so agents spread over more than one leader.
 fn replicated(idle_after: Duration) -> EntityConfig {
     EntityConfig {
         shards: 2,
@@ -94,27 +94,27 @@ impl Cluster {
         }
     }
 
-    fn session(&self, node: usize, kind: &str, id: &str) -> SessionRef<SimNode> {
+    fn agent(&self, node: usize, kind: &str, id: &str) -> AgentRef<SimNode> {
         self.nodes[node]
-            .session(KindId::new(kind), SessionId::new(id))
+            .agent(KindId::new(kind), AgentId::new(id))
             .unwrap()
     }
 
     /// Submit a turn from `node` and wait for nothing.
     fn submit(&self, node: usize, kind: &str, id: &str, turn_id: &'static str, wait: Duration) {
-        let session = self.session(node, kind, id);
+        let agent = self.agent(node, kind, id);
         self.sim.spawner().launch(Box::pin(async move {
-            let _ = session.prompt_within(turn(turn_id, "go"), wait).await;
+            let _ = agent.prompt_within(turn(turn_id, "go"), wait).await;
         }));
     }
 
     /// Re-submit a turn from `node` until it completes: resumption is
     /// caller-driven (§4.4). Panics unless it completes within `settle`.
     fn complete(&self, node: usize, id: &str, turn_id: &'static str, settle: Duration) -> String {
-        let session = self.session(node, "worker", id);
+        let agent = self.agent(node, "worker", id);
         self.sim.run_for_output(settle, async move {
             loop {
-                let outcome = session.prompt_within(turn(turn_id, "go"), settle).await;
+                let outcome = agent.prompt_within(turn(turn_id, "go"), settle).await;
                 if let Ok(Ok(completion)) = outcome {
                     return completion.text().to_string();
                 }
@@ -122,7 +122,7 @@ impl Cluster {
         })
     }
 
-    /// Poll a session's journal from `node` until `ready` holds. Panics unless
+    /// Poll an agent's journal from `node` until `ready` holds. Panics unless
     /// it does within `settle`.
     fn journal(
         &self,
@@ -132,11 +132,11 @@ impl Cluster {
         settle: Duration,
         ready: impl Fn(&[RecordBody]) -> bool + Send + 'static,
     ) -> Vec<RecordBody> {
-        let session = self.session(node, kind, id);
+        let agent = self.agent(node, kind, id);
         let clock = self.sim.clock();
         self.sim.run_for_output(settle, async move {
             loop {
-                if let Ok(page) = session.tail(Seq::ZERO, agent_core::TAIL_PAGE).await {
+                if let Ok(page) = agent.tail(Seq::ZERO, agent_core::TAIL_PAGE).await {
                     let records: Vec<_> = page.events.into_iter().map(|(_, r)| r.body).collect();
                     if ready(&records) {
                         return records;
@@ -149,7 +149,7 @@ impl Cluster {
         })
     }
 
-    /// The node of the session's latest activation: its shard's leader.
+    /// The node of the agent's latest activation: its shard's leader.
     fn leader(&self, id: &str) -> NodeId {
         let activated = |e: &actor_core::Event| match e.as_app::<EntityEvent>() {
             Some(EntityEvent::Activated { node, name }) if name.key() == id => Some(*node),
@@ -163,7 +163,7 @@ impl Cluster {
             .expect("activated")
     }
 
-    /// Crash the session's leader, wait out the re-election, and return a
+    /// Crash the agent's leader, wait out the re-election, and return a
     /// surviving node.
     fn crash_leader(&self, id: &str) -> usize {
         let leader = self.leader(id);
@@ -173,20 +173,20 @@ impl Cluster {
     }
 }
 
-/// A5, A6, A2 without faults: the shard map decides who hosts a session, not
-/// the node it is driven from, and each session journals one turn and one end.
+/// A5, A6, A2 without faults: the shard map decides who hosts an agent, not
+/// the node it is driven from, and each agent journals one turn and one end.
 #[test]
-fn sessions_run_once_across_a_converged_cluster() {
+fn agents_run_once_across_a_converged_cluster() {
     let script = vec![tool_call("c1", "shell", json!({}))];
     let model = ScriptedModel::steps(script);
     let sim = Simulation::new(7);
     let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
 
-    let sessions: Vec<String> = (0..4).map(|i| format!("s-{i}")).collect();
-    for (i, id) in sessions.iter().enumerate() {
+    let agents: Vec<String> = (0..4).map(|i| format!("s-{i}")).collect();
+    for (i, id) in agents.iter().enumerate() {
         assert_eq!(cluster.complete(i % 3, id, "t-1", secs(30)), "done");
     }
-    for (i, id) in sessions.iter().enumerate() {
+    for (i, id) in agents.iter().enumerate() {
         let records = cluster.journal(i % 3, "worker", id, secs(10), |_| true);
         let ran = (count(&records, "turn"), count(&records, "ended"));
         assert_eq!(ran, (1, 1), "{id}");
@@ -271,10 +271,10 @@ fn an_owed_cancel_survives_a_leader_crash() {
         .net
         .partition(&[leader, NODES[survivor]], &[child_leader]);
     let cancel = || {
-        let session = cluster.session(survivor, "parent", "root-p");
+        let agent = cluster.agent(survivor, "parent", "root-p");
         cluster.sim.block_on(async move {
             for _ in 0..10 {
-                if session.cancel(&TurnId::new("t-1")).await.is_ok() {
+                if agent.cancel(&TurnId::new("t-1")).await.is_ok() {
                     return;
                 }
             }

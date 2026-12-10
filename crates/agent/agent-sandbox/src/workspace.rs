@@ -1,5 +1,5 @@
 //! The `Workspace` tier (sandbox spec §5.1): the typed file tools over the
-//! session's capability handle.
+//! agent's capability handle.
 //!
 //! The [`Dir`] handle is the confinement: `cap-std` resolves every component
 //! inside it, so `..`, an absolute path, and an out-pointing symlink name
@@ -34,7 +34,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
     vec![
         decl(
             "read_file",
-            "Read a UTF-8 file from the session workspace. Returns its content, \
+            "Read a UTF-8 file from the agent workspace. Returns its content, \
              truncated past 256 KiB. To page a large file, pass `offset` (1-based \
              line) and `limit` (line count).",
             json!({
@@ -49,7 +49,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
         ),
         decl(
             "write_file",
-            "Write a UTF-8 file into the session workspace, creating parent \
+            "Write a UTF-8 file into the agent workspace, creating parent \
              directories as needed. Returns the byte count written.",
             json!({
                 "type": "object",

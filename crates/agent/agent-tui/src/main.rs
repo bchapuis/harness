@@ -1,6 +1,6 @@
 //! `agent-tui`: a terminal client of an `agent-gateway`.
 //!
-//! It opens one session, the one its argument names or a new one, sends it a
+//! It opens one agent, the one its argument names or a new one, sends it a
 //! turn, shows the records the run commits as they stream in, and cancels the
 //! run. It speaks the edge's HTTP/SSE surface (`docs/agent-gateway-spec.md`) and holds
 //! no durable state: [`client`] makes the calls, [`app`] holds what they
@@ -28,9 +28,9 @@ use crate::client::Gateway;
 
 const USAGE: &str = "\
 usage:
-  agent-tui [options] [session]
+  agent-tui [options] [agent]
 
-The session to open; without one, a new session with a random id.
+The agent to open; without one, a new agent with a random id.
 
 options (defaults in parentheses):
   --url <base>       gateway base url, http(s)://host[:port]  (http://127.0.0.1:8080)
@@ -60,7 +60,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut url = "http://127.0.0.1:8080".to_string();
     let mut token = std::env::var("AGENT_TOKEN").unwrap_or_else(|_| "anonymous".to_string());
     let mut kind = "assistant".to_string();
-    let mut session = None;
+    let mut agent = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} requires a value"));
@@ -69,13 +69,13 @@ fn run(args: &[String]) -> Result<(), String> {
             "--token" => token = value()?.clone(),
             "--kind" => kind = value()?.clone(),
             flag if flag.starts_with('-') => return Err(format!("unknown flag: {flag}")),
-            _ if session.is_some() => return Err(format!("unexpected argument: {arg}")),
-            _ => session = Some(arg.clone()),
+            _ if agent.is_some() => return Err(format!("unexpected argument: {arg}")),
+            _ => agent = Some(arg.clone()),
         }
     }
-    let session = session.unwrap_or_else(new_session);
+    let agent = agent.unwrap_or_else(new_agent);
     let (updates, calls) = std::sync::mpsc::channel();
-    let mut app = App::new(Gateway::new(&url, &token, &kind)?, updates, session);
+    let mut app = App::new(Gateway::new(&url, &token, &kind)?, updates, agent);
 
     let mut terminal = ratatui::init();
     let result = drive(&mut terminal, &mut app, &calls);
@@ -83,10 +83,10 @@ fn run(args: &[String]) -> Result<(), String> {
     result.map_err(|e| format!("terminal: {e}"))
 }
 
-/// A random session id, so that the first prompt creates a new session. The
+/// A random agent id, so that the first prompt creates a new agent. The
 /// randomness is the seed std draws from the system for its hash maps: the
 /// tree's lints keep the wall clock out of reach.
-fn new_session() -> String {
+fn new_agent() -> String {
     let id = RandomState::new().hash_one(std::process::id());
     format!("s-{id:016x}")
 }

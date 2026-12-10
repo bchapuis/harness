@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use actor_core::Clock;
 use actor_simulation::Simulation;
+use agent_core::AgentId;
 use agent_core::Budget;
 use agent_core::HarnessConfig;
 use agent_core::KindId;
@@ -14,7 +15,6 @@ use agent_core::ModelError;
 use agent_core::ModelResponse;
 use agent_core::RecordBody;
 use agent_core::RunError;
-use agent_core::SessionId;
 use agent_core::ToolError;
 use serde_json::Value;
 use serde_json::json;
@@ -61,12 +61,12 @@ fn a_run_issues_no_model_call_at_its_step_or_token_limit() {
             let kinds = solo(worker().budget(budget));
             let sandboxes = ScriptedSandboxes::echo();
             let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
-            let session = harness
-                .session(KindId::new("worker"), SessionId::new("s"))
+            let agent = harness
+                .agent(KindId::new("worker"), AgentId::new("s"))
                 .unwrap();
-            let outcome = session.prompt(turn("t-1", "go")).await.unwrap();
+            let outcome = agent.prompt(turn("t-1", "go")).await.unwrap();
             assert_eq!(outcome, Err(RunError::BudgetExhausted));
-            journal(&session).await
+            journal(&agent).await
         });
         assert_eq!(spend(&records), spent, "{budget:?}");
         assert_eq!(ended(&records), Some(&Err(RunError::BudgetExhausted)));
@@ -86,32 +86,32 @@ fn run_tree(
         let kinds = tree_kinds(|| idle(BRISK));
         let sandboxes = ScriptedSandboxes::echo();
         let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
-        let session = harness
-            .session(KindId::new("parent"), SessionId::new("root"))
+        let agent = harness
+            .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
         // §7: whatever the child does, the parent's run completes.
-        let outcome = session.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
         assert_eq!(outcome.text(), "parent-answer");
-        let parent = journal(&session).await;
+        let parent = journal(&agent).await;
         let (kind, id, _) = child_run(&parent);
-        let child = journal(&harness.session(kind, id).unwrap()).await;
+        let child = journal(&harness.agent(kind, id).unwrap()).await;
         (parent, child)
     })
 }
 
 /// §7, §8.1 item 3, §7: the delegation is journaled with its carve, the
-/// child is a session of its own that records its lineage and takes the carve
+/// child is an agent of its own that records its lineage and takes the carve
 /// as its budget, and each level's spend plus carve-outs stays in budget (A3).
 #[test]
-fn a_delegation_is_a_session_of_its_own_under_a_carved_budget() {
+fn a_delegation_is_a_agent_of_its_own_under_a_carved_budget() {
     let (parent, child) = run_tree(31, Ok(final_message("child-answer")));
-    let root = SessionId::new("root");
+    let root = AgentId::new("root");
 
     let (_, _, carved) = child_run(&parent);
     assert_eq!(carved, Budget::new(500, 3));
     assert_eq!(outcomes(&parent)["d1"], Ok(json!("child-answer")));
 
-    let RecordBody::SessionCreated {
+    let RecordBody::AgentCreated {
         parent: Some(lineage),
         root: tree,
         ..
@@ -119,7 +119,7 @@ fn a_delegation_is_a_session_of_its_own_under_a_carved_budget() {
     else {
         panic!("the child's first record: {:?}", child[0]);
     };
-    assert_eq!((&lineage.session, tree), (&root, &root));
+    assert_eq!((&lineage.agent, tree), (&root, &root));
     let takes_the_carve = |body: &RecordBody| match body {
         RecordBody::TurnSubmitted {
             budget, explicit, ..
@@ -173,13 +173,13 @@ fn delegate_to_a_slow_child(
     let harness = harness_with(&system, &kinds, config, model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     let out = sim.block_on(async move {
-        let session = harness
-            .session(KindId::new("parent"), SessionId::new("root"))
+        let agent = harness
+            .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
-        let run = session.prompt_within(turn("t-1", "go"), LONG).await;
+        let run = agent.prompt_within(turn("t-1", "go"), LONG).await;
         // §7: a delegation that gives up does not fail the parent's run.
         assert_eq!(run.unwrap().unwrap().text(), "parent-answer");
-        let outcomes = outcomes(&journal(&session).await);
+        let outcomes = outcomes(&journal(&agent).await);
         clock.sleep(SETTLE).await;
         let alive = live_actors(&stream.events()).len();
         (outcomes.into_values().collect(), alive)
