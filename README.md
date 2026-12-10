@@ -1,8 +1,20 @@
 # harness
 
-Agentic sessions as journaled actors on a distributed cluster. The journal is
-the session. Everything else (the agent's actor, its sandbox, the node it runs
-on) is replaceable while the session lives.
+Two products, Agent and Machine, on one shared substrate.
+
+- **Agent** runs agentic sessions as journaled entities. The journal is the
+  session. Everything else (the agent's actor, its sandbox, the node it runs
+  on) is replaceable while the session lives.
+- **Machine** runs persistent machines: lightweight VMs you address by name and
+  reach over SSH, whose disk an entity backs, so they outlive the node they run
+  on.
+- The **substrate** under both is a write-ahead log, a distributed actor
+  framework, durable entities, and workflows, on a cluster of nodes that place,
+  replicate, and fail over state without a coordinator.
+
+Each product is a ladder of steps on the substrate, and an agent's tool call
+climbs a second ladder, the sandbox's tiers, up to a machine of its own when it
+needs one. [docs/architecture.md](docs/architecture.md) sets out both.
 
 ## Two minutes
 
@@ -48,9 +60,10 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 
 ## What you are looking at
 
-- A **distributed actor framework** (`crates/substrate/actor-*`):
-  runtime-agnostic core, SWIM failure detection, rendezvous placement, a
-  mutual-TLS-capable TCP transport. Seeded deterministic simulation tests all of
+- The **substrate** (`crates/substrate/`): a framed write-ahead log, durable
+  entities and workflows, and a **distributed actor framework** under them
+  (`crates/substrate/actor-*`) with a runtime-agnostic core, SWIM failure
+  detection, rendezvous placement, and a mutual-TLS-capable TCP transport. Seeded deterministic simulation tests all of
   it, FoundationDB-style: one seed reproduces an entire multi-node run,
   partitions and all.
 - An **agent runtime** on top (`crates/agent/agent-core`): each session is an
