@@ -45,9 +45,6 @@ use workflow::Tick;
 use workflow::Workflow;
 use workflow::WorkflowEngine;
 
-use crate::client::ReplyMailbox;
-use crate::client::Shared;
-use crate::client::run_child;
 use crate::kind::DELEGATE;
 use crate::kind::Kind;
 use crate::model::Model;
@@ -77,6 +74,9 @@ use crate::sandbox::Sandbox;
 use crate::sandbox::SandboxProvider;
 use crate::sandbox::Tier;
 use crate::sandbox::ToolError;
+use crate::system::ReplyMailbox;
+use crate::system::Shared;
+use crate::system::run_child;
 
 /// `agent.Submit` (§4.3). `reply_to` is routing: never journaled, and outside
 /// the equality check.

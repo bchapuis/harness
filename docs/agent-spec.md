@@ -6,7 +6,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 **Layer:** Agent ([architecture](architecture.md) §1.2).
 
-An agent runtime runs agents (loops of model calls, tool calls, and delegation) on a shared cluster. An agent is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the client view (§3.4), on which the HTTP edge builds ([agent gateway](agent-gateway-spec.md)).
+An agent runtime runs agents (loops of model calls, tool calls, and delegation) on a shared cluster. An agent is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the agent system (§3.4), on which the HTTP edge builds ([agent gateway](agent-gateway-spec.md)).
 
 ### 1.1 Non-goals
 
@@ -24,7 +24,7 @@ An agent runtime runs agents (loops of model calls, tool calls, and delegation) 
 - A **model**: the model's side of §3.1. An adapter or a socket: §3.2.
 - A **sandbox provider**: the provider's side of §3.3 (sandbox §3–§6).
 - A **deployment**: §6, plus a conforming model and sandbox provider for every kind a node hosts.
-- A **caller** of the client view: the caller's side of §3.4 and §4.3.
+- A **caller** of the agent system: the caller's side of §3.4 and §4.3.
 
 ## 2. Model
 
@@ -43,7 +43,7 @@ An agent runtime runs agents (loops of model calls, tool calls, and delegation) 
 - **Lineage:** a delegated agent's parent agent and turn, and the **root** agent of its delegation tree.
 - **Reply-to:** an address a caller registers on a turn to receive its run outcome.
 - **Owed cancel:** a cancel a cancelled run still owes a child it started.
-- **Node view:** one node's view of the agent namespace. Per kind, the node **hosts** it (runs its agents with its own model and sandbox provider) or only routes to it. Its **directory** is the kinds it hosts or routes (entity §5.1).
+- **Agent system:** one node's view of the agent namespace. Per kind, the node **hosts** it (runs its agents with its own model and sandbox provider) or only routes to it. Its **directory** is the kinds it hosts or routes (entity §5.1).
 
 ## 3. Seams
 
@@ -128,9 +128,9 @@ The runtime:
 - MUST bound each call's outcome by its declared timeout, else by a runtime default (§5.2).
 - MUST, when an open fails, resolve every call needing the sandbox as `ToolError::Sandbox` and retry the open at the next sandboxed call. An open failure MUST NOT fail the run.
 
-### 3.4 The client view
+### 3.4 The agent system (`AgentSystem`, `AgentRef`)
 
-A boundary between the runtime and its callers: applications, the HTTP edge ([agent gateway](agent-gateway-spec.md)), and delegating parents (§7).
+A boundary between the runtime and its callers: applications, the HTTP edge ([agent gateway](agent-gateway-spec.md)), and delegating parents (§7). An agent system opens a reference, and the reference carries every other operation.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -258,7 +258,7 @@ The runtime's side of the tier model (sandbox §4):
 - An agent MUST be resumable on any node hosting its kind: every hosting node MUST register every kind, with the same definition.
 - Every hosting node MUST apply the same budget floor (§8.1).
 - `AgentCreated` pins the agent's kind digest, which tells a reader whether a reconstruction (§4.1) is exact. The digest detects drift and authenticates nothing.
-- Building a node view MUST fail when a hosted kind's delegation allowlist names a kind outside the directory, and MUST fail when it hosts a kind the node has not registered.
+- Building an agent system MUST fail when a hosted kind's delegation allowlist names a kind outside the directory, and MUST fail when it hosts a kind the node has not registered.
 
 ## 7. Delegation
 

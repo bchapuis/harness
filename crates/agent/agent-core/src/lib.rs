@@ -4,30 +4,21 @@
 //!
 //! An agent is an [`entity`] that drives itself as a [`workflow`]. This
 //! crate adds the transcript and its fold, the [`Model`] and [`Sandbox`]
-//! seams, kinds, budgets, delegation, and cancellation. [`AgentSystem`] and
-//! [`AgentRef`] are the client view, and [`Record`] is the journal every
-//! reader depends on.
+//! seams, kinds, budgets, delegation, and cancellation. An [`AgentSystem`]
+//! opens an [`AgentRef`], the reference a caller holds (§3.4), and [`Record`] is
+//! the journal every reader depends on.
 
 mod agent;
-mod client;
 mod kind;
 mod model;
 mod record;
 mod sandbox;
+mod system;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 pub use agent::AgentEvent;
 pub use agent::SubmitReject;
-pub use client::AgentRef;
-pub use client::AgentSystem;
-pub use client::AgentSystemBuilder;
-pub use client::AgentSystemConfig;
-pub use client::Followed;
-pub use client::PromptError;
-pub use client::TAIL_PAGE;
-pub use client::TurnFollower;
-pub use client::UnknownKind;
 pub use kind::DELEGATE;
 pub use kind::Kind;
 pub use kind::Kinds;
@@ -62,6 +53,15 @@ pub use sandbox::SandboxProfile;
 pub use sandbox::SandboxProvider;
 pub use sandbox::Tier;
 pub use sandbox::ToolError;
+pub use system::AgentRef;
+pub use system::AgentSystem;
+pub use system::AgentSystemBuilder;
+pub use system::AgentSystemConfig;
+pub use system::Followed;
+pub use system::PromptError;
+pub use system::TAIL_PAGE;
+pub use system::TurnFollower;
+pub use system::UnknownKind;
 
 // What a seam's signature and a model adapter's retry need, so an adapter
 // depends on this crate alone.

@@ -65,7 +65,7 @@ pub trait TokenVerifier: Send + Sync {
 
 ## 4. Cluster membership
 
-- The edge MUST reach agents through a routing-only client view (agent §3.4), resolved through discovery (actor §3.7).
+- The edge MUST reach agents through a routing-only agent system (agent §3.4), resolved through discovery (actor §3.7).
 - The edge's node id MUST lie outside the voter roster, and each node MUST admit it explicitly.
 - The edge MUST NOT vote, and MUST NOT host an entity.
 - The edge MUST route only kinds the nodes host.

@@ -82,7 +82,7 @@ The consumer:
 - MUST NOT await anything in `settle`.
 - MAY decide no records in `settle`; that settle commits nothing (§4.3).
 
-### 3.2 The engine: what the consumer forwards
+### 3.2 `WorkflowEngine`: what the consumer forwards
 
 A boundary inside one workflow entity: five operations the consumer's hooks and handlers invoke.
 

@@ -1,4 +1,4 @@
-//! The run loop and the client view on one node (agent spec §3.4, §4.2,
+//! The run loop and the agent system on one node (agent spec §3.4, §4.2,
 //! §5.1, §6.2, §4.3; A2, A6), each read back from the journal (§4.1).
 
 mod support;
@@ -247,7 +247,7 @@ fn opening_a_agent_of_an_unknown_kind_is_an_error_value() {
     assert!(miss.unwrap().to_string().contains("wroker"));
 }
 
-/// §6.2: a node view whose hosted kind can delegate to a kind outside the
+/// §6.2: an agent system whose hosted kind can delegate to a kind outside the
 /// directory fails when it is built, before any run.
 #[test]
 #[should_panic(expected = "neither hosts nor routes")]

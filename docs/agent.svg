@@ -77,8 +77,8 @@
 <text x="385.0" y="252.0" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT-CORE</text>
 <circle cx="367.8" cy="268.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="390.5" y="271.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Model</text>
-<circle cx="359.2" cy="281.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="390.5" y="284.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AgentRef</text>
+<circle cx="322.1" cy="281.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="390.5" y="284.7" font-size="9" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AgentSystem, AgentRef</text>
 <rect x="650.0" y="228.0" width="170.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="735.0" y="258.5" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT-SANDBOX</text>
 <circle cx="663.6" cy="275.0" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>

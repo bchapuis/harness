@@ -1,5 +1,5 @@
-//! The client view (agent spec §3.4): a node's directory of agent
-//! entities, a handle to one agent, and the attach protocol that `prompt`
+//! The agent system (agent spec §3.4): a node's directory of agent
+//! entities, a reference to one agent, and the attach protocol that `prompt`
 //! and a delegation share (§4.3).
 
 use std::collections::BTreeMap;
@@ -164,7 +164,7 @@ impl<S: EntitySystem> AgentSystem<S> {
         builder.assemble()
     }
 
-    /// A handle to `agent` of `kind`. No I/O: the agent is created by its
+    /// A reference to `agent` of `kind`. No I/O: the agent is created by its
     /// first turn. Kind names come from outside (a URL path), so one this
     /// node neither hosts nor routes is an error, not a panic.
     pub fn agent(&self, kind: KindId, agent: AgentId) -> Result<AgentRef<S>, UnknownKind> {
@@ -321,7 +321,7 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
     }
 }
 
-/// A handle to one agent (§3.4).
+/// A reference to one agent (§3.4).
 #[derive(Clone)]
 pub struct AgentRef<S: EntitySystem> {
     entity: EntityRef<Agent<S>>,

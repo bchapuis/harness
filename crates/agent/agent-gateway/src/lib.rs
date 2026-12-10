@@ -4,7 +4,7 @@
 //! resolves the kinds through discovery, and [`router`] serves the routes of
 //! agent-gateway §7.1 over them. Every agent route verifies the bearer token, scopes
 //! the agent id under its principal ([`auth`]), and calls the agent's
-//! entity directly through the agent's client view (agent §3.4); a stream
+//! entity directly through an agent system (agent §3.4); a stream
 //! follows one turn there. The gateway
 //! hosts no entity and holds no durable state. What it puts on the wire is
 //! declared in [`wire`], for it and for its clients.

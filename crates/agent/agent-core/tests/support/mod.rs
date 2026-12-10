@@ -482,7 +482,7 @@ impl Sandbox for ScriptedSandboxes {
 
 // -- reading the journal (§3.4) ----------------------------------------------
 
-/// An agent's journal, read through the client view's tail. Its sequence
+/// An agent's journal, read through the tail of its reference. Its sequence
 /// numbers are journal slots (§3.4), so they ascend.
 pub async fn journal<S: EntitySystem>(agent: &AgentRef<S>) -> Vec<RecordBody> {
     let page = agent.tail(Seq::ZERO, agent_core::TAIL_PAGE).await;
