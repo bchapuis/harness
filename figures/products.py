@@ -123,7 +123,7 @@ def draw(number, title, prefix, stem):
     # A band sits one level above the highest band it depends on, so bands
     # that do not depend on each other share a level. A band depends through
     # every crate of its layer the product needs, the omitted ones included:
-    # the substrate rests on the storage primitives through crates not drawn.
+    # the actor layer rests on the WAL layer through crates not drawn.
     home = {}
     for name, rows in LAYERS:
         for row_crates, _ in rows:

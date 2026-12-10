@@ -6,7 +6,7 @@
 //!   commands in an [`EntityRegistry`], and decides through an [`EntityCtx`].
 //!   Callers address entities through [`Entities`] and [`EntityRef`].
 //! - [`facet`] holds the built-in storage features, [`store`] the durable
-//!   substrate a deployment wires, and [`cluster`] the sharding and replication.
+//!   storage a deployment wires, and [`cluster`] the sharding and replication.
 //!
 //! An entity's host decides, appends, folds only after a contiguous commit, and
 //! only then replies; it rebuilds from the journal after hibernation or failover.

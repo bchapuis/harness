@@ -4,27 +4,32 @@ The system runs durable, journaled agent sessions and persistent machines on a c
 
 ## 1. Components
 
-Six layers, each built only on the ones above it in this table.
+The system is two products, Agent and Machine, on one shared substrate. Each product is a ladder of steps, each step built on the one below it, and the layers below follow the steps: the WAL, actor, entity, and workflow layers are the **substrate**, the crates under `crates/substrate/` that both products build on; the machine host and machine layers are the Machine product's own; the agent layer is the Agent product's; and the gateway layer holds each product's public edge and its binaries. The tools come last and are part of neither product.
+
+Each crate depends only on crates of its own layer or of a layer listed before it in this table.
 
 | Layer | Component | Crates | Contract |
 |---|---|---|---|
-| Substrate | Actors: messages, references, the actor system, supervision, death watch, discovery, determinism | `actor-core`, `actor-serialization` | [actor](actor-spec.md) |
+| WAL | Format stamps and refusal by name | `compat` | [compatibility](compatibility-spec.md) |
+| | The framed, checksummed write-ahead log | `wal` | its crate docs |
+| Actor | Actors: messages, references, the actor system, supervision, death watch, discovery, determinism | `actor-core`, `actor-serialization` | [actor](actor-spec.md) |
 | | The cluster: transport, membership, failure detection, consensus groups, authorization | `actor-cluster`, `actor-runtime` | [cluster](cluster-spec.md) |
 | | Cluster utilities: rendezvous placement, group routers, the cluster singleton | `actor-cluster` | [utilities](cluster-utilities-spec.md) |
-| | Deterministic simulation of the substrate's plug points | `actor-simulation` | [actor](actor-spec.md) §10, [simulation-testing](simulation-testing.md) |
-| Storage primitives | The framed, checksummed write-ahead log | `wal` | its crate docs |
-| | Format stamps and refusal by name | `compat` | [compatibility](compatibility-spec.md) |
-| Durable objects | Entities: the model, gates, activation, and lifecycle | `entity` | [entity](entity-spec.md) |
+| | Deterministic simulation of the actor layer's plug points | `actor-simulation` | [actor](actor-spec.md) §10, [simulation-testing](simulation-testing.md) |
+| Entity | Entities: the model, gates, activation, and lifecycle | `entity` | [entity](entity-spec.md) |
 | | Entity storage: journal, fence, replication, shards, snapshots, blobs | `entity` | [storage](entity-storage-spec.md) |
 | | Entity facets: workspace, KV, SQL, disk, alarm, steps | `entity` | [facets](entity-facets-spec.md) |
-| Autonomous entities | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
-| Products | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent-core`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
+| Workflow | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
+| Machine host | What runs a machine for either product: the microVM and container mechanisms, and the wire to the agent inside a guest | `machine-proto`, `machine-host` | [machine](machine-spec.md) §3.2, §3.3 |
+| Machine | Persistent machines: a lightweight VM whose storage an entity backs | `machine-core` | [machine](machine-spec.md) |
+| Agent | Agents: a session entity with a run loop, a model seam, and a sandbox seam | `agent-core`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
-| | Machines: a durable lightweight VM as an entity, reached over SSH | `machine-core`, `machine-host`, `machine-proto`, `machine-gateway` | [machine](machine-spec.md) |
-| Edge and deployment | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
+| Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [edge](edge-spec.md) |
+| | The SSH front door of a machine | `machine-gateway` | [machine](machine-spec.md) §5.1 |
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
+| Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
-The `spec` crate is tooling: it holds these documents to the tree. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
+`compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client build on a gateway or sit beside one, so they share the gateway layer. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
 
 ## 2. Dependencies
 
@@ -68,6 +73,8 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 
 | Seam | Owner | Implemented by | Used by | Kind | Contract |
 |---|---|---|---|---|---|
+| `Format`, `Stamp` | `compat` | `compat` | every persisted or wire format and its reader | boundary | compatibility §3 |
+| `Wal` | `wal` | `wal` | file-backed entity stores and Raft logs | boundary | the `wal` crate docs |
 | `Actor`, `Handler`, `Message` | `actor-core` | every actor and message type | the actor systems | plug point | actor §3.1 |
 | `ActorRef` and the handler context | `actor-core` | `actor-core` | every actor and caller | boundary | actor §3.2 |
 | `ActorSystem` | `actor-core` | `LocalSystem`, `ClusterSystem` | every layer above | plug point | actor §3.3 |
@@ -82,8 +89,6 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `RaftConsensus` | `actor-cluster` | `ClusterSystem` | entity storage | boundary | cluster §3.5 |
 | `Authorizer` | `actor-cluster` | a deployment's policy | the receive path | plug point | cluster §3.6 |
 | `Router`, `SingletonProxy` | `actor-cluster` | `actor-cluster` | layers needing placement or one instance | boundary | utilities §3.1, §3.2 |
-| `Wal` | `wal` | `wal` | file-backed entity stores and Raft logs | boundary | the `wal` crate docs |
-| `Format`, `Stamp` | `compat` | `compat` | every persisted or wire format and its reader | boundary | compatibility §3 |
 | `Entity`, `EntityHandler` | `entity` | agents, machines | the entity runtime | plug point | entity §3.1 |
 | `EntityRef` | `entity` | `entity` | callers of an entity | boundary | entity §3.2 |
 | `EntitySystem` | `entity` | `entity`, over `LocalSystem` and `ClusterSystem` | the entity runtime | boundary | entity §3.3 |
@@ -96,16 +101,16 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `FacetSet` and the facet handles | `entity` | `entity` | entity types that declare facets | boundary | facets §3.2 |
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
 | `Engine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |
+| `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine §3.2 |
+| The guest-agent wire | `machine-proto` | the guest agents under `guest/` | a runtime binding, a front door's channels | boundary | machine §3.3 |
+| `MachineRuntimeProvider`, `MachineRuntime` | `machine-core` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
 | `Model` | `agent-core` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent-core` | `TieredSandboxes` in `agent-sandbox` | the run loop | plug point | agent §3.3, sandbox §3.1 |
 | `SessionRef` | `agent-core` | `agent-core` | the gateway, parent sessions | boundary | agent §3.4 |
-| `MachineRuntimeProvider`, `MachineRuntime` | `machine-core` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
-| `MachineHost`, `MachineGuest` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine §3.2 |
-| The guest-agent wire | `machine-proto` | the guest agents under `guest/` | a runtime binding, a front door's channels | boundary | machine §3.3 |
-| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | edge §3.1 |
 | `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | edge §3.2 |
+| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine §3.4 |
 
 A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and `Invariant` ([simulation-testing](simulation-testing.md)).
 

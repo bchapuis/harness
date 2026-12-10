@@ -130,7 +130,8 @@ the guides, and the testing conventions. The paths worth taking first:
 - [docs/agent-spec.md](docs/agent-spec.md): why the journal
   is the session. It is one policy over
   [docs/workflow-spec.md](docs/workflow-spec.md), the autonomous entity.
-- [docs/entity-spec.md](docs/entity-spec.md): the substrate under all of it:
+- [docs/entity-spec.md](docs/entity-spec.md): the durable object under both
+  products:
   what an entity is, its gates and lifecycle. Its two companions are
   [docs/entity-storage-spec.md](docs/entity-storage-spec.md) (the fenced
   journal, replication, shards and snapshots) and

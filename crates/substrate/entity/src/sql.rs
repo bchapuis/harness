@@ -151,7 +151,7 @@ impl SqlDb {
         PathBuf::from(os)
     }
 
-    /// Open the connection: WAL, as the capture substrate; no fsync, as the file
+    /// Open the connection: WAL, as a capture reads its frames; no fsync, as the file
     /// is a cache; no autocheckpoint, as the host times checkpoints.
     fn ensure_conn(&self) -> Result<(), FacetError> {
         let mut conn = self.conn.lock().expect("sql conn lock");
