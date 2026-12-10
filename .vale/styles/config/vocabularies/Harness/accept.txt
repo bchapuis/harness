@@ -4,6 +4,7 @@ authorizer
 callerless(ly)?
 hermeticity
 hw
+wal
 journal(ed|ing)
 launchable
 materializations?

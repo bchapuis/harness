@@ -75,7 +75,7 @@ Every durable or wire format MUST appear in this table.
 | `entity.store.fence` | 1 | `GRFNCE`, per shard | storage §11 |
 | `entity.store.seal` | 1 | `GRSEAL`, per shard | storage §11 |
 | `entity.shardmap` | 1 | `GRSMAP`, per committed command | storage §11 |
-| `wal.frame` | 1 | log header's magic and frame version | the `wal` crate |
+| `wal.frame` | 1 | log header's magic and frame version | wal §4 |
 
 A log header is one stamp for two formats: the frame layout (`wal.frame`) and the record schema of the log's caller.
 

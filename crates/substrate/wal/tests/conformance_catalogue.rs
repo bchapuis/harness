@@ -1,5 +1,5 @@
-//! Holds the L1-L4 table in the crate docs to the tests that verify it: each row
-//! appears once, and every test a row names exists.
+//! Holds the L1-L4 table of the WAL spec (wal §11) to the tests that verify it:
+//! each row appears once, and every test a row names exists.
 //!
 //! The catalogue is declared here, not imported from `actor-simulation`, so that
 //! this leaf crate's tests do not build the actor stack. It names test functions,
@@ -7,12 +7,14 @@
 
 use std::path::Path;
 
-/// One row: the invariant's number, the crate-doc sections that define it, its
+use spec::catalogue;
+
+/// One row: the invariant's number, the spec sections that define it, its
 /// property, and the tests that verify it.
 struct CatalogueEntry {
     invariant: u8,
-    /// Headings under the crate docs' `# Contract`.
-    defined_in: &'static [&'static str],
+    /// Sections of the WAL spec.
+    spec: &'static str,
     property: &'static str,
     tests: &'static [&'static str],
 }
@@ -20,7 +22,7 @@ struct CatalogueEntry {
 const L_CATALOGUE: &[CatalogueEntry] = &[
     CatalogueEntry {
         invariant: 1,
-        defined_in: &["Opening and recovery"],
+        spec: "§5",
         property: "Prefix recovery: open returns the longest prefix of valid frames, drops the first invalid frame and everything after it, and truncates the file there before any append",
         tests: &[
             "every_truncation_recovers_a_prefix_and_stays_recovered",
@@ -30,7 +32,7 @@ const L_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 2,
-        defined_in: &["Writing"],
+        spec: "§6",
         property: "Durability: a record that a returned append or rewrite wrote survives a reopen byte for byte, until a truncate or rewrite removes it",
         tests: &[
             "records_round_trip_across_a_reopen",
@@ -41,7 +43,7 @@ const L_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 3,
-        defined_in: &["Writing", "Whole-file replacement and sidecars"],
+        spec: "§6, §8",
         property: "Atomic replacement: after a crash, rewrite and atomic_replace leave the whole old file or the whole new one; concurrent atomic_replace calls on one path all succeed, and one caller's bytes land whole",
         tests: &[
             "rewrite_replaces_the_whole_file_and_reopens",
@@ -52,7 +54,7 @@ const L_CATALOGUE: &[CatalogueEntry] = &[
     },
     CatalogueEntry {
         invariant: 4,
-        defined_in: &["The record bound"],
+        spec: "§7",
         property: "Bound agreement: a payload that recovery would reject for its size cannot be written",
         tests: &["appending_a_record_past_the_limit_panics_instead_of_losing_it"],
     },
@@ -93,7 +95,7 @@ fn every_entry_has_a_section_property_and_a_verification_method() {
             e.invariant
         );
         assert!(
-            !e.defined_in.is_empty() && !e.property.is_empty(),
+            !e.spec.is_empty() && !e.property.is_empty(),
             "L{} is missing its defining section or property text",
             e.invariant
         );
@@ -149,40 +151,13 @@ fn every_crash_point_test_is_claimed_by_an_invariant() {
     }
 }
 
-/// The table above equals the one in the crate docs: each row's number appears
-/// there once, and each section a row names is a heading there.
+/// The table above and the one in the WAL spec (wal §11) list the same
+/// invariants, defined in the same sections.
 #[test]
-fn the_crate_docs_and_this_catalogue_agree() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
-    let source = std::fs::read_to_string(&path).expect("src/lib.rs is readable");
-    let docs: Vec<&str> = source
-        .lines()
-        .take_while(|line| line.starts_with("//!"))
-        .collect();
-
-    let rows: Vec<&str> = docs
-        .iter()
-        .filter_map(|line| line.strip_prefix("//! | L"))
-        .collect();
-    assert_eq!(
-        rows.len(),
-        L_CATALOGUE.len(),
-        "the crate docs' invariant table and L_CATALOGUE list different rows",
+fn the_specification_and_this_catalogue_agree() {
+    let found = catalogue::disagreements("wal", L_CATALOGUE.iter().map(|e| (e.invariant, e.spec)));
+    assert!(
+        found.is_empty(),
+        "wal spec §11 and L_CATALOGUE disagree: {found:?}"
     );
-    for e in L_CATALOGUE {
-        let label = format!("{} |", e.invariant);
-        assert_eq!(
-            rows.iter().filter(|row| row.starts_with(&label)).count(),
-            1,
-            "L{} must appear exactly once in the crate docs' invariant table",
-            e.invariant,
-        );
-        for section in e.defined_in {
-            assert!(
-                docs.contains(&format!("//! ## {section}").as_str()),
-                "L{} is defined in {section:?}, which is not a heading of the crate docs",
-                e.invariant,
-            );
-        }
-    }
 }

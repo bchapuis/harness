@@ -7,112 +7,29 @@
 //!
 //! # Contract
 //!
-//! ## Seams
+//! The contract is the WAL spec (`docs/wal-spec.md`): the file format (wal §4),
+//! recovery (wal §5), writing (wal §6), the record bound (wal §7), whole-file
+//! replacement and sidecars (wal §8), the failure policy (wal §9), and the
+//! invariants L1 to L4 (wal §11). The crate's items map onto its seams (wal §3):
 //!
-//! - [`Wal<T>`]: one log file of `postcard`-encoded `T` records. One `Wal` owns the
-//!   one append handle to its file; the caller opens no second.
+//! - [`Wal<T>`]: one log file of `postcard`-encoded `T` records (wal §3.1).
 //! - [`atomic_replace`]: replaces a file whole. [`Sidecar`]: a stamped `u64` file
-//!   built on it, such as a fence term or a seal bound.
-//! - [`sync_dir`]: the directory fsync, for a caller that creates directories.
+//!   built on it (wal §3.2).
+//! - [`sync_dir`]: the directory fsync (wal §3.2).
 //!
-//! ## The file
+//! A refusal is an [`io::ErrorKind::InvalidData`] error, and every fallible call
+//! returns [`io::Result`].
 //!
-//! A header, then frames in append order. Integers are little-endian and nothing
-//! is padded.
-//!
-//! ```text
-//! header: [magic: 89 57 41 4C 0D 0A 1A 0A][u16 frame version][u16 record schema]
-//! frame:  [u32 length][payload: the postcard encoding of one T][u64 checksum]
-//! ```
-//!
-//! - `length` counts the payload alone.
-//! - The checksum is XXH3-64 over the payload. It detects a torn write, not
-//!   tampering.
-//! - The frame version is the `wal.frame` format (compatibility §4).
-//! - The record schema is the version of the caller's format. `postcard` is
-//!   positional, so **any change to `T` is a new record-schema version**
-//!   (compatibility §3.2). Without one, an older build reads the new record as a
-//!   torn tail and drops it.
-//!
-//! ## Opening and recovery
-//!
-//! [`Wal::open`] admits the header before it scans a frame: the magic, the frame
-//! version, then the record schema. It refuses a file it cannot read with an
-//! [`io::ErrorKind::InvalidData`] error that names the format and the version
-//! found.
-//!
-//! A missing file, an empty file, and a prefix of the header hold no records.
-//! `open` writes the header, then fsyncs the file and its directory. It refuses
-//! any other file shorter than a header, so it never overwrites a foreign file.
-//!
-//! Past the header, the log is the longest run of valid frames. The scan stops at
-//! the first frame that is incomplete, longer than `max_record`,
-//! checksum-failing, or not a `T`. No returned append acknowledged anything from
-//! there on, so `open` truncates the file there and fsyncs it.
-//!
-//! ## Writing
-//!
-//! Every call fsyncs before it returns.
-//!
-//! - [`append`](Wal::append) writes its records with one write and one fsync.
-//! - [`truncate(keep)`](Wal::truncate) drops every record past the first `keep`.
-//! - [`rewrite`](Wal::rewrite) replaces the file with the given records,
-//!   atomically. A caller compacts with it.
-//!
-//! The crate keeps no record and reports no length: the caller holds both.
-//!
-//! ## The record bound
-//!
-//! `max_record` bounds a frame's payload at both ends. Recovery ends the log at a
-//! longer frame, so an append of a longer record **panics**: written, the next
-//! `open` would drop it.
-//!
-//! `max_record` must stay below `0x4C41_5789`, the magic's first four bytes read
-//! as a `u32`. A file with no header begins with a frame length, which is at most
-//! `max_record`, so it never begins with the magic.
-//!
-//! ## Whole-file replacement and sidecars
-//!
-//! [`atomic_replace`] writes a scratch file beside the target, fsyncs it, renames
-//! it over the target, and fsyncs the directory. A reader sees the old file or
-//! the new one. Concurrent calls on one path all succeed, and one caller's bytes
-//! land whole.
-//!
-//! A crash can leave a scratch file behind. A caller that lists the directory
-//! skips the names it does not know, and deletes none while a call may be
-//! running there.
-//!
-//! [`Sidecar`] holds one `u64` and its checksum behind a [`compat::Stamp`]. A read
-//! returns `None` for an absent file only, and an `InvalidData` error for any
-//! other file it cannot read: a fence read back as no fence would lose a safety
-//! property silently.
-//!
-//! ## Failure policy
-//!
-//! Every fallible call returns [`io::Result`]. The crate neither retries nor
-//! hides an I/O error, and after one the caller stops writing: both callers
-//! poison themselves. Corruption is never an error. It shortens the valid prefix.
-//!
-//! ## Invariants
-//!
-//! | # | Invariant | Defined in |
-//! |---|---|---|
-//! | L1 | **Prefix recovery.** `open` returns the longest prefix of valid frames, drops the first invalid frame and everything after it, and truncates the file there before any append. | [Opening and recovery](#opening-and-recovery) |
-//! | L2 | **Durability.** A record that a returned `append` or `rewrite` wrote survives a reopen byte for byte, until a `truncate` or `rewrite` removes it. | [Writing](#writing) |
-//! | L3 | **Atomic replacement.** After a crash, `rewrite` and `atomic_replace` leave the whole old file or the whole new one. Concurrent `atomic_replace` calls on one path all succeed, and one caller's bytes land whole. | [Writing](#writing), [Whole-file replacement and sidecars](#whole-file-replacement-and-sidecars) |
-//! | L4 | **Bound agreement.** A payload that recovery would reject for its size cannot be written. | [The record bound](#the-record-bound) |
-//!
-//! `tests/conformance_catalogue.rs` names the tests for each row.
+//! `tests/conformance_catalogue.rs` names the tests for each invariant.
 //! `tests/crash_points.rs` checks L1 and L2 at every byte offset.
 //!
-//! ## Non-goals
-//!
-//! - **Concurrency.** One handle, one writer, no locking.
-//! - **Tamper resistance.** The checksum catches accidents.
-//! - **Segmentation.** A `Wal` is one file.
-//! - **Group commit across logs.**
-//!
 //! # Mechanism
+//!
+//! [`atomic_replace`] writes a scratch file beside the target, fsyncs it, renames
+//! it over the target, and fsyncs the directory.
+//!
+//! After an I/O error the caller stops writing (wal §9): both callers poison
+//! themselves.
 //!
 //! `open` reads and verifies the whole file instead of trusting a stored
 //! checkpoint: a gigabyte opens in a fraction of a second, and a checkpoint is one
@@ -353,8 +270,8 @@ fn unframe<T: DeserializeOwned>(bytes: &[u8], max_record: u32) -> Option<(T, usi
     Some((record, LEN_BYTES + payload.len() + CHECKSUM_BYTES))
 }
 
-/// An append-only log of `postcard`-encoded `T` records in one file. The module
-/// docs state its contract.
+/// An append-only log of `postcard`-encoded `T` records in one file. The WAL
+/// spec states its contract (wal §3.1).
 pub struct Wal<T> {
     path: PathBuf,
     /// Opened with `O_APPEND`, so a write lands at the end even after a `set_len`.
@@ -383,8 +300,7 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// # Panics
     ///
-    /// If `max_record` is not below the magic's `u32` reading (see [The record
-    /// bound](crate#the-record-bound)).
+    /// If `max_record` is not below the magic's `u32` reading (wal §7).
     pub fn open(
         path: impl Into<PathBuf>,
         max_record: u32,

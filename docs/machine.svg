@@ -13,6 +13,7 @@
 <line x1="708.0" y1="488.0" x2="740.0" y2="488.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="700.0" cy="488.0" r="2.5" fill="#4a43e0"/>
 <text x="748.0" y="492.0" font-size="12" fill="#4a43e0" text-anchor="start">01&#160;&#160;WAL</text>
+<text x="748.0" y="509.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">WAL-SPEC</text>
 <rect x="60.0" y="378.0" width="640.0" height="64.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="70.0" y="388.0" width="305.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="222.5" y="415.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR-CORE</text>

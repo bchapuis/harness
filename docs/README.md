@@ -15,7 +15,7 @@ The specs are grouped by the step of the build ladder they specify ([architectur
 | Step | Spec | Owns | Invariants |
 |---|---|---|---|
 | Beside the ladder | [compatibility-spec](compatibility-spec.md) | format stamps, the format registry, refusal by name; every step uses it | V1–V3 |
-| WAL | the `wal` crate docs | the framed, checksummed write-ahead log | L1–L4 |
+| WAL | [wal-spec](wal-spec.md) | the framed, checksummed write-ahead log, recovery to its valid prefix, whole-file replacement, sidecars | L1–L4 |
 | Actor | [actor-spec](actor-spec.md) | the actor model: actors, messages, references, the actor system, the codec, the host environment, the event stream, the receptionist, supervision, death watch, determinism | #1–#22 |
 | | [cluster-spec](cluster-spec.md) | the clustered actor system: transport, associations, membership and its four control planes, failure detection, consensus groups, authorization | defines a subset of #1–#22 |
 | | [cluster-utilities-spec](cluster-utilities-spec.md) | rendezvous placement, group routers, the cluster singleton | U1–U2 |
@@ -28,7 +28,7 @@ The specs are grouped by the step of the build ladder they specify ([architectur
 | Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
 | Gateway | [edge-spec](edge-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped sessions | stated as obligations, no catalogue |
 
-The write-ahead log is specified by its own crate docs: its only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4. The machine host and the machine's gateway have no spec of their own yet: machine §3.2 and §3.3 state the machine host's seams, and machine §3.4 and §5.1 the front door.
+The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWAL`, and nothing else reads its files. Its format is registered in compatibility §4. The machine host and the machine's gateway have no spec of their own yet: machine §3.2 and §3.3 state the machine host's seams, and machine §3.4 and §5.1 the front door.
 
 ### How a spec is written
 

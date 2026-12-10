@@ -19,6 +19,7 @@ xxhash-rust.workspace = true
 
 [dev-dependencies]
 serde = { workspace = true }
+spec.workspace = true
 tempfile.workspace = true
 divan.workspace = true
 

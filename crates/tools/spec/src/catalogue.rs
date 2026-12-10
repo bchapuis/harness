@@ -18,6 +18,7 @@ use crate::read;
 /// carries it, the section it sits under, and the letter its labels carry: `E`
 /// for `E1`, none for the actor spec's bare `1`.
 pub const CATALOGUES: &[(&str, &str, &str)] = &[
+    ("wal", "11", "L"),
     ("actor", "12", ""),
     ("utilities", "7", "U"),
     ("entity", "10", "E"),

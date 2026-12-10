@@ -28,12 +28,6 @@ pub const UNREGISTERED: &[(&str, &str)] = &[
          states without a Rust copy in any crate",
     ),
     (
-        "L",
-        "the wal crate's L1-L4: the crate's rustdoc is its specification, and its \
-         own conformance catalogue holds the rows against the crate docs, not a \
-         spec site",
-    ),
-    (
         "V",
         "compatibility §5: a table no crate holds a Rust copy of; each format's \
          own tests hold V1 to V3 for it, and the registry test holds §4 to the \

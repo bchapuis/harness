@@ -43,7 +43,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | Layer | Component | Crates | Contract |
 |---|---|---|---|
 | WAL | Format stamps and refusal by name | `compat` | [compatibility](compatibility-spec.md) |
-| | The framed, checksummed write-ahead log | `wal` | its crate docs |
+| | The framed, checksummed write-ahead log | `wal` | [wal](wal-spec.md) |
 | Actor | Actors: messages, references, the actor system, supervision, death watch, discovery, determinism | `actor-core`, `actor-serialization` | [actor](actor-spec.md) |
 | | The cluster: transport, membership, failure detection, consensus groups, authorization | `actor-cluster`, `actor-runtime` | [cluster](cluster-spec.md) |
 | | Cluster utilities: rendezvous placement, group routers, the cluster singleton | `actor-cluster` | [utilities](cluster-utilities-spec.md) |
@@ -107,7 +107,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | Seam | Owner | Implemented by | Used by | Kind | Contract |
 |---|---|---|---|---|---|
 | `Format`, `Stamp` | `compat` | `compat` | every persisted or wire format and its reader | boundary | compatibility §3 |
-| `Wal` | `wal` | `wal` | file-backed entity stores and Raft logs | boundary | the `wal` crate docs |
+| `Wal` | `wal` | `wal` | file-backed entity stores and Raft logs | boundary | wal §3.1 |
 | `Actor`, `Handler`, `Message` | `actor-core` | every actor and message type | the actor systems | plug point | actor §3.1 |
 | `ActorRef` and the handler context | `actor-core` | `actor-core` | every actor and caller | boundary | actor §3.2 |
 | `ActorSystem` | `actor-core` | `LocalSystem`, `ClusterSystem` | every layer above | plug point | actor §3.3 |

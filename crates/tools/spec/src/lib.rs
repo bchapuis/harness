@@ -54,6 +54,12 @@ pub struct Document {
 /// nothing, so `tests/citations.rs` holds the table equal to `docs/`.
 pub const DOCUMENTS: &[Document] = &[
     Document {
+        id: "wal",
+        path: "docs/wal-spec.md",
+        aliases: &["wal"],
+        bare: "wal",
+    },
+    Document {
         id: "actor",
         path: "docs/actor-spec.md",
         aliases: &["actor"],
@@ -182,8 +188,7 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("actor-cluster", &["actor"]),
     ("actor-runtime", &["actor"]),
     ("actor-simulation", &["actor"]),
-    // Specified by its own rustdoc: a bare citation there has no document to name.
-    ("wal", &[]),
+    ("wal", &["wal"]),
     ("compat", &["compatibility"]),
     ("entity", &["entity"]),
     ("workflow", &["workflow"]),
