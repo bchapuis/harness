@@ -13,13 +13,15 @@ workspace = true
 
 [features]
 # The production runtime: a machine held through `machine-host`.
-host = ["dep:machine-host", "machine-host/ws", "dep:machine-proto", "dep:tokio"]
+host = ["dep:machine-host", "machine-host/ws", "dep:machine-proto", "dep:tokio", "dep:compat"]
 
 [dependencies]
 actor-core.workspace = true
 entity.workspace = true
 serde = { workspace = true }
 cap-std.workspace = true
+# The stamp of the relay's format.
+compat = { workspace = true, optional = true }
 machine-host = { workspace = true, optional = true }
 machine-proto = { workspace = true, optional = true, features = ["tokio"] }
 tokio = { workspace = true, optional = true }

@@ -19,11 +19,11 @@ Agent     gateway > agent > workflow > entity > actor > wal
 Machine   gateway > machine > entity > actor > wal
 ```
 
-The two figures draw each product's build ladder from the tables of this page, one band per layer, with the layer's crates and its contract. A figure shows only the spine: it leaves out a crate the product reaches only through an optional dependency, a crate that implements a plug point another crate owns, a crate that owns no seam, and a crate that depends on no workspace crate. The spec gate holds each figure to the tables ([README](README.md), Testing).
+The two figures draw each product from the tables of this page. A band is a layer, and holds one crate for each specification: the first crate of the specification's row that depends on another crate of the workspace. The layers built on the write-ahead log stand in one column, and the machine host, which is built on none of them, stands in a second. A band spans the columns of the layers it depends on, and a crate stands over the columns its own dependencies reach. Under a crate's name stand two seams of its specification, the first plug point and the first boundary that §3 lists for it: a hollow dot marks the plug point, which the crate asks someone to supply, and a full dot the boundary, which it offers. The mount is the one line between the columns: it joins the entity to the machine host, and no dependency does. The spec gate holds each figure to the tables ([README](README.md), Testing).
 
-![Figure 1, the Agent product's build ladder: one band per layer from the write-ahead log at the bottom to the gateway at the top, each with the crates drawn in it, its number, its name, and its spec.](agent.svg)
+![Figure 1, the Agent product: the layers from the write-ahead log to the workflow in one column, the machine host in a second, the mount joining the entity to the machine host, and above them the agent layer, whose sandbox stands over the machine host, and the gateway, each crate with the first plug point and the first boundary of its specification.](agent.svg)
 
-![Figure 2, the Machine product's build ladder: one band per layer from the write-ahead log at the bottom to the gateway at the top, each with the crates drawn in it, its number, its name, and its spec.](machine.svg)
+![Figure 2, the Machine product: the layers from the write-ahead log to the entity in one column, the machine host in a second, the mount joining the two, and above them the machine and the gateway, each over both columns, each crate with the first plug point and the first boundary of its specification.](machine.svg)
 
 The **execution ladder** says what one tool call of an agent needs to run. A session climbs only as far as a call requires, and a machine is its last rung. The rungs are the sandbox's four tiers ([sandbox](sandbox-spec.md) §4.1):
 
@@ -60,7 +60,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
 | Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
 | | The SSH front door of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
-| | Binaries: the agent node, the agent gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
+| | Binaries: the agent node, the agent gateway, the machine node, the machine gateway, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `machine-gateway`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
 `compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: the machine node serves its gateway in process (§4.2), the agent gateway is a binary of its own that joins the cluster as a client (§4.1), and the terminal client is a client of its wire. What runs inside a guest is built apart from the workspace, under `guest/`: one guest agent, against `machine-proto`, and one machine image, which both products boot.
@@ -82,8 +82,8 @@ The crates are grouped as they are under `crates/`: the substrate first, then th
 | `workflow` | `actor-serialization`, `actor-core`, `actor-simulation?`, `entity` | | workflow |
 | `machine-proto` | | machine | machine host |
 | `machine-host` | `machine-proto` | | |
-| `machine-core` | `actor-core`, `entity`, `machine-proto?`, `machine-host?` | | machine |
-| `machine-gateway` | `entity`, `machine-proto`, `machine-host` | | gateway |
+| `machine-core` | `compat?`, `actor-core`, `entity`, `machine-proto?`, `machine-host?` | | machine |
+| `machine-gateway` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-proto`, `machine-host`, `machine-core` | | gateway |
 | `machine-node` | `actor-core`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine-core`, `machine-gateway` | | |
 | `agent-http` | | agent | agent |
 | `agent-core` | `actor-core`, `actor-simulation?`, `entity`, `workflow` | | |
@@ -99,8 +99,8 @@ Five edges are worth knowing before changing one:
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through the cluster's consensus groups and implements the entity system for `ClusterSystem` itself, so the quorum tier is tied to `actor-cluster`, not to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent-core`, behind each crate's `testing` feature, so the crates above them can reuse their test support.
 - **`machine-host` and `machine-proto` are shared** by machines and by the agent's `Native` tier: `machine-host` boots and holds the box for both products, and `machine-proto` is the wire to the agent inside its guest.
-- **`machine-node` on `machine-gateway` is the one edge from a node to a gateway.** The machine node serves the SSH front door in process, while `agent-gateway` is a binary of its own, so `agent-node` does not depend on it. A gateway is depended on only by a node of its own product and by a client of its wire.
-- **`machine-gateway` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (agent-gateway §7), and no part of the cluster client.
+- **No node serves a gateway's surface.** Each gateway is a binary of its own, a member of the cluster that hosts nothing, and a node admits it as a client. `machine-node` uses `machine-gateway` for one function, a key's fingerprint, in its one-shot `key` subcommand.
+- **`agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves** (agent-gateway §7), and no part of the cluster client.
 
 ## 3. Seams
 
@@ -140,13 +140,14 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | The guest-agent wire | `machine-proto` | the guest agent under `guest/` | a runtime binding, a front door's channels, the agent's `Native` tier | boundary | machine-host §3.2 |
 | The mount | `machine-host` | the container mechanism, which shares the directory, and the microVM mechanism, which copies it | a runtime binding, the agent's `Native` tier | boundary | machine-host §3.3 |
 | `MachineRuntimeProvider`, `MachineRuntime` | `machine-core` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
+| The relay | `machine-core` | each `machine-node` | a front door's channels | boundary | machine §3.5 |
 | `Model` | `agent-core` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent-core` | `TieredSandboxes` in `agent-sandbox` | the run loop | plug point | agent §3.3, sandbox §3.1 |
 | `SessionRef` | `agent-core` | `agent-core` | the gateway, parent sessions | boundary | agent §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | agent-gateway §3.1 |
 | `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | agent-gateway §3.2 |
-| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | `machine-node` | the SSH front door | plug point | machine-gateway §3.1 |
+| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | the gateway's process, over the machine's commands and the nodes' relays | the SSH front door | plug point | machine-gateway §3.1 |
 
 A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and `Invariant` ([simulation-testing](simulation-testing.md)).
 
@@ -171,13 +172,15 @@ Three or more `agent-node` nodes form the cluster. Each is a voting member that 
 
 ### 4.2 The machine cluster
 
-Three or more `machine-node` nodes host machine entities. Each node runs its SSH front doors in process and an admin socket. A door bridges an attachment only for a machine whose shard its node leads, so a client tries each node. The machine itself (a microVM, or a container in development) runs on the node hosting its entity, which reaches the guest through its guest agent.
+Three or more `machine-node` nodes host machine entities, each with an admin socket and a relay. One or more `machine-gateway` processes join the same transport as non-voting members that host nothing: each terminates SSH, reads a machine's keys and journals its attachments through the machine entity, and bridges a session's channels through the relay of the node that runs the machine. A client connects to any gateway, whichever node leads its machine. The machine itself (a microVM, or a container in development) runs on the node hosting its entity, which reaches the guest through its guest agent.
 
 ```text
- ssh ──▶ front door (node leading the machine's shard) ──▶ guest agent ──▶ guest
-                │                                                    ▲
-                ▼                                                    │
-         machine entity ── workspace, alarm facets ── boots, captures
+ ssh ──▶ machine-gateway ──┐ (cluster client: no votes, no entities)
+              │            ▼
+              │     machine entity ── workspace, alarm facets ── boots, captures
+              │ relay                                                  │
+              ▼                                                        ▼
+        machine-node that runs the machine ──▶ guest agent ──▶ guest
 ```
 
 ### 4.3 Operator guides

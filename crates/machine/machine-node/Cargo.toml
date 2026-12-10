@@ -1,6 +1,6 @@
 [package]
 name = "machine-node"
-description = "One node of a machine cluster: it hosts persistent machines (machine spec) as entities over a replicated file journal, and serves their SSH front door in process."
+description = "One node of a machine cluster: it hosts persistent machines (machine spec) as entities over a replicated file journal, and serves the relay their front door reaches a guest through."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,6 +17,7 @@ serde = { workspace = true }
 serde_json.workspace = true
 machine-host.workspace = true
 machine-core = { workspace = true, features = ["host"] }
+# A key's fingerprint, for the one-shot `key` subcommand.
 machine-gateway.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal"] }
 

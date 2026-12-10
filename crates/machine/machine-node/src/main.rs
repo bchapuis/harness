@@ -1,13 +1,12 @@
 //! `machine-node`: one node of a machine cluster. It hosts persistent machines
 //! (`docs/machine-spec.md`): lightweight VMs addressed by name and reached over
-//! SSH. `./demo-machine.sh` drives it.
+//! SSH, through `machine-gateway`. `./demo-machine.sh` drives both.
 //!
-//! `node` is a cluster member that hosts machines and their SSH front doors
-//! ([`node`], [`door`]). The other subcommands are one-shot: each sends one
-//! entity command through a node's admin socket ([`admin`]).
+//! `node` is a cluster member that hosts machines ([`node`]). The other
+//! subcommands are one-shot: each sends one entity command through a node's
+//! admin socket ([`admin`]).
 
 mod admin;
-mod door;
 mod node;
 
 use std::collections::BTreeMap;
@@ -37,7 +36,7 @@ machine-node: persistent lightweight VMs as entities (machine spec)
   node    --id <n> --machine <firecracker|docker|fake> [--nodes 3] [--data DIR]
           [--fc-binary PATH] [--fc-kernel PATH]
           [--docker-cli docker] [--docker-image harness-machine-runner:1]
-          [--door <port>=<machine>]…
+          [--client <id>=<host>]… [--relay-base 7651]
           [--egress-uplink IFACE --egress-pool CIDR [--cluster-cidr CIDR]…]
           [--admin ADDR] [--peer <id>=<host>]… [--bind-host H]
           [--port-base 7601] [--secret S] [--shards N]
@@ -50,6 +49,10 @@ machine-node: persistent lightweight VMs as entities (machine spec)
 
 Every client subcommand takes one or more --admin ADDR (a node's admin socket);
 they are tried in turn, so a command still works after one node is killed.
+
+A node serves no SSH. Each --client admits one machine-gateway, by the --node-id
+and host it runs with, and the gateway reaches a node's guests through the
+node's relay, on port --relay-base + id - 1.
 
 Egress (Linux with CAP_NET_ADMIN; firecracker only) NATs each machine's tap out
 IFACE, giving each running machine one /30 of the pool. No guest reaches its
@@ -119,9 +122,17 @@ async fn run_node(args: &[String]) -> Result<(), String> {
                 let (id, host) = split_pair(&next(&mut rest, flag)?, flag)?;
                 opts.peer_hosts.insert(NodeId::new(parse(flag, &id)?), host);
             }
+            "--client" => {
+                let (id, host) = split_pair(&next(&mut rest, flag)?, flag)?;
+                opts.clients.insert(NodeId::new(parse(flag, &id)?), host);
+            }
+            "--relay-base" => opts.relay_base = parse(flag, &next(&mut rest, flag)?)?,
             "--door" => {
-                let (port, name) = split_pair(&next(&mut rest, flag)?, flag)?;
-                opts.doors.insert(parse(flag, &port)?, name);
+                return Err(
+                    "--door is machine-gateway's now: a node serves no SSH. Admit the \
+                            gateway here with --client <id>=<host>."
+                        .to_string(),
+                );
             }
             other => return Err(format!("unknown flag `{other}`\n\n{USAGE}")),
         }

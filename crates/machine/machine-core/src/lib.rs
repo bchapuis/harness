@@ -6,6 +6,8 @@
 //! base image, so nothing else of a machine is. It reaches its live
 //! machine through a [`MachineRuntimeProvider`]: [`fake`] in simulation, and
 //! `hosted` (feature `host`) in production, over a `machine-host` mechanism.
+//! `relay` (the same feature) carries a channel to a hosted machine's guest
+//! from a front door on another host.
 //! An [`EgressConfig`] gives a node's machines a network.
 
 mod entity;
@@ -48,3 +50,5 @@ pub use runtime::RuntimeError;
 pub use runtime::fake;
 #[cfg(feature = "host")]
 pub use runtime::hosted;
+#[cfg(feature = "host")]
+pub use runtime::relay;

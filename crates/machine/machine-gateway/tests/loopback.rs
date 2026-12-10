@@ -1,5 +1,6 @@
 //! The front door over an in-memory connection (machine-gateway §4): a `russh`
-//! client against a fake authority and a fake guest agent.
+//! client against a fake authority and a fake guest agent, reached directly
+//! or, as the gateway's process reaches it, through a node's relay.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -8,6 +9,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use entity::EntityName;
+use machine_core::relay;
+use machine_core::relay::Relays;
 use machine_gateway::ChannelBackend;
 use machine_gateway::ChannelKind;
 use machine_gateway::DoorKeys;
@@ -114,6 +117,42 @@ impl ChannelBackend for Guest {
     }
 }
 
+/// The guest half as the gateway's process supplies it: the nodes' relays.
+struct Relayed(Relays);
+
+impl ChannelBackend for Relayed {
+    async fn open(
+        &self,
+        machine: &EntityName,
+        kind: ChannelKind,
+    ) -> std::io::Result<Box<dyn Duplex>> {
+        self.0.open(machine, &kind).await
+    }
+}
+
+/// A node's relay on a loopback port. Its guest agent answers an exec as
+/// [`Guest`] does, and stays until the door hangs up.
+async fn node(secret: &str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("bind");
+    let address = listener.local_addr().expect("address").to_string();
+    let agent = |_machine: EntityName| async {
+        let (guest, mut agent) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let Ok(ChannelKind::Exec { argv, .. }) = aio::accept(&mut agent).await else {
+                return;
+            };
+            let ran = format!("guest ran: {}\n", argv.join(" "));
+            let _ = aio::send(&mut agent, &Frame::Data(ran.into_bytes())).await;
+            let _ = aio::send(&mut agent, &Frame::ExitStatus(0)).await;
+            while aio::recv(&mut agent).await.is_ok() {}
+        });
+        Ok(Box::new(guest) as Box<dyn Duplex>)
+    };
+    tokio::spawn(relay::serve(listener, secret.to_string(), agent));
+    address
+}
+
 /// Records the host key the server presents and the reason it disconnects.
 #[derive(Clone, Default)]
 struct Client {
@@ -147,7 +186,7 @@ impl russh::client::Handler for Client {
 /// Returns the client, its session, and whether it authenticated.
 async fn connect(
     authority: &Arc<Authority>,
-    guest: Guest,
+    guest: impl ChannelBackend,
     client_key: &str,
 ) -> (Client, russh::client::Handle<Client>, bool) {
     let (client_side, server_side) = tokio::io::duplex(64 * 1024);
@@ -253,7 +292,7 @@ async fn a_machine_that_cannot_be_reached_authorizes_nothing() {
 
 #[tokio::test]
 async fn an_attach_refusal_reaches_the_client_as_the_disconnect_reason() {
-    let refusal = "machine/dev-box: led by node 2; reconnect to that node's door";
+    let refusal = "machine/dev-box: attach: machine is not provisioned";
     let authority = Arc::new(Authority {
         refusal: Some(refusal),
         ..Authority::default()
@@ -282,4 +321,26 @@ async fn a_guest_that_dies_without_a_status_closes_the_channel() {
         .await
         .expect("the client is not left waiting");
     assert_eq!(status, Some(255));
+}
+
+#[tokio::test]
+async fn a_session_reaches_its_guest_through_a_nodes_relay() {
+    let authority = Arc::new(Authority::default());
+    let relays = Relays::new(vec![node("the cluster's").await], "the cluster's");
+    let (_client, session, authenticated) =
+        connect(&authority, Relayed(relays), AUTHORIZED_KEY).await;
+    assert!(authenticated);
+    let (stdout, status) = exec(&session).await;
+    assert_eq!(stdout, "guest ran: /bin/sh -c echo hi\n");
+    assert_eq!(status, Some(0));
+
+    // A door with another secret reaches no guest. Its client's channel
+    // ends with no output and no status, and is never left waiting.
+    let relays = Relays::new(vec![node("the cluster's").await], "another");
+    let (_client, session, authenticated) =
+        connect(&authority, Relayed(relays), AUTHORIZED_KEY).await;
+    assert!(authenticated);
+    let refused = tokio::time::timeout(Duration::from_secs(10), exec(&session)).await;
+    let (stdout, status) = refused.expect("the client is not left waiting");
+    assert_eq!((stdout.as_str(), status), ("", None));
 }

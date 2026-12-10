@@ -1,0 +1,245 @@
+//! `machine-gateway`: the front door of `docs/machine-gateway-spec.md` as a
+//! process. It joins the cluster transport under a node id outside the voter
+//! roster, which each node admits with `--client` (machine-gateway §5), and
+//! serves SSH until a signal stops it.
+
+mod edge;
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use actor_cluster::MembershipMode;
+use actor_core::ActorSystem;
+use actor_core::Codec;
+use actor_core::Event;
+use actor_core::EventSink;
+use actor_core::NodeId;
+use actor_runtime::Encryption;
+use actor_runtime::JoinOptions;
+use actor_runtime::TcpCluster;
+use entity::EntityExt;
+use entity::EntityName;
+use machine_core::MACHINE_TYPE;
+use machine_core::relay::Relays;
+use machine_gateway::serve_connection;
+
+use crate::edge::Edge;
+use crate::edge::EdgeMachine;
+use crate::edge::FrontDoorMember;
+
+const USAGE: &str = "\
+usage:
+  machine-gateway --door <port>=<machine> [--door …] [options]
+
+options (defaults in parentheses):
+  --door <port>=<machine>  the machine an SSH port serves; repeat per machine.
+                        One per port, because SSH presents the host key before
+                        any user name could pick a machine.
+  --bind <host>         interface the SSH ports bind             (127.0.0.1)
+  --secret <s>          cluster secret; must match the nodes' --secret
+                                                            (machine-standalone)
+  --node-id <n>         this gateway's node id, OUTSIDE 1..=--nodes; each node
+                        must admit it with --client <n>=<host>   (100)
+  --nodes <n>           the voter roster size (nodes are 1..=n)   (3)
+  --peer <id>=<host>    a node's reachable host; repeat for the roster. Omit for
+                        a single-host loopback cluster.     (all 127.0.0.1)
+  --bind-host <addr>    interface the transport binds; 0.0.0.0 in a container
+                                                            (127.0.0.1)
+  --advertise-host <a>  host the nodes dial the gateway back at (default
+                        --bind-host); must match the nodes' --client <host>
+  --port-base <p>       node/client i's transport port = p+i-1     (7601)
+  --relay-base <p>      node i's relay port = p+i-1; must match the nodes'
+                        --relay-base                               (7651)
+
+A client authenticates with a key the machine authorizes (machine-node key).
+The gateway holds no key and no machine: any gateway serves any machine, and a
+session survives nothing but its own gateway and its machine's node.";
+
+/// How long the gateway waits for a node's machines to gossip in.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        println!("{USAGE}");
+        return;
+    }
+    if let Err(message) = run(&args).await {
+        eprintln!("error: {message}\n\n{USAGE}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(args: &[String]) -> Result<(), String> {
+    let mut doors: BTreeMap<u16, String> = BTreeMap::new();
+    let mut bind = "127.0.0.1".to_string();
+    // The nodes' own default, so a loopback cluster needs no flag.
+    let mut secret = "machine-standalone".to_string();
+    let mut node_id: u64 = 100;
+    let mut nodes: u64 = 3;
+    let mut peer_hosts: BTreeMap<NodeId, String> = BTreeMap::new();
+    let mut bind_host = "127.0.0.1".to_string();
+    let mut advertise_host: Option<String> = None;
+    let mut port_base: u16 = 7601;
+    let mut relay_base: u16 = 7651;
+
+    for pair in args.chunks(2) {
+        let flag = pair[0].as_str();
+        let value = pair
+            .get(1)
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        let split = || {
+            let pair = value.split_once('=');
+            pair.ok_or_else(|| format!("{flag} expects <key>=<value>, got {value}"))
+        };
+        match flag {
+            "--door" => {
+                let (port, machine) = split()?;
+                doors.insert(parse(flag, port)?, machine.to_string());
+            }
+            "--bind" => bind = value.clone(),
+            "--secret" => secret = value.clone(),
+            "--node-id" => node_id = parse(flag, value)?,
+            "--nodes" => nodes = parse(flag, value)?,
+            "--peer" => {
+                let (id, host) = split()?;
+                peer_hosts.insert(NodeId::new(parse(flag, id)?), host.to_string());
+            }
+            "--bind-host" => bind_host = value.clone(),
+            "--advertise-host" => advertise_host = Some(value.clone()),
+            "--port-base" => port_base = parse(flag, value)?,
+            "--relay-base" => relay_base = parse(flag, value)?,
+            other => return Err(format!("unknown flag: {other}")),
+        }
+    }
+    if (1..=nodes).contains(&node_id) {
+        return Err(format!(
+            "--node-id {node_id} collides with the voter roster 1..={nodes}: the gateway must \
+             use a non-voting id outside it"
+        ));
+    }
+    if doors.is_empty() {
+        return Err("no --door given: the gateway would serve no machine".to_string());
+    }
+    let relays = (1..=nodes).map(|id| {
+        let host = peer_hosts.get(&NodeId::new(id));
+        let host = host.map_or("127.0.0.1", String::as_str);
+        format!("{host}:{}", u64::from(relay_base) + id - 1)
+    });
+    let relays: Vec<String> = relays.collect();
+
+    let node = NodeId::new(node_id);
+    let system: TcpCluster = actor_runtime::join(JoinOptions {
+        node,
+        voters: nodes,
+        peer_hosts,
+        clients: BTreeMap::new(),
+        bind_host,
+        advertise_host,
+        port_base,
+        secret: secret.clone(),
+        // The nodes' codec: one codec for the whole transport.
+        codec: Codec::Postcard,
+        events: Arc::new(MembershipLog(node)),
+        // The gateway sits inside the cluster's trust boundary
+        // (machine-gateway §7).
+        encryption: Encryption::PlaintextTrusted,
+        // `Static` without a detector observes membership and never drives
+        // it: a client has nothing to elect and nothing to down.
+        membership: Box::new(|_| MembershipMode::Static { detector: None }),
+    })
+    .await?;
+    eprintln!("[gateway {node}] joined the cluster (client of nodes 1..={nodes})");
+
+    let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
+    let machines = loop {
+        if let Some(machines) = system.entities_client::<EdgeMachine>(MACHINE_TYPE) {
+            break machines;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(
+                "no node's machines gossiped into the gateway within the discovery timeout: is \
+                 the cluster up, the --secret matching, and this gateway admitted with --client \
+                 on the nodes?"
+                    .to_string(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+
+    let edge = Arc::new(Edge {
+        machines,
+        member: system.spawn(FrontDoorMember).id().clone(),
+        relays: Relays::new(relays, secret),
+        live: Mutex::default(),
+    });
+    for (port, name) in &doors {
+        let addr: SocketAddr = format!("{bind}:{port}")
+            .parse()
+            .map_err(|e| format!("--door {port}={name}: {e}"))?;
+        let listener = tokio::net::TcpListener::bind(addr).await;
+        let listener = listener.map_err(|e| format!("bind door {addr}: {e}"))?;
+        let machine = EntityName::new(MACHINE_TYPE, name.clone());
+        eprintln!("[gateway {node}] ssh front door for {machine} on {addr}");
+        tokio::spawn(serve_door(listener, machine, Arc::clone(&edge), node));
+    }
+
+    actor_runtime::shutdown_signal().await;
+    // A machine watches a door's member, and a member of a stopped client
+    // never terminates in the nodes' view, so the door ends its attachments
+    // itself. One that is killed leaves them until it runs again under the
+    // same node id, when its old member is seen dead.
+    eprintln!("[gateway {node}] stop signal received; ending this door's attachments");
+    edge.release().await;
+    system.leave().await;
+    system.shutdown();
+    Ok(())
+}
+
+/// Serve SSH connections to `machine` until the process ends.
+async fn serve_door(
+    listener: tokio::net::TcpListener,
+    machine: EntityName,
+    edge: Arc<Edge>,
+    node: NodeId,
+) {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                eprintln!("[gateway {node}] door {machine}: accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let (machine, edge) = (machine.clone(), Arc::clone(&edge));
+        tokio::spawn(async move {
+            let served = serve_connection(stream, machine.clone(), Arc::clone(&edge), edge).await;
+            if let Err(e) = served {
+                eprintln!("[gateway {node}] door {machine} from {peer}: {e}");
+            }
+        });
+    }
+}
+
+fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String>
+where
+    T::Err: std::fmt::Display,
+{
+    value.parse().map_err(|e| format!("{flag} {value}: {e}"))
+}
+
+/// Membership and reachability transitions on standard error.
+struct MembershipLog(NodeId);
+
+impl EventSink for MembershipLog {
+    fn emit(&self, event: Event) {
+        if event.is_membership() {
+            eprintln!("[gateway {}] {event:?}", self.0);
+        }
+    }
+}

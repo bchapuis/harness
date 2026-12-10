@@ -1,6 +1,6 @@
 [package]
 name = "machine-gateway"
-description = "The persistent machine's SSH front door (machine-gateway spec §4): terminates SSH in-process against journaled keys, presents each machine's own host key, and bridges channels to the guest's agent."
+description = "The persistent machine's SSH front door (machine-gateway spec §4), as a library and as a process: it terminates SSH against journaled keys, presents each machine's own host key, and bridges channels to the guest's agent through its node's relay."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,11 +12,18 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# The binary's: the door joins the cluster as a client, and reaches a
+# machine's commands and its node's relay.
+actor-core.workspace = true
+actor-cluster.workspace = true
+actor-runtime.workspace = true
+machine-core = { workspace = true, features = ["host"] }
 entity.workspace = true
 machine-proto = { workspace = true, features = ["tokio"] }
 machine-host.workspace = true
 russh.workspace = true
-tokio = { workspace = true, features = ["rt", "net", "io-util", "macros", "sync"] }
+# `signal`: leave the cluster on SIGTERM and SIGINT.
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "signal", "time"] }
 bytes.workspace = true
 
 [dev-dependencies]

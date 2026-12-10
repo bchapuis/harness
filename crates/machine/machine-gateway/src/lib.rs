@@ -1,10 +1,10 @@
 //! The machine's SSH front door (machine-gateway §4): it terminates SSH for
 //! one machine and bridges each channel to the machine's guest agent.
 //!
-//! [`serve_connection`] is the whole server, one call per connection. A
-//! deployment supplies its two halves: a [`MachineAuthority`], which answers
-//! from the machine's journal, and a [`ChannelBackend`], which reaches the
-//! guest. The door authenticates by public key only, and nothing inside the
+//! [`serve_connection`] is the whole server, one call per connection, over
+//! two halves: a [`MachineAuthority`], which answers from the machine's
+//! journal, and a [`ChannelBackend`], which reaches the guest. The crate's
+//! binary supplies both from the cluster it joins, and a test its own. The door authenticates by public key only, and nothing inside the
 //! guest decides what it bridges.
 //!
 //! SSH is the door's alone. An authority hands over what the journal holds,

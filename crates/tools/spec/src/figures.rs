@@ -1,15 +1,27 @@
-//! The figures of `docs/`: one flat layer figure per product, drawn from the
-//! tables of the architecture page, so a figure never says what the page does
-//! not. `tests/figures.rs` holds the committed files equal to what [`figure`]
+//! The figures of `docs/`: one flat figure per product, drawn from the tables
+//! of the architecture page, so a figure never says what the page does not.
+//! `tests/figures.rs` holds the committed files equal to what [`figure`]
 //! returns.
 //!
 //! A product is its binaries, the crates whose names share its prefix and that
-//! have a `src/main.rs`, and every crate they depend on. A figure shows only the
-//! product's spine. A crate is left out when the product reaches it only
-//! through an optional dependency, when it implements a plug point another
-//! crate owns, when it owns no seam, or when it depends on no workspace crate.
-//! The layers come from the layer table, the edges from the dependency table,
-//! the seams from the seams table, and nothing is positioned by hand.
+//! have a `src/main.rs`, and every crate they depend on. A figure draws one
+//! crate per specification: for each row of the layer table whose contract is
+//! a specification no earlier row names, the first crate of the row that
+//! depends on a workspace crate. One band holds a layer's crates.
+//!
+//! Under a crate's name stand the interfaces of the specification it is drawn
+//! for: the first plug point and the first boundary the seams table lists
+//! with that specification as their contract, in the table's order. A seam
+//! private to its crate is not drawn, nor is a joint, nor a seam an earlier
+//! crate shows.
+//!
+//! A layer that depends on no other starts a column, so the bands built on
+//! the write-ahead log stand in one column and the machine host in another,
+//! and a band spans the columns of the layers it depends on. A joint
+//! ([`JOINTS`]) is a seam drawn between its owner and a crate that no
+//! dependency links to it. The layers come from the layer table, the edges
+//! from the dependency table, and a joint's owner from the seams table, and
+//! nothing is positioned by hand.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -17,11 +29,18 @@ use std::collections::BTreeSet;
 use crate::architecture;
 use crate::architecture::LayerRow;
 use crate::architecture::Seam;
+use crate::markdown::backticked;
 
-/// The products, each with the prefix its crates' names share: the one input
-/// the page does not hold. A product's figure is `docs/<name>.svg`, in
-/// lowercase, and its figure number is its place here.
+/// The products, each with the prefix its crates' names share: an input the
+/// page does not hold. A product's figure is `docs/<name>.svg`, in lowercase,
+/// and its figure number is its place here.
 pub const PRODUCTS: &[(&str, &str)] = &[("Agent", "agent-"), ("Machine", "machine-")];
+
+/// The joints: a seam of the seams table, by the last word of its name, and
+/// the crate it joins to its owner, which depends on the owner in neither
+/// direction. The page says what a seam joins in prose only (§1.1), so that
+/// end is named here; the owner is read from the table.
+pub const JOINTS: &[(&str, &str)] = &[("mount", "entity")];
 
 /// What a figure is drawn from.
 #[derive(Debug, Clone)]
@@ -68,11 +87,25 @@ const TINT: &str = "#e7e6fb";
 const PAPER: &str = "#fbfbfb";
 const GRID: &str = "#eeeef6";
 const FONT: &str = "'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace";
-const LEFT: f64 = 60.0;
+/// Where the bands start: the labels of the first column sit before it.
+const LEFT: f64 = 210.0;
 const TOP: f64 = 96.0;
-/// The width of the stack of bands.
-const W: f64 = 640.0;
+/// The width of the bands, every column and gutter included.
+const W: f64 = 620.0;
+/// The width of each column after the first, and of the gutter before it.
+const SIDE: f64 = 190.0;
+const GUTTER: f64 = 80.0;
 const GAP: f64 = 10.0;
+/// The height of a band, and the space between two levels.
+const DEPTH: f64 = 92.0;
+const RISE: f64 = 30.0;
+/// Under a tile's name, the space before its first seam, and the height of
+/// one seam's line.
+const LEAD: f64 = 8.0;
+const PITCH: f64 = 13.0;
+/// The largest size of a seam's name, and the space between its letters.
+const SMALL: f64 = 9.5;
+const TRACK: f64 = 0.3;
 /// The width of the figure.
 const WIDTH: f64 = 1040.0;
 
@@ -80,19 +113,23 @@ const WIDTH: f64 = 1040.0;
 #[derive(Default)]
 struct Band<'a> {
     name: &'a str,
-    /// The crates drawn, in the dependency table's order.
+    /// The crates drawn, in the layer table's order, and the specification
+    /// each was drawn for.
     crates: Vec<&'a str>,
     specs: Vec<&'a str>,
-    /// Every crate of the layer the product needs, the omitted ones included.
-    members: BTreeSet<&'a str>,
-    /// What the members need outside the layer.
-    needs: BTreeSet<&'a str>,
+    /// The drawn layers its crates depend on directly, the crates not drawn
+    /// included: the actor layer rests on the WAL layer through such crates.
+    below: BTreeSet<&'a str>,
+    /// The columns it spans.
+    columns: BTreeSet<usize>,
+    /// The level of its top edge and of its bottom edge, counted from the
+    /// lowest band.
     level: usize,
+    foot: usize,
     x: f64,
     y: f64,
     w: f64,
-    /// The label sits beside the band, not below it.
-    beside: bool,
+    h: f64,
 }
 
 /// The figure of the product `title`, whose crates' names start with `prefix`,
@@ -103,49 +140,15 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
         .iter()
         .map(|(krate, depends_on)| (krate.as_str(), depends_on))
         .collect();
-    let rank = |krate: &str| {
-        let mut ranks = tables.dependencies.iter();
-        ranks.position(|(c, _)| c == krate).unwrap_or(usize::MAX)
-    };
     let roots: Vec<&str> = deps
         .keys()
         .copied()
         .filter(|c| c.starts_with(prefix) && tables.binaries.contains(*c))
         .collect();
-    let required = reach(&deps, &roots, false);
-    let mut everything: Vec<&str> = reach(&deps, &roots, true).into_iter().collect();
-    everything.sort_by_key(|c| rank(c));
-
-    // From the seams table: the crates that own a seam, and the crates named
-    // as implementing a plug point that another crate owns.
-    let mut owners = BTreeSet::new();
-    let mut providers = BTreeSet::new();
-    for seam in &tables.seams {
-        let owner: BTreeSet<&str> = seam
-            .owners
-            .iter()
-            .map(String::as_str)
-            .filter(|c| deps.contains_key(c))
-            .collect();
-        if seam.plug_point {
-            let implementers = seam.implementers.iter().map(String::as_str);
-            providers.extend(implementers.filter(|c| deps.contains_key(c) && !owner.contains(c)));
-        }
-        owners.extend(owner);
-    }
-    let shown: BTreeSet<&str> = everything
-        .iter()
-        .copied()
-        .filter(|c| {
-            required.contains(c)
-                && !providers.contains(c)
-                && owners.contains(c)
-                && !deps[c].is_empty()
-        })
-        .collect();
+    let everything = reach(&deps, &roots);
 
     // The layers in page order. Each crate sits in the first layer that lists
-    // it, and a layer with nothing to show is left out.
+    // it.
     let mut layers: Vec<(&str, Vec<&LayerRow>)> = Vec::new();
     for row in &tables.layers {
         match layers.last_mut() {
@@ -159,101 +162,155 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
             home.entry(krate).or_insert(name);
         }
     }
+
+    // One crate per specification, and one band per layer that draws a crate.
     let mut bands: Vec<Band> = Vec::new();
-    let mut placed = BTreeSet::new();
+    let (mut named, mut placed) = (BTreeSet::new(), BTreeSet::new());
     for (name, rows) in &layers {
         let mut band = Band {
             name,
             ..Band::default()
         };
         for row in rows {
-            let new: Vec<&str> = row
-                .crates
-                .iter()
-                .map(String::as_str)
-                .filter(|c| shown.contains(c) && placed.insert(*c))
-                .collect();
-            // A crate's spec is the contract of the first row that lists it.
-            // The specs of its later rows refine that one and are not drawn.
-            if !new.is_empty() {
-                for spec in &row.documents {
-                    if !band.specs.contains(&spec.as_str()) {
-                        band.specs.push(spec);
-                    }
-                }
+            let spec = row.documents.first().filter(|d| d.ends_with("-spec"));
+            let Some(spec) = spec.filter(|spec| named.insert(spec.as_str())) else {
+                continue;
+            };
+            let built = |c: &&str| deps.get(c).is_some_and(|needs| !needs.is_empty());
+            let first = row.crates.iter().map(String::as_str).find(built);
+            if let Some(krate) = first.filter(|c| everything.contains(c) && placed.insert(*c)) {
+                band.crates.push(krate);
+                band.specs.push(spec);
             }
-            band.crates.extend(new);
         }
-        if band.crates.is_empty() {
-            continue;
-        }
-        band.crates.sort_by_key(|c| rank(c));
-        // A band depends through every crate of its layer the product needs,
-        // the omitted ones included: the actor layer rests on the WAL layer
-        // through crates not drawn.
-        band.members = required
-            .iter()
-            .copied()
-            .filter(|c| home.get(c) == Some(name))
-            .collect();
-        for member in &band.members {
-            band.needs.extend(reach(&deps, &[member], false));
-        }
-        band.needs.retain(|c| !band.members.contains(c));
-        bands.push(band);
-    }
-
-    // A band sits one level above the highest band it depends on, so bands
-    // that do not depend on each other share a level. The layer order makes
-    // the bands a chain at most as long as their count.
-    for _ in 0..bands.len() {
-        let levels: Vec<usize> = bands
-            .iter()
-            .map(|band| {
-                let below = bands.iter().filter(|b| !band.needs.is_disjoint(&b.members));
-                below.map(|b| b.level + 1).max().unwrap_or(0)
-            })
-            .collect();
-        for (band, level) in bands.iter_mut().zip(levels) {
-            band.level = level;
+        if !band.crates.is_empty() {
+            bands.push(band);
         }
     }
-    bands.sort_by_key(|band| band.level);
-    let top = bands.last().map_or(0, |band| band.level);
-
-    // Every band has the same height, so a layer of one crate reads as one
-    // slab. Bands that share a level split the width by their crate counts,
-    // and carry their labels below, where a level of one carries it beside.
-    let depth = if bands.iter().any(|b| b.crates.len() > 4) {
-        86.0
-    } else {
-        64.0
+    let drawn: BTreeSet<&str> = bands.iter().map(|band| band.name).collect();
+    // The drawn layers a crate depends on directly, its own left out.
+    let below = |krate: &str| -> BTreeSet<&str> {
+        let needs = deps[krate].iter().map(|d| d.trim_end_matches('?'));
+        let layers = needs.filter_map(|d| home.get(d).copied());
+        layers
+            .filter(|l| drawn.contains(l) && home.get(krate) != Some(l))
+            .collect()
     };
-    let (mut y, mut bottom, mut foot) = (TOP, TOP, TOP);
-    for level in (0..=top).rev() {
-        let at: Vec<usize> = (0..bands.len())
-            .filter(|&i| bands[i].level == level)
-            .collect();
-        let total: usize = at.iter().map(|&i| bands[i].crates.len()).sum();
-        let specs = at.iter().map(|&i| bands[i].specs.len()).max().unwrap_or(0);
-        let room = if at.len() > 1 {
-            34.0 + 13.0 * specs as f64
-        } else {
-            0.0
-        };
-        let mut x = LEFT;
-        for &i in &at {
-            let band = &mut bands[i];
-            let free = W - 2.0 * GAP * (at.len() - 1) as f64;
-            band.w = free * band.crates.len() as f64 / total as f64;
-            (band.x, band.y, band.beside) = (x, y, at.len() == 1);
-            x += band.w + 2.0 * GAP;
-        }
-        (bottom, foot) = (y + depth, y + depth + room);
-        y = foot + 30.0;
+    for band in &mut bands {
+        let members = everything
+            .iter()
+            .filter(|c| home.get(*c) == Some(&band.name));
+        band.below = members.flat_map(|c| below(c)).collect();
     }
 
-    let height = foot + 190.0;
+    // A crate's seams: the first plug point and the first boundary whose
+    // contract is the specification the crate is drawn for.
+    let joint = |seam: &Seam| {
+        let name = seam.name.to_lowercase();
+        JOINTS.iter().any(|(label, _)| name.ends_with(label))
+    };
+    let mut shown: BTreeSet<usize> = BTreeSet::new();
+    let mut seams: BTreeMap<&str, Vec<(bool, String)>> = BTreeMap::new();
+    for band in &bands {
+        for (krate, spec) in band.crates.iter().zip(&band.specs) {
+            let mut picked = Vec::new();
+            for plug_point in [true, false] {
+                let fits = |(i, seam): &(usize, &Seam)| {
+                    seam.plug_point == plug_point
+                        && !seam.private
+                        && !joint(seam)
+                        && !shown.contains(i)
+                        && seam.documents.iter().any(|d| d == spec)
+                };
+                picked.extend(tables.seams.iter().enumerate().find(fits).map(|(i, _)| i));
+            }
+            picked.sort_unstable();
+            shown.extend(&picked);
+            let lines = picked.iter().map(|&i| &tables.seams[i]);
+            seams.insert(
+                krate,
+                lines.map(|s| (s.plug_point, seam_label(s))).collect(),
+            );
+        }
+    }
+    let owned = tables
+        .seams
+        .iter()
+        .filter(|seam| seam.owners.iter().any(|o| everything.contains(o.as_str())))
+        .count();
+
+    // A band that depends on no other starts a column, and every other band
+    // spans the columns of the bands below it. A band sits one level above
+    // the highest band below it.
+    let mut columns = 0;
+    for band in bands.iter_mut().filter(|band| band.below.is_empty()) {
+        band.columns = [columns].into();
+        columns += 1;
+    }
+    for _ in 0..bands.len() {
+        for i in 0..bands.len() {
+            let under = || bands.iter().filter(|b| bands[i].below.contains(b.name));
+            let level = under().map(|b| b.level + 1).max().unwrap_or(0);
+            let spanned: BTreeSet<usize> = under().flat_map(|b| b.columns.clone()).collect();
+            bands[i].level = level;
+            bands[i].columns.extend(spanned);
+        }
+    }
+    // A band outside the first column hangs from what is built on it, so the
+    // space under it is empty: it stands on nothing the first column holds.
+    for _ in 0..bands.len() {
+        for i in 0..bands.len() {
+            let over = bands.iter().filter(|b| b.below.contains(bands[i].name));
+            if let Some(lowest) = over
+                .map(|b| b.level)
+                .min()
+                .filter(|_| !bands[i].columns.contains(&0))
+            {
+                bands[i].level = lowest.saturating_sub(1);
+            }
+        }
+    }
+    let holds = |bands: &[Band], krate: &str| bands.iter().position(|b| b.crates.contains(&krate));
+    for band in &mut bands {
+        band.foot = band.level;
+    }
+    // A joint is level, so the band at its far end reaches down to the band at
+    // its near end.
+    let owner = |label: &str| {
+        let named = |seam: &&Seam| seam.name.to_lowercase().ends_with(label);
+        let seam = tables.seams.iter().find(named)?;
+        seam.owners.iter().find_map(|owner| holds(&bands, owner))
+    };
+    let joints: Vec<(&str, usize, usize)> = JOINTS
+        .iter()
+        .filter_map(|(label, near)| Some((*label, holds(&bands, near)?, owner(label)?)))
+        .collect();
+    for &(_, near, far) in &joints {
+        bands[far].foot = bands[far].foot.min(bands[near].level);
+    }
+    let top = bands.iter().map(|band| band.level).max().unwrap_or(0);
+
+    // The first column takes the width the others leave.
+    let extra = columns.saturating_sub(1) as f64;
+    let mut starts = vec![(LEFT, W - extra * (SIDE + GUTTER))];
+    for _ in 1..columns {
+        let (x, w) = starts[starts.len() - 1];
+        starts.push((x + w + GUTTER, SIDE));
+    }
+    let extent = |columns: &BTreeSet<usize>| {
+        let first = columns.first().map_or((LEFT, W), |&c| starts[c]);
+        let last = columns.last().map_or((LEFT, W), |&c| starts[c]);
+        (first.0, last.0 + last.1 - first.0)
+    };
+    let row = |level: usize| TOP + (top - level) as f64 * (DEPTH + RISE);
+    for band in &mut bands {
+        (band.x, band.w) = extent(&band.columns);
+        band.y = row(band.level);
+        band.h = row(band.foot) + DEPTH - band.y;
+    }
+    let bottom = row(0) + DEPTH;
+
+    let height = bottom + 223.0;
     let mut svg = Svg(String::new());
     svg.0.push_str(&format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{WIDTH}\" height=\"{height}\" \
@@ -277,96 +334,155 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
         " text-anchor=\"end\"",
     );
 
-    // Two rails behind the bands, and above each band below the top level a
-    // mark that the level above is built on it.
-    for x in [LEFT + 40.0, LEFT + W - 40.0] {
-        let overhang = if foot == bottom { 22.0 } else { 0.0 };
-        svg.line((x, TOP - 22.0), (x, bottom + overhang), true);
+    // Behind the bands of each column, two rails, and between two bands of
+    // the column a mark that the upper one is built on the lower.
+    for (column, &(x, w)) in starts.iter().enumerate() {
+        let mut stack: Vec<&Band> = bands
+            .iter()
+            .filter(|b| b.columns.contains(&column))
+            .collect();
+        stack.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let (Some(first), Some(last)) = (stack.first(), stack.last()) else {
+            continue;
+        };
+        for rail in [x + 40.0, x + w - 40.0] {
+            svg.line((rail, first.y - 22.0), (rail, last.y + last.h + 22.0), true);
+        }
+        for lower in &stack[1..] {
+            svg.0.push_str(&format!(
+                "<path d=\"M{} {}l6 6l6 -6\" fill=\"none\" stroke=\"{INK}\"/>\n",
+                num(x + w / 2.0 - 6.0),
+                num(lower.y - 18.0),
+            ));
+        }
     }
-    for band in bands.iter().filter(|band| band.level < top) {
-        let (x, y) = (band.x + band.w / 2.0, band.y - 15.0);
-        svg.0.push_str(&format!(
-            "<path d=\"M{} {}l6 6l6 -6\" fill=\"none\" stroke=\"{INK}\"/>\n",
-            num(x - 6.0),
-            num(y - 3.0),
-        ));
+
+    // A crate's tile stands over the columns of the layers the crate depends
+    // on, and the tiles over one span share it. Where two spans overlap
+    // without being equal, the tiles share the band instead.
+    let mut tiles: Vec<Vec<(BTreeSet<usize>, Vec<&str>)>> = Vec::new();
+    for band in &bands {
+        let over = |krate: &str| -> BTreeSet<usize> {
+            let under = bands.iter().filter(|b| below(krate).contains(b.name));
+            let spanned: BTreeSet<usize> = under.flat_map(|b| b.columns.clone()).collect();
+            if spanned.is_empty() {
+                band.columns.clone()
+            } else {
+                spanned
+            }
+        };
+        let mut groups: Vec<(BTreeSet<usize>, Vec<&str>)> = Vec::new();
+        for krate in &band.crates {
+            let span = over(krate);
+            match groups.iter_mut().find(|(s, _)| *s == span) {
+                Some((_, tiles)) => tiles.push(krate),
+                None => groups.push((span, vec![krate])),
+            }
+        }
+        let apart = |a: &BTreeSet<usize>, b: &BTreeSet<usize>| a == b || a.is_disjoint(b);
+        if !groups
+            .iter()
+            .all(|(a, _)| groups.iter().all(|(b, _)| apart(a, b)))
+        {
+            groups = vec![(band.columns.clone(), band.crates.clone())];
+        }
+        tiles.push(groups);
     }
+    let wide =
+        |span: &BTreeSet<usize>, n: usize| (extent(span).1 - GAP * (n + 1) as f64) / n as f64;
+    // The largest size at which the longest of `names` fits a tile of each
+    // group, its letters `track` apart and `margin` left beside it.
+    let fit = |groups: &[(BTreeSet<usize>, Vec<&str>)],
+               names: &dyn Fn(&str) -> usize,
+               (track, margin): (f64, f64)| {
+        let sizes = groups.iter().map(|(span, tiles)| {
+            let longest = tiles.iter().map(|c| names(c)).max().unwrap_or(0).max(1);
+            (wide(span, tiles.len()) - margin) / longest as f64
+        });
+        let advance = sizes.fold(f64::INFINITY, f64::min);
+        ((advance - track) / 0.6 * 2.0).trunc() / 2.0
+    };
+    // One size for every seam of the figure.
+    let longest_seam = |krate: &str| {
+        let lines = seams.get(krate).into_iter().flatten();
+        lines.map(|(_, name)| name.len()).max().unwrap_or(0)
+    };
+    let small = tiles
+        .iter()
+        .map(|groups| fit(groups, &longest_seam, (TRACK, 22.0)))
+        .fold(SMALL, f64::min);
 
     for (i, band) in bands.iter().enumerate() {
         let (x, y, w) = (band.x, band.y, band.w);
-        svg.rect((x, y), (w, depth), "url(#hatch)");
-        // One row of tiles, or two when there are more than four.
-        let rows = if band.crates.len() <= 4 { 1 } else { 2 };
-        let groups: Vec<&[&str]> = band
-            .crates
-            .chunks(band.crates.len().div_ceil(rows))
-            .collect();
-        let tall = (depth - GAP * (rows + 1) as f64) / rows as f64;
-        let wide = |group: &[&str]| (w - GAP * (group.len() + 1) as f64) / group.len() as f64;
+        svg.rect((x, y), (w, band.h), "url(#hatch)");
         // One size per band, the largest at which every name fits its tile.
-        let fit = groups
-            .iter()
-            .map(|g| (wide(g) - 16.0) / g.iter().map(|c| c.len()).max().unwrap_or(1) as f64)
-            .fold(f64::INFINITY, f64::min);
-        let cap = if rows == 1 { 14.0 } else { 11.0 };
-        let size = f64::min(cap, ((fit - 0.6) / 0.6 * 2.0).trunc() / 2.0);
-        for (r, group) in groups.iter().enumerate() {
-            let tile_w = wide(group);
-            for (c, krate) in group.iter().enumerate() {
-                let at = (
-                    x + GAP + c as f64 * (tile_w + GAP),
-                    y + GAP + r as f64 * (tall + GAP),
-                );
-                svg.tile(
-                    at,
-                    (tile_w, tall),
-                    tables.binaries.contains(*krate),
-                    size,
-                    krate,
-                );
+        let size = f64::min(14.0, fit(&tiles[i], &|c| c.len(), (0.6, 16.0)));
+        for (span, crates) in &tiles[i] {
+            let tile_w = wide(span, crates.len());
+            for (c, krate) in crates.iter().enumerate() {
+                let at = (extent(span).0 + GAP + c as f64 * (tile_w + GAP), y + GAP);
+                let tile = (tile_w, band.h - 2.0 * GAP);
+                let binary = tables.binaries.contains(*krate);
+                let lines = seams.get(krate).map_or(&[][..], Vec::as_slice);
+                svg.tile(at, tile, binary, (size, krate), (small, lines));
             }
         }
 
-        let (dot, label) = if band.beside {
-            svg.line((x + w + 8.0, y + 16.0), (x + w + 40.0, y + 16.0), true);
-            ((x + w, y + 16.0), (x + w + 48.0, y + 20.0))
+        // The label sits before a band of the first column, and after any
+        // other.
+        let after = !band.columns.contains(&0);
+        let (edge, out, anchor) = if after {
+            (x + w, 1.0, "")
         } else {
-            svg.line(
-                (x + 16.0, y + depth + 7.0),
-                (x + 16.0, y + depth + 22.0),
-                true,
-            );
-            ((x + 16.0, y + depth), (x + 28.0, y + depth + 26.0))
+            (x, -1.0, " text-anchor=\"end\"")
         };
+        svg.line(
+            (edge + out * 8.0, y + 16.0),
+            (edge + out * 40.0, y + 16.0),
+            true,
+        );
         svg.0.push_str(&format!(
             "<circle cx=\"{}\" cy=\"{}\" r=\"2.5\" fill=\"{INK}\"/>\n",
-            num(dot.0),
-            num(dot.1),
+            num(edge),
+            num(y + 16.0),
         ));
+        let label = (edge + out * 48.0, y + 20.0);
         let name = escape(&band.name.to_uppercase());
-        svg.text(
-            label,
-            12.0,
-            INK,
-            &format!("{:02}&#160;&#160;{name}", i + 1),
-            "",
-        );
+        let text = format!("{:02}&#160;&#160;{name}", i + 1);
+        svg.text(label, 12.0, INK, &text, anchor);
         for (n, spec) in band.specs.iter().enumerate() {
             let at = (label.0, label.1 + 17.0 + n as f64 * 13.0);
-            svg.text(
-                at,
-                8.5,
-                INK,
-                &escape(&spec.to_uppercase()),
-                " opacity=\"0.65\"",
-            );
+            let extra = format!("{anchor} opacity=\"0.65\"");
+            svg.text(at, 8.5, INK, &escape(&spec.to_uppercase()), &extra);
         }
     }
 
+    // A joint: a level line across the gutter between its two bands, named
+    // above it.
+    for &(label, near, far) in &joints {
+        let (near, far) = (&bands[near], &bands[far]);
+        let y = near.y + near.h / 2.0;
+        let (from, to) = (near.x + near.w, far.x);
+        if to <= from || y < far.y || y > far.y + far.h {
+            continue;
+        }
+        svg.line((from, y), (to, y), false);
+        for x in [from, to] {
+            svg.0.push_str(&format!(
+                "<circle cx=\"{}\" cy=\"{}\" r=\"2.5\" fill=\"{INK}\"/>\n",
+                num(x),
+                num(y),
+            ));
+        }
+        let at = ((from + to) / 2.0, y - 9.0);
+        let label = escape(&label.to_uppercase());
+        svg.text(at, 10.0, INK, &label, " text-anchor=\"middle\"");
+    }
+
     // The title block, and the legend beside it.
-    let (bx, by, bw) = (LEFT, foot + 50.0, 300.0);
-    svg.rect((bx, by), (bw, 110.0), PAPER);
-    for dy in [44.0, 77.0] {
+    let (bx, by, bw) = (LEFT, bottom + 50.0, 300.0);
+    svg.rect((bx, by), (bw, 143.0), PAPER);
+    for dy in [44.0, 77.0, 110.0] {
         svg.line((bx, by + dy), (bx + bw, by + dy), false);
     }
     svg.text(
@@ -379,37 +495,55 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
     let count = format!(
         "{} LAYERS&#160;&#160;·&#160;&#160;{} OF {} CRATES",
         bands.len(),
-        shown.len(),
+        placed.len(),
         everything.len(),
     );
     svg.text((bx + 14.0, by + 65.0), 10.0, INK, &count, "");
+    let count = format!("{} OF {owned} SEAMS", shown.len());
+    svg.text((bx + 14.0, by + 98.0), 10.0, INK, &count, "");
     let source = "DRAWN FROM DOCS/ARCHITECTURE.MD";
     svg.text(
-        (bx + 14.0, by + 98.0),
+        (bx + 14.0, by + 131.0),
         8.5,
         INK,
         source,
         " opacity=\"0.65\"",
     );
-    let kinds = [false, true]
-        .into_iter()
-        .filter(|&binary| shown.iter().any(|c| tables.binaries.contains(*c) == binary));
-    for (n, binary) in kinds.enumerate() {
-        let (kx, ky) = (LEFT + W - 150.0, by + 8.0 + n as f64 * 34.0);
+    let kinds = [false, true].into_iter().filter(|&binary| {
+        placed
+            .iter()
+            .any(|c| tables.binaries.contains(*c) == binary)
+    });
+    let (kx, mut ky) = (LEFT + W - 150.0, by + 8.0);
+    for binary in kinds {
         svg.rect((kx, ky), (44.0, 20.0), if binary { INK } else { TINT });
         let kind = if binary { "BINARY" } else { "LIBRARY" };
         svg.text((kx + 56.0, ky + 14.0), 10.0, INK, kind, "");
+        ky += 34.0;
+    }
+    let kinds = [true, false].into_iter().filter(|&plug_point| {
+        let mut lines = seams.values().flatten();
+        lines.any(|(kind, _)| *kind == plug_point)
+    });
+    for plug_point in kinds {
+        svg.dot(
+            (kx + 22.0, ky + 10.0),
+            if plug_point { PAPER } else { INK },
+            INK,
+        );
+        let kind = if plug_point { "PLUG POINT" } else { "BOUNDARY" };
+        svg.text((kx + 56.0, ky + 14.0), 10.0, INK, kind, "");
+        ky += 34.0;
     }
     svg.0.push_str("</svg>\n");
     svg.0
 }
 
 /// Every crate `roots` reach, themselves included, through optional
-/// dependencies too when `optional` holds.
+/// dependencies too.
 fn reach<'a>(
     deps: &BTreeMap<&'a str, &'a BTreeSet<String>>,
     roots: &[&'a str],
-    optional: bool,
 ) -> BTreeSet<&'a str> {
     let mut seen = BTreeSet::new();
     let mut stack = roots.to_vec();
@@ -421,10 +555,7 @@ fn reach<'a>(
             continue;
         }
         for dependency in depends_on.iter() {
-            let name = dependency.trim_end_matches('?');
-            if (optional || name == dependency)
-                && let Some((key, _)) = deps.get_key_value(name)
-            {
+            if let Some((key, _)) = deps.get_key_value(dependency.trim_end_matches('?')) {
                 stack.push(key);
             }
         }
@@ -469,15 +600,58 @@ impl Svg {
         ));
     }
 
-    /// A crate's tile: tinted for a library, solid ink for a binary.
-    fn tile(&mut self, at: (f64, f64), (w, h): (f64, f64), binary: bool, size: f64, label: &str) {
-        self.rect(at, (w, h), if binary { INK } else { TINT });
+    /// A crate's tile: tinted for a library, solid ink for a binary. Its name
+    /// and, under it, its seams stand as one block in the middle of the tile:
+    /// a plug point after a hollow dot, a boundary after a full one.
+    fn tile(
+        &mut self,
+        at: (f64, f64),
+        (w, h): (f64, f64),
+        binary: bool,
+        (size, name): (f64, &str),
+        (small, seams): (f64, &[(bool, String)]),
+    ) {
+        let (ink, ground) = if binary { (PAPER, INK) } else { (INK, TINT) };
+        self.rect(at, (w, h), ground);
+        let lead = if seams.is_empty() { 0.0 } else { LEAD };
+        let block = size + lead + seams.len() as f64 * PITCH;
+        let (mid, top) = (at.0 + w / 2.0, at.1 + (h - block) / 2.0);
         // The baseline is set by hand: not every renderer honours
         // `dominant-baseline`.
-        let centre = (at.0 + w / 2.0, at.1 + h / 2.0 + size * 0.36);
-        let label = escape(&label.to_uppercase());
-        let fill = if binary { PAPER } else { INK };
-        self.text(centre, size, fill, &label, " text-anchor=\"middle\"");
+        let name = escape(&name.to_uppercase());
+        let baseline = top + size / 2.0 + size * 0.36;
+        self.text((mid, baseline), size, ink, &name, " text-anchor=\"middle\"");
+        for (n, (plug_point, seam)) in seams.iter().enumerate() {
+            let y = top + size + lead + (n as f64 + 0.5) * PITCH;
+            // The dot and the name are centred together.
+            let half = seam.len() as f64 * (small * 0.6 + TRACK) / 2.0;
+            self.dot(
+                (mid - half - 3.0, y),
+                if *plug_point { ground } else { ink },
+                ink,
+            );
+            let extra = format!(" text-anchor=\"middle\" letter-spacing=\"{TRACK}\"");
+            let baseline = y + small * 0.36;
+            self.text((mid + 5.5, baseline), small, ink, &escape(seam), &extra);
+        }
+    }
+
+    fn dot(&mut self, (x, y): (f64, f64), fill: &str, stroke: &str) {
+        let (x, y) = (num(x), num(y));
+        self.0.push_str(&format!(
+            "<circle cx=\"{x}\" cy=\"{y}\" r=\"2.5\" fill=\"{fill}\" stroke=\"{stroke}\"/>\n"
+        ));
+    }
+}
+
+/// A seam as a tile names it: its backticked names as written, or, when it
+/// has none, its name in capitals without a leading article.
+fn seam_label(seam: &Seam) -> String {
+    let names = backticked(&seam.name);
+    if names.is_empty() {
+        seam.name.trim_start_matches("The ").to_uppercase()
+    } else {
+        names.join(", ")
     }
 }
 
@@ -505,24 +679,34 @@ mod tests {
         }
     }
 
-    fn seam(owners: &[&str], implementers: &[&str], plug_point: bool) -> Seam {
+    /// A seam of `owner` whose contract is `document`. Its kind is written
+    /// as the page writes it.
+    fn seam(name: &str, owner: &str, document: &str, kind: &str) -> Seam {
         Seam {
-            owners: owners.iter().map(|c| c.to_string()).collect(),
-            implementers: implementers.iter().map(|c| c.to_string()).collect(),
-            plug_point,
+            name: name.to_string(),
+            owners: vec![owner.to_string()],
+            implementers: Vec::new(),
+            documents: vec![document.to_string()],
+            plug_point: kind.starts_with("plug point"),
+            private: kind.contains("private"),
         }
     }
 
-    /// A product of a binary on a core on a log, beside a plugin, a helper
-    /// that owns no seam, an optional extra, and a leaf.
+    /// A product of a binary on a core on an entity, beside a plugin and a helper
+    /// that share the core's specification, an extra with none, and a leaf.
+    /// The core also uses a host that stands on nothing, whose seam joins it
+    /// to the entity. The core's specification has two plug points, a private
+    /// boundary, and a public one.
     fn tables() -> Tables {
         let deps = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
         Tables {
             dependencies: vec![
                 ("leaf".to_string(), deps(&[])),
-                ("log".to_string(), deps(&["leaf"])),
+                ("entity".to_string(), deps(&["leaf"])),
                 ("extra".to_string(), deps(&["leaf"])),
-                ("x-core".to_string(), deps(&["log", "extra?"])),
+                ("wire".to_string(), deps(&[])),
+                ("host".to_string(), deps(&["wire"])),
+                ("x-core".to_string(), deps(&["entity", "extra?", "host?"])),
                 ("x-plugin".to_string(), deps(&["x-core"])),
                 ("x-helper".to_string(), deps(&["x-core"])),
                 (
@@ -531,18 +715,18 @@ mod tests {
                 ),
             ],
             layers: vec![
-                row("Log", &["leaf", "log"], &["log-spec"]),
+                row("Entity", &["leaf", "entity"], &["entity-spec"]),
                 row("", &["extra"], &[]),
+                row("Host", &["wire", "host"], &["host-spec"]),
                 row("Core", &["x-core", "x-plugin", "x-helper"], &["core-spec"]),
                 row("Gateway", &["x-node"], &["gateway-spec"]),
             ],
             seams: vec![
-                seam(&["leaf"], &["leaf"], false),
-                seam(&["log"], &["log"], false),
-                seam(&["extra"], &["extra"], false),
-                seam(&["x-core"], &["x-plugin", "Plugin"], true),
-                seam(&["x-plugin"], &["x-plugin"], false),
-                seam(&["x-node"], &["x-node"], false),
+                seam("`Plugin`, `Socket`", "x-core", "core-spec", "plug point"),
+                seam("`Helper`", "x-core", "core-spec", "plug point"),
+                seam("The ledger", "x-core", "core-spec", "boundary, private"),
+                seam("The client view", "x-core", "core-spec", "boundary"),
+                seam("The mount", "host", "host-spec", "boundary"),
             ],
             binaries: ["x-node".to_string()].into(),
         }
@@ -556,11 +740,67 @@ mod tests {
     }
 
     #[test]
-    fn a_figure_draws_the_spine_and_leaves_out_the_rest() {
+    fn a_figure_draws_one_crate_for_each_specification() {
         let svg = figure(&tables(), 1, "X", "x-");
-        assert_eq!(labels(&svg), ["LOG", "X-CORE", "X-NODE"]);
-        assert!(svg.contains("3 LAYERS&#160;&#160;·&#160;&#160;3 OF 7 CRATES"));
+        let drawn = [
+            "ENTITY",
+            "HOST",
+            "X-CORE",
+            "Plugin, Socket",
+            "CLIENT VIEW",
+            "X-NODE",
+            "MOUNT",
+        ];
+        assert_eq!(labels(&svg), drawn);
+        assert!(svg.contains("4 LAYERS&#160;&#160;·&#160;&#160;4 OF 9 CRATES"));
         assert!(svg.contains(">BINARY<") && svg.contains(">LIBRARY<"));
+    }
+
+    /// Where the box of the tile named `name` starts and how wide it is.
+    fn tile(svg: &str, name: &str) -> (f64, f64) {
+        let lines: Vec<&str> = svg.lines().collect();
+        let at = lines.iter().position(|l| l.contains(&format!(">{name}<")));
+        let rect = lines[at.expect("the tile is drawn") - 1];
+        assert!(rect.starts_with("<rect"), "a tile's box precedes its name");
+        let field = |key: &str| -> f64 {
+            let value = rect.split(&format!(" {key}=\"")).nth(1).expect("a rect");
+            value.split('"').next().unwrap().parse().unwrap()
+        };
+        (field("x"), field("width"))
+    }
+
+    #[test]
+    fn a_layer_that_depends_on_no_other_stands_in_its_own_column() {
+        let svg = figure(&tables(), 1, "X", "x-");
+        let (entity, host, core) = (
+            tile(&svg, "ENTITY"),
+            tile(&svg, "HOST"),
+            tile(&svg, "X-CORE"),
+        );
+        assert!(
+            entity.0 + entity.1 < host.0,
+            "the host stands beside the entity"
+        );
+        assert!(core.0 == entity.0 && core.0 + core.1 == host.0 + host.1);
+    }
+
+    #[test]
+    fn a_crate_shows_the_first_plug_point_and_the_first_boundary_of_its_specification() {
+        let svg = figure(&tables(), 1, "X", "x-");
+        let shown = |name: &str| labels(&svg).contains(&name);
+        assert!(shown("Plugin, Socket") && shown("CLIENT VIEW"));
+        assert!(!shown("Helper"), "a second plug point is left out");
+        assert!(!shown("LEDGER"), "a private boundary is left out");
+        assert_eq!(labels(&svg).iter().filter(|l| **l == "MOUNT").count(), 1);
+        assert!(svg.contains(">2 OF 5 SEAMS<"));
+        assert!(svg.contains(">PLUG POINT<") && svg.contains(">BOUNDARY<"));
+    }
+
+    #[test]
+    fn a_joint_is_drawn_only_while_the_seams_table_names_it() {
+        let mut tables = tables();
+        tables.seams.retain(|seam| seam.name != "The mount");
+        assert!(!labels(&figure(&tables, 1, "X", "x-")).contains(&"MOUNT"));
     }
 
     #[test]

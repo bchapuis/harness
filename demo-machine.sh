@@ -2,9 +2,9 @@
 # Persistent machines in two minutes: lightweight VMs you address by name and
 # reach over SSH, whose home directory you cannot lose (docs/machine-spec.md).
 #
-# Boots three nodes on this host, each with its own journal, provisions a
-# machine, and opens an SSH front door on each node. The best mechanism the
-# host can run holds the machine, or set MACHINE_KIND:
+# Boots three nodes on this host, each with its own journal, and one gateway,
+# the machine's SSH front door; then provisions a machine. The best mechanism
+# the host can run holds the machine, or set MACHINE_KIND:
 #
 #   firecracker  Linux with /dev/kvm: a microVM per machine.
 #   docker       anywhere docker runs: the machine's own rootfs in a privileged
@@ -18,16 +18,20 @@ DATA=${MACHINE_DATA:-./machine-data}
 SECRET=${MACHINE_SECRET:-machine-standalone}
 MACHINE=${MACHINE_NAME:-dev-box}
 PORT_BASE=${MACHINE_PORT_BASE:-7601}
-DOOR_BASE=${MACHINE_DOOR_BASE:-2222}
+DOOR=${MACHINE_DOOR:-2222}
 ADMIN_BASE=${MACHINE_ADMIN_BASE:-7701}
+RELAY_BASE=${MACHINE_RELAY_BASE:-7651}
+# The gateway's node id, outside the voters' 1..=3.
+GATEWAY_ID=100
 ASSETS=${MACHINE_ASSETS:-guest/machine-rootfs/out}
 # All three admin sockets, so a command still works after a node is killed.
 ADMIN=(--admin "127.0.0.1:$ADMIN_BASE" --admin "127.0.0.1:$((ADMIN_BASE + 1))" \
        --admin "127.0.0.1:$((ADMIN_BASE + 2))")
 
 echo "▸ building"
-cargo build -q -p machine-node
+cargo build -q -p machine-node -p machine-gateway
 BIN=target/debug/machine-node
+GATEWAY=target/debug/machine-gateway
 
 # --- Which mechanism holds the machine? -------------------------------------
 # Firecracker needs Linux, /dev/kvm, and the three assets
@@ -134,9 +138,10 @@ fi
 # A node left from an earlier run would join this cluster: refuse to start.
 for p in $((PORT_BASE)) $((PORT_BASE + 1)) $((PORT_BASE + 2)) \
          $((ADMIN_BASE)) $((ADMIN_BASE + 1)) $((ADMIN_BASE + 2)) \
-         $((DOOR_BASE)) $((DOOR_BASE + 1)) $((DOOR_BASE + 2)); do
+         $((RELAY_BASE)) $((RELAY_BASE + 1)) $((RELAY_BASE + 2)) \
+         $((PORT_BASE + GATEWAY_ID - 1)) "$DOOR"; do
   if (echo > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
-    echo "Port $p is busy. An old demo still running?  pkill -f machine-node" >&2
+    echo "Port $p is busy. An old demo still running?  pkill -f 'machine-(node|gateway)'" >&2
     exit 1
   fi
 done
@@ -147,21 +152,34 @@ cleanup() { kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 # --- The cluster --------------------------------------------------------------
-# Three doors, not one: a door dies with its node, and the failure drill
-# reconnects through a survivor.
+# A node serves no SSH: it admits the gateway as a cluster client, and serves
+# the relay the gateway reaches its guests through.
 echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
   "$BIN" node --id "$i" --nodes 3 --data "$DATA/node$i" --secret "$SECRET" \
     --port-base "$PORT_BASE" --machine "$KIND" ${KIND_ARGS[@]+"${KIND_ARGS[@]}"} \
-    --door "$((DOOR_BASE + i - 1))=$MACHINE" \
+    --client "$GATEWAY_ID=127.0.0.1" --relay-base "$RELAY_BASE" \
     --admin "127.0.0.1:$((ADMIN_BASE + i - 1))" \
     > "$DATA/node$i.log" 2>&1 &
   PIDS+=($!)
 done
 
-# A node prints its front-door line once it hosts machines.
+# A node prints its relay's line once it hosts machines.
 for i in 1 2 3; do
-  until grep -q 'ssh front door' "$DATA/node$i.log" 2>/dev/null; do sleep 0.3; done
+  until grep -q 'relay for front doors' "$DATA/node$i.log" 2>/dev/null; do sleep 0.3; done
+done
+
+# --- The front door -----------------------------------------------------------
+# One gateway, and it could be several: it holds no key and no machine, and
+# serves the machine whichever node leads it.
+echo "▸ starting the gateway (log in $DATA/gateway.log)"
+"$GATEWAY" --door "$DOOR=$MACHINE" --node-id "$GATEWAY_ID" --nodes 3 --secret "$SECRET" \
+  --port-base "$PORT_BASE" --relay-base "$RELAY_BASE" > "$DATA/gateway.log" 2>&1 &
+GATEWAY_PID=$!
+PIDS+=($GATEWAY_PID)
+until grep -q 'ssh front door' "$DATA/gateway.log" 2>/dev/null; do
+  kill -0 "$GATEWAY_PID" 2>/dev/null || { cat "$DATA/gateway.log" >&2; exit 1; }
+  sleep 0.3
 done
 
 # --- The machine --------------------------------------------------------------
@@ -177,6 +195,7 @@ SSH_OPTS="-i $KEY -o UserKnownHostsFile=$DATA/known_hosts -o StrictHostKeyChecki
 cat <<EOF
 
   cluster up. Node 1: pid ${PIDS[0]}, node 2: pid ${PIDS[1]}, node 3: pid ${PIDS[2]}
+  gateway: pid $GATEWAY_PID, ssh on port $DOOR
   machine \`$MACHINE\` provisioned, --machine $KIND
 
   Inspect it:
@@ -192,10 +211,7 @@ cat <<EOF
   journals the attachment with your username as the principal (M4). \`-N\`
   opens no channel, so nothing has to reach a guest:
 
-    ssh $SSH_OPTS -N -p $DOOR_BASE alice@127.0.0.1 &
-
-  A door serves only the machines its own node leads: if this one refuses you,
-  try port $((DOOR_BASE + 1)), then $((DOOR_BASE + 2)).
+    ssh $SSH_OPTS -N -p $DOOR alice@127.0.0.1 &
 
   Then run status: \`attachments\` shows who is on, and \`captures\` climbs
   once per checkpoint interval, each a point a crash would rewind to (M3).
@@ -225,10 +241,7 @@ cat <<EOF
   expect a few seconds. Your username is journaled as the principal, and the host key
   you pin is the machine's own (machine-gateway §4):
 
-    ssh $SSH_OPTS -p $DOOR_BASE alice@127.0.0.1
-
-  A door serves only the machines its own node leads: if this one refuses you,
-  try port $((DOOR_BASE + 1)), then $((DOOR_BASE + 2)).
+    ssh $SSH_OPTS -p $DOOR alice@127.0.0.1
 
   The shell starts in your home directory. Write something there, disconnect,
   and reconnect: it is still there. What you write anywhere else lasts only
@@ -238,11 +251,11 @@ cat <<EOF
 $CAVEAT
   Failure drill:
 
-    kill ${PIDS[0]}        the node holding your session dies; the connection drops
-    ssh $SSH_OPTS -p $((DOOR_BASE + 1)) alice@127.0.0.1
+    kill ${PIDS[0]}        if that node held your session, the session ends
+    ssh $SSH_OPTS -p $DOOR alice@127.0.0.1
 
-  The survivors move the machine, and the next attach boots it on another
-  node with your home as last captured: your files, rewound at most 30s
+  The survivors move the machine, and the next attach, through the same door,
+  boots it on another node with your home as last captured: your files, rewound at most 30s
   (--checkpoint-secs), behind the same host key. Nothing forks.
 
   If a boot fails, the guest's own output says why:
@@ -253,7 +266,7 @@ fi
 
 cat <<EOF
 
-  Logs:    tail -f $DATA/node1.log
+  Logs:    tail -f $DATA/node1.log $DATA/gateway.log
   Quit:    Ctrl-C  (the journals under $DATA remain, so a rerun finds
                     \`$MACHINE\` where you left it)
 

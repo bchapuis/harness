@@ -125,5 +125,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 15. Machine gateway
 
-- **Defect:** a door's leadership refusal (machine-gateway §4) rests on its node's view of the shard leader when the client authenticates. When no leader is known, or leadership moves before the attach commits, a door whose node does not lead the machine journals an attachment and the leader boots a machine the door cannot reach; the connection ends at the client's first channel request instead of a refusal. No test.
+- **A front door that never returns:** a door that is killed leaves its attachments live until a door joins again under its node id, because the conservative downing policy never declares its member down (machine-gateway §5). Until then its persistent machines do not hibernate. A lease on each attachment, which the door renews, would bound this. It is not built.
+- **The relay in the clear:** session bytes cross the relay unencrypted, behind the cluster secret, which crosses it too (machine §3.5). The cluster's transport has a mutual-TLS mode and the relay has none.
+- **No run to a real guest:** no test runs a session from an SSH client through the gateway and a relay to a booted machine. The tests end at a fake guest agent, and a cluster of fake machines was run by hand for keys, attachments, a stopped and a killed gateway, and a lost quorum.
 - **Signals:** the door forwards, and the stock guest agent honours, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine-gateway §4; machine-host §3.2).

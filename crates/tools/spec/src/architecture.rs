@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::CRATES;
+use crate::DOCUMENTS;
+use crate::Document;
 use crate::crate_dirs;
 use crate::markdown::backticked;
 use crate::read;
@@ -106,12 +108,20 @@ pub(crate) fn linked_documents(cell: &str) -> Vec<String> {
 /// One row of the seams table.
 #[derive(Debug, Clone)]
 pub struct Seam {
+    /// Its name: the first cell, as written.
+    pub name: String,
     /// The backticked names of its owner cell.
     pub owners: Vec<String>,
     /// The backticked names of its implementer cell: crates and types alike.
     pub implementers: Vec<String>,
+    /// The specifications its contract cell cites, as the layer table names
+    /// a document, in its order: `agent §3.3, sandbox §3.1` gives
+    /// `agent-spec` and `sandbox-spec`.
+    pub documents: Vec<String>,
     /// Whether its kind is a plug point rather than a boundary.
     pub plug_point: bool,
+    /// Whether its kind says it is private to its crate.
+    pub private: bool,
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `Seam` and
@@ -123,12 +133,33 @@ pub fn seams() -> Vec<Seam> {
             let cell = |i: usize| cells.get(i).map_or("", String::as_str);
             let names = |i: usize| backticked(cell(i)).into_iter().map(String::from).collect();
             Seam {
+                name: cell(0).to_string(),
                 owners: names(1),
                 implementers: names(2),
+                documents: cited_documents(cell(5)),
                 plug_point: cell(4).starts_with("plug point"),
+                private: cell(4).contains("private"),
             }
         })
         .collect()
+}
+
+/// The documents a cell cites by alias, in its order and without `.md`:
+/// `storage §3.1` gives `entity-storage-spec`.
+fn cited_documents(cell: &str) -> Vec<String> {
+    let words = cell.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
+    let named = words.filter_map(|word| {
+        let aliased = |d: &&Document| d.aliases.iter().any(|a| a.eq_ignore_ascii_case(word));
+        let path = DOCUMENTS.iter().find(aliased)?.path;
+        Some(path.rsplit('/').next()?.strip_suffix(".md")?.to_string())
+    });
+    let mut out: Vec<String> = Vec::new();
+    for document in named {
+        if !out.contains(&document) {
+            out.push(document);
+        }
+    }
+    out
 }
 
 /// The crates that build an executable: those with a `src/main.rs`. No crate

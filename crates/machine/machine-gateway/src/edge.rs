@@ -1,12 +1,12 @@
-//! This deployment's two halves of the front door (machine-gateway §3.1): the
+//! This process's two halves of the front door (machine-gateway §3.1): the
 //! authority, over the machine entity's commands, and the backend, over the
-//! node's own machines.
+//! nodes' relays.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use actor_core::ActorId;
-use actor_core::NodeId;
 use actor_runtime::TcpCluster;
 use entity::Entities;
 use entity::EntityName;
@@ -14,16 +14,15 @@ use machine_core::Attach;
 use machine_core::Detach;
 use machine_core::DoorPolicy;
 use machine_core::Machine;
-use machine_core::hosted::HostedRuntimeProvider;
+use machine_core::relay::Relays;
 use machine_gateway::ChannelBackend;
 use machine_gateway::ChannelKind;
 use machine_gateway::DoorKeys;
 use machine_gateway::Duplex;
 use machine_gateway::FrontDoorError;
 use machine_gateway::MachineAuthority;
-use machine_host::GuestError;
 
-pub type NodeMachine = Machine<TcpCluster>;
+pub type EdgeMachine = Machine<TcpCluster>;
 
 /// How long a front-door command waits on the machine's leader. Past it the
 /// connection is refused, and the client reconnects.
@@ -38,17 +37,27 @@ impl actor_core::Actor for FrontDoorMember {
     type System = TcpCluster;
 }
 
-/// One node's front door, both halves.
-pub struct Door {
-    pub machines: Entities<NodeMachine>,
+/// One edge's front door, both halves.
+pub struct Edge {
+    pub machines: Entities<EdgeMachine>,
     pub member: ActorId,
-    pub node: NodeId,
-    /// What boots this node's machines, so a channel finds the machine a boot
-    /// named. `None` on a node with fake machines.
-    pub guests: Option<Arc<HostedRuntimeProvider>>,
+    pub relays: Relays,
+    /// The attachments this door holds, to end them when it stops: a machine
+    /// learns of a stopped door from nothing else (machine §5.1).
+    pub live: Mutex<BTreeSet<(EntityName, u64)>>,
 }
 
-impl MachineAuthority for Door {
+impl Edge {
+    /// Journal the end of every attachment this door holds.
+    pub async fn release(&self) {
+        let live = std::mem::take(&mut *self.live.lock().unwrap());
+        for (machine, attachment) in live {
+            self.detach(&machine, attachment).await;
+        }
+    }
+}
+
+impl MachineAuthority for Edge {
     async fn keys(&self, machine: &EntityName) -> Result<DoorKeys, FrontDoorError> {
         let refused = |e: String| FrontDoorError(format!("{machine}: {e}"));
         let entity = self.machines.entity(machine.key());
@@ -63,18 +72,6 @@ impl MachineAuthority for Door {
     }
 
     async fn attach(&self, machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError> {
-        // A channel ends at a machine on this node, so refuse an entity another
-        // node leads before an attach boots a machine there that no channel
-        // here could reach. Leadership can still move a moment later, and
-        // then the backend reports it.
-        if let Some(leader) = self.machines.leader(machine.key())
-            && leader != self.node
-        {
-            return Err(FrontDoorError(format!(
-                "{machine}: led by {leader}, and a front door serves only the machines its own \
-                 node leads. Reconnect to that node's door."
-            )));
-        }
         let refused = |e: String| FrontDoorError(format!("{machine}: attach: {e}"));
         let attach = Attach {
             principal: principal.to_string(),
@@ -82,36 +79,28 @@ impl MachineAuthority for Door {
         };
         let entity = self.machines.entity(machine.key());
         let asked = entity.ask_timeout(attach, TIMEOUT).await;
-        asked
+        let attachment = asked
             .map_err(|e| refused(e.to_string()))?
-            .map_err(|e| refused(e.to_string()))
+            .map_err(|e| refused(e.to_string()))?;
+        let mut live = self.live.lock().unwrap();
+        live.insert((machine.clone(), attachment));
+        Ok(attachment)
     }
 
     async fn detach(&self, machine: &EntityName, attachment: u64) {
+        let held = (machine.clone(), attachment);
+        self.live.lock().unwrap().remove(&held);
         let entity = self.machines.entity(machine.key());
         let _ = entity.ask_timeout(Detach { attachment }, TIMEOUT).await;
     }
 }
 
-impl ChannelBackend for Door {
+impl ChannelBackend for Edge {
     async fn open(
         &self,
         machine: &EntityName,
         kind: ChannelKind,
     ) -> std::io::Result<Box<dyn Duplex>> {
-        let not_found = |why: String| std::io::Error::new(std::io::ErrorKind::NotFound, why);
-        let Some(guests) = self.guests.as_deref() else {
-            return Err(not_found(format!(
-                "{machine}: this node runs --machine fake, which has no guest to reach. Run \
-                 --machine docker or --machine firecracker for a real one."
-            )));
-        };
-        let opened = guests.open_channel(machine, &kind).await;
-        opened.map_err(|e| match e {
-            GuestError::Gone(e) => not_found(format!(
-                "{machine}: {e}; its guest runs on another node. Reconnect to the leader's door."
-            )),
-            GuestError::Host(e) => std::io::Error::other(e),
-        })
+        self.relays.open(machine, &kind).await
     }
 }

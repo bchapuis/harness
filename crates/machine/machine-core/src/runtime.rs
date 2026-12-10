@@ -1,5 +1,6 @@
 //! The runtime binding (machine §3.1): how the entity reaches its live machine.
-//! Simulation binds [`fake`]; production binds `hosted` (feature `host`).
+//! Simulation binds [`fake`]; production binds `hosted` (feature `host`), and
+//! `relay` carries a channel to a hosted machine from another process.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +13,8 @@ use crate::entity::EgressPolicy;
 pub mod fake;
 #[cfg(feature = "host")]
 pub mod hosted;
+#[cfg(feature = "host")]
+pub mod relay;
 
 /// A runtime operation failed. One message and no kinds: whatever failed, the
 /// entity kills the machine or skips the capture.

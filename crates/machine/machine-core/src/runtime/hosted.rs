@@ -123,16 +123,21 @@ impl HostedRuntimeProvider {
         GuestKey::on_node(&self.node, &Self::guest_name(machine))
     }
 
-    /// Open a channel of `kind` to `machine`'s guest agent, from the name
-    /// alone. [`GuestError::Gone`] when no machine of that entity runs on this
-    /// node.
+    /// A stream to `machine`'s guest agent, from the name alone, on which the
+    /// caller opens a channel. [`GuestError::Gone`] when no machine of that
+    /// entity runs on this node.
+    pub async fn agent(&self, machine: &EntityName) -> Result<Box<dyn Duplex>, GuestError> {
+        let key = self.guest_key(machine);
+        self.host.connect_by_key(&key, AGENT_PORT).await
+    }
+
+    /// Open a channel of `kind` to `machine`'s guest agent.
     pub async fn open_channel(
         &self,
         machine: &EntityName,
         kind: &ChannelKind,
     ) -> Result<Box<dyn Duplex>, GuestError> {
-        let key = self.guest_key(machine);
-        let mut channel = self.host.connect_by_key(&key, AGENT_PORT).await?;
+        let mut channel = self.agent(machine).await?;
         let opened = aio::open(&mut channel, kind).await;
         opened.map_err(|e| GuestError::Host(format!("{machine}: channel header: {e}")))?;
         Ok(channel)

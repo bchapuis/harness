@@ -25,7 +25,8 @@ Each class conforms by meeting:
 - *Provider:* §5.2 and its side of §3.1.
 - *Mechanism:* machine-host §1.2, and the kill obligation of §3.2.
 - *Machine image*, with its guest agent: machine-host §1.2.
-- *Front door*, and a deployment's *authority* and *channel backend*: the [machine gateway spec](machine-gateway-spec.md).
+- *Relay*, a node's side: §3.5.
+- *Front door*, with its *authority* and *channel backend*: the [machine gateway spec](machine-gateway-spec.md).
 
 ## 2. Model
 
@@ -37,7 +38,8 @@ Each class conforms by meeting:
 - **Provider** and **mechanism:** a node's runtime binding (§3.1) and what it holds machines with (machine-host §3.1). A mechanism's **grade** is hardware-virtualized or shared-kernel (machine-host §2).
 - **Capture:** a command that pulls the workspace from the running machine (machine-host §3.3) and stages its delta (facets §5.1, §6).
 - **Checkpoint interval** and **lease interval:** durations fixed at provisioning (§6, §7).
-- **Front door:** a cluster member that terminates SSH for a persistent machine (§5.1). Its **front-door member** is the actor it names as holder of its attachments.
+- **Front door:** a non-voting cluster member that terminates SSH for persistent machines (§5.1). Its **front-door member** is the actor it names as holder of its attachments.
+- **Relay:** what a node serves so that a front door on another host opens a channel to the guest agent of a machine the node runs (§3.5).
 - **Attachment:** a journaled record that a **principal** is connected through a front-door member, live from its `Attached` event to its `Detached` event.
 - **Authorized key set:** the public keys allowed to attach, each an OpenSSH public key line, keyed by fingerprint. A key's **fingerprint** is its SHA-256 fingerprint in OpenSSH's form: `SHA256:`, then the digest in base64 without padding.
 - **Host-key seed:** 32 random bytes drawn at provisioning; the SSH host key is the Ed25519 key with the seed as private key (RFC 8032).
@@ -90,7 +92,28 @@ The guest-agent wire between a host and the guest agent is the machine host's (m
 
 ### 3.4 The front door's plug points
 
-The plug points a deployment supplies to a front door, `MachineAuthority` and `ChannelBackend`, are specified by the [machine gateway spec](machine-gateway-spec.md).
+The plug points a front door is built over, `MachineAuthority` and `ChannelBackend`, are specified by the [machine gateway spec](machine-gateway-spec.md).
+
+### 3.5 The relay
+
+A guest's agent answers only on the node that runs its machine. The relay is the boundary through which a front door on another host opens a channel to it. Each node serves one, and only a node knows whether a machine runs on it, so a front door asks the nodes in turn.
+
+The opener writes the stamp of `machine.relay` (compatibility §4), the cluster secret, and the persistent machine's key. The node answers with the stamp, a verdict byte, and a reason. The secret, the key, and the reason are each a `u32` little-endian length, then at most 4,096 bytes. The verdicts are `0`, open; `1`, absent, for a machine the node does not run; and `2`, refused. After an open verdict the connection is one channel of the guest-agent wire, its header first (machine-host §3.2).
+
+Both ends:
+
+- Each end MUST read the other's stamp before any other byte, and MUST refuse another version by name (compatibility §3.1).
+- Each end MUST bound the exchange up to the verdict in time.
+
+The node's side:
+
+- It MUST refuse an opener whose secret is not the cluster's, and MUST reach no guest for it.
+- It MUST answer absent for a machine it does not run, and refused for one it runs and cannot reach.
+- It MUST copy an open channel in both directions without interpreting it, and MUST end the channel when either end closes.
+
+The opener's side:
+
+- It MUST take absent as leave to ask another node, and MUST fail once every node has answered absent, refused, or nothing.
 
 ## 4. State and commands
 
@@ -132,7 +155,7 @@ Every command but `machine.Detach` and `machine.Status` can answer an error inst
 The front door, how it authenticates a client, and how it bridges channels are specified by the [machine gateway spec](machine-gateway-spec.md). The persistent machine's side:
 
 - **Attachments:** `machine.Attach` MUST journal `Attached` (id, principal, front-door member, time), boot the machine if none runs, and start the capture cadence (§6).
-- **Holder liveness:** the persistent machine MUST death-watch the front-door member of every live attachment (actor §9) and journal `Detached` with reason `FrontDoorLost` for one that terminates without detaching.
+- **Holder liveness:** the persistent machine MUST death-watch the front-door member of every live attachment (actor §9) and journal `Detached` with reason `FrontDoorLost` for one that terminates without detaching. A member whose process stops is reported terminated only once its node is declared down or joins again (cluster §5.4), so a front door ends its own attachments when it stops.
 - **Host-key material** MUST stay inside the cluster's trust boundary, never reaching the guest; only `machine.DoorPolicy` returns it.
 
 ### 5.2 Egress
@@ -163,7 +186,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 - **The deposed side:** a deposed activation MUST stop its machine and sever its attachments within the lease interval plus one bounded capture and the quorum deadline (storage §10; M5). Until then its machine can run beside the new leader's, unable to commit, and its workspace directory is discarded (E20).
 - **Crash and failover:** the new leader boots the base image on the next attach, with the workspace as last captured (storage §5, E14); later writes are lost and the connection dropped, and the workspace never forks or corrupts (storage §10, E11).
 - **Planned migration:** a cooperative handoff (storage §5.2) is a forced step-down, which stages nothing (facets §3.2): lossless for a persistent machine already captured, M3's window for an attached persistent machine with uncaptured writes.
-- **Routing:** the door of the persistent machine's current leader serves a connection (§5.1). A leadership change severs the connection and never moves it; the client reconnects to the new leader's door.
+- **Routing:** any front door serves a connection, and its channels reach the guest through the relay of the node that runs the machine (§3.5, §5.1). A leadership change severs the connection and never moves it; the client reconnects, to any door.
 - **Reporting loss:** a severed connection MUST reach the client as a disconnect, and a channel whose guest end vanished as exit status 255, never as a hang (the [sandbox spec](sandbox-spec.md)).
 
 ## 8. Registries
@@ -176,6 +199,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 | Journal events | `Provisioned`, `KeyAdded`, `KeyRevoked`, `EgressChanged`, `Attached`, `Detached` (reason `Closed` or `FrontDoorLost`), `WsCaptured`, `WsCaptureSkipped` |
 | Workspace file cap | `MAX_WS_FILE`, 1 MiB (1,048,576 bytes) |
 | Guest-agent wire | the machine host's (machine-host §5) |
+| Relay format | `machine.relay`, version 1 (§3.5) |
 
 ## 9. Invariants
 
@@ -194,5 +218,6 @@ These add to E1–E21 and F1–F4.
 
 - **Untrusted guests:** the base image and guest agent are the owner's code. A compromise of a root ends when its machine stops; one written into the home, a shell startup file for one, returns at every boot. The host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
 - **Front doors** are cluster members inside the cluster's trust boundary, as the HTTP edge is ([agent gateway](agent-gateway-spec.md)): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
+- **The relay** is as trusted as the cluster's plaintext transport (cluster §10): the secret that opens it crosses it in the clear, and so does every session byte between a front door and a node. Both belong on a network the operator controls (§3.5).
 - **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a persistent machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (cluster §3.6) bound who that is.
 - **The host-key seed at rest** sits in the clear in the persistent machine's journal and snapshots on every replica of its shard, as confidential as the cluster's storage.

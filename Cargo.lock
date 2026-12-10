@@ -1921,6 +1921,7 @@ dependencies = [
  "actor-core",
  "actor-simulation",
  "cap-std",
+ "compat",
  "entity",
  "futures",
  "machine-host",
@@ -1935,8 +1936,12 @@ dependencies = [
 name = "machine-gateway"
 version = "0.1.0"
 dependencies = [
+ "actor-cluster",
+ "actor-core",
+ "actor-runtime",
  "bytes",
  "entity",
+ "machine-core",
  "machine-host",
  "machine-proto",
  "russh",

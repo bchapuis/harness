@@ -106,7 +106,7 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 ```
 
 Same cluster, different thing on top of it: three nodes, a machine named
-`dev-box`, and an SSH front door on each node. `ssh alice@127.0.0.1 -p 2222`
+`dev-box`, and a gateway that is its SSH front door. `ssh alice@127.0.0.1 -p 2222`
 lands you in a Firecracker microVM, in a home directory that an entity keeps:
 your files outlive disconnection, idle hibernation, and the node the machine
 was running on. The rest of the machine is its base image, fresh at every
@@ -115,7 +115,7 @@ boot. The front door authenticates your key against the machine's
 `known_hosts` pin survives every move the machine makes.
 
 The failure drill is the same shape as the agent runtime's: kill the node
-holding your session, reconnect through another node's door, and find your
+holding your session, reconnect to the same door, and find your
 files where you left them, rewound at most to the last capture, never forked.
 
 The node's `--machine` flag picks what runs the machine, and the script fills it

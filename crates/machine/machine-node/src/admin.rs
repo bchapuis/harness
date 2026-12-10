@@ -24,7 +24,7 @@ use tokio::io::BufReader;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 
-use crate::door::NodeMachine;
+use crate::node::NodeMachine;
 
 /// Long enough for a command that waits for its shard's leader.
 const TIMEOUT: Duration = Duration::from_secs(30);

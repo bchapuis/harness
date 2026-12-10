@@ -1,9 +1,10 @@
 //! One node of the deployment: a cluster member that hosts machine entities
-//! and runs their SSH front doors in process.
+//! and runs their machines.
 //!
-//! The door is in process because a bridged channel ends at a machine on the
-//! same node: each node's door serves the machines that node leads, and a
-//! client reconnects when leadership moves.
+//! A node serves no client. A front door is a process of its own
+//! (`machine-gateway`), which the node admits as a cluster client, and whose
+//! channels reach this node's guests through the relay the node serves
+//! (machine §3.5).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -16,7 +17,6 @@ use actor_cluster::LeaderMode;
 use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
 use actor_cluster::SwimConfig;
-use actor_core::ActorSystem;
 use actor_core::Codec;
 use actor_core::Event;
 use actor_core::EventSink;
@@ -35,12 +35,11 @@ use machine_core::Machine;
 use machine_core::MachineRuntimeProvider;
 use machine_core::fake::FakeRuntimeProvider;
 use machine_core::hosted;
-use machine_gateway::serve_connection;
+use machine_core::relay;
+use machine_host::GuestError;
 use machine_host::MachineHost;
 
-use crate::door::Door;
-use crate::door::FrontDoorMember;
-use crate::door::NodeMachine;
+pub type NodeMachine = Machine<TcpCluster>;
 
 /// What a node holds its machines with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,9 +76,10 @@ pub struct NodeOptions {
     pub fc_kernel: String,
     pub docker_cli: String,
     pub docker_image: String,
-    /// The machine each SSH port serves. One per port, because SSH presents
-    /// the host key before any user name could pick a machine.
-    pub doors: BTreeMap<u16, String>,
+    /// The front doors this node admits as cluster clients, by id and host.
+    pub clients: BTreeMap<NodeId, String>,
+    /// Node `i`'s relay port is `relay_base + i - 1`.
+    pub relay_base: u16,
     pub egress: Option<EgressConfig>,
 }
 
@@ -102,7 +102,8 @@ impl Default for NodeOptions {
             fc_kernel: String::new(),
             docker_cli: "docker".to_string(),
             docker_image: "harness-machine-runner:1".to_string(),
-            doors: BTreeMap::new(),
+            clients: BTreeMap::new(),
+            relay_base: 7651,
             egress: None,
         }
     }
@@ -115,7 +116,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the fake machine writes: enough for captures to hold something.
 const FAKE_WRITE_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Join the cluster, open the doors, and host machines until SIGTERM or
+/// Join the cluster, serve the relay, and host machines until SIGTERM or
 /// SIGINT; then hand off the shards this node leads and leave.
 pub async fn run(opts: NodeOptions) -> Result<(), String> {
     if opts.id < 1 || opts.id > opts.nodes {
@@ -146,7 +147,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         node,
         voters: opts.nodes,
         peer_hosts: opts.peer_hosts.clone(),
-        clients: BTreeMap::new(),
+        clients: opts.clients.clone(),
         bind_host: opts.bind_host.clone(),
         advertise_host: None,
         port_base: opts.port_base,
@@ -157,7 +158,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         codec: Codec::Postcard,
         events: Arc::new(StderrEvents { node }),
         // Plaintext, guarded by the cluster secret: for a network the operator
-        // controls. No session bytes cross this transport.
+        // controls. Session bytes cross the relay, under the same guard.
         encryption: Encryption::PlaintextTrusted,
         membership: Box::new(move |roster| {
             let mut raft = RaftConfig::new(roster.to_vec());
@@ -182,7 +183,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
     })
     .await?;
 
-    // The door opens its channels through the provider that boots the machines.
+    // The relay reaches a guest through the provider that boots the machines.
     let guests = host.as_ref().map(|host| {
         let (host, egress) = (Arc::clone(host), opts.egress.clone());
         Arc::new(hosted::HostedRuntimeProvider::new(
@@ -238,51 +239,36 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         tokio::spawn(crate::admin::serve(listener, machines.clone()));
     }
 
-    let door = Arc::new(Door {
-        machines,
-        member: system.spawn(FrontDoorMember).id().clone(),
-        node,
-        guests,
-    });
-    for (port, name) in &opts.doors {
-        let addr: SocketAddr = format!("{}:{port}", opts.bind_host)
-            .parse()
-            .map_err(|e| format!("door {port}={name}: {e}"))?;
-        let listener = tokio::net::TcpListener::bind(addr).await;
-        let listener = listener.map_err(|e| format!("bind door {addr}: {e}"))?;
-        let machine = EntityName::new(MACHINE_TYPE, name.clone());
-        eprintln!("[{node}] ssh front door for {machine} on {addr}");
-        tokio::spawn(serve_door(listener, machine, Arc::clone(&door)));
-    }
-    if opts.doors.is_empty() {
-        eprintln!("[{node}] no --door given: hosting machines with no ingress");
+    let relay_port = opts.relay_base + (opts.id - 1) as u16;
+    let addr: SocketAddr = format!("{}:{relay_port}", opts.bind_host)
+        .parse()
+        .map_err(|e| format!("relay {}:{relay_port}: {e}", opts.bind_host))?;
+    let listener = tokio::net::TcpListener::bind(addr).await;
+    let listener = listener.map_err(|e| format!("bind relay {addr}: {e}"))?;
+    eprintln!("[{node}] relay for front doors on {addr}");
+    let agent = move |machine: EntityName| {
+        let guests = guests.clone();
+        async move {
+            match guests {
+                Some(guests) => guests.agent(&machine).await,
+                None => Err(GuestError::Host(format!(
+                    "{machine}: its node runs --machine fake, which has no guest to reach. Run \
+                     --machine docker or --machine firecracker for a real one."
+                ))),
+            }
+        }
+    };
+    tokio::spawn(relay::serve(listener, opts.secret.clone(), agent));
+    if opts.clients.is_empty() {
+        eprintln!(
+            "[{node}] no --client given: no front door can join, so machines have no ingress"
+        );
     }
     actor_runtime::shutdown_signal().await;
     // Without the handoff a restart costs one failover per shard this node
     // leads, and each failover ends a machine.
     actor_runtime::depart(&system, entity_node.hand_off_leadership()).await;
     Ok(())
-}
-
-/// Serve SSH connections to `machine` until the process ends.
-async fn serve_door(listener: tokio::net::TcpListener, machine: EntityName, door: Arc<Door>) {
-    let node = door.node;
-    loop {
-        let (stream, peer) = match listener.accept().await {
-            Ok(accepted) => accepted,
-            Err(e) => {
-                eprintln!("[{node}] door {machine}: accept: {e}");
-                continue;
-            }
-        };
-        let (machine, door) = (machine.clone(), Arc::clone(&door));
-        tokio::spawn(async move {
-            let served = serve_connection(stream, machine.clone(), Arc::clone(&door), door).await;
-            if let Err(e) = served {
-                eprintln!("[{node}] door {machine} from {peer}: {e}");
-            }
-        });
-    }
 }
 
 /// The observability stream on stderr: membership and reachability
