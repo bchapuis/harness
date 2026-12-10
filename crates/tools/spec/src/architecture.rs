@@ -11,23 +11,52 @@ use crate::markdown::backticked;
 use crate::read;
 use crate::rust_files;
 
+/// The cells of the first table in `docs/architecture.md` whose header row
+/// starts with `first` and names `second`, row by row and trimmed.
+fn rows(first: &str, second: &str) -> Vec<Vec<String>> {
+    let page = read("docs/architecture.md");
+    let header = format!("| {first} |");
+    page.lines()
+        .skip_while(|l| !(l.starts_with(&header) && l.contains(second)))
+        .skip(1)
+        .skip_while(|l| l.starts_with("|---"))
+        .take_while(|l| l.starts_with('|'))
+        .map(|line| {
+            let cells = line.trim().trim_matches('|').split('|');
+            cells.map(|cell| cell.trim().to_string()).collect()
+        })
+        .collect()
+}
+
 /// The rows of the first table in `docs/architecture.md` headed `Crate` and
 /// `Depends on`, in page order: each crate and its dependencies, an optional
 /// one written with a trailing `?`.
 pub fn table() -> Vec<(String, BTreeSet<String>)> {
-    let page = read("docs/architecture.md");
-    page.lines()
-        .skip_while(|l| !(l.starts_with("| Crate |") && l.contains("Depends on")))
-        .skip(1)
-        .skip_while(|l| l.starts_with("|---"))
-        .take_while(|l| l.starts_with('|'))
-        .filter_map(|line| {
-            let mut cells = line.trim().trim_matches('|').split('|').map(backticked);
-            let name = cells.next()?.first()?.to_string();
-            let depends_on = cells.next().unwrap_or_default();
+    rows("Crate", "Depends on")
+        .iter()
+        .filter_map(|cells| {
+            let name = backticked(cells.first()?).first()?.to_string();
+            let depends_on = cells.get(1).map(|c| backticked(c)).unwrap_or_default();
             Some((name, depends_on.into_iter().map(String::from).collect()))
         })
         .collect()
+}
+
+/// The layers of the first table in `docs/architecture.md` headed `Layer` and
+/// `Component`, in page order: each layer's name and the crates its rows list.
+/// A row whose first cell is empty continues the layer above it.
+pub fn layers() -> Vec<(String, BTreeSet<String>)> {
+    let mut out: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for cells in rows("Layer", "Component") {
+        let name = cells.first().cloned().unwrap_or_default();
+        if !name.is_empty() || out.is_empty() {
+            out.push((name, BTreeSet::new()));
+        }
+        let crates = cells.get(2).map(|c| backticked(c)).unwrap_or_default();
+        let (_, layer) = out.last_mut().expect("a layer was pushed above");
+        layer.extend(crates.into_iter().map(String::from));
+    }
+    out
 }
 
 /// Every crate under `crates/<group>/` with its normal dependencies on other
