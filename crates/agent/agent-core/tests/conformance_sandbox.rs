@@ -42,8 +42,8 @@ fn a_failed_open_fails_the_call_and_the_next_call_reopens() {
                 _ => final_message("done"),
             })
         });
-        let harness = harness(&system, &solo(worker()), model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system(&system, &solo(worker()), model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
@@ -76,8 +76,8 @@ fn a_declared_timeout_bounds_a_calls_outcome() {
         let model = ScriptedModel::steps(vec![tool_call("c1", "slow", json!({}))]);
         let clock = system.clock().clone();
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock, Duration::from_secs(60));
-        let harness = harness(&system, &solo(worker().declare(slow)), model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system(&system, &solo(worker().declare(slow)), model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
@@ -155,8 +155,8 @@ fn run_tiered(
     let provider = sandboxes.clone();
     let records = scenario(seed, |system| async move {
         let model = ScriptedModel::steps(responses);
-        let harness = harness(&system, &solo(tiered()), model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system(&system, &solo(tiered()), model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();

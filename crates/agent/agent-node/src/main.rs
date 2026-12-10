@@ -31,9 +31,9 @@ use actor_runtime::TcpCluster;
 use actor_runtime::TokioClock;
 use agent_anthropic::AnthropicModel;
 use agent_core::AgentEvent;
+use agent_core::AgentSystem;
+use agent_core::AgentSystemConfig;
 use agent_core::Budget;
-use agent_core::Harness;
-use agent_core::HarnessConfig;
 use agent_core::Kind;
 use agent_core::KindId;
 use agent_core::Kinds;
@@ -250,13 +250,13 @@ async fn node(args: &[String]) -> Result<(), String> {
     // stop covers them all.
     let entity_node = EntityNode::durable(system.clone(), &data);
     let kinds = kinds(&model_id, &sandboxes, profile);
-    let _harness = Harness::builder(system.clone(), &kinds)
+    let _agent_system = AgentSystem::builder(system.clone(), &kinds)
         .entity_node(entity_node.clone())
-        .config(HarnessConfig {
+        .config(AgentSystemConfig {
             // Sized for real model calls and multi-step tool runs.
             submit_deadline: Duration::from_secs(600),
             tool_timeout: Duration::from_secs(120),
-            ..HarnessConfig::default()
+            ..AgentSystemConfig::default()
         })
         .host_all(Arc::new(model), Arc::new(sandboxes))
         .build();

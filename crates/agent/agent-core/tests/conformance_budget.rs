@@ -8,8 +8,8 @@ use std::time::Duration;
 use actor_core::Clock;
 use actor_simulation::Simulation;
 use agent_core::AgentId;
+use agent_core::AgentSystemConfig;
 use agent_core::Budget;
-use agent_core::HarnessConfig;
 use agent_core::KindId;
 use agent_core::ModelError;
 use agent_core::ModelResponse;
@@ -26,10 +26,10 @@ const LONG: Duration = Duration::from_secs(100_000);
 
 /// The default tuning without the token floor, which would end a run on a
 /// test-sized budget before the limit under test does (§8.1 item 2).
-fn floorless() -> HarnessConfig {
-    HarnessConfig {
+fn floorless() -> AgentSystemConfig {
+    AgentSystemConfig {
         budget_floor: 0,
-        ..HarnessConfig::default()
+        ..AgentSystemConfig::default()
     }
 }
 
@@ -60,8 +60,8 @@ fn a_run_issues_no_model_call_at_its_step_or_token_limit() {
             });
             let kinds = solo(worker().budget(budget));
             let sandboxes = ScriptedSandboxes::echo();
-            let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
-            let agent = harness
+            let agent_system = agent_system_with(&system, &kinds, floorless(), model, sandboxes);
+            let agent = agent_system
                 .agent(KindId::new("worker"), AgentId::new("s"))
                 .unwrap();
             let outcome = agent.prompt(turn("t-1", "go")).await.unwrap();
@@ -85,8 +85,8 @@ fn run_tree(
         let model = tree_model(vec![carve], child);
         let kinds = tree_kinds(|| idle(BRISK));
         let sandboxes = ScriptedSandboxes::echo();
-        let harness = harness_with(&system, &kinds, floorless(), model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system_with(&system, &kinds, floorless(), model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
         // §7: whatever the child does, the parent's run completes.
@@ -94,7 +94,7 @@ fn run_tree(
         assert_eq!(outcome.text(), "parent-answer");
         let parent = journal(&agent).await;
         let (kind, id, _) = child_run(&parent);
-        let child = journal(&harness.agent(kind, id).unwrap()).await;
+        let child = journal(&agent_system.agent(kind, id).unwrap()).await;
         (parent, child)
     })
 }
@@ -164,16 +164,16 @@ fn delegate_to_a_slow_child(
     let (system, recorder) = node(&sim);
     let answer = Ok(final_message("child-answer"));
     let model = tree_model(delegations, answer).slow_for(CHILD_PROMPT, sim.clock(), child_takes);
-    let config = HarnessConfig {
+    let config = AgentSystemConfig {
         child_wait_floor: floor,
         child_wait_per_step: per_step,
         ..floorless()
     };
     let kinds = tree_kinds(|| idle(CALM));
-    let harness = harness_with(&system, &kinds, config, model, ScriptedSandboxes::echo());
+    let agent_system = agent_system_with(&system, &kinds, config, model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     let out = sim.block_on(async move {
-        let agent = harness
+        let agent = agent_system
             .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
         let run = agent.prompt_within(turn("t-1", "go"), LONG).await;

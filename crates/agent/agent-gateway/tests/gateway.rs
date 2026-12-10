@@ -12,8 +12,8 @@ use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
 use agent_core::AgentId;
+use agent_core::AgentSystem;
 use agent_core::Budget;
-use agent_core::Harness;
 use agent_core::Kind;
 use agent_core::KindId;
 use agent_core::Kinds;
@@ -95,7 +95,7 @@ async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
             }),
         );
     let system = LocalSystem::new(TokioClock, OsEntropy, TokioSpawner::current());
-    let _hosted = Harness::cluster(
+    let _hosted = AgentSystem::cluster(
         system.clone(),
         &kinds,
         Arc::new(DoneModel),

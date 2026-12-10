@@ -59,7 +59,7 @@ use crate::sandbox::ToolError;
 
 /// Tuning (§4.4, §8.1), identical on every node.
 #[derive(Clone, Debug)]
-pub struct HarnessConfig {
+pub struct AgentSystemConfig {
     /// Bounds a caller's wait in `prompt`, never the run (§4.3).
     pub submit_deadline: Duration,
     /// A tool call's bound when its declaration states none (§5.2).
@@ -75,9 +75,9 @@ pub struct HarnessConfig {
     pub child_wait_per_step: Duration,
 }
 
-impl Default for HarnessConfig {
+impl Default for AgentSystemConfig {
     fn default() -> Self {
-        HarnessConfig {
+        AgentSystemConfig {
             submit_deadline: Duration::from_secs(30),
             tool_timeout: Duration::from_secs(300),
             budget_floor: ModelParams::default().max_tokens,
@@ -87,10 +87,10 @@ impl Default for HarnessConfig {
     }
 }
 
-/// What a node's harness and every agent it hosts share.
+/// What a node's agent system and every agent it hosts share.
 pub(crate) struct Shared<S: EntitySystem> {
     pub(crate) kinds: Kinds,
-    pub(crate) config: HarnessConfig,
+    pub(crate) config: AgentSystemConfig,
     /// The directory (§6.2): how to address each kind's agents. Set once,
     /// after the entity types whose factories capture this are hosted.
     hosts: OnceLock<BTreeMap<KindId, Entities<Agent<S>>>>,
@@ -125,20 +125,20 @@ fn entity_type(kind: &KindId) -> &'static str {
 /// running their agents on its model and sandbox seams, or routes to nodes
 /// that do.
 #[derive(Clone)]
-pub struct Harness<S: EntitySystem> {
+pub struct AgentSystem<S: EntitySystem> {
     shared: Arc<Shared<S>>,
     system: S,
 }
 
-impl<S: EntitySystem> Harness<S> {
+impl<S: EntitySystem> AgentSystem<S> {
     /// A node that hosts kinds of `kinds`, the registry every node shares
     /// (§6.2).
-    pub fn builder(system: S, kinds: &Kinds) -> HarnessBuilder<S> {
-        HarnessBuilder {
+    pub fn builder(system: S, kinds: &Kinds) -> AgentSystemBuilder<S> {
+        AgentSystemBuilder {
             node: system.entity_node(),
             system,
             kinds: kinds.clone(),
-            config: HarnessConfig::default(),
+            config: AgentSystemConfig::default(),
             hosted: Vec::new(),
             routed: Vec::new(),
         }
@@ -150,16 +150,16 @@ impl<S: EntitySystem> Harness<S> {
         kinds: &Kinds,
         model: Arc<dyn Model>,
         sandbox: Arc<dyn SandboxProvider>,
-    ) -> Harness<S> {
-        Harness::builder(system, kinds)
+    ) -> AgentSystem<S> {
+        AgentSystem::builder(system, kinds)
             .host_all(model, sandbox)
             .build()
     }
 
     /// A node that hosts nothing and routes to the hosts of `kinds`. `None`
     /// until each kind's host is discovered: poll.
-    pub fn client(system: S, kinds: &[KindId]) -> Option<Harness<S>> {
-        let mut builder = Harness::builder(system, &Kinds::new());
+    pub fn client(system: S, kinds: &[KindId]) -> Option<AgentSystem<S>> {
+        let mut builder = AgentSystem::builder(system, &Kinds::new());
         builder.routed = kinds.to_vec();
         builder.assemble()
     }
@@ -206,12 +206,12 @@ pub enum PromptError {
     Entity(EntityError),
 }
 
-/// Builds a node's [`Harness`].
-pub struct HarnessBuilder<S: EntitySystem> {
+/// Builds a node's [`AgentSystem`].
+pub struct AgentSystemBuilder<S: EntitySystem> {
     system: S,
     node: EntityNode<S>,
     kinds: Kinds,
-    config: HarnessConfig,
+    config: AgentSystemConfig,
     hosted: Vec<Hosted>,
     routed: Vec<KindId>,
 }
@@ -223,7 +223,7 @@ struct Hosted {
     sandbox: Arc<dyn SandboxProvider>,
 }
 
-impl<S: EntitySystem> HarnessBuilder<S> {
+impl<S: EntitySystem> AgentSystemBuilder<S> {
     /// The node's blocking-I/O pool and metrics, shared by every hosted kind.
     /// Defaults to the system's own, which is what a simulation wants.
     pub fn entity_node(mut self, node: EntityNode<S>) -> Self {
@@ -231,7 +231,7 @@ impl<S: EntitySystem> HarnessBuilder<S> {
         self
     }
 
-    pub fn config(mut self, config: HarnessConfig) -> Self {
+    pub fn config(mut self, config: AgentSystemConfig) -> Self {
         self.config = config;
         self
     }
@@ -271,12 +271,12 @@ impl<S: EntitySystem> HarnessBuilder<S> {
 
     /// Panics if a hosted kind delegates to a kind outside this node's
     /// directory (§6.2).
-    pub fn build(self) -> Harness<S> {
+    pub fn build(self) -> AgentSystem<S> {
         self.assemble()
             .expect("with no routes, nothing waits on discovery")
     }
 
-    fn assemble(self) -> Option<Harness<S>> {
+    fn assemble(self) -> Option<AgentSystem<S>> {
         // The parent's node submits to the child (§7) and delivers its owed
         // cancels (§8.2), so every delegate must be addressable from here.
         let known = |kind| self.routed.contains(kind) || self.hosted.iter().any(|h| &h.id == kind);
@@ -314,7 +314,7 @@ impl<S: EntitySystem> HarnessBuilder<S> {
             hosts.insert(id, entities);
         }
         let _ = shared.hosts.set(hosts);
-        Some(Harness {
+        Some(AgentSystem {
             shared,
             system: self.system,
         })
@@ -599,7 +599,7 @@ pub(crate) async fn run_child<S: EntitySystem>(
     child: ChildRef,
     prompt: String,
     parent: Lineage,
-    config: &HarnessConfig,
+    config: &AgentSystemConfig,
 ) -> Result<Value, ToolError> {
     let turn = Turn::new(child.turn, prompt).with_budget(child.budget);
     let per_step = config.child_wait_per_step;

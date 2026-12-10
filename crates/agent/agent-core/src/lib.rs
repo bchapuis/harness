@@ -4,7 +4,7 @@
 //!
 //! An agent is an [`entity`] that drives itself as a [`workflow`]. This
 //! crate adds the transcript and its fold, the [`Model`] and [`Sandbox`]
-//! seams, kinds, budgets, delegation, and cancellation. [`Harness`] and
+//! seams, kinds, budgets, delegation, and cancellation. [`AgentSystem`] and
 //! [`AgentRef`] are the client view, and [`Record`] is the journal every
 //! reader depends on.
 
@@ -20,10 +20,10 @@ pub mod testing;
 pub use agent::AgentEvent;
 pub use agent::SubmitReject;
 pub use client::AgentRef;
+pub use client::AgentSystem;
+pub use client::AgentSystemBuilder;
+pub use client::AgentSystemConfig;
 pub use client::Followed;
-pub use client::Harness;
-pub use client::HarnessBuilder;
-pub use client::HarnessConfig;
 pub use client::PromptError;
 pub use client::TAIL_PAGE;
 pub use client::TurnFollower;

@@ -29,10 +29,10 @@ fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
     let sim = Simulation::new(71);
     let (system, recorder) = node(&sim);
     let model = one_call_per_turn();
-    let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+    let agent_system = agent_system(&system, &solo(worker()), model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     let records = sim.block_on(async move {
-        let agent = harness
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let first = agent.prompt(turn("t-1", "one")).await.unwrap().unwrap();
@@ -107,9 +107,9 @@ fn a_read_below_the_compaction_base_reports_the_truncation() {
     };
     let kinds = solo(worker().entity(compacting));
     let model = ScriptedModel::steps(vec![]);
-    let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
+    let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
     sim.block_on(async move {
-        let agent = harness
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         for id in ["t-1", "t-2", "t-3", "t-4"] {

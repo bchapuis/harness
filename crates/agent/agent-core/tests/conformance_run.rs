@@ -8,11 +8,11 @@ use std::sync::Arc;
 use actor_core::Clock;
 use actor_simulation::Simulation;
 use agent_core::AgentId;
+use agent_core::AgentSystem;
 use agent_core::Budget;
 use agent_core::Completion;
 use agent_core::Entry;
 use agent_core::Followed;
-use agent_core::Harness;
 use agent_core::KindId;
 use agent_core::Kinds;
 use agent_core::PromptError;
@@ -40,8 +40,8 @@ fn a_run_journals_each_step_before_its_effect() {
             tool_call("c1", "shell", json!({ "cmd": "ls" })),
             final_message("the answer"),
         ]);
-        let harness = harness(&system, &solo(worker()), model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system(&system, &solo(worker()), model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
@@ -75,8 +75,8 @@ fn a_run_journals_each_step_before_its_effect() {
 fn a_resubmitted_turn_never_starts_a_second_run() {
     let records = scenario(13, |system| async move {
         let model = ScriptedModel::new(|_| Ok(final_message("once")));
-        let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let agent = harness
+        let agent_system = agent_system(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let once: Result<RunOutcome, PromptError> = Ok(Ok(Completion::new("once", 120)));
@@ -119,8 +119,8 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
 fn following_a_turn_ends_with_its_run() {
     scenario(17, |system| async move {
         let model = ScriptedModel::new(|_| Ok(final_message("once")));
-        let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let agent = harness
+        let agent_system = agent_system(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let first = TurnId::new("t-1");
@@ -166,8 +166,8 @@ fn turns_queue_in_acceptance_order_and_run_one_at_a_time() {
             let turns = req.transcript.iter().filter(user).count();
             Ok(final_message(if turns == 1 { "first" } else { "second" }))
         });
-        let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-        let agent = harness
+        let agent_system = agent_system(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let (a, b) = futures::join!(
@@ -209,8 +209,8 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
             tool_call("disallowed", "delegate", escalate),
             final_message("recovered"),
         ]);
-        let harness = harness(&system, &kinds, model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system(&system, &kinds, model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("parent"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
@@ -240,8 +240,8 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
 fn opening_a_agent_of_an_unknown_kind_is_an_error_value() {
     let (system, _) = node(&Simulation::new(1));
     let model = ScriptedModel::steps(vec![]);
-    let harness = harness(&system, &solo(worker()), model, ScriptedSandboxes::echo());
-    let miss = harness
+    let agent_system = agent_system(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+    let miss = agent_system
         .agent(KindId::new("wroker"), AgentId::new("s"))
         .err();
     assert!(miss.unwrap().to_string().contains("wroker"));
@@ -254,7 +254,7 @@ fn opening_a_agent_of_an_unknown_kind_is_an_error_value() {
 fn a_directory_missing_a_delegate_fails_at_build() {
     let (system, _) = node(&Simulation::new(1));
     let model = Arc::new(ScriptedModel::steps(vec![]));
-    let _ = Harness::builder(system, &tree_kinds(|| idle(BRISK)))
+    let _ = AgentSystem::builder(system, &tree_kinds(|| idle(BRISK)))
         .host(
             KindId::new("parent"),
             model,
@@ -272,10 +272,10 @@ fn a_rejected_resubmission_leaves_no_reply_mailbox() {
     let (system, recorder) = node(&sim);
     let kinds = solo(worker().entity(idle(CALM)));
     let model = ScriptedModel::steps(vec![]);
-    let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
+    let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
     let (clock, stream) = (sim.clock(), recorder.clone());
     sim.block_on(async move {
-        let agent = harness
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         agent.prompt(turn("t-1", "one")).await.unwrap().unwrap();

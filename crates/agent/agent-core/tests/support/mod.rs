@@ -33,13 +33,13 @@ use actor_simulation::Workload;
 use actor_simulation::run_seed;
 use agent_core::AgentId;
 use agent_core::AgentRef;
+use agent_core::AgentSystem;
+use agent_core::AgentSystemConfig;
 use agent_core::Budget;
 use agent_core::CallId;
 use agent_core::DELEGATE;
 use agent_core::EntityConfig;
 use agent_core::Entry;
-use agent_core::Harness;
-use agent_core::HarnessConfig;
 use agent_core::Kind;
 use agent_core::KindId;
 use agent_core::Kinds;
@@ -138,25 +138,31 @@ pub fn live_actors(events: &[Event]) -> BTreeSet<ActorId> {
     live
 }
 
-/// A harness hosting every kind on `system` behind the two seams.
-pub fn harness<S: EntitySystem>(
+/// An agent system hosting every kind on `system` behind the two seams.
+pub fn agent_system<S: EntitySystem>(
     system: &S,
     kinds: &Kinds,
     model: ScriptedModel,
     sandboxes: ScriptedSandboxes,
-) -> Harness<S> {
-    harness_with(system, kinds, HarnessConfig::default(), model, sandboxes)
+) -> AgentSystem<S> {
+    agent_system_with(
+        system,
+        kinds,
+        AgentSystemConfig::default(),
+        model,
+        sandboxes,
+    )
 }
 
-/// As [`harness`], under `config`.
-pub fn harness_with<S: EntitySystem>(
+/// As [`agent_system`], under `config`.
+pub fn agent_system_with<S: EntitySystem>(
     system: &S,
     kinds: &Kinds,
-    config: HarnessConfig,
+    config: AgentSystemConfig,
     model: ScriptedModel,
     sandboxes: ScriptedSandboxes,
-) -> Harness<S> {
-    Harness::builder(system.clone(), kinds)
+) -> AgentSystem<S> {
+    AgentSystem::builder(system.clone(), kinds)
         .config(config)
         .host_all(Arc::new(model), Arc::new(sandboxes))
         .build()

@@ -22,8 +22,8 @@ use actor_simulation::Simulation;
 use actor_simulation::raft_config;
 use agent_core::AgentId;
 use agent_core::AgentRef;
+use agent_core::AgentSystem;
 use agent_core::EntityConfig;
-use agent_core::Harness;
 use agent_core::KindId;
 use agent_core::Kinds;
 use agent_core::RecordBody;
@@ -60,7 +60,7 @@ struct Cluster {
     sim: Simulation,
     net: SimNetwork,
     recorder: Recorder,
-    nodes: Vec<Harness<SimNode>>,
+    nodes: Vec<AgentSystem<SimNode>>,
 }
 
 impl Cluster {
@@ -83,7 +83,7 @@ impl Cluster {
             .with_events(Arc::new(recorder.clone()));
         let systems = NODES.map(|id| net.join(id));
         sim.run_for(secs(2));
-        let host = |system: &SimNode| harness(system, kinds, model.clone(), sandboxes.clone());
+        let host = |system: &SimNode| agent_system(system, kinds, model.clone(), sandboxes.clone());
         let nodes = systems.iter().map(host).collect();
         sim.run_for(secs(3));
         Cluster {

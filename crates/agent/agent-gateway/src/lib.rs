@@ -22,9 +22,9 @@ use std::time::Duration;
 use actor_core::CallError;
 use agent_core::AgentId;
 use agent_core::AgentRef;
+use agent_core::AgentSystem;
 use agent_core::EntityError;
 use agent_core::Followed;
-use agent_core::Harness;
 use agent_core::KindId;
 use agent_core::PromptError;
 use agent_core::RunOutcome;
@@ -83,7 +83,7 @@ impl Default for Limits {
 
 /// The state every request shares.
 pub struct Gateway<S: EntitySystem> {
-    harness: Harness<S>,
+    agent_system: AgentSystem<S>,
     tokens: RwLock<Arc<dyn TokenVerifier>>,
     limits: Limits,
     ready: AtomicBool,
@@ -116,9 +116,9 @@ pub async fn connect<S: EntitySystem>(
 ) -> Result<Arc<Gateway<S>>, String> {
     let deadline = system.now() + DISCOVERY_TIMEOUT;
     loop {
-        if let Some(harness) = Harness::client(system.clone(), kinds) {
+        if let Some(agent_system) = AgentSystem::client(system.clone(), kinds) {
             return Ok(Arc::new(Gateway {
-                harness,
+                agent_system,
                 tokens: RwLock::new(tokens),
                 limits,
                 ready: AtomicBool::new(true),
@@ -273,7 +273,7 @@ fn open<S: EntitySystem>(
         .scope(id)
         .ok_or_else(|| Error::bad_request("agent id must be non-empty and must not contain '/'"))?;
     let agent = gw
-        .harness
+        .agent_system
         .agent(kind, AgentId::new(key))
         .map_err(|e| Error::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
     Ok(agent)

@@ -24,7 +24,7 @@ use actor_simulation::run_swarm;
 use actor_simulation::scenario_sweep;
 use actor_simulation::sweep_seeds;
 use agent_core::AgentId;
-use agent_core::Harness;
+use agent_core::AgentSystem;
 use agent_core::KindId;
 use agent_core::Model;
 use agent_core::ModelError;
@@ -103,13 +103,14 @@ impl Workload for Faulted {
             fired: Arc::clone(&self.fired),
         };
         let sandboxes = Arc::new(ScriptedSandboxes::echo());
-        let harness = Harness::cluster(system.clone(), &solo(worker()), Arc::new(model), sandboxes);
+        let agent_system =
+            AgentSystem::cluster(system.clone(), &solo(worker()), Arc::new(model), sandboxes);
         let agents = self.agents;
         Box::pin(async move {
             let clock = system.clock().clone();
             let runs = (0..agents).map(|i| {
                 let id = AgentId::new(format!("s-{i}"));
-                let agent = harness.agent(KindId::new("worker"), id).unwrap();
+                let agent = agent_system.agent(KindId::new("worker"), id).unwrap();
                 let clock = clock.clone();
                 async move {
                     for _ in 0..20 {
@@ -164,8 +165,8 @@ fn a_submit_racing_the_end_of_a_run_starts_clean() {
             let clock = system.clock().clone();
             let model = one_call_per_turn().slow(clock.clone(), Duration::from_secs(10));
             let kinds = solo(worker().entity(idle(AWAKE)));
-            let harness = harness(&system, &kinds, model, ScriptedSandboxes::echo());
-            let agent = harness
+            let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
+            let agent = agent_system
                 .agent(KindId::new("worker"), AgentId::new("s"))
                 .unwrap();
             let late = async {

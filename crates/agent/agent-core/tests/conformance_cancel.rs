@@ -78,8 +78,9 @@ fn a_cancelled_run_answers_its_open_calls_before_the_next_turn() {
         ];
         let responses = vec![tool_calls(&both), final_message("second turn done")];
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(60));
-        let harness = harness(&system, &kinds(), strict(responses, transcript), sandboxes);
-        let agent = harness
+        let agent_system =
+            agent_system(&system, &kinds(), strict(responses, transcript), sandboxes);
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
@@ -119,8 +120,8 @@ fn cancelling_a_queued_turn_ends_it_without_a_run() {
     let records = scenario(59, |system| async move {
         let clock = system.clock().clone();
         let model = ScriptedModel::new(|_| Ok(final_message("done"))).slow(clock.clone(), secs(10));
-        let harness = harness(&system, &kinds(), model, ScriptedSandboxes::echo());
-        let agent = harness
+        let agent_system = agent_system(&system, &kinds(), model, ScriptedSandboxes::echo());
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
@@ -175,8 +176,8 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
         let answer = Ok(final_message("child-answer"));
         let model = tree_model(vec![delegation], answer).slow(clock.clone(), secs(3_600));
         let sandboxes = ScriptedSandboxes::echo();
-        let harness = harness(&system, &tree_kinds(awake), model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system(&system, &tree_kinds(awake), model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
 
@@ -191,7 +192,7 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
 
         let parent = journal(&agent).await;
         let (kind, id, _) = child_run(&parent);
-        let child = journal(&harness.agent(kind, id).unwrap()).await;
+        let child = journal(&agent_system.agent(kind, id).unwrap()).await;
         (parent, child)
     });
 
@@ -217,8 +218,8 @@ fn a_cancelled_runs_straggler_leaves_the_next_run_alone() {
         let clock = system.clock().clone();
         let model = one_call_per_turn().slow(clock.clone(), secs(10));
         let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(30));
-        let harness = harness(&system, &kinds(), model, sandboxes);
-        let agent = harness
+        let agent_system = agent_system(&system, &kinds(), model, sandboxes);
+        let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
 
