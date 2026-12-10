@@ -55,7 +55,7 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | | Binaries: the agent node, the gateway, the machine node, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
-`compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client build on a gateway or sit beside one, so they share the gateway layer. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
+`compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: the machine node serves its gateway in process (§4.2), the agent gateway is a binary of its own that joins the cluster as a client (§4.1), and the terminal client is a client of its wire. The guest agents and images under `guest/` are built apart from the workspace, against `machine-proto`.
 
 ## 2. Dependencies
 
@@ -86,11 +86,12 @@ The crates are grouped as they are under `crates/`: the substrate first, then th
 | `agent-tui` | `agent-http`, `agent-gateway` | | |
 | `spec` | | tools | tools |
 
-Four edges are worth knowing before changing one:
+Five edges are worth knowing before changing one:
 
 - **`entity` on `actor-cluster` is concrete.** Entity storage replicates through the cluster's consensus groups and implements the entity system for `ClusterSystem` itself, so the quorum tier is tied to `actor-cluster`, not to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent-core`, behind each crate's `testing` feature, so the crates above them can reuse their test support.
 - **`machine-host` and `machine-proto` are shared** by machines and by the agent's `Native` tier: `machine-host` boots and holds the box for both products, and `machine-proto` is the wire to the agent inside its guest.
+- **`machine-node` on `machine-gateway` is the one edge from a node to a gateway.** The machine node serves the SSH front door in process, while `agent-gateway` is a binary of its own, so `agent-node` does not depend on it. A gateway is depended on only by a node of its own product and by a client of its wire.
 - **`machine-gateway` uses `entity` only for names**, and `agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves (edge §7), and no part of the cluster client.
 
 ## 3. Seams

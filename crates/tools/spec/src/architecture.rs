@@ -1,6 +1,7 @@
-//! The architecture page's dependency table and the manifests, read so
-//! `tests/architecture.rs` can hold them equal, and the public traits, read so
-//! it can hold each to a cited contract.
+//! The architecture page's dependency and layer tables and the manifests, read
+//! so `tests/architecture.rs` can hold them equal, the crates' groups, read so
+//! `tests/products.rs` can hold the products apart, and the public traits, read
+//! so the first can hold each to a cited contract.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -62,6 +63,51 @@ pub fn layers() -> Vec<(String, BTreeSet<String>)> {
 /// Every crate under `crates/<group>/` with its normal dependencies on other
 /// workspace crates, as the page writes them. Target-specific tables count.
 pub fn manifests() -> BTreeMap<String, BTreeSet<String>> {
+    read_manifests(Tables::Normal)
+}
+
+/// Every crate under `crates/<group>/` with every workspace crate its manifest
+/// depends on, of any kind: normal, optional, dev, and build dependencies, in
+/// target-specific tables too. Names carry no `?`, and a crate's dependency on
+/// itself, as a dev dependency that turns on a feature, is left out.
+pub fn all_dependencies() -> BTreeMap<String, BTreeSet<String>> {
+    read_manifests(Tables::All)
+        .into_iter()
+        .map(|(name, depends_on)| {
+            let depends_on = depends_on
+                .iter()
+                .map(|d| d.trim_end_matches('?').to_string())
+                .filter(|d| *d != name)
+                .collect();
+            (name, depends_on)
+        })
+        .collect()
+}
+
+/// Every crate by name, with its group: the directory under `crates/` it sits in.
+pub fn groups() -> BTreeMap<String, String> {
+    crate_dirs()
+        .into_iter()
+        .map(|(name, path)| {
+            let group = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|g| g.to_str());
+            (name, group.expect("a crate sits in a group").to_string())
+        })
+        .collect()
+}
+
+/// Which of a manifest's dependency tables a reader takes.
+#[derive(Clone, Copy)]
+enum Tables {
+    /// `[dependencies]`, plain or for a target.
+    Normal,
+    /// The normal, dev, and build tables, plain or for a target.
+    All,
+}
+
+fn read_manifests(tables: Tables) -> BTreeMap<String, BTreeSet<String>> {
     let mut texts = BTreeMap::new();
     for (name, path) in crate_dirs() {
         let text =
@@ -71,18 +117,31 @@ pub fn manifests() -> BTreeMap<String, BTreeSet<String>> {
     let workspace: BTreeSet<&str> = texts.keys().map(String::as_str).collect();
     texts
         .iter()
-        .map(|(name, text)| (name.clone(), normal_dependencies(text, &workspace)))
+        .map(|(name, text)| (name.clone(), dependencies(text, &workspace, tables)))
         .collect()
 }
 
-/// The `workspace` crates a manifest's normal dependency tables name.
-fn normal_dependencies(manifest: &str, workspace: &BTreeSet<&str>) -> BTreeSet<String> {
+/// The `workspace` crates a manifest's dependency tables of the kind `tables`
+/// name, an optional one with a trailing `?`.
+fn dependencies(manifest: &str, workspace: &BTreeSet<&str>, tables: Tables) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut in_dependencies = false;
     for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_dependencies = line == "[dependencies]"
-                || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
+        if let Some(header) = line.strip_prefix('[') {
+            let header = header.trim_end_matches(']');
+            let table = match header.strip_prefix("target.") {
+                Some(target) => target.rsplit('.').next().unwrap_or(""),
+                None => header,
+            };
+            in_dependencies = match tables {
+                Tables::Normal => table == "dependencies",
+                Tables::All => {
+                    matches!(
+                        table,
+                        "dependencies" | "dev-dependencies" | "build-dependencies"
+                    )
+                }
+            };
         } else if in_dependencies && !line.starts_with('#') {
             let key = line.split(['=', '.', ' ']).next().unwrap_or("").trim();
             if workspace.contains(key) {
@@ -165,8 +224,22 @@ mod tests {
                         # compat.workspace = true\n\n[dev-dependencies]\nagent.workspace = true\n\n\
                         [target.'cfg(unix)'.dependencies]\ncompat = { workspace = true }\n";
         assert_eq!(
-            normal_dependencies(manifest, &workspace),
+            dependencies(manifest, &workspace, Tables::Normal),
             ["compat", "entity", "wal?"].map(String::from).into(),
+        );
+    }
+
+    #[test]
+    fn a_manifest_gives_every_kind_of_workspace_dependency() {
+        let workspace = ["entity", "wal", "agent", "compat", "spec"].into();
+        let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nentity.workspace = true\n\n\
+                        [dev-dependencies]\nagent.workspace = true\n\n\
+                        [build-dependencies]\nspec.workspace = true\n\n\
+                        [target.'cfg(unix)'.dev-dependencies]\nwal = { workspace = true }\n\n\
+                        [workspace.dependencies]\ncompat = { path = \"c\" }\n";
+        assert_eq!(
+            dependencies(manifest, &workspace, Tables::All),
+            ["agent", "entity", "spec", "wal"].map(String::from).into(),
         );
     }
 }

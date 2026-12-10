@@ -95,7 +95,7 @@ One thing to check before removing: a cluster that already ran holds directory e
 - A substrate crate depends only on substrate crates.
 - A machine crate depends only on substrate and machine crates.
 - An agent crate depends only on substrate crates, agent crates, and the lower half of the machine family.
-- No crate depends on a node. Only `agent-tui` depends on a gateway, for the declarations of its wire.
+- No crate depends on a node. A gateway is depended on only by a node of its own product, which may serve it in process, and by a client of its wire. Today that is two edges: `machine-node` serves `machine-gateway` in process, and `agent-tui` takes the declarations of the wire of `agent-gateway`.
 - Every dependency and every spec citation points down a ladder.
 
 ## 6. Specs

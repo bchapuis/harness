@@ -155,7 +155,7 @@ Found: the ladders sit in §1.1 and the layer table in §1.2, so sections 1 to 4
 
 Add to `crates/tools/spec`, each as a test that fails with the offending names. These are the rules of the target's section 5.
 
-1. **Product independence.** No agent crate depends on a machine crate other than `machine-host` and `machine-proto`. No machine crate depends on an agent crate. No substrate crate depends on either. No crate depends on a node, and only `agent-tui` on a gateway.
+1. **Product independence.** No agent crate depends on a machine crate other than `machine-host` and `machine-proto`. No machine crate depends on an agent crate. No substrate crate depends on either. No crate depends on a node. A gateway is depended on only by a node of its own product, which may serve it in process, and by a client of its wire: today `machine-node` and `agent-tui`.
 2. **Layer order.** In the layer table of the architecture page, every crate's dependencies sit in its own layer or an earlier one.
 
 Both hold on the tree as phase 4 leaves it, so neither needs a fix elsewhere.
