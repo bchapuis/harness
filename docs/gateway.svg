@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="494" viewBox="0 0 1040 494" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<text x="60.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">CLIENT</text>
+<text x="60.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AGENT-TUI, CURL</text>
+<text x="60.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">ANY NUMBER</text>
+<text x="250.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">EDGE</text>
+<text x="250.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AGENT-GATEWAY</text>
+<text x="250.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">ONE OR MORE</text>
+<text x="460.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">CLUSTER</text>
+<text x="460.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AGENT-NODE</text>
+<text x="460.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">THREE OR MORE</text>
+<text x="930.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">PROVIDER</text>
+<text x="930.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AN HTTPS API</text>
+<text x="930.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">ONE, OUTSIDE</text>
+<rect x="60.0" y="232.0" width="80.0" height="92.0" fill="#fbfbfb" stroke="#4a43e0"/>
+<text x="100.0" y="281.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">FRONT END</text>
+<rect x="250.0" y="232.0" width="100.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="338.0" y="250.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">GATEWAY</text>
+<path d="M904.0 278.0L926.0 278.0" fill="none" stroke="#4a43e0"/>
+<path d="M920.0 281.5L926.0 278.0L920.0 274.5" fill="none" stroke="#4a43e0"/>
+<rect x="930.0" y="262.0" width="90.0" height="32.0" fill="#fbfbfb" stroke="#4a43e0"/>
+<text x="975.0" y="281.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">THE MODEL</text>
+<path d="M144.0 278.0L246.0 278.0" fill="none" stroke="#4a43e0"/>
+<path d="M240.0 281.5L246.0 278.0L240.0 274.5" fill="none" stroke="#4a43e0"/>
+<text x="195.0" y="270.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AN HTTP REQUEST</text>
+<path d="M354.0 278.0L496.0 278.0" fill="none" stroke="#4a43e0"/>
+<path d="M490.0 281.5L496.0 278.0L490.0 274.5" fill="none" stroke="#4a43e0"/>
+<text x="405.0" y="270.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">A COMMAND</text>
+<path d="M730.0 291.0L730.0 312.0L354.0 312.0" fill="none" stroke="#4a43e0"/>
+<path d="M360.0 308.5L354.0 312.0L360.0 315.5" fill="none" stroke="#4a43e0"/>
+<text x="405.0" y="326.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">COMMITTED RECORDS</text>
+<path d="M246.0 312.0L144.0 312.0" fill="none" stroke="#4a43e0"/>
+<path d="M150.0 308.5L144.0 312.0L150.0 315.5" fill="none" stroke="#4a43e0"/>
+<text x="195.0" y="326.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">EVENTS OVER SSE</text>
+<rect x="460.0" y="108.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="888.0" y="126.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">REPLICA</text>
+<rect x="460.0" y="232.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="888.0" y="250.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">LEADER</text>
+<rect x="460.0" y="356.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="888.0" y="374.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">REPLICA</text>
+<path d="M554.0 278.0L595.0 278.0" fill="none" stroke="#4a43e0"/>
+<path d="M589.0 281.5L595.0 278.0L589.0 274.5" fill="none" stroke="#4a43e0"/>
+<path d="M675.0 278.0L715.0 278.0" fill="none" stroke="#4a43e0"/>
+<path d="M709.0 281.5L715.0 278.0L709.0 274.5" fill="none" stroke="#4a43e0"/>
+<path d="M840.0 265.0L840.0 167.0" fill="none" stroke="#4a43e0"/>
+<path d="M843.5 173.0L840.0 167.0L836.5 173.0" fill="none" stroke="#4a43e0"/>
+<path d="M840.0 291.0L840.0 389.0" fill="none" stroke="#4a43e0"/>
+<path d="M836.5 383.0L840.0 389.0L843.5 383.0" fill="none" stroke="#4a43e0"/>
+<rect x="719.0" y="145.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="741.0" y="145.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="763.0" y="145.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="785.0" y="145.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="807.0" y="145.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="829.0" y="145.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="500.0" y="271.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="518.0" y="271.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="536.0" y="271.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="599.0" y="258.0" width="72.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="719.0" y="269.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="741.0" y="269.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="763.0" y="269.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="785.0" y="269.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="807.0" y="269.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="829.0" y="269.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="719.0" y="393.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="741.0" y="393.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="763.0" y="393.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="785.0" y="393.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="807.0" y="393.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="829.0" y="393.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+</svg>

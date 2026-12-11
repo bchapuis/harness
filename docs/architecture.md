@@ -123,6 +123,28 @@ Figure 9 draws the four decisions over a cluster of five nodes, the first at the
 
 ![Figure 9, the decisions of consensus: four rows over the same five nodes. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](consensus.svg)
 
+A gateway sees none of this. It is a member of the cluster with no vote and no entity ([agent-gateway](agent-gateway-spec.md) §4): it holds an agent's name and nothing of the agent, so any gateway serves any agent and a deployment runs as many as its front ends need. The Agent product runs in three tiers, with the model's provider past them:
+
+| Tier | Runs | How many | Keeps |
+|---|---|---|---|
+| Client | `agent-tui`, `curl` | any number | a cursor |
+| Edge | `agent-gateway` | one or more | nothing |
+| Cluster | `agent-node` | three or more | its replicas, in a store on its own disk |
+| Provider | an HTTPS API | one, outside | nothing of an agent |
+
+A client is any HTTP client, and never joins the cluster. A node also runs the tools of each agent it leads, in a sandbox on that node (Figure 5): an agent's journal is on three nodes, and its tools run on one. A prompt crosses four hops:
+
+| From | To | Carries | So |
+|---|---|---|---|
+| Front end | Gateway | an HTTP request | The gateway checks the bearer token and puts the agent's name under its principal |
+| Gateway | Leader | a command | The gateway's reference finds the leader of the agent's shard from the name, and asks again when leadership has moved |
+| Leader | Gateway | committed records | The gateway follows the agent's journal from a cursor, through a change of leader |
+| Gateway | Front end | events over SSE | A front end that lost its stream resumes after the last event it saw, through any gateway |
+
+The name alone places the agent: it lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). A failover changes which node the two middle hops reach and nothing a front end sees but a pause ([agent-gateway](agent-gateway-spec.md) §6, [entity](entity-spec.md) §7.2). Figure 10 draws the hops over the replica set of Figure 7, each tier over what runs in it.
+
+![Figure 10, a request's way through a gateway: a front end, a gateway, the three nodes of Figure 7, and the model in a line, under the names of the client, edge, cluster, and provider tiers with what runs in each and how many. An HTTP request goes from the front end to the gateway, and a command from the gateway to the mailbox of the leader. Committed records come back from the leader's journal to the gateway, and events over SSE from the gateway to the front end. The leader's journal reaches the two replicas, and the leader reaches the model.](gateway.svg)
+
 ### 1.2 Layers
 
 The layers follow the steps of the build ladder. The WAL, actor, entity, and workflow layers are the **substrate**, the shared group under `crates/substrate/`: Machine builds on it up to the entity, and Agent up to the workflow. The machine host layer runs a machine for either product, the machine layer is the Machine product's, the agent layer is the Agent product's, and the gateway layer holds each product's public edge and its binaries. The tools come last and belong to neither product.
@@ -244,18 +266,7 @@ A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and
 
 Three or more `agent-node` nodes form the cluster. Each is a voting member that hosts agents as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each agent's tools in a sandbox local to the node hosting the agent. One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses agent entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
-```text
- clients ── HTTP/SSE ──▶ agent-gateway ──┐ (cluster client: no votes, no entities)
-                                         ▼
-          ┌──────────── actor transport (TCP, optional mutual TLS) ────────────┐
-          ▼                         ▼                         ▼
-   agent-node                agent-node                agent-node
-   agents, store,            agents, store,            agents, store,
-   sandboxes                 sandboxes                 sandboxes
-          │ HTTPS                   │                         │
-          ▼                         ▼                         ▼
-                              the model provider (Anthropic)
-```
+The nodes and the gateways speak over the actor transport, TCP with optional mutual TLS. Figure 10 draws these tiers and a request's way across them (§1.1).
 
 ### 4.2 The machine cluster
 

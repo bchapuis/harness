@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use spec::architecture::NOT_SEAMS;
 use spec::architecture::decisions;
 use spec::architecture::effects;
+use spec::architecture::hops;
 use spec::architecture::ladders;
 use spec::architecture::layers;
 use spec::architecture::manifests;
@@ -22,6 +23,7 @@ use spec::architecture::roles;
 use spec::architecture::rungs;
 use spec::architecture::steps;
 use spec::architecture::table;
+use spec::architecture::tiers;
 use spec::architecture::turns;
 use spec::figures::PRODUCTS;
 use spec::ladder::lane;
@@ -385,5 +387,92 @@ fn the_decisions_are_the_ones_the_consensus_figure_draws() {
         drawn[drawn.len() - 1..],
         "the last decision alone needs no consensus"
     );
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+}
+
+/// The gateway figure can draw every hop: each joins two neighbours of the
+/// way from a front end to the role that has the mailbox, and says what it
+/// carries. The hops lead there and back, each starting where the last ended.
+#[test]
+fn a_request_s_hops_lead_from_a_front_end_to_the_leader_and_back() {
+    use spec::gateway::ENDS;
+    use spec::gateway::drawable;
+    use spec::gateway::last;
+    let (roles, hops) = (roles(), hops());
+    let leader = last(&roles);
+    assert!(!hops.is_empty(), "the hop table was not found");
+    let mut wrong = Vec::new();
+    for hop in &hops {
+        if !drawable(hop, leader) {
+            wrong.push(format!(
+                "the figure cannot draw a hop from {} to {}",
+                hop.from, hop.to
+            ));
+        }
+        if hop.carries.is_empty() || hop.so.is_empty() {
+            wrong.push(format!(
+                "the hop from {} to {} says too little",
+                hop.from, hop.to
+            ));
+        }
+    }
+    for pair in hops.windows(2) {
+        if pair[0].to != pair[1].from {
+            wrong.push(format!(
+                "a hop to {} is followed by one from {}",
+                pair[0].to, pair[1].from
+            ));
+        }
+    }
+    let ends = (hops[0].from.as_str(), hops[hops.len() - 1].to.as_str());
+    assert_eq!(
+        ends,
+        (ENDS[0], ENDS[0]),
+        "a request starts and ends at a front end"
+    );
+    assert!(
+        hops.iter().any(|hop| hop.to == leader),
+        "no hop reaches the {leader}"
+    );
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+}
+
+/// The gateway figure has a column for each tier. A tier says what runs in
+/// it and how many, every crate it names builds an executable, the edge and
+/// the cluster each name one, and what stands past the cluster is something
+/// an effect reaches.
+#[test]
+fn the_tiers_name_binaries_the_workspace_builds() {
+    use spec::gateway::BEYOND;
+    use spec::gateway::ENDS;
+    let (tiers, crates) = (tiers(), manifests());
+    let binaries = spec::architecture::binaries();
+    assert_eq!(
+        tiers.len(),
+        ENDS.len() + 2,
+        "a tier for each column of the figure"
+    );
+    let mut wrong = Vec::new();
+    for tier in &tiers {
+        if tier.runs.is_empty() || tier.count.is_empty() || tier.keeps.is_empty() {
+            wrong.push(format!("the tier {} leaves a cell empty", tier.name));
+        }
+        for name in tier.named() {
+            if crates.contains_key(name) && !binaries.contains(name) {
+                wrong.push(format!(
+                    "{name} of the tier {} builds no executable",
+                    tier.name
+                ));
+            }
+        }
+    }
+    for tier in &tiers[ENDS.len() - 1..=ENDS.len()] {
+        let named = tier.named();
+        if named.len() != 1 || !binaries.contains(named[0]) {
+            wrong.push(format!("the tier {} does not name one binary", tier.name));
+        }
+    }
+    let reached = effects().iter().any(|effect| effect.reaches == BEYOND);
+    assert!(reached, "no effect reaches {BEYOND}");
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }

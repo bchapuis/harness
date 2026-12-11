@@ -30,14 +30,17 @@ use std::collections::BTreeSet;
 use crate::architecture;
 use crate::architecture::Decision;
 use crate::architecture::Effect;
+use crate::architecture::Hop;
 use crate::architecture::LayerRow;
 use crate::architecture::Message;
 use crate::architecture::Role;
 use crate::architecture::Rung;
 use crate::architecture::Seam;
 use crate::architecture::Step;
+use crate::architecture::Tier;
 use crate::architecture::Turn;
 use crate::consensus::consensus;
+use crate::gateway::gateway;
 use crate::ladder::execution;
 use crate::ladder::ladder;
 use crate::markdown::backticked;
@@ -49,8 +52,9 @@ use crate::run_loop::run_loop;
 /// page does not hold. A product's build ladder is
 /// `docs/<name>-build-ladder.svg` and the figure of its crates
 /// `docs/<name>.svg`, in lowercase. The replica set, `docs/replica-set.svg`,
-/// its failover, `docs/failover.svg`, and the decisions of consensus,
-/// `docs/consensus.svg`, are no product's: both stand on them.
+/// its failover, `docs/failover.svg`, the decisions of consensus,
+/// `docs/consensus.svg`, and a request's way through a gateway,
+/// `docs/gateway.svg`, are no product's: both stand on them.
 pub const PRODUCTS: &[(&str, &str)] = &[("Agent", "agent-"), ("Machine", "machine-")];
 
 /// The joints: a seam of the seams table, by the last word of its name, and
@@ -91,6 +95,10 @@ pub struct Tables {
     pub turns: Vec<Turn>,
     /// The rows of the decision table, the lowest first.
     pub decisions: Vec<Decision>,
+    /// The rows of the hop table.
+    pub hops: Vec<Hop>,
+    /// The rows of the tier table.
+    pub tiers: Vec<Tier>,
 }
 
 impl Tables {
@@ -109,6 +117,8 @@ impl Tables {
             roles: architecture::roles(),
             turns: architecture::turns(),
             decisions: architecture::decisions(),
+            hops: architecture::hops(),
+            tiers: architecture::tiers(),
         }
     }
 }
@@ -131,7 +141,8 @@ pub fn figures(tables: &Tables) -> Vec<(String, String)> {
     let held = ("docs/replica-set.svg".to_string(), replica_set(tables));
     let failed = ("docs/failover.svg".to_string(), failover(tables));
     let agreed = ("docs/consensus.svg".to_string(), consensus(tables));
-    let rest = [climbed, looped, held, failed, agreed];
+    let crossed = ("docs/gateway.svg".to_string(), gateway(tables));
+    let rest = [climbed, looped, held, failed, agreed, crossed];
     ladders.chain(crates).chain(rest).collect()
 }
 
@@ -758,6 +769,8 @@ mod tests {
             roles: Vec::new(),
             turns: Vec::new(),
             decisions: Vec::new(),
+            hops: Vec::new(),
+            tiers: Vec::new(),
         }
     }
 

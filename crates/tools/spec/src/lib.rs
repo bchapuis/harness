@@ -32,6 +32,7 @@ pub mod citations;
 pub mod consensus;
 pub mod direction;
 pub mod figures;
+pub mod gateway;
 pub mod identifiers;
 pub mod index;
 pub mod ladder;

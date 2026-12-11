@@ -57,8 +57,8 @@ pub const FENCED: &str = "Fenced";
 /// The right edge of a node's frame, half its height, where the arrow between
 /// the journals of two neighbours stands, at their last record, and how far
 /// past the frames an arrow between two others goes round.
-const FAR: f64 = 880.0;
-const HALF: f64 = 46.0;
+pub(crate) const FAR: f64 = 880.0;
+pub(crate) const HALF: f64 = 46.0;
 const LAST: f64 = KEPT + STRIP - 11.0;
 const ROUND: f64 = 26.0;
 
@@ -81,11 +81,11 @@ pub fn placed(roles: &[Role]) -> Vec<&Role> {
 
 /// One node of a figure: what its row says, what it holds, and whether the
 /// set still hears it.
-struct Node<'a> {
-    name: String,
-    does: &'a str,
-    holds: &'a [String],
-    live: bool,
+pub(crate) struct Node<'a> {
+    pub(crate) name: String,
+    pub(crate) does: &'a str,
+    pub(crate) holds: &'a [String],
+    pub(crate) live: bool,
 }
 
 impl Node<'_> {
@@ -102,17 +102,21 @@ impl Node<'_> {
 
 /// One entity across a replica set. The same tables give the same bytes.
 pub fn replica_set(tables: &Tables) -> String {
-    let rows = placed(&tables.roles);
-    let nodes: Vec<Node> = rows
-        .iter()
-        .map(|role| Node {
+    draw(&standing(&tables.roles))
+}
+
+/// The nodes of a set that has lost none, from the top.
+pub(crate) fn standing(roles: &[Role]) -> Vec<Node<'_>> {
+    let mut nodes = Vec::new();
+    for role in placed(roles) {
+        nodes.push(Node {
             name: role.name.clone(),
             does: &role.does,
             holds: &role.holds,
             live: true,
-        })
-        .collect();
-    draw(&nodes)
+        });
+    }
+    nodes
 }
 
 /// The replica set after its leader failed: a row for each row of the
@@ -141,12 +145,16 @@ pub fn failover(tables: &Tables) -> String {
     draw(&nodes)
 }
 
-/// The nodes from the top, each in its frame.
+/// The height of the middle of the row `row` of a set, from the top.
+pub(crate) fn height(row: usize) -> f64 {
+    TOP + row as f64 * ROW + ROW / 2.0
+}
+
+/// The nodes from the top, each in its frame, with what its row says beside
+/// it, and a caller that reaches the mailbox.
 fn draw(nodes: &[Node]) -> String {
     let bottom = TOP + nodes.len() as f64 * ROW;
     let mut svg = Svg::sheet(bottom + 30.0);
-    let height = |row: usize| TOP + row as f64 * ROW + ROW / 2.0;
-
     for (n, node) in nodes.iter().enumerate() {
         let y = height(n);
         let name = escape(&node.name.to_uppercase());
@@ -156,24 +164,9 @@ fn draw(nodes: &[Node]) -> String {
             let at = (MARGIN, y + 8.0 + i as f64 * 13.0);
             svg.text(at, 9.5, INK, &escape(line), " letter-spacing=\"0.3\"");
         }
-        let ink = if node.live { INK } else { MID };
-        let [x, w, t, h] = [EDGE, FAR - EDGE, y - HALF, 2.0 * HALF].map(num);
-        svg.0.push_str(&format!(
-            "<rect x=\"{x}\" y=\"{t}\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"{ink}\" \
-             stroke-dasharray=\"3 3\"/>\n"
-        ));
-        let faint = if node.live { "0.65" } else { "0.3" };
-        let extra = format!(" letter-spacing=\"0.3\" opacity=\"{faint}\" text-anchor=\"end\"");
-        let corner = (FAR - 12.0, y - HALF + 18.0);
-        svg.text(corner, 8.5, INK, "NODE", &extra);
     }
-
-    // The arrows: a caller reaches the mailbox, a message the state, the
-    // state the journal, and that journal the journal of every other node
-    // the set still hears.
-    let writer = |node: &Node| node.live && node.holds(Lane::Mailbox);
-    if let Some(at) = nodes.iter().position(writer) {
-        let (y, leader) = (height(at), &nodes[at]);
+    if let Some(at) = writer(nodes) {
+        let y = height(at);
         let reach = [(CALLER + 9.0, y), (MAILBOX - QUEUE - 4.0, y)];
         arrow(&mut svg, &reach, true);
         let [cx, cy] = [CALLER, y].map(num);
@@ -181,13 +174,56 @@ fn draw(nodes: &[Node]) -> String {
             "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"5.0\" fill=\"{PAPER}\" stroke=\"{INK}\"/>\n"
         ));
         label(&mut svg, (CALLER, y + 38.0), &["caller"], "middle");
+    }
+    set(&mut svg, nodes, (0.0, 0.0), false);
+    svg.0.push_str("</svg>\n");
+    svg.0
+}
+
+/// The row of the node that has the mailbox, if the set still hears one.
+pub(crate) fn writer(nodes: &[Node]) -> Option<usize> {
+    let writes = |node: &Node| node.live && node.holds(Lane::Mailbox);
+    nodes.iter().position(writes)
+}
+
+/// The frames of a set's nodes, `shift` to the right of and `down` from where
+/// a replica set stands, with what each holds and the arrows between them. A frame's
+/// corner says `NODE`, and each mark is named under it; a `named` set says
+/// the node's role in the corner, and names no mark.
+pub(crate) fn set(svg: &mut Svg, nodes: &[Node], (shift, down): (f64, f64), named: bool) {
+    let height = |row: usize| height(row) + down;
+    let (edge, far) = (EDGE + shift, FAR + shift);
+    let (mailbox, state, kept) = (MAILBOX + shift, STATE + shift, KEPT + shift);
+    let last = LAST + shift;
+    for (n, node) in nodes.iter().enumerate() {
+        let y = height(n);
+        let ink = if node.live { INK } else { MID };
+        let [x, w, t, h] = [edge, far - edge, y - HALF, 2.0 * HALF].map(num);
+        svg.0.push_str(&format!(
+            "<rect x=\"{x}\" y=\"{t}\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"{ink}\" \
+             stroke-dasharray=\"3 3\"/>\n"
+        ));
+        let faint = if node.live { "0.65" } else { "0.3" };
+        let extra = format!(" letter-spacing=\"0.3\" opacity=\"{faint}\" text-anchor=\"end\"");
+        let corner = (far - 12.0, y - HALF + 18.0);
+        let says = match named {
+            true => escape(&node.name.to_uppercase()),
+            false => "NODE".to_string(),
+        };
+        svg.text(corner, 8.5, INK, &says, &extra);
+    }
+
+    // The arrows: a message reaches the state, the state the journal, and
+    // that journal the journal of every other node the set still hears.
+    if let Some(at) = writer(nodes) {
+        let (y, leader) = (height(at), &nodes[at]);
         if leader.holds(Lane::State) {
-            let reach = [(MAILBOX + QUEUE + 4.0, y), (STATE - BOX - 4.0, y)];
-            arrow(&mut svg, &reach, true);
+            let reach = [(mailbox + QUEUE + 4.0, y), (state - BOX - 4.0, y)];
+            arrow(svg, &reach, true);
         }
         if leader.holds(Lane::State) && leader.holds(Lane::Kept) {
-            let reach = [(STATE + BOX + 4.0, y), (KEPT - STRIP - 4.0, y)];
-            arrow(&mut svg, &reach, true);
+            let reach = [(state + BOX + 4.0, y), (kept - STRIP - 4.0, y)];
+            arrow(svg, &reach, true);
         }
         for (n, other) in nodes.iter().enumerate() {
             let stores = other.live && other.holds(Lane::Kept);
@@ -197,48 +233,47 @@ fn draw(nodes: &[Node]) -> String {
             let to = height(n);
             if n.abs_diff(at) == 1 {
                 let toward = if n < at { -1.0 } else { 1.0 };
-                let straight = [(LAST, y + toward * 13.0), (LAST, to - toward * 13.0)];
-                arrow(&mut svg, &straight, true);
+                let straight = [(last, y + toward * 13.0), (last, to - toward * 13.0)];
+                arrow(svg, &straight, true);
             } else {
                 // Past a node between the two, round the frames.
-                let (end, out) = (KEPT + STRIP + 4.0, FAR + ROUND);
+                let (end, out) = (kept + STRIP + 4.0, far + ROUND);
                 let round = [(end, y), (out, y), (out, to), (end, to)];
-                arrow(&mut svg, &round, true);
+                arrow(svg, &round, true);
             }
         }
     }
 
-    // The marks each node holds, named under them while the set hears it.
+    // The marks each node holds.
     for (n, node) in nodes.iter().enumerate() {
         let (y, under, live) = (height(n), height(n) + 38.0, node.live);
         if node.holds(Lane::Mailbox) {
             for i in 0..3 {
-                let x = MAILBOX - QUEUE + i as f64 * 18.0;
-                boxed(&mut svg, (x, y - 7.0), (14.0, 14.0), live, false);
+                let x = mailbox - QUEUE + i as f64 * 18.0;
+                boxed(svg, (x, y - 7.0), (14.0, 14.0), live, false);
             }
         }
         if node.holds(Lane::State) {
-            let corner = (STATE - BOX, y - 20.0);
-            boxed(&mut svg, corner, (2.0 * BOX, 40.0), live, false);
+            let corner = (state - BOX, y - 20.0);
+            boxed(svg, corner, (2.0 * BOX, 40.0), live, false);
         }
         if node.holds(Lane::Kept) {
             for i in 0..6 {
-                let x = KEPT - STRIP + i as f64 * 22.0;
-                boxed(&mut svg, (x, y - 9.0), (22.0, 18.0), live, false);
+                let x = kept - STRIP + i as f64 * 22.0;
+                boxed(svg, (x, y - 9.0), (22.0, 18.0), live, false);
             }
         }
-        for (x, held) in [
-            (MAILBOX, Lane::Mailbox),
-            (STATE, Lane::State),
-            (KEPT, Lane::Kept),
-        ] {
-            if live && node.holds(held) {
-                label(&mut svg, (x, under), &node.named(held), "middle");
+        let lanes = [
+            (mailbox, Lane::Mailbox),
+            (state, Lane::State),
+            (kept, Lane::Kept),
+        ];
+        for (x, held) in lanes {
+            if live && !named && node.holds(held) {
+                label(svg, (x, under), &node.named(held), "middle");
             }
         }
     }
-    svg.0.push_str("</svg>\n");
-    svg.0
 }
 
 #[cfg(test)]

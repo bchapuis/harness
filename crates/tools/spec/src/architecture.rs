@@ -251,6 +251,75 @@ pub fn decisions() -> Vec<Decision> {
         .collect()
 }
 
+/// One row of the hop table.
+#[derive(Debug, Clone, Default)]
+pub struct Hop {
+    /// Where the hop starts.
+    pub from: String,
+    /// Where it ends.
+    pub to: String,
+    /// What it carries.
+    pub carries: String,
+    /// The sentence that says what follows from it.
+    pub so: String,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `From` and
+/// `To`, in page order: a request's way from a front end to an agent, and
+/// back.
+pub fn hops() -> Vec<Hop> {
+    rows("From", "To")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
+            Hop {
+                from: cell(0),
+                to: cell(1),
+                carries: cell(2),
+                so: cell(3),
+            }
+        })
+        .collect()
+}
+
+/// One row of the tier table.
+#[derive(Debug, Clone, Default)]
+pub struct Tier {
+    /// The tier's name.
+    pub name: String,
+    /// What runs in it, as the page writes it, its binaries backticked.
+    pub runs: String,
+    /// How many of them a deployment has.
+    pub count: String,
+    /// What one of them keeps.
+    pub keeps: String,
+}
+
+impl Tier {
+    /// The names the tier writes in backticks: what it runs by name.
+    pub fn named(&self) -> Vec<&str> {
+        backticked(&self.runs)
+    }
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Tier` and
+/// `Runs`, in page order: from a front end inward, then what is past the
+/// cluster.
+pub fn tiers() -> Vec<Tier> {
+    rows("Tier", "Runs")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
+            Tier {
+                name: cell(0),
+                runs: cell(1),
+                count: cell(2),
+                keeps: cell(3),
+            }
+        })
+        .collect()
+}
+
 /// One row of the rung table.
 #[derive(Debug, Clone, Default)]
 pub struct Rung {

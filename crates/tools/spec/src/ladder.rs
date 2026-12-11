@@ -621,6 +621,8 @@ mod tests {
             roles: Vec::new(),
             turns: Vec::new(),
             decisions: Vec::new(),
+            hops: Vec::new(),
+            tiers: Vec::new(),
             rungs: vec![
                 rung("Files", "nothing", &["workspace"]),
                 rung("Script", "a guest", &["wasm guest"]),

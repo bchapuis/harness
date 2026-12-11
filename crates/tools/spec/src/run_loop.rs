@@ -231,6 +231,8 @@ mod tests {
             roles: Vec::new(),
             turns: Vec::new(),
             decisions: Vec::new(),
+            hops: Vec::new(),
+            tiers: Vec::new(),
             ladders: Vec::new(),
             steps: Vec::new(),
             rungs: Vec::new(),
