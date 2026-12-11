@@ -12,8 +12,6 @@
 use crate::architecture::Part;
 use crate::architecture::bare;
 use crate::figures::INK;
-use crate::figures::MID;
-use crate::figures::PAPER;
 use crate::figures::Svg;
 use crate::figures::TINT;
 use crate::figures::Tables;
@@ -24,6 +22,8 @@ use crate::ladder::Says;
 use crate::ladder::TOP;
 use crate::ladder::below;
 use crate::ladder::boxed;
+use crate::ladder::gone;
+use crate::ladder::key;
 use crate::ladder::label;
 use crate::ladder::shown;
 
@@ -110,9 +110,9 @@ pub fn wal(tables: &Tables) -> String {
     // A sheet stands its first row at the foot, so the last call goes first.
     let (says, rows): (Vec<Says>, Vec<Option<Does>>) = says.zip(rows).rev().unzip();
     let legend = [
-        (TINT, INK, "KEPT BY THE CALL".to_string()),
-        (INK, INK, "WRITTEN BY THE CALL".to_string()),
-        (PAPER, MID, "DROPPED BY THE CALL".to_string()),
+        key(TINT, INK, "KEPT BY THE CALL"),
+        key(INK, INK, "WRITTEN BY THE CALL"),
+        gone("DROPPED BY THE CALL"),
     ];
     let parts = &tables.wal_parts;
     let cells = |part: Option<&Part>| part.map_or(1, |part| part.holds().len().max(1));
@@ -207,6 +207,7 @@ fn cell(svg: &mut Svg, (x, y): (f64, f64), w: f64, left: Left) {
 mod tests {
     use super::*;
     use crate::architecture::Call;
+    use crate::figures::PAPER;
 
     fn part(name: &str, holds: &[&str]) -> Part {
         Part {

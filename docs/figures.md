@@ -36,16 +36,17 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 ## 4. Names
 
-1. **A part has the name the code gives it.** Where the code declares a type or a function for a part, the table writes that name in backticks and the figure draws it in its own case: `ActorRef`, `Mailbox`, `append`. A reader then finds the part by searching for the label.
+1. **A part has the name the code gives it.** Where the code declares a type, a function, a message, or a crate for a part, the table writes that name in backticks and the figure draws it in its own case: `ActorRef`, `Mailbox`, `append`, `workflow.Tick`. A reader then finds the part by searching for the label.
 2. **Every other word is a term of the spec, in upper case.** A node, a header, and a frame have no type of their own, and are written as the spec's Model section writes them.
 3. **The identifier gate does the checking.** A backticked name in a table is held to the tree like any other, so a label cannot name what the code no longer declares.
 4. **One thing has one word, in every figure.** The mailbox, the state, and the journal keep their names from the ladder to the replica set. A second word for the same thing is a second thing to a reader.
-5. **Nothing is numbered in the figure.** A row has a name and no number. The prose numbers the figures, and a figure carries no number, no title, and no title block of its own.
+5. **A label has no article.** A table says a caller and the model, since it is read as a sentence. The figure draws the caller and the model without the article, as it draws every other mark.
+6. **Nothing is numbered in the figure.** A row has a name and no number. The prose numbers the figures, and a figure carries no number, no title, and no title block of its own.
 
 ## 5. How it is drawn
 
 1. **Flat and plain.** A figure is a flat SVG in one ink, with a tint for what is filled and a faint tone for what is not the subject. It has no background and no grid, and takes the ground of the page. Mermaid and isometric views are not used.
-2. **Ink for the subject, faint for the rest.** What a row adds, chooses, or writes is in ink or tint. What it inherits, leaves out, or drops is faint or dashed. A legend of one line under the drawing names the fills, and only when a fill carries meaning.
+2. **Ink for the subject, faint for the rest.** What a row adds, chooses, or writes is in ink or tint. What it inherits, leaves out, or drops is faint or dashed. A legend of one line under the drawing names every fill and every dashed outline that carries meaning, and is left out when none does.
 3. **The same mark for the same thing.** A mailbox is three small boxes, state is one box, a journal is a strip of cells, a caller is a ring, and a node is a dashed frame with its kind in a corner. A new figure starts from these marks and adds as few as it can.
 4. **A row says three things.** Its name, a sentence that says what it is or does, and its why in smaller, fainter letters on one line. A why that runs to a second line is shortened in the table.
 5. **Rows stand in the order they are met.** A ladder is built from the foot, so its lowest step is at the foot. A sequence of decisions or of calls is read from the top, so its first is at the top.

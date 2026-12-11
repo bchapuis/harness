@@ -67,7 +67,7 @@
 <rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
 <rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
 <circle cx="915.0" cy="216.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">Tick</text>
+<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">workflow.Tick</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STARTS A PASS: AFTER EVERY COMMIT, AFTER</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">REHYDRATION, AND WHEN A BACKOFF ELAPSES</text>
 <text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE ENTITY DRIVES ITSELF, AND NO CALLER HAS TO WAKE IT</text>

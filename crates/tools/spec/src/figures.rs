@@ -691,7 +691,7 @@ impl Svg {
         let (mid, top) = (at.0 + w / 2.0, at.1 + (h - block) / 2.0);
         // The baseline is set by hand: not every renderer honours
         // `dominant-baseline`.
-        let name = escape(&name.to_uppercase());
+        let name = escape(name);
         let baseline = top + size / 2.0 + size * 0.36;
         self.text((mid, baseline), size, ink, &name, " text-anchor=\"middle\"");
         for (n, (plug_point, seam)) in seams.iter().enumerate() {
@@ -832,12 +832,12 @@ mod tests {
     fn a_figure_draws_one_crate_for_each_specification() {
         let svg = figure(&tables(), "x-");
         let drawn = [
-            "ENTITY",
-            "HOST",
-            "X-CORE",
+            "entity",
+            "host",
+            "x-core",
             "Plugin, Socket",
             "CLIENT VIEW",
-            "X-NODE",
+            "x-node",
             "MOUNT",
         ];
         assert_eq!(labels(&svg), drawn);
@@ -861,9 +861,9 @@ mod tests {
     fn a_layer_that_depends_on_no_other_stands_in_its_own_column() {
         let svg = figure(&tables(), "x-");
         let (entity, host, core) = (
-            tile(&svg, "ENTITY"),
-            tile(&svg, "HOST"),
-            tile(&svg, "X-CORE"),
+            tile(&svg, "entity"),
+            tile(&svg, "host"),
+            tile(&svg, "x-core"),
         );
         assert!(
             entity.0 + entity.1 < host.0,

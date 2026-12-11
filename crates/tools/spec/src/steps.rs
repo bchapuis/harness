@@ -30,6 +30,8 @@ use crate::ladder::STRIP;
 use crate::ladder::Says;
 use crate::ladder::arrow;
 use crate::ladder::boxed;
+use crate::ladder::gone;
+use crate::ladder::key;
 use crate::ladder::label;
 use crate::ladder::round;
 use crate::ladder::sheet;
@@ -138,7 +140,7 @@ pub const WORKFLOW: Figure = Figure {
     machine: false,
     steps: &[
         (
-            "Tick",
+            "workflow.Tick",
             Does {
                 tones: &[(Kept, Used), (Mailbox, Used)],
                 moves: &[(Kept, Mailbox)],
@@ -254,6 +256,8 @@ const WIDE: f64 = 40.0;
 const TALL: f64 = 18.0;
 const RISE: f64 = 38.0;
 const DIAL: f64 = 8.0;
+/// An alarm stands over the mailbox's first message, as on a build ladder.
+const AHEAD: f64 = 18.0;
 const ROUND: f64 = 34.0;
 
 /// The rows of `table` as `drawn` draws them, the first at the top.
@@ -270,11 +274,14 @@ fn figure(drawn: &Figure, table: &[Call]) -> String {
     let rows = table.iter().map(known);
     // A sheet stands its first row at the foot, so the last step goes first.
     let (says, rows): (Vec<Says>, Vec<Option<&Does>>) = says.zip(rows).rev().unzip();
-    let legend = [
-        (TINT, INK, "USED BY THE STEP".to_string()),
-        (INK, INK, "WRITTEN BY THE STEP".to_string()),
-        (PAPER, MID, "AT REST".to_string()),
+    let mut legend = vec![
+        key(TINT, INK, "USED BY THE STEP"),
+        key(INK, INK, "WRITTEN BY THE STEP"),
+        key(PAPER, MID, "AT REST"),
     ];
+    if drawn.machine {
+        legend.push(gone("STOPPED BY THE STEP"));
+    }
     let top = rows.len().saturating_sub(1);
     sheet(&legend, &says, &|svg, y, i| {
         row(svg, y, drawn, rows[i], i == top);
@@ -285,7 +292,7 @@ fn figure(drawn: &Figure, table: &[Call]) -> String {
 fn place(mark: Mark, machine: bool) -> (f64, f64, f64) {
     match mark {
         Caller => (CALLER, 5.0, 5.0),
-        Alarm => (MAILBOX, DIAL, DIAL),
+        Alarm => (MAILBOX - AHEAD, DIAL, DIAL),
         Mailbox => (MAILBOX, QUEUE, 7.0),
         State => (STATE, BOX, 20.0),
         Kept => (KEPT, STRIP, 9.0),
@@ -461,8 +468,9 @@ mod tests {
         let stopped = |svg: &str| svg.matches("stroke-dasharray=\"3 3\"/>").count();
         let rows = |drawn: &Figure| drawn.steps.len() - 1;
         let machine = figure(&MACHINE, &table(&MACHINE));
-        // The separators between rows are dashed too.
-        assert_eq!(stopped(&machine), rows(&MACHINE) + 1);
+        // The separators between rows are dashed too, and the legend names
+        // what is stopped.
+        assert_eq!(stopped(&machine), rows(&MACHINE) + 2);
         let entity = figure(&ENTITY, &table(&ENTITY));
         assert_eq!(stopped(&entity), rows(&ENTITY));
     }

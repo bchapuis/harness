@@ -26,8 +26,11 @@ use crate::ladder::STRIP;
 use crate::ladder::TOP;
 use crate::ladder::arrow;
 use crate::ladder::boxed;
+use crate::ladder::code;
+use crate::ladder::key;
 use crate::ladder::label;
 use crate::ladder::legend;
+use crate::ladder::plain;
 use crate::ladder::round;
 use crate::ladder::stroke;
 
@@ -70,14 +73,16 @@ pub fn run_loop(tables: &Tables) -> String {
         "<rect x=\"{x}\" y=\"{t}\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"{INK}\" \
          stroke-dasharray=\"3 3\"/>\n"
     ));
-    svg.text((NEAR + 14.0, top + 24.0), 12.0, INK, "NODE", "");
-    let system = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-    svg.text((NEAR + 14.0, top + 39.0), 8.5, INK, "ACTOR SYSTEM", system);
+    // The frame says what it is in its corner, as every node's frame does.
+    let corner = " letter-spacing=\"0.3\" opacity=\"0.65\" text-anchor=\"end\"";
+    svg.text((FAR - 12.0, top + 18.0), 8.5, INK, "NODE", corner);
+    svg.text((FAR - 12.0, top + 31.0), 8.5, INK, "ACTOR SYSTEM", corner);
 
     // The messages, each kind of sender's on its own way to the mailbox.
-    let sent = |sender: &str| -> Vec<&str> {
+    // A message is named as the code names it.
+    let sent = |sender: &str| -> Vec<String> {
         let by = tables.messages.iter().filter(|m| m.sent_by == sender);
-        by.map(|m| m.name.as_str()).collect()
+        by.map(|m| code(&m.name)).collect()
     };
     let (asked, ticked, settled) = (sent(SENDERS[0]), sent(SENDERS[1]), sent(SENDERS[2]));
     if !asked.is_empty() {
@@ -86,9 +91,9 @@ pub fn run_loop(tables: &Tables) -> String {
         outside(&mut svg, (CALLER, y), None);
         for (n, name) in asked.iter().rev().enumerate() {
             let at = (CALLER - 40.0, y - 12.0 - n as f64 * 13.0);
-            label(&mut svg, at, &[name], "start");
+            label(&mut svg, at, &[name.as_str()], "start");
         }
-        label(&mut svg, (CALLER, y + 38.0), &[SENDERS[0]], "middle");
+        label(&mut svg, (CALLER, y + 38.0), &[plain(SENDERS[0])], "middle");
     }
     if !ticked.is_empty() {
         let (over, into) = (y - 50.0, MAILBOX + 18.0);
@@ -102,7 +107,7 @@ pub fn run_loop(tables: &Tables) -> String {
         label(
             &mut svg,
             ((JOURNAL + into) / 2.0, over - 6.0),
-            &ticked,
+            &names(&ticked),
             "middle",
         );
     }
@@ -118,7 +123,7 @@ pub fn run_loop(tables: &Tables) -> String {
         label(
             &mut svg,
             ((WORK + into) / 2.0, over - 6.0),
-            &settled,
+            &names(&settled),
             "middle",
         );
     }
@@ -169,7 +174,8 @@ pub fn run_loop(tables: &Tables) -> String {
         ];
         arrow(&mut svg, &reach, true);
         round(&mut svg, (WORK, height), EFFECT, true);
-        let name = [effect.name.as_str()];
+        let name = code(&effect.name);
+        let name = [name.as_str()];
         label(
             &mut svg,
             (WORK + EFFECT + 8.0, height - 8.0),
@@ -180,12 +186,17 @@ pub fn run_loop(tables: &Tables) -> String {
     }
 
     let entries = [
-        (TINT, INK, "RUN BY THE ACTOR SYSTEM".to_string()),
-        (PAPER, INK, "REACHED BY AN EFFECT".to_string()),
+        key(TINT, INK, "RUN BY THE ACTOR SYSTEM"),
+        key(PAPER, INK, "REACHED BY AN EFFECT"),
     ];
     legend(&mut svg, bottom, &entries);
     svg.0.push_str("</svg>\n");
     svg.0
+}
+
+/// The names of `sent`, to label them.
+fn names(sent: &[String]) -> Vec<&str> {
+    sent.iter().map(String::as_str).collect()
 }
 
 /// A thing outside the node about a point: a caller, small and round, or
@@ -199,7 +210,7 @@ fn outside(svg: &mut Svg, (x, y): (f64, f64), name: Option<&str>) {
         return;
     };
     svg.rect((x - HALF, y - 16.0), (2.0 * HALF, 32.0), PAPER);
-    label(svg, (x, y + 3.0), &[name], "middle");
+    label(svg, (x, y + 3.0), &[plain(name)], "middle");
 }
 
 #[cfg(test)]
@@ -263,17 +274,20 @@ mod tests {
     fn every_message_of_a_known_sender_ends_at_the_mailbox() {
         let svg = run_loop(&tables());
         let labels = labels(&svg);
-        for message in ["A QUESTION", "A TICK", "AN ANSWER"] {
+        // A message is a name of the code, and keeps its case.
+        for message in ["A question", "A tick", "An answer"] {
             assert!(labels.contains(&message), "{message} is not drawn");
         }
-        assert!(!svg.contains("RUMOUR"));
+        assert!(!svg.contains("rumour"));
+        assert!(labels.contains(&"CALLER") && !labels.contains(&"A CALLER"));
     }
 
     #[test]
     fn every_effect_stands_in_the_node_and_reaches_out_of_it() {
         let svg = run_loop(&tables());
         let labels = labels(&svg);
-        for name in ["A CALL", "THE FAR END", "A JOB", "A TOOL"] {
+        // An effect keeps its case, and what it reaches loses its article.
+        for name in ["A call", "FAR END", "A job", "TOOL"] {
             assert!(labels.contains(&name), "{name} is not drawn");
         }
         // One circle an effect, and one for the caller.

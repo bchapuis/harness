@@ -29,11 +29,11 @@ A **workflow** is an entity that drives itself: each activation launches the wor
 - **Activation-scoped resource:** an external resource a consumer holds for one activation (§7).
 - **Subscriber:** the address of a caller awaiting work that outlives its request (§8).
 
-A workflow is there so that work left unfinished resumes: what is left to do is computed from committed state, so an activation that starts after a failure finds it again. One pass of the cycle takes four steps, under the names of §3.1:
+A workflow is there so that work left unfinished resumes: what is left to do is computed from committed state, so an activation that starts after a failure finds it again. One pass of the cycle takes four steps, under the names of §3.1 and §9.1:
 
 | Step | Does | Why |
 |---|---|---|
-| `Tick` | Starts a pass: after every commit, after rehydration, and when a backoff elapses | So the entity drives itself, and no caller has to wake it |
+| `workflow.Tick` | Starts a pass: after every commit, after rehydration, and when a backoff elapses | So the entity drives itself, and no caller has to wake it |
 | `pending` | Computes the desired set: the effects that committed state calls for | So what is left to do is read from what is committed |
 | `perform` | Runs one effect outside the activation, once the records that call for it are committed | So intent is durable before any effect runs |
 | `settle` | Folds the effect's outcome, which returns to the mailbox as a command, into records | So the outcome is a record, and the next tick reads it |

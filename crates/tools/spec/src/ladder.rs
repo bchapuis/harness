@@ -146,6 +146,20 @@ pub(crate) fn shown(name: &str) -> String {
     code.map_or_else(|| name.to_uppercase(), str::to_string)
 }
 
+/// A name of the code, as a page writes it: in backticks, which [`shown`]
+/// reads to keep its case.
+pub(crate) fn code(name: &str) -> String {
+    format!("`{name}`")
+}
+
+/// A name without the article a table's sentence gives it.
+pub(crate) fn plain(name: &str) -> &str {
+    let article = ["a ", "an ", "the "]
+        .into_iter()
+        .find(|article| name.starts_with(article));
+    article.map_or(name, |article| &name[article.len()..])
+}
+
 /// What a row says beside its drawing: its name, a sentence, and a note
 /// under the sentence, which may be empty.
 pub(crate) struct Says {
@@ -157,11 +171,7 @@ pub(crate) struct Says {
 /// A sheet of rows, the lowest at the foot, over the `entries` of its legend.
 /// `draw` draws a row's marks about a height, given the row's place from the
 /// foot.
-pub(crate) fn sheet(
-    entries: &[(&str, &str, String)],
-    rows: &[Says],
-    draw: &dyn Fn(&mut Svg, f64, usize),
-) -> String {
+pub(crate) fn sheet(entries: &[Key], rows: &[Says], draw: &dyn Fn(&mut Svg, f64, usize)) -> String {
     below(0.0, &|_| {}, entries, rows, draw)
 }
 
@@ -170,7 +180,7 @@ pub(crate) fn sheet(
 pub(crate) fn below(
     head: f64,
     over: &dyn Fn(&mut Svg),
-    entries: &[(&str, &str, String)],
+    entries: &[Key],
     rows: &[Says],
     draw: &dyn Fn(&mut Svg, f64, usize),
 ) -> String {
@@ -207,23 +217,57 @@ pub(crate) fn below(
 
 /// The legend of a ladder that calls a row a `kind`: what the row added, and
 /// what a row under it did.
-fn inherited(kind: &str) -> [(&'static str, &'static str, String); 2] {
+fn inherited(kind: &str) -> [Key; 2] {
     [
-        (TINT, INK, format!("ADDED BY THE {kind}")),
-        (PAPER, MID, format!("FROM A {kind} BELOW")),
+        key(TINT, INK, &format!("ADDED BY THE {kind}")),
+        key(PAPER, MID, &format!("FROM A {kind} BELOW")),
     ]
 }
 
-/// The legend under a drawing that ends at `bottom`, in one line. An entry is
-/// a fill, a stroke, and what they mean.
-pub(crate) fn legend(svg: &mut Svg, bottom: f64, entries: &[(&str, &str, String)]) {
+/// One entry of a legend: a fill, a stroke, whether the stroke is dashed,
+/// and what they mean.
+pub(crate) struct Key {
+    ground: &'static str,
+    ink: &'static str,
+    dashed: bool,
+    means: String,
+}
+
+/// An entry of a legend with a whole stroke.
+pub(crate) fn key(ground: &'static str, ink: &'static str, means: &str) -> Key {
+    let (dashed, means) = (false, means.to_string());
+    Key {
+        ground,
+        ink,
+        dashed,
+        means,
+    }
+}
+
+/// The entry of a legend for what is no longer there: faint, and dashed as
+/// it is drawn.
+pub(crate) fn gone(means: &str) -> Key {
+    let dashed = true;
+    Key {
+        dashed,
+        ..key(PAPER, MID, means)
+    }
+}
+
+/// The legend under a drawing that ends at `bottom`, in one line.
+pub(crate) fn legend(svg: &mut Svg, bottom: f64, entries: &[Key]) {
     let (mut kx, ky) = (MARGIN, bottom + LEGEND);
-    for (ground, ink, kind) in entries {
+    for entry in entries {
         let [x, y] = [kx, ky].map(num);
+        let (ground, ink) = (entry.ground, entry.ink);
+        let dash = match entry.dashed {
+            true => " stroke-dasharray=\"3 3\"",
+            false => "",
+        };
         svg.0.push_str(&format!(
-            "<rect x=\"{x}\" y=\"{y}\" width=\"44.0\" height=\"20.0\" fill=\"{ground}\" stroke=\"{ink}\"/>\n"
+            "<rect x=\"{x}\" y=\"{y}\" width=\"44.0\" height=\"20.0\" fill=\"{ground}\" stroke=\"{ink}\"{dash}/>\n"
         ));
-        svg.text((kx + 56.0, ky + 14.0), 10.0, INK, kind, "");
+        svg.text((kx + 56.0, ky + 14.0), 10.0, INK, &entry.means, "");
         kx += 250.0;
     }
 }
@@ -271,7 +315,7 @@ pub fn execution(tables: &Tables) -> String {
         .rungs
         .iter()
         .map(|rung| Says {
-            name: rung.name.clone(),
+            name: code(&rung.name),
             sentence: rung.runs.clone(),
             note: match rung.starts.as_str() {
                 "" => String::new(),

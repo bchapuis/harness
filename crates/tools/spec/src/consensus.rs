@@ -19,6 +19,7 @@ use crate::figures::Tables;
 use crate::ladder::Says;
 use crate::ladder::arrow;
 use crate::ladder::boxed;
+use crate::ladder::key;
 use crate::ladder::sheet;
 use crate::replica_set::NODES;
 
@@ -79,9 +80,9 @@ pub fn consensus(tables: &Tables) -> String {
         .map(|decision| chosen(&decision.name))
         .collect();
     let legend = [
-        (TINT, INK, "CHOSEN BY THE DECISION".to_string()),
-        (PAPER, MID, "LEFT OUT".to_string()),
-        (INK, INK, "THE LEADER".to_string()),
+        key(TINT, INK, "CHOSEN BY THE DECISION"),
+        key(PAPER, MID, "LEFT OUT"),
+        key(INK, INK, "THE LEADER"),
     ];
     // A sheet stands its first row at the foot, so the last decision goes
     // first.

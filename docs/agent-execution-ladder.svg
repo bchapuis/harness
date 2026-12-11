@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="620" viewBox="0 0 1040 620" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
 <path d="M60.0 402.0L980.0 402.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">WORKSPACE</text>
+<text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">Workspace</text>
 <text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IN THE ENTITY'S WORKSPACE,</text>
 <text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THROUGH TYPED FILE TOOLS</text>
 <text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS NOTHING</text>
@@ -16,7 +16,7 @@
 <rect x="874.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="830.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ENTITY'S WORKSPACE</text>
 <path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">COMPUTE</text>
+<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">Compute</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS JAVASCRIPT ON QUICKJS, IN A</text>
 <text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WASM GUEST OVER THE WORKSPACE</text>
 <text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A WASM GUEST, IN THE NODE'S PROCESS</text>
@@ -34,7 +34,7 @@
 <rect x="852.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
 <rect x="874.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
 <path d="M60.0 154.0L980.0 154.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">NETWORK</text>
+<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">Network</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">NOT OFFERED YET</text>
 <path d="M435.0 216.0L546.0 216.0" fill="none" stroke="#b9b6f3"/>
 <path d="M540.0 219.5L546.0 216.0L540.0 212.5" fill="none" stroke="#b9b6f3"/>
@@ -48,7 +48,7 @@
 <rect x="830.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
 <rect x="852.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
 <rect x="874.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">NATIVE</text>
+<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">Native</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS A COMMAND IN A MACHINE THAT</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MOUNTS THE WORKSPACE AS ITS HOME</text>
 <text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A MACHINE, WHEN A CALL FIRST NEEDS IT</text>

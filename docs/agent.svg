@@ -12,7 +12,7 @@
 <path d="M729.0 266.0l6 6l6 -6" fill="none" stroke="#4a43e0"/>
 <rect x="210.0" y="650.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="660.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="385.0" y="690.5" font-size="14" fill="#4a43e0" text-anchor="middle">WAL</text>
+<text x="385.0" y="690.5" font-size="14" fill="#4a43e0" text-anchor="middle">wal</text>
 <circle cx="373.0" cy="707.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="390.5" y="710.4" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Wal</text>
 <line x1="202.0" y1="666.0" x2="170.0" y2="666.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
@@ -21,13 +21,13 @@
 <text x="162.0" y="687.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">WAL-SPEC</text>
 <rect x="210.0" y="528.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="538.0" width="160.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="300.0" y="562.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR</text>
+<text x="300.0" y="562.0" font-size="14" fill="#4a43e0" text-anchor="middle">actor</text>
 <circle cx="228.0" cy="578.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="305.5" y="581.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Actor, Handler, Message</text>
 <circle cx="273.0" cy="591.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="305.5" y="594.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ActorRef</text>
 <rect x="390.0" y="538.0" width="160.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="470.0" y="562.0" font-size="14" fill="#4a43e0" text-anchor="middle">ACTOR-CLUSTER</text>
+<text x="470.0" y="562.0" font-size="14" fill="#4a43e0" text-anchor="middle">actor-cluster</text>
 <circle cx="440.0" cy="578.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="475.5" y="581.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Transport</text>
 <circle cx="437.0" cy="591.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
@@ -39,7 +39,7 @@
 <text x="162.0" y="578.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">CLUSTER-SPEC</text>
 <rect x="210.0" y="406.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="416.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="385.0" y="440.0" font-size="14" fill="#4a43e0" text-anchor="middle">ENTITY</text>
+<text x="385.0" y="440.0" font-size="14" fill="#4a43e0" text-anchor="middle">entity</text>
 <circle cx="319.0" cy="456.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="390.5" y="459.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Entity, EntityHandler</text>
 <circle cx="355.0" cy="469.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
@@ -50,7 +50,7 @@
 <text x="162.0" y="443.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">ENTITY-SPEC</text>
 <rect x="210.0" y="284.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="294.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="385.0" y="318.0" font-size="14" fill="#4a43e0" text-anchor="middle">WORKFLOW</text>
+<text x="385.0" y="318.0" font-size="14" fill="#4a43e0" text-anchor="middle">workflow</text>
 <circle cx="358.0" cy="334.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="390.5" y="337.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Workflow</text>
 <circle cx="340.0" cy="347.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
@@ -61,7 +61,7 @@
 <text x="162.0" y="321.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">WORKFLOW-SPEC</text>
 <rect x="640.0" y="284.0" width="190.0" height="214.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="650.0" y="294.0" width="170.0" height="194.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="735.0" y="379.0" font-size="14" fill="#4a43e0" text-anchor="middle">MACHINE-HOST</text>
+<text x="735.0" y="379.0" font-size="14" fill="#4a43e0" text-anchor="middle">machine-host</text>
 <circle cx="660.0" cy="395.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="740.5" y="398.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MachineHost, LiveMachine</text>
 <circle cx="684.0" cy="408.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
@@ -72,13 +72,13 @@
 <text x="878.0" y="321.0" font-size="8.5" fill="#4a43e0" text-anchor="start" opacity="0.65">MACHINE-HOST-SPEC</text>
 <rect x="210.0" y="162.0" width="620.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="172.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="385.0" y="196.0" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT</text>
+<text x="385.0" y="196.0" font-size="14" fill="#4a43e0" text-anchor="middle">agent</text>
 <circle cx="367.0" cy="212.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="390.5" y="215.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Model</text>
 <circle cx="319.0" cy="225.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="390.5" y="228.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AgentSystem, AgentRef</text>
 <rect x="650.0" y="172.0" width="170.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="735.0" y="202.5" font-size="14" fill="#4a43e0" text-anchor="middle">AGENT-SANDBOX</text>
+<text x="735.0" y="202.5" font-size="14" fill="#4a43e0" text-anchor="middle">agent-sandbox</text>
 <circle cx="660.0" cy="219.0" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="740.5" y="222.4" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">SandboxProvider, Sandbox</text>
 <line x1="202.0" y1="178.0" x2="170.0" y2="178.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
@@ -88,7 +88,7 @@
 <text x="162.0" y="212.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">SANDBOX-SPEC</text>
 <rect x="210.0" y="40.0" width="620.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="50.0" width="600.0" height="72.0" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="520.0" y="74.0" font-size="14" fill="#fbfbfb" text-anchor="middle">AGENT-GATEWAY</text>
+<text x="520.0" y="74.0" font-size="14" fill="#fbfbfb" text-anchor="middle">agent-gateway</text>
 <circle cx="469.0" cy="90.5" r="2.5" fill="#fbfbfb" stroke="#fbfbfb"/>
 <text x="525.5" y="93.9" font-size="9.5" fill="#fbfbfb" text-anchor="middle" letter-spacing="0.3">HTTP/SSE SURFACE</text>
 <circle cx="478.0" cy="103.5" r="2.5" fill="#4a43e0" stroke="#fbfbfb"/>

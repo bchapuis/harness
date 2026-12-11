@@ -35,14 +35,14 @@
 <path d="M569.0 219.5L575.0 216.0L569.0 212.5" fill="none" stroke="#b9b6f3"/>
 <path d="M655.0 216.0L695.0 216.0" fill="none" stroke="#b9b6f3"/>
 <path d="M689.0 219.5L695.0 216.0L689.0 212.5" fill="none" stroke="#b9b6f3"/>
-<path d="M505.0 189.0L505.0 205.0" fill="none" stroke="#4a43e0"/>
-<path d="M501.5 199.0L505.0 205.0L508.5 199.0" fill="none" stroke="#4a43e0"/>
+<path d="M487.0 189.0L487.0 205.0" fill="none" stroke="#4a43e0"/>
+<path d="M483.5 199.0L487.0 205.0L490.5 199.0" fill="none" stroke="#4a43e0"/>
 <path d="M871.0 216.0L835.0 216.0" fill="none" stroke="#4a43e0"/>
 <path d="M841.0 212.5L835.0 216.0L841.0 219.5" fill="none" stroke="#4a43e0"/>
 <circle cx="400.0" cy="216.0" r="5.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<circle cx="505.0" cy="178.0" r="8.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<path d="M505.0 173.5L505.0 178.0L508.5 178.0" fill="none" stroke="#4a43e0"/>
-<text x="491.0" y="181.0" font-size="8.5" fill="#4a43e0" text-anchor="end" letter-spacing="0.3">ALARM</text>
+<circle cx="487.0" cy="178.0" r="8.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<path d="M487.0 173.5L487.0 178.0L490.5 178.0" fill="none" stroke="#4a43e0"/>
+<text x="473.0" y="181.0" font-size="8.5" fill="#4a43e0" text-anchor="end" letter-spacing="0.3">ALARM</text>
 <rect x="480.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="498.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="516.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -89,4 +89,6 @@
 <text x="366.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">WRITTEN BY THE STEP</text>
 <rect x="560.0" y="436.0" width="44.0" height="20.0" fill="#fbfbfb" stroke="#b9b6f3"/>
 <text x="616.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">AT REST</text>
+<rect x="810.0" y="436.0" width="44.0" height="20.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="866.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">STOPPED BY THE STEP</text>
 </svg>

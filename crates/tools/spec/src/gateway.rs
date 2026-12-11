@@ -30,6 +30,7 @@ use crate::ladder::STRIP;
 use crate::ladder::TOP;
 use crate::ladder::arrow;
 use crate::ladder::label;
+use crate::ladder::plain;
 use crate::replica_set;
 use crate::replica_set::HALF;
 use crate::replica_set::NODES;
@@ -87,7 +88,12 @@ pub fn gateway(tables: &Tables) -> String {
     for (tier, x) in tables.tiers.iter().zip(columns) {
         let name = escape(&tier.name.to_uppercase());
         svg.text((x, TOP + 12.0), 12.0, INK, &name, "");
-        let runs = escape(&tier.runs.replace('`', "").to_uppercase());
+        // What runs by a name of the code keeps the name's case.
+        let runs = match tier.runs.contains('`') {
+            true => tier.runs.replace('`', ""),
+            false => tier.runs.to_uppercase(),
+        };
+        let runs = escape(&runs);
         svg.text((x, TOP + 30.0), 9.5, INK, &runs, " letter-spacing=\"0.3\"");
         let count = escape(&tier.count.to_uppercase());
         let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
@@ -117,7 +123,12 @@ pub fn gateway(tables: &Tables) -> String {
         let reach = [(replica_set::FAR + SHIFT + 4.0, y), (PAST - 4.0, y)];
         arrow(&mut svg, &reach, true);
         svg.rect((PAST, y - 16.0), (WIDE, 32.0), PAPER);
-        label(&mut svg, (PAST + WIDE / 2.0, y + 3.0), &[BEYOND], "middle");
+        label(
+            &mut svg,
+            (PAST + WIDE / 2.0, y + 3.0),
+            &[plain(BEYOND)],
+            "middle",
+        );
     }
 
     // The hops: each joins two neighbours of the line.
@@ -128,7 +139,7 @@ pub fn gateway(tables: &Tables) -> String {
         let (Some(from), Some(to)) = ends else {
             continue;
         };
-        let (carries, low) = ([hop.carries.as_str()], y + UNDER);
+        let (carries, low) = ([plain(&hop.carries)], y + UNDER);
         let (before, after) = ((front + NEAR) / 2.0, (FAR + cluster) / 2.0);
         match (from, to) {
             (0, 1) => {
@@ -224,7 +235,8 @@ mod tests {
         let bare = gateway(&tables(Vec::new()));
         let svg = gateway(&tables(there_and_back()));
         assert_eq!(arrows(&svg), arrows(&bare) + 4);
-        for carried in ["A QUESTION", "AN ORDER", "THE NEWS", "AN ANSWER"] {
+        // What a hop carries is drawn without its article.
+        for carried in ["QUESTION", "ORDER", "NEWS", "ANSWER"] {
             assert!(
                 svg.contains(&format!(">{carried}<")),
                 "{carried} is not drawn"
@@ -252,19 +264,20 @@ mod tests {
     #[test]
     fn a_tier_stands_over_its_column_and_the_last_over_what_is_past_the_cluster() {
         let svg = gateway(&tables(there_and_back()));
-        for name in ["NEAR", "EDGE", "CORE", "FAR"] {
-            assert!(svg.contains(&format!(">{name}<")), "{name} is not drawn");
+        for name in ["Near", "Edge", "Core", "Far"] {
+            let tier = name.to_uppercase();
+            assert!(svg.contains(&format!(">{tier}<")), "{name} is not drawn");
             assert!(
-                svg.contains(&format!(">{name}-BIN<")),
-                "{name} names no binary"
+                svg.contains(&format!(">{name}-bin<")),
+                "{name} names no binary in its own case"
             );
         }
-        assert!(svg.contains(">THE MODEL<"));
+        assert!(svg.contains(">MODEL<"));
         // Short of the last tier, nothing stands past the cluster.
         let mut short = tables(there_and_back());
         short.tiers.pop();
         let svg = gateway(&short);
-        assert!(!svg.contains(">THE MODEL<") && !svg.contains(">FAR<"));
+        assert!(!svg.contains(">MODEL<") && !svg.contains(">FAR<"));
     }
 
     #[test]
