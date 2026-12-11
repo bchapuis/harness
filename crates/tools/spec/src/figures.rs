@@ -53,13 +53,17 @@ use crate::run_loop::run_loop;
 use crate::steps;
 use crate::wal::wal;
 
+/// Where every figure is written, relative to the workspace root. A figure
+/// of one product is named `<product>-<what it draws>.svg`, a layer's own
+/// figure by its spec, as `wal.svg` is by `wal-spec.md`, and a figure of the
+/// cluster by what it draws.
+pub const DIRECTORY: &str = "docs/figures";
+
 /// The products, each with the prefix its crates' names share: an input the
-/// page does not hold. A product's build ladder is
-/// `docs/<name>-build-ladder.svg` and the figure of its crates
-/// `docs/<name>.svg`, in lowercase. The replica set, `docs/replica-set.svg`,
-/// its failover, `docs/failover.svg`, the decisions of consensus,
-/// `docs/consensus.svg`, and a request's way through a gateway,
-/// `docs/gateway.svg`, are no product's: both stand on them.
+/// page does not hold. A product's build ladder is `<name>-build-ladder.svg`
+/// and the figure of its crates `<name>-crates.svg`, in lowercase. The
+/// replica set, its failover, the decisions of consensus, and a request's
+/// way through a gateway are no product's: both stand on them.
 pub const PRODUCTS: &[(&str, &str)] = &[("Agent", "agent-"), ("Machine", "machine-")];
 
 /// The joints: a seam of the seams table, by the last word of its name, and
@@ -69,8 +73,8 @@ pub const PRODUCTS: &[(&str, &str)] = &[("Agent", "agent-"), ("Machine", "machin
 pub const JOINTS: &[(&str, &str)] = &[("mount", "entity")];
 
 /// The product whose tool calls climb the execution ladder and whose loop is
-/// drawn: the figures are `docs/<name>-execution-ladder.svg` and
-/// `docs/<name>-loop.svg`.
+/// drawn: the figures are `<name>-execution-ladder.svg` and
+/// `<name>-loop.svg`.
 pub const EXECUTION: &str = "Agent";
 
 /// The specs that hold the tables of their own figure.
@@ -157,40 +161,36 @@ impl Tables {
 /// Every figure, as its path relative to the workspace root and the SVG the
 /// tables give.
 pub fn figures(tables: &Tables) -> Vec<(String, String)> {
-    let ladders = PRODUCTS.iter().map(|(name, _)| {
-        let path = format!("docs/{}-build-ladder.svg", name.to_lowercase());
-        (path, ladder(tables, name))
-    });
-    let crates = PRODUCTS.iter().map(|(name, prefix)| {
-        let path = format!("docs/{}.svg", name.to_lowercase());
-        (path, figure(tables, prefix))
-    });
-    let path = format!("docs/{}-execution-ladder.svg", EXECUTION.to_lowercase());
-    let climbed = (path, execution(tables));
-    let path = format!("docs/{}-loop.svg", EXECUTION.to_lowercase());
-    let looped = (path, run_loop(tables));
-    let held = ("docs/replica-set.svg".to_string(), replica_set(tables));
-    let failed = ("docs/failover.svg".to_string(), failover(tables));
-    let agreed = ("docs/consensus.svg".to_string(), consensus(tables));
-    let crossed = ("docs/gateway.svg".to_string(), gateway(tables));
-    let logged = ("docs/wal.svg".to_string(), wal(tables));
-    let sent = ("docs/actor.svg".to_string(), actor(tables));
-    let named = ("docs/entity.svg".to_string(), steps::entity(tables));
-    let driven = ("docs/workflow.svg".to_string(), steps::workflow(tables));
-    let kept = (
-        "docs/persistent-machine.svg".to_string(),
-        steps::machine(tables),
-    );
+    let of = |product: &str, draws: &str| format!("{}-{draws}", product.to_lowercase());
+    let ladders = PRODUCTS
+        .iter()
+        .map(|(name, _)| (of(name, "build-ladder"), ladder(tables, name)));
+    let crates = PRODUCTS
+        .iter()
+        .map(|(name, prefix)| (of(name, "crates"), figure(tables, prefix)));
     let rest = [
-        climbed, looped, held, failed, agreed, crossed, logged, sent, named, driven, kept,
+        (of(EXECUTION, "execution-ladder"), execution(tables)),
+        (of(EXECUTION, "loop"), run_loop(tables)),
+        ("replica-set".to_string(), replica_set(tables)),
+        ("failover".to_string(), failover(tables)),
+        ("consensus".to_string(), consensus(tables)),
+        ("gateway".to_string(), gateway(tables)),
+        ("wal".to_string(), wal(tables)),
+        ("actor".to_string(), actor(tables)),
+        ("entity".to_string(), steps::entity(tables)),
+        ("workflow".to_string(), steps::workflow(tables)),
+        ("machine".to_string(), steps::machine(tables)),
     ];
-    ladders.chain(crates).chain(rest).collect()
+    let all = ladders.chain(crates).chain(rest);
+    all.map(|(name, svg)| (format!("{DIRECTORY}/{name}.svg"), svg))
+        .collect()
 }
 
 pub(crate) const INK: &str = "#4a43e0";
 pub(crate) const MID: &str = "#b9b6f3";
 pub(crate) const TINT: &str = "#e7e6fb";
-pub(crate) const PAPER: &str = "#fbfbfb";
+/// The ground of every figure, and the fill of what is not the subject.
+pub(crate) const PAPER: &str = "#ffffff";
 const FONT: &str = "'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace";
 /// Where the bands start: the labels of the first column sit before it.
 const LEFT: f64 = 210.0;
@@ -619,7 +619,8 @@ fn reach<'a>(
 pub(crate) struct Svg(pub(crate) String);
 
 impl Svg {
-    /// A sheet `height` tall, with no ground of its own: it takes the page's.
+    /// A sheet `height` tall, on a white ground of its own, so a figure reads
+    /// the same on a light page and on a dark one.
     pub(crate) fn sheet(height: f64) -> Svg {
         let mut svg = Svg(String::new());
         svg.0.push_str(&format!(
@@ -628,7 +629,8 @@ impl Svg {
              stroke-linejoin=\"round\" letter-spacing=\"0.6\">\
              <defs><pattern id=\"hatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" \
              patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{PAPER}\"/>\
-             <line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"{MID}\"/></pattern></defs>\n"
+             <line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"{MID}\"/></pattern></defs>\n\
+             <rect width=\"{WIDTH}\" height=\"{height}\" fill=\"{PAPER}\" stroke=\"none\"/>\n"
         ));
         svg
     }

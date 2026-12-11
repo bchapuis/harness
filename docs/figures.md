@@ -45,7 +45,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 ## 5. How it is drawn
 
-1. **Flat and plain.** A figure is a flat SVG in one ink, with a tint for what is filled and a faint tone for what is not the subject. It has no background and no grid, and takes the ground of the page. Mermaid and isometric views are not used.
+1. **Flat and plain.** A figure is a flat SVG in one ink, with a tint for what is filled and a faint tone for what is not the subject. It stands on a white ground of its own, so it reads the same on a light page and on a dark one, and has no grid. Mermaid and isometric views are not used.
 2. **Ink for the subject, faint for the rest.** What a row adds, chooses, or writes is in ink or tint. What it inherits, leaves out, or drops is faint or dashed. A legend of one line under the drawing names every fill and every dashed outline that carries meaning, and is left out when none does.
 3. **The same mark for the same thing.** A mailbox is three small boxes, state is one box, a journal is a strip of cells, a caller is a ring, and a node is a dashed frame with its kind in a corner. A new figure starts from these marks and adds as few as it can.
 4. **A row says three things.** Its name, a sentence that says what it is or does, and its why in smaller, fainter letters on one line. A why that runs to a second line is shortened in the table.
@@ -64,12 +64,18 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 ## 7. The figures
 
+Every figure is a file of `docs/figures/`, and its name says whose it is:
+
+1. **A layer's own figure has its spec's name.** `wal.svg` belongs to [wal](wal-spec.md), and `machine.svg` to [machine](machine-spec.md).
+2. **A figure of one product starts with the product.** What follows says what it draws: `agent-crates.svg`, `agent-build-ladder.svg`, `agent-loop.svg`.
+3. **A figure of the cluster is named by what it draws.** `replica-set.svg`, `failover.svg`, `consensus.svg`, and `gateway.svg` belong to no product and no single layer.
+
 Each figure, the question it answers, and the table it is drawn from:
 
 | Figure | Answers | Drawn from |
 |---|---|---|
 | `agent-build-ladder.svg`, `machine-build-ladder.svg` | What is each layer, what does it add, and why | the step table, [architecture](architecture.md) §1.1 |
-| `agent.svg`, `machine.svg` | Which crates make a product, and which seams join them | the layer, dependency, and seam tables, [architecture](architecture.md) §1.2, §2, §3 |
+| `agent-crates.svg`, `machine-crates.svg` | Which crates make a product, and which seams join them | the layer, dependency, and seam tables, [architecture](architecture.md) §1.2, §2, §3 |
 | `agent-execution-ladder.svg` | What does a tool call start, tier by tier | the rung table, [architecture](architecture.md) §1.1 |
 | `agent-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [architecture](architecture.md) §1.1 |
 | `replica-set.svg`, `failover.svg` | Where does an entity live, and what happens when its leader fails | the role and failover tables, [architecture](architecture.md) §1.1 |
@@ -79,4 +85,4 @@ Each figure, the question it answers, and the table it is drawn from:
 | `actor.svg` | What does a message meet on its way to an actor and back | the part table, [actor](actor-spec.md) §2 |
 | `entity.svg` | What happens to a command, and when does its caller hear back | the step table, [entity](entity-spec.md) §2 |
 | `workflow.svg` | How does an entity drive itself through one pass of its cycle | the step table, [workflow](workflow-spec.md) §2 |
-| `persistent-machine.svg` | What of a machine is kept, and when is it captured | the step table, [machine](machine-spec.md) §2 |
+| `machine.svg` | What of a machine is kept, and when is it captured | the step table, [machine](machine-spec.md) §2 |

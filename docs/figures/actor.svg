@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="458" viewBox="0 0 1040 458" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="458" viewBox="0 0 1040 458" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ffffff"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<rect width="1040" height="458" fill="#ffffff" stroke="none"/>
 <rect x="60.0" y="30.0" width="280.0" height="180.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <text x="328.0" y="48.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">NODE</text>
 <rect x="520.0" y="30.0" width="460.0" height="180.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
@@ -13,8 +14,8 @@
 <path d="M830.0 150.0L830.0 182.0L200.0 182.0L200.0 135.0" fill="none" stroke="#4a43e0"/>
 <path d="M203.5 141.0L200.0 135.0L196.5 141.0" fill="none" stroke="#4a43e0"/>
 <text x="430.0" y="196.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Reply</text>
-<circle cx="200.0" cy="126.0" r="5.0" fill="#fbfbfb" stroke="#4a43e0"/>
-<circle cx="640.0" cy="64.0" r="5.0" fill="#fbfbfb" stroke="#4a43e0"/>
+<circle cx="200.0" cy="126.0" r="5.0" fill="#ffffff" stroke="#4a43e0"/>
+<circle cx="640.0" cy="64.0" r="5.0" fill="#ffffff" stroke="#4a43e0"/>
 <text x="200.0" y="112.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ActorRef</text>
 <text x="654.0" y="67.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ActorRef</text>
 <rect x="615.0" y="119.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>

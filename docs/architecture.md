@@ -35,15 +35,15 @@ A step's why is what the steps under it could not give. The last column names th
 
 Figures 1 and 2 draw each ladder from this table, the lowest step at the foot. A step's row says what the step is and why it is there, draws what the step adds in ink, and repeats, faint, what the steps under it added. The marks stand in lanes, and two marks in one lane are one thing seen from two steps: the journal is kept in logs, the transcript is the journal read as a conversation, the home is what a machine's entity keeps, and the model and the sandbox are the agent's effects. The alarm is a deadline an entity sets for itself: when it is due it reaches the mailbox as a caller's message does, with no caller. An arrow is a hand-over: a message reaches the state, the state appends to the journal, an effect starts only from what the journal holds, and its outcome comes back as a message.
 
-![Figure 1, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentences that say what the step is and why it is there, and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox, and the caller.](agent-build-ladder.svg)
+![Figure 1, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentences that say what the step is and why it is there, and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox, and the caller.](figures/agent-build-ladder.svg)
 
-![Figure 2, the Machine build ladder: five rows from the write-ahead log at the foot to the gateway: the log, the mailbox and the state, the journal, the home joined to a machine by the mount with an alarm over the mailbox, and the caller.](machine-build-ladder.svg)
+![Figure 2, the Machine build ladder: five rows from the write-ahead log at the foot to the gateway: the log, the mailbox and the state, the journal, the home joined to a machine by the mount with an alarm over the mailbox, and the caller.](figures/machine-build-ladder.svg)
 
 Figures 3 and 4 draw each product from the tables of this page. A band is a layer, and holds one crate for each specification: the first crate of the specification's row that depends on another crate of the workspace. The layers built on the write-ahead log stand in one column, and the machine host, which is built on none of them, stands in a second. A band spans the columns of the layers it depends on, and a crate stands over the columns its own dependencies reach. Under a crate's name stand two seams of its specification, the first plug point and the first boundary that §3 lists for it: a hollow dot marks the plug point, which the crate asks someone to supply, and a full dot the boundary, which it offers. The mount is the one line between the columns: it joins the entity to the machine host, and no dependency does. The spec gate holds each figure to the tables ([README](README.md), Testing).
 
-![Figure 3, the Agent product: the layers from the write-ahead log to the workflow in one column, the machine host in a second, the mount joining the entity to the machine host, and above them the agent layer, whose sandbox stands over the machine host, and the gateway, each crate with the first plug point and the first boundary of its specification.](agent.svg)
+![Figure 3, the Agent product: the layers from the write-ahead log to the workflow in one column, the machine host in a second, the mount joining the entity to the machine host, and above them the agent layer, whose sandbox stands over the machine host, and the gateway, each crate with the first plug point and the first boundary of its specification.](figures/agent-crates.svg)
 
-![Figure 4, the Machine product: the layers from the write-ahead log to the entity in one column, the machine host in a second, the mount joining the two, and above them the machine and the gateway, each over both columns, each crate with the first plug point and the first boundary of its specification.](machine.svg)
+![Figure 4, the Machine product: the layers from the write-ahead log to the entity in one column, the machine host in a second, the mount joining the two, and above them the machine and the gateway, each over both columns, each crate with the first plug point and the first boundary of its specification.](figures/machine-crates.svg)
 
 The **execution ladder** says what one tool call of an agent needs to run. An agent climbs only as far as a call requires, and a machine is its last rung. The rungs are the sandbox's four tiers ([sandbox](sandbox-spec.md) §4.1):
 
@@ -56,7 +56,7 @@ The **execution ladder** says what one tool call of an agent needs to run. An ag
 
 Figure 5 draws the ladder from this table, the lowest rung at the foot, as Figures 1 and 2 draw theirs. At the first rung a call reaches the workspace and nothing is started: an agent reads and writes its files with no guest and no machine. A script needs only a wasm guest, which runs in the node's process. A machine starts when a call first needs a command, and the mount puts the workspace in it.
 
-![Figure 5, the Agent execution ladder: four rows from the workspace rung at the foot to the native rung, each with the sentence that says how a call runs there and what the rung starts. At the foot a call reaches the workspace itself; at the compute rung it reaches a wasm guest, which reaches the workspace; the network rung adds nothing yet; at the native rung it reaches a machine that the mount joins to the workspace.](agent-execution-ladder.svg)
+![Figure 5, the Agent execution ladder: four rows from the workspace rung at the foot to the native rung, each with the sentence that says how a call runs there and what the rung starts. At the foot a call reaches the workspace itself; at the compute rung it reaches a wasm guest, which reaches the workspace; the network rung adds nothing yet; at the native rung it reaches a machine that the mount joins to the workspace.](figures/agent-execution-ladder.svg)
 
 The Machine product is the same box put to another use: a machine with an entity's workspace as its home, which a person reaches over SSH. The machine host is what runs a machine, for either product. It depends on no actor or entity crate, so it is a rung of the execution ladder and not a step of the build ladder; it still has a layer of its own in §1.2, after the substrate's, because both products build on its crates.
 
@@ -81,7 +81,7 @@ The agent decides a message against its state and journals what it decided. A co
 
 An effect runs on the actor system, outside the activation, so a slow model call or a long command holds up no mailbox. Its outcome comes back as a message, and the loop goes round again. `Fail` is the one effect that reaches nothing: it answers a call the agent refused. Figure 6 draws the loop from the two tables. It draws the sandbox apart from the node, though the first two rungs of Figure 5 run in the node's process, and a child agent apart, though a child is an agent like this one on whichever node hosts it.
 
-![Figure 6, the Agent loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox. The journal sends a tick back to the mailbox and launches four effects inside the frame, which reach the model, the sandbox, and a child agent outside it. An effect's outcome comes back to the mailbox as a message.](agent-loop.svg)
+![Figure 6, the Agent loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox. The journal sends a tick back to the mailbox and launches four effects inside the frame, which reach the model, the sandbox, and a child agent outside it. An effect's outcome comes back to the mailbox as a message.](figures/agent-loop.svg)
 
 None of this is tied to one node. An entity type's names are spread over shards, and a replica set of nodes holds each shard, three by default. Within the set a node has one of two roles:
 
@@ -94,7 +94,7 @@ A shard has one leader at a time, which the set elects, and an entity's activati
 
 Figure 7 draws one entity across a set of three from this table. It draws no shard that moves, which is a sequence over time ([storage](entity-storage-spec.md) §6).
 
-![Figure 7, a replica set: three nodes, each in its own frame. The leader, in the middle, holds a mailbox, the state, and the journal, and a caller reaches its mailbox. A replica above and a replica below each hold a journal, and the leader's journal reaches both.](replica-set.svg)
+![Figure 7, a replica set: three nodes, each in its own frame. The leader, in the middle, holds a mailbox, the state, and the journal, and a caller reaches its mailbox. A replica above and a replica below each hold a journal, and the leader's journal reaches both.](figures/replica-set.svg)
 
 When the leader dies or is cut off, the set elects a replica in its place. From the top of Figure 7:
 
@@ -108,7 +108,7 @@ The recovered journal holds every record an earlier term reported committed, so 
 
 A set that loses a replica keeps its majority and goes on as it was. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([storage](entity-storage-spec.md) §10). Figure 8 draws the set of Figure 7 after its leader failed.
 
-![Figure 8, a failover: the three nodes of Figure 7. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](failover.svg)
+![Figure 8, a failover: the three nodes of Figure 7. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](figures/failover.svg)
 
 Every node has to agree on who leads a shard, and that agreement is kept off the path of a write. Four decisions stand on one another, and consensus makes three of them:
 
@@ -123,7 +123,7 @@ Each decision is the input of the next: the replica set is chosen among the memb
 
 Figure 9 draws the four decisions over a cluster of five nodes, the first at the top.
 
-![Figure 9, the decisions of consensus: four rows over the same five nodes. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](consensus.svg)
+![Figure 9, the decisions of consensus: four rows over the same five nodes. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](figures/consensus.svg)
 
 A gateway sees none of this. It is a member of the cluster with no vote and no entity ([agent-gateway](agent-gateway-spec.md) §4): it holds an agent's name and nothing of the agent, so any gateway serves any agent and a deployment runs as many as its front ends need. The Agent product runs in three tiers, with the model's provider past them:
 
@@ -145,7 +145,7 @@ A client is any HTTP client, and never joins the cluster. A node also runs the t
 
 The name alone places the agent: it lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). A failover changes which node the two middle hops reach and nothing a front end sees but a pause ([agent-gateway](agent-gateway-spec.md) §6, [entity](entity-spec.md) §7.2). Figure 10 draws the hops over the replica set of Figure 7, each tier over what runs in it.
 
-![Figure 10, a request's way through a gateway: a front end, a gateway, the three nodes of Figure 7, and the model in a line, under the names of the client, edge, cluster, and provider tiers with what runs in each and how many. An HTTP request goes from the front end to the gateway, and a command from the gateway to the mailbox of the leader. Committed records come back from the leader's journal to the gateway, and events over SSE from the gateway to the front end. The leader's journal reaches the two replicas, and the leader reaches the model.](gateway.svg)
+![Figure 10, a request's way through a gateway: a front end, a gateway, the three nodes of Figure 7, and the model in a line, under the names of the client, edge, cluster, and provider tiers with what runs in each and how many. An HTTP request goes from the front end to the gateway, and a command from the gateway to the mailbox of the leader. Committed records come back from the leader's journal to the gateway, and events over SSE from the gateway to the front end. The leader's journal reaches the two replicas, and the leader reaches the model.](figures/gateway.svg)
 
 ### 1.2 Layers
 

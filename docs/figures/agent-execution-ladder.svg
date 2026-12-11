@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="620" viewBox="0 0 1040 620" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="620" viewBox="0 0 1040 620" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ffffff"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<rect width="1040" height="620" fill="#ffffff" stroke="none"/>
 <path d="M60.0 402.0L980.0 402.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
 <text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">Workspace</text>
 <text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IN THE ENTITY'S WORKSPACE,</text>
@@ -6,7 +7,7 @@
 <text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS NOTHING</text>
 <path d="M435.0 464.0L760.0 464.0" fill="none" stroke="#4a43e0"/>
 <path d="M754.0 467.5L760.0 464.0L754.0 460.5" fill="none" stroke="#4a43e0"/>
-<circle cx="420.0" cy="464.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="420.0" cy="464.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
 <text x="420.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">CALL</text>
 <rect x="764.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="786.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -24,15 +25,15 @@
 <path d="M540.0 343.5L546.0 340.0L540.0 336.5" fill="none" stroke="#4a43e0"/>
 <path d="M674.0 340.0L760.0 340.0" fill="none" stroke="#4a43e0"/>
 <path d="M754.0 343.5L760.0 340.0L754.0 336.5" fill="none" stroke="#4a43e0"/>
-<circle cx="420.0" cy="340.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="420.0" cy="340.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="550.0" y="318.0" width="120.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="610.0" y="378.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WASM GUEST</text>
-<rect x="764.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="786.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="808.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="830.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="852.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="874.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="764.0" y="331.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="786.0" y="331.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="808.0" y="331.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="830.0" y="331.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="852.0" y="331.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="874.0" y="331.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
 <path d="M60.0 154.0L980.0 154.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
 <text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">Network</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">NOT OFFERED YET</text>
@@ -40,14 +41,14 @@
 <path d="M540.0 219.5L546.0 216.0L540.0 212.5" fill="none" stroke="#b9b6f3"/>
 <path d="M674.0 216.0L760.0 216.0" fill="none" stroke="#b9b6f3"/>
 <path d="M754.0 219.5L760.0 216.0L754.0 212.5" fill="none" stroke="#b9b6f3"/>
-<circle cx="420.0" cy="216.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="550.0" y="194.0" width="120.0" height="44.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="764.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="786.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="808.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="830.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="852.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="874.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="420.0" cy="216.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="550.0" y="194.0" width="120.0" height="44.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="764.0" y="207.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="786.0" y="207.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="808.0" y="207.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="830.0" y="207.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="852.0" y="207.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="874.0" y="207.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">Native</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS A COMMAND IN A MACHINE THAT</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MOUNTS THE WORKSPACE AS ITS HOME</text>
@@ -58,17 +59,17 @@
 <circle cx="670.0" cy="92.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <circle cx="764.0" cy="92.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="717.0" y="83.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MOUNT</text>
-<circle cx="420.0" cy="92.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="420.0" cy="92.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="550.0" y="70.0" width="120.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="610.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MACHINE</text>
-<rect x="764.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="786.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="808.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="830.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="852.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
-<rect x="874.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="764.0" y="83.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="786.0" y="83.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="808.0" y="83.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="830.0" y="83.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="852.0" y="83.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="874.0" y="83.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="60.0" y="560.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="116.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">ADDED BY THE RUNG</text>
-<rect x="310.0" y="560.0" width="44.0" height="20.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="310.0" y="560.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
 <text x="366.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">FROM A RUNG BELOW</text>
 </svg>

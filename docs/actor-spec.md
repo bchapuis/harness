@@ -54,7 +54,7 @@ An actor is there so that no two things share state: a message is the only way t
 
 §5 states the rules of the mailbox and of the actor, and §6 those of the envelope and of the reply. Figure 1 draws the five parts over two nodes, then repeats the table under the drawing. A sender on each node holds an `ActorRef` to the same actor: the one on the actor's node reaches the mailbox directly, and the other crosses to it in an `Envelope` and gets the `Reply` back.
 
-![Figure 1, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](actor.svg)
+![Figure 1, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](figures/actor.svg)
 
 ## 3. Seams
 

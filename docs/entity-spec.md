@@ -58,7 +58,7 @@ An entity is there so that state outlives the node that holds it: every change i
 
 Figure 1 draws the four steps on one entity. A decision that persists no event skips the two middle steps, and an alarm or a watched actor's termination starts a decision that has no caller and no reply (§4).
 
-![Figure 1, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](entity.svg)
+![Figure 1, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](figures/entity.svg)
 
 ---
 
