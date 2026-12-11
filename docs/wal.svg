@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="704" viewBox="0 0 1040 704" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<text x="60.0" y="42.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">HEADER</text>
+<rect x="60.0" y="52.0" width="48.0" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="84.0" y="72.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAGIC</text>
+<rect x="108.0" y="52.0" width="92.8" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="154.4" y="72.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">FRAME VERSION</text>
+<rect x="200.8" y="52.0" width="92.8" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="247.2" y="72.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">RECORD SCHEMA</text>
+<text x="303.6" y="42.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FRAME</text>
+<rect x="303.6" y="52.0" width="53.6" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="330.4" y="72.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">LENGTH</text>
+<rect x="357.2" y="52.0" width="59.2" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="386.8" y="72.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">PAYLOAD</text>
+<rect x="416.4" y="52.0" width="64.8" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="448.8" y="72.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">CHECKSUM</text>
+<text x="491.2" y="42.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FRAME</text>
+<rect x="491.2" y="52.0" width="53.6" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="544.8" y="52.0" width="59.2" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="604.0" y="52.0" width="64.8" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="678.8" y="42.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FRAME</text>
+<rect x="678.8" y="52.0" width="53.6" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="732.4" y="52.0" width="59.2" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="791.6" y="52.0" width="64.8" height="34.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<path d="M60.0 486.0L980.0 486.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="536.0" font-size="12" fill="#4a43e0" text-anchor="start">rewrite</text>
+<text x="60.0" y="556.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">REPLACES THE FILE WITH THE</text>
+<text x="60.0" y="569.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">RECORDS IT IS GIVEN, ATOMICALLY</text>
+<text x="60.0" y="585.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO COMPACTION LEAVES THE OLD FILE OR THE NEW, NEVER A MIX</text>
+<rect x="440.0" y="539.0" width="14.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="454.0" y="539.0" width="14.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="468.0" y="539.0" width="14.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="490.0" y="539.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="518.0" y="539.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="546.0" y="539.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="582.0" y="539.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="610.0" y="539.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="638.0" y="539.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="674.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="702.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="730.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="766.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="794.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="822.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="858.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="886.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="914.0" y="539.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<path d="M60.0 362.0L980.0 362.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="412.0" font-size="12" fill="#4a43e0" text-anchor="start">truncate</text>
+<text x="60.0" y="432.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DROPS EVERY RECORD PAST THE</text>
+<text x="60.0" y="445.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ONES IT IS TOLD TO KEEP</text>
+<text x="60.0" y="461.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CALLER CAN DROP A SUFFIX AND WRITE ANOTHER IN ITS PLACE</text>
+<rect x="440.0" y="415.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="454.0" y="415.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="468.0" y="415.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="490.0" y="415.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="518.0" y="415.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="546.0" y="415.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="582.0" y="415.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="610.0" y="415.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="638.0" y="415.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="674.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="702.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="730.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="766.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="794.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="822.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="858.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="886.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="914.0" y="415.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<path d="M60.0 238.0L980.0 238.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="288.0" font-size="12" fill="#4a43e0" text-anchor="start">append</text>
+<text x="60.0" y="308.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ADDS ITS RECORDS AFTER THE LAST</text>
+<text x="60.0" y="321.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FRAME, WITH ONE WRITE AND ONE FSYNC</text>
+<text x="60.0" y="337.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO ITS RECORDS ARE DURABLE WHEN IT RETURNS</text>
+<rect x="440.0" y="291.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="454.0" y="291.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="468.0" y="291.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="490.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="518.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="546.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="582.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="610.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="638.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="674.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="702.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="730.0" y="291.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="766.0" y="291.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="794.0" y="291.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="822.0" y="291.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="858.0" y="291.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="886.0" y="291.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="914.0" y="291.0" width="28.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<path d="M60.0 114.0L980.0 114.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="164.0" font-size="12" fill="#4a43e0" text-anchor="start">open</text>
+<text x="60.0" y="184.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">KEEPS THE VALID PREFIX, AND</text>
+<text x="60.0" y="197.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">TRUNCATES THE FILE WHERE IT ENDS</text>
+<text x="60.0" y="213.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CRASH COSTS ONLY WHAT NO APPEND ACKNOWLEDGED</text>
+<rect x="440.0" y="167.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="454.0" y="167.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="468.0" y="167.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="490.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="518.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="546.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="582.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="610.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="638.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="674.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="702.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="730.0" y="167.0" width="28.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="766.0" y="167.0" width="28.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="794.0" y="167.0" width="14.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="787.0" y="201.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">TORN</text>
+<rect x="60.0" y="644.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="116.0" y="658.0" font-size="10" fill="#4a43e0" text-anchor="start">KEPT BY THE CALL</text>
+<rect x="310.0" y="644.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="366.0" y="658.0" font-size="10" fill="#4a43e0" text-anchor="start">WRITTEN BY THE CALL</text>
+<rect x="560.0" y="644.0" width="44.0" height="20.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<text x="616.0" y="658.0" font-size="10" fill="#4a43e0" text-anchor="start">DROPPED BY THE CALL</text>
+</svg>

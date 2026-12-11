@@ -178,7 +178,7 @@ fn every_step_of_a_ladder_has_a_row_the_figure_can_draw() {
         if !ladders.iter().any(climbed) {
             wrong.push(format!("the step {} is on no ladder", row.name));
         }
-        if row.is.is_empty() || row.adds.is_empty() {
+        if row.is.is_empty() || row.adds.is_empty() || row.why.is_empty() {
             wrong.push(format!(
                 "the step {} says nothing or adds nothing",
                 row.name
@@ -475,4 +475,78 @@ fn the_tiers_name_binaries_the_workspace_builds() {
     let reached = effects().iter().any(|effect| effect.reaches == BEYOND);
     assert!(reached, "no effect reaches {BEYOND}");
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+}
+
+/// The write-ahead log's figure draws the calls of its spec's call table:
+/// the ones the figure knows, in its order, each written as a name of the
+/// code and a function the log's crate declares, with what it does and why.
+#[test]
+fn the_calls_of_the_log_are_the_ones_its_crate_declares() {
+    use spec::architecture::bare;
+    use spec::architecture::calls;
+    use spec::figures::WAL;
+    use spec::wal::CALLS;
+    let calls = calls(WAL);
+    let named: Vec<&str> = calls.iter().map(|call| bare(&call.name)).collect();
+    let known: Vec<&str> = CALLS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(named, known, "the call table of {WAL}");
+    let source = spec::read("crates/substrate/wal/src/lib.rs");
+    for call in &calls {
+        let name = bare(&call.name);
+        assert_ne!(
+            name, call.name,
+            "{name} is a name of the code, in backticks"
+        );
+        let declared = format!("    pub fn {name}(");
+        assert!(source.contains(&declared), "the log declares no {name}");
+        let says = !call.does.is_empty() && !call.why.is_empty();
+        assert!(says, "the call {name} says too little");
+    }
+}
+
+/// The parts of the log's file are the ones the spec lays out: each has a
+/// line of the layout that starts with its name and holds, in the part
+/// table's order, everything the table says it holds. Each says why.
+#[test]
+fn the_parts_of_the_log_s_file_are_the_ones_its_spec_lays_out() {
+    use spec::architecture::parts;
+    use spec::figures::WAL;
+    let (parts, page) = (parts(WAL), spec::read(WAL));
+    assert!(parts.len() >= 2, "the part table of {WAL} was not found");
+    for part in &parts {
+        let starts = format!("{}:", part.name.to_lowercase());
+        let line = page.lines().find(|line| line.starts_with(&starts));
+        let line = line.unwrap_or_else(|| panic!("{WAL} lays out no {}", part.name));
+        let says = !part.holds().is_empty() && !part.why.is_empty();
+        assert!(says, "the part {} says too little", part.name);
+        let mut from = 0;
+        for held in part.holds() {
+            let at = line[from..].find(held);
+            let at = at.unwrap_or_else(|| panic!("{held} is not in order in `{line}`"));
+            from += at + held.len();
+        }
+    }
+}
+
+/// The actor figure names the parts of its spec's part table: the ones the
+/// figure knows, in its order, each written as a name of the code, which
+/// `tests/identifiers.rs` holds to the tree, with what it is and why.
+#[test]
+fn the_parts_of_a_message_s_way_are_names_of_the_code() {
+    use spec::actor::PARTS;
+    use spec::architecture::bare;
+    use spec::architecture::parts;
+    use spec::figures::ACTOR;
+    let parts = parts(ACTOR);
+    let named: Vec<&str> = parts.iter().map(|part| bare(&part.name)).collect();
+    assert_eq!(named, PARTS, "the part table of {ACTOR}");
+    for part in &parts {
+        let name = bare(&part.name);
+        assert_ne!(
+            name, part.name,
+            "{name} is a name of the code, in backticks"
+        );
+        let says = !part.is.is_empty() && !part.why.is_empty();
+        assert!(says, "the part {name} says too little");
+    }
 }

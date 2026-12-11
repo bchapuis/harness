@@ -26,6 +26,7 @@
 //! A file that cannot be read panics with its path: every caller is a test, and
 //! a missing document fails it.
 
+pub mod actor;
 pub mod architecture;
 pub mod catalogue;
 pub mod citations;
@@ -40,6 +41,7 @@ mod markdown;
 pub mod ranges;
 pub mod replica_set;
 pub mod run_loop;
+pub mod wal;
 
 use std::collections::BTreeMap;
 use std::path::Path;

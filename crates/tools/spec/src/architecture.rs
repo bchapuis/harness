@@ -18,7 +18,13 @@ use crate::rust_files;
 /// The cells of the first table in `docs/architecture.md` whose header row
 /// starts with `first` and names `second`, row by row and trimmed.
 fn rows(first: &str, second: &str) -> Vec<Vec<String>> {
-    let page = read("docs/architecture.md");
+    rows_of("docs/architecture.md", first, second)
+}
+
+/// The cells of the first table in `document` whose header row starts with
+/// `first` and holds `second`, in page order.
+fn rows_of(document: &str, first: &str, second: &str) -> Vec<Vec<String>> {
+    let page = read(document);
     let header = format!("| {first} |");
     page.lines()
         .skip_while(|l| !(l.starts_with(&header) && l.contains(second)))
@@ -102,6 +108,8 @@ pub struct Step {
     pub is: String,
     /// The marks the step adds, in the row's order, each without its article.
     pub adds: Vec<String>,
+    /// The sentence that says why the step is there.
+    pub why: String,
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `Step` and
@@ -119,6 +127,7 @@ pub fn steps() -> Vec<Step> {
                     .map(|mark| mark.trim_start_matches("the ").to_string())
                     .filter(|mark| !mark.is_empty())
                     .collect(),
+                why: cell(3).to_string(),
             }
         })
         .collect()
@@ -277,6 +286,76 @@ pub fn hops() -> Vec<Hop> {
                 to: cell(1),
                 carries: cell(2),
                 so: cell(3),
+            }
+        })
+        .collect()
+}
+
+/// A name without the backticks the page writes around a name of the code.
+pub fn bare(name: &str) -> &str {
+    name.trim_matches('`')
+}
+
+/// One row of a part table: a part of what a layer is made of.
+#[derive(Debug, Clone, Default)]
+pub struct Part {
+    /// The part's name, as the page writes it: in backticks when it is a
+    /// name of the code.
+    pub name: String,
+    /// What the part is, or the list of what it holds.
+    pub is: String,
+    /// The sentence that says why it is there.
+    pub why: String,
+}
+
+impl Part {
+    /// What the part holds, in the row's order, each without its article.
+    pub fn holds(&self) -> Vec<&str> {
+        let held = self.is.split(',').map(|held| held.trim());
+        held.map(|held| held.trim_start_matches("the "))
+            .filter(|held| !held.is_empty())
+            .collect()
+    }
+}
+
+/// The rows of the first table in `document` headed `Part` that holds a
+/// `Why`, in page order.
+pub fn parts(document: &str) -> Vec<Part> {
+    rows_of(document, "Part", "Why")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
+            Part {
+                name: cell(0),
+                is: cell(1),
+                why: cell(2),
+            }
+        })
+        .collect()
+}
+
+/// One row of a call table.
+#[derive(Debug, Clone, Default)]
+pub struct Call {
+    /// The call's name, as the page writes it.
+    pub name: String,
+    /// The sentence that says what it does.
+    pub does: String,
+    /// The sentence that says why.
+    pub why: String,
+}
+
+/// The rows of the first table in `document` headed `Call` and `Does`, in
+/// page order.
+pub fn calls(document: &str) -> Vec<Call> {
+    rows_of(document, "Call", "Does")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
+            Call {
+                name: cell(0),
+                does: cell(1),
+                why: cell(2),
             }
         })
         .collect()

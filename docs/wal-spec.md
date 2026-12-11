@@ -31,6 +31,26 @@ A write-ahead log is an append-only log of records in one file. This document st
 - **Valid prefix:** the longest run of valid frames past the header (§5).
 - **Sidecar:** a stamped file that holds one unsigned 64-bit value, such as a fence term or a seal bound (§8).
 
+A log is there so that a record whose `append` returned survives a crash, and so that the next `open` can tell such a record from one a crash cut short. The file has two parts (§4):
+
+| Part | Holds | Why |
+|---|---|---|
+| Header | the magic, the frame version, the record schema | So `open` refuses a file it cannot read, by name, and never scans it |
+| Frame | the length, the payload, the checksum | So a torn write shows: its frame runs past the file, or fails its checksum |
+
+Four calls change it (§5, §6):
+
+| Call | Does | Why |
+|---|---|---|
+| `open` | Keeps the valid prefix, and truncates the file where it ends | So a crash costs only what no append acknowledged |
+| `append` | Adds its records after the last frame, with one write and one fsync | So its records are durable when it returns |
+| `truncate` | Drops every record past the ones it is told to keep | So a caller can drop a suffix and write another in its place |
+| `rewrite` | Replaces the file with the records it is given, atomically | So compaction leaves the old file or the new, never a mix |
+
+Figure 1 draws the file, then what each call leaves of it. A name in its own case is a name of the code.
+
+![Figure 1, the write-ahead log: at the top the file, a header of three cells named the magic, the frame version, and the record schema, then three frames, the first with its cells named the length, the payload, and the checksum. Under it four rows, one for each call, with what the call does, why, and a drawing of the file after it. Open keeps the header and three frames and drops a torn frame after them. Append keeps three frames and writes two after them. Truncate keeps two frames and drops three. Rewrite writes the header and two frames anew and drops three.](wal.svg)
+
 ## 3. Seams
 
 ### 3.1 The log

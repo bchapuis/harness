@@ -27,12 +27,15 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use crate::actor::actor;
 use crate::architecture;
+use crate::architecture::Call;
 use crate::architecture::Decision;
 use crate::architecture::Effect;
 use crate::architecture::Hop;
 use crate::architecture::LayerRow;
 use crate::architecture::Message;
+use crate::architecture::Part;
 use crate::architecture::Role;
 use crate::architecture::Rung;
 use crate::architecture::Seam;
@@ -47,6 +50,7 @@ use crate::markdown::backticked;
 use crate::replica_set::failover;
 use crate::replica_set::replica_set;
 use crate::run_loop::run_loop;
+use crate::wal::wal;
 
 /// The products, each with the prefix its crates' names share: an input the
 /// page does not hold. A product's build ladder is
@@ -67,6 +71,10 @@ pub const JOINTS: &[(&str, &str)] = &[("mount", "entity")];
 /// drawn: the figures are `docs/<name>-execution-ladder.svg` and
 /// `docs/<name>-loop.svg`.
 pub const EXECUTION: &str = "Agent";
+
+/// The specs that hold the tables of their own figure.
+pub const WAL: &str = "docs/wal-spec.md";
+pub const ACTOR: &str = "docs/actor-spec.md";
 
 /// What a figure is drawn from.
 #[derive(Debug, Clone, Default)]
@@ -99,10 +107,17 @@ pub struct Tables {
     pub hops: Vec<Hop>,
     /// The rows of the tier table.
     pub tiers: Vec<Tier>,
+    /// The rows of the part table of the write-ahead log's spec.
+    pub wal_parts: Vec<Part>,
+    /// The rows of the call table of the write-ahead log's spec.
+    pub wal_calls: Vec<Call>,
+    /// The rows of the part table of the actor spec.
+    pub actor_parts: Vec<Part>,
 }
 
 impl Tables {
-    /// The tables of `docs/architecture.md`, and the binaries under `crates/`.
+    /// The tables of `docs/architecture.md` and of the specs that hold a
+    /// figure's tables, and the binaries under `crates/`.
     pub fn read() -> Self {
         Self {
             dependencies: architecture::table(),
@@ -119,6 +134,9 @@ impl Tables {
             decisions: architecture::decisions(),
             hops: architecture::hops(),
             tiers: architecture::tiers(),
+            wal_parts: architecture::parts(WAL),
+            wal_calls: architecture::calls(WAL),
+            actor_parts: architecture::parts(ACTOR),
         }
     }
 }
@@ -142,7 +160,9 @@ pub fn figures(tables: &Tables) -> Vec<(String, String)> {
     let failed = ("docs/failover.svg".to_string(), failover(tables));
     let agreed = ("docs/consensus.svg".to_string(), consensus(tables));
     let crossed = ("docs/gateway.svg".to_string(), gateway(tables));
-    let rest = [climbed, looped, held, failed, agreed, crossed];
+    let logged = ("docs/wal.svg".to_string(), wal(tables));
+    let sent = ("docs/actor.svg".to_string(), actor(tables));
+    let rest = [climbed, looped, held, failed, agreed, crossed, logged, sent];
     ladders.chain(crates).chain(rest).collect()
 }
 
@@ -771,6 +791,9 @@ mod tests {
             decisions: Vec::new(),
             hops: Vec::new(),
             tiers: Vec::new(),
+            wal_parts: Vec::new(),
+            wal_calls: Vec::new(),
+            actor_parts: Vec::new(),
         }
     }
 

@@ -42,6 +42,20 @@ The invariants (§12) hold under message loss, duplication, delay, and reorderin
 - **Rotation:** a system's per-node judgment of whether a node takes new work; a node out of rotation stays reachable.
 - **Deterministic profile:** a system running unchanged over virtual implementations of its host environment and network, a whole cluster in one process over virtual time.
 
+An actor is there so that no two things share state: a message is the only way to an actor's state, from its own node or from another. A message meets five parts on its way to an actor and back, each under the name the code gives it:
+
+| Part | Is | Why |
+|---|---|---|
+| `ActorRef` | A reference: it names one actor by its id, and holds none of its state | So a sender need not know which node the actor runs on |
+| `Envelope` | A message on its way to another node: the actor's id, the manifest, the encoded message | So only a message that leaves its node is encoded, and a node builds back only what the recipient registered |
+| `Mailbox` | The bounded queue of the messages that await one actor | So a full mailbox holds a sender back or fails its send, and drops nothing silently |
+| `Actor` | State, with a handler for each message type it accepts | So nothing else reaches the state, and one message runs to completion before the next |
+| `Reply` | The handler's reply, or a call error | So an ask ends exactly once, with an answer or with the reason there is none |
+
+§5 states the rules of the mailbox and of the actor, and §6 those of the envelope and of the reply. Figure 1 draws the five parts over two nodes, then repeats the table under the drawing. A sender on each node holds an `ActorRef` to the same actor: the one on the actor's node reaches the mailbox directly, and the other crosses to it in an `Envelope` and gets the `Reply` back.
+
+![Figure 1, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](actor.svg)
+
 ## 3. Seams
 
 ### 3.1 Actors and messages

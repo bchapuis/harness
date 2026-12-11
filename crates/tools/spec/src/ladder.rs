@@ -109,6 +109,8 @@ const APART: f64 = 32.0;
 const LOOP: f64 = 46.0;
 /// The letters of a sentence's line.
 pub(crate) const MEASURE: usize = 44;
+/// The letters a line of a row's note may hold: its letters are smaller.
+const NOTE: usize = 60;
 
 /// What one row holds: for each lane filled so far, its marks and whether
 /// this row added them.
@@ -135,6 +137,15 @@ fn climb<'a>(adds: impl Iterator<Item = &'a [String]>) -> Vec<Held<'a>> {
     rows
 }
 
+/// A name as a figure writes it. One the page writes in backticks is a name
+/// of the code, and keeps its case; any other is in upper case.
+pub(crate) fn shown(name: &str) -> String {
+    let code = name
+        .strip_prefix('`')
+        .and_then(|name| name.strip_suffix('`'));
+    code.map_or_else(|| name.to_uppercase(), str::to_string)
+}
+
 /// What a row says beside its drawing: its name, a sentence, and a note
 /// under the sentence, which may be empty.
 pub(crate) struct Says {
@@ -151,27 +162,40 @@ pub(crate) fn sheet(
     rows: &[Says],
     draw: &dyn Fn(&mut Svg, f64, usize),
 ) -> String {
-    let bottom = TOP + rows.len() as f64 * ROW;
+    below(0.0, &|_| {}, entries, rows, draw)
+}
+
+/// A sheet whose rows start `head` under the top, below what `over` draws
+/// there.
+pub(crate) fn below(
+    head: f64,
+    over: &dyn Fn(&mut Svg),
+    entries: &[(&str, &str, String)],
+    rows: &[Says],
+    draw: &dyn Fn(&mut Svg, f64, usize),
+) -> String {
+    let bottom = TOP + head + rows.len() as f64 * ROW;
     let mut svg = Svg::sheet(bottom + FOOT);
+    over(&mut svg);
     for (i, says) in rows.iter().enumerate() {
         let top = bottom - (i + 1) as f64 * ROW;
-        if i + 1 < rows.len() {
+        if i + 1 < rows.len() || head > 0.0 {
             let across = [(MARGIN, top), (WIDTH - MARGIN, top)];
             stroke(&mut svg, &across, false, true);
         }
         let middle = top + ROW / 2.0;
-        let name = escape(&says.name.to_uppercase());
+        let name = escape(&shown(&says.name));
         svg.text((MARGIN, middle - 12.0), 12.0, INK, &name, "");
         let lines = wrap(&says.sentence.to_uppercase(), MEASURE);
         for (n, line) in lines.iter().enumerate() {
             let at = (MARGIN, middle + 8.0 + n as f64 * 13.0);
             svg.text(at, 9.5, INK, &escape(line), " letter-spacing=\"0.3\"");
         }
-        if !says.note.is_empty() {
-            let at = (MARGIN, middle + 11.0 + lines.len() as f64 * 13.0);
-            let note = escape(&says.note.to_uppercase());
+        let under = middle + 11.0 + lines.len() as f64 * 13.0;
+        for (n, line) in wrap(&says.note.to_uppercase(), NOTE).iter().enumerate() {
+            let at = (MARGIN, under + n as f64 * 12.0);
             let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-            svg.text(at, 8.5, INK, &note, extra);
+            svg.text(at, 8.5, INK, &escape(line), extra);
         }
         draw(&mut svg, middle, i);
     }
@@ -229,7 +253,7 @@ pub fn ladder(tables: &Tables, title: &str) -> String {
         .map(|step| Says {
             name: step.name.clone(),
             sentence: step.is.clone(),
-            note: String::new(),
+            note: step.why.clone(),
         })
         .collect();
     sheet(&inherited("STEP"), &says, &|svg, y, i| {
@@ -558,7 +582,8 @@ pub(crate) fn arrow(svg: &mut Svg, points: &[(f64, f64)], own: bool) {
 
 /// The names of `marks` at a point, in capitals.
 pub(crate) fn label(svg: &mut Svg, at: (f64, f64), marks: &[&str], anchor: &str) {
-    let names = escape(&marks.join(", ").to_uppercase());
+    let names: Vec<String> = marks.iter().map(|mark| shown(mark)).collect();
+    let names = escape(&names.join(", "));
     let extra = format!(" text-anchor=\"{anchor}\" letter-spacing=\"0.3\"");
     svg.text(at, 8.5, INK, &names, &extra);
 }
@@ -596,6 +621,7 @@ mod tests {
             name: name.to_string(),
             is: format!("What a {name} is"),
             adds: adds.iter().map(|mark| mark.to_string()).collect(),
+            why: format!("Why a {name} is there"),
         }
     }
 
@@ -623,6 +649,9 @@ mod tests {
             decisions: Vec::new(),
             hops: Vec::new(),
             tiers: Vec::new(),
+            wal_parts: Vec::new(),
+            wal_calls: Vec::new(),
+            actor_parts: Vec::new(),
             rungs: vec![
                 rung("Files", "nothing", &["workspace"]),
                 rung("Script", "a guest", &["wasm guest"]),
@@ -646,12 +675,18 @@ mod tests {
         }
     }
 
-    /// The labels of the marks, a row at a time from the foot.
-    fn labels(svg: &str) -> Vec<&str> {
+    /// The small letters of a sheet, a row at a time from the foot: the
+    /// notes of its rows, which are faint, or the labels of its marks.
+    fn small(svg: &str, faint: bool) -> Vec<&str> {
         svg.lines()
             .filter(|line| line.contains("font-size=\"8.5\"") && line.contains("0.3"))
+            .filter(|line| line.contains("opacity") == faint)
             .filter_map(|line| line.split('>').nth(1)?.split('<').next())
             .collect()
+    }
+
+    fn labels(svg: &str) -> Vec<&str> {
+        small(svg, false)
     }
 
     #[test]
@@ -662,6 +697,14 @@ mod tests {
             ["LOG", "MAILBOX", "STATE", "JOURNAL", "EFFECT"]
         );
         assert!(!svg.contains("MACHINE") && !svg.contains("UNKNOWN"));
+    }
+
+    #[test]
+    fn a_step_says_what_it_is_and_why_it_is_there() {
+        let svg = ladder(&tables(), "X");
+        let said = |what: &str| svg.matches(what).count();
+        assert!(said(">WHAT A ") > 0, "no step says what it is");
+        assert_eq!(said(">WHAT A "), said(">WHY A "));
     }
 
     #[test]
@@ -688,9 +731,7 @@ mod tests {
     #[test]
     fn a_rung_names_what_it_adds_and_says_what_it_starts() {
         let svg = execution(&tables());
-        let (notes, named): (Vec<&str>, Vec<&str>) = labels(&svg)
-            .into_iter()
-            .partition(|label| label.starts_with("STARTS"));
+        let (notes, named) = (small(&svg, true), labels(&svg));
         assert_eq!(
             named,
             ["CALL", "WORKSPACE", "WASM GUEST", "MOUNT", "MACHINE"]

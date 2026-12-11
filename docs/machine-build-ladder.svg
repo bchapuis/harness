@@ -2,6 +2,7 @@
 <path d="M60.0 526.0L980.0 526.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
 <text x="60.0" y="576.0" font-size="12" fill="#4a43e0" text-anchor="start">WAL</text>
 <text x="60.0" y="596.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AN APPEND-ONLY FILE OF RECORDS</text>
+<text x="60.0" y="612.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A RECORD THAT WAS ACKNOWLEDGED SURVIVES A CRASH</text>
 <rect x="699.0" y="579.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="721.0" y="579.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="743.0" y="579.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -13,6 +14,7 @@
 <text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">ACTOR</text>
 <text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ISOLATED STATE THAT HANDLES</text>
 <text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ONE MESSAGE AT A TIME</text>
+<text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO NO TWO THINGS SHARE STATE, ON ONE NODE OR ACROSS NODES</text>
 <path d="M534.0 464.0L575.0 464.0" fill="none" stroke="#4a43e0"/>
 <path d="M569.0 467.5L575.0 464.0L569.0 460.5" fill="none" stroke="#4a43e0"/>
 <rect x="480.0" y="457.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -31,6 +33,7 @@
 <text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">ENTITY</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A DURABLE ACTOR WITH A NAME, WHOSE</text>
 <text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STATE IS FOLDED FROM ITS JOURNAL</text>
+<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO STATE OUTLIVES THE NODE THAT HOLDS IT, UNDER ONE NAME</text>
 <path d="M534.0 340.0L575.0 340.0" fill="none" stroke="#b9b6f3"/>
 <path d="M569.0 343.5L575.0 340.0L569.0 336.5" fill="none" stroke="#b9b6f3"/>
 <path d="M655.0 340.0L695.0 340.0" fill="none" stroke="#4a43e0"/>
@@ -50,6 +53,7 @@
 <text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">MACHINE</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AN ENTITY WHOSE WORKSPACE IS THE HOME OF</text>
 <text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A MACHINE AND WHOSE ALARM CAPTURES IT</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A MACHINE'S HOME OUTLIVES THE MACHINE AND ITS NODE</text>
 <path d="M487.0 189.0L487.0 205.0" fill="none" stroke="#4a43e0"/>
 <path d="M483.5 199.0L487.0 205.0L490.5 199.0" fill="none" stroke="#4a43e0"/>
 <path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#b9b6f3"/>
@@ -79,6 +83,7 @@
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">GATEWAY</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A PRODUCT'S PUBLIC EDGE, WHICH A</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">CALLER OUTSIDE THE CLUSTER REACHES</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CALLER JOINS NO CLUSTER, AND ANY GATEWAY SERVES IT</text>
 <path d="M440.0 66.0L440.0 118.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <path d="M409.0 92.0L476.0 92.0" fill="none" stroke="#4a43e0"/>
 <path d="M470.0 95.5L476.0 92.0L470.0 88.5" fill="none" stroke="#4a43e0"/>

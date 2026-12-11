@@ -21,19 +21,21 @@ Machine   gateway > machine > entity > actor > wal
 
 A step is the step after it and what it adds:
 
-| Step | Is | Adds |
-|---|---|---|
-| WAL | An append-only file of records | the log |
-| Actor | Isolated state that handles one message at a time | the mailbox, the state |
-| Entity | A durable actor with a name, whose state is folded from its journal | the journal |
-| Workflow | An entity that drives itself | the effect |
-| Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the home, the mount, the machine |
-| Agent | A workflow whose effects are model calls and tool calls | the transcript, the model, the sandbox |
-| Gateway | A product's public edge, which a caller outside the cluster reaches | the caller |
+| Step | Is | Adds | Why | Drawn in |
+|---|---|---|---|---|
+| WAL | An append-only file of records | the log | So a record that was acknowledged survives a crash | [wal](wal-spec.md) §2 |
+| Actor | Isolated state that handles one message at a time | the mailbox, the state | So no two things share state, on one node or across nodes | [actor](actor-spec.md) §2 |
+| Entity | A durable actor with a name, whose state is folded from its journal | the journal | So state outlives the node that holds it, under one name | Figures 7 and 8 |
+| Workflow | An entity that drives itself | the effect | So work left unfinished resumes from what was committed | Figure 6 |
+| Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the home, the mount, the machine | So a machine's home outlives the machine and its node | Figure 2 |
+| Agent | A workflow whose effects are model calls and tool calls | the transcript, the model, the sandbox | So a loop of model and tool calls survives its node | Figures 5 and 6 |
+| Gateway | A product's public edge, which a caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it | Figure 10 |
 
-Figures 1 and 2 draw each ladder from this table, the lowest step at the foot. A step's row draws what the step adds in ink and repeats, faint, what the steps under it added. The marks stand in lanes, and two marks in one lane are one thing seen from two steps: the journal is kept in logs, the transcript is the journal read as a conversation, the home is what a machine's entity keeps, and the model and the sandbox are the agent's effects. The alarm is a deadline an entity sets for itself: when it is due it reaches the mailbox as a caller's message does, with no caller. An arrow is a hand-over: a message reaches the state, the state appends to the journal, an effect starts only from what the journal holds, and its outcome comes back as a message.
+A step's why is what the steps under it could not give. The last column names the figure that draws a step on its own. A step with a figure of its own has it in its spec; the others are drawn on this page, in the figures that follow.
 
-![Figure 1, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentence that says what the step is and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox, and the caller.](agent-build-ladder.svg)
+Figures 1 and 2 draw each ladder from this table, the lowest step at the foot. A step's row says what the step is and why it is there, draws what the step adds in ink, and repeats, faint, what the steps under it added. The marks stand in lanes, and two marks in one lane are one thing seen from two steps: the journal is kept in logs, the transcript is the journal read as a conversation, the home is what a machine's entity keeps, and the model and the sandbox are the agent's effects. The alarm is a deadline an entity sets for itself: when it is due it reaches the mailbox as a caller's message does, with no caller. An arrow is a hand-over: a message reaches the state, the state appends to the journal, an effect starts only from what the journal holds, and its outcome comes back as a message.
+
+![Figure 1, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentences that say what the step is and why it is there, and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox, and the caller.](agent-build-ladder.svg)
 
 ![Figure 2, the Machine build ladder: five rows from the write-ahead log at the foot to the gateway: the log, the mailbox and the state, the journal, the home joined to a machine by the mount with an alarm over the mailbox, and the caller.](machine-build-ladder.svg)
 

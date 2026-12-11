@@ -1,5 +1,5 @@
-//! The figures under `docs/` are what the architecture page's tables draw, so a
-//! figure never drifts from the page.
+//! The figures under `docs/` are what the tables of the architecture page and of
+//! a spec with a figure of its own draw, so a figure never drifts from its page.
 //!
 //! A failure means a table changed and its figure did not follow. Regenerate the
 //! figures in the same change, and look at them before committing:
@@ -28,7 +28,7 @@ fn every_figure_is_what_the_tables_draw() {
     }
     assert!(
         stale.is_empty(),
-        "these figures differ from what docs/architecture.md draws: {stale:?}\n\
+        "these figures differ from what their tables draw: {stale:?}\n\
          regenerate them with `FIGURES=overwrite cargo test -p spec --test figures`\n",
     );
 }
