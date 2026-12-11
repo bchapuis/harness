@@ -1,7 +1,8 @@
-//! The figures of `docs/`: one flat figure per product, drawn from the tables
-//! of the architecture page, so a figure never says what the page does not.
-//! `tests/figures.rs` holds the committed files equal to what [`figure`]
-//! returns.
+//! The figures of `docs/`: for each product a ladder ([`crate::ladder`]) and
+//! a flat figure of its crates, drawn from the tables of the architecture
+//! page, so a figure never says what the page does not. `tests/figures.rs`
+//! holds the committed files equal to what [`figures`] returns. This module
+//! draws the figure of a product's crates.
 //!
 //! A product is its binaries, the crates whose names share its prefix and that
 //! have a `src/main.rs`, and every crate they depend on. A figure draws one
@@ -27,13 +28,29 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::architecture;
+use crate::architecture::Decision;
+use crate::architecture::Effect;
 use crate::architecture::LayerRow;
+use crate::architecture::Message;
+use crate::architecture::Role;
+use crate::architecture::Rung;
 use crate::architecture::Seam;
+use crate::architecture::Step;
+use crate::architecture::Turn;
+use crate::consensus::consensus;
+use crate::ladder::execution;
+use crate::ladder::ladder;
 use crate::markdown::backticked;
+use crate::replica_set::failover;
+use crate::replica_set::replica_set;
+use crate::run_loop::run_loop;
 
 /// The products, each with the prefix its crates' names share: an input the
-/// page does not hold. A product's figure is `docs/<name>.svg`, in lowercase,
-/// and its figure number is its place here.
+/// page does not hold. A product's build ladder is
+/// `docs/<name>-build-ladder.svg` and the figure of its crates
+/// `docs/<name>.svg`, in lowercase. The replica set, `docs/replica-set.svg`,
+/// its failover, `docs/failover.svg`, and the decisions of consensus,
+/// `docs/consensus.svg`, are no product's: both stand on them.
 pub const PRODUCTS: &[(&str, &str)] = &[("Agent", "agent-"), ("Machine", "machine-")];
 
 /// The joints: a seam of the seams table, by the last word of its name, and
@@ -42,8 +59,13 @@ pub const PRODUCTS: &[(&str, &str)] = &[("Agent", "agent-"), ("Machine", "machin
 /// end is named here; the owner is read from the table.
 pub const JOINTS: &[(&str, &str)] = &[("mount", "entity")];
 
+/// The product whose tool calls climb the execution ladder and whose loop is
+/// drawn: the figures are `docs/<name>-execution-ladder.svg` and
+/// `docs/<name>-loop.svg`.
+pub const EXECUTION: &str = "Agent";
+
 /// What a figure is drawn from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Tables {
     /// The dependency table: each crate and its dependencies, in page order,
     /// an optional one written with a trailing `?`.
@@ -54,6 +76,21 @@ pub struct Tables {
     pub seams: Vec<Seam>,
     /// The crates that build an executable.
     pub binaries: BTreeSet<String>,
+    /// The build ladders: each product and its steps, the highest first.
+    pub ladders: Vec<(String, Vec<String>)>,
+    /// The rows of the step table.
+    pub steps: Vec<Step>,
+    /// The rows of the rung table, the lowest rung first.
+    pub rungs: Vec<Rung>,
+    /// The rows of the message table and of the effect table.
+    pub messages: Vec<Message>,
+    pub effects: Vec<Effect>,
+    /// The rows of the role table.
+    pub roles: Vec<Role>,
+    /// The rows of the failover table.
+    pub turns: Vec<Turn>,
+    /// The rows of the decision table, the lowest first.
+    pub decisions: Vec<Decision>,
 }
 
 impl Tables {
@@ -64,32 +101,52 @@ impl Tables {
             layers: architecture::layer_rows(),
             seams: architecture::seams(),
             binaries: architecture::binaries(),
+            ladders: architecture::ladders(),
+            steps: architecture::steps(),
+            rungs: architecture::rungs(),
+            messages: architecture::messages(),
+            effects: architecture::effects(),
+            roles: architecture::roles(),
+            turns: architecture::turns(),
+            decisions: architecture::decisions(),
         }
     }
 }
 
-/// Every product's figure, as its path relative to the workspace root and the
-/// SVG the tables give.
+/// Every figure, as its path relative to the workspace root and the SVG the
+/// tables give.
 pub fn figures(tables: &Tables) -> Vec<(String, String)> {
-    PRODUCTS
-        .iter()
-        .enumerate()
-        .map(|(i, (name, prefix))| {
-            let path = format!("docs/{}.svg", name.to_lowercase());
-            (path, figure(tables, i + 1, name, prefix))
-        })
-        .collect()
+    let ladders = PRODUCTS.iter().map(|(name, _)| {
+        let path = format!("docs/{}-build-ladder.svg", name.to_lowercase());
+        (path, ladder(tables, name))
+    });
+    let crates = PRODUCTS.iter().map(|(name, prefix)| {
+        let path = format!("docs/{}.svg", name.to_lowercase());
+        (path, figure(tables, prefix))
+    });
+    let path = format!("docs/{}-execution-ladder.svg", EXECUTION.to_lowercase());
+    let climbed = (path, execution(tables));
+    let path = format!("docs/{}-loop.svg", EXECUTION.to_lowercase());
+    let looped = (path, run_loop(tables));
+    let held = ("docs/replica-set.svg".to_string(), replica_set(tables));
+    let failed = ("docs/failover.svg".to_string(), failover(tables));
+    let agreed = ("docs/consensus.svg".to_string(), consensus(tables));
+    let rest = [climbed, looped, held, failed, agreed];
+    ladders.chain(crates).chain(rest).collect()
 }
 
-const INK: &str = "#4a43e0";
-const MID: &str = "#b9b6f3";
-const TINT: &str = "#e7e6fb";
-const PAPER: &str = "#fbfbfb";
-const GRID: &str = "#eeeef6";
+pub(crate) const INK: &str = "#4a43e0";
+pub(crate) const MID: &str = "#b9b6f3";
+pub(crate) const TINT: &str = "#e7e6fb";
+pub(crate) const PAPER: &str = "#fbfbfb";
 const FONT: &str = "'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace";
 /// Where the bands start: the labels of the first column sit before it.
 const LEFT: f64 = 210.0;
-const TOP: f64 = 96.0;
+const TOP: f64 = 40.0;
+/// Under a drawing: how far down its legend starts, and how far down the
+/// sheet ends.
+pub(crate) const LEGEND: f64 = 34.0;
+pub(crate) const FOOT: f64 = 94.0;
 /// The width of the bands, every column and gutter included.
 const W: f64 = 620.0;
 /// The width of each column after the first, and of the gutter before it.
@@ -106,8 +163,8 @@ const PITCH: f64 = 13.0;
 /// The largest size of a seam's name, and the space between its letters.
 const SMALL: f64 = 9.5;
 const TRACK: f64 = 0.3;
-/// The width of the figure.
-const WIDTH: f64 = 1040.0;
+/// The width of a figure.
+pub(crate) const WIDTH: f64 = 1040.0;
 
 /// One layer as the figure draws it.
 #[derive(Default)]
@@ -132,9 +189,9 @@ struct Band<'a> {
     h: f64,
 }
 
-/// The figure of the product `title`, whose crates' names start with `prefix`,
-/// numbered `number`. The same tables give the same bytes.
-pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> String {
+/// The figure of the product whose crates' names start with `prefix`. The
+/// same tables give the same bytes.
+pub fn figure(tables: &Tables, prefix: &str) -> String {
     let deps: BTreeMap<&str, &BTreeSet<String>> = tables
         .dependencies
         .iter()
@@ -233,11 +290,6 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
             );
         }
     }
-    let owned = tables
-        .seams
-        .iter()
-        .filter(|seam| seam.owners.iter().any(|o| everything.contains(o.as_str())))
-        .count();
 
     // A band that depends on no other starts a column, and every other band
     // spans the columns of the bands below it. A band sits one level above
@@ -310,29 +362,7 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
     }
     let bottom = row(0) + DEPTH;
 
-    let height = bottom + 223.0;
-    let mut svg = Svg(String::new());
-    svg.0.push_str(&format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{WIDTH}\" height=\"{height}\" \
-         viewBox=\"0 0 {WIDTH} {height}\" font-family=\"{FONT}\" stroke-width=\"1\" \
-         stroke-linejoin=\"round\" letter-spacing=\"0.6\">\
-         <defs><pattern id=\"grid\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\">\
-         <path d=\"M20 0H0V20\" fill=\"none\" stroke=\"{GRID}\"/></pattern>\
-         <pattern id=\"hatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" \
-         patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{PAPER}\"/>\
-         <line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"{MID}\"/></pattern></defs>\
-         <rect width=\"{WIDTH}\" height=\"{height}\" fill=\"{PAPER}\"/>\
-         <rect width=\"{WIDTH}\" height=\"{height}\" fill=\"url(#grid)\"/>\n"
-    ));
-    let title = escape(&title.to_uppercase());
-    svg.text((40.0, 44.0), 10.0, INK, &format!("FIG_{number:03}"), "");
-    svg.text(
-        (WIDTH - 40.0, 44.0),
-        10.0,
-        INK,
-        &format!("[ {title} ]"),
-        " text-anchor=\"end\"",
-    );
+    let mut svg = Svg::sheet(bottom + FOOT);
 
     // Behind the bands of each column, two rails, and between two bands of
     // the column a mark that the upper one is built on the lower.
@@ -448,8 +478,7 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
         ));
         let label = (edge + out * 48.0, y + 20.0);
         let name = escape(&band.name.to_uppercase());
-        let text = format!("{:02}&#160;&#160;{name}", i + 1);
-        svg.text(label, 12.0, INK, &text, anchor);
+        svg.text(label, 12.0, INK, &name, anchor);
         for (n, spec) in band.specs.iter().enumerate() {
             let at = (label.0, label.1 + 17.0 + n as f64 * 13.0);
             let extra = format!("{anchor} opacity=\"0.65\"");
@@ -479,47 +508,18 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
         svg.text(at, 10.0, INK, &label, " text-anchor=\"middle\"");
     }
 
-    // The title block, and the legend beside it.
-    let (bx, by, bw) = (LEFT, bottom + 50.0, 300.0);
-    svg.rect((bx, by), (bw, 143.0), PAPER);
-    for dy in [44.0, 77.0, 110.0] {
-        svg.line((bx, by + dy), (bx + bw, by + dy), false);
-    }
-    svg.text(
-        (bx + 14.0, by + 29.0),
-        18.0,
-        INK,
-        &title,
-        " letter-spacing=\"4\"",
-    );
-    let count = format!(
-        "{} LAYERS&#160;&#160;·&#160;&#160;{} OF {} CRATES",
-        bands.len(),
-        placed.len(),
-        everything.len(),
-    );
-    svg.text((bx + 14.0, by + 65.0), 10.0, INK, &count, "");
-    let count = format!("{} OF {owned} SEAMS", shown.len());
-    svg.text((bx + 14.0, by + 98.0), 10.0, INK, &count, "");
-    let source = "DRAWN FROM DOCS/ARCHITECTURE.MD";
-    svg.text(
-        (bx + 14.0, by + 131.0),
-        8.5,
-        INK,
-        source,
-        " opacity=\"0.65\"",
-    );
+    // The legend, in one line under the drawing.
     let kinds = [false, true].into_iter().filter(|&binary| {
         placed
             .iter()
             .any(|c| tables.binaries.contains(*c) == binary)
     });
-    let (kx, mut ky) = (LEFT + W - 150.0, by + 8.0);
+    let (mut kx, ky) = (LEFT, bottom + LEGEND);
     for binary in kinds {
         svg.rect((kx, ky), (44.0, 20.0), if binary { INK } else { TINT });
         let kind = if binary { "BINARY" } else { "LIBRARY" };
         svg.text((kx + 56.0, ky + 14.0), 10.0, INK, kind, "");
-        ky += 34.0;
+        kx += 150.0;
     }
     let kinds = [true, false].into_iter().filter(|&plug_point| {
         let mut lines = seams.values().flatten();
@@ -533,7 +533,7 @@ pub fn figure(tables: &Tables, number: usize, title: &str, prefix: &str) -> Stri
         );
         let kind = if plug_point { "PLUG POINT" } else { "BOUNDARY" };
         svg.text((kx + 56.0, ky + 14.0), 10.0, INK, kind, "");
-        ky += 34.0;
+        kx += 150.0;
     }
     svg.0.push_str("</svg>\n");
     svg.0
@@ -564,10 +564,24 @@ fn reach<'a>(
 }
 
 /// The SVG being written, one element a line. Coordinates carry one decimal.
-struct Svg(String);
+pub(crate) struct Svg(pub(crate) String);
 
 impl Svg {
-    fn rect(&mut self, (x, y): (f64, f64), (w, h): (f64, f64), fill: &str) {
+    /// A sheet `height` tall, with no ground of its own: it takes the page's.
+    pub(crate) fn sheet(height: f64) -> Svg {
+        let mut svg = Svg(String::new());
+        svg.0.push_str(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{WIDTH}\" height=\"{height}\" \
+             viewBox=\"0 0 {WIDTH} {height}\" font-family=\"{FONT}\" stroke-width=\"1\" \
+             stroke-linejoin=\"round\" letter-spacing=\"0.6\">\
+             <defs><pattern id=\"hatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" \
+             patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{PAPER}\"/>\
+             <line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"{MID}\"/></pattern></defs>\n"
+        ));
+        svg
+    }
+
+    pub(crate) fn rect(&mut self, (x, y): (f64, f64), (w, h): (f64, f64), fill: &str) {
         let [x, y, w, h] = [x, y, w, h].map(num);
         self.0.push_str(&format!(
             "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"{fill}\" stroke=\"{INK}\"/>\n"
@@ -576,7 +590,14 @@ impl Svg {
 
     /// `extra` holds further attributes, each led by a space. The anchor is
     /// `start` unless `extra` names another.
-    fn text(&mut self, (x, y): (f64, f64), size: f64, fill: &str, body: &str, extra: &str) {
+    pub(crate) fn text(
+        &mut self,
+        (x, y): (f64, f64),
+        size: f64,
+        fill: &str,
+        body: &str,
+        extra: &str,
+    ) {
         let (x, y) = (num(x), num(y));
         let anchor = if extra.contains("text-anchor") {
             ""
@@ -588,7 +609,7 @@ impl Svg {
         ));
     }
 
-    fn line(&mut self, from: (f64, f64), to: (f64, f64), dashed: bool) {
+    pub(crate) fn line(&mut self, from: (f64, f64), to: (f64, f64), dashed: bool) {
         let [x1, y1, x2, y2] = [from.0, from.1, to.0, to.1].map(num);
         let dash = if dashed {
             " stroke-dasharray=\"3 3\""
@@ -636,7 +657,7 @@ impl Svg {
         }
     }
 
-    fn dot(&mut self, (x, y): (f64, f64), fill: &str, stroke: &str) {
+    pub(crate) fn dot(&mut self, (x, y): (f64, f64), fill: &str, stroke: &str) {
         let (x, y) = (num(x), num(y));
         self.0.push_str(&format!(
             "<circle cx=\"{x}\" cy=\"{y}\" r=\"2.5\" fill=\"{fill}\" stroke=\"{stroke}\"/>\n"
@@ -656,12 +677,12 @@ fn seam_label(seam: &Seam) -> String {
 }
 
 /// A coordinate, with one decimal.
-fn num(value: f64) -> String {
+pub(crate) fn num(value: f64) -> String {
     format!("{value:.1}")
 }
 
 /// `text` as SVG character data.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -729,6 +750,14 @@ mod tests {
                 seam("The mount", "host", "host-spec", "boundary"),
             ],
             binaries: ["x-node".to_string()].into(),
+            ladders: Vec::new(),
+            steps: Vec::new(),
+            rungs: Vec::new(),
+            messages: Vec::new(),
+            effects: Vec::new(),
+            roles: Vec::new(),
+            turns: Vec::new(),
+            decisions: Vec::new(),
         }
     }
 
@@ -741,7 +770,7 @@ mod tests {
 
     #[test]
     fn a_figure_draws_one_crate_for_each_specification() {
-        let svg = figure(&tables(), 1, "X", "x-");
+        let svg = figure(&tables(), "x-");
         let drawn = [
             "ENTITY",
             "HOST",
@@ -752,7 +781,6 @@ mod tests {
             "MOUNT",
         ];
         assert_eq!(labels(&svg), drawn);
-        assert!(svg.contains("4 LAYERS&#160;&#160;·&#160;&#160;4 OF 9 CRATES"));
         assert!(svg.contains(">BINARY<") && svg.contains(">LIBRARY<"));
     }
 
@@ -771,7 +799,7 @@ mod tests {
 
     #[test]
     fn a_layer_that_depends_on_no_other_stands_in_its_own_column() {
-        let svg = figure(&tables(), 1, "X", "x-");
+        let svg = figure(&tables(), "x-");
         let (entity, host, core) = (
             tile(&svg, "ENTITY"),
             tile(&svg, "HOST"),
@@ -786,13 +814,12 @@ mod tests {
 
     #[test]
     fn a_crate_shows_the_first_plug_point_and_the_first_boundary_of_its_specification() {
-        let svg = figure(&tables(), 1, "X", "x-");
+        let svg = figure(&tables(), "x-");
         let shown = |name: &str| labels(&svg).contains(&name);
         assert!(shown("Plugin, Socket") && shown("CLIENT VIEW"));
         assert!(!shown("Helper"), "a second plug point is left out");
         assert!(!shown("LEDGER"), "a private boundary is left out");
         assert_eq!(labels(&svg).iter().filter(|l| **l == "MOUNT").count(), 1);
-        assert!(svg.contains(">2 OF 5 SEAMS<"));
         assert!(svg.contains(">PLUG POINT<") && svg.contains(">BOUNDARY<"));
     }
 
@@ -800,14 +827,11 @@ mod tests {
     fn a_joint_is_drawn_only_while_the_seams_table_names_it() {
         let mut tables = tables();
         tables.seams.retain(|seam| seam.name != "The mount");
-        assert!(!labels(&figure(&tables, 1, "X", "x-")).contains(&"MOUNT"));
+        assert!(!labels(&figure(&tables, "x-")).contains(&"MOUNT"));
     }
 
     #[test]
     fn the_same_tables_give_the_same_bytes() {
-        assert_eq!(
-            figure(&tables(), 1, "X", "x-"),
-            figure(&tables(), 1, "X", "x-")
-        );
+        assert_eq!(figure(&tables(), "x-"), figure(&tables(), "x-"));
     }
 }

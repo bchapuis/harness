@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="868" viewBox="0 0 1040 868" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<path d="M60.0 650.0L980.0 650.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="700.0" font-size="12" fill="#4a43e0" text-anchor="start">WAL</text>
+<text x="60.0" y="720.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AN APPEND-ONLY FILE OF RECORDS</text>
+<rect x="699.0" y="703.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="703.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="703.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="703.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="703.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="703.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="765.0" y="750.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">LOG</text>
+<path d="M60.0 526.0L980.0 526.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="576.0" font-size="12" fill="#4a43e0" text-anchor="start">ACTOR</text>
+<text x="60.0" y="596.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ISOLATED STATE THAT HANDLES</text>
+<text x="60.0" y="609.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ONE MESSAGE AT A TIME</text>
+<path d="M534.0 588.0L575.0 588.0" fill="none" stroke="#4a43e0"/>
+<path d="M569.0 591.5L575.0 588.0L569.0 584.5" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="581.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="498.0" y="581.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="516.0" y="581.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="505.0" y="626.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<rect x="579.0" y="568.0" width="72.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="615.0" y="626.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
+<rect x="699.0" y="579.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="721.0" y="579.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="743.0" y="579.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="765.0" y="579.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="787.0" y="579.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="809.0" y="579.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<path d="M60.0 402.0L980.0 402.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">ENTITY</text>
+<text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A DURABLE ACTOR WITH A NAME, WHOSE</text>
+<text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STATE IS FOLDED FROM ITS JOURNAL</text>
+<path d="M534.0 464.0L575.0 464.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 467.5L575.0 464.0L569.0 460.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 464.0L695.0 464.0" fill="none" stroke="#4a43e0"/>
+<path d="M689.0 467.5L695.0 464.0L689.0 460.5" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="457.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="498.0" y="457.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="516.0" y="457.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="579.0" y="444.0" width="72.0" height="40.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="699.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="765.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
+<path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">WORKFLOW</text>
+<text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AN ENTITY THAT DRIVES ITSELF</text>
+<path d="M534.0 340.0L575.0 340.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 343.5L575.0 340.0L569.0 336.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 340.0L695.0 340.0" fill="none" stroke="#b9b6f3"/>
+<path d="M689.0 343.5L695.0 340.0L689.0 336.5" fill="none" stroke="#b9b6f3"/>
+<path d="M835.0 340.0L910.0 340.0" fill="none" stroke="#4a43e0"/>
+<path d="M904.0 343.5L910.0 340.0L904.0 336.5" fill="none" stroke="#4a43e0"/>
+<path d="M925.0 325.0L925.0 294.0L505.0 294.0L505.0 329.0" fill="none" stroke="#4a43e0"/>
+<path d="M501.5 323.0L505.0 329.0L508.5 323.0" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="333.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="498.0" y="333.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="516.0" y="333.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="579.0" y="320.0" width="72.0" height="40.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="699.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="721.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="743.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="765.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="787.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="809.0" y="331.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="925.0" cy="340.0" r="11.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="925.0" y="378.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">EFFECT</text>
+<path d="M60.0 154.0L980.0 154.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">AGENT</text>
+<text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A WORKFLOW WHOSE EFFECTS ARE</text>
+<text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MODEL CALLS AND TOOL CALLS</text>
+<path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 219.5L575.0 216.0L569.0 212.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 216.0L695.0 216.0" fill="none" stroke="#4a43e0"/>
+<path d="M689.0 219.5L695.0 216.0L689.0 212.5" fill="none" stroke="#4a43e0"/>
+<path d="M835.0 216.0L910.0 200.0" fill="none" stroke="#4a43e0"/>
+<path d="M904.9 204.7L910.0 200.0L903.4 197.8" fill="none" stroke="#4a43e0"/>
+<path d="M835.0 216.0L910.0 232.0" fill="none" stroke="#4a43e0"/>
+<path d="M903.4 234.2L910.0 232.0L904.9 227.3" fill="none" stroke="#4a43e0"/>
+<path d="M925.0 185.0L925.0 170.0L505.0 170.0L505.0 205.0" fill="none" stroke="#4a43e0"/>
+<path d="M501.5 199.0L505.0 205.0L508.5 199.0" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="209.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="498.0" y="209.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="516.0" y="209.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="579.0" y="196.0" width="72.0" height="40.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="699.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="765.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">TRANSCRIPT</text>
+<circle cx="925.0" cy="200.0" r="11.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="944.0" y="203.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MODEL</text>
+<circle cx="925.0" cy="232.0" r="11.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="944.0" y="235.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">SANDBOX</text>
+<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">GATEWAY</text>
+<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A PRODUCT'S PUBLIC EDGE, WHICH A</text>
+<text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">CALLER OUTSIDE THE CLUSTER REACHES</text>
+<path d="M440.0 66.0L440.0 118.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<path d="M409.0 92.0L476.0 92.0" fill="none" stroke="#4a43e0"/>
+<path d="M470.0 95.5L476.0 92.0L470.0 88.5" fill="none" stroke="#4a43e0"/>
+<path d="M534.0 92.0L575.0 92.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 95.5L575.0 92.0L569.0 88.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 92.0L695.0 92.0" fill="none" stroke="#b9b6f3"/>
+<path d="M689.0 95.5L695.0 92.0L689.0 88.5" fill="none" stroke="#b9b6f3"/>
+<path d="M835.0 92.0L910.0 76.0" fill="none" stroke="#b9b6f3"/>
+<path d="M904.9 80.7L910.0 76.0L903.4 73.8" fill="none" stroke="#b9b6f3"/>
+<path d="M835.0 92.0L910.0 108.0" fill="none" stroke="#b9b6f3"/>
+<path d="M903.4 110.2L910.0 108.0L904.9 103.3" fill="none" stroke="#b9b6f3"/>
+<path d="M925.0 61.0L925.0 46.0L505.0 46.0L505.0 81.0" fill="none" stroke="#b9b6f3"/>
+<path d="M501.5 75.0L505.0 81.0L508.5 75.0" fill="none" stroke="#b9b6f3"/>
+<circle cx="400.0" cy="92.0" r="5.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="400.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">CALLER</text>
+<rect x="480.0" y="85.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="498.0" y="85.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="516.0" y="85.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="579.0" y="72.0" width="72.0" height="40.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="699.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="721.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="743.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="765.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="787.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="809.0" y="83.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="925.0" cy="76.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="925.0" cy="108.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="60.0" y="808.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="116.0" y="822.0" font-size="10" fill="#4a43e0" text-anchor="start">ADDED BY THE STEP</text>
+<rect x="310.0" y="808.0" width="44.0" height="20.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<text x="366.0" y="822.0" font-size="10" fill="#4a43e0" text-anchor="start">FROM A STEP BELOW</text>
+</svg>

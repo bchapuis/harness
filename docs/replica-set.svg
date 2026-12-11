@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="432" viewBox="0 0 1040 432" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA</text>
+<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STORES WHAT THE LEADER APPENDS</text>
+<rect x="440.0" y="46.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="868.0" y="64.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">NODE</text>
+<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">LEADER</text>
+<text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">HOSTS THE SHARD'S ENTITIES AND</text>
+<text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IS THE SHARD'S ONLY WRITER</text>
+<rect x="440.0" y="170.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="868.0" y="188.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">NODE</text>
+<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA</text>
+<text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STORES WHAT THE LEADER APPENDS</text>
+<rect x="440.0" y="294.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
+<text x="868.0" y="312.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">NODE</text>
+<path d="M409.0 216.0L476.0 216.0" fill="none" stroke="#4a43e0"/>
+<path d="M470.0 219.5L476.0 216.0L470.0 212.5" fill="none" stroke="#4a43e0"/>
+<circle cx="400.0" cy="216.0" r="5.0" fill="#fbfbfb" stroke="#4a43e0"/>
+<text x="400.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">CALLER</text>
+<path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#4a43e0"/>
+<path d="M569.0 219.5L575.0 216.0L569.0 212.5" fill="none" stroke="#4a43e0"/>
+<path d="M655.0 216.0L695.0 216.0" fill="none" stroke="#4a43e0"/>
+<path d="M689.0 219.5L695.0 216.0L689.0 212.5" fill="none" stroke="#4a43e0"/>
+<path d="M820.0 203.0L820.0 105.0" fill="none" stroke="#4a43e0"/>
+<path d="M823.5 111.0L820.0 105.0L816.5 111.0" fill="none" stroke="#4a43e0"/>
+<path d="M820.0 229.0L820.0 327.0" fill="none" stroke="#4a43e0"/>
+<path d="M816.5 321.0L820.0 327.0L823.5 321.0" fill="none" stroke="#4a43e0"/>
+<rect x="699.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="765.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
+<rect x="480.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="498.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="516.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="579.0" y="196.0" width="72.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="699.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="505.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<text x="615.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
+<text x="765.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
+<rect x="699.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="765.0" y="378.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
+</svg>

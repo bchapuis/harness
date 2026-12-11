@@ -93,6 +93,215 @@ pub fn layer_rows() -> Vec<LayerRow> {
         .collect()
 }
 
+/// One row of the step table.
+#[derive(Debug, Clone, Default)]
+pub struct Step {
+    /// The step's name, which is its layer's.
+    pub name: String,
+    /// The sentence that says what the step is.
+    pub is: String,
+    /// The marks the step adds, in the row's order, each without its article.
+    pub adds: Vec<String>,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Step` and
+/// `Is`, in page order.
+pub fn steps() -> Vec<Step> {
+    rows("Step", "Is")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+            let marks = cell(2).split(',').map(|mark| mark.trim());
+            Step {
+                name: cell(0).to_string(),
+                is: cell(1).to_string(),
+                adds: marks
+                    .map(|mark| mark.trim_start_matches("the ").to_string())
+                    .filter(|mark| !mark.is_empty())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// One row of the message table.
+#[derive(Debug, Clone, Default)]
+pub struct Message {
+    /// What reaches the agent's mailbox, without its backticks.
+    pub name: String,
+    /// Who sends it, in the words the loop figure knows.
+    pub sent_by: String,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Message` and
+/// `Sent by`, in page order.
+pub fn messages() -> Vec<Message> {
+    let pair = |cells: Vec<String>| {
+        let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+        (cell(0).trim_matches('`').to_string(), cell(1).to_string())
+    };
+    let rows = rows("Message", "Sent by").into_iter().map(pair);
+    rows.map(|(name, sent_by)| Message { name, sent_by })
+        .collect()
+}
+
+/// One row of the effect table.
+#[derive(Debug, Clone, Default)]
+pub struct Effect {
+    /// The effect an agent launches, without its backticks.
+    pub name: String,
+    /// What it reaches outside the node.
+    pub reaches: String,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Effect` and
+/// `Reaches`, in page order.
+pub fn effects() -> Vec<Effect> {
+    let pair = |cells: Vec<String>| {
+        let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+        (cell(0).trim_matches('`').to_string(), cell(1).to_string())
+    };
+    let rows = rows("Effect", "Reaches").into_iter().map(pair);
+    rows.map(|(name, reaches)| Effect { name, reaches })
+        .collect()
+}
+
+/// One row of the role table.
+#[derive(Debug, Clone, Default)]
+pub struct Role {
+    /// The role a node of a replica set has.
+    pub name: String,
+    /// The sentence that says what a node in the role does.
+    pub does: String,
+    /// The marks such a node holds, each without its article.
+    pub holds: Vec<String>,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Role` and
+/// `A node in it`, in page order.
+pub fn roles() -> Vec<Role> {
+    rows("Role", "A node in it")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+            let marks = cell(2).split(',').map(|mark| mark.trim());
+            Role {
+                name: cell(0).to_string(),
+                does: cell(1).to_string(),
+                holds: marks
+                    .map(|mark| mark.trim_start_matches("the ").to_string())
+                    .filter(|mark| !mark.is_empty())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// One row of the failover table.
+#[derive(Debug, Clone, Default)]
+pub struct Turn {
+    /// The role a node had before the leader failed.
+    pub was: String,
+    /// The role it has after, or the word for a node out of service.
+    pub becomes: String,
+    /// The sentence that says why.
+    pub because: String,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Was` and
+/// `Becomes`, in page order: the nodes of a replica set from the top.
+pub fn turns() -> Vec<Turn> {
+    rows("Was", "Becomes")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
+            Turn {
+                was: cell(0),
+                becomes: cell(1),
+                because: cell(2),
+            }
+        })
+        .collect()
+}
+
+/// One row of the decision table.
+#[derive(Debug, Clone, Default)]
+pub struct Decision {
+    /// What is decided.
+    pub name: String,
+    /// The sentence that says what the decision settles.
+    pub is: String,
+    /// What makes it: a consensus group, or none.
+    pub by: String,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Decision`
+/// and `Settles`, in page order, the lowest first.
+pub fn decisions() -> Vec<Decision> {
+    rows("Decision", "Settles")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
+            Decision {
+                name: cell(0),
+                is: cell(1),
+                by: cell(2),
+            }
+        })
+        .collect()
+}
+
+/// One row of the rung table.
+#[derive(Debug, Clone, Default)]
+pub struct Rung {
+    /// The rung's name, which is its tier's, without its backticks.
+    pub name: String,
+    /// The sentence that says how a call runs at the rung.
+    pub runs: String,
+    /// What the rung starts, or nothing where the page leaves it out.
+    pub starts: String,
+    /// The marks the rung adds, in the row's order, each without its article.
+    pub adds: Vec<String>,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Rung` and
+/// `A call runs`, in page order, the lowest rung first.
+pub fn rungs() -> Vec<Rung> {
+    rows("Rung", "A call runs")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+            let marks = cell(3).split(',').map(|mark| mark.trim());
+            Rung {
+                name: cell(0).trim_matches('`').to_string(),
+                runs: cell(1).to_string(),
+                starts: cell(2).to_string(),
+                adds: marks
+                    .map(|mark| mark.trim_start_matches("the ").to_string())
+                    .filter(|mark| !mark.is_empty())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The build ladders: each line of the first `text` fence in
+/// `docs/architecture.md` that holds a ` > `, as its first word, a product,
+/// and its steps, the highest first.
+pub fn ladders() -> Vec<(String, Vec<String>)> {
+    let page = read("docs/architecture.md");
+    page.lines()
+        .skip_while(|line| line.trim() != "```text")
+        .skip(1)
+        .take_while(|line| line.trim() != "```")
+        .filter_map(|line| {
+            let (product, steps) = line.trim().split_once(char::is_whitespace)?;
+            let steps: Vec<String> = steps.split('>').map(|s| s.trim().to_string()).collect();
+            (steps.len() > 1).then(|| (product.to_string(), steps))
+        })
+        .collect()
+}
+
 /// The local documents a cell links to, in its order: the stem of each link
 /// target written in lowercase letters and hyphens and ending in `.md`.
 pub(crate) fn linked_documents(cell: &str) -> Vec<String> {

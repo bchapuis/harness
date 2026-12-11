@@ -29,12 +29,16 @@
 pub mod architecture;
 pub mod catalogue;
 pub mod citations;
+pub mod consensus;
 pub mod direction;
 pub mod figures;
 pub mod identifiers;
 pub mod index;
+pub mod ladder;
 mod markdown;
 pub mod ranges;
+pub mod replica_set;
+pub mod run_loop;
 
 use std::collections::BTreeMap;
 use std::path::Path;
