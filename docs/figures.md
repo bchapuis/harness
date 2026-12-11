@@ -76,3 +76,6 @@ Each figure, the question it answers, and the table it is drawn from:
 | `gateway.svg` | What does a request cross, and on which tier does each part run | the hop and tier tables, [architecture](architecture.md) §1.1 |
 | `wal.svg` | What is on disk, and what does each call leave of it | the part and call tables, [wal](wal-spec.md) §2 |
 | `actor.svg` | What does a message meet on its way to an actor and back | the part table, [actor](actor-spec.md) §2 |
+| `entity.svg` | What happens to a command, and when does its caller hear back | the step table, [entity](entity-spec.md) §2 |
+| `workflow.svg` | How does an entity drive itself through one pass of its cycle | the step table, [workflow](workflow-spec.md) §2 |
+| `persistent-machine.svg` | What of a machine is kept, and when is it captured | the step table, [machine](machine-spec.md) §2 |

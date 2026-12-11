@@ -45,6 +45,18 @@ Each class conforms by meeting:
 - **Host-key seed:** 32 random bytes drawn at provisioning; the SSH host key is the Ed25519 key with the seed as private key (RFC 8032).
 - **Egress policy:** what the guest can reach: open (the default), an allowlist of destination addresses or prefixes, or none.
 
+A persistent machine is there so that a home outlives the machine that mounts it: the machine is disposable, and the home is durable to its last capture. A session takes three steps (§5.1, §6):
+
+| Step | Does | Why |
+|---|---|---|
+| `machine.Attach` | Journals the attachment, boots the machine if none runs, and starts the capture cadence | So a machine runs only while someone is connected |
+| Capture | Pulls the workspace from the running machine and stages its delta, when the alarm is due | So a crash loses at most the writes since the last capture |
+| `machine.Detach` | Ends the attachment, and after the last one a final capture stops the machine | So the home is captured before the machine is discarded |
+
+Figure 1 draws the three steps on one persistent machine. Provisioning, the keys, and the workspace file commands are left to §4, and what a failure costs to §7.
+
+![Figure 1, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the home, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the home to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the home, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the home, whose last cell is written, and the machine is stopped.](persistent-machine.svg)
+
 ## 3. Seams
 
 The persistent machine implements the entity authoring plug point (entity §3.1) and is called through entity references (entity §3.2); the seams below are its own.

@@ -652,6 +652,9 @@ mod tests {
             wal_parts: Vec::new(),
             wal_calls: Vec::new(),
             actor_parts: Vec::new(),
+            entity_steps: Vec::new(),
+            workflow_steps: Vec::new(),
+            machine_steps: Vec::new(),
             rungs: vec![
                 rung("Files", "nothing", &["workspace"]),
                 rung("Script", "a guest", &["wasm guest"]),

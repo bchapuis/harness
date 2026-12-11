@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="620" viewBox="0 0 1040 620" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbfbfb"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<path d="M60.0 402.0L980.0 402.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">settle</text>
+<text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FOLDS THE EFFECT'S OUTCOME, WHICH RETURNS</text>
+<text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">TO THE MAILBOX AS A COMMAND, INTO RECORDS</text>
+<text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE OUTCOME IS A RECORD, AND THE NEXT TICK READS IT</text>
+<path d="M835.0 464.0L900.0 464.0" fill="none" stroke="#b9b6f3"/>
+<path d="M894.0 467.5L900.0 464.0L894.0 460.5" fill="none" stroke="#b9b6f3"/>
+<path d="M915.0 449.0L915.0 430.0L505.0 430.0L505.0 453.0" fill="none" stroke="#4a43e0"/>
+<path d="M501.5 447.0L505.0 453.0L508.5 447.0" fill="none" stroke="#4a43e0"/>
+<path d="M534.0 464.0L575.0 464.0" fill="none" stroke="#4a43e0"/>
+<path d="M569.0 467.5L575.0 464.0L569.0 460.5" fill="none" stroke="#4a43e0"/>
+<path d="M655.0 464.0L695.0 464.0" fill="none" stroke="#4a43e0"/>
+<path d="M689.0 467.5L695.0 464.0L689.0 460.5" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="457.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="498.0" y="457.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="516.0" y="457.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="579.0" y="444.0" width="72.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="699.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="455.0" width="22.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<circle cx="915.0" cy="464.0" r="11.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">perform</text>
+<text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">RUNS ONE EFFECT OUTSIDE THE ACTIVATION, ONCE</text>
+<text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE RECORDS THAT CALL FOR IT ARE COMMITTED</text>
+<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO INTENT IS DURABLE BEFORE ANY EFFECT RUNS</text>
+<path d="M534.0 340.0L575.0 340.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 343.5L575.0 340.0L569.0 336.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 340.0L695.0 340.0" fill="none" stroke="#b9b6f3"/>
+<path d="M689.0 343.5L695.0 340.0L689.0 336.5" fill="none" stroke="#b9b6f3"/>
+<path d="M835.0 340.0L900.0 340.0" fill="none" stroke="#4a43e0"/>
+<path d="M894.0 343.5L900.0 340.0L894.0 336.5" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="333.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="498.0" y="333.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="516.0" y="333.0" width="14.0" height="14.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="579.0" y="320.0" width="72.0" height="40.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="699.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<circle cx="915.0" cy="340.0" r="11.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<path d="M60.0 154.0L980.0 154.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">pending</text>
+<text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">COMPUTES THE DESIRED SET: THE EFFECTS</text>
+<text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THAT COMMITTED STATE CALLS FOR</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO WHAT IS LEFT TO DO IS READ FROM WHAT IS COMMITTED</text>
+<path d="M655.0 216.0L695.0 216.0" fill="none" stroke="#b9b6f3"/>
+<path d="M689.0 219.5L695.0 216.0L689.0 212.5" fill="none" stroke="#b9b6f3"/>
+<path d="M835.0 216.0L900.0 216.0" fill="none" stroke="#b9b6f3"/>
+<path d="M894.0 219.5L900.0 216.0L894.0 212.5" fill="none" stroke="#b9b6f3"/>
+<path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#4a43e0"/>
+<path d="M569.0 219.5L575.0 216.0L569.0 212.5" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="498.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="516.0" y="209.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="579.0" y="196.0" width="72.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="699.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="721.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="743.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="765.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<circle cx="915.0" cy="216.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">Tick</text>
+<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STARTS A PASS: AFTER EVERY COMMIT, AFTER</text>
+<text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">REHYDRATION, AND WHEN A BACKOFF ELAPSES</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE ENTITY DRIVES ITSELF, AND NO CALLER HAS TO WAKE IT</text>
+<path d="M534.0 92.0L575.0 92.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 95.5L575.0 92.0L569.0 88.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 92.0L695.0 92.0" fill="none" stroke="#b9b6f3"/>
+<path d="M689.0 95.5L695.0 92.0L689.0 88.5" fill="none" stroke="#b9b6f3"/>
+<path d="M835.0 92.0L900.0 92.0" fill="none" stroke="#b9b6f3"/>
+<path d="M894.0 95.5L900.0 92.0L894.0 88.5" fill="none" stroke="#b9b6f3"/>
+<path d="M765.0 79.0L765.0 58.0L505.0 58.0L505.0 81.0" fill="none" stroke="#4a43e0"/>
+<path d="M501.5 75.0L505.0 81.0L508.5 75.0" fill="none" stroke="#4a43e0"/>
+<rect x="480.0" y="85.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="498.0" y="85.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="516.0" y="85.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="505.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<rect x="579.0" y="72.0" width="72.0" height="40.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<text x="615.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
+<rect x="699.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="765.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
+<circle cx="915.0" cy="92.0" r="11.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<text x="915.0" y="122.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">EFFECT</text>
+<rect x="60.0" y="560.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="116.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">USED BY THE STEP</text>
+<rect x="310.0" y="560.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="366.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">WRITTEN BY THE STEP</text>
+<rect x="560.0" y="560.0" width="44.0" height="20.0" fill="#fbfbfb" stroke="#b9b6f3"/>
+<text x="616.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">AT REST</text>
+</svg>

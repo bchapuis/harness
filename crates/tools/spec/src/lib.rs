@@ -41,6 +41,7 @@ mod markdown;
 pub mod ranges;
 pub mod replica_set;
 pub mod run_loop;
+pub mod steps;
 pub mod wal;
 
 use std::collections::BTreeMap;

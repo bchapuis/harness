@@ -25,9 +25,9 @@ A step is the step after it and what it adds:
 |---|---|---|---|---|
 | WAL | An append-only file of records | the log | So a record that was acknowledged survives a crash | [wal](wal-spec.md) §2 |
 | Actor | Isolated state that handles one message at a time | the mailbox, the state | So no two things share state, on one node or across nodes | [actor](actor-spec.md) §2 |
-| Entity | A durable actor with a name, whose state is folded from its journal | the journal | So state outlives the node that holds it, under one name | Figures 7 and 8 |
-| Workflow | An entity that drives itself | the effect | So work left unfinished resumes from what was committed | Figure 6 |
-| Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the home, the mount, the machine | So a machine's home outlives the machine and its node | Figure 2 |
+| Entity | A durable actor with a name, whose state is folded from its journal | the journal | So state outlives the node that holds it, under one name | [entity](entity-spec.md) §2, Figures 7 and 8 |
+| Workflow | An entity that drives itself | the effect | So work left unfinished resumes from what was committed | [workflow](workflow-spec.md) §2 |
+| Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the home, the mount, the machine | So a machine's home outlives the machine and its node | [machine](machine-spec.md) §2 |
 | Agent | A workflow whose effects are model calls and tool calls | the transcript, the model, the sandbox | So a loop of model and tool calls survives its node | Figures 5 and 6 |
 | Gateway | A product's public edge, which a caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it | Figure 10 |
 

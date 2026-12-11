@@ -50,6 +50,7 @@ use crate::markdown::backticked;
 use crate::replica_set::failover;
 use crate::replica_set::replica_set;
 use crate::run_loop::run_loop;
+use crate::steps;
 use crate::wal::wal;
 
 /// The products, each with the prefix its crates' names share: an input the
@@ -75,6 +76,9 @@ pub const EXECUTION: &str = "Agent";
 /// The specs that hold the tables of their own figure.
 pub const WAL: &str = "docs/wal-spec.md";
 pub const ACTOR: &str = "docs/actor-spec.md";
+pub const ENTITY: &str = "docs/entity-spec.md";
+pub const WORKFLOW: &str = "docs/workflow-spec.md";
+pub const MACHINE: &str = "docs/machine-spec.md";
 
 /// What a figure is drawn from.
 #[derive(Debug, Clone, Default)]
@@ -113,6 +117,12 @@ pub struct Tables {
     pub wal_calls: Vec<Call>,
     /// The rows of the part table of the actor spec.
     pub actor_parts: Vec<Part>,
+    /// The rows of the step table of the entity spec.
+    pub entity_steps: Vec<Call>,
+    /// The rows of the step table of the workflow spec.
+    pub workflow_steps: Vec<Call>,
+    /// The rows of the step table of the machine spec.
+    pub machine_steps: Vec<Call>,
 }
 
 impl Tables {
@@ -137,6 +147,9 @@ impl Tables {
             wal_parts: architecture::parts(WAL),
             wal_calls: architecture::calls(WAL),
             actor_parts: architecture::parts(ACTOR),
+            entity_steps: architecture::stages(ENTITY),
+            workflow_steps: architecture::stages(WORKFLOW),
+            machine_steps: architecture::stages(MACHINE),
         }
     }
 }
@@ -162,7 +175,15 @@ pub fn figures(tables: &Tables) -> Vec<(String, String)> {
     let crossed = ("docs/gateway.svg".to_string(), gateway(tables));
     let logged = ("docs/wal.svg".to_string(), wal(tables));
     let sent = ("docs/actor.svg".to_string(), actor(tables));
-    let rest = [climbed, looped, held, failed, agreed, crossed, logged, sent];
+    let named = ("docs/entity.svg".to_string(), steps::entity(tables));
+    let driven = ("docs/workflow.svg".to_string(), steps::workflow(tables));
+    let kept = (
+        "docs/persistent-machine.svg".to_string(),
+        steps::machine(tables),
+    );
+    let rest = [
+        climbed, looped, held, failed, agreed, crossed, logged, sent, named, driven, kept,
+    ];
     ladders.chain(crates).chain(rest).collect()
 }
 
@@ -794,6 +815,9 @@ mod tests {
             wal_parts: Vec::new(),
             wal_calls: Vec::new(),
             actor_parts: Vec::new(),
+            entity_steps: Vec::new(),
+            workflow_steps: Vec::new(),
+            machine_steps: Vec::new(),
         }
     }
 

@@ -334,7 +334,7 @@ pub fn parts(document: &str) -> Vec<Part> {
         .collect()
 }
 
-/// One row of a call table.
+/// One row of a call table, or of the step table of a layer's own figure.
 #[derive(Debug, Clone, Default)]
 pub struct Call {
     /// The call's name, as the page writes it.
@@ -348,7 +348,18 @@ pub struct Call {
 /// The rows of the first table in `document` headed `Call` and `Does`, in
 /// page order.
 pub fn calls(document: &str) -> Vec<Call> {
-    rows_of(document, "Call", "Does")
+    done(document, "Call")
+}
+
+/// The rows of the first table in `document` headed `Step` and `Does`, in
+/// page order: the steps of a layer's own figure.
+pub fn stages(document: &str) -> Vec<Call> {
+    done(document, "Step")
+}
+
+/// The rows of the first table in `document` headed `first` and `Does`.
+fn done(document: &str, first: &str) -> Vec<Call> {
+    rows_of(document, first, "Does")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();

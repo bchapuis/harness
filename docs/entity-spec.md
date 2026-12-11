@@ -47,6 +47,19 @@ The entity runtime MUST meet the deterministic profile (actor §10).
 - **Hosting node, routing-only client:** a node that runs a type's gateway and replicates its allocated shards (storage §6); a node that hosts nothing of the type and routes through a hosting node's gateway.
 - **Subscription, follower:** a caller's sink on the leader's host; a stream of one entity's committed events that the runtime reconciles.
 
+An entity is there so that state outlives the node that holds it: every change is an event in a journal, and the state is only what the journal folds to. A command takes four steps (§6), two of them under the names of §3.1:
+
+| Step | Does | Why |
+|---|---|---|
+| `handle` | Decides on the current state: the events to persist, and the reply | So a decision changes nothing until its events commit |
+| Append | Appends the events to the journal, and admits no other command meanwhile | So the next decision sees the state these events give |
+| `apply` | Folds the committed events into the state | So the state is what the journal holds, live and on replay |
+| Reply | Releases the reply once the events are durable | So a caller never hears of a change that can be lost |
+
+Figure 1 draws the four steps on one entity. A decision that persists no event skips the two middle steps, and an alarm or a watched actor's termination starts a decision that has no caller and no reply (§4).
+
+![Figure 1, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](entity.svg)
+
 ---
 
 ## 3. Seams

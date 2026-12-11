@@ -550,3 +550,30 @@ fn the_parts_of_a_message_s_way_are_names_of_the_code() {
         assert!(says, "the part {name} says too little");
     }
 }
+
+/// A layer's own step figure draws the steps of its spec's step table: the
+/// ones the figure knows, in its order, each with what it does and why. A
+/// step the table writes in backticks is a name `tests/identifiers.rs` holds
+/// to the tree.
+#[test]
+fn the_steps_of_a_layer_are_the_ones_its_figure_draws() {
+    use spec::architecture::bare;
+    use spec::architecture::stages;
+    use spec::figures;
+    use spec::steps;
+    let drawn = [
+        (figures::ENTITY, &steps::ENTITY),
+        (figures::WORKFLOW, &steps::WORKFLOW),
+        (figures::MACHINE, &steps::MACHINE),
+    ];
+    for (document, figure) in drawn {
+        let table = stages(document);
+        let named: Vec<&str> = table.iter().map(|step| bare(&step.name)).collect();
+        let known: Vec<&str> = figure.steps.iter().map(|(name, _)| *name).collect();
+        assert_eq!(named, known, "the step table of {document}");
+        for step in &table {
+            let says = !step.does.is_empty() && !step.why.is_empty();
+            assert!(says, "the step {} of {document} says too little", step.name);
+        }
+    }
+}
