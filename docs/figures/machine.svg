@@ -4,7 +4,7 @@
 <text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">machine.Detach</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ENDS THE ATTACHMENT, AND AFTER THE LAST</text>
 <text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ONE A FINAL CAPTURE STOPS THE MACHINE</text>
-<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE HOME IS CAPTURED BEFORE THE MACHINE IS DISCARDED</text>
+<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE WORKSPACE IS CAPTURED BEFORE THE MACHINE IS DISCARDED</text>
 <path d="M534.0 340.0L575.0 340.0" fill="none" stroke="#b9b6f3"/>
 <path d="M569.0 343.5L575.0 340.0L569.0 336.5" fill="none" stroke="#b9b6f3"/>
 <path d="M655.0 340.0L695.0 340.0" fill="none" stroke="#b9b6f3"/>
@@ -72,7 +72,7 @@
 <rect x="480.0" y="85.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="498.0" y="85.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="516.0" y="85.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="505.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<text x="505.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Mailbox</text>
 <rect x="579.0" y="72.0" width="72.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="615.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
 <rect x="699.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -81,7 +81,7 @@
 <rect x="765.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="787.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="809.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="765.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">HOME</text>
+<text x="765.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WORKSPACE</text>
 <rect x="875.0" y="74.0" width="80.0" height="36.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="915.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MACHINE</text>
 <rect x="60.0" y="436.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>

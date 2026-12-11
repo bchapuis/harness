@@ -55,8 +55,9 @@ use crate::wal::wal;
 
 /// Where every figure is written, relative to the workspace root. A figure
 /// of one product is named `<product>-<what it draws>.svg`, a layer's own
-/// figure by its spec, as `wal.svg` is by `wal-spec.md`, and a figure of the
-/// cluster by what it draws.
+/// figure by its spec, as `wal.svg` is by `wal-spec.md`, a layer's second
+/// figure by its spec and what it draws, and a figure of the cluster by what
+/// it draws.
 pub const DIRECTORY: &str = "docs/figures";
 
 /// The products, each with the prefix its crates' names share: an input the
@@ -123,6 +124,8 @@ pub struct Tables {
     pub actor_parts: Vec<Part>,
     /// The rows of the step table of the entity spec.
     pub entity_steps: Vec<Call>,
+    /// The rows of the change table of the entity spec.
+    pub entity_changes: Vec<Call>,
     /// The rows of the step table of the workflow spec.
     pub workflow_steps: Vec<Call>,
     /// The rows of the step table of the machine spec.
@@ -152,6 +155,7 @@ impl Tables {
             wal_calls: architecture::calls(WAL),
             actor_parts: architecture::parts(ACTOR),
             entity_steps: architecture::stages(ENTITY),
+            entity_changes: architecture::changes(ENTITY),
             workflow_steps: architecture::stages(WORKFLOW),
             machine_steps: architecture::stages(MACHINE),
         }
@@ -178,6 +182,7 @@ pub fn figures(tables: &Tables) -> Vec<(String, String)> {
         ("wal".to_string(), wal(tables)),
         ("actor".to_string(), actor(tables)),
         ("entity".to_string(), steps::entity(tables)),
+        ("entity-activation".to_string(), steps::activation(tables)),
         ("workflow".to_string(), steps::workflow(tables)),
         ("machine".to_string(), steps::machine(tables)),
     ];
@@ -804,22 +809,7 @@ mod tests {
                 seam("The mount", "host", "host-spec", "boundary"),
             ],
             binaries: ["x-node".to_string()].into(),
-            ladders: Vec::new(),
-            steps: Vec::new(),
-            rungs: Vec::new(),
-            messages: Vec::new(),
-            effects: Vec::new(),
-            roles: Vec::new(),
-            turns: Vec::new(),
-            decisions: Vec::new(),
-            hops: Vec::new(),
-            tiers: Vec::new(),
-            wal_parts: Vec::new(),
-            wal_calls: Vec::new(),
-            actor_parts: Vec::new(),
-            entity_steps: Vec::new(),
-            workflow_steps: Vec::new(),
-            machine_steps: Vec::new(),
+            ..Tables::default()
         }
     }
 

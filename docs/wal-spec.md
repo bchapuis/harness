@@ -22,15 +22,6 @@ A write-ahead log is an append-only log of records in one file. This document st
 
 ## 2. Model
 
-- **Record:** a value of the caller's record type, stored as its postcard encoding.
-- **Log:** one file of records: a header, then frames in append order (§4).
-- **Frame:** one record's payload, the length before it and the checksum after it (§4).
-- **Frame version:** the version of the frame layout, the `wal.frame` format (compatibility §4).
-- **Record schema:** the version of the caller's format.
-- **Record bound:** the caller's bound on a frame's payload (§7).
-- **Valid prefix:** the longest run of valid frames past the header (§5).
-- **Sidecar:** a stamped file that holds one unsigned 64-bit value, such as a fence term or a seal bound (§8).
-
 A log is there so that a record whose `append` returned survives a crash, and so that the next `open` can tell such a record from one a crash cut short. The file has two parts (§4):
 
 | Part | Holds | Why |
@@ -50,6 +41,19 @@ Four calls change it (§5, §6):
 Figure 1 draws the file, then what each call leaves of it. A name in its own case is a name of the code.
 
 ![Figure 1, the write-ahead log: at the top the file, a header of three cells named the magic, the frame version, and the record schema, then three frames, the first with its cells named the length, the payload, and the checksum. Under it four rows, one for each call, with what the call does, why, and a drawing of the file after it. Open keeps the header and three frames and drops a torn frame after them. Append keeps three frames and writes two after them. Truncate keeps two frames and drops three. Rewrite writes the header and two frames anew and drops three.](figures/wal.svg)
+
+On the build ladder ([architecture](architecture.md) §1.1), the step over the log is the [actor](actor-spec.md). An actor builds on no log: the two meet in the [entity](entity-spec.md), whose journal is kept in logs.
+
+The terms:
+
+- **Record:** a value of the caller's record type, stored as its postcard encoding.
+- **Log:** one file of records: a header, then frames in append order (§4).
+- **Frame:** one record's payload, the length before it and the checksum after it (§4).
+- **Frame version:** the version of the frame layout, the `wal.frame` format (compatibility §4).
+- **Record schema:** the version of the caller's format.
+- **Record bound:** the caller's bound on a frame's payload (§7).
+- **Valid prefix:** the longest run of valid frames past the header (§5).
+- **Sidecar:** a stamped file that holds one unsigned 64-bit value, such as a fence term or a seal bound (§8).
 
 ## 3. Seams
 

@@ -37,16 +37,6 @@ The entity runtime MUST meet the deterministic profile (actor §10).
 
 ## 2. Model
 
-- **Entity type:** a **behavior** (the fold, decisions, and hooks of §3.1) under a **type name**; two type names are independent types, even over one behavior.
-- **Entity name:** a type name and a caller-chosen key.
-- **State:** the fold of an entity's committed **events** over the type's default state.
-- **Decision:** the type's function from the state and one input (a **command**, an actor message with a declared reply; a due alarm; or a watched actor's termination) to the events to persist and, for a command, the reply.
-- **Record, batch, journal, sequence number, head, base, snapshot, shard, leader, term, durability tier:** as storage §2 defines them.
-- **Activation, host, gateway:** the live, disposable instance of an entity on its shard's leader; the actor holding one activation (§6); the actor, one per node and type, that routes calls to hosts (§5.1).
-- **Reference:** a caller's handle on one entity name.
-- **Hosting node, routing-only client:** a node that runs a type's gateway and replicates its allocated shards (storage §6); a node that hosts nothing of the type and routes through a hosting node's gateway.
-- **Subscription, follower:** a caller's sink on the leader's host; a stream of one entity's committed events that the runtime reconciles.
-
 An entity is there so that state outlives the node that holds it: every change is an event in a journal, and the state is only what the journal folds to. A command takes four steps (§6), two of them under the names of §3.1:
 
 | Step | Does | Why |
@@ -59,6 +49,32 @@ An entity is there so that state outlives the node that holds it: every change i
 Figure 1 draws the four steps on one entity. A decision that persists no event skips the two middle steps, and an alarm or a watched actor's termination starts a decision that has no caller and no reply (§4).
 
 ![Figure 1, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](figures/entity.svg)
+
+An entity is live only while it is used. Its activation, a mailbox and the state on its shard's leader, changes in three ways (§8), and the journal is what each of them keeps:
+
+| Change | Does | Why |
+|---|---|---|
+| Activation | Folds the journal into the state on the shard's leader, when a first message arrives | So the state is rebuilt wherever the entity is needed |
+| Hibernation | Drops the mailbox and the state once the entity is idle, and keeps the journal | So an entity nobody uses holds no memory |
+| Node loss | Takes the mailbox, the state, and any message in flight with the node, and leaves the journal on its replicas | So a failure costs only what was not committed |
+
+Figure 2 draws the three changes on one entity. It draws the fold over the whole journal, where rehydration starts from a snapshot and folds the records above it (storage §8), and it draws one node, where the journal is on a replica set (storage §4). The hibernation veto, a forced step-down, and an alarm that holds an entity resident are left to §8.
+
+![Figure 2, the activation of one entity: three rows, each with what the change does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row a message goes from the caller to the mailbox, an arrow leads from the journal to the state, and the mailbox and the state are made. In the second the mailbox and the state are dashed, dropped, and the journal is kept. In the third a message goes from the caller to a dashed mailbox, the mailbox and the state are dropped, and the journal is kept.](figures/entity-activation.svg)
+
+On the build ladder ([architecture](architecture.md) §1.1), the steps over the entity are the [workflow](workflow-spec.md), for the Agent product, and the [persistent machine](machine-spec.md), for the Machine product.
+
+The terms:
+
+- **Entity type:** a **behavior** (the fold, decisions, and hooks of §3.1) under a **type name**; two type names are independent types, even over one behavior.
+- **Entity name:** a type name and a caller-chosen key.
+- **State:** the fold of an entity's committed **events** over the type's default state.
+- **Decision:** the type's function from the state and one input (a **command**, an actor message with a declared reply; a due alarm; or a watched actor's termination) to the events to persist and, for a command, the reply.
+- **Record, batch, journal, sequence number, head, base, snapshot, shard, leader, term, durability tier:** as storage §2 defines them.
+- **Activation, host, gateway:** the live, disposable instance of an entity on its shard's leader; the actor holding one activation (§6); the actor, one per node and type, that routes calls to hosts (§5.1).
+- **Reference:** a caller's handle on one entity name.
+- **Hosting node, routing-only client:** a node that runs a type's gateway and replicates its allocated shards (storage §6); a node that hosts nothing of the type and routes through a hosting node's gateway.
+- **Subscription, follower:** a caller's sink on the leader's host; a stream of one entity's committed events that the runtime reconciles.
 
 ---
 

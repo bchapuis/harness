@@ -51,6 +51,10 @@ pub enum Lane {
     Work,
 }
 
+/// The mailbox, as every table and figure writes it: the code declares the
+/// type, so the mark has the type's name, in its own case.
+pub const INBOX: &str = "`Mailbox`";
+
 /// The marks a step can add: each name the step table may use, and its lane.
 /// A name's shape is its lane's, but for a `log`, whose last record is torn
 /// and which no state appends to, and a `machine`, which is a box and not an
@@ -58,14 +62,12 @@ pub enum Lane {
 pub const MARKS: &[(&str, Lane)] = &[
     ("caller", Lane::Caller),
     ("alarm", Lane::Clock),
-    ("mailbox", Lane::Mailbox),
+    (INBOX, Lane::Mailbox),
     ("state", Lane::State),
     ("log", Lane::Kept),
     ("journal", Lane::Kept),
     ("transcript", Lane::Kept),
-    ("home", Lane::Kept),
     ("workspace", Lane::Kept),
-    ("entity's workspace", Lane::Kept),
     ("mount", Lane::Joint),
     ("effect", Lane::Work),
     ("model", Lane::Work),
@@ -161,7 +163,9 @@ pub(crate) fn plain(name: &str) -> &str {
 }
 
 /// What a row says beside its drawing: its name, a sentence, and a note
-/// under the sentence, which may be empty.
+/// under the sentence, which may be empty. A note of two parts, as what a
+/// rung starts and why it is there, holds a line break between them, and
+/// each part starts a line.
 pub(crate) struct Says {
     pub(crate) name: String,
     pub(crate) sentence: String,
@@ -202,7 +206,7 @@ pub(crate) fn below(
             svg.text(at, 9.5, INK, &escape(line), " letter-spacing=\"0.3\"");
         }
         let under = middle + 11.0 + lines.len() as f64 * 13.0;
-        for (n, line) in wrap(&says.note.to_uppercase(), NOTE).iter().enumerate() {
+        for (n, line) in noted(&says.note).iter().enumerate() {
             let at = (MARGIN, under + n as f64 * 12.0);
             let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
             svg.text(at, 8.5, INK, &escape(line), extra);
@@ -213,6 +217,15 @@ pub(crate) fn below(
     legend(&mut svg, bottom, entries);
     svg.0.push_str("</svg>\n");
     svg.0
+}
+
+/// The lines of a row's note, in capitals: each part of it starts a line,
+/// and a part with nothing to say has none.
+pub(crate) fn noted(note: &str) -> Vec<String> {
+    let parts = note.lines().filter(|part| !part.trim().is_empty());
+    parts
+        .flat_map(|part| wrap(&part.to_uppercase(), NOTE))
+        .collect()
 }
 
 /// The legend of a ladder that calls a row a `kind`: what the row added, and
@@ -318,8 +331,8 @@ pub fn execution(tables: &Tables) -> String {
             name: code(&rung.name),
             sentence: rung.runs.clone(),
             note: match rung.starts.as_str() {
-                "" => String::new(),
-                starts => format!("Starts {starts}"),
+                "" => rung.why.clone(),
+                starts => format!("Starts {starts}\n{}", rung.why),
             },
         })
         .collect();
@@ -675,6 +688,10 @@ mod tests {
             runs: format!("How a {name} call runs"),
             starts: starts.to_string(),
             adds: adds.iter().map(|mark| mark.to_string()).collect(),
+            why: match starts {
+                "" => String::new(),
+                _ => format!("So a {name} call runs"),
+            },
         }
     }
 
@@ -682,23 +699,6 @@ mod tests {
     /// rungs, the third of which adds nothing.
     fn tables() -> Tables {
         Tables {
-            dependencies: Vec::new(),
-            layers: Vec::new(),
-            seams: Vec::new(),
-            binaries: Default::default(),
-            messages: Vec::new(),
-            effects: Vec::new(),
-            roles: Vec::new(),
-            turns: Vec::new(),
-            decisions: Vec::new(),
-            hops: Vec::new(),
-            tiers: Vec::new(),
-            wal_parts: Vec::new(),
-            wal_calls: Vec::new(),
-            actor_parts: Vec::new(),
-            entity_steps: Vec::new(),
-            workflow_steps: Vec::new(),
-            machine_steps: Vec::new(),
             rungs: vec![
                 rung("Files", "nothing", &["workspace"]),
                 rung("Script", "a guest", &["wasm guest"]),
@@ -714,11 +714,12 @@ mod tests {
             ],
             steps: vec![
                 step("Low", &["log"]),
-                step("Mid", &["mailbox", "state", "journal"]),
+                step("Mid", &[INBOX, "state", "journal"]),
                 step("Other", &["machine"]),
                 step("Wake", &["alarm"]),
                 step("Top", &["effect", "unknown"]),
             ],
+            ..Tables::default()
         }
     }
 
@@ -741,7 +742,7 @@ mod tests {
         let svg = ladder(&tables(), "X");
         assert_eq!(
             labels(&svg),
-            ["LOG", "MAILBOX", "STATE", "JOURNAL", "EFFECT"]
+            ["LOG", "Mailbox", "STATE", "JOURNAL", "EFFECT"]
         );
         assert!(!svg.contains("MACHINE") && !svg.contains("UNKNOWN"));
     }
@@ -757,7 +758,7 @@ mod tests {
     #[test]
     fn an_alarm_stands_over_the_mailbox_and_reaches_it() {
         let svg = ladder(&tables(), "Y");
-        assert_eq!(labels(&svg), ["MAILBOX", "STATE", "JOURNAL", "ALARM"]);
+        assert_eq!(labels(&svg), ["Mailbox", "STATE", "JOURNAL", "ALARM"]);
         // The dial is the one circle, and the row under it has none.
         assert_eq!(svg.matches("<circle").count(), 1);
         assert_eq!(svg.matches("r=\"8.0\"").count(), 1);
@@ -776,16 +777,24 @@ mod tests {
     }
 
     #[test]
-    fn a_rung_names_what_it_adds_and_says_what_it_starts() {
+    fn a_rung_names_what_it_adds_and_says_what_it_starts_and_why() {
         let svg = execution(&tables());
         let (notes, named) = (small(&svg, true), labels(&svg));
         assert_eq!(
             named,
             ["CALL", "WORKSPACE", "WASM GUEST", "MOUNT", "MACHINE"]
         );
-        // The rung that names nothing to start has no note.
-        let starts = ["STARTS NOTHING", "STARTS A GUEST", "STARTS A MACHINE"];
-        assert_eq!(notes, starts);
+        // The rung that names nothing to start has no note, and every other
+        // says what it starts, then why it is there.
+        let said = [
+            "STARTS NOTHING",
+            "SO A FILES CALL RUNS",
+            "STARTS A GUEST",
+            "SO A SCRIPT CALL RUNS",
+            "STARTS A MACHINE",
+            "SO A SHELL CALL RUNS",
+        ];
+        assert_eq!(notes, said);
         // A mount is the one line with two ends, and only the machine has it.
         assert_eq!(svg.matches("<circle").count(), 4 + 2);
     }

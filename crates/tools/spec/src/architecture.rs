@@ -184,6 +184,8 @@ pub struct Role {
     pub does: String,
     /// The marks such a node holds, each without its article.
     pub holds: Vec<String>,
+    /// The sentence that says why the role is there.
+    pub why: String,
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `Role` and
@@ -201,6 +203,7 @@ pub fn roles() -> Vec<Role> {
                     .map(|mark| mark.trim_start_matches("the ").to_string())
                     .filter(|mark| !mark.is_empty())
                     .collect(),
+                why: cell(3).to_string(),
             }
         })
         .collect()
@@ -213,8 +216,10 @@ pub struct Turn {
     pub was: String,
     /// The role it has after, or the word for a node out of service.
     pub becomes: String,
-    /// The sentence that says why.
+    /// The sentence that says what brings the change about.
     pub because: String,
+    /// The sentence that says why the set makes it.
+    pub why: String,
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `Was` and
@@ -228,6 +233,7 @@ pub fn turns() -> Vec<Turn> {
                 was: cell(0),
                 becomes: cell(1),
                 because: cell(2),
+                why: cell(3),
             }
         })
         .collect()
@@ -242,6 +248,8 @@ pub struct Decision {
     pub is: String,
     /// What makes it: a consensus group, or none.
     pub by: String,
+    /// The sentence that says why it is decided so.
+    pub why: String,
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `Decision`
@@ -255,6 +263,7 @@ pub fn decisions() -> Vec<Decision> {
                 name: cell(0),
                 is: cell(1),
                 by: cell(2),
+                why: cell(3),
             }
         })
         .collect()
@@ -274,7 +283,7 @@ pub struct Hop {
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `From` and
-/// `To`, in page order: a request's way from a front end to an agent, and
+/// `To`, in page order: a request's way from a caller to an agent, and
 /// back.
 pub fn hops() -> Vec<Hop> {
     rows("From", "To")
@@ -357,6 +366,43 @@ pub fn stages(document: &str) -> Vec<Call> {
     done(document, "Step")
 }
 
+/// The rows of the first table in `document` headed `Change` and `Does`, in
+/// page order: what happens to an activation, in a layer's second figure.
+pub fn changes(document: &str) -> Vec<Call> {
+    done(document, "Change")
+}
+
+/// One row of the path table: a stop on the way through the figures.
+#[derive(Debug, Clone, Default)]
+pub struct Stop {
+    /// The stop's name.
+    pub name: String,
+    /// The sentence that says what the stop teaches.
+    pub teaches: String,
+    /// The files of the figures that draw it, as the row writes them in
+    /// backticks.
+    pub figures: Vec<String>,
+    /// Where its figures stand: figures of the page, or a section of a spec.
+    pub read: String,
+}
+
+/// The rows of the first table in `docs/architecture.md` headed `Stop` and
+/// `Teaches`, in page order: every figure, in the order a reader takes them.
+pub fn path() -> Vec<Stop> {
+    rows("Stop", "Teaches")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).map_or("", String::as_str);
+            Stop {
+                name: cell(0).to_string(),
+                teaches: cell(1).to_string(),
+                figures: backticked(cell(2)).into_iter().map(String::from).collect(),
+                read: cell(3).to_string(),
+            }
+        })
+        .collect()
+}
+
 /// The rows of the first table in `document` headed `first` and `Does`.
 fn done(document: &str, first: &str) -> Vec<Call> {
     rows_of(document, first, "Does")
@@ -393,7 +439,7 @@ impl Tier {
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `Tier` and
-/// `Runs`, in page order: from a front end inward, then what is past the
+/// `Runs`, in page order: from a caller inward, then what is past the
 /// cluster.
 pub fn tiers() -> Vec<Tier> {
     rows("Tier", "Runs")
@@ -421,6 +467,9 @@ pub struct Rung {
     pub starts: String,
     /// The marks the rung adds, in the row's order, each without its article.
     pub adds: Vec<String>,
+    /// The sentence that says why the rung is there, or nothing where the
+    /// page leaves it out.
+    pub why: String,
 }
 
 /// The rows of the first table in `docs/architecture.md` headed `Rung` and
@@ -439,6 +488,7 @@ pub fn rungs() -> Vec<Rung> {
                     .map(|mark| mark.trim_start_matches("the ").to_string())
                     .filter(|mark| !mark.is_empty())
                     .collect(),
+                why: cell(4).to_string(),
             }
         })
         .collect()

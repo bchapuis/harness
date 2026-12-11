@@ -6,13 +6,14 @@
 //!
 //! A row is a node, framed, and the set is [`NODES`] of them: one in each
 //! role but the last role of the table, whose nodes fill the rest. The first
-//! role's node stands in the middle. A row says its role and what a node in
-//! it does, and draws what the table says it holds, with the marks of the
+//! role's node stands in the middle. A row says its role, what a node in it
+//! does, and why the role is there, and draws what the table says it holds, with the marks of the
 //! build ladder. A caller reaches the mailbox, and the journal of the node
 //! that has a mailbox reaches the journal of every other.
 //!
 //! After a failover a row is a row of the failover table, in the table's
-//! order, and holds what the role it becomes holds. A node that becomes
+//! order, says why the set makes the change, and holds what the role it
+//! becomes holds. A node that becomes
 //! [`FENCED`] is out of the set's service: it is drawn faint, with what it
 //! held, and no arrow reaches it.
 
@@ -41,6 +42,7 @@ use crate::ladder::arrow;
 use crate::ladder::boxed;
 use crate::ladder::label;
 use crate::ladder::lane;
+use crate::ladder::noted;
 use crate::ladder::wrap;
 
 /// The nodes of the replica set the figures draw: the default of an entity
@@ -84,6 +86,7 @@ pub fn placed(roles: &[Role]) -> Vec<&Role> {
 pub(crate) struct Node<'a> {
     pub(crate) name: String,
     pub(crate) does: &'a str,
+    pub(crate) why: &'a str,
     pub(crate) holds: &'a [String],
     pub(crate) live: bool,
 }
@@ -112,6 +115,7 @@ pub(crate) fn standing(roles: &[Role]) -> Vec<Node<'_>> {
         nodes.push(Node {
             name: role.name.clone(),
             does: &role.does,
+            why: &role.why,
             holds: &role.holds,
             live: true,
         });
@@ -137,6 +141,7 @@ pub fn failover(tables: &Tables) -> String {
             Node {
                 name,
                 does: &turn.because,
+                why: &turn.why,
                 holds: held.map_or(&[][..], |role| role.holds.as_slice()),
                 live,
             }
@@ -163,6 +168,12 @@ fn draw(nodes: &[Node]) -> String {
         for (i, line) in lines.iter().enumerate() {
             let at = (MARGIN, y + 8.0 + i as f64 * 13.0);
             svg.text(at, 9.5, INK, &escape(line), " letter-spacing=\"0.3\"");
+        }
+        let under = y + 11.0 + lines.len() as f64 * 13.0;
+        for (i, line) in noted(node.why).iter().enumerate() {
+            let at = (MARGIN, under + i as f64 * 12.0);
+            let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
+            svg.text(at, 8.5, INK, &escape(line), extra);
         }
     }
     if let Some(at) = writer(nodes) {
@@ -280,12 +291,14 @@ pub(crate) fn set(svg: &mut Svg, nodes: &[Node], (shift, down): (f64, f64), name
 mod tests {
     use super::*;
     use crate::architecture::Turn;
+    use crate::ladder::INBOX;
 
     fn role(name: &str, holds: &[&str]) -> Role {
         Role {
             name: name.to_string(),
             does: format!("What a {name} does"),
             holds: holds.iter().map(|mark| mark.to_string()).collect(),
+            why: format!("Why a {name} is there"),
         }
     }
 
@@ -293,14 +306,15 @@ mod tests {
         Turn {
             was: was.to_string(),
             becomes: becomes.to_string(),
-            because: format!("Why a {was} becomes {becomes}"),
+            because: format!("How a {was} becomes {becomes}"),
+            why: format!("Why a {was} becomes {becomes}"),
         }
     }
 
     fn tables() -> Tables {
         Tables {
             roles: vec![
-                role("Writer", &["mailbox", "state", "journal"]),
+                role("Writer", &[INBOX, "state", "journal"]),
                 role("Copy", &["journal"]),
             ],
             turns: vec![
@@ -336,16 +350,28 @@ mod tests {
         // Six records a node, and a journal named under each.
         assert_eq!(svg.matches("width=\"22.0\"").count(), 6 * NODES);
         assert_eq!(svg.matches(">JOURNAL<").count(), NODES);
-        assert_eq!(svg.matches(">MAILBOX<").count(), 1);
+        assert_eq!(svg.matches(">Mailbox<").count(), 1);
         // A caller, a message, a decision, and an append to each other node.
         let alone = Tables {
             roles: vec![
-                role("Writer", &["mailbox", "state", "journal"]),
+                role("Writer", &[INBOX, "state", "journal"]),
                 role("Idle", &[]),
             ],
             ..Tables::default()
         };
         assert_eq!(arrows(&svg), arrows(&replica_set(&alone)) + NODES - 1);
+    }
+
+    #[test]
+    fn a_row_says_why_its_role_is_there_and_why_it_changed() {
+        let svg = replica_set(&tables());
+        assert_eq!(svg.matches(">WHY A COPY IS THERE<").count(), NODES - 1);
+        assert_eq!(svg.matches(">WHY A WRITER IS THERE<").count(), 1);
+        let svg = failover(&tables());
+        for (how, why) in [("COPY", "WRITER"), ("WRITER", "FENCED"), ("COPY", "COPY")] {
+            assert!(svg.contains(&format!(">HOW A {how} BECOMES {why}<")));
+            assert!(svg.contains(&format!(">WHY A {how} BECOMES {why}<")));
+        }
     }
 
     #[test]
@@ -365,7 +391,7 @@ mod tests {
         let faint = format!("width=\"22.0\" height=\"18.0\" fill=\"{PAPER}\"");
         assert_eq!(svg.matches(&faint).count(), 6);
         assert_eq!(svg.matches(">JOURNAL<").count(), NODES - 1);
-        assert_eq!(svg.matches(">MAILBOX<").count(), 1);
+        assert_eq!(svg.matches(">Mailbox<").count(), 1);
     }
 
     #[test]

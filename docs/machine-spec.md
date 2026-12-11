@@ -30,6 +30,22 @@ Each class conforms by meeting:
 
 ## 2. Model
 
+A persistent machine is there so that a home outlives the machine that mounts it: the machine is disposable, and the home is durable to its last capture. A session takes three steps (§5.1, §6):
+
+| Step | Does | Why |
+|---|---|---|
+| `machine.Attach` | Journals the attachment, boots the machine if none runs, and starts the capture cadence | So a machine runs only while someone is connected |
+| Capture | Pulls the workspace from the running machine and stages its delta, when the alarm is due | So a crash loses at most the writes since the last capture |
+| `machine.Detach` | Ends the attachment, and after the last one a final capture stops the machine | So the workspace is captured before the machine is discarded |
+
+Figure 1 draws the three steps on one persistent machine. Provisioning, the keys, and the workspace file commands are left to §4, and what a failure costs to §7.
+
+![Figure 1, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the workspace, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the workspace to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the workspace, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the workspace, whose last cell is written, and the machine is stopped.](figures/machine.svg)
+
+On the build ladder ([architecture](architecture.md) §1.1), the step over the persistent machine is its [gateway](machine-gateway-spec.md).
+
+The terms:
+
 - **Persistent machine:** a machine whose home directory is an entity's workspace: an entity of type `machine` keyed by its name, with two facets, workspace for the home (facets §5.1) and alarm (facets §5.4). Its registered names keep the shorter word: the `machine` entity type and the `machine.*` commands.
 - **Base image** and **root:** the image a machine boots from, which the owner supplies and which ships the guest agent; and the machine's own copy of it, which the guest writes and which is discarded when the machine stops. A persistent machine journals its base image's name, and a node boots it only if it holds an image under that name.
 - **Workspace:** the tree the guest sees at `/workspace`, the home directory of its processes (machine-host §3.2), durable only in the workspace facet. Its captures skip the directories named `node_modules`, `target`, `.venv`, `__pycache__`, `dist`, and `build`, and keep a repository's `.git` (facets §2).
@@ -44,18 +60,6 @@ Each class conforms by meeting:
 - **Authorized key set:** the public keys allowed to attach, each an OpenSSH public key line, keyed by fingerprint. A key's **fingerprint** is its SHA-256 fingerprint in OpenSSH's form: `SHA256:`, then the digest in base64 without padding.
 - **Host-key seed:** 32 random bytes drawn at provisioning; the SSH host key is the Ed25519 key with the seed as private key (RFC 8032).
 - **Egress policy:** what the guest can reach: open (the default), an allowlist of destination addresses or prefixes, or none.
-
-A persistent machine is there so that a home outlives the machine that mounts it: the machine is disposable, and the home is durable to its last capture. A session takes three steps (§5.1, §6):
-
-| Step | Does | Why |
-|---|---|---|
-| `machine.Attach` | Journals the attachment, boots the machine if none runs, and starts the capture cadence | So a machine runs only while someone is connected |
-| Capture | Pulls the workspace from the running machine and stages its delta, when the alarm is due | So a crash loses at most the writes since the last capture |
-| `machine.Detach` | Ends the attachment, and after the last one a final capture stops the machine | So the home is captured before the machine is discarded |
-
-Figure 1 draws the three steps on one persistent machine. Provisioning, the keys, and the workspace file commands are left to §4, and what a failure costs to §7.
-
-![Figure 1, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the home, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the home to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the home, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the home, whose last cell is written, and the machine is stopped.](figures/machine.svg)
 
 ## 3. Seams
 

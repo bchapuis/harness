@@ -30,7 +30,7 @@
 <rect x="595.0" y="223.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="617.0" y="223.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="639.0" y="223.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="335.0" y="270.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<text x="335.0" y="270.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Mailbox</text>
 <text x="445.0" y="270.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
 <text x="595.0" y="270.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
 <path d="M745.0 147.0L745.0 189.0" fill="none" stroke="#4a43e0"/>

@@ -11,6 +11,10 @@
 //! With `FIGURES=overwrite` set, the test writes every figure instead of
 //! comparing it, and passes.
 
+use std::collections::BTreeSet;
+
+use spec::architecture::path;
+use spec::figures::DIRECTORY;
 use spec::figures::Tables;
 use spec::figures::figures;
 
@@ -31,4 +35,48 @@ fn every_figure_is_what_the_tables_draw() {
         "these figures differ from what their tables draw: {stale:?}\n\
          regenerate them with `FIGURES=overwrite cargo test -p spec --test figures`\n",
     );
+}
+
+/// The path table of the architecture page is the way through the figures:
+/// it names every figure the tables draw, each once, and no other, so a new
+/// figure takes a place on the path. Each stop says what it teaches and
+/// where its figures stand, and the directory holds no file but the figures.
+#[test]
+fn the_path_names_every_figure_once() {
+    let path = path();
+    assert!(!path.is_empty(), "the path table was not found");
+    let mut wrong = Vec::new();
+    let mut named = Vec::new();
+    for stop in &path {
+        if stop.teaches.is_empty() || stop.figures.is_empty() || stop.read.is_empty() {
+            wrong.push(format!("the stop {} leaves a cell empty", stop.name));
+        }
+        named.extend(
+            stop.figures
+                .iter()
+                .map(|file| format!("{DIRECTORY}/{file}")),
+        );
+    }
+    let on_path: BTreeSet<&String> = named.iter().collect();
+    if on_path.len() != named.len() {
+        wrong.push("a figure is on the path twice".to_string());
+    }
+    let figures = figures(&Tables::read());
+    let drawn: BTreeSet<&String> = figures.iter().map(|(file, _)| file).collect();
+    for file in drawn.difference(&on_path) {
+        wrong.push(format!("{file} is on no stop of the path"));
+    }
+    for file in on_path.difference(&drawn) {
+        wrong.push(format!("the path names {file}, which no table draws"));
+    }
+    let directory = spec::root().join(DIRECTORY);
+    let entries = std::fs::read_dir(&directory).expect("the figures' directory is readable");
+    for entry in entries {
+        let name = entry.expect("a directory entry is readable").file_name();
+        let file = format!("{DIRECTORY}/{}", name.to_string_lossy());
+        if !drawn.contains(&file) {
+            wrong.push(format!("{file} is drawn from no table"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }

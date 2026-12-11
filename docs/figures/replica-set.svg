@@ -2,11 +2,14 @@
 <rect width="1040" height="432" fill="#ffffff" stroke="none"/>
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STORES WHAT THE LEADER APPENDS</text>
+<text x="60.0" y="116.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A RECORD OUTLIVES THE NODE THAT WROTE IT</text>
 <text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">LEADER</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">HOSTS THE SHARD'S ENTITIES AND</text>
 <text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IS THE SHARD'S ONLY WRITER</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO AN ENTITY HAS ONE WRITER AT A TIME</text>
 <text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STORES WHAT THE LEADER APPENDS</text>
+<text x="60.0" y="364.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A RECORD OUTLIVES THE NODE THAT WROTE IT</text>
 <path d="M409.0 216.0L476.0 216.0" fill="none" stroke="#4a43e0"/>
 <path d="M470.0 219.5L476.0 216.0L470.0 212.5" fill="none" stroke="#4a43e0"/>
 <circle cx="400.0" cy="216.0" r="5.0" fill="#ffffff" stroke="#4a43e0"/>
@@ -42,7 +45,7 @@
 <rect x="765.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="505.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<text x="505.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Mailbox</text>
 <text x="615.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
 <text x="765.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
 <rect x="699.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>

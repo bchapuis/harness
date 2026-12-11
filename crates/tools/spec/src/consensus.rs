@@ -4,8 +4,8 @@
 //! what [`consensus`] returns.
 //!
 //! A row is a decision, the first at the top, since a decision is read
-//! before the one it feeds. It says what is decided and
-//! by what, and draws the same cluster of [`MEMBERS`] nodes with what the
+//! before the one it feeds. It says what is decided, by what, and why, and
+//! draws the same cluster of [`MEMBERS`] nodes with what the
 //! decision chose among them ([`DECISIONS`]): every node, the replica set,
 //! the set with its leader, and the leader's append to the rest of the set.
 //! A node a decision left out is faint.
@@ -71,7 +71,7 @@ pub fn consensus(tables: &Tables) -> String {
         .map(|decision| Says {
             name: decision.name.clone(),
             sentence: decision.is.clone(),
-            note: format!("By {}", decision.by),
+            note: format!("By {}\n{}", decision.by, decision.why),
         })
         .collect();
     let rows: Vec<Option<Chosen>> = tables
@@ -129,6 +129,7 @@ mod tests {
             name: name.to_string(),
             is: format!("What {name} settles"),
             by: "a group".to_string(),
+            why: format!("Why {name} is settled so"),
         }
     }
 
@@ -163,6 +164,17 @@ mod tests {
         let before = paths(&["Members", "Replica set", "Leader", "Leader"]);
         let after = paths(&["Members", "Replica set", "Leader", "Record"]);
         assert_eq!(after, before + 2 * (NODES - 1));
+    }
+
+    #[test]
+    fn a_decision_says_by_what_it_is_made_and_then_why() {
+        let svg = consensus(&tables(&["Members"]));
+        let (by, why) = (">BY A GROUP<", ">WHY MEMBERS IS SETTLED SO<");
+        let at = |said: &str| {
+            svg.find(said)
+                .unwrap_or_else(|| panic!("{said} is not drawn"))
+        };
+        assert!(at(by) < at(why));
     }
 
     #[test]

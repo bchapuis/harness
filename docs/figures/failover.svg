@@ -4,11 +4,14 @@
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE SET ELECTS IT UNDER A HIGHER</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">TERM, AND IT RECOVERS THE JOURNAL</text>
 <text x="60.0" y="126.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FROM A MAJORITY BEFORE IT SERVES</text>
+<text x="60.0" y="142.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE ENTITY IS SERVED AGAIN, IN THE STATE IT HAD</text>
 <text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">FENCED, WAS LEADER</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DEAD OR CUT OFF, IT COMMITS NOTHING:</text>
 <text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE REPLICAS REFUSE ITS TERM</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO TWO LEADERS NEVER BOTH COMMIT</text>
 <text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IT STORES WHAT THE NEW LEADER APPENDS</text>
+<text x="60.0" y="364.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE NEXT RECORD STILL HAS A MAJORITY</text>
 <path d="M409.0 92.0L476.0 92.0" fill="none" stroke="#4a43e0"/>
 <path d="M470.0 95.5L476.0 92.0L470.0 88.5" fill="none" stroke="#4a43e0"/>
 <circle cx="400.0" cy="92.0" r="5.0" fill="#ffffff" stroke="#4a43e0"/>
@@ -35,7 +38,7 @@
 <rect x="765.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="787.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="809.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="505.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<text x="505.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Mailbox</text>
 <text x="615.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
 <text x="765.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
 <rect x="480.0" y="209.0" width="14.0" height="14.0" fill="#ffffff" stroke="#b9b6f3"/>

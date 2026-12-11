@@ -26,6 +26,7 @@ use spec::architecture::table;
 use spec::architecture::tiers;
 use spec::architecture::turns;
 use spec::figures::PRODUCTS;
+use spec::ladder::INBOX;
 use spec::ladder::lane;
 
 #[test]
@@ -195,8 +196,9 @@ fn every_step_of_a_ladder_has_a_row_the_figure_can_draw() {
 }
 
 /// The execution ladder's rungs are the sandbox's tiers, in the order of the
-/// sandbox spec's tier table (§4.1). Each says how a call runs, and the
-/// ladder figure can draw every mark a rung names.
+/// sandbox spec's tier table (§4.1). Each says how a call runs, a rung that
+/// adds a mark says why it is there, and the ladder figure can draw every
+/// mark a rung names.
 #[test]
 fn the_rungs_are_the_tiers_and_the_figure_can_draw_them() {
     let rungs = rungs();
@@ -221,6 +223,9 @@ fn the_rungs_are_the_tiers_and_the_figure_can_draw_them() {
                 "the rung {} does not say how a call runs",
                 rung.name
             ));
+        }
+        if !rung.adds.is_empty() && !rung.why.starts_with("So ") {
+            wrong.push(format!("the rung {} does not say why", rung.name));
         }
         for mark in rung.adds.iter().filter(|mark| lane(mark).is_none()) {
             wrong.push(format!(
@@ -273,8 +278,9 @@ fn the_loop_names_the_messages_and_the_effects_of_the_agent() {
 }
 
 /// The replica set figure can draw every role: each says what its node does
-/// and holds only marks a node can hold, one role alone has the mailbox, and
-/// the set has the size an entity system gives it by default.
+/// and why the role is there, and holds only marks a node can hold, one role
+/// alone has the mailbox, and the set has the size an entity system gives it
+/// by default.
 #[test]
 fn the_roles_of_a_replica_set_are_ones_the_figure_can_draw() {
     use spec::replica_set::HELD;
@@ -283,9 +289,9 @@ fn the_roles_of_a_replica_set_are_ones_the_figure_can_draw() {
     assert!(roles.len() >= 2, "the role table was not found");
     let mut wrong = Vec::new();
     for role in &roles {
-        if role.does.is_empty() {
+        if role.does.is_empty() || !role.why.starts_with("So ") {
             wrong.push(format!(
-                "the role {} does not say what its node does",
+                "the role {} does not say what its node does, or why",
                 role.name
             ));
         }
@@ -300,7 +306,7 @@ fn the_roles_of_a_replica_set_are_ones_the_figure_can_draw() {
     }
     let writers = roles
         .iter()
-        .filter(|role| role.holds.iter().any(|m| m == "mailbox"));
+        .filter(|role| role.holds.iter().any(|m| m == INBOX));
     assert_eq!(writers.count(), 1, "one role alone holds the mailbox");
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
     let config = spec::read("crates/substrate/entity/src/config.rs");
@@ -331,7 +337,7 @@ fn a_failover_turns_the_roles_the_replica_set_draws() {
     );
     let writes = |name: &str| {
         let role = roles.iter().find(|role| role.name == name);
-        role.is_some_and(|role| role.holds.iter().any(|mark| mark == "mailbox"))
+        role.is_some_and(|role| role.holds.iter().any(|mark| mark == INBOX))
     };
     let mut wrong = Vec::new();
     for turn in &turns {
@@ -342,7 +348,7 @@ fn a_failover_turns_the_roles_the_replica_set_draws() {
                 turn.was, turn.becomes
             ));
         }
-        if turn.because.is_empty() {
+        if turn.because.is_empty() || !turn.why.starts_with("So ") {
             wrong.push(format!("the row of the {} does not say why", turn.was));
         }
         if writes(&turn.was) && turn.becomes != FENCED {
@@ -355,8 +361,8 @@ fn a_failover_turns_the_roles_the_replica_set_draws() {
 }
 
 /// The consensus figure can draw every decision, in the order they stand on
-/// one another. Each says what it settles and by what, and the last alone
-/// needs no consensus.
+/// one another. Each says what it settles, by what, and why, and the last
+/// alone needs no consensus.
 #[test]
 fn the_decisions_are_the_ones_the_consensus_figure_draws() {
     use spec::consensus::DECISIONS;
@@ -369,9 +375,10 @@ fn the_decisions_are_the_ones_the_consensus_figure_draws() {
     );
     let mut wrong = Vec::new();
     for decision in &decisions {
-        if decision.is.is_empty() || decision.by.is_empty() {
+        let says = !decision.is.is_empty() && !decision.by.is_empty();
+        if !says || !decision.why.starts_with("So ") {
             wrong.push(format!(
-                "{} does not say what it settles, or by what",
+                "{} does not say what it settles, by what, or why",
                 decision.name
             ));
         }
@@ -391,10 +398,11 @@ fn the_decisions_are_the_ones_the_consensus_figure_draws() {
 }
 
 /// The gateway figure can draw every hop: each joins two neighbours of the
-/// way from a front end to the role that has the mailbox, and says what it
-/// carries. The hops lead there and back, each starting where the last ended.
+/// way from a caller to the role that has the mailbox, and says what it
+/// carries and what follows. The hops lead there and back, each starting
+/// where the last ended.
 #[test]
-fn a_request_s_hops_lead_from_a_front_end_to_the_leader_and_back() {
+fn a_request_s_hops_lead_from_a_caller_to_the_leader_and_back() {
     use spec::gateway::ENDS;
     use spec::gateway::drawable;
     use spec::gateway::last;
@@ -428,7 +436,7 @@ fn a_request_s_hops_lead_from_a_front_end_to_the_leader_and_back() {
     assert_eq!(
         ends,
         (ENDS[0], ENDS[0]),
-        "a request starts and ends at a front end"
+        "a request starts and ends at a caller"
     );
     assert!(
         hops.iter().any(|hop| hop.to == leader),
@@ -551,29 +559,71 @@ fn the_parts_of_a_message_s_way_are_names_of_the_code() {
     }
 }
 
-/// A layer's own step figure draws the steps of its spec's step table: the
-/// ones the figure knows, in its order, each with what it does and why. A
-/// step the table writes in backticks is a name `tests/identifiers.rs` holds
-/// to the tree.
+/// A layer's own step figure draws the steps of its spec's step table, and
+/// the figure of an entity's activation the changes of the entity spec's
+/// change table: the ones the figure knows, in its order, each with what it
+/// does and why. A step the table writes in backticks is a name
+/// `tests/identifiers.rs` holds to the tree.
 #[test]
 fn the_steps_of_a_layer_are_the_ones_its_figure_draws() {
     use spec::architecture::bare;
+    use spec::architecture::changes;
     use spec::architecture::stages;
     use spec::figures;
     use spec::steps;
     let drawn = [
-        (figures::ENTITY, &steps::ENTITY),
-        (figures::WORKFLOW, &steps::WORKFLOW),
-        (figures::MACHINE, &steps::MACHINE),
+        (figures::ENTITY, stages(figures::ENTITY), &steps::ENTITY),
+        (
+            figures::ENTITY,
+            changes(figures::ENTITY),
+            &steps::ACTIVATION,
+        ),
+        (
+            figures::WORKFLOW,
+            stages(figures::WORKFLOW),
+            &steps::WORKFLOW,
+        ),
+        (figures::MACHINE, stages(figures::MACHINE), &steps::MACHINE),
     ];
-    for (document, figure) in drawn {
-        let table = stages(document);
+    for (document, table, figure) in drawn {
         let named: Vec<&str> = table.iter().map(|step| bare(&step.name)).collect();
         let known: Vec<&str> = figure.steps.iter().map(|(name, _)| *name).collect();
         assert_eq!(named, known, "the step table of {document}");
         for step in &table {
-            let says = !step.does.is_empty() && !step.why.is_empty();
+            let says = !step.does.is_empty() && step.why.starts_with("So ");
             assert!(says, "the step {} of {document} says too little", step.name);
         }
     }
+}
+
+/// An entity's activation changes as the entity spec's lifecycle section
+/// says: a change the figure draws by a term of that section is one the
+/// section defines, in bold, under the same name.
+#[test]
+fn the_changes_of_an_activation_are_terms_of_the_lifecycle() {
+    use spec::architecture::changes;
+    use spec::figures::ENTITY;
+    let page = spec::read(ENTITY);
+    let lifecycle: Vec<&str> = page
+        .lines()
+        .skip_while(|line| !line.starts_with("## 8. Lifecycle"))
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .collect();
+    assert!(!lifecycle.is_empty(), "{ENTITY} has no lifecycle section");
+    let changes = changes(ENTITY);
+    let defined = |name: &str| {
+        let term = format!("- **{name}:**");
+        lifecycle.iter().any(|line| line.starts_with(&term))
+    };
+    let named: Vec<&str> = changes.iter().map(|change| change.name.as_str()).collect();
+    assert!(
+        named.iter().filter(|name| defined(name)).count() >= 2,
+        "the changes {named:?} are not terms of the lifecycle section"
+    );
+    // The one change that is no hook's: the section says what pairs with it.
+    assert!(
+        lifecycle.iter().any(|line| line.contains("node's loss")),
+        "the lifecycle section no longer speaks of a node's loss"
+    );
 }

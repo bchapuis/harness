@@ -17,18 +17,6 @@ A **workflow** is an entity that drives itself: each activation launches the wor
 
 ## 2. Model
 
-- **Consumer:** the implementor of `Workflow` (§3.1); its entities are **workflow entities**.
-- **Engine:** the party that runs the **cycle** in each activation (§3.2); a **tick** is one pass of it (§4.2). Its state is never journaled.
-- **Effect:** a unit of work outside the entity, opaque to the engine and named within its entity by its **key**. The **desired set** holds the effects committed state calls for (§4.1).
-- **Settle:** the consumer's decision folding one **outcome** into records, its **settled record**. An **empty settle** decides none.
-- **Claim:** an activation's note that it launched a key or resolved it as an orphan. The key is **in flight** until its outcome is settled or discarded or its claim is released (§4.2), and **at rest** once its backoff reaches the cap (§4.3).
-- **Orphan:** an effect whose launch a crash or migration separated from its settled record; hibernation never orphans one (§6). An activation's **orphan set** is the desired set over the committed state it first sees: the state given to whichever of Advance, Accept an outcome, and Request a tick (§3.2) it invokes first.
-- **Straggler:** an outcome that arrives after its key has left the desired set (§5).
-- **Quiescent:** an activation in which nothing is in flight and every member of the desired set is at rest, and not before its first tick (§6).
-- **Pre-tick gate:** the part of a consumer's `workflow.Tick` handler that runs before Advance (§3.2).
-- **Activation-scoped resource:** an external resource a consumer holds for one activation (§7).
-- **Subscriber:** the address of a caller awaiting work that outlives its request (§8).
-
 A workflow is there so that work left unfinished resumes: what is left to do is computed from committed state, so an activation that starts after a failure finds it again. One pass of the cycle takes four steps, under the names of §3.1 and §9.1:
 
 | Step | Does | Why |
@@ -41,6 +29,22 @@ A workflow is there so that work left unfinished resumes: what is left to do is 
 Figure 1 draws the four steps on one workflow entity. Orphans, backoff, and stragglers are left to §4 and §5.
 
 ![Figure 1, one pass of a workflow's cycle: four rows, each with what the step does, why, and the same drawing of a mailbox, the state, the journal, and an effect. In the first row a tick goes from the journal over the row into the mailbox. In the second an arrow leads from the mailbox to the state. In the third an arrow leads from the journal to the effect. In the fourth the outcome returns from the effect over the row into the mailbox, then through the state to the journal, whose last cell is written.](figures/workflow.svg)
+
+On the build ladder ([architecture](architecture.md) §1.1), the step over the workflow is the [agent](agent-spec.md).
+
+The terms:
+
+- **Consumer:** the implementor of `Workflow` (§3.1); its entities are **workflow entities**.
+- **Engine:** the party that runs the **cycle** in each activation (§3.2); a **tick** is one pass of it (§4.2). Its state is never journaled.
+- **Effect:** a unit of work outside the entity, opaque to the engine and named within its entity by its **key**. The **desired set** holds the effects committed state calls for (§4.1).
+- **Settle:** the consumer's decision folding one **outcome** into records, its **settled record**. An **empty settle** decides none.
+- **Claim:** an activation's note that it launched a key or resolved it as an orphan. The key is **in flight** until its outcome is settled or discarded or its claim is released (§4.2), and **at rest** once its backoff reaches the cap (§4.3).
+- **Orphan:** an effect whose launch a crash or migration separated from its settled record; hibernation never orphans one (§6). An activation's **orphan set** is the desired set over the committed state it first sees: the state given to whichever of Advance, Accept an outcome, and Request a tick (§3.2) it invokes first.
+- **Straggler:** an outcome that arrives after its key has left the desired set (§5).
+- **Quiescent:** an activation in which nothing is in flight and every member of the desired set is at rest, and not before its first tick (§6).
+- **Pre-tick gate:** the part of a consumer's `workflow.Tick` handler that runs before Advance (§3.2).
+- **Activation-scoped resource:** an external resource a consumer holds for one activation (§7).
+- **Subscriber:** the address of a caller awaiting work that outlives its request (§8).
 
 ## 3. Seams
 

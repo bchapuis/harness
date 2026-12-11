@@ -21,6 +21,7 @@ use crate::figures::Tables;
 use crate::figures::num;
 use crate::ladder::BOX;
 use crate::ladder::EFFECT;
+use crate::ladder::INBOX;
 use crate::ladder::QUEUE;
 use crate::ladder::STRIP;
 use crate::ladder::TOP;
@@ -154,7 +155,7 @@ pub fn run_loop(tables: &Tables) -> String {
         let x = JOURNAL - STRIP + n as f64 * 22.0;
         boxed(&mut svg, (x, y - 9.0), (22.0, 18.0), true, false);
     }
-    for (x, mark) in [(MAILBOX, "mailbox"), (STATE, "state"), (JOURNAL, "journal")] {
+    for (x, mark) in [(MAILBOX, INBOX), (STATE, "state"), (JOURNAL, "journal")] {
         label(&mut svg, (x, y + 38.0), &[mark], "middle");
     }
 
@@ -235,24 +236,6 @@ mod tests {
 
     fn tables() -> Tables {
         Tables {
-            dependencies: Vec::new(),
-            layers: Vec::new(),
-            seams: Vec::new(),
-            binaries: Default::default(),
-            roles: Vec::new(),
-            turns: Vec::new(),
-            decisions: Vec::new(),
-            hops: Vec::new(),
-            tiers: Vec::new(),
-            wal_parts: Vec::new(),
-            wal_calls: Vec::new(),
-            actor_parts: Vec::new(),
-            entity_steps: Vec::new(),
-            workflow_steps: Vec::new(),
-            machine_steps: Vec::new(),
-            ladders: Vec::new(),
-            steps: Vec::new(),
-            rungs: Vec::new(),
             messages: vec![
                 message("A question", "a caller"),
                 message("A tick", "the agent itself"),
@@ -260,6 +243,7 @@ mod tests {
                 message("A rumour", "nobody"),
             ],
             effects: vec![effect("A call", "the far end"), effect("A job", "a tool")],
+            ..Tables::default()
         }
     }
 

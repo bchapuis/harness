@@ -21,7 +21,7 @@
 <rect x="480.0" y="457.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="498.0" y="457.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="516.0" y="457.0" width="14.0" height="14.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="505.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MAILBOX</text>
+<text x="505.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Mailbox</text>
 <rect x="579.0" y="444.0" width="72.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="615.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
 <rect x="699.0" y="455.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
@@ -78,7 +78,7 @@
 <rect x="765.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="765.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">HOME</text>
+<text x="765.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WORKSPACE</text>
 <rect x="901.0" y="196.0" width="48.0" height="40.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="925.0" y="254.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MACHINE</text>
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">GATEWAY</text>

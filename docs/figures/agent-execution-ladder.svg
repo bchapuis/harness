@@ -5,6 +5,7 @@
 <text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IN THE ENTITY'S WORKSPACE,</text>
 <text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THROUGH TYPED FILE TOOLS</text>
 <text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS NOTHING</text>
+<text x="60.0" y="513.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO READING AND WRITING A FILE STARTS NOTHING</text>
 <path d="M435.0 464.0L760.0 464.0" fill="none" stroke="#4a43e0"/>
 <path d="M754.0 467.5L760.0 464.0L754.0 460.5" fill="none" stroke="#4a43e0"/>
 <circle cx="420.0" cy="464.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
@@ -15,12 +16,13 @@
 <rect x="830.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="852.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="874.0" y="455.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="830.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ENTITY'S WORKSPACE</text>
+<text x="830.0" y="502.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WORKSPACE</text>
 <path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
 <text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">Compute</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS JAVASCRIPT ON QUICKJS, IN A</text>
 <text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WASM GUEST OVER THE WORKSPACE</text>
 <text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A WASM GUEST, IN THE NODE'S PROCESS</text>
+<text x="60.0" y="389.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A SCRIPT RUNS WITH NO MACHINE</text>
 <path d="M435.0 340.0L546.0 340.0" fill="none" stroke="#4a43e0"/>
 <path d="M540.0 343.5L546.0 340.0L540.0 336.5" fill="none" stroke="#4a43e0"/>
 <path d="M674.0 340.0L760.0 340.0" fill="none" stroke="#4a43e0"/>
@@ -53,6 +55,7 @@
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS A COMMAND IN A MACHINE THAT</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MOUNTS THE WORKSPACE AS ITS HOME</text>
 <text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A MACHINE, WHEN A CALL FIRST NEEDS IT</text>
+<text x="60.0" y="141.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO ONLY A CALL THAT NEEDS A MACHINE STARTS ONE</text>
 <path d="M435.0 92.0L546.0 92.0" fill="none" stroke="#4a43e0"/>
 <path d="M540.0 95.5L546.0 92.0L540.0 88.5" fill="none" stroke="#4a43e0"/>
 <path d="M670.0 92.0L764.0 92.0" fill="none" stroke="#4a43e0"/>

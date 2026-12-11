@@ -8,7 +8,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 1. **One question to a figure.** Write the question down before drawing, and leave out what does not answer it. The write-ahead log's figure answers what is on disk and what survives a crash. Sidecars, the record bound, and whole-file replacement are in the spec and not in the figure.
 2. **Draw what a reader has to know, not how it is done.** The consensus figure draws the four decisions a cluster makes about an entity. It draws no vote, no heartbeat, and no term, since a reader who knows what is decided, and by what, can read the rest in the spec.
-3. **Read from the top down.** The build ladder is the way in ([architecture](architecture.md) §1.1). Each step of it leads to one figure that explains the step on its own, with nothing above it in view. A figure that needs two layers to make its point belongs to the upper one.
+3. **Read from the top down.** The build ladder is the way in ([architecture](architecture.md) §1.1). Each step of it leads to one figure that explains the step on its own, with nothing above it in view. A figure that needs two layers to make its point belongs to the upper one. The path table there is the way through: it names every figure once, in the order to read them, so a new figure takes a place on the path.
 4. **Say why.** A layer, a part, and a call each say why they are there, in a few words that start with "so". A step's why is what the steps under it could not give. A part with no why is a part to leave out.
 5. **Propose before building.** Say what the figure will show, what it will leave out, and what it simplifies, and build it once that is agreed. A figure that draws everything is cheaper to refuse as a sentence than as a drawing.
 
@@ -22,7 +22,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 2. **The table stands beside the figure.** A row of the table is a thing the figure draws, and the words in the figure are the table's words. A reader who cannot read the drawing reads the table, and a writer who wants another word changes it in one place.
 3. **The table is small.** It has a row for each thing drawn and a column for each thing said about it: what it is, what it holds or adds, and why. A table that needs a column the figure does not use is two tables.
-4. **A figure lives where it is read.** A layer's own figure and its table are in the Model section of the layer's spec, as in [wal](wal-spec.md) §2 and [actor](actor-spec.md) §2. A figure that crosses layers is on the architecture page. The step table of [architecture](architecture.md) §1.1 names the figure that draws each step.
+4. **A figure lives where it is read.** A layer's own figure and its table open the Model section of the layer's spec, before its terms, as in [wal](wal-spec.md) §2 and [actor](actor-spec.md) §2, and a line under the figure names the next step of the ladder. A figure that crosses layers is on the architecture page. The path table of [architecture](architecture.md) §1.1 names the figure that draws each stop, and where it stands.
 5. **A gate holds the table to the tree.** Each table has a test that fails when the table and the code part ways: the calls of the log are functions its crate declares, the rungs are the tiers of the sandbox spec, the tiers name binaries the workspace builds. A generator states what it can draw as a constant, and the test holds the table to that constant, in order.
 
 ## 3. What goes in
@@ -36,10 +36,10 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 ## 4. Names
 
-1. **A part has the name the code gives it.** Where the code declares a type, a function, a message, or a crate for a part, the table writes that name in backticks and the figure draws it in its own case: `ActorRef`, `Mailbox`, `append`, `workflow.Tick`. A reader then finds the part by searching for the label.
+1. **A part has the name the code gives it.** Where the code declares a type, a function, a message, or a crate for a part, the table writes that name in backticks and the figure draws it in its own case: `ActorRef`, `Mailbox`, `append`, `workflow.Tick`. A reader then finds the part by searching for the label. The mailbox is a `Mailbox` in every figure that draws one, and not only in the actor's.
 2. **Every other word is a term of the spec, in upper case.** A node, a header, and a frame have no type of their own, and are written as the spec's Model section writes them.
 3. **The identifier gate does the checking.** A backticked name in a table is held to the tree like any other, so a label cannot name what the code no longer declares.
-4. **One thing has one word, in every figure.** The mailbox, the state, and the journal keep their names from the ladder to the replica set. A second word for the same thing is a second thing to a reader.
+4. **One thing has one word, in every figure.** The mailbox, the state, and the journal keep their names from the ladder to the replica set. The directory an entity keeps is the workspace in every figure, whatever a machine mounts it as, and whoever asks from outside is the caller. A second word for the same thing is a second thing to a reader.
 5. **A label has no article.** A table says a caller and the model, since it is read as a sentence. The figure draws the caller and the model without the article, as it draws every other mark.
 6. **Nothing is numbered in the figure.** A row has a name and no number. The prose numbers the figures, and a figure carries no number, no title, and no title block of its own.
 
@@ -48,7 +48,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 1. **Flat and plain.** A figure is a flat SVG in one ink, with a tint for what is filled and a faint tone for what is not the subject. It stands on a white ground of its own, so it reads the same on a light page and on a dark one, and has no grid. Mermaid and isometric views are not used.
 2. **Ink for the subject, faint for the rest.** What a row adds, chooses, or writes is in ink or tint. What it inherits, leaves out, or drops is faint or dashed. A legend of one line under the drawing names every fill and every dashed outline that carries meaning, and is left out when none does.
 3. **The same mark for the same thing.** A mailbox is three small boxes, state is one box, a journal is a strip of cells, a caller is a ring, and a node is a dashed frame with its kind in a corner. A new figure starts from these marks and adds as few as it can.
-4. **A row says three things.** Its name, a sentence that says what it is or does, and its why in smaller, fainter letters on one line. A why that runs to a second line is shortened in the table.
+4. **A row says three things.** Its name, a sentence that says what it is or does, and its why in smaller, fainter letters on one line. A why that runs to a second line is shortened in the table. A row that has a fourth thing to say, as by what a decision is made or what a rung starts, says it on a line of its own before the why.
 5. **Rows stand in the order they are met.** A ladder is built from the foot, so its lowest step is at the foot. A sequence of decisions or of calls is read from the top, so its first is at the top.
 6. **Look at it.** A figure is opened and looked at before it is committed: a label under an arrow, a line through a name, and a row too close to the next are found by eye and by nothing else.
 
@@ -66,7 +66,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 Every figure is a file of `docs/figures/`, and its name says whose it is:
 
-1. **A layer's own figure has its spec's name.** `wal.svg` belongs to [wal](wal-spec.md), and `machine.svg` to [machine](machine-spec.md).
+1. **A layer's own figure has its spec's name.** `wal.svg` belongs to [wal](wal-spec.md), and `machine.svg` to [machine](machine-spec.md). A second figure of the same layer adds what it draws: `entity-activation.svg`.
 2. **A figure of one product starts with the product.** What follows says what it draws: `agent-crates.svg`, `agent-build-ladder.svg`, `agent-loop.svg`.
 3. **A figure of the cluster is named by what it draws.** `replica-set.svg`, `failover.svg`, `consensus.svg`, and `gateway.svg` belong to no product and no single layer.
 
@@ -76,13 +76,14 @@ Each figure, the question it answers, and the table it is drawn from:
 |---|---|---|
 | `agent-build-ladder.svg`, `machine-build-ladder.svg` | What is each layer, what does it add, and why | the step table, [architecture](architecture.md) §1.1 |
 | `agent-crates.svg`, `machine-crates.svg` | Which crates make a product, and which seams join them | the layer, dependency, and seam tables, [architecture](architecture.md) §1.2, §2, §3 |
-| `agent-execution-ladder.svg` | What does a tool call start, tier by tier | the rung table, [architecture](architecture.md) §1.1 |
-| `agent-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [architecture](architecture.md) §1.1 |
-| `replica-set.svg`, `failover.svg` | Where does an entity live, and what happens when its leader fails | the role and failover tables, [architecture](architecture.md) §1.1 |
-| `consensus.svg` | What does a cluster decide about an entity, and by what | the decision table, [architecture](architecture.md) §1.1 |
-| `gateway.svg` | What does a request cross, and on which tier does each part run | the hop and tier tables, [architecture](architecture.md) §1.1 |
+| `agent-execution-ladder.svg` | What does a tool call start, tier by tier | the rung table, [architecture](architecture.md) §1.1.3 |
+| `agent-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [architecture](architecture.md) §1.1.3 |
+| `replica-set.svg`, `failover.svg` | Where does an entity live, and what happens when its leader fails | the role and failover tables, [architecture](architecture.md) §1.1.2 |
+| `consensus.svg` | What does a cluster decide about an entity, and by what | the decision table, [architecture](architecture.md) §1.1.2 |
+| `gateway.svg` | What does a request cross, and on which tier does each part run | the hop and tier tables, [architecture](architecture.md) §1.1.3 |
 | `wal.svg` | What is on disk, and what does each call leave of it | the part and call tables, [wal](wal-spec.md) §2 |
 | `actor.svg` | What does a message meet on its way to an actor and back | the part table, [actor](actor-spec.md) §2 |
 | `entity.svg` | What happens to a command, and when does its caller hear back | the step table, [entity](entity-spec.md) §2 |
+| `entity-activation.svg` | What of an entity lasts, and what is rebuilt when it is next needed | the change table, [entity](entity-spec.md) §2 |
 | `workflow.svg` | How does an entity drive itself through one pass of its cycle | the step table, [workflow](workflow-spec.md) §2 |
 | `machine.svg` | What of a machine is kept, and when is it captured | the step table, [machine](machine-spec.md) §2 |

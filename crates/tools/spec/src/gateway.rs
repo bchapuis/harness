@@ -1,16 +1,19 @@
-//! The gateway figure of `docs/`: what a request crosses between a front end
+//! The gateway figure of `docs/`: what a request crosses between a caller
 //! and an agent, drawn from the hop table of the architecture page over the
 //! replica set of [`crate::replica_set`]. `tests/figures.rs` holds the
 //! committed file equal to what [`gateway`] returns.
 //!
-//! Three things stand in a line: a front end, outside the cluster, a gateway,
-//! framed as a node is, and the replica set, each node's role in the corner
-//! of its frame. Over each stands a tier of the tier table, in the table's
-//! order: its name, what runs in it, and how many. A fourth tier stands over
-//! what the leader reaches past the cluster ([`BEYOND`]). A hop of the table is an arrow between two neighbours of
-//! that line ([`ENDS`], then the role that has the mailbox), named by what it
-//! carries. A hop toward the set runs at the height of the mailbox it ends
-//! in, and a hop back runs under it, from the journal.
+//! Three things stand in a line: a caller, outside the cluster and drawn as
+//! the ring every figure draws a caller as, a gateway, framed as a node is,
+//! and the replica set, each node's role in the corner of its frame. Over
+//! each stands a tier of the tier table, in the table's order: its name, what
+//! runs in it, and how many. A fourth tier stands over what the leader
+//! reaches past the cluster ([`BEYOND`]). A hop of the table is an arrow
+//! between two neighbours of that line ([`ENDS`], then the role that has the
+//! mailbox), named by what it carries. A hop toward the set runs at the
+//! height of the mailbox it ends in, and a hop back runs under it, from the
+//! journal. Under the drawing each hop has its lines: what it carries, the
+//! two ends it joins, and what follows from it.
 
 use crate::architecture::Hop;
 use crate::architecture::Role;
@@ -21,11 +24,11 @@ use crate::figures::Tables;
 use crate::figures::escape;
 use crate::figures::num;
 use crate::ladder::EDGE;
+use crate::ladder::INBOX;
 use crate::ladder::KEPT;
 use crate::ladder::MAILBOX;
 use crate::ladder::MARGIN;
 use crate::ladder::QUEUE;
-use crate::ladder::ROW;
 use crate::ladder::STRIP;
 use crate::ladder::TOP;
 use crate::ladder::arrow;
@@ -41,7 +44,7 @@ use crate::replica_set::writer;
 
 /// What stands before the replica set, from the left, as the hop table
 /// names them. The role that has the mailbox follows.
-pub const ENDS: &[&str] = &["Front end", "Gateway"];
+pub const ENDS: &[&str] = &["Caller", "Gateway"];
 
 /// What the leader reaches past the cluster, as the effect table names it:
 /// it stands under the last tier.
@@ -51,15 +54,22 @@ pub const BEYOND: &str = "the model";
 /// to leave room for what is before it and for the tiers over it.
 const SHIFT: f64 = 20.0;
 const DOWN: f64 = 62.0;
-/// The width of the front end, the left and right edges of the gateway, and
-/// the left edge and the width of what stands past the cluster.
-const FRONT: f64 = 80.0;
+/// How far past the margin the caller stands, the left and right edges of
+/// the gateway, and the left edge and the width of what stands past the
+/// cluster.
+const FRONT: f64 = 40.0;
 const NEAR: f64 = 250.0;
 const FAR: f64 = 350.0;
 const PAST: f64 = 930.0;
 const WIDE: f64 = 90.0;
 /// How far under the mailbox a hop back runs.
 const UNDER: f64 = 34.0;
+/// Under the drawing: how far down the first hop's lines stand, the space
+/// from one hop to the next, and how far right of what it carries a hop says
+/// its ends.
+const KEY: f64 = 48.0;
+const PITCH: f64 = 40.0;
+const SAYS: f64 = 170.0;
 
 /// Where `end` stands in the line, the front end first, among `ENDS` and
 /// then the role `last`.
@@ -70,7 +80,7 @@ pub fn place(end: &str, last: &str) -> Option<usize> {
 
 /// The role of `roles` that has the mailbox: where a request ends.
 pub fn last(roles: &[Role]) -> &str {
-    let writes = |role: &&Role| role.holds.iter().any(|mark| mark == "mailbox");
+    let writes = |role: &&Role| role.holds.iter().any(|mark| mark == INBOX);
     roles.iter().find(writes).map_or("", |role| &role.name)
 }
 
@@ -78,7 +88,9 @@ pub fn last(roles: &[Role]) -> &str {
 /// tables give the same bytes.
 pub fn gateway(tables: &Tables) -> String {
     let nodes = standing(&tables.roles);
-    let mut svg = Svg::sheet(TOP + DOWN + NODES as f64 * ROW + 30.0);
+    // The foot of the lowest node's frame, and under it a hop's lines.
+    let foot = height(NODES - 1) + DOWN + HALF;
+    let mut svg = Svg::sheet(foot + KEY + tables.hops.len() as f64 * PITCH);
     let y = height(writer(&nodes).unwrap_or(NODES / 2)) + DOWN;
     let (front, cluster) = (MARGIN + FRONT, EDGE + SHIFT);
 
@@ -100,15 +112,13 @@ pub fn gateway(tables: &Tables) -> String {
         svg.text((x, TOP + 44.0), 8.5, INK, &count, extra);
     }
 
-    // The front end, which is no part of the cluster, and the gateway, which
-    // is a member of it.
-    svg.rect((MARGIN, y - HALF), (FRONT, 2.0 * HALF), PAPER);
-    label(
-        &mut svg,
-        (MARGIN + FRONT / 2.0, y + 3.0),
-        &[ENDS[0]],
-        "middle",
-    );
+    // The caller, which is no part of the cluster, and the gateway, which is
+    // a member of it.
+    let [cx, cy] = [front, y].map(num);
+    svg.0.push_str(&format!(
+        "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"5.0\" fill=\"{PAPER}\" stroke=\"{INK}\"/>\n"
+    ));
+    label(&mut svg, (front, y - 14.0), &[ENDS[0]], "middle");
     let [x, w, t, h] = [NEAR, FAR - NEAR, y - HALF, 2.0 * HALF].map(num);
     svg.0.push_str(&format!(
         "<rect x=\"{x}\" y=\"{t}\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"{INK}\" \
@@ -143,7 +153,7 @@ pub fn gateway(tables: &Tables) -> String {
         let (before, after) = ((front + NEAR) / 2.0, (FAR + cluster) / 2.0);
         match (from, to) {
             (0, 1) => {
-                arrow(&mut svg, &[(front + 4.0, y), (NEAR - 4.0, y)], true);
+                arrow(&mut svg, &[(front + 9.0, y), (NEAR - 4.0, y)], true);
                 label(&mut svg, (before, y - 8.0), &carries, "middle");
             }
             (1, 2) => {
@@ -156,13 +166,28 @@ pub fn gateway(tables: &Tables) -> String {
                 label(&mut svg, (after, low + 14.0), &carries, "middle");
             }
             (1, 0) => {
-                arrow(&mut svg, &[(NEAR - 4.0, low), (front + 4.0, low)], true);
+                let back = [(NEAR - 4.0, low), (front, low), (front, y + 9.0)];
+                arrow(&mut svg, &back, true);
                 label(&mut svg, (before, low + 14.0), &carries, "middle");
             }
             _ => {}
         }
     }
     set(&mut svg, &nodes, (SHIFT, DOWN), true);
+
+    // The table, a row to a hop: what it carries, its two ends, and what
+    // follows from it.
+    for (i, hop) in tables.hops.iter().enumerate() {
+        let at = foot + KEY + i as f64 * PITCH;
+        let carries = escape(&plain(&hop.carries).to_uppercase());
+        svg.text((MARGIN, at), 12.0, INK, &carries, "");
+        let ends = escape(&format!("{} TO {}", hop.from, hop.to).to_uppercase());
+        let tight = " letter-spacing=\"0.3\"";
+        svg.text((MARGIN + SAYS, at), 9.5, INK, &ends, tight);
+        let so = escape(&format!("SO {}", hop.so).to_uppercase());
+        let faint = " letter-spacing=\"0.3\" opacity=\"0.65\"";
+        svg.text((MARGIN + SAYS, at + 14.0), 8.5, INK, &so, faint);
+    }
     svg.0.push_str("</svg>\n");
     svg.0
 }
@@ -183,6 +208,7 @@ mod tests {
             name: name.to_string(),
             does: String::new(),
             holds: holds.iter().map(|mark| mark.to_string()).collect(),
+            why: String::new(),
         }
     }
 
@@ -191,7 +217,7 @@ mod tests {
             from: from.to_string(),
             to: to.to_string(),
             carries: carries.to_string(),
-            so: String::new(),
+            so: format!("The {to} hears of {carries}"),
         }
     }
 
@@ -208,7 +234,7 @@ mod tests {
         Tables {
             tiers: ["Near", "Edge", "Core", "Far"].map(tier).into(),
             roles: vec![
-                role("Writer", &["mailbox", "state", "journal"]),
+                role("Writer", &[INBOX, "state", "journal"]),
                 role("Copy", &["journal"]),
             ],
             hops,
@@ -218,10 +244,10 @@ mod tests {
 
     fn there_and_back() -> Vec<Hop> {
         vec![
-            hop("Front end", "Gateway", "a question"),
+            hop("Caller", "Gateway", "a question"),
             hop("Gateway", "Writer", "an order"),
             hop("Writer", "Gateway", "the news"),
-            hop("Gateway", "Front end", "an answer"),
+            hop("Gateway", "Caller", "an answer"),
         ]
     }
 
@@ -235,18 +261,28 @@ mod tests {
         let bare = gateway(&tables(Vec::new()));
         let svg = gateway(&tables(there_and_back()));
         assert_eq!(arrows(&svg), arrows(&bare) + 4);
-        // What a hop carries is drawn without its article.
+        // What a hop carries is drawn without its article: on its arrow, and
+        // at the head of its lines under the drawing.
         for carried in ["QUESTION", "ORDER", "NEWS", "ANSWER"] {
-            assert!(
-                svg.contains(&format!(">{carried}<")),
-                "{carried} is not drawn"
-            );
+            let drawn = svg.matches(&format!(">{carried}<")).count();
+            assert_eq!(drawn, 2, "{carried}");
         }
     }
 
     #[test]
+    fn under_the_drawing_a_hop_says_its_ends_and_what_follows() {
+        let svg = gateway(&tables(there_and_back()));
+        assert!(svg.contains(">CALLER TO GATEWAY<") && svg.contains(">WRITER TO GATEWAY<"));
+        assert!(svg.contains(">SO THE GATEWAY HEARS OF A QUESTION<"));
+        assert!(svg.contains(">SO THE CALLER HEARS OF AN ANSWER<"));
+        // The caller is a ring, named once over it.
+        assert_eq!(svg.matches(">CALLER<").count(), 1);
+        assert_eq!(svg.matches("<circle").count(), 1);
+    }
+
+    #[test]
     fn a_hop_that_skips_a_neighbour_is_not_drawn() {
-        let skip = vec![hop("Front end", "Writer", "a shortcut")];
+        let skip = vec![hop("Caller", "Writer", "a shortcut")];
         assert!(!drawable(&skip[0], "Writer"));
         let (bare, svg) = (gateway(&tables(Vec::new())), gateway(&tables(skip)));
         assert_eq!(arrows(&svg), arrows(&bare));

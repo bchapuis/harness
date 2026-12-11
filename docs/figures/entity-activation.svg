@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="496" viewBox="0 0 1040 496" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ffffff"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<rect width="1040" height="496" fill="#ffffff" stroke="none"/>
+<path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">NODE LOSS</text>
+<text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">TAKES THE MAILBOX, THE STATE, AND ANY</text>
+<text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MESSAGE IN FLIGHT WITH THE NODE, AND</text>
+<text x="60.0" y="374.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">LEAVES THE JOURNAL ON ITS REPLICAS</text>
+<text x="60.0" y="390.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A FAILURE COSTS ONLY WHAT WAS NOT COMMITTED</text>
+<path d="M534.0 340.0L575.0 340.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 343.5L575.0 340.0L569.0 336.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 340.0L695.0 340.0" fill="none" stroke="#b9b6f3"/>
+<path d="M689.0 343.5L695.0 340.0L689.0 336.5" fill="none" stroke="#b9b6f3"/>
+<path d="M409.0 340.0L476.0 340.0" fill="none" stroke="#4a43e0"/>
+<path d="M470.0 343.5L476.0 340.0L470.0 336.5" fill="none" stroke="#4a43e0"/>
+<circle cx="400.0" cy="340.0" r="5.0" fill="#ffffff" stroke="#4a43e0"/>
+<rect x="480.0" y="333.0" width="14.0" height="14.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="498.0" y="333.0" width="14.0" height="14.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="516.0" y="333.0" width="14.0" height="14.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="579.0" y="320.0" width="72.0" height="40.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="699.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="331.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<path d="M60.0 154.0L980.0 154.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">HIBERNATION</text>
+<text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DROPS THE MAILBOX AND THE STATE ONCE THE</text>
+<text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ENTITY IS IDLE, AND KEEPS THE JOURNAL</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO AN ENTITY NOBODY USES HOLDS NO MEMORY</text>
+<path d="M409.0 216.0L476.0 216.0" fill="none" stroke="#b9b6f3"/>
+<path d="M470.0 219.5L476.0 216.0L470.0 212.5" fill="none" stroke="#b9b6f3"/>
+<path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 219.5L575.0 216.0L569.0 212.5" fill="none" stroke="#b9b6f3"/>
+<path d="M655.0 216.0L695.0 216.0" fill="none" stroke="#b9b6f3"/>
+<path d="M689.0 219.5L695.0 216.0L689.0 212.5" fill="none" stroke="#b9b6f3"/>
+<circle cx="400.0" cy="216.0" r="5.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="480.0" y="209.0" width="14.0" height="14.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="498.0" y="209.0" width="14.0" height="14.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="516.0" y="209.0" width="14.0" height="14.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="579.0" y="196.0" width="72.0" height="40.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="699.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">ACTIVATION</text>
+<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FOLDS THE JOURNAL INTO THE STATE ON THE</text>
+<text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">SHARD'S LEADER, WHEN A FIRST MESSAGE ARRIVES</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE STATE IS REBUILT WHEREVER THE ENTITY IS NEEDED</text>
+<path d="M534.0 92.0L575.0 92.0" fill="none" stroke="#b9b6f3"/>
+<path d="M569.0 95.5L575.0 92.0L569.0 88.5" fill="none" stroke="#b9b6f3"/>
+<path d="M409.0 92.0L476.0 92.0" fill="none" stroke="#4a43e0"/>
+<path d="M470.0 95.5L476.0 92.0L470.0 88.5" fill="none" stroke="#4a43e0"/>
+<path d="M695.0 92.0L655.0 92.0" fill="none" stroke="#4a43e0"/>
+<path d="M661.0 88.5L655.0 92.0L661.0 95.5" fill="none" stroke="#4a43e0"/>
+<circle cx="400.0" cy="92.0" r="5.0" fill="#ffffff" stroke="#4a43e0"/>
+<text x="400.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">CALLER</text>
+<rect x="480.0" y="85.0" width="14.0" height="14.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="498.0" y="85.0" width="14.0" height="14.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="516.0" y="85.0" width="14.0" height="14.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="505.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">Mailbox</text>
+<rect x="579.0" y="72.0" width="72.0" height="40.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="615.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">STATE</text>
+<rect x="699.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="721.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="743.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="765.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="787.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="809.0" y="83.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="765.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
+<rect x="60.0" y="436.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="116.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">KEPT THROUGH THE CHANGE</text>
+<rect x="310.0" y="436.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="366.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">MADE BY THE CHANGE</text>
+<rect x="560.0" y="436.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
+<text x="616.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">AT REST</text>
+<rect x="810.0" y="436.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="866.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">DROPPED BY THE CHANGE</text>
+</svg>
