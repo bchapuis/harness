@@ -1,55 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="620" viewBox="0 0 1040 620" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ffffff"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
-<rect width="1040" height="620" fill="#ffffff" stroke="none"/>
-<path d="M60.0 402.0L980.0 402.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">RECORD</text>
-<text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHAT A JOURNAL HOLDS NEXT: ITS LEADER</text>
-<text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">APPENDS IT, AND A MAJORITY STORES IT</text>
-<text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY NO CONSENSUS</text>
-<text x="60.0" y="513.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A WRITE WAITS ON NO ELECTION</text>
-<rect x="478.0" y="448.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
-<rect x="568.0" y="448.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="658.0" y="448.0" width="44.0" height="32.0" fill="#4a43e0" stroke="#4a43e0"/>
-<rect x="748.0" y="448.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="838.0" y="448.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
-<path d="M654.0 464.0L616.0 464.0" fill="none" stroke="#4a43e0"/>
-<path d="M622.0 460.5L616.0 464.0L622.0 467.5" fill="none" stroke="#4a43e0"/>
-<path d="M706.0 464.0L744.0 464.0" fill="none" stroke="#4a43e0"/>
-<path d="M738.0 467.5L744.0 464.0L738.0 460.5" fill="none" stroke="#4a43e0"/>
-<path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">LEADER</text>
-<text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH NODE OF THE SET LEADS</text>
-<text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE SHARD, AND IN WHICH TERM</text>
-<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR EACH SHARD</text>
-<text x="60.0" y="389.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A SHARD HAS ONE WRITER AT A TIME</text>
-<rect x="478.0" y="324.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
-<rect x="568.0" y="324.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="658.0" y="324.0" width="44.0" height="32.0" fill="#4a43e0" stroke="#4a43e0"/>
-<rect x="748.0" y="324.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="838.0" y="324.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
-<path d="M60.0 154.0L980.0 154.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA SET</text>
-<text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH MEMBERS HOLD A SHARD</text>
-<text x="60.0" y="240.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR EACH ENTITY TYPE</text>
-<text x="60.0" y="252.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO EVERY NODE KNOWS WHERE A SHARD IS HELD</text>
-<rect x="478.0" y="200.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
-<rect x="568.0" y="200.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="658.0" y="200.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="748.0" y="200.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="838.0" y="200.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="668" viewBox="0 0 1040 668" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ffffff"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<rect width="1040" height="668" fill="#ffffff" stroke="none"/>
+<path d="M60.0 438.0L980.0 438.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="488.0" font-size="12" fill="#4a43e0" text-anchor="start">RECORD</text>
+<text x="60.0" y="508.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHAT A JOURNAL HOLDS NEXT: ITS LEADER</text>
+<text x="60.0" y="521.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">APPENDS IT, AND A MAJORITY STORES IT</text>
+<text x="60.0" y="537.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY NO CONSENSUS</text>
+<text x="60.0" y="549.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A WRITE WAITS ON NO ELECTION</text>
+<rect x="478.0" y="490.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="568.0" y="490.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="658.0" y="490.0" width="44.0" height="32.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="748.0" y="490.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="838.0" y="490.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
+<path d="M654.0 506.0L616.0 506.0" fill="none" stroke="#4a43e0"/>
+<path d="M622.0 502.5L616.0 506.0L622.0 509.5" fill="none" stroke="#4a43e0"/>
+<path d="M706.0 506.0L744.0 506.0" fill="none" stroke="#4a43e0"/>
+<path d="M738.0 509.5L744.0 506.0L738.0 502.5" fill="none" stroke="#4a43e0"/>
+<path d="M60.0 302.0L980.0 302.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="352.0" font-size="12" fill="#4a43e0" text-anchor="start">LEADER</text>
+<text x="60.0" y="372.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH NODE OF THE SET LEADS</text>
+<text x="60.0" y="385.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE SHARD, AND IN WHICH TERM</text>
+<text x="60.0" y="401.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR EACH SHARD</text>
+<text x="60.0" y="413.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A SHARD HAS ONE WRITER AT A TIME</text>
+<rect x="478.0" y="354.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="568.0" y="354.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="658.0" y="354.0" width="44.0" height="32.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="748.0" y="354.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="838.0" y="354.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
+<path d="M60.0 166.0L980.0 166.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="216.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA SET</text>
+<text x="60.0" y="236.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH MEMBERS HOLD A SHARD</text>
+<text x="60.0" y="252.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR EACH ENTITY TYPE</text>
+<text x="60.0" y="264.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO EVERY NODE KNOWS WHERE A SHARD IS HELD</text>
+<rect x="478.0" y="218.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
+<rect x="568.0" y="218.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="658.0" y="218.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="748.0" y="218.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="838.0" y="218.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">MEMBERS</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH NODES ARE IN THE</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">CLUSTER, AND WHICH ARE DOWN</text>
 <text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR THE CLUSTER</text>
 <text x="60.0" y="141.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO EVERY NODE SEES THE SAME CLUSTER</text>
-<rect x="478.0" y="76.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="568.0" y="76.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="658.0" y="76.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="748.0" y="76.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="838.0" y="76.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<rect x="60.0" y="560.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="116.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">CHOSEN BY THE DECISION</text>
-<rect x="310.0" y="560.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
-<text x="366.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">LEFT OUT</text>
-<rect x="560.0" y="560.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="616.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">THE LEADER</text>
+<rect x="478.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="568.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="658.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="748.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="838.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="60.0" y="608.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="116.0" y="622.0" font-size="10" fill="#4a43e0" text-anchor="start">CHOSEN BY THE DECISION</text>
+<rect x="310.0" y="608.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
+<text x="366.0" y="622.0" font-size="10" fill="#4a43e0" text-anchor="start">LEFT OUT</text>
+<rect x="560.0" y="608.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="616.0" y="622.0" font-size="10" fill="#4a43e0" text-anchor="start">THE LEADER</text>
 </svg>

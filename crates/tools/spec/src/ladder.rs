@@ -84,8 +84,14 @@ pub fn lane(mark: &str) -> Option<Lane> {
 
 pub(crate) const MARGIN: f64 = 60.0;
 pub(crate) const TOP: f64 = 30.0;
-/// The height of a row.
+/// The height of a row whose text is no deeper than [`DEPTH`].
 pub(crate) const ROW: f64 = 124.0;
+/// How far apart the lines of a row's sentence stand, and those of its note.
+const LINE: f64 = 13.0;
+const SMALL: f64 = 12.0;
+/// The depth of the text a row of [`ROW`] has room for under its name: a
+/// sentence of two lines and a note of one.
+const DEPTH: f64 = 2.0 * LINE + SMALL;
 /// The middle of each lane. The edge of the cluster stands between the caller
 /// and the mailbox.
 pub(crate) const CALLER: f64 = 400.0;
@@ -180,7 +186,12 @@ pub(crate) fn sheet(entries: &[Key], rows: &[Says], draw: &dyn Fn(&mut Svg, f64,
 }
 
 /// A sheet whose rows start `head` under the top, below what `over` draws
-/// there.
+/// there. Every row of a sheet has one height, which follows the deepest
+/// text of the sheet: a row whose text is deeper than [`DEPTH`] makes every
+/// row that much higher, and the text stands half of it higher about the
+/// row's middle, so the last line of the deepest row is as clear of what is
+/// under it as that of a row of [`ROW`], and its name as clear of what is
+/// over it.
 pub(crate) fn below(
     head: f64,
     over: &dyn Fn(&mut Svg),
@@ -188,26 +199,35 @@ pub(crate) fn below(
     rows: &[Says],
     draw: &dyn Fn(&mut Svg, f64, usize),
 ) -> String {
-    let bottom = TOP + head + rows.len() as f64 * ROW;
+    let text = |says: &Says| {
+        let lines = wrap(&says.sentence.to_uppercase(), MEASURE);
+        (lines, noted(&says.note))
+    };
+    let texts: Vec<(Vec<String>, Vec<String>)> = rows.iter().map(text).collect();
+    let depth = |(lines, notes): &(Vec<String>, Vec<String>)| {
+        lines.len() as f64 * LINE + notes.len() as f64 * SMALL
+    };
+    let more = (texts.iter().map(depth).fold(DEPTH, f64::max) - DEPTH).max(0.0);
+    let (row, lift) = (ROW + more, more / 2.0);
+    let bottom = TOP + head + rows.len() as f64 * row;
     let mut svg = Svg::sheet(bottom + FOOT);
     over(&mut svg);
-    for (i, says) in rows.iter().enumerate() {
-        let top = bottom - (i + 1) as f64 * ROW;
+    for (i, (says, (lines, notes))) in rows.iter().zip(&texts).enumerate() {
+        let top = bottom - (i + 1) as f64 * row;
         if i + 1 < rows.len() || head > 0.0 {
             let across = [(MARGIN, top), (WIDTH - MARGIN, top)];
             stroke(&mut svg, &across, false, true);
         }
-        let middle = top + ROW / 2.0;
+        let middle = top + row / 2.0;
         let name = escape(&shown(&says.name));
-        svg.text((MARGIN, middle - 12.0), 12.0, INK, &name, "");
-        let lines = wrap(&says.sentence.to_uppercase(), MEASURE);
+        svg.text((MARGIN, middle - lift - 12.0), 12.0, INK, &name, "");
         for (n, line) in lines.iter().enumerate() {
-            let at = (MARGIN, middle + 8.0 + n as f64 * 13.0);
+            let at = (MARGIN, middle - lift + 8.0 + n as f64 * LINE);
             svg.text(at, 9.5, INK, &escape(line), " letter-spacing=\"0.3\"");
         }
-        let under = middle + 11.0 + lines.len() as f64 * 13.0;
-        for (n, line) in noted(&says.note).iter().enumerate() {
-            let at = (MARGIN, under + n as f64 * 12.0);
+        let under = middle - lift + 11.0 + lines.len() as f64 * LINE;
+        for (n, line) in notes.iter().enumerate() {
+            let at = (MARGIN, under + n as f64 * SMALL);
             let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
             svg.text(at, 8.5, INK, &escape(line), extra);
         }
@@ -797,6 +817,50 @@ mod tests {
         assert_eq!(notes, said);
         // A mount is the one line with two ends, and only the machine has it.
         assert_eq!(svg.matches("<circle").count(), 4 + 2);
+    }
+
+    /// How far the last line of a sheet's text stands over the legend, and
+    /// the sheet's height.
+    fn clear(svg: &str) -> (f64, f64) {
+        let number = |line: &str, name: &str| -> f64 {
+            let from = line.find(name).expect("the attribute is there") + name.len();
+            let upto = line[from..].find('"').expect("the attribute ends");
+            line[from..from + upto].parse().expect("a number")
+        };
+        let last = svg
+            .lines()
+            .filter(|line| line.contains("opacity=\"0.65\""))
+            .map(|line| number(line, " y=\""))
+            .fold(0.0, f64::max);
+        let legend = svg
+            .lines()
+            .find(|line| line.contains("height=\"20.0\""))
+            .map(|line| number(line, " y=\""))
+            .expect("the sheet has a legend");
+        let sheet = svg.lines().next().expect("the sheet has a first line");
+        (legend - last, number(sheet, " height=\""))
+    }
+
+    #[test]
+    fn a_deeper_text_makes_every_row_higher_and_stays_as_clear() {
+        let says = |sentence: &str, note: &str| Says {
+            name: "Row".to_string(),
+            sentence: sentence.to_string(),
+            note: note.to_string(),
+        };
+        let two = "A sentence that is long enough to take two lines of a row";
+        let draw = |_: &mut Svg, _: f64, _: usize| {};
+        let entries = inherited("ROW");
+        let sheet = |rows: &[Says]| clear(&sheet(&entries, rows, &draw));
+        // A sentence of two lines and a note of one is what a row holds.
+        let (usual, height) = sheet(&[says(two, "So"), says("Short", "So")]);
+        // A note of two lines at the foot: both rows grow by one line.
+        let (deep, higher) = sheet(&[says(two, "By\nSo"), says("Short", "So")]);
+        assert_eq!(deep, usual);
+        assert_eq!(higher, height + 2.0 * SMALL);
+        // A shallower text changes nothing.
+        let (_, same) = sheet(&[says("Short", "By\nSo"), says("Short", "")]);
+        assert_eq!(same, height);
     }
 
     #[test]
