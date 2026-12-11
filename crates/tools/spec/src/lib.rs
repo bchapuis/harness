@@ -190,6 +190,12 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "architecture",
     },
     Document {
+        id: "figures",
+        path: "docs/figures.md",
+        aliases: &["figures"],
+        bare: "figures",
+    },
+    Document {
         id: "docs-index",
         path: "docs/README.md",
         aliases: &[],
