@@ -44,3 +44,10 @@ entity-account-swarm 41000332
 
 # A workspace read judged against an `Unavailable` write, which may commit.
 entity-ws-swarm 6
+
+# Live asks read as lost: the seeded loss outlived the traffic, so the alarm
+# drivers' polls ran to their deadlines and one was open at every settle step.
+machine-swarm 6
+machine-swarm 457678000005
+machine-swarm 457678000044
+machine-swarm 457678000068

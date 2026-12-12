@@ -44,7 +44,7 @@ A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `cov
 
 ## Assertions that mean something
 
-- **Quiescence:** the driver waits for calls in flight; do not add sleeps. A heal clears partitions, not loss: call `SimNetwork::quiesce` before asserting on a converged cluster.
+- **Quiescence:** the driver waits for calls in flight, with the frame faults off, since a poller that outlives the traffic would otherwise hold an ask open at every step; do not add sleeps. A heal clears partitions, not loss: call `SimNetwork::quiesce` before asserting on a converged cluster.
 - **Liveness:** judge it by the event that states it, and bound an end-of-run check, so a seed out of budget claims nothing rather than something false.
 - **State:** every seed drives the same workload value, so a field outlives a run. Tallies belong there, per-run expectations inside the drive; if every seed but the first fails, that is the mistake.
 - **Acknowledgements:** a no-op journals nothing, so its reply proves nothing durable. Entity reads are read-your-leader, not linearizable under partition (entity §7): observe committed state with a trivial write. A retried or duplicated command needs an idempotency key (§7).
