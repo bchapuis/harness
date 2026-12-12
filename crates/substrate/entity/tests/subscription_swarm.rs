@@ -36,6 +36,7 @@ use actor_simulation::swim_config;
 use entity::EntityConfig;
 use entity::EntityExt;
 use entity::testing::CommitMonotonic;
+use entity::testing::DurableStores;
 
 use support::log::Append;
 use support::log::LogEntity;
@@ -68,6 +69,8 @@ struct SubscriptionSwarm {
     ops: u64,
     compared: Arc<AtomicUsize>,
     records: Arc<AtomicUsize>,
+    /// Each node's records, which a restart reloads (`DurableStores`).
+    stores: DurableStores,
 }
 
 impl ClusterWorkload for SubscriptionSwarm {
@@ -84,8 +87,11 @@ impl ClusterWorkload for SubscriptionSwarm {
     }
 
     fn rehost(&self) -> Option<Rehost> {
-        Some(Arc::new(|node: &SimNode| {
-            node.entities::<LogEntity>(config());
+        let stores = self.stores.factory();
+        Some(Arc::new(move |node: &SimNode| {
+            node.entity_node()
+                .store(stores.clone())
+                .entities::<LogEntity>(config());
         }))
     }
 
@@ -97,10 +103,16 @@ impl ClusterWorkload for SubscriptionSwarm {
         let ops = self.ops;
         let compared = Arc::clone(&self.compared);
         let records = Arc::clone(&self.records);
+        self.stores.clear();
+        let stores = self.stores.factory();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|s| s.entities::<LogEntity>(config()))
+                .map(|s| {
+                    s.entity_node()
+                        .store(stores.clone())
+                        .entities::<LogEntity>(config())
+                })
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();
@@ -215,6 +227,7 @@ impl SubscriptionSwarm {
             ops,
             compared: Arc::new(AtomicUsize::new(0)),
             records: Arc::new(AtomicUsize::new(0)),
+            stores: DurableStores::default(),
         }
     }
 }

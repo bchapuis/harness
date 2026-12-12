@@ -100,8 +100,6 @@ impl ClusterWorkload for DriveSwarm {
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
         let nodes: Vec<SimNode> = ctx.nodes().to_vec();
         let script = self.script.clone();
-        // Cleared before the nemesis can restart anything: `rehost` is taken
-        // after `drive`, and every run starts on empty disks.
         self.stores.clear();
         let stores = self.stores.factory();
         let (finished, relaunched) = (self.finished.clone(), self.relaunched.clone());

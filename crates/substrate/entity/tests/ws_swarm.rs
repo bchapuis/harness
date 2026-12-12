@@ -45,6 +45,7 @@ use entity::HookCtx;
 use entity::NoEvent;
 use entity::facet::Ws;
 use entity::facet::WsError;
+use entity::testing::DurableStores;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -205,6 +206,8 @@ struct WsSwarm {
     restarting: bool,
     stale: Arc<AtomicBool>,
     reads_verified: Arc<AtomicU64>,
+    /// Each node's records, which a restart reloads (`DurableStores`).
+    stores: DurableStores,
     exercised: Exercised,
 }
 
@@ -218,6 +221,7 @@ impl WsSwarm {
             restarting: false,
             stale: Arc::new(AtomicBool::new(false)),
             reads_verified: Arc::new(AtomicU64::new(0)),
+            stores: DurableStores::default(),
             exercised: Exercised::default(),
         }
     }
@@ -282,8 +286,10 @@ impl ClusterWorkload for WsSwarm {
         // never truth, §1).
         let config = self.config();
         let dir = self.scratch.path().to_path_buf();
+        let stores = self.stores.factory();
         Some(Arc::new(move |node: &SimNode| {
             node.entity_node()
+                .store(stores.clone())
                 .facets_dir(&dir)
                 .entities::<Studio<SimNode>>(config.clone());
         }))
@@ -301,11 +307,14 @@ impl ClusterWorkload for WsSwarm {
         let stale = Arc::clone(&self.stale);
         let reads_verified = Arc::clone(&self.reads_verified);
         let facets = self.scratch.path().to_path_buf();
+        self.stores.clear();
+        let stores = self.stores.factory();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
                 .map(|s| {
                     s.entity_node()
+                        .store(stores.clone())
                         .facets_dir(&facets)
                         .entities::<Studio<SimNode>>(config.clone())
                 })

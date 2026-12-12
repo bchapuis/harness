@@ -153,7 +153,9 @@ impl DurableStores {
         })
     }
 
-    /// Drop every store, for a workload that runs again on a fresh cluster.
+    /// Drop every store, for a workload that runs again on a fresh cluster. A
+    /// swarm clears in `drive`, before its future starts: the runner takes
+    /// `rehost` after `drive`, and every run starts on empty disks.
     pub fn clear(&self) {
         self.stores.lock().expect("store map poisoned").clear();
     }

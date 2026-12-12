@@ -39,6 +39,7 @@ use entity::EntityCtx;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::facet::BlobId;
+use entity::testing::DurableStores;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -196,6 +197,8 @@ struct BlobSwarm {
     corrupt: Arc<AtomicBool>,
     wrong_id: Arc<AtomicBool>,
     gets_verified: Arc<AtomicU64>,
+    /// Each node's records, which a restart reloads (`DurableStores`).
+    stores: DurableStores,
     exercised: Exercised,
 }
 
@@ -209,6 +212,7 @@ impl BlobSwarm {
             corrupt: Arc::new(AtomicBool::new(false)),
             wrong_id: Arc::new(AtomicBool::new(false)),
             gets_verified: Arc::new(AtomicU64::new(0)),
+            stores: DurableStores::default(),
             exercised: Exercised::default(),
         }
     }
@@ -261,9 +265,11 @@ impl ClusterWorkload for BlobSwarm {
         if !self.restarting {
             return None;
         }
-        let hibernating = self.hibernating;
+        let (hibernating, stores) = (self.hibernating, self.stores.factory());
         Some(Arc::new(move |node: &SimNode| {
-            node.entities::<BlobEntity>(config(hibernating));
+            node.entity_node()
+                .store(stores.clone())
+                .entities::<BlobEntity>(config(hibernating));
         }))
     }
 
@@ -278,10 +284,16 @@ impl ClusterWorkload for BlobSwarm {
         let corrupt = Arc::clone(&self.corrupt);
         let wrong_id = Arc::clone(&self.wrong_id);
         let gets_verified = Arc::clone(&self.gets_verified);
+        self.stores.clear();
+        let stores = self.stores.factory();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|s| s.entities::<BlobEntity>(config(hibernating)))
+                .map(|s| {
+                    s.entity_node()
+                        .store(stores.clone())
+                        .entities::<BlobEntity>(config(hibernating))
+                })
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();
