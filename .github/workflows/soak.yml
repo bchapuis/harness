@@ -1,17 +1,18 @@
 name: Soak
 
-# Fresh seeds, in bulk. ci.yml replays the same seeds every time; each soak
-# takes a new SWARM_SEED_BASE and sweeps seeds nobody has run. A failure names
-# its (base, seed) pair, which replays exactly:
+# Fresh seeds, a few at a time. ci.yml replays the same seeds every time; each
+# soak takes a new SWARM_SEED_BASE and runs every sweep at SWARM_SCALE times its
+# declared width, through the script a developer runs locally for a longer
+# soak (scripts/soak-sweeps.sh). A failure prints each failing seed as a
+# corpus.txt line, and replays exactly:
 #
-#     SWARM_SEED_BASE=<base> SWARM_SEEDS=<n> cargo test -p <crate> --test <name>
+#     SWARM_SEED_BASE=<base> SWARM_SCALE=<k> cargo test -p <crate> --test <name>
 #
-# With SWARM_CONTINUE set, a sweep reports every failing seed as a corpus.txt
-# line (docs/simulation-testing.md).
-#
-# Seed counts are per crate, because a seed's cost spans four orders of
-# magnitude across the workloads. The budget is set here in seeds, never by a
-# clock in the sweep: which seeds ran must not depend on the machine.
+# The scale multiplies each sweep's declared width rather than setting one
+# count for all, because a seed's cost spans orders of magnitude across the
+# sweeps. The budget is set in seeds, never by a clock in the sweep: which seeds
+# ran must not depend on the machine. The hosted runner is small and shared, so
+# the nightly scale is modest; the long soaks run locally.
 
 on:
   schedule:
@@ -20,9 +21,9 @@ on:
   workflow_dispatch:
     inputs:
       scale:
-        description: "Multiplier on every crate's seed count"
+        description: "Multiple of each sweep's declared width"
         required: false
-        default: "1"
+        default: "20"
       base:
         description: "Seed base (blank picks one from the run id)"
         required: false
@@ -31,64 +32,33 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # Report every failing seed, not only the first.
-  SWARM_CONTINUE: "1"
 
 jobs:
   soak:
     name: swarm soak (fresh seeds)
     runs-on: ubuntu-latest
-    # A backstop: the seed counts are the budget.
-    timeout-minutes: 360
+    # A backstop: the scale is the budget. Scale 20 takes about eight minutes
+    # of sweeps on a laptop, and more here.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
       - name: Cache cargo registry and build
         uses: Swatinem/rust-cache@v2
 
-      - name: Choose the seed base
-        id: seeds
+      - name: Soak every sweep
+        env:
+          SWARM_SCALE: ${{ inputs.scale || '20' }}
         run: |
           BASE="${{ inputs.base }}"
           # The run id is unique, so each soak takes its own stretch of seeds.
-          [ -n "$BASE" ] || BASE=$(( ${{ github.run_id }} % 100000000 * 100000 ))
-          SCALE="${{ inputs.scale }}"
-          [ -n "$SCALE" ] || SCALE=1
-          # About 1 ms, 15 ms, and 2 to 10 s per seed respectively.
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          echo "sim=$(( 200000 * SCALE ))" >> "$GITHUB_OUTPUT"
-          echo "store=$(( 2000 * SCALE ))" >> "$GITHUB_OUTPUT"
-          echo "heavy=$(( 40 * SCALE ))" >> "$GITHUB_OUTPUT"
-          echo "Sweeping from base $BASE at scale ${SCALE}x"
+          [ -n "$BASE" ] || BASE=$(( ${{ github.run_id }} % 1000000 * 1000000 ))
+          SWARM_SEED_BASE=$BASE scripts/soak-sweeps.sh
 
-      - name: Build
-        run: cargo build --workspace --all-targets
-
-      # --no-fail-fast: one failing workload does not hide the others.
-      - name: Soak actor-simulation (cheap seeds, sweep wide)
-        if: ${{ !cancelled() }}
-        env:
-          SWARM_SEED_BASE: ${{ steps.seeds.outputs.base }}
-          SWARM_SEEDS: ${{ steps.seeds.outputs.sim }}
-        run: cargo test -p actor-simulation --no-fail-fast
-
-      - name: Soak entity
-        if: ${{ !cancelled() }}
-        env:
-          SWARM_SEED_BASE: ${{ steps.seeds.outputs.base }}
-          SWARM_SEEDS: ${{ steps.seeds.outputs.store }}
-        # The SQL facet is off by default, and its suites compile to nothing
-        # without the feature.
-        run: cargo test -p entity --features sql --no-fail-fast
-
-      - name: Soak agent and machine (expensive seeds)
-        if: ${{ !cancelled() }}
-        env:
-          SWARM_SEED_BASE: ${{ steps.seeds.outputs.base }}
-          SWARM_SEEDS: ${{ steps.seeds.outputs.heavy }}
-        run: cargo test -p agent -p machine --no-fail-fast
-
-      - name: Report the replay command on failure
+      - name: Keep the logs of a failed soak
         if: failure()
-        run: |
-          echo "::notice::Soak failed. Replay with SWARM_SEED_BASE=${{ steps.seeds.outputs.base }} and the seed named in the failure."
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-logs
+          path: target/soak/
+          retention-days: 14

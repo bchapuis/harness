@@ -4,6 +4,10 @@
 //!
 //! - `SWARM_SEEDS=<n>`: exactly `n` seeds; `full` or `0` for the declared width.
 //!   Unset, [`sweep_seeds`] takes 8 and [`slow_seeds`] 1.
+//! - `SWARM_SCALE=<k>`: `k` times the declared width, for a soak. A seed's cost
+//!   spans orders of magnitude across sweeps, and the declared width already
+//!   reflects it, so a multiple keeps each sweep's share of the run where its
+//!   author put it; one count for every sweep would not. `SWARM_SEEDS` wins.
 //! - `SWARM_SEED_BASE=<n>`: shift every range by `n`, to explore fresh seeds.
 //! - `SWARM_CONTINUE=1`: run every seed and report every failure, rather than
 //!   stopping at the first.
@@ -60,20 +64,32 @@ pub fn coverage_seeds(declared: Range<u64>) -> Range<u64> {
 
 fn sized(declared: Range<u64>, local: Option<u64>) -> Range<u64> {
     let full = declared.end - declared.start;
-    let width = match std::env::var("SWARM_SEEDS") {
-        // A typo falls back to the full width, which cannot under-test.
-        Ok(raw) => match raw.trim().parse::<u64>() {
-            Ok(0) | Err(_) => full,
-            Ok(n) => n,
-        },
-        Err(_) => local.map_or(full, |local| local.min(full)),
-    };
+    let seeds = std::env::var("SWARM_SEEDS").ok();
+    let scale = std::env::var("SWARM_SCALE").ok();
+    let width = width(full, local, seeds.as_deref(), scale.as_deref());
     let base = std::env::var("SWARM_SEED_BASE")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .unwrap_or(0);
     let start = declared.start.saturating_add(base);
     start..start.saturating_add(width)
+}
+
+/// How many seeds a sweep of `full` declared seeds runs, from the raw values
+/// of `SWARM_SEEDS` and `SWARM_SCALE`. A typo in either falls back to the full
+/// width, which cannot under-test.
+fn width(full: u64, local: Option<u64>, seeds: Option<&str>, scale: Option<&str>) -> u64 {
+    match (seeds, scale) {
+        (Some(raw), _) => match raw.trim().parse::<u64>() {
+            Ok(0) | Err(_) => full,
+            Ok(n) => n,
+        },
+        (None, Some(raw)) => match raw.trim().parse::<u64>() {
+            Ok(0) | Err(_) => full,
+            Ok(k) => full.saturating_mul(k),
+        },
+        (None, None) => local.map_or(full, |local| local.min(full)),
+    }
 }
 
 /// Sweep a hand-built scenario under `name`, its corpus key. `run` panics to
@@ -180,6 +196,24 @@ mod tests {
             true => Err(format!("seed {seed} is bad")),
             false => Ok(()),
         }
+    }
+
+    #[test]
+    fn a_width_is_local_full_exact_or_a_multiple_of_the_declared() {
+        // Unset: a few seeds locally, the declared width for a coverage sweep.
+        assert_eq!(width(24, Some(8), None, None), 8);
+        assert_eq!(width(4, Some(8), None, None), 4);
+        assert_eq!(width(24, None, None, None), 24);
+        // SWARM_SEEDS is exact, and wins over a scale.
+        assert_eq!(width(24, Some(8), Some("100"), Some("50")), 100);
+        assert_eq!(width(24, Some(8), Some("full"), None), 24);
+        // SWARM_SCALE multiplies the declared width, whatever the class.
+        assert_eq!(width(24, Some(8), None, Some("50")), 1200);
+        assert_eq!(width(128, Some(1), None, Some("50")), 6400);
+        assert_eq!(width(24, None, None, Some(" 3 ")), 72);
+        // A typo or a zero is the declared width.
+        assert_eq!(width(24, Some(8), None, Some("x50")), 24);
+        assert_eq!(width(24, Some(8), None, Some("0")), 24);
     }
 
     #[test]

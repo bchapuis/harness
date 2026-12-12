@@ -54,6 +54,8 @@ struct Scheduler {
     next_task: u64,
     next_timer: u64,
     next_domain: u64,
+    /// What the run's owners release when it ends, before its tasks go.
+    finalizers: Vec<Box<dyn FnOnce() + Send>>,
 }
 
 impl Scheduler {
@@ -110,6 +112,7 @@ impl Simulation {
             next_task: 0,
             next_timer: 0,
             next_domain: 0,
+            finalizers: Vec::new(),
         };
         Simulation {
             shared: Arc::new(Mutex::new(scheduler)),
@@ -136,6 +139,12 @@ impl Simulation {
 
     pub fn now(&self) -> Instant {
         lock(&self.shared).now
+    }
+
+    /// Run `release` when the run ends, to break a cycle through the run's own
+    /// handles that dropping its tasks alone would not.
+    pub(crate) fn on_drop(&self, release: impl FnOnce() + Send + 'static) {
+        lock(&self.shared).finalizers.push(Box::new(release));
     }
 
     /// Run until nothing is ready and no timer is left.
@@ -271,6 +280,34 @@ impl Simulation {
         // Outside the lock: waking takes it again.
         due.into_iter().for_each(Waker::wake);
         true
+    }
+}
+
+/// A run's unfinished tasks hold its clock and spawner, which hold the
+/// scheduler that holds the tasks: a cycle no reference count breaks, and a
+/// cluster's failure detector never finishes. Ending the run drops what it
+/// left, so a sweep's memory does not grow with its seeds.
+impl Drop for Simulation {
+    fn drop(&mut self) {
+        let finalizers = {
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut s.finalizers)
+        };
+        finalizers.into_iter().for_each(|release| release());
+        loop {
+            // A panicking run may have poisoned the lock; the tasks still go.
+            let (tasks, timers) = {
+                let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.ready.clear();
+                (std::mem::take(&mut s.tasks), std::mem::take(&mut s.timers))
+            };
+            if tasks.is_empty() && timers.is_empty() {
+                break;
+            }
+            // Outside the lock: a future's drop may take it, or spawn again.
+            drop(timers);
+            drop(tasks);
+        }
     }
 }
 

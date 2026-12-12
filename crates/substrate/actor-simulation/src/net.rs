@@ -160,14 +160,27 @@ pub struct SimNetwork {
 impl SimNetwork {
     /// Static membership, no faults, no events.
     pub fn new(sim: &Simulation) -> SimNetwork {
+        let wire = Arc::new(Mutex::new(Wire {
+            processes: Vec::new(),
+            blocked: BTreeSet::new(),
+            last_delivery: BTreeMap::new(),
+            faults: FaultPolicy::default(),
+            stats: FaultStats::default(),
+        }));
+        // Each node's system holds its transport, which holds the wire, which
+        // holds the systems: when the run ends, the wire lets them go.
+        let weak = Arc::downgrade(&wire);
+        sim.on_drop(move || {
+            if let Some(wire) = weak.upgrade() {
+                let processes = {
+                    let mut wire = wire.lock().unwrap_or_else(|e| e.into_inner());
+                    std::mem::take(&mut wire.processes)
+                };
+                drop(processes);
+            }
+        });
         SimNetwork {
-            wire: Arc::new(Mutex::new(Wire {
-                processes: Vec::new(),
-                blocked: BTreeSet::new(),
-                last_delivery: BTreeMap::new(),
-                faults: FaultPolicy::default(),
-                stats: FaultStats::default(),
-            })),
+            wire,
             clock: sim.clock(),
             entropy: sim.entropy(),
             spawner: sim.spawner(),

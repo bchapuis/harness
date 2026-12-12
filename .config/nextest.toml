@@ -8,7 +8,7 @@
 # - `cargo nextest run -p agent-sandbox --ignore-default-filter`: a skipped
 #   suite you are editing.
 # - `cargo nextest run -E 'binary(/swarm/)'`: the sweeps, sized by `SWARM_SEEDS`
-#   (actor-simulation's seeds.rs).
+#   or `SWARM_SCALE` (actor-simulation's seeds.rs).
 # - `cargo nextest run --profile ci`: everything, as CI runs it.
 
 [profile.default]
