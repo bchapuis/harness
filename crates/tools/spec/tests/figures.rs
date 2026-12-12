@@ -13,8 +13,9 @@
 
 use std::collections::BTreeSet;
 
-use spec::architecture::path;
+use spec::architecture::shown;
 use spec::figures::DIRECTORY;
+use spec::figures::PRODUCTS;
 use spec::figures::Tables;
 use spec::figures::figures;
 
@@ -37,37 +38,36 @@ fn every_figure_is_what_the_tables_draw() {
     );
 }
 
-/// The path table of the architecture page is the way through the figures:
-/// it names every figure the tables draw, each once, and no other, so a new
-/// figure takes a place on the path. Each stop says what it teaches and
-/// where its figures stand, and the directory holds no file but the figures.
+/// A product's page shows its figures: each stands in the section that
+/// teaches it, once. Every figure the tables draw is on some product's
+/// page, and a figure named for a product is on that product's page alone.
+/// The directory holds no file but the figures.
 #[test]
-fn the_path_names_every_figure_once() {
-    let path = path();
-    assert!(!path.is_empty(), "the path table was not found");
+fn every_figure_is_on_a_product_s_page() {
     let mut wrong = Vec::new();
-    let mut named = Vec::new();
-    for stop in &path {
-        if stop.teaches.is_empty() || stop.figures.is_empty() || stop.read.is_empty() {
-            wrong.push(format!("the stop {} leaves a cell empty", stop.name));
+    let mut on_a_page = BTreeSet::new();
+    for (product, _) in PRODUCTS {
+        let mut seen = BTreeSet::new();
+        for file in shown(product) {
+            if !seen.insert(file.clone()) {
+                wrong.push(format!("{file} is on {product}'s page twice"));
+            }
+            let others = PRODUCTS.iter().filter(|(other, _)| other != product);
+            for (other, prefix) in others {
+                if file.starts_with(prefix) {
+                    wrong.push(format!("{file} is {other}'s, and on {product}'s page"));
+                }
+            }
         }
-        named.extend(
-            stop.figures
-                .iter()
-                .map(|file| format!("{DIRECTORY}/{file}")),
-        );
-    }
-    let on_path: BTreeSet<&String> = named.iter().collect();
-    if on_path.len() != named.len() {
-        wrong.push("a figure is on the path twice".to_string());
+        on_a_page.extend(seen.iter().map(|file| format!("{DIRECTORY}/{file}")));
     }
     let figures = figures(&Tables::read());
-    let drawn: BTreeSet<&String> = figures.iter().map(|(file, _)| file).collect();
-    for file in drawn.difference(&on_path) {
-        wrong.push(format!("{file} is on no stop of the path"));
+    let drawn: BTreeSet<String> = figures.into_iter().map(|(file, _)| file).collect();
+    for file in drawn.difference(&on_a_page) {
+        wrong.push(format!("{file} is on no product's page"));
     }
-    for file in on_path.difference(&drawn) {
-        wrong.push(format!("the path names {file}, which no table draws"));
+    for file in on_a_page.difference(&drawn) {
+        wrong.push(format!("a page has {file}, which no table draws"));
     }
     let directory = spec::root().join(DIRECTORY);
     let entries = std::fs::read_dir(&directory).expect("the figures' directory is readable");

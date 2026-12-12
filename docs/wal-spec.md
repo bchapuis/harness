@@ -42,7 +42,7 @@ Figure 1 draws the file, then what each call leaves of it. A name in its own cas
 
 ![Figure 1, the write-ahead log: at the top the file, a header of three cells named the magic, the frame version, and the record schema, then three frames, the first with its cells named the length, the payload, and the checksum. Under it four rows, one for each call, with what the call does, why, and a drawing of the file after it. Open keeps the header and three frames and drops a torn frame after them. Append keeps three frames and writes two after them. Truncate keeps two frames and drops three. Rewrite writes the header and two frames anew and drops three.](figures/wal.svg)
 
-On the build ladder ([architecture](architecture.md) §1.1), the step over the log is the [actor](actor-spec.md). An actor builds on no log: the two meet in the [entity](entity-spec.md), whose journal is kept in logs.
+On both build ladders ([agent-architecture](agent-architecture.md) §2, [machine-architecture](machine-architecture.md) §2), the step over the log is the [actor](actor-spec.md). An actor builds on no log: the two meet in the [entity](entity-spec.md), whose journal is kept in logs.
 
 The terms:
 

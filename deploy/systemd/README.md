@@ -1,6 +1,6 @@
 # agent-node on bare metal (systemd)
 
-Three nodes as `agent-node.service`, fronted by one or more `agent-gateway.service`: the topology of [architecture](../../docs/architecture.md) §4 and of [`k8s/`](../../k8s/). The sizing, timeout, and failure-domain guidance is in [`docs/standalone-deployment.md`](../../docs/standalone-deployment.md).
+Three nodes as `agent-node.service`, fronted by one or more `agent-gateway.service`: the topology of [agent-architecture](../../docs/agent-architecture.md) §6 and of [`k8s/`](../../k8s/). The sizing, timeout, and failure-domain guidance is in [`docs/standalone-deployment.md`](../../docs/standalone-deployment.md).
 
 ## Disk layout
 

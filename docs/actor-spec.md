@@ -35,7 +35,7 @@ An actor is there so that no two things share state: a message is the only way t
 
 ![Figure 1, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](figures/actor.svg)
 
-On the build ladder ([architecture](architecture.md) §1.1), the step over the actor is the [entity](entity-spec.md).
+On both build ladders ([agent-architecture](agent-architecture.md) §2, [machine-architecture](machine-architecture.md) §2), the step over the actor is the [entity](entity-spec.md).
 
 The terms:
 

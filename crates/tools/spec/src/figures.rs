@@ -99,8 +99,9 @@ pub struct Tables {
     pub binaries: BTreeSet<String>,
     /// The build ladders: each product and its steps, the highest first.
     pub ladders: Vec<(String, Vec<String>)>,
-    /// The rows of the step table.
-    pub steps: Vec<Step>,
+    /// The rows of the step table of each product's page, the lowest step
+    /// first.
+    pub steps: Vec<(String, Vec<Step>)>,
     /// The rows of the rung table, the lowest rung first.
     pub rungs: Vec<Rung>,
     /// The rows of the message table and of the effect table.
@@ -133,8 +134,9 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// The tables of `docs/architecture.md` and of the specs that hold a
-    /// figure's tables, and the binaries under `crates/`.
+    /// The tables of each product's page, of `docs/architecture.md`, and of
+    /// the specs that hold a figure's tables, and the binaries under
+    /// `crates/`.
     pub fn read() -> Self {
         Self {
             dependencies: architecture::table(),
@@ -142,7 +144,10 @@ impl Tables {
             seams: architecture::seams(),
             binaries: architecture::binaries(),
             ladders: architecture::ladders(),
-            steps: architecture::steps(),
+            steps: PRODUCTS
+                .iter()
+                .map(|(name, _)| (name.to_string(), architecture::steps(name)))
+                .collect(),
             rungs: architecture::rungs(),
             messages: architecture::messages(),
             effects: architecture::effects(),

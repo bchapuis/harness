@@ -62,7 +62,7 @@ Figure 2 draws the three changes on one entity. It draws the fold over the whole
 
 ![Figure 2, the activation of one entity: three rows, each with what the change does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row a message goes from the caller to the mailbox, an arrow leads from the journal to the state, and the mailbox and the state are made. In the second the mailbox and the state are dashed, dropped, and the journal is kept. In the third a message goes from the caller to a dashed mailbox, the mailbox and the state are dropped, and the journal is kept.](figures/entity-activation.svg)
 
-On the build ladder ([architecture](architecture.md) §1.1), the steps over the entity are the [workflow](workflow-spec.md), for the Agent product, and the [persistent machine](machine-spec.md), for the Machine product.
+The steps over the entity are the [workflow](workflow-spec.md), on the Agent's ladder ([agent-architecture](agent-architecture.md) §2), and the [persistent machine](machine-spec.md), on the Machine's ([machine-architecture](machine-architecture.md) §2).
 
 The terms:
 

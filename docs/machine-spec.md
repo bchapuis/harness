@@ -42,7 +42,7 @@ Figure 1 draws the three steps on one persistent machine. Provisioning, the keys
 
 ![Figure 1, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the workspace, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the workspace to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the workspace, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the workspace, whose last cell is written, and the machine is stopped.](figures/machine.svg)
 
-On the build ladder ([architecture](architecture.md) §1.1), the step over the persistent machine is its [gateway](machine-gateway-spec.md).
+On the Machine's build ladder ([machine-architecture](machine-architecture.md) §2), the step over the persistent machine is its [gateway](machine-gateway-spec.md).
 
 The terms:
 

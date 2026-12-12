@@ -17,6 +17,8 @@
 //!   names it, and its Scope states it.
 //! - [`direction`]: a spec cites only its own layer or an earlier one, and the
 //!   products' specs stay apart.
+//! - [`teaching`]: a product's page that teaches in order defines a word
+//!   where a reader first meets it, and few words a section.
 //!
 //! Test-only. The checks run from this crate's `tests/`. The comparison with a
 //! Rust catalogue runs from the owning crate's `conformance_catalogue.rs`
@@ -42,6 +44,7 @@ pub mod ranges;
 pub mod replica_set;
 pub mod run_loop;
 pub mod steps;
+pub mod teaching;
 pub mod wal;
 
 use std::collections::BTreeMap;
@@ -189,6 +192,19 @@ pub const DOCUMENTS: &[Document] = &[
         path: "docs/architecture.md",
         aliases: &["architecture"],
         bare: "architecture",
+    },
+    // A product's own page: its ladder, its figures, and its deployment.
+    Document {
+        id: "agent-architecture",
+        path: "docs/agent-architecture.md",
+        aliases: &["agent-architecture"],
+        bare: "agent-architecture",
+    },
+    Document {
+        id: "machine-architecture",
+        path: "docs/machine-architecture.md",
+        aliases: &["machine-architecture"],
+        bare: "machine-architecture",
     },
     Document {
         id: "figures",

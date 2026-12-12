@@ -8,7 +8,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 1. **One question to a figure.** Write the question down before drawing, and leave out what does not answer it. The write-ahead log's figure answers what is on disk and what survives a crash. Sidecars, the record bound, and whole-file replacement are in the spec and not in the figure.
 2. **Draw what a reader has to know, not how it is done.** The consensus figure draws the four decisions a cluster makes about an entity. It draws no vote, no heartbeat, and no term, since a reader who knows what is decided, and by what, can read the rest in the spec.
-3. **Read from the top down.** The build ladder is the way in ([architecture](architecture.md) §1.1). Each step of it leads to one figure that explains the step on its own, with nothing above it in view. A figure that needs two layers to make its point belongs to the upper one. The path table there is the way through: it names every figure once, in the order to read them, so a new figure takes a place on the path.
+3. **A figure answers the question of its view.** A product's page teaches a reader who has not seen the system: one idea, then a view for each question the idea leaves, what the product is made of, where it lives, and, for the Agent, what a tool call runs in or, for the Machine, what of a machine is kept ([agent-architecture](agent-architecture.md) §1 to §4, [machine-architecture](machine-architecture.md) §1 to §4). A figure stands in the part of the view that teaches it, and a figure that needs two layers to make its point belongs to the upper one. The build ladder draws every step at once, so it opens the view of what a product is made of, as that view's map ([agent-architecture](agent-architecture.md) §2, [machine-architecture](machine-architecture.md) §2). A new figure takes a place in a view, or it has no question to answer.
 4. **Say why.** A layer, a part, and a call each say why they are there, in a few words that start with "so". A step's why is what the steps under it could not give. A part with no why is a part to leave out.
 5. **Propose before building.** Say what the figure will show, what it will leave out, and what it simplifies, and build it once that is agreed. A figure that draws everything is cheaper to refuse as a sentence than as a drawing.
 
@@ -20,10 +20,10 @@ A figure explains. The tables say what the system is made of, and a figure shows
    FIGURES=overwrite cargo test -p spec --test figures
    ```
 
-2. **The table stands beside the figure.** A row of the table is a thing the figure draws, and the words in the figure are the table's words. A reader who cannot read the drawing reads the table, and a writer who wants another word changes it in one place.
+2. **The table stands beside the figure.** A row of the table is a thing the figure draws, and the words in the figure are the table's words. A reader who cannot read the drawing reads the table, and a writer who wants another word changes it in one place. A product's page that shows a layer's own figure says in its prose what the rows say, and leaves the table to the layer's spec, which it links.
 3. **The table is small.** It has a row for each thing drawn and a column for each thing said about it: what it is, what it holds or adds, and why. A table that needs a column the figure does not use is two tables.
-4. **A figure lives where it is read.** A layer's own figure and its table open the Model section of the layer's spec, before its terms, as in [wal](wal-spec.md) §2 and [actor](actor-spec.md) §2, and a line under the figure names the next step of the ladder. A figure that crosses layers is on the architecture page. The path table of [architecture](architecture.md) §1.1 names the figure that draws each stop, and where it stands.
-5. **A gate holds the table to the tree.** Each table has a test that fails when the table and the code part ways: the calls of the log are functions its crate declares, the rungs are the tiers of the sandbox spec, the tiers name binaries the workspace builds. A generator states what it can draw as a constant, and the test holds the table to that constant, in order.
+4. **A figure lives where it is read.** A layer's own figure and its table open the Model section of the layer's spec, before its terms, as in [wal](wal-spec.md) §2 and [actor](actor-spec.md) §2, and a line under the figure names the next step of the ladder. A figure that crosses layers is on a product's page. A product's page stands alone, so it shows a layer's own figure too, in the section that teaches the layer, and a figure both products stand on, as the replica set, is on both pages, each time beside its table. A page never holds a figure of the other product.
+5. **A gate holds the table to the tree.** A table that stands on both products' pages has the same rows on the two, and the prose around it is each page's own. Each table has a test that fails when the table and the code part ways: the calls of the log are functions its crate declares, the rungs are the tiers of the sandbox spec, the tiers name binaries the workspace builds. A generator states what it can draw as a constant, and the test holds the table to that constant, in order.
 
 ## 3. What goes in
 
@@ -68,22 +68,22 @@ Every figure is a file of `docs/figures/`, and its name says whose it is:
 
 1. **A layer's own figure has its spec's name.** `wal.svg` belongs to [wal](wal-spec.md), and `machine.svg` to [machine](machine-spec.md). A second figure of the same layer adds what it draws: `entity-activation.svg`.
 2. **A figure of one product starts with the product.** What follows says what it draws: `agent-crates.svg`, `agent-build-ladder.svg`, `agent-loop.svg`.
-3. **A figure of the cluster is named by what it draws.** `replica-set.svg`, `failover.svg`, `consensus.svg`, and `gateway.svg` belong to no product and no single layer.
+3. **A figure of the cluster is named by what it draws.** `replica-set.svg`, `failover.svg`, and `consensus.svg` belong to no product and no single layer. `gateway.svg` keeps such a name, though it draws the Agent's gateway and stands on the Agent's page.
 
 Each figure, the question it answers, and the table it is drawn from:
 
 | Figure | Answers | Drawn from |
 |---|---|---|
-| `agent-build-ladder.svg`, `machine-build-ladder.svg` | What is each layer, what does it add, and why | the step table, [architecture](architecture.md) §1.1 |
-| `agent-crates.svg`, `machine-crates.svg` | Which crates make a product, and which seams join them | the layer, dependency, and seam tables, [architecture](architecture.md) §1.2, §2, §3 |
-| `agent-execution-ladder.svg` | What does a tool call start, tier by tier | the rung table, [architecture](architecture.md) §1.1.3 |
-| `agent-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [architecture](architecture.md) §1.1.3 |
-| `replica-set.svg`, `failover.svg` | Where does an entity live, and what happens when its leader fails | the role and failover tables, [architecture](architecture.md) §1.1.2 |
-| `consensus.svg` | What does a cluster decide about an entity, and by what | the decision table, [architecture](architecture.md) §1.1.2 |
-| `gateway.svg` | What does a request cross, and on which tier does each part run | the hop and tier tables, [architecture](architecture.md) §1.1.3 |
-| `wal.svg` | What is on disk, and what does each call leave of it | the part and call tables, [wal](wal-spec.md) §2 |
-| `actor.svg` | What does a message meet on its way to an actor and back | the part table, [actor](actor-spec.md) §2 |
-| `entity.svg` | What happens to a command, and when does its caller hear back | the step table, [entity](entity-spec.md) §2 |
-| `entity-activation.svg` | What of an entity lasts, and what is rebuilt when it is next needed | the change table, [entity](entity-spec.md) §2 |
-| `workflow.svg` | How does an entity drive itself through one pass of its cycle | the step table, [workflow](workflow-spec.md) §2 |
-| `machine.svg` | What of a machine is kept, and when is it captured | the step table, [machine](machine-spec.md) §2 |
+| `agent-build-ladder.svg`, `machine-build-ladder.svg` | What is each layer, what does it add, and why | the step table of the product's page, [agent-architecture](agent-architecture.md) §2, [machine-architecture](machine-architecture.md) §2 |
+| `agent-crates.svg`, `machine-crates.svg` | Which crates make a product, and which seams join them | the layer, dependency, and seam tables, [architecture](architecture.md) §1.2, §2, §3; drawn in [agent-architecture](agent-architecture.md) §5, [machine-architecture](machine-architecture.md) §5 |
+| `agent-execution-ladder.svg` | What does a tool call start, tier by tier | the rung table, [agent-architecture](agent-architecture.md) §4.2 |
+| `agent-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [agent-architecture](agent-architecture.md) §2.6 |
+| `replica-set.svg`, `failover.svg` | Where does an entity live, and what happens when its leader fails | the role and failover tables, [agent-architecture](agent-architecture.md) §3.1, §3.2, [machine-architecture](machine-architecture.md) §3.1, §3.2 |
+| `consensus.svg` | What does a cluster decide about an entity, and by what | the decision table, [agent-architecture](agent-architecture.md) §3.4, [machine-architecture](machine-architecture.md) §3.4 |
+| `gateway.svg` | What does a request cross, and on which tier does each part run | the hop and tier tables, [agent-architecture](agent-architecture.md) §3.3 |
+| `wal.svg` | What is on disk, and what does each call leave of it | the part and call tables, [wal](wal-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.1, [machine-architecture](machine-architecture.md) §2.1 |
+| `actor.svg` | What does a message meet on its way to an actor and back | the part table, [actor](actor-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.2, [machine-architecture](machine-architecture.md) §2.2 |
+| `entity.svg` | What happens to a command, and when does its caller hear back | the step table, [entity](entity-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.3, [machine-architecture](machine-architecture.md) §2.3 |
+| `entity-activation.svg` | What of an entity lasts, and what is rebuilt when it is next needed | the change table, [entity](entity-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.4, [machine-architecture](machine-architecture.md) §2.4 |
+| `workflow.svg` | How does an entity drive itself through one pass of its cycle | the step table, [workflow](workflow-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.5 |
+| `machine.svg` | What of a machine is kept, and when is it captured | the step table, [machine](machine-spec.md) §2; shown in [machine-architecture](machine-architecture.md) §2.5 |

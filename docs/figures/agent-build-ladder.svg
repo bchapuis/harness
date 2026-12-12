@@ -105,7 +105,7 @@
 <circle cx="925.0" cy="232.0" r="11.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="944.0" y="235.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">SANDBOX</text>
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">GATEWAY</text>
-<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A PRODUCT'S PUBLIC EDGE, WHICH A</text>
+<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE PUBLIC EDGE, WHICH AN HTTP</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">CALLER OUTSIDE THE CLUSTER REACHES</text>
 <text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CALLER JOINS NO CLUSTER, AND ANY GATEWAY SERVES IT</text>
 <path d="M440.0 66.0L440.0 118.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>

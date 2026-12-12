@@ -1,6 +1,6 @@
 # agent-node on Kubernetes
 
-A three-node `agent-node` cluster as a StatefulSet, fronted by an `agent-gateway` StatefulSet that joins the same cluster as a non-voting client: the topology of [architecture](../docs/architecture.md) §4. Each pod has its own data volume and stable DNS name, and the nodes share nothing on disk.
+A three-node `agent-node` cluster as a StatefulSet, fronted by an `agent-gateway` StatefulSet that joins the same cluster as a non-voting client: the topology of [agent-architecture](../docs/agent-architecture.md) §6. Each pod has its own data volume and stable DNS name, and the nodes share nothing on disk.
 
 The gateway is a StatefulSet, not a Deployment, because a cluster client needs a stable transport identity: gateway pod *N* takes the non-voting node id `100+N` at the DNS name `agent-gw-N.agent-gw`, which the nodes admit with `--client <id>=<host>`.
 

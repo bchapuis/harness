@@ -1,5 +1,5 @@
 //! The ladder figures of `docs/`: a build ladder per product ([`ladder`]),
-//! drawn from the build ladder and the step table of the architecture page,
+//! drawn from the build ladder and the step table of the product's page,
 //! and an execution ladder ([`execution`]), drawn from its rung table, so a
 //! figure says of a step or a rung only what the page does. `tests/figures.rs`
 //! holds the committed files equal to what the two return.
@@ -315,12 +315,16 @@ pub fn ladder(tables: &Tables, title: &str) -> String {
         name: name.to_string(),
         ..Step::default()
     };
+    // A step is a row of the step table of the product's page.
+    let own = |(product, _): &&(String, Vec<Step>)| product.eq_ignore_ascii_case(title);
+    let own = tables.steps.iter().find(own);
+    let rows = || own.iter().flat_map(|(_, steps)| steps);
     let steps: Vec<Step> = climbed
         .into_iter()
         .flat_map(|(_, steps)| steps.iter().rev())
         .map(|name| {
             let row = |step: &&Step| step.name.eq_ignore_ascii_case(name);
-            tables.steps.iter().find(row).cloned().unwrap_or(bare(name))
+            rows().find(row).cloned().unwrap_or(bare(name))
         })
         .collect();
     let adds = || steps.iter().map(|step| step.adds.as_slice());
@@ -733,11 +737,22 @@ mod tests {
                 ("Y".to_string(), vec!["wake".to_string(), "mid".to_string()]),
             ],
             steps: vec![
-                step("Low", &["log"]),
-                step("Mid", &[INBOX, "state", "journal"]),
-                step("Other", &["machine"]),
-                step("Wake", &["alarm"]),
-                step("Top", &["effect", "unknown"]),
+                (
+                    "X".to_string(),
+                    vec![
+                        step("Low", &["log"]),
+                        step("Mid", &[INBOX, "state", "journal"]),
+                        step("Other", &["machine"]),
+                        step("Top", &["effect", "unknown"]),
+                    ],
+                ),
+                (
+                    "Y".to_string(),
+                    vec![
+                        step("Mid", &[INBOX, "state", "journal"]),
+                        step("Wake", &["alarm"]),
+                    ],
+                ),
             ],
             ..Tables::default()
         }

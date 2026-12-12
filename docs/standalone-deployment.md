@@ -1,6 +1,6 @@
 # Standalone deployment: a three-node agent runtime
 
-Install `agent-node`, run a three-node cluster (one OS process and data directory per node, agents backed by the Anthropic API), and walk the failure drill: kill a node, watch its agents resume on a survivor. It starts on one host; two flags span machines ("Across machines"). [architecture](architecture.md) §4 draws the topology.
+Install `agent-node`, run a three-node cluster (one OS process and data directory per node, agents backed by the Anthropic API), and walk the failure drill: kill a node, watch its agents resume on a survivor. It starts on one host; two flags span machines ("Across machines"). [agent-architecture](agent-architecture.md) §3.3 draws the topology, and [agent-architecture](agent-architecture.md) §6 states it.
 
 ## What runs
 

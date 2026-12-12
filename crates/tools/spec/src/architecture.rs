@@ -3,6 +3,15 @@
 //! `tests/products.rs` can hold the products apart, the public traits, read so
 //! the first can hold each to a cited contract, and the seams table and the
 //! binaries, read with the other tables so [`crate::figures`] can draw them.
+//!
+//! The architecture page is the map of the crates. A product has a page of
+//! its own ([`page`]), which stands alone and holds the tables of its
+//! figures: its build ladder and its steps, the roles, the failover, and the
+//! decisions, and for the Agent the messages, the effects, the rungs, the
+//! tiers, and the hops. A table of what the products share stands on every
+//! page with the same rows ([`SHARED`]), and its figure is drawn from the
+//! first product's page. A page shows its figures ([`shown`]) where it
+//! teaches them.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -11,14 +20,66 @@ use crate::CRATES;
 use crate::DOCUMENTS;
 use crate::Document;
 use crate::crate_dirs;
+use crate::figures::EXECUTION;
+use crate::figures::PRODUCTS;
 use crate::markdown::backticked;
 use crate::read;
 use crate::rust_files;
 
+/// The page of the crates: their layers, their dependencies, and the seams.
+const PAGE: &str = "docs/architecture.md";
+
+/// The tables every product's page holds with the same rows, each by the
+/// first cell of its header and another: the roles of a replica set, the
+/// turns of a failover, and the decisions of consensus. One figure is drawn
+/// from each, so `tests/architecture.rs` holds each equal across the pages.
+pub const SHARED: &[(&str, &str)] = &[
+    ("Role", "A node in it"),
+    ("Was", "Becomes"),
+    ("Decision", "Settles"),
+];
+
+/// The page of the product `product`, by its name in any case.
+pub fn page(product: &str) -> String {
+    format!("docs/{}-architecture.md", product.to_lowercase())
+}
+
 /// The cells of the first table in `docs/architecture.md` whose header row
 /// starts with `first` and names `second`, row by row and trimmed.
 fn rows(first: &str, second: &str) -> Vec<Vec<String>> {
-    rows_of("docs/architecture.md", first, second)
+    rows_of(PAGE, first, second)
+}
+
+/// The same of the page of the product whose loop and execution ladder are
+/// drawn.
+fn agent(first: &str, second: &str) -> Vec<Vec<String>> {
+    rows_of(&page(EXECUTION), first, second)
+}
+
+/// The same of a table every product's page holds, read from the first
+/// product's: it is one of [`SHARED`], so every page gives the same.
+fn shared(first: &str, second: &str) -> Vec<Vec<String>> {
+    let (product, _) = PRODUCTS.first().expect("a product");
+    held(product, first, second)
+}
+
+/// The rows of the table a product's page holds under the header that
+/// starts with `first` and names `second`: one of [`SHARED`], as that page
+/// writes it.
+pub fn held(product: &str, first: &str, second: &str) -> Vec<Vec<String>> {
+    rows_of(&page(product), first, second)
+}
+
+/// The figures a product's page shows, in page order: the file of each
+/// image the page draws from the figures' directory.
+pub fn shown(product: &str) -> Vec<String> {
+    let page = read(&page(product));
+    let images = page.lines().filter(|line| line.starts_with("!["));
+    let file = |line: &str| {
+        let (_, target) = line.rsplit_once("](figures/")?;
+        Some(target.trim_end().strip_suffix(')')?.to_string())
+    };
+    images.filter_map(file).collect()
 }
 
 /// The cells of the first table in `document` whose header row starts with
@@ -112,10 +173,10 @@ pub struct Step {
     pub why: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Step` and
-/// `Is`, in page order.
-pub fn steps() -> Vec<Step> {
-    rows("Step", "Is")
+/// The rows of the first table in a product's page headed `Step` and `Is`,
+/// in page order: the steps of the product's build ladder, the lowest first.
+pub fn steps(product: &str) -> Vec<Step> {
+    rows_of(&page(product), "Step", "Is")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).map_or("", String::as_str);
@@ -142,14 +203,14 @@ pub struct Message {
     pub sent_by: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Message` and
+/// The rows of the first table in the Agent's page headed `Message` and
 /// `Sent by`, in page order.
 pub fn messages() -> Vec<Message> {
     let pair = |cells: Vec<String>| {
         let cell = |i: usize| cells.get(i).map_or("", String::as_str);
         (cell(0).trim_matches('`').to_string(), cell(1).to_string())
     };
-    let rows = rows("Message", "Sent by").into_iter().map(pair);
+    let rows = agent("Message", "Sent by").into_iter().map(pair);
     rows.map(|(name, sent_by)| Message { name, sent_by })
         .collect()
 }
@@ -163,14 +224,14 @@ pub struct Effect {
     pub reaches: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Effect` and
+/// The rows of the first table in the Agent's page headed `Effect` and
 /// `Reaches`, in page order.
 pub fn effects() -> Vec<Effect> {
     let pair = |cells: Vec<String>| {
         let cell = |i: usize| cells.get(i).map_or("", String::as_str);
         (cell(0).trim_matches('`').to_string(), cell(1).to_string())
     };
-    let rows = rows("Effect", "Reaches").into_iter().map(pair);
+    let rows = agent("Effect", "Reaches").into_iter().map(pair);
     rows.map(|(name, reaches)| Effect { name, reaches })
         .collect()
 }
@@ -188,10 +249,10 @@ pub struct Role {
     pub why: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Role` and
+/// The rows of the first table in a product's page headed `Role` and
 /// `A node in it`, in page order.
 pub fn roles() -> Vec<Role> {
-    rows("Role", "A node in it")
+    shared("Role", "A node in it")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).map_or("", String::as_str);
@@ -222,10 +283,10 @@ pub struct Turn {
     pub why: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Was` and
+/// The rows of the first table in a product's page headed `Was` and
 /// `Becomes`, in page order: the nodes of a replica set from the top.
 pub fn turns() -> Vec<Turn> {
-    rows("Was", "Becomes")
+    shared("Was", "Becomes")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
@@ -252,10 +313,10 @@ pub struct Decision {
     pub why: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Decision`
+/// The rows of the first table in a product's page headed `Decision`
 /// and `Settles`, in page order, the lowest first.
 pub fn decisions() -> Vec<Decision> {
-    rows("Decision", "Settles")
+    shared("Decision", "Settles")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
@@ -282,11 +343,10 @@ pub struct Hop {
     pub so: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `From` and
-/// `To`, in page order: a request's way from a caller to an agent, and
-/// back.
+/// The rows of the first table in the Agent's page headed `From` and `To`,
+/// in page order: a request's way from a caller to an agent, and back.
 pub fn hops() -> Vec<Hop> {
-    rows("From", "To")
+    agent("From", "To")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
@@ -372,37 +432,6 @@ pub fn changes(document: &str) -> Vec<Call> {
     done(document, "Change")
 }
 
-/// One row of the path table: a stop on the way through the figures.
-#[derive(Debug, Clone, Default)]
-pub struct Stop {
-    /// The stop's name.
-    pub name: String,
-    /// The sentence that says what the stop teaches.
-    pub teaches: String,
-    /// The files of the figures that draw it, as the row writes them in
-    /// backticks.
-    pub figures: Vec<String>,
-    /// Where its figures stand: figures of the page, or a section of a spec.
-    pub read: String,
-}
-
-/// The rows of the first table in `docs/architecture.md` headed `Stop` and
-/// `Teaches`, in page order: every figure, in the order a reader takes them.
-pub fn path() -> Vec<Stop> {
-    rows("Stop", "Teaches")
-        .into_iter()
-        .map(|cells| {
-            let cell = |i: usize| cells.get(i).map_or("", String::as_str);
-            Stop {
-                name: cell(0).to_string(),
-                teaches: cell(1).to_string(),
-                figures: backticked(cell(2)).into_iter().map(String::from).collect(),
-                read: cell(3).to_string(),
-            }
-        })
-        .collect()
-}
-
 /// The rows of the first table in `document` headed `first` and `Does`.
 fn done(document: &str, first: &str) -> Vec<Call> {
     rows_of(document, first, "Does")
@@ -438,11 +467,11 @@ impl Tier {
     }
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Tier` and
+/// The rows of the first table in the Agent's page headed `Tier` and
 /// `Runs`, in page order: from a caller inward, then what is past the
 /// cluster.
 pub fn tiers() -> Vec<Tier> {
-    rows("Tier", "Runs")
+    agent("Tier", "Runs")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
@@ -472,10 +501,10 @@ pub struct Rung {
     pub why: String,
 }
 
-/// The rows of the first table in `docs/architecture.md` headed `Rung` and
+/// The rows of the first table in the Agent's page headed `Rung` and
 /// `A call runs`, in page order, the lowest rung first.
 pub fn rungs() -> Vec<Rung> {
-    rows("Rung", "A call runs")
+    agent("Rung", "A call runs")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).map_or("", String::as_str);
@@ -494,21 +523,19 @@ pub fn rungs() -> Vec<Rung> {
         .collect()
 }
 
-/// The build ladders: each line of the first `text` fence in
-/// `docs/architecture.md` that holds a ` > `, as its first word, a product,
-/// and its steps, the highest first.
+/// The build ladders: for each product, the first line of the first `text`
+/// fence of its page that holds a ` > `, as the product and its steps, the
+/// highest first.
 pub fn ladders() -> Vec<(String, Vec<String>)> {
-    let page = read("docs/architecture.md");
-    page.lines()
-        .skip_while(|line| line.trim() != "```text")
-        .skip(1)
-        .take_while(|line| line.trim() != "```")
-        .filter_map(|line| {
-            let (product, steps) = line.trim().split_once(char::is_whitespace)?;
-            let steps: Vec<String> = steps.split('>').map(|s| s.trim().to_string()).collect();
-            (steps.len() > 1).then(|| (product.to_string(), steps))
-        })
-        .collect()
+    let ladder = |(product, _): &(&str, &str)| {
+        let page = read(&page(product));
+        let fence = page.lines().skip_while(|line| line.trim() != "```text");
+        let mut lines = fence.skip(1).take_while(|line| line.trim() != "```");
+        let line = lines.find(|line| line.contains(" > "))?;
+        let steps = line.split('>').map(|step| step.trim().to_string());
+        Some((product.to_string(), steps.collect()))
+    };
+    PRODUCTS.iter().filter_map(ladder).collect()
 }
 
 /// The local documents a cell links to, in its order: the stem of each link

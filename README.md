@@ -14,7 +14,9 @@ Two products, Agent and Machine, on one shared substrate.
 
 Each product is a ladder of steps on the substrate, and an agent's tool call
 climbs a second ladder, the sandbox's tiers, up to a machine of its own when it
-needs one. [docs/architecture.md](docs/architecture.md) sets out both.
+needs one. Each product has a page that explains it from the ground up:
+[docs/agent-architecture.md](docs/agent-architecture.md) and
+[docs/machine-architecture.md](docs/machine-architecture.md).
 
 ## Two minutes
 
@@ -133,8 +135,12 @@ missing.
 [docs/README.md](docs/README.md) indexes everything: the fifteen specifications,
 the guides, and the testing conventions. The paths worth taking first:
 
-- [docs/architecture.md](docs/architecture.md): the map. The components, the
-  seams between them, the dependency order, and how each deployment wires them.
+- [docs/agent-architecture.md](docs/agent-architecture.md) and
+  [docs/machine-architecture.md](docs/machine-architecture.md): one page for
+  each product, which stands alone. What it is built on, how it lives across
+  nodes, its figures, and how its cluster is deployed.
+- [docs/architecture.md](docs/architecture.md): the map of the crates under
+  both. The layers, the dependency order, and the seams between them.
 - [docs/standalone-deployment.md](docs/standalone-deployment.md): the full
   deployment guide, with configuration, the failure drill step by step, and
   limits.

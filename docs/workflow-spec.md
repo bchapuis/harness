@@ -30,7 +30,7 @@ Figure 1 draws the four steps on one workflow entity. Orphans, backoff, and stra
 
 ![Figure 1, one pass of a workflow's cycle: four rows, each with what the step does, why, and the same drawing of a mailbox, the state, the journal, and an effect. In the first row a tick goes from the journal over the row into the mailbox. In the second an arrow leads from the mailbox to the state. In the third an arrow leads from the journal to the effect. In the fourth the outcome returns from the effect over the row into the mailbox, then through the state to the journal, whose last cell is written.](figures/workflow.svg)
 
-On the build ladder ([architecture](architecture.md) §1.1), the step over the workflow is the [agent](agent-spec.md).
+On the Agent's build ladder ([agent-architecture](agent-architecture.md) §2), the step over the workflow is the [agent](agent-spec.md).
 
 The terms:
 

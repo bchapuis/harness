@@ -11,8 +11,10 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use spec::architecture::NOT_SEAMS;
+use spec::architecture::SHARED;
 use spec::architecture::decisions;
 use spec::architecture::effects;
+use spec::architecture::held;
 use spec::architecture::hops;
 use spec::architecture::ladders;
 use spec::architecture::layers;
@@ -148,13 +150,15 @@ fn every_public_trait_cites_its_contract_or_says_why_not() {
     }
 }
 
-/// The step table and the build ladders say the same: each product has a
-/// ladder, each step of a ladder is a layer with one row of the step table,
-/// each row is a step of some ladder and says what the step is, and the ladder
-/// figure can draw every mark a row names.
+/// A product's step table and its build ladder say the same: each product
+/// has a ladder on its page, the rows of its step table are the steps of the
+/// ladder from the foot, each a layer, each row says what the step is and
+/// why, and the ladder figure can draw every mark a row names. A step of two
+/// ladders has the same row on both pages, but for the highest step, which
+/// is each product's own edge.
 #[test]
 fn every_step_of_a_ladder_has_a_row_the_figure_can_draw() {
-    let (ladders, steps, layers) = (ladders(), steps(), layers());
+    let (ladders, layers) = (ladders(), layers());
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let mut wrong = Vec::new();
     for (product, _) in PRODUCTS {
@@ -162,37 +166,76 @@ fn every_step_of_a_ladder_has_a_row_the_figure_can_draw() {
             wrong.push(format!("{product} has no build ladder"));
         }
     }
-    for (product, climbed) in &ladders {
+    let tables: Vec<_> = ladders.iter().map(|(name, _)| steps(name)).collect();
+    for ((product, climbed), rows) in ladders.iter().zip(&tables) {
         for step in climbed {
             if !layers.iter().any(|(layer, _)| same(layer, step)) {
                 wrong.push(format!("{product}'s step {step} is no layer"));
             }
-            match steps.iter().filter(|row| same(&row.name, step)).count() {
-                1 => {}
-                rows => wrong.push(format!("{product}'s step {step} has {rows} rows")),
+        }
+        let named: Vec<String> = rows.iter().map(|row| row.name.to_lowercase()).collect();
+        let foot_up: Vec<String> = climbed.iter().rev().map(|s| s.to_lowercase()).collect();
+        if named != foot_up {
+            wrong.push(format!(
+                "{product}'s step table has {named:?}, and its ladder from the foot {foot_up:?}"
+            ));
+        }
+        for row in rows {
+            if row.is.is_empty() || row.adds.is_empty() || !row.why.starts_with("So ") {
+                wrong.push(format!(
+                    "the step {} of {product} says nothing, adds nothing, or does not say why",
+                    row.name
+                ));
+            }
+            for mark in row.adds.iter().filter(|mark| lane(mark).is_none()) {
+                wrong.push(format!(
+                    "the step {} of {product} adds {mark}, which the ladder figure has no mark for",
+                    row.name
+                ));
             }
         }
     }
-    for row in &steps {
-        let climbed =
-            |(_, climbed): &(String, Vec<String>)| climbed.iter().any(|step| same(step, &row.name));
-        if !ladders.iter().any(climbed) {
-            wrong.push(format!("the step {} is on no ladder", row.name));
-        }
-        if row.is.is_empty() || row.adds.is_empty() || row.why.is_empty() {
-            wrong.push(format!(
-                "the step {} says nothing or adds nothing",
-                row.name
-            ));
-        }
-        for mark in row.adds.iter().filter(|mark| lane(mark).is_none()) {
-            wrong.push(format!(
-                "the step {} adds {mark}, which the ladder figure has no mark for",
-                row.name
-            ));
+    // What two pages say of one step: everything but the top of each ladder.
+    let said =
+        |rows: &[spec::architecture::Step]| -> BTreeMap<String, (String, Vec<String>, String)> {
+            let under = rows.iter().take(rows.len().saturating_sub(1));
+            under
+                .map(|row| {
+                    let says = (row.is.clone(), row.adds.clone(), row.why.clone());
+                    (row.name.to_lowercase(), says)
+                })
+                .collect()
+        };
+    let said: Vec<_> = tables.iter().map(|rows| said(rows)).collect();
+    for (one, other) in said.iter().zip(said.iter().skip(1)) {
+        for (step, says) in one {
+            if other.get(step).is_some_and(|other| other != says) {
+                wrong.push(format!("the step {step} has two rows that differ"));
+            }
         }
     }
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+}
+
+/// A product's page stands alone, so a table of what the products share is
+/// written on each page: the roles of a replica set, the turns of a failover,
+/// and the decisions of consensus are there, with the same rows on every
+/// page. One figure is drawn from each table, so a change to one page's is a
+/// change to all. The prose around a table is each page's own.
+#[test]
+fn the_pages_hold_the_same_tables_of_what_the_products_share() {
+    let (first, _) = PRODUCTS[0];
+    for (header, second) in SHARED {
+        let rows = held(first, header, second);
+        assert!(!rows.is_empty(), "{first}'s page has no {header} table");
+        for (product, _) in &PRODUCTS[1..] {
+            let other = held(product, header, second);
+            assert_eq!(
+                rows, other,
+                "the {header} table of {first}'s page and of {product}'s differ"
+            );
+        }
+    }
 }
 
 /// The execution ladder's rungs are the sandbox's tiers, in the order of the
