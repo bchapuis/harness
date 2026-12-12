@@ -22,6 +22,7 @@ use actor_cluster::SwimConfig;
 use actor_simulation::ClusterCtx;
 use actor_simulation::ClusterModeSpec;
 use actor_simulation::ClusterWorkload;
+use actor_simulation::FaultPolicy;
 use actor_simulation::RegistryFaultPolicy;
 use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
@@ -455,6 +456,67 @@ fn discover_and_call_holds_across_seeds_in_static_mode() {
         mode: ClusterModeSpec::Static { detector: None },
     };
     if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..48)) {
+        panic!("{failure}");
+    }
+}
+
+/// A background poller that outlives the traffic, as an alarm driver on an
+/// elected tier does (facets §5.4): node 0 asks node 1's greeter every second,
+/// each ask on its own task with a five-second deadline, for as long as the run
+/// lasts. The drive then loses every frame, whatever the seed drew, so each ask
+/// runs to its deadline and several are open at any instant. None is lost:
+/// every one ends in a call error, and once the run stops injecting, in a reply.
+struct PollsPastTheTraffic;
+
+impl ClusterWorkload for PollsPastTheTraffic {
+    fn name(&self) -> &'static str {
+        "polls-past-the-traffic"
+    }
+
+    fn node_count(&self) -> usize {
+        2
+    }
+
+    fn mode(&self) -> ClusterModeSpec {
+        ClusterModeSpec::Static { detector: None }
+    }
+
+    fn setup(&self, _ctx: &ClusterCtx) {}
+
+    fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
+        let caller = ctx.nodes()[0].clone();
+        let greeter = ctx.nodes()[1].spawn(Greeter);
+        let greeter: ActorRef<Greeter> = caller.resolve(greeter.id().clone());
+        let net = ctx.net().clone();
+        Box::pin(async move {
+            let clock = caller.clock().clone();
+            let node = caller.clone();
+            caller.launch(Box::pin(async move {
+                loop {
+                    let greeter = greeter.clone();
+                    node.launch(Box::pin(async move {
+                        let _ = greeter.ask_timeout(Greet, Duration::from_secs(5)).await;
+                    }));
+                    clock.sleep(Duration::from_secs(1)).await;
+                }
+            }));
+            net.set_faults(FaultPolicy {
+                drop_num: 1,
+                drop_den: 1,
+                ..FaultPolicy::default()
+            });
+            caller.clock().sleep(Duration::from_secs(6)).await;
+        })
+    }
+}
+
+#[test]
+fn a_poller_past_the_traffic_loses_no_ask() {
+    // Before the run stopped injecting for its settle, the poller held an ask
+    // open at every step of the budget, and the run ended on asks that were
+    // live, not lost, whatever the seed.
+    let workload = PollsPastTheTraffic;
+    if let Err(failure) = run_cluster_swarm(&workload, sweep_seeds(0..8)) {
         panic!("{failure}");
     }
 }

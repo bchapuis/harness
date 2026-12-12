@@ -303,8 +303,9 @@ const TIME_BUDGET: Duration = Duration::from_secs(120);
 const STEP: Duration = Duration::from_millis(500);
 /// After traffic ends, for terminations and prunes to land.
 const FLUSH: Duration = Duration::from_secs(2);
-/// After the flush, the most spent waiting for asks still in flight. Finite, so
-/// a lost ask reaches the no-silent-loss check instead of spinning here.
+/// After the flush, the most spent waiting for asks still in flight, with the
+/// frame faults off. Finite, so a lost ask reaches the no-silent-loss check
+/// instead of spinning here.
 const SETTLE_MAX: Duration = Duration::from_secs(30);
 
 /// Returns whether the traffic completed, and the faults injected.
@@ -408,6 +409,12 @@ fn drive_cluster<W: ClusterWorkload>(
     // its own deadline: wait for them rather than report them lost.
     let settle_by = sim.now() + SETTLE_MAX;
     sim.run_for(FLUSH);
+    // A heal leaves the seeded loss on, and a background poller, such as an
+    // alarm driver sweeping every half second, never stops asking: each frame
+    // lost holds its ask open to its deadline, and two such pollers can keep
+    // one open at every step of the budget, so live asks would read as lost.
+    // Stop injecting: an ask already stretched still ends by its deadline.
+    net.quiesce();
     while asks.in_flight() && sim.now() < settle_by {
         sim.run_for(STEP);
     }

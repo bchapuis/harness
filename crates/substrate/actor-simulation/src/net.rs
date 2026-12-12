@@ -330,7 +330,12 @@ impl SimNetwork {
 
     /// Turn the seeded frame faults off, so the cluster can converge.
     pub fn quiesce(&self) {
-        self.wire().faults = FaultPolicy::default();
+        self.set_faults(FaultPolicy::default());
+    }
+
+    /// Inject `faults` from the next frame on, in place of the seeded ones.
+    pub fn set_faults(&self, faults: FaultPolicy) {
+        self.wire().faults = faults;
     }
 
     /// Freeze `node`: its tasks stop running, its state stays, and its frames
