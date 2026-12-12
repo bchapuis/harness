@@ -3,25 +3,25 @@
 //! An entity's records live in each replica's `EntityStore`, not in a Raft log
 //! (storage §5.1), so surviving a restart of every replica at once needs a store
 //! that outlives it (storage §3.2). Each entity then recovers its committed head
-//! from a quorum of the reloaded stores.
+//! from a quorum of the reloaded stores. The same holds for a restart of the
+//! only replicas that hold a commit, which is what a swarm's restarts stage.
 
 mod support;
 
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 
-use actor::NodeId;
 use actor_serialization::Codec;
+use actor_simulation::Invariant;
+use actor_simulation::Recorder;
 use actor_simulation::Simulation;
 use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityError;
 use entity::EntityExt;
-use entity::store::EntityStore;
 use entity::store::EntityStoreFactory;
 use entity::store::FileEntityStore;
-use entity::store::MemoryEntityStore;
+use entity::testing::CommitMonotonic;
+use entity::testing::DurableStores;
 use support::account::Account;
 use support::account::Deposit;
 use support::account::ReadBalance;
@@ -30,24 +30,13 @@ use support::cluster::B;
 use support::cluster::C;
 use support::cluster::ask;
 use support::cluster::host_on;
+use support::cluster::leader_and_rest;
 use support::cluster::leader_net;
 use support::cluster::secs;
 use support::drive;
 
-/// In-memory stores that a restarted node gets back, one per entity type and
-/// node: a shard index names a different group under each type, so its fence
-/// cannot be shared (storage §4).
 fn durable_stores() -> EntityStoreFactory {
-    type Stores = Mutex<HashMap<(String, NodeId), Arc<MemoryEntityStore>>>;
-    let stores: Arc<Stores> = Arc::default();
-    Arc::new(move |entity_type: &str, node: NodeId| {
-        let mut stores = stores.lock().expect("store map poisoned");
-        let store = stores
-            .entry((entity_type.to_string(), node))
-            .or_insert_with(|| Arc::new(MemoryEntityStore::new()))
-            .clone();
-        store as Arc<dyn EntityStore>
-    })
+    DurableStores::default().factory()
 }
 
 fn config(snapshot_every: u64) -> EntityConfig {
@@ -151,4 +140,82 @@ fn an_ephemeral_store_loses_state_on_a_full_cluster_cold_restart() {
     let key = "account/eph";
     let g = cold_restart(&sim, key, &[100], 0, durable_stores(), durable_stores);
     assert_ne!(read(&sim, &g, key), Ok(100));
+}
+
+/// Deposit 10 to `key` on every replica, then 20 while one follower is cut off,
+/// so only the leader and the other follower hold it. Restart those two, each
+/// hosted again on `store` (`None`: a store that dies with its process), heal,
+/// and deposit 5 through the follower that missed the 20. Returns that
+/// deposit's answer, and the commit order the stream broke, if it did.
+fn restart_the_two_holders(
+    seed: u64,
+    store: Option<EntityStoreFactory>,
+) -> (Result<i64, EntityError>, Result<(), String>) {
+    let sim = Simulation::new(seed);
+    let recorder = Recorder::new();
+    let net = leader_net(&sim).with_events(Arc::new(recorder.clone()));
+    let (mut systems, hosts) = host_on::<Account>(&sim, &net, config(0), store.clone());
+    let key = "account/held";
+    let first = drive(
+        &sim,
+        secs(5),
+        ask(&hosts[0], key, Deposit { cents: 10 }, secs(5)),
+    );
+    assert_eq!(first, Ok(10), "committed on every replica");
+    sim.run_for(secs(1));
+
+    let (leader, rest) = leader_and_rest(&systems, &hosts, key);
+    let (out, holder) = (rest[0], rest[1]);
+    net.crash(systems[out].node());
+    let second = drive(
+        &sim,
+        secs(5),
+        ask(&hosts[leader], key, Deposit { cents: 20 }, secs(5)),
+    );
+    assert_eq!(second, Ok(30), "committed on the leader and one follower");
+
+    for i in [leader, holder] {
+        systems[i] = net.restart(systems[i].node());
+        let node = systems[i].entity_node();
+        let node = match &store {
+            Some(store) => node.store(Arc::clone(store)),
+            None => node,
+        };
+        node.entities::<Account>(config(0));
+    }
+    net.heal();
+    sim.run_for(secs(5));
+    let third = drive(
+        &sim,
+        secs(8),
+        ask(&hosts[out], key, Deposit { cents: 5 }, secs(7)),
+    );
+
+    let mut order = CommitMonotonic::new("commit-monotonic", "entity");
+    let broken = recorder.events().iter().try_for_each(|e| order.observe(e));
+    (third, broken)
+}
+
+#[test]
+fn a_commit_survives_a_restart_of_the_only_replicas_holding_it() {
+    // storage §3.1: the 20 is on two of three replicas, and their restart loses
+    // no replica's records, so recovery finds it and the 5 commits after it.
+    let (third, order) = restart_the_two_holders(4, Some(durable_stores()));
+    assert_eq!(third, Ok(35));
+    assert_eq!(order, Ok(()));
+}
+
+#[test]
+fn stores_that_die_with_their_process_lose_a_commit_two_restarts_wipe() {
+    // The contrast, and what a swarm whose restarts wiped stores reported: two
+    // restarts wipe a majority's copy, past the quorum tier's promise (storage
+    // §3.1). Recovery finds only the 10, and the 5 commits again at the 20's
+    // sequence number, which a commit-order check reads as two writers (E3/E5).
+    let (third, order) = restart_the_two_holders(4, None);
+    assert_eq!(third, Ok(15));
+    let broken = order.expect_err("a second commit at a lost sequence number");
+    assert!(
+        broken.contains("committed seq seq-2 not after previous head seq-2"),
+        "{broken}"
+    );
 }
