@@ -9,8 +9,8 @@ One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes s
 ```
 /usr/local/bin/agent-node            the node binary
 /usr/local/bin/agent-gateway         the gateway binary
-/etc/agent/node.env                  0640 root:agent   a node's config + secrets
-/etc/agent/gateway.env               0640 root:agent   a gateway's config + secret
+/etc/agent/agent-node.env                  0640 root:agent   a node's config + secrets
+/etc/agent/agent-gateway.env               0640 root:agent   a gateway's config + secret
 /etc/agent/tenants                   0640 root:agent   "<principal> <token>" per line
 /var/lib/agent/node/                 --data: this node's only state
 ├── entities/<type>/<node-id>/       the entity store, one per hosted entity type
@@ -43,15 +43,15 @@ install -d -m 0750 -o root    -g agent /etc/agent
 
 install -m 0755 target/release/agent-node /usr/local/bin/
 install -m 0644 deploy/systemd/agent-node.service /etc/systemd/system/
-install -m 0640 -o root -g agent deploy/systemd/node.env.example /etc/agent/node.env
-# edit /etc/agent/node.env: AGENT_NODE_ID differs per machine; everything
+install -m 0640 -o root -g agent deploy/systemd/agent-node.env.example /etc/agent/agent-node.env
+# edit /etc/agent/agent-node.env: AGENT_NODE_ID differs per machine; everything
 # else is identical across the cluster.
 
 systemctl daemon-reload
 systemctl enable --now agent-node
 ```
 
-Then, on the gateway machine, the same with `agent-gateway.service` and `gateway.env.example`, plus `/etc/agent/tenants`.
+Then, on the gateway machine, the same with `agent-gateway.service` and `agent-gateway.env.example`, plus `/etc/agent/tenants`.
 
 Generate the cluster secret once and distribute it: `openssl rand -hex 32`.
 
@@ -63,7 +63,7 @@ A mismatch here is not always a startup failure:
 |---|---|
 | `AGENT_SECRET` | the transport handshake refuses a peer that does not present it |
 | `AGENT_NODES` and the `--peer` roster | how each node knows it has discovered enough peers to serve |
-| `AGENT_MODEL`, `AGENT_SANDBOX` | covered by the kind digest `AgentCreated` pins (agent §6.2) |
+| `AGENT_MODEL`, `AGENT_MECHANISM` | covered by the kind digest `AgentCreated` pins (agent §6.2) |
 | `AGENT_PORT_BASE` | member i binds base + i - 1, so a gateway on another base dials the wrong ports and discovers nothing |
 
 Node ids are the opposite: unique per machine, and stable across restarts.
@@ -91,6 +91,6 @@ The same procedure applies to a node whose Raft log store failed a write: it sto
 
 ## TLS
 
-`agent-gateway` serves plain HTTP on `AGENT_HTTP_BIND`, and the bearer tokens in `/etc/agent/tenants` are credentials: terminate public TLS in front of it, with the gateway bound to loopback or a private address (agent-gateway §8).
+`agent-gateway` serves plain HTTP on `AGENT_HTTP`, and the bearer tokens in `/etc/agent/tenants` are credentials: terminate public TLS in front of it, with the gateway bound to loopback or a private address (agent-gateway §8).
 
 The actor transport is plaintext, guarded by the cluster secret, and expected to run on a private network. It supports mutual TLS (`Encryption::MutualTls`), but neither binary exposes a flag for it.

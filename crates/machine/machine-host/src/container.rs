@@ -4,7 +4,7 @@
 //!
 //! [`ContainerHost::start_container`] runs whatever image the caller
 //! describes, for the agent sandbox's `Native` tier. [`MachineHost::start`]
-//! holds a block image: a privileged runner image (`guest/machine-docker`)
+//! holds a block image: a privileged runner image (`guest/machine-runner`)
 //! loop-mounts the disk and chroots into it, so the guest's writes land in
 //! that file.
 //!
@@ -14,7 +14,7 @@
 //!
 //! The host cannot dial a socket the guest creates, so a channel is a
 //! `docker exec` relaying through `socat`, past the same handshake as vsock:
-//! one agent binary serves either mechanism.
+//! one `machine-guest` binary serves either mechanism.
 
 use std::path::Path;
 use std::pin::Pin;
@@ -48,7 +48,7 @@ use crate::MachineSpec;
 use crate::Mount;
 use crate::WORKSPACE;
 
-/// Where the runner binds the agent's sockets, one per port. The runner reads
+/// Where the runner binds the guest's sockets, one per port. The runner reads
 /// this, [`GUEST_DISK`], and [`GUEST_WORKSPACE`] from its environment
 /// (`MACHINE_SOCK_DIR`, `MACHINE_DISK`, `MACHINE_WORKSPACE`).
 const SOCKET_DIR: &str = "/run/guest";
@@ -80,9 +80,9 @@ impl ContainerHost {
     }
 
     /// The image [`MachineHost::start`] holds block images with, built by
-    /// `guest/machine-docker/build.sh` for the architecture of the guests'
+    /// `guest/machine-runner/build.sh` for the architecture of the guests'
     /// rootfs.
-    pub fn with_runner_image(mut self, image: impl Into<String>) -> ContainerHost {
+    pub fn runner_image(mut self, image: impl Into<String>) -> ContainerHost {
         self.runner_image = image.into();
         self
     }
@@ -92,14 +92,14 @@ impl ContainerHost {
     }
 
     /// Remove `key`'s container if there is one.
-    pub async fn remove(&self, key: &MachineKey) {
+    pub async fn stop_container(&self, key: &MachineKey) {
         let _ = run(&self.cli, &["rm", "-f", &self.name(key)]).await;
     }
 
     /// Run a container, replacing any earlier one of the same key.
     pub async fn start_container(&self, spec: ContainerSpec) -> Result<LiveContainer, HostError> {
         let name = self.name(&spec.key);
-        self.remove(&spec.key).await;
+        self.stop_container(&spec.key).await;
         let output = run(&self.cli, &spec.run_args(&name)).await?;
         if !output.status.success() {
             return Err(classify(&output, &format!("run {}", spec.image)));
@@ -360,7 +360,7 @@ async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, Ho
     let Err(e) = machine_proto::aio::dial(&mut channel, port).await else {
         return Ok(Box::new(channel));
     };
-    // The relay could not reach the socket: no agent serves, so the machine is
+    // The relay could not reach the socket: no guest serves, so the machine is
     // as good as gone. The relay's stderr says why; it is exiting, so the read
     // ends, and the cap bounds one that does not.
     let mut said = Vec::new();
@@ -368,7 +368,7 @@ async fn connect(cli: &str, name: &str, port: u32) -> Result<Box<dyn Duplex>, Ho
     let said = String::from_utf8_lossy(&said);
     Err(HostError::Gone(
         format!(
-            "container {name}: agent on port {port}: {e} {}",
+            "container {name}: guest on port {port}: {e} {}",
             said.trim()
         )
         .trim_end()
@@ -479,16 +479,16 @@ mod tests {
 
     #[test]
     fn a_spec_becomes_one_docker_run_named_for_its_node_and_machine() {
-        let host = ContainerHost::new("docker", "harness-machine");
+        let host = ContainerHost::new("docker", "machine");
         let key = MachineKey::on_node("n1", "abc");
-        assert_eq!(host.name(&key), "harness-machine-n1-abc");
+        assert_eq!(host.name(&key), "machine-n1-abc");
         assert_ne!(
             host.name(&key),
             host.name(&MachineKey::on_node("n2", "abc"))
         );
         assert_eq!(
             host.name(&MachineKey::unscoped("a b/c:d.e_f-g")),
-            "harness-machine-a_b_c_d.e_f-g",
+            "machine-a_b_c_d.e_f-g",
             "a name fits a path and a container name"
         );
 
@@ -496,13 +496,13 @@ mod tests {
             .user("1000:1000")
             .pids_limit(512)
             .mount("/h", "/g", true)
-            .workspace("/ws")
+            .workspace("/workspace")
             .env("K", "v")
             .entrypoint("sleep", ["9".to_string()]);
         assert_eq!(
             spec.run_args("c").join(" "),
             "run -d --name c --network none --user 1000:1000 --pids-limit 512 \
-             -v /h:/g:ro -v /ws:/workspace -w /workspace -e HOME=/workspace -e K=v \
+             -v /h:/g:ro -v /workspace:/workspace -w /workspace -e HOME=/workspace -e K=v \
              --entrypoint sleep img 9"
         );
     }

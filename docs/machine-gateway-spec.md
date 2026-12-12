@@ -6,68 +6,68 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 **Layer:** Gateway ([architecture](architecture.md) §1.2).
 
-The machine gateway is a persistent machine's front door: it terminates SSH for one persistent machine per connection and bridges the connection's channels to the machine's guest agent. It is a process of its own, a member of the cluster that hosts nothing (§5), so any front door serves any persistent machine. It builds on the persistent machine, whose commands and relay it relies on (machine §4, §3.5), and on the guest-agent wire (machine-host §3.2). Only clients build on it, over SSH.
+The machine gateway is a persistent machine's gateway: it terminates SSH for one persistent machine per connection and bridges the connection's channels to the machine's guest. It is a process of its own, a member of the cluster that hosts nothing (§5), so any gateway serves any persistent machine. It builds on the persistent machine, whose commands and relay it relies on (machine §4, §3.5), and on the guest wire (machine-host §3.2). Only clients build on it, over SSH.
 
 ### 1.1 Non-goals
 
-- **Moving a live connection:** a leadership change severs the connection and never moves it; the client reconnects, to any door (machine §7).
-- **Keys of its own:** a door reads the persistent machine's host-key seed and authorized key set per call (§3.1).
+- **Moving a live connection:** a leadership change severs the connection and never moves it; the client reconnects, to any gateway (machine §7).
+- **Keys of its own:** a gateway reads the persistent machine's host-key seed and authorized key set per call (§3.1).
 
 ### 1.2 Conformance classes
 
-- *Front door:* §4, §5, the opener's side of machine §3.5, and the format and the host's side of machine-host §3.2.
+- *Gateway:* §4, §5, the opener's side of machine §3.5, and the format and the host's side of machine-host §3.2.
 - A deployment's *authority* and *channel backend*: §3.1.
 
 ## 2. Model
 
-- **Front door:** a non-voting cluster member that terminates SSH for persistent machines (§4, §5). Its **front-door member** is the actor it names as holder of its attachments.
+- **Gateway:** a non-voting cluster member that terminates SSH for persistent machines (§4, §5). Its **gateway member** is the actor it names as holder of its attachments.
 - **Persistent machine**, **machine**, **guest**, **attachment**, **principal**, **authorized key set**, **fingerprint**, and **host-key seed:** the terms of machine §2.
-- **Authority** and **channel backend:** the cluster half and the guest half of a front door (§3.1).
+- **Authority** and **channel backend:** the cluster half and the guest half of a gateway (§3.1).
 
 ## 3. Seams
 
-### 3.1 The front door's plug points: `MachineAuthority`, `ChannelBackend`
+### 3.1 The gateway's plug points: `MachineAuthority`, `ChannelBackend`
 
-Two plug points a front door is built over: `MachineAuthority`, the cluster half, over `machine.DoorPolicy`, `machine.Attach`, and `machine.Detach` on the persistent machine's leader; and `ChannelBackend`, the guest half, over the nodes' relays (machine §3.5). The gateway's process supplies both, and a test supplies its own.
+Two plug points a gateway is built over: `MachineAuthority`, the cluster half, over `machine.GatewayPolicy`, `machine.Attach`, and `machine.Detach` on the persistent machine's leader; and `ChannelBackend`, the guest half, over the nodes' relays (machine §3.5). The gateway's process supplies both, and a test supplies its own.
 
 ```rust
 pub trait MachineAuthority: Send + Sync + 'static {
-    async fn keys(&self, machine: &EntityName) -> Result<DoorKeys, FrontDoorError>;
-    async fn attach(&self, machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError>;
-    async fn detach(&self, machine: &EntityName, attachment: u64);
+    async fn keys(&self, machine: &EntityId) -> Result<GatewayKeys, GatewayError>;
+    async fn attach(&self, machine: &EntityId, principal: &str) -> Result<u64, GatewayError>;
+    async fn detach(&self, machine: &EntityId, attachment: u64);
 }
 
 pub trait ChannelBackend: Send + Sync + 'static {
-    async fn open(&self, machine: &EntityName, kind: ChannelKind) -> std::io::Result<Box<dyn Duplex>>;
+    async fn open(&self, machine: &EntityId, kind: ChannelRequest) -> std::io::Result<Box<dyn Duplex>>;
 }
 ```
 
-`DoorKeys` carries a host-key seed and authorized keys; `ChannelKind` is a channel's kind and fields (machine-host §3.2). The door's side is §4. The side of whoever supplies them:
+`GatewayKeys` carries a host-key seed and authorized keys; `ChannelRequest` is a channel's kind and fields (machine-host §3.2). The gateway's side is §4. The side of whoever supplies them:
 
 - `keys` MUST return the persistent machine's journaled host-key seed (machine §2) and its current authorized key set, each key an OpenSSH public key line, read per call. It MUST fail when the persistent machine is unreachable.
-- `attach` MUST journal the attachment through `machine.Attach`, with the principal as given and the front-door member as holder, and return its id. A failed `attach` bridges nothing, and its message reaches the client (§4).
+- `attach` MUST journal the attachment through `machine.Attach`, with the principal as given and the gateway member as holder, and return its id. A failed `attach` bridges nothing, and its message reaches the client (§4).
 - `detach` journals the attachment's end through `machine.Detach`, best-effort: holder liveness reconciles a lost detach (machine §5.1).
-- `open` MUST return a stream to the machine's guest agent with the channel's header sent, on whichever node runs the machine, and MUST fail when no node does.
+- `open` MUST return a stream to the machine's guest with the channel's header sent, on whichever node runs the machine, and MUST fail when no node does.
 
 ## 4. Ingress
 
 Each connection serves one persistent machine, fixed before the SSH handshake.
 
-- **Authentication:** the door MUST authenticate by public key only, verifying possession itself. It MUST present the persistent machine's host key (machine §2), the same across hibernation, migration, and failover. It MUST NOT bridge a session unless the offered key equals, in type and key material and whatever its comment, a key of the authorized key set its authority returns after the offer (§3.1). A set the authority cannot return authorizes no key.
-- **Routing:** a door MUST serve a persistent machine whichever node leads it: its authority's commands reach the leader, and its channels the node that runs the machine (§3.1). When the attach fails it MUST bridge nothing. It SHOULD refuse distinctly: a key refusal is a public-key failure, a failed attach a disconnect carrying the reason.
+- **Authentication:** the gateway MUST authenticate by public key only, verifying possession itself. It MUST present the persistent machine's host key (machine §2), the same across hibernation, migration, and failover. It MUST NOT bridge a session unless the offered key equals, in type and key material and whatever its comment, a key of the authorized key set its authority returns after the offer (§3.1). A set the authority cannot return authorizes no key.
+- **Routing:** a gateway MUST serve a persistent machine whichever node leads it: its authority's commands reach the leader, and its channels the node that runs the machine (§3.1). When the attach fails it MUST bridge nothing. It SHOULD refuse distinctly: a key refusal is a public-key failure, a failed attach a disconnect carrying the reason.
 - **Attribution:** the principal an attachment journals MUST derive from the authenticating key (its fingerprint); a client-asserted name can sit beside it.
-- **Attachments:** the door MUST journal the attachment before bridging any channel. It SHOULD journal the attachment's end when the connection closes. It MUST open channels only to its own machine's guest.
-- **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`. The `sftp` subsystem opens `Sftp`; the door MUST refuse any other subsystem. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of machine-host §3.2.
+- **Attachments:** the gateway MUST journal the attachment before bridging any channel. It SHOULD journal the attachment's end when the connection closes. It MUST open channels only to its own machine's guest.
+- **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`. The `sftp` subsystem opens `Sftp`; the gateway MUST refuse any other subsystem. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of machine-host §3.2.
 
-Another ingress protocol MAY replace SSH where its door meets this section's authentication, attribution, and isolation requirements (M4).
+Another ingress protocol MAY replace SSH where its gateway meets this section's authentication, attribution, and isolation requirements (M4).
 
 ## 5. Cluster membership
 
-- The door MUST reach persistent machines as a routing-only client of the `machine` type (entity §5.3), resolved through discovery (actor §3.7).
-- The door's node id MUST lie outside the voter roster, and each node MUST admit it explicitly.
-- The door MUST NOT vote, and MUST NOT host an entity.
-- The door MUST NOT serve before the `machine` type has resolved.
-- **Stopping:** a door that stops MUST journal the end of every attachment it holds. A stopped door's member is not seen to terminate, so nothing else ends them (machine §5.1). A door that is killed leaves its attachments live until a door joins again under its node id.
+- The gateway MUST reach persistent machines as a routing-only client of the `machine` type (entity §5.3), resolved through discovery (actor §3.7).
+- The gateway's node id MUST lie outside the voter roster, and each node MUST admit it explicitly.
+- The gateway MUST NOT vote, and MUST NOT host an entity.
+- The gateway MUST NOT serve before the `machine` type has resolved.
+- **Stopping:** a gateway that stops MUST journal the end of every attachment it holds. A stopped gateway's member is not seen to terminate, so nothing else ends them (machine §5.1). A gateway that is killed leaves its attachments live until a gateway joins again under its node id.
 
 ## 6. Invariants defined here
 
@@ -80,5 +80,5 @@ The machine catalogue (machine §9) holds M4, which this specification defines i
 | A session for a key the persistent machine does not authorize | §4, M4 |
 | A process outside the cluster opening a relay | machine §3.5, §10 |
 | A channel to another machine's guest | §4, M4 |
-| What the guest agent sends back | machine-host §3.2 |
-| The host-key seed and the door's place in the cluster | machine §5.1, §10 |
+| What the guest sends back | machine-host §3.2 |
+| The host-key seed and the gateway's place in the cluster | machine §5.1, §10 |

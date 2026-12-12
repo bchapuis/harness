@@ -1,4 +1,4 @@
-//! The sandbox seam and the tier discipline (agent spec §3.3, §5.2, §5.3,
+//! The sandbox seam and the tier discipline (agent §3.3, §5.2, §5.3,
 //! §5.4, §6.1; A7; sandbox S4).
 
 mod support;
@@ -75,7 +75,7 @@ fn a_declared_timeout_bounds_a_calls_outcome() {
         };
         let model = ScriptedModel::steps(vec![tool_call("c1", "slow", json!({}))]);
         let clock = system.clock().clone();
-        let sandboxes = ScriptedSandboxes::echo().with_delay(clock, Duration::from_secs(60));
+        let sandboxes = ScriptedSandboxes::echo().delay(clock, Duration::from_secs(60));
         let agent_system = agent_system(&system, &solo(worker().declare(slow)), model, sandboxes);
         let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))

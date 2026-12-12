@@ -1,4 +1,4 @@
-//! What the door knows about SSH keys, and nothing else does: how a host key
+//! What the gateway knows about SSH keys, and nothing else does: how a host key
 //! comes from its seed, when an offered key is one of the authorized set, and
 //! how a key is named.
 
@@ -8,16 +8,16 @@ use russh::keys::PublicKey;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::private::KeypairData;
 
-use crate::FrontDoorError;
+use crate::GatewayError;
 
 /// The host key of a machine's host-key seed: the Ed25519 key with the seed
 /// as its private key (machine §2).
-pub(crate) fn host_key(seed: &[u8]) -> Result<PrivateKey, FrontDoorError> {
+pub(crate) fn host_key(seed: &[u8]) -> Result<PrivateKey, GatewayError> {
     let seed: &[u8; 32] = seed
         .try_into()
-        .map_err(|_| FrontDoorError(format!("host-key seed: {} bytes, not 32", seed.len())))?;
+        .map_err(|_| GatewayError(format!("host-key seed: {} bytes, not 32", seed.len())))?;
     PrivateKey::new(KeypairData::Ed25519(Ed25519Keypair::from_seed(seed)), "")
-        .map_err(|e| FrontDoorError(format!("host key: {e}")))
+        .map_err(|e| GatewayError(format!("host key: {e}")))
 }
 
 /// Whether `offered` is one of the `authorized` lines. Key data decides, not
@@ -38,9 +38,9 @@ fn fingerprint_of(key: &PublicKey) -> String {
 /// fingerprint as OpenSSH prints it, `SHA256:` then base64 without padding. A
 /// machine's authorized key set is keyed by it, and an attachment's principal
 /// begins with it. An error is a line that is not a public key.
-pub fn fingerprint(openssh_line: &str) -> Result<String, FrontDoorError> {
+pub fn fingerprint(openssh_line: &str) -> Result<String, GatewayError> {
     let parsed = PublicKey::from_openssh(openssh_line.trim());
-    let key = parsed.map_err(|e| FrontDoorError(format!("not an OpenSSH public key: {e}")))?;
+    let key = parsed.map_err(|e| GatewayError(format!("not an OpenSSH public key: {e}")))?;
     Ok(fingerprint_of(&key))
 }
 

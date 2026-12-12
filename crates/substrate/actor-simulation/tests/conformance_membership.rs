@@ -91,7 +91,7 @@ fn three_nodes(
     downing: DowningPolicy,
 ) -> (Simulation, SimNetwork, SimNode, SimNode, SimNode) {
     let sim = Simulation::new(seed);
-    let net = SimNetwork::new(&sim).with_gossip(gossip_swim(), downing);
+    let net = SimNetwork::new(&sim).gossip(gossip_swim(), downing);
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -120,8 +120,8 @@ fn reachability_transitions_are_observable() {
     let sim = Simulation::new(1);
     let recorder = Recorder::new();
     let net = SimNetwork::new(&sim)
-        .with_gossip(swim_config(), DowningPolicy::Conservative)
-        .with_events(Arc::new(recorder.clone()));
+        .gossip(swim_config(), DowningPolicy::Conservative)
+        .events(Arc::new(recorder.clone()));
     let _a = net.join(A);
     let _b = net.join(B);
 
@@ -151,7 +151,7 @@ fn reachability_transitions_are_observable() {
 #[test]
 fn conservative_policy_never_downs_across_a_long_partition() {
     let sim = Simulation::new(2);
-    let net = SimNetwork::new(&sim).with_gossip(swim_config(), DowningPolicy::Conservative);
+    let net = SimNetwork::new(&sim).gossip(swim_config(), DowningPolicy::Conservative);
     let node_a = net.join(A);
     let _b = net.join(B);
 
@@ -175,7 +175,7 @@ fn indirect_probing_keeps_a_lossy_but_reachable_peer_up() {
     // (spec cluster §6 #2). Contrast `a_suspected_node_refutes_a_false_suspicion`
     // below, which disables indirect probing so the suspicion forms.
     let sim = Simulation::new(5);
-    let net = SimNetwork::new(&sim).with_gossip(swim_config(), DowningPolicy::Conservative);
+    let net = SimNetwork::new(&sim).gossip(swim_config(), DowningPolicy::Conservative);
     let a = net.join(A);
     let _b = net.join(B);
     let _c = net.join(C);
@@ -198,7 +198,7 @@ fn the_coordinator_role_falls_over_when_the_coordinator_leaves() {
     // election (the lowest-address up, reachable member) that falls over when
     // that node gracefully leaves (spec cluster §5.3).
     let sim = Simulation::new(7);
-    let net = SimNetwork::new(&sim).with_gossip(swim_config(), DowningPolicy::Conservative);
+    let net = SimNetwork::new(&sim).gossip(swim_config(), DowningPolicy::Conservative);
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -230,7 +230,7 @@ fn the_coordinator_only_acts_on_a_stable_fully_reachable_view() {
     // joiner stays `Joining`; once the view heals and holds stable for the
     // window, the admission goes through.
     let sim = Simulation::new(8);
-    let net = SimNetwork::new(&sim).with_gossip(swim_config(), DowningPolicy::Conservative);
+    let net = SimNetwork::new(&sim).gossip(swim_config(), DowningPolicy::Conservative);
     let a = net.join(A);
     let _b = net.join(B);
     let c = net.join(C);
@@ -270,7 +270,7 @@ fn downing_is_exempt_from_the_stability_gate() {
     // the node being downed is unreachable by definition. The coordinator downs
     // it even though its view is not fully reachable.
     let sim = Simulation::new(9);
-    let net = SimNetwork::new(&sim).with_gossip(
+    let net = SimNetwork::new(&sim).gossip(
         swim_config(),
         DowningPolicy::Timeout(Duration::from_millis(400)),
     );
@@ -293,7 +293,7 @@ fn crash_completes_in_flight_ask_with_unreachable() {
     // Invariant #2 / cascade step 3: an ask to a node that gets declared `down`
     // completes with `Unreachable` rather than hanging.
     let sim = Simulation::new(7);
-    let net = SimNetwork::new(&sim).with_gossip(
+    let net = SimNetwork::new(&sim).gossip(
         fast_swim(),
         DowningPolicy::Timeout(Duration::from_millis(200)),
     );
@@ -325,7 +325,7 @@ fn crash_completes_in_flight_ask_with_unreachable() {
 #[test]
 fn healed_partition_restores_reachability() {
     let sim = Simulation::new(9);
-    let net = SimNetwork::new(&sim).with_gossip(fast_swim(), DowningPolicy::Conservative);
+    let net = SimNetwork::new(&sim).gossip(fast_swim(), DowningPolicy::Conservative);
     let node_a = net.join(A);
     let _node_b = net.join(B);
 
@@ -350,7 +350,7 @@ fn down_is_terminal_even_after_healing() {
     // Invariant #15: a node observed `down` never returns, even if it becomes
     // reachable again.
     let sim = Simulation::new(10);
-    let net = SimNetwork::new(&sim).with_gossip(
+    let net = SimNetwork::new(&sim).gossip(
         fast_swim(),
         DowningPolicy::Timeout(Duration::from_millis(200)),
     );

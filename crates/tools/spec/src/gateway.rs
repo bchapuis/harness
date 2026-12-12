@@ -6,10 +6,10 @@
 //! Three things stand in a line: a caller, outside the cluster and drawn as
 //! the ring every figure draws a caller as, a gateway, framed as a node is,
 //! and the replica set, each node's role in the corner of its frame. Over
-//! each stands a tier of the tier table, in the table's order: its name, what
-//! runs in it, and how many. A fourth tier stands over what the leader
+//! each stands a process of the process table, in the table's order: its name, what
+//! runs in it, and how many. A fourth process stands over what the leader
 //! reaches past the cluster ([`BEYOND`]). A hop of the table is an arrow
-//! between two neighbours of that line ([`ENDS`], then the role that has the
+//! between two neighbors of that line ([`ENDS`], then the role that has the
 //! mailbox), named by what it carries. A hop toward the set runs at the
 //! height of the mailbox it ends in, and a hop back runs under it, from the
 //! journal. Under the drawing each hop has its lines: what it carries, the
@@ -47,11 +47,11 @@ use crate::replica_set::writer;
 pub const ENDS: &[&str] = &["Caller", "Gateway"];
 
 /// What the leader reaches past the cluster, as the effect table names it:
-/// it stands under the last tier.
+/// it stands under the last process.
 pub const BEYOND: &str = "the model";
 
 /// How far right of and down from a replica set's own place the set stands,
-/// to leave room for what is before it and for the tiers over it.
+/// to leave room for what is before it and for the processes over it.
 const SHIFT: f64 = 20.0;
 const DOWN: f64 = 62.0;
 /// How far past the margin the caller stands, the left and right edges of
@@ -84,7 +84,7 @@ pub fn last(roles: &[Role]) -> &str {
     roles.iter().find(writes).map_or("", |role| &role.name)
 }
 
-/// A request's way through a gateway, under the tiers it crosses. The same
+/// A request's way through a gateway, under the processes it crosses. The same
 /// tables give the same bytes.
 pub fn gateway(tables: &Tables) -> String {
     let nodes = standing(&tables.roles);
@@ -94,20 +94,20 @@ pub fn gateway(tables: &Tables) -> String {
     let y = height(writer(&nodes).unwrap_or(NODES / 2)) + DOWN;
     let (front, cluster) = (MARGIN + FRONT, EDGE + SHIFT);
 
-    // The tiers, each over what runs in it: its name, what runs there, and
+    // The processes, each over what runs in it: its name, what runs there, and
     // how many of them.
     let columns = [MARGIN, NEAR, cluster, PAST];
-    for (tier, x) in tables.tiers.iter().zip(columns) {
-        let name = escape(&tier.name.to_uppercase());
+    for (process, x) in tables.processes.iter().zip(columns) {
+        let name = escape(&process.name.to_uppercase());
         svg.text((x, TOP + 12.0), 12.0, INK, &name, "");
         // What runs by a name of the code keeps the name's case.
-        let runs = match tier.runs.contains('`') {
-            true => tier.runs.replace('`', ""),
-            false => tier.runs.to_uppercase(),
+        let runs = match process.runs.contains('`') {
+            true => process.runs.replace('`', ""),
+            false => process.runs.to_uppercase(),
         };
         let runs = escape(&runs);
         svg.text((x, TOP + 30.0), 9.5, INK, &runs, " letter-spacing=\"0.3\"");
-        let count = escape(&tier.count.to_uppercase());
+        let count = escape(&process.count.to_uppercase());
         let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
         svg.text((x, TOP + 44.0), 8.5, INK, &count, extra);
     }
@@ -128,8 +128,8 @@ pub fn gateway(tables: &Tables) -> String {
     let name = escape(&ENDS[1].to_uppercase());
     svg.text((FAR - 12.0, y - HALF + 18.0), 8.5, INK, &name, extra);
 
-    // What the leader reaches past the cluster, while a tier stands there.
-    if tables.tiers.len() >= columns.len() {
+    // What the leader reaches past the cluster, while a process stands there.
+    if tables.processes.len() >= columns.len() {
         let reach = [(replica_set::FAR + SHIFT + 4.0, y), (PAST - 4.0, y)];
         arrow(&mut svg, &reach, true);
         svg.rect((PAST, y - 16.0), (WIDE, 32.0), PAPER);
@@ -141,7 +141,7 @@ pub fn gateway(tables: &Tables) -> String {
         );
     }
 
-    // The hops: each joins two neighbours of the line.
+    // The hops: each joins two neighbors of the line.
     let leader = last(&tables.roles);
     let (mailbox, journal) = (MAILBOX + SHIFT - QUEUE, KEPT + SHIFT - STRIP + 11.0);
     for hop in &tables.hops {
@@ -192,7 +192,7 @@ pub fn gateway(tables: &Tables) -> String {
     svg.0
 }
 
-/// Whether the figure can draw `hop`: it joins two neighbours of the line.
+/// Whether the figure can draw `hop`: it joins two neighbors of the line.
 pub fn drawable(hop: &Hop, last: &str) -> bool {
     let ends = (place(&hop.from, last), place(&hop.to, last));
     matches!(ends, (Some(from), Some(to)) if from.abs_diff(to) == 1)
@@ -201,7 +201,7 @@ pub fn drawable(hop: &Hop, last: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::architecture::Tier;
+    use crate::architecture::Process;
 
     fn role(name: &str, holds: &[&str]) -> Role {
         Role {
@@ -221,8 +221,8 @@ mod tests {
         }
     }
 
-    fn tier(name: &str) -> Tier {
-        Tier {
+    fn process(name: &str) -> Process {
+        Process {
             name: name.to_string(),
             runs: format!("`{name}-bin`"),
             count: "some".to_string(),
@@ -232,7 +232,7 @@ mod tests {
 
     fn tables(hops: Vec<Hop>) -> Tables {
         Tables {
-            tiers: ["Near", "Edge", "Core", "Far"].map(tier).into(),
+            processes: ["Near", "Gateway", "Core", "Far"].map(process).into(),
             roles: vec![
                 role("Writer", &[INBOX, "state", "journal"]),
                 role("Copy", &["journal"]),
@@ -300,18 +300,18 @@ mod tests {
     #[test]
     fn a_tier_stands_over_its_column_and_the_last_over_what_is_past_the_cluster() {
         let svg = gateway(&tables(there_and_back()));
-        for name in ["Near", "Edge", "Core", "Far"] {
-            let tier = name.to_uppercase();
-            assert!(svg.contains(&format!(">{tier}<")), "{name} is not drawn");
+        for name in ["Near", "Gateway", "Core", "Far"] {
+            let process = name.to_uppercase();
+            assert!(svg.contains(&format!(">{process}<")), "{name} is not drawn");
             assert!(
                 svg.contains(&format!(">{name}-bin<")),
                 "{name} names no binary in its own case"
             );
         }
         assert!(svg.contains(">MODEL<"));
-        // Short of the last tier, nothing stands past the cluster.
+        // Short of the last process, nothing stands past the cluster.
         let mut short = tables(there_and_back());
-        short.tiers.pop();
+        short.processes.pop();
         let svg = gateway(&short);
         assert!(!svg.contains(">MODEL<") && !svg.contains(">FAR<"));
     }

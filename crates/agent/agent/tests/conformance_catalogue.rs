@@ -1,4 +1,4 @@
-//! The A catalogue, the live checkers, and agent spec §10 agree. Checker
+//! The A catalogue, the live checkers, and agent §10 agree. Checker
 //! coverage is compared per `(checker, invariant)` pair: two checkers carry
 //! six rows, and a set of names cannot see one row drop a checker that another
 //! row still names.
@@ -51,11 +51,11 @@ fn the_checkers_cover_exactly_the_catalogued_pairs() {
     assert_eq!(declared, catalogued);
 
     // A live checker that declares no coverage is missing from `named`.
-    let core: BTreeSet<_> = default_invariants().iter().map(|i| i.name()).collect();
+    let actor: BTreeSet<_> = default_invariants().iter().map(|i| i.name()).collect();
     let live: BTreeSet<_> = agent_invariants()
         .iter()
         .map(|i| i.name())
-        .filter(|name| !core.contains(name))
+        .filter(|name| !actor.contains(name))
         .collect();
     let named: BTreeSet<_> = declared.iter().map(|(name, _)| *name).collect();
     assert_eq!(live, named);

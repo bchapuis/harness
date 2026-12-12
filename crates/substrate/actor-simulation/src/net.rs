@@ -191,57 +191,52 @@ impl SimNetwork {
         }
     }
 
-    pub fn with_faults(self, faults: FaultPolicy) -> SimNetwork {
+    pub fn faults(self, faults: FaultPolicy) -> SimNetwork {
         self.wire().faults = faults;
         self
     }
 
-    pub fn with_gossip(self, swim: SwimConfig, downing: DowningPolicy) -> SimNetwork {
-        self.with_mode(MembershipMode::Gossip(GossipMode { swim, downing }))
+    pub fn gossip(self, swim: SwimConfig, downing: DowningPolicy) -> SimNetwork {
+        self.mode(MembershipMode::Gossip(GossipMode { swim, downing }))
     }
 
-    pub fn with_registry(
+    pub fn registry(
         self,
         swim: SwimConfig,
         client: Arc<dyn RegistryClient>,
         sync_interval: Duration,
     ) -> SimNetwork {
-        self.with_mode(MembershipMode::Registry(RegistryMode {
+        self.mode(MembershipMode::Registry(RegistryMode {
             swim,
             client,
             sync_interval,
         }))
     }
 
-    pub fn with_leader(
-        self,
-        swim: SwimConfig,
-        raft: RaftConfig,
-        downing: DowningPolicy,
-    ) -> SimNetwork {
-        self.with_mode(MembershipMode::Leader(LeaderMode {
+    pub fn leader(self, swim: SwimConfig, raft: RaftConfig, downing: DowningPolicy) -> SimNetwork {
+        self.mode(MembershipMode::Leader(LeaderMode {
             swim,
             raft,
             downing,
         }))
     }
 
-    pub fn with_mode(mut self, mode: MembershipMode) -> SimNetwork {
+    pub fn mode(mut self, mode: MembershipMode) -> SimNetwork {
         self.mode = mode;
         self
     }
 
-    pub fn with_authorizer(mut self, authorizer: Arc<dyn Authorizer>) -> SimNetwork {
+    pub fn authorizer(mut self, authorizer: Arc<dyn Authorizer>) -> SimNetwork {
         self.authorizer = Some(authorizer);
         self
     }
 
-    pub fn with_events(mut self, events: Arc<dyn EventSink>) -> SimNetwork {
+    pub fn events(mut self, events: Arc<dyn EventSink>) -> SimNetwork {
         self.events = events;
         self
     }
 
-    pub fn with_mailbox_capacity(mut self, capacity: usize) -> SimNetwork {
+    pub fn mailbox_capacity(mut self, capacity: usize) -> SimNetwork {
         self.mailbox_capacity = capacity;
         self
     }

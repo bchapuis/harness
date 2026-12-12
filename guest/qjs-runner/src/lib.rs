@@ -1,5 +1,5 @@
 //! The QuickJS runner: a hermetic JavaScript interpreter exposed to the
-//! Compute tier through the guest ABI of `agent-sandbox`'s compute.rs.
+//! Compute tier through the runner ABI of `agent-sandbox`'s compute.rs.
 //!
 //! The host hands this module `{script, input}` JSON and reads back
 //! `{result, console}` (a completed script) or `{error, console}` (a thrown
@@ -8,7 +8,7 @@
 //! the only I/O is `workspace.read`/`workspace.write` over the host's
 //! capability handle. There is no network, no timers, and no Node API.
 //!
-//! Determinism (sandbox spec S2): every nondeterministic source a stock JS
+//! Determinism (sandbox S2): every nondeterministic source a stock JS
 //! engine would reach for is replaced by a function of the seed. The runner
 //! itself reads no clock and no entropy beyond `harness.seed()`.
 //!
@@ -27,12 +27,13 @@ use rquickjs::{Context, Function, Runtime, Value};
 #[link(wasm_import_module = "harness")]
 unsafe extern "C" {
     fn seed() -> i64;
-    fn ws_size(path_ptr: *const u8, path_len: i32) -> i64;
-    fn ws_read(path_ptr: *const u8, path_len: i32, dst_ptr: *mut u8, dst_cap: i32) -> i64;
-    fn ws_write(path_ptr: *const u8, path_len: i32, src_ptr: *const u8, src_len: i32) -> i64;
+    fn workspace_size(path_ptr: *const u8, path_len: i32) -> i64;
+    fn workspace_read(path_ptr: *const u8, path_len: i32, dst_ptr: *mut u8, dst_cap: i32) -> i64;
+    fn workspace_write(path_ptr: *const u8, path_len: i32, src_ptr: *const u8, src_len: i32)
+    -> i64;
 }
 
-/// Allocate a guest buffer for the host to write input into (guest ABI).
+/// Allocate a module buffer for the host to write input into (runner ABI).
 /// The instance is discarded after one `run`, so leaking is correct: there
 /// is no second call to free for.
 #[unsafe(no_mangle)]
@@ -43,11 +44,16 @@ pub extern "C" fn alloc(len: i32) -> *mut u8 {
     ptr
 }
 
-/// Run one script (guest ABI). Reads `len` bytes of `{script, input}` JSON at
+/// Run one script (runner ABI). Reads `len` bytes of `{script, input}` JSON at
 /// `ptr`, evaluates, and returns the packed `(out_ptr << 32) | out_len` of
 /// the `{result, console}` / `{error, console}` JSON output.
+///
+/// # Safety
+///
+/// `ptr` must point at `len` readable bytes: a buffer the host filled after
+/// [`alloc`] returned it.
 #[unsafe(no_mangle)]
-pub extern "C" fn run(ptr: *const u8, len: i32) -> i64 {
+pub unsafe extern "C" fn run(ptr: *const u8, len: i32) -> i64 {
     let input = unsafe { std::slice::from_raw_parts(ptr, len.max(0) as usize) };
     let bytes = run_inner(input).into_bytes();
     let out_ptr = bytes.as_ptr() as u64;
@@ -94,13 +100,13 @@ fn run_inner(input: &[u8]) -> String {
             Function::new(ctx.clone(), || (unsafe { seed() } as u64).to_string()),
         );
         let _ = globals.set(
-            "__ws_read",
-            Function::new(ctx.clone(), |path: String| ws_read_rs(&path)),
+            "__workspace_read",
+            Function::new(ctx.clone(), |path: String| read_workspace(&path)),
         );
         let _ = globals.set(
-            "__ws_write",
+            "__workspace_write",
             Function::new(ctx.clone(), |path: String, content: String| {
-                ws_write_rs(&path, &content)
+                write_workspace(&path, &content)
             }),
         );
         let _ = globals.set(
@@ -139,15 +145,15 @@ const PRELUDE: &str = include_str!("prelude.js");
 
 const READ_CAP: usize = 256 * 1024;
 
-fn ws_read_rs(path: &str) -> Option<String> {
+fn read_workspace(path: &str) -> Option<String> {
     let p = path.as_bytes();
-    let size = unsafe { ws_size(p.as_ptr(), p.len() as i32) };
+    let size = unsafe { workspace_size(p.as_ptr(), p.len() as i32) };
     if size < 0 {
         return None;
     }
     let want = (size as usize).min(READ_CAP);
     let mut buf = vec![0u8; want];
-    let got = unsafe { ws_read(p.as_ptr(), p.len() as i32, buf.as_mut_ptr(), want as i32) };
+    let got = unsafe { workspace_read(p.as_ptr(), p.len() as i32, buf.as_mut_ptr(), want as i32) };
     if got < 0 {
         return None;
     }
@@ -155,10 +161,10 @@ fn ws_read_rs(path: &str) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-fn ws_write_rs(path: &str, content: &str) -> bool {
+fn write_workspace(path: &str, content: &str) -> bool {
     let p = path.as_bytes();
     let c = content.as_bytes();
-    unsafe { ws_write(p.as_ptr(), p.len() as i32, c.as_ptr(), c.len() as i32) >= 0 }
+    unsafe { workspace_write(p.as_ptr(), p.len() as i32, c.as_ptr(), c.len() as i32) >= 0 }
 }
 
 fn console_take() -> String {
@@ -168,10 +174,10 @@ fn console_take() -> String {
 fn describe(ctx: &rquickjs::Ctx, err: rquickjs::Error) -> String {
     if matches!(err, rquickjs::Error::Exception) {
         let exc = ctx.catch();
-        if let Some(obj) = exc.as_object() {
-            if let Ok(message) = obj.get::<_, String>("message") {
-                return message;
-            }
+        if let Some(obj) = exc.as_object()
+            && let Ok(message) = obj.get::<_, String>("message")
+        {
+            return message;
         }
         if let Some(s) = exc.as_string().and_then(|s| s.to_string().ok()) {
             return s;
@@ -181,7 +187,11 @@ fn describe(ctx: &rquickjs::Ctx, err: rquickjs::Error) -> String {
 }
 
 fn result_json(result: &str, console: &str) -> String {
-    format!("{{\"result\":{},\"console\":{}}}", result, json_string(console))
+    format!(
+        "{{\"result\":{},\"console\":{}}}",
+        result,
+        json_string(console)
+    )
 }
 
 fn error_json(message: &str, console: &str) -> String {

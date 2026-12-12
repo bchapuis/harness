@@ -16,6 +16,8 @@ use crate::actor::Actor;
 use crate::actor::Handler;
 use crate::actor::Terminated;
 use crate::context::Ctx;
+use crate::environment::BoxFuture;
+use crate::environment::Clock;
 use crate::error::CallError;
 use crate::event::Event;
 use crate::event::EventSink;
@@ -23,8 +25,6 @@ use crate::id::ActorId;
 use crate::message::Manifest;
 use crate::message::Message;
 use crate::reply::ReplyHandle;
-use crate::runtime::BoxFuture;
-use crate::runtime::Clock;
 
 /// Runs one message's handler on its actor. The last argument is the
 /// envelope's reply handle.

@@ -67,16 +67,16 @@ Every durable or wire format MUST appear in this table.
 | `actor.wire` | 1 | in the association handshake | cluster §8 |
 | `actor.membership` | 1 | `ACMEMB`, per committed payload | cluster §5.4.3 |
 | `actor.raft.log` | 1 | log header's record schema | cluster §3.4 |
-| `actor.raft.term` | 1 | `\x89RFTERM\n`, ahead of the persisted term and vote | cluster §3.4 |
-| `actor.raft.snapshot` | 1 | `\x89RFSNAP\n`, ahead of the persisted snapshot | cluster §3.4 |
+| `actor.raft.term` | 1 | `ACTERM`, ahead of the persisted term and vote | cluster §3.4 |
+| `actor.raft.snapshot` | 1 | `ACSNAP`, ahead of the persisted snapshot | cluster §3.4 |
 | `entity.record` | 1 | the envelope byte's high bit | storage §11 |
-| `entity.snapshot` | 1 | `GRSNAP`, ahead of the composite | storage §11 |
-| `entity.store` | 1 | `GRSTOR`, once per store | storage §11 |
+| `entity.snapshot` | 1 | `ENSNAP`, ahead of the composite | storage §11 |
+| `entity.store` | 1 | `ENSTOR`, once per store | storage §11 |
 | `entity.store.manifest` | 1 | log header's record schema | storage §11 |
 | `entity.store.segment` | 1 | log header's record schema | storage §11 |
-| `entity.store.fence` | 1 | `GRFNCE`, per shard | storage §11 |
-| `entity.store.seal` | 1 | `GRSEAL`, per shard | storage §11 |
-| `entity.shardmap` | 1 | `GRSMAP`, per committed command | storage §11 |
+| `entity.store.fence` | 1 | `ENFNCE`, per shard | storage §11 |
+| `entity.store.seal` | 1 | `ENSEAL`, per shard | storage §11 |
+| `entity.shardmap` | 1 | `ENSMAP`, per committed command | storage §11 |
 | `wal.frame` | 1 | log header's magic and frame version | wal §4 |
 | `machine.relay` | 1 | `MCRLAY`, ahead of each end's half of the exchange | machine §3.5 |
 

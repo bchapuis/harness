@@ -18,7 +18,7 @@ use entity::EntityConfig;
 use entity::EntityCtx;
 use entity::EntityExt;
 use entity::EntityHandler;
-use entity::EntityName;
+use entity::EntityId;
 use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::MemoryEntityStore;
@@ -154,15 +154,15 @@ impl Fixture {
 
     /// The snapshot record's size in bytes, or 0 without one.
     fn snapshot_bytes(&self, name: &str) -> usize {
-        let name = EntityName::new(Transcript::ENTITY_TYPE, name);
+        let name = EntityId::new(Transcript::ENTITY_TYPE, name);
         self.store
-            .snapshot(shard(0), &name)
+            .load_snapshot(shard(0), &name)
             .unwrap()
             .map_or(0, |(_, bytes)| bytes.len())
     }
 
     fn blob_count(&self, name: &str) -> usize {
-        let name = EntityName::new(Transcript::ENTITY_TYPE, name);
+        let name = EntityId::new(Transcript::ENTITY_TYPE, name);
         self.store.blob_ids(shard(0), &name).len()
     }
 }

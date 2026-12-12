@@ -1,5 +1,5 @@
 //! Three leader-mode nodes hosting `Fanout`, for the scenarios that are shard
-//! leader moves: a crash between launch and settle, a migration, the swarm.
+//! leader moves: a crash between launch and settle, a migration, the sweep.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,8 +59,8 @@ pub fn cluster(sim: &Simulation, recorder: &Recorder, seam: &Seam) -> Cluster {
     let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
     let voters = raft_config(vec![A, NodeId::new(2), NodeId::new(3)]);
     let net = SimNetwork::new(sim)
-        .with_leader(swim_config(), voters, DowningPolicy::Conservative)
-        .with_events(sink);
+        .leader(swim_config(), voters, DowningPolicy::Conservative)
+        .events(sink);
     let nodes: Vec<_> = (1..=3).map(|n| net.join(NodeId::new(n))).collect();
     sim.run_for(Duration::from_secs(2)); // the control plane elects
     let entity_nodes: Vec<_> = nodes.iter().map(|n| n.entity_node()).collect();
@@ -106,7 +106,7 @@ impl Cluster {
         self.hosts[i] = host(&self.entity_nodes[i], seam, config());
     }
 
-    /// Ask through the anchor, retrying while a restarted node's gateway comes
+    /// Ask through the anchor, retrying while a restarted node's activator comes
     /// up and a stale redirect names a dead leader. Each attempt takes the same
     /// four seconds whatever the answer: the scenarios' crash points are tuned
     /// against that.

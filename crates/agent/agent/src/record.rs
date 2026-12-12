@@ -1,4 +1,4 @@
-//! What an agent journals, and the fold of it (agent spec §2, §4.1, §9.2).
+//! What an agent journals, and the fold of it (agent §2, §4.1, §9.2).
 //!
 //! Every `Serialize` type here is durable, in a journal or in a snapshot, so
 //! its fields and their order are a format. So are the two digests and the
@@ -146,7 +146,7 @@ impl Turn {
         }
     }
 
-    pub fn with_budget(mut self, budget: Budget) -> Turn {
+    pub fn budget(mut self, budget: Budget) -> Turn {
         self.budget = Some(budget);
         self
     }

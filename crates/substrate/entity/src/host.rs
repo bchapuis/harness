@@ -22,12 +22,13 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::EntityBlobs;
+use crate::activator::Activator;
+use crate::blob::EntityBlobs;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::entity::EntityHandler;
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::entity::EntityRegistry;
 use crate::error::EntityError;
 use crate::event::EntityEvent;
@@ -39,7 +40,6 @@ use crate::facet_seam::FacetSeams;
 use crate::facet_seam::StatePayload;
 use crate::facet_seam::split_record;
 use crate::facet_seam::tag_record;
-use crate::gateway::Gateway;
 use crate::metrics::CommitOutcome;
 use std::sync::Arc;
 
@@ -53,7 +53,7 @@ use crate::subscription::RecordBatch;
 use crate::subscription::SUB_BUFFER;
 use crate::subscription::Subscribe;
 use crate::subscription::Subscribed;
-use crate::system::Tier;
+use crate::system::Durability;
 
 const REPLAY_BATCH: usize = 256;
 
@@ -114,7 +114,7 @@ enum IndexSync {
 /// What a [`CommittedCell`] holds before head recovery; no `Seq` reaches it.
 pub(crate) const HEAD_UNPUBLISHED: u64 = u64::MAX;
 
-/// The committed head a host publishes for its gateway's event read (§7.1), so
+/// The committed head a host publishes for its activator's event read (§7.1), so
 /// the read never queues behind the input gate. It holds only heads the journal
 /// returned, so even a stopping host's value is safe to serve at or below.
 pub(crate) type CommittedCell = std::sync::Arc<std::sync::atomic::AtomicU64>;
@@ -123,8 +123,8 @@ pub(crate) type CommittedCell = std::sync::Arc<std::sync::atomic::AtomicU64>;
 /// [`EntityCtx`].
 pub(crate) struct Activation<G: Entity> {
     pub(crate) entity_type: &'static str,
-    pub(crate) name: EntityName,
-    pub(crate) gateway: ActorRef<Gateway<G>>,
+    pub(crate) name: EntityId,
+    pub(crate) activator: ActorRef<Activator<G>>,
     pub(crate) journal: Arc<dyn DynEntityJournal>,
     pub(crate) facets: Arc<FacetCell<G::Facets>>,
     /// Watches a decision requested, installed after it.
@@ -141,7 +141,7 @@ pub struct Host<G: Entity> {
     committed: CommittedCell,
     last_snapshot: Seq,
     activation: Arc<Activation<G>>,
-    /// The shard the gateway resolved at activation; it keys the alarm index.
+    /// The shard the activator resolved at activation; it keys the alarm index.
     shard: u32,
     config: EntityConfig,
     metrics: Arc<dyn crate::metrics::EntityMetrics>,
@@ -218,7 +218,7 @@ impl<G: Entity> Host<G> {
     async fn rehydrate(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), BoxError> {
         let rehydrate_started = ctx.system().now();
         let codec = ctx.system().codec();
-        // The barrier: on the quorum tier this recovers the head from a quorum, so
+        // The barrier: on the quorum level this recovers the head from a quorum, so
         // a new leader never rebuilds from a stale one (storage §5, **E14**).
         let head = self.activation.journal.head(&self.activation.name).await?;
 
@@ -242,8 +242,8 @@ impl<G: Entity> Host<G> {
                 self.last_snapshot = s_seq;
                 (s_seq, true)
             }
-            // A snapshot past the head is refused (**E4**). No tier produces one;
-            // `entities.rs` pins the rule with a store double.
+            // A snapshot past the head is refused (**E4**). No level produces one;
+            // `entity.rs` pins the rule with a store double.
             _ => {
                 self.state = G::State::default();
                 let forms = G::Facets::restore(&[], &self.facet_env(ctx)).await?;
@@ -486,7 +486,7 @@ impl<G: Entity> Host<G> {
     /// §8). A snapshot is an optimization, so a failure is dropped.
     ///
     /// Facet 0's chunks are rooted before the snapshot naming them is written, so
-    /// no order leaves a live manifest over bytes a sweep may take (**F3**).
+    /// no order leaves a live manifest over bytes a collection may take (**F3**).
     async fn maybe_snapshot(&mut self, ctx: &Ctx<Host<G>>) {
         if self.config.snapshot_every == 0
             || self.head.value().saturating_sub(self.last_snapshot.value())
@@ -534,7 +534,7 @@ impl<G: Entity> Host<G> {
     }
 
     /// Hibernate on idle (§8). The snapshot takes the write path's threshold:
-    /// on the quorum tier a snapshot goes to every replica, and an unconditional
+    /// on the quorum level a snapshot goes to every replica, and an unconditional
     /// one would cost every idle entity a round of puts.
     async fn hibernate(&mut self, ctx: &Ctx<Host<G>>) {
         let ectx = self.entity_ctx(ctx);

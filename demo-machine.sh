@@ -3,14 +3,14 @@
 # reach over SSH, whose home directory you cannot lose (docs/machine-spec.md).
 #
 # Boots three nodes on this host, each with its own journal, and one gateway,
-# the machine's SSH front door; then provisions a machine. The best mechanism
-# the host can run holds the machine, or set MACHINE_KIND:
+# the machine's SSH gateway; then provisions a machine. The best mechanism
+# the host can run holds the machine, or set MACHINE_MECHANISM:
 #
-#   firecracker  Linux with /dev/kvm: a microVM per machine.
-#   docker       anywhere docker runs: the machine's own rootfs in a privileged
+#   microvm      Linux with /dev/kvm: a Firecracker microVM per machine.
+#   container    anywhere docker runs: the machine's own rootfs in a privileged
 #                container. A real shell and a home that persists, but a
 #                shared kernel and no init.
-#   fake         no guest, so no shell; every durable property is still real.
+#   none         no guest, so no shell; every durable property is still real.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -18,11 +18,11 @@ DATA=${MACHINE_DATA:-./machine-data}
 SECRET=${MACHINE_SECRET:-machine-standalone}
 MACHINE=${MACHINE_NAME:-dev-box}
 PORT_BASE=${MACHINE_PORT_BASE:-7601}
-DOOR=${MACHINE_DOOR:-2222}
+SSH_PORT=${MACHINE_SSH_PORT:-2222}
 ADMIN_BASE=${MACHINE_ADMIN_BASE:-7701}
 RELAY_BASE=${MACHINE_RELAY_BASE:-7651}
 # The gateway's node id, outside the voters' 1..=3.
-GATEWAY_ID=100
+GATEWAY_ID=${MACHINE_GATEWAY_ID:-100}
 ASSETS=${MACHINE_ASSETS:-guest/machine-rootfs/out}
 # All three admin sockets, so a command still works after a node is killed.
 ADMIN=(--admin "127.0.0.1:$ADMIN_BASE" --admin "127.0.0.1:$((ADMIN_BASE + 1))" \
@@ -40,10 +40,10 @@ ROOTFS="$ASSETS/machine.ext4"
 KERNEL="$ASSETS/vmlinux"
 FC_BIN="$ASSETS/firecracker"
 BASE_IMAGE="$ROOTFS"
-RUNNER=${MACHINE_RUNNER_IMAGE:-harness-machine-runner:1}
-WANT=${MACHINE_KIND:-auto}
-KIND=fake
-KIND_ARGS=()
+RUNNER=${MACHINE_RUNNER_IMAGE:-machine-runner:1}
+WANT=${MACHINE_MECHANISM:-auto}
+MECHANISM=none
+MECHANISM_ARGS=()
 
 docker_ok() { docker version >/dev/null 2>&1; }
 fc_ready()  { [ "$kvm" = yes ] && [ -f "$FC_BIN" ] && [ -f "$KERNEL" ] && [ -f "$ROOTFS" ]; }
@@ -54,25 +54,25 @@ assets_missing() {
   [ "$kvm" = yes ] && { [ ! -f "$FC_BIN" ] || [ ! -f "$KERNEL" ]; }
 }
 
-use_firecracker() {
-  KIND=firecracker
-  KIND_ARGS=(--fc-binary "$FC_BIN" --fc-kernel "$KERNEL")
+use_microvm() {
+  MECHANISM=microvm
+  MECHANISM_ARGS=(--firecracker "$FC_BIN" --kernel "$KERNEL")
 }
 
-use_docker() {
+use_container() {
   if ! docker image inspect "$RUNNER" >/dev/null 2>&1; then
     echo "▸ building the runner image ($RUNNER)"
-    MACHINE_RUNNER_IMAGE="$RUNNER" guest/machine-docker/build.sh
+    MACHINE_RUNNER_IMAGE="$RUNNER" guest/machine-runner/build.sh
   fi
-  KIND=docker
-  KIND_ARGS=(--docker-image "$RUNNER")
+  MECHANISM=container
+  MECHANISM_ARGS=(--runner-image "$RUNNER")
 }
 
 kvm=no
 if [ "$(uname -s)" != "Linux" ]; then
-  [ "$WANT" = docker ] || echo "  Not Linux, so there is no KVM and no microVM to boot."
+  [ "$WANT" = container ] || echo "  Not Linux, so there is no KVM and no microVM to boot."
 elif [ ! -e /dev/kvm ]; then
-  [ "$WANT" = docker ] || echo "  Linux, but no /dev/kvm (a VM without nested virtualization, perhaps)."
+  [ "$WANT" = container ] || echo "  Linux, but no /dev/kvm (a VM without nested virtualization, perhaps)."
 elif [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
   # Said aloud, because it is fixable.
   echo "  /dev/kvm exists but this user cannot open it. Firecracker needs read+write:" >&2
@@ -81,14 +81,14 @@ else
   kvm=yes
 fi
 
-if [ "$WANT" != fake ] && assets_missing; then
+if [ "$WANT" != none ] && assets_missing; then
   echo "  Guest assets missing or incomplete ($ASSETS)."
   if [ "${MACHINE_BUILD_ASSETS:-1}" = "1" ] && docker_ok; then
     # Smaller than the build's 1 GiB default: provisioning imports and
     # replicates the whole image, so its size is the cost of `create`.
     echo "▸ building guest assets (docker; a few minutes the first time)"
     if [ "$kvm" = yes ]; then vmm=1; else vmm=0; fi
-    MACHINE_MB=${MACHINE_MB:-512} VMM_ASSETS=$vmm guest/machine-rootfs/build.sh
+    MACHINE_IMAGE_MIB=${MACHINE_IMAGE_MIB:-512} VMM_ASSETS=$vmm guest/machine-rootfs/build.sh
   else
     echo "  Run guest/machine-rootfs/build.sh to get a real guest (needs docker)."
   fi
@@ -97,29 +97,29 @@ fi
 case "$WANT" in
   auto)
     if fc_ready; then
-      use_firecracker
+      use_microvm
     elif docker_ready; then
-      echo "  No microVM here, but docker can hold the machine's own rootfs: using --machine docker."
-      use_docker
+      echo "  No microVM here, but docker can hold the machine's own rootfs: using --mechanism container."
+      use_container
     else
-      echo "  No usable mechanism: falling back to --machine fake."
+      echo "  No usable mechanism: falling back to --mechanism none."
       echo "  Everything durable still runs; the SSH shell does not."
     fi
     ;;
-  firecracker)
-    fc_ready || { echo "MACHINE_KIND=firecracker, but this host has no usable /dev/kvm or is missing $FC_BIN/$KERNEL/$ROOTFS." >&2; exit 1; }
-    use_firecracker
+  microvm)
+    fc_ready || { echo "MACHINE_MECHANISM=microvm, but this host has no usable /dev/kvm or is missing $FC_BIN/$KERNEL/$ROOTFS." >&2; exit 1; }
+    use_microvm
     ;;
-  docker)
-    docker_ready || { echo "MACHINE_KIND=docker, but docker is not running or $ROOTFS is missing." >&2; exit 1; }
-    use_docker
+  container)
+    docker_ready || { echo "MACHINE_MECHANISM=container, but docker is not running or $ROOTFS is missing." >&2; exit 1; }
+    use_container
     ;;
-  fake) ;;
-  *) echo "MACHINE_KIND=$WANT: expected firecracker, docker, or fake." >&2; exit 1 ;;
+  none) ;;
+  *) echo "MACHINE_MECHANISM=$WANT: expected microvm, container, or none." >&2; exit 1 ;;
 esac
 
 mkdir -p "$DATA"
-if [ "$KIND" = "fake" ]; then
+if [ "$MECHANISM" = "none" ]; then
   # With no guest, any file will do as a base image. `bs=1048576` because BSD
   # and GNU dd disagree on the `1m` suffix.
   BASE_IMAGE="$DATA/base.img"
@@ -139,7 +139,7 @@ fi
 for p in $((PORT_BASE)) $((PORT_BASE + 1)) $((PORT_BASE + 2)) \
          $((ADMIN_BASE)) $((ADMIN_BASE + 1)) $((ADMIN_BASE + 2)) \
          $((RELAY_BASE)) $((RELAY_BASE + 1)) $((RELAY_BASE + 2)) \
-         $((PORT_BASE + GATEWAY_ID - 1)) "$DOOR"; do
+         $((PORT_BASE + GATEWAY_ID - 1)) "$SSH_PORT"; do
   if (echo > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
     echo "Port $p is busy. An old demo still running?  pkill -f 'machine-(node|gateway)'" >&2
     exit 1
@@ -157,7 +157,7 @@ trap cleanup EXIT INT TERM
 echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
   "$BIN" node --id "$i" --nodes 3 --data "$DATA/node$i" --secret "$SECRET" \
-    --port-base "$PORT_BASE" --machine "$KIND" ${KIND_ARGS[@]+"${KIND_ARGS[@]}"} \
+    --port-base "$PORT_BASE" --mechanism "$MECHANISM" ${MECHANISM_ARGS[@]+"${MECHANISM_ARGS[@]}"} \
     --client "$GATEWAY_ID=127.0.0.1" --relay-base "$RELAY_BASE" \
     --admin "127.0.0.1:$((ADMIN_BASE + i - 1))" \
     > "$DATA/node$i.log" 2>&1 &
@@ -166,18 +166,18 @@ done
 
 # A node prints its relay's line once it hosts machines.
 for i in 1 2 3; do
-  until grep -q 'relay for front doors' "$DATA/node$i.log" 2>/dev/null; do sleep 0.3; done
+  until grep -q 'relay for gateways' "$DATA/node$i.log" 2>/dev/null; do sleep 0.3; done
 done
 
-# --- The front door -----------------------------------------------------------
+# --- The gateway -----------------------------------------------------------
 # One gateway, and it could be several: it holds no key and no machine, and
 # serves the machine whichever node leads it.
 echo "▸ starting the gateway (log in $DATA/gateway.log)"
-"$GATEWAY" --door "$DOOR=$MACHINE" --node-id "$GATEWAY_ID" --nodes 3 --secret "$SECRET" \
+"$GATEWAY" --ssh "$SSH_PORT=$MACHINE" --id "$GATEWAY_ID" --nodes 3 --secret "$SECRET" \
   --port-base "$PORT_BASE" --relay-base "$RELAY_BASE" > "$DATA/gateway.log" 2>&1 &
 GATEWAY_PID=$!
 PIDS+=($GATEWAY_PID)
-until grep -q 'ssh front door' "$DATA/gateway.log" 2>/dev/null; do
+until grep -q 'ssh gateway' "$DATA/gateway.log" 2>/dev/null; do
   kill -0 "$GATEWAY_PID" 2>/dev/null || { cat "$DATA/gateway.log" >&2; exit 1; }
   sleep 0.3
 done
@@ -195,8 +195,8 @@ SSH_OPTS="-i $KEY -o UserKnownHostsFile=$DATA/known_hosts -o StrictHostKeyChecki
 cat <<EOF
 
   cluster up. Node 1: pid ${PIDS[0]}, node 2: pid ${PIDS[1]}, node 3: pid ${PIDS[2]}
-  gateway: pid $GATEWAY_PID, ssh on port $DOOR
-  machine \`$MACHINE\` provisioned, --machine $KIND
+  gateway: pid $GATEWAY_PID, ssh on port $SSH_PORT
+  machine \`$MACHINE\` provisioned, --mechanism $MECHANISM
 
   Inspect it:
 
@@ -204,14 +204,14 @@ cat <<EOF
 
 EOF
 
-if [ "$KIND" = "fake" ]; then
+if [ "$MECHANISM" = "none" ]; then
 cat <<EOF
-  --machine fake has no guest, so no shell. Hold a session open instead: SSH
+  --mechanism none has no guest, so no shell. Hold a session open instead: SSH
   authenticates against the machine's journaled key, pins its host key, and
   journals the attachment with your username as the principal (M4). \`-N\`
   opens no channel, so nothing has to reach a guest:
 
-    ssh $SSH_OPTS -N -p $DOOR alice@127.0.0.1 &
+    ssh $SSH_OPTS -N -p $SSH_PORT alice@127.0.0.1 &
 
   Then run status: \`attachments\` shows who is on, and \`captures\` climbs
   once per checkpoint interval, each a point a crash would rewind to (M3).
@@ -226,7 +226,7 @@ cat <<EOF
   For a shell, start docker (or use Linux with /dev/kvm) and rerun this script.
 EOF
 else
-if [ "$KIND" = "firecracker" ]; then
+if [ "$MECHANISM" = "microvm" ]; then
   CAVEAT=""
   DEBUG="cat \${TMPDIR:-/tmp}/harness-machine-*/console.log"
 else
@@ -241,7 +241,7 @@ cat <<EOF
   expect a few seconds. Your username is journaled as the principal, and the host key
   you pin is the machine's own (machine-gateway §4):
 
-    ssh $SSH_OPTS -p $DOOR alice@127.0.0.1
+    ssh $SSH_OPTS -p $SSH_PORT alice@127.0.0.1
 
   The shell starts in your home directory. Write something there, disconnect,
   and reconnect: it is still there. What you write anywhere else lasts only
@@ -252,9 +252,9 @@ $CAVEAT
   Failure drill:
 
     kill ${PIDS[0]}        if that node held your session, the session ends
-    ssh $SSH_OPTS -p $DOOR alice@127.0.0.1
+    ssh $SSH_OPTS -p $SSH_PORT alice@127.0.0.1
 
-  The survivors move the machine, and the next attach, through the same door,
+  The survivors move the machine, and the next attach, through the same gateway,
   boots it on another node with your home as last captured: your files, rewound at most 30s
   (--checkpoint-secs), behind the same host key. Nothing forks.
 

@@ -13,7 +13,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   # Every sweep at its declared width (actor-simulation's seeds.rs).
-  SWARM_SEEDS: full
+  SWEEP_SEEDS: full
 
 jobs:
   test:
@@ -40,7 +40,7 @@ jobs:
       - name: Install nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Test (conformance suite + swarm regression corpus)
+      - name: Test (conformance suite + sweep regression corpus)
         run: cargo nextest run --locked --workspace --profile ci
 
       # Nextest does not run doc-tests; keep them under cargo test.
@@ -83,15 +83,15 @@ jobs:
   # The suites that boot real guests (sandbox §5.4, machine-host §3.1). The microVM
   # mechanism needs /dev/kvm, which the udev rule below opens to the runner, and
   # the container mechanism needs the runner image. The image's build script
-  # also runs the guest agent's own tests. E2E_REQUIRE makes a missing
+  # also runs the guest's own tests. E2E_REQUIRE makes a missing
   # prerequisite a failure here, where the tests would otherwise skip.
-  firecracker:
-    name: firecracker microVM conformance
+  microvm:
+    name: microVM conformance
     runs-on: ubuntu-latest
     env:
       E2E_REQUIRE: 1
       # A small machine image keeps the asset cache light.
-      MACHINE_MB: 512
+      MACHINE_IMAGE_MIB: 512
     steps:
       - uses: actions/checkout@v4
 
@@ -113,7 +113,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: guest/machine-rootfs/out
-          key: machine-assets-${{ runner.os }}-${{ env.MACHINE_MB }}-${{ hashFiles('guest/machine-rootfs/build.sh', 'guest/machine-agent/src/**', 'guest/machine-agent/Cargo.*', 'crates/machine/machine-proto/**') }}
+          key: machine-assets-${{ runner.os }}-${{ env.MACHINE_IMAGE_MIB }}-${{ hashFiles('guest/machine-rootfs/build.sh', 'guest/machine-guest/src/**', 'guest/machine-guest/Cargo.*', 'crates/machine/machine-proto/**') }}
 
       - name: Build the machine assets (agent, rootfs, kernel, VMM)
         if: steps.machine-assets.outputs.cache-hit != 'true'
@@ -122,7 +122,7 @@ jobs:
       # Not cached: it is alpine and two packages. It chroots into the
       # machine.ext4 built above, so it follows that step.
       - name: Build the container mechanism's runner image
-        run: guest/machine-docker/build.sh
+        run: guest/machine-runner/build.sh
 
       - name: Clippy (features native and host)
         run: |
@@ -132,6 +132,6 @@ jobs:
       - name: Test the sandbox tier (protocol suite + KVM-gated conformance)
         run: cargo test -p agent-sandbox --features native
 
-      - name: Test the machine binding (ws sync suite + microVM and container e2e)
+      - name: Test the machine binding (workspace sync suite + microVM and container e2e)
         if: ${{ !cancelled() }}
         run: cargo test -p machine --features host --lib --test hosted_e2e

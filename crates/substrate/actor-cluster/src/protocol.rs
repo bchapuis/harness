@@ -17,7 +17,7 @@ use crate::raft::RaftMessage;
 
 /// The wire version this build speaks (cluster §4). Frames are encoded by
 /// position, so any change to [`Frame`] is a new version.
-pub const WIRE: compat::Format = compat::Format::new("actor.wire", 1);
+pub const WIRE: compatibility::Format = compatibility::Format::new("actor.wire", 1);
 
 /// A transport failure, which callers see as `CallError::Unreachable`.
 #[derive(Clone, Debug)]

@@ -8,11 +8,11 @@ use std::sync::atomic::Ordering;
 use crate::actor::Actor;
 use crate::actor::Handler;
 use crate::actor::Terminated;
+use crate::actor_ref::ActorRef;
 use crate::host::WatchDelivery;
 use crate::host::always;
 use crate::host::once;
 use crate::id::ActorId;
-use crate::refs::ActorRef;
 use crate::system::ActorSystem;
 
 pub struct Ctx<A: Actor> {

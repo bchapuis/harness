@@ -80,7 +80,7 @@ A step is the step under it and what it adds, and its why is what the steps unde
 | Entity | A durable actor with a name, whose state is folded from its journal | the journal | So state outlives the node that holds it, under one name |
 | Workflow | An entity that drives itself | the effect | So work left unfinished resumes from what was committed |
 | Agent | A workflow whose effects are model calls and tool calls | the transcript, the model, the sandbox | So a loop of model and tool calls survives its node |
-| Gateway | The public edge, which an HTTP caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
+| Gateway | The public entry, which an HTTP caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
 
 Figure 1 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
 
@@ -178,7 +178,7 @@ A tick launches four kinds of effect. Two concern a child: an agent can hand par
 
 `Fail` is the one effect that reaches nothing: it answers a call the agent refused. Figure 7 draws the loop from the two tables. It draws the sandbox apart from the node, though part of it runs in the node's process (§4.2), and a child agent apart, though a child is an agent like this one.
 
-![Figure 7, the Agent loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox. The journal sends a tick back to the mailbox and launches four effects inside the frame, which reach the model, the sandbox, and a child agent outside it. An effect's outcome comes back to the mailbox as a message.](figures/agent-loop.svg)
+![Figure 7, the run loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox. The journal sends a tick back to the mailbox and launches four effects inside the frame, which reach the model, the sandbox, and a child agent outside it. An effect's outcome comes back to the mailbox as a message.](figures/agent-run-loop.svg)
 
 After the crash of §1.4 the new activation ticks and finds what rows 1 to 6 owe: the edit. Each tool declares what happens then: the agent runs it again, or reports it as interrupted and lets the model decide ([agent](agent-spec.md) §5.3). A model call cut short is made again, since no record answers it. An agent resumes when a message next reaches it, such as its caller asking again ([agent](agent-spec.md) §4.4).
 
@@ -238,12 +238,12 @@ A set that loses a replica keeps its majority and carries on. A set that loses t
 
 ### 3.3 A prompt's way
 
-A prompt reaches its agent through a gateway (§2.7). Each kind of process is a **tier**. There are three, with the model's provider past them. A client keeps only a **cursor**, a place in an agent's journal: the last record it has seen.
+A prompt reaches its agent through a gateway (§2.7). Each kind of process runs apart. There are three, with the model's provider past them. A caller keeps only a **cursor**, a place in an agent's journal: the last record it has seen.
 
-| Tier | Runs | How many | Keeps |
+| Process | Runs | How many | Keeps |
 |---|---|---|---|
-| Client | `agent-tui`, `curl` | any number | a cursor |
-| Edge | `agent-gateway` | one or more | nothing |
+| Caller | `agent-tui`, `curl` | any number | a cursor |
+| Gateway | `agent-gateway` | one or more | nothing |
 | Cluster | `agent-node` | three or more | its replicas, in a store on its own disk |
 | Provider | an HTTPS API | one, outside | nothing of an agent |
 
@@ -260,9 +260,7 @@ SSE, server-sent events, is a stream over HTTP. The caller reads the journal its
 
 A node also runs the tools of each agent it leads, in a sandbox on that node: an agent's journal is on three nodes, and its tools run on one. Figure 10 draws the hops over the replica set of Figure 8, each tier over what runs in it.
 
-![Figure 10, a request's way through a gateway: a caller, a gateway, the three nodes of Figure 8, and the model in a line, under the names of the client, edge, cluster, and provider tiers with what runs in each and how many. An HTTP request goes from the caller to the gateway, and a command from the gateway to the mailbox of the leader. Committed records come back from the leader's journal to the gateway, and events over SSE from the gateway to the caller. The leader's journal reaches the two replicas, and the leader reaches the model. Under the drawing, a row for each of the four hops says what it carries, the two ends it joins, and what follows from it.](figures/gateway.svg)
-
-Two specs use other words. The agent gateway's spec calls the gateway the edge and an HTTP caller a front end. The entity spec's gateway is another thing: the actor, one for each node and entity type, that routes a reference's call to the entity's host.
+![Figure 10, a request's way through a gateway: a caller, a gateway, the three nodes of Figure 8, and the model in a line, under the names of the caller, gateway, cluster, and provider processes with what runs in each and how many. An HTTP request goes from the caller to the gateway, and a command from the gateway to the mailbox of the leader. Committed records come back from the leader's journal to the gateway, and events over SSE from the gateway to the caller. The leader's journal reaches the two replicas, and the leader reaches the model. Under the drawing, a row for each of the four hops says what it carries, the two ends it joins, and what follows from it.](figures/agent-gateway.svg)
 
 ### 3.4 How a cluster agrees on a leader
 
@@ -305,13 +303,13 @@ The sandbox offers these as the rungs of the **execution ladder**. A call climbs
 | Rung | A call runs | Starts | Adds | Why |
 |---|---|---|---|---|
 | `Workspace` | In the entity's workspace, through typed file tools | nothing | the workspace | So reading and writing a file starts nothing |
-| `Compute` | As JavaScript on QuickJS, in a wasm guest over the workspace | a wasm guest, in the node's process | the wasm guest | So a script runs with no machine |
+| `Compute` | As JavaScript on QuickJS, in a wasm module over the workspace | a wasm module, in the node's process | the wasm module | So a script runs with no machine |
 | `Network` | Not offered yet | | | |
 | `Native` | As a command in a machine that mounts the workspace as its home | a machine, when a call first needs it | the mount, the machine | So only a call that needs a machine starts one |
 
-A wasm guest is a sealed compartment in the node's own process that runs a script over the workspace. Figure 12 draws the ladder from this table, the lowest rung at the foot. In the example the edit of row 6 stops at the first rung, and the tests of row 4 climb to the last.
+A wasm module is a sealed compartment in the node's own process that runs a script over the workspace. Figure 12 draws the ladder from this table, the lowest rung at the foot. In the example the edit of row 6 stops at the first rung, and the tests of row 4 climb to the last.
 
-![Figure 12, the Agent execution ladder: four rows from the workspace rung at the foot to the native rung, each with the sentence that says how a call runs there, what the rung starts, and why the rung is there. At the foot a call reaches the workspace itself; at the compute rung it reaches a wasm guest, which reaches the workspace; the network rung adds nothing yet; at the native rung it reaches a machine that the mount joins to the workspace.](figures/agent-execution-ladder.svg)
+![Figure 12, the Agent execution ladder: four rows from the workspace rung at the foot to the native rung, each with the sentence that says how a call runs there, what the rung starts, and why the rung is there. At the foot a call reaches the workspace itself; at the compute rung it reaches a wasm module, which reaches the workspace; the network rung adds nothing yet; at the native rung it reaches a machine that the mount joins to the workspace.](figures/agent-execution-ladder.svg)
 
 An entity has one writer at a time, so a mount lasts no longer than the activation that made it: when the activation ends, its machine stops ([machine-host](machine-host-spec.md) §3.3). After the crash of §1.4 the new activation opens a fresh sandbox over the rebuilt workspace. The files are back, and what was running is not ([agent](agent-spec.md) §5.3).
 
@@ -335,6 +333,6 @@ This section is for an operator. Three or more `agent-node` nodes form the clust
 
 One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses agent entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
-The nodes and the gateways speak over the actor transport, TCP with optional mutual TLS. Figure 10 draws these tiers and a request's way across them (§3.3).
+The nodes and the gateways speak over the actor transport, TCP with optional mutual TLS. Figure 10 draws these processes and a request's way across them (§3.3).
 
 An operator has three guides: [standalone-deployment](standalone-deployment.md) for the agent cluster on one host, [k8s](../k8s/README.md) for a Kubernetes StatefulSet, and [systemd](../deploy/systemd/README.md) for bare metal.

@@ -74,7 +74,7 @@ pub(crate) fn name_hash(entity_type: &str, key: &str) -> u64 {
 
 /// Whether `entity` hashes at or above `from`: the moving side of a split or
 /// merge, and the sealed side of a shard (storage §7).
-pub(crate) fn name_at_or_above(entity: &crate::entity::EntityName, from: u64) -> bool {
+pub(crate) fn name_at_or_above(entity: &crate::entity::EntityId, from: u64) -> bool {
     name_hash(entity.entity_type(), entity.key()) >= from
 }
 
@@ -184,16 +184,16 @@ pub(crate) fn select_replicas(
 }
 
 /// An [`ActorSystem`] that can host entities (spec §3.3). Its implementations
-/// are the two tiers, both in this crate: `LocalSystem`, where one node leads
+/// are the two durability levels, both in this crate: `LocalSystem`, where one node leads
 /// every shard, and `ClusterSystem`, where a quorum replicates each.
-pub trait EntitySystem: Tier {}
+pub trait EntitySystem: Durability {}
 
-impl<S: Tier> EntitySystem for S {}
+impl<S: Durability> EntitySystem for S {}
 
-/// What a tier supplies the entity runtime (spec §3.3). Apart from
+/// What a durability level supplies the entity runtime (spec §3.3). Apart from
 /// [`EntitySystem`], and private to this crate, so the trait every entity and
 /// caller names carries none of the runtime's wiring.
-pub trait Tier: ActorSystem {
+pub trait Durability: ActorSystem {
     /// Emit an entity event onto the system's event stream (§9).
     fn emit_entity_event(&self, event: EntityEvent) {
         self.emit(Event::app(event));
@@ -222,8 +222,8 @@ pub trait Tier: ActorSystem {
     }
 }
 
-/// The `Local` tier: one node replicates and leads every shard.
-impl<C: Clock, E: Entropy, S: Spawner> Tier for LocalSystem<C, E, S> {
+/// The `Local` level: one node replicates and leads every shard.
+impl<C: Clock, E: Entropy, S: Spawner> Durability for LocalSystem<C, E, S> {
     fn shard_map(
         &self,
         _entity_type: &'static str,
@@ -246,8 +246,8 @@ impl<C: Clock, E: Entropy, S: Spawner> Tier for LocalSystem<C, E, S> {
     }
 }
 
-/// The `Quorum` tier: a Raft group per shard, allocated by a Raft shard map.
-impl<C, E, S, T> Tier for ClusterSystem<C, E, S, T>
+/// The `Quorum` level: a consensus group per shard, allocated by a Raft shard map.
+impl<C, E, S, T> Durability for ClusterSystem<C, E, S, T>
 where
     C: Clock,
     E: Entropy,
@@ -320,7 +320,7 @@ mod tests {
     fn sequential_keys_spread_across_the_range_partition() {
         // The partition is by key range (the hash's HIGH bits pick the shard),
         // and raw FNV-1a barely avalanches a short key's final bytes into the
-        // high bits. Pinned with the least favourable input: short keys
+        // high bits. Pinned with the least favorable input: short keys
         // differing only in a trailing counter.
         let shards = 8usize;
         let mut per_shard = vec![0usize; shards];
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn select_replicas_is_deterministic_so_every_node_agrees() {
         // The split is a pure function of (members, group): every node computes the
-        // identical voter/learner sets, so they form one consistent Raft group.
+        // identical voter/learner sets, so they form one consistent consensus group.
         let members = nodes(&[10, 20, 30, 40, 50]);
         let a = select_replicas(&members, GroupId::application(42), 3, None);
         let b = select_replicas(&members, GroupId::application(42), 3, None);

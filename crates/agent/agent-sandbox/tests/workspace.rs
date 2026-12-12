@@ -226,15 +226,15 @@ fn a_provider_declares_the_tools_it_can_execute() {
 
     #[cfg(feature = "quickjs")]
     {
-        let scripted = TieredSandboxes::new().with_quickjs();
+        let scripted = TieredSandboxes::new().quickjs();
         assert_eq!(names(&scripted), [&files[..], &["run_js"]].concat());
         assert!(!scripted.has_shell());
     }
     #[cfg(feature = "native")]
     {
-        let config = agent_sandbox::FirecrackerConfig::new("firecracker", "vmlinux");
-        let container = TieredSandboxes::new().with_container_cli("docker");
-        let vm = TieredSandboxes::new().with_firecracker(config);
+        let config = agent_sandbox::MicroVmConfig::new("firecracker", "vmlinux");
+        let container = TieredSandboxes::new().container_cli("docker");
+        let vm = TieredSandboxes::new().microvm(config);
         assert_eq!(names(&container), [&files[..], &["shell"]].concat());
         assert_eq!(names(&vm), names(&container));
         assert!(container.has_shell() && vm.has_shell());

@@ -18,11 +18,11 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::actor::Actor;
+use crate::actor_ref::ActorRef;
 use crate::host::WatchDelivery;
 use crate::id::ActorId;
 use crate::id::NodeId;
 use crate::id::Path;
-use crate::refs::ActorRef;
 use crate::system::ActorSystem;
 
 /// A registry key, typed by the actors registered under it.

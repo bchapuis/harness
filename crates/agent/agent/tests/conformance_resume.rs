@@ -1,6 +1,6 @@
-//! An agent across hibernation and compaction (agent spec §4.4, §3.4; A1):
+//! An agent across hibernation and compaction (agent §4.4, §3.4; A1):
 //! what the next message resumes, and what a read serves meanwhile. A crash in
-//! the middle of a step needs a cluster, and is in `cluster.rs`.
+//! the middle of a step needs a cluster, and is in `agent_cluster.rs`.
 
 mod support;
 
@@ -14,9 +14,9 @@ use agent::AgentId;
 use agent::EntityConfig;
 use agent::Followed;
 use agent::KindId;
+use agent::RECORDS_PAGE;
 use agent::RecordBody;
 use agent::Seq;
-use agent::TAIL_PAGE;
 use agent::TurnId;
 use entity::EntityEvent;
 
@@ -116,12 +116,12 @@ fn a_read_below_the_compaction_base_reports_the_truncation() {
             agent.prompt(turn(id, "go")).await.unwrap().unwrap();
         }
 
-        let page = agent.tail(Seq::ZERO, TAIL_PAGE).await.unwrap();
+        let page = agent.records(Seq::ZERO, RECORDS_PAGE).await.unwrap();
         assert!(page.base > Seq::ZERO, "compaction ran");
         assert!(!page.events.is_empty(), "a suffix survives it");
         assert!(page.events.iter().all(|(seq, _)| *seq > page.base));
 
-        let from_base = agent.tail(page.base, TAIL_PAGE).await.unwrap();
+        let from_base = agent.records(page.base, RECORDS_PAGE).await.unwrap();
         assert!(from_base.base <= page.base, "complete from its cursor");
         assert_eq!(from_base.events, page.events);
 

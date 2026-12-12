@@ -1,7 +1,7 @@
-# agent-node (the node) and agent-gateway (the HTTP edge) in one image.
+# agent-node (the node) and agent-gateway (the HTTP gateway) in one image.
 # Build from the repository root:  docker build -t agent-node:latest .
 #
-# The Kubernetes manifest runs `--sandbox durable`, which has no `shell`, so
+# The Kubernetes manifest runs `--mechanism none`, which has no `shell`, so
 # nothing the model composes runs in this container (k8s/README.md).
 
 FROM rust:1.97.1-bookworm AS build

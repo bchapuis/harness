@@ -5,7 +5,7 @@ A hermetic QuickJS interpreter for the Compute tier, compiled to
 `crates/agent/agent-sandbox/modules/qjs.wasm`. It turns `run_js` tool calls into
 deterministic JavaScript execution: the model writes JS (inline or as a
 workspace file), and this module runs it under the same fuel bound, workspace
-handle, and injected seed as any other Compute guest.
+handle, and injected seed as any other Compute program.
 
 This crate is **outside** the main Cargo workspace (note the empty
 `[workspace]` table in `Cargo.toml`). A normal `cargo build`/`cargo test` of
@@ -16,7 +16,7 @@ the agent runtime never compiles it; only `build.sh` does.
 - `input`: the tool call's `input` value (or `undefined`).
 - `console.log/warn/error/info`: captured, returned as `console`.
 - `workspace.read(path) -> string | null`, `workspace.write(path, content) -> bool`
-  over the host capability handle (sandbox spec §5.1; paths outside the
+  over the host capability handle (sandbox §5.1; paths outside the
   workspace are unrepresentable).
 - `Math.random()`: seeded from the host seed (deterministic, sandbox §5.2, S2).
 - `Date.now()` / `new Date()`: frozen epoch; time does not advance.
@@ -24,7 +24,7 @@ the agent runtime never compiles it; only `build.sh` does.
 
 The script's completion value returns as `{result, console}`; a thrown
 exception returns `{error, console}`. Both are tool *outcomes* the model
-reads; only a fuel-exhausted or ABI-violating guest is a `ToolError`.
+reads; only a fuel-exhausted or ABI-violating module is a `ToolError`.
 
 ## Building
 
@@ -49,10 +49,10 @@ workspace/console/exception/fuel cases. Real JavaScript runs inside the
 
 The committed `qjs.wasm` was built from:
 
-- `rquickjs`: `0.9.0` (quickjs-ng)
-- WASI SDK: `33.0`
-- rustc: `1.95.0` (target `wasm32-wasip1`)
-- `qjs.wasm` size: `696176` bytes
+- `rquickjs`: `0.15.0` (quickjs-ng)
+- WASI SDK: `35.0`
+- rustc: `1.97.1` (target `wasm32-wasip1`)
+- `qjs.wasm` size: `751846` bytes
 
 Rebuild with `build.sh` and update these on any change; the imports-allowlist
 test in `agent-sandbox/tests/quickjs.rs` fails if a rebuild widens the host
@@ -62,7 +62,7 @@ surface.
 
 The artifact may import only:
 
-- module `harness`: `seed`, `ws_size`, `ws_read`, `ws_write`;
+- module `harness`: `seed`, `workspace_size`, `workspace_read`, `workspace_write`;
 - module `wasi_snapshot_preview1`: the subset the host stubs deterministically
   (`random_get`, `clock_time_get`, `fd_write`, `environ_sizes_get`,
   `environ_get`, `proc_exit`, `fd_close`, `fd_fdstat_get`, `fd_seek`).

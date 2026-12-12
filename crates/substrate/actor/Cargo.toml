@@ -1,6 +1,6 @@
 [package]
 name = "actor"
-description = "Core actor abstractions, runtime seam, and the single-node LocalSystem (actor spec)."
+description = "The actor abstractions, the environment seam, and the single-node LocalSystem (actor spec)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

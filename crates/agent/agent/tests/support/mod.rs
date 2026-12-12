@@ -1,5 +1,5 @@
 //! Fixtures for the agent suites. The runtime adds two seams to what the entity
-//! already virtualizes, so two are scripted here: the model (agent spec §3.1)
+//! already virtualizes, so two are scripted here: the model (agent §3.1)
 //! and the sandbox (§3.3). The host, the journal, and rehydration are the
 //! entity's real code, under the same seed.
 
@@ -409,7 +409,7 @@ impl ScriptedSandboxes {
     }
 
     /// Every call takes `delay`.
-    pub fn with_delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
+    pub fn delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
         self.call_delay = Some((clock, delay));
         self
     }
@@ -417,7 +417,7 @@ impl ScriptedSandboxes {
     /// Every open takes `delay`. While an open is in flight the activation
     /// launches nothing (§3.3), which holds a journaled call without its
     /// outcome for as long as a test needs to crash the leader.
-    pub fn with_open_delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
+    pub fn open_delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
         self.open_delay = Some((clock, delay));
         self
     }
@@ -485,10 +485,10 @@ impl Sandbox for ScriptedSandboxes {
 /// An agent's journal, read through the tail of its reference. Its sequence
 /// numbers are journal slots (§3.4), so they ascend.
 pub async fn journal<S: EntitySystem>(agent: &AgentRef<S>) -> Vec<RecordBody> {
-    let page = agent.tail(Seq::ZERO, agent::TAIL_PAGE).await;
+    let page = agent.records(Seq::ZERO, agent::RECORDS_PAGE).await;
     let events = page.expect("tail").events;
     assert!(
-        events.len() < agent::TAIL_PAGE as usize,
+        events.len() < agent::RECORDS_PAGE as usize,
         "one page holds it"
     );
     assert!(events.windows(2).all(|w| w[0].0 < w[1].0));
@@ -565,7 +565,7 @@ pub fn child_run(records: &[RecordBody]) -> (KindId, AgentId, Budget) {
 
 // -- the A catalogue (§10) ----------------------------------------------------
 
-/// The Rust copy of agent spec §10, held equal to the spec's table and to the
+/// The Rust copy of agent §10, held equal to the spec's table and to the
 /// checkers' declared coverage by `conformance_catalogue.rs`. `SimTest` names
 /// files relative to `crates/`.
 pub const A_CATALOGUE: &[CatalogueEntry] = &[
@@ -574,7 +574,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         spec: "agent §4.1, §4.4",
         property: "Deterministic fold and resume: state is a pure fold of the journal; an agent resumed from any committed prefix behaves identically to one that never stopped, given the same subsequent outcomes",
         verify: &[Verify::SimTest(
-            "agent/agent/tests/conformance_resume.rs, agent/agent/tests/agent_swarm.rs",
+            "agent/agent/tests/conformance_resume.rs, agent/agent/tests/agent_sweep.rs",
         )],
     },
     CatalogueEntry {
@@ -583,7 +583,9 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and a caller re-contacts the agent, no run remains pending past its budget's bound",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/agent/tests/conformance_run.rs, agent/agent/tests/cluster.rs"),
+            Verify::SimTest(
+                "agent/agent/tests/conformance_run.rs, agent/agent/tests/agent_cluster.rs",
+            ),
         ],
     },
     CatalogueEntry {
@@ -602,7 +604,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         verify: &[
             Verify::Checker("agent-run-discipline"),
             Verify::SimTest(
-                "agent/agent/tests/conformance_cancel.rs, agent/agent/tests/cluster.rs",
+                "agent/agent/tests/conformance_cancel.rs, agent/agent/tests/agent_cluster.rs",
             ),
         ],
     },
@@ -612,7 +614,7 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Single autonomous activation: per-node activations never overlap; a converged healed cluster runs at most one activation per agent; an addressed agent activates within bounded logical time of contact",
         verify: &[
             Verify::Checker("agent-event-grammar"),
-            Verify::SimTest("agent/agent/tests/cluster.rs"),
+            Verify::SimTest("agent/agent/tests/agent_cluster.rs"),
         ],
     },
     CatalogueEntry {
@@ -621,7 +623,9 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
         property: "Idempotent submission: a re-submitted TurnId never starts a second run; it returns the recorded outcome or attaches to the live run",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/agent/tests/conformance_run.rs, agent/agent/tests/cluster.rs"),
+            Verify::SimTest(
+                "agent/agent/tests/conformance_run.rs, agent/agent/tests/agent_cluster.rs",
+            ),
         ],
     },
     CatalogueEntry {

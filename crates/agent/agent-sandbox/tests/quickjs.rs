@@ -24,7 +24,7 @@ struct Bench {
 
 fn bench(agent: &str) -> Bench {
     let root = tempfile::tempdir().expect("tempdir");
-    let provider = TieredSandboxes::new().with_quickjs();
+    let provider = TieredSandboxes::new().quickjs();
     let workspace = root.path().join("s");
     let profile = SandboxProfile::default();
     let sandbox = block_on(provider.open(&AgentId::new(agent), &profile, &workspace));
@@ -46,9 +46,9 @@ fn the_runner_imports_only_the_host_surface() {
     // on purpose.
     let allowed = [
         ("harness", "seed"),
-        ("harness", "ws_size"),
-        ("harness", "ws_read"),
-        ("harness", "ws_write"),
+        ("harness", "workspace_size"),
+        ("harness", "workspace_read"),
+        ("harness", "workspace_write"),
         ("wasi_snapshot_preview1", "random_get"),
         ("wasi_snapshot_preview1", "clock_time_get"),
         ("wasi_snapshot_preview1", "fd_write"),

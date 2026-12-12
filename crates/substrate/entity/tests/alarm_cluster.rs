@@ -1,4 +1,4 @@
-//! Durable alarms on the clustered `Quorum` tier (facets §5.4): an alarm fires
+//! Durable alarms on the clustered `Quorum` level (facets §5.4): an alarm fires
 //! with no caller after the leader that armed it crashes, and after a split
 //! moves its entity. `alarm_index.rs` covers each mechanism alone.
 
@@ -21,7 +21,7 @@ use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityEvent;
 use entity::EntityExt;
-use entity::EntityName;
+use entity::EntityId;
 use entity::testing::indexed_alarms;
 
 use support::drive;
@@ -39,12 +39,12 @@ const C: NodeId = NodeId::new(3);
 fn cluster(sim: &Simulation, shards: usize) -> (SimNetwork, Vec<Entities<Timer>>, Recorder) {
     let recorder = Recorder::new();
     let net = SimNetwork::new(sim)
-        .with_leader(
+        .leader(
             swim_config(),
             raft_config(vec![A, B, C]),
             DowningPolicy::Conservative,
         )
-        .with_events(Arc::new(recorder.clone()));
+        .events(Arc::new(recorder.clone()));
     let systems = [net.join(A), net.join(B), net.join(C)];
     sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
     let cfg = EntityConfig {
@@ -84,7 +84,7 @@ fn fired(
 }
 
 /// Which survivor wins the re-election and where the deadline falls against
-/// the driver's sweep are seed-dependent; the fire must hold for each.
+/// the driver's scan are seed-dependent; the fire must hold for each.
 #[test]
 fn alarm_fires_callerlessly_after_a_leader_crash() {
     const SHARDS: usize = 2;
@@ -92,7 +92,7 @@ fn alarm_fires_callerlessly_after_a_leader_crash() {
         let sim = Simulation::new(seed);
         let (net, timers, _) = cluster(&sim, SHARDS);
         let key = "t/7";
-        let target = EntityName::new(TIMER_TYPE, key);
+        let target = EntityId::new(TIMER_TYPE, key);
         let indexed = |node: usize| {
             let timers = timers[node].clone();
             drive(&sim, Duration::from_secs(3), async move {

@@ -23,9 +23,9 @@ use serde::Serialize;
 
 pub struct CounterOn<S>(PhantomData<fn() -> S>);
 
-/// The counter on the `Local` tier.
+/// The counter on the `Local` level.
 pub type CounterEntity = CounterOn<SimSystem>;
-/// The counter on the clustered tier.
+/// The counter on the clustered level.
 pub type NodeCounter = CounterOn<SimNode>;
 
 // Not derived: the derive would demand `S: Default`.

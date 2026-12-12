@@ -194,19 +194,19 @@ fn sweep_names_are_unique_across_the_workspace() {
 /// (docs/simulation-testing.md, "Files, seeds, and the corpus").
 /// `scenario_sweep` is absent: any file may host it.
 const INVARIANT_RUNNERS: &[&str] = &[
-    "run_swarm(",
-    "run_cluster_swarm(",
-    "run_cluster_swarm_coverage(",
+    "run_sweep(",
+    "run_cluster_sweep(",
+    "run_cluster_sweep_coverage(",
 ];
 const DETERMINISM_RUNNERS: &[&str] = &[
-    "replay_swarm(",
-    "replay_cluster_swarm(",
-    "check_reproducible(",
+    "replay_sweep(",
+    "replay_cluster_sweep(",
+    "replay_seed(",
     "check_cluster_reproducible(",
 ];
 
 /// Whether `src` calls any of `runners`, as a call, not as an import, so a
-/// `use actor_simulation::run_swarm;` line does not count as hosting a sweep.
+/// `use actor_simulation::run_sweep;` line does not count as hosting a sweep.
 fn calls_any(src: &str, runners: &[&str]) -> bool {
     src.lines()
         .filter(|line| !line.trim_start().starts_with("use "))
@@ -214,9 +214,9 @@ fn calls_any(src: &str, runners: &[&str]) -> bool {
 }
 
 #[test]
-fn sweeps_live_in_swarm_files() {
-    // An invariant or coverage sweep lives in `*swarm.rs`; a reproducibility
-    // sweep lives in `*swarm.rs` or `*determinism.rs`; `scenario_sweep` is
+fn sweeps_live_in_sweep_files() {
+    // An invariant or coverage sweep lives in `*sweep.rs`; a reproducibility
+    // sweep lives in `*sweep.rs` or `*determinism.rs`; `scenario_sweep` is
     // unconstrained and is not checked here.
     //
     // A source-level assertion, like the name gates: the compiler cannot see
@@ -232,23 +232,23 @@ fn sweeps_live_in_swarm_files() {
             .expect("test source has a name")
             .to_string_lossy()
             .to_string();
-        let is_swarm = name.ends_with("swarm.rs");
+        let is_sweep = name.ends_with("sweep.rs");
         let is_determinism = name.ends_with("determinism.rs");
 
         if calls_any(&src, INVARIANT_RUNNERS) {
             invariant_files += 1;
-            if !is_swarm {
+            if !is_sweep {
                 misplaced.push(format!(
-                    "  {name}: runs an invariant/coverage sweep but is not named `*swarm.rs`"
+                    "  {name}: runs an invariant/coverage sweep but is not named `*sweep.rs`"
                 ));
             }
         }
         if calls_any(&src, DETERMINISM_RUNNERS) {
             determinism_files += 1;
-            if !is_swarm && !is_determinism {
+            if !is_sweep && !is_determinism {
                 misplaced.push(format!(
                     "  {name}: runs a reproducibility sweep but is not named \
-                     `*swarm.rs` or `*determinism.rs`"
+                     `*sweep.rs` or `*determinism.rs`"
                 ));
             }
         }

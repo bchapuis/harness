@@ -67,8 +67,8 @@ A figure explains. The tables say what the system is made of, and a figure shows
 Every figure is a file of `docs/figures/`, and its name says whose it is:
 
 1. **A layer's own figure has its spec's name.** `wal.svg` belongs to [wal](wal-spec.md), and `machine.svg` to [machine](machine-spec.md). A second figure of the same layer adds what it draws: `entity-activation.svg`.
-2. **A figure of one product starts with the product.** What follows says what it draws: `agent-crates.svg`, `agent-build-ladder.svg`, `agent-loop.svg`.
-3. **A figure of the cluster is named by what it draws.** `replica-set.svg`, `failover.svg`, and `consensus.svg` belong to no product and no single layer. `gateway.svg` keeps such a name, though it draws the Agent's gateway and stands on the Agent's page.
+2. **A figure of one product starts with the product.** What follows says what it draws: `agent-crates.svg`, `agent-build-ladder.svg`, `agent-run-loop.svg`.
+3. **A figure of the cluster is named by what it draws.** `replica-set.svg`, `failover.svg`, and `consensus.svg` belong to no product and no single layer.
 
 Each figure, the question it answers, and the table it is drawn from:
 
@@ -77,10 +77,10 @@ Each figure, the question it answers, and the table it is drawn from:
 | `agent-build-ladder.svg`, `machine-build-ladder.svg` | What is each layer, what does it add, and why | the step table of the product's page, [agent-architecture](agent-architecture.md) §2, [machine-architecture](machine-architecture.md) §2 |
 | `agent-crates.svg`, `machine-crates.svg` | Which crates make a product, and which seams join them | the layer, dependency, and seam tables, [architecture](architecture.md) §1.2, §2, §3; drawn in [agent-architecture](agent-architecture.md) §5, [machine-architecture](machine-architecture.md) §5 |
 | `agent-execution-ladder.svg` | What does a tool call start, tier by tier | the rung table, [agent-architecture](agent-architecture.md) §4.2 |
-| `agent-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [agent-architecture](agent-architecture.md) §2.6 |
+| `agent-run-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [agent-architecture](agent-architecture.md) §2.6 |
 | `replica-set.svg`, `failover.svg` | Where does an entity live, and what happens when its leader fails | the role and failover tables, [agent-architecture](agent-architecture.md) §3.1, §3.2, [machine-architecture](machine-architecture.md) §3.1, §3.2 |
 | `consensus.svg` | What does a cluster decide about an entity, and by what | the decision table, [agent-architecture](agent-architecture.md) §3.4, [machine-architecture](machine-architecture.md) §3.4 |
-| `gateway.svg` | What does a request cross, and on which tier does each part run | the hop and tier tables, [agent-architecture](agent-architecture.md) §3.3 |
+| `agent-gateway.svg` | What does a request cross, and in which process does each part run | the hop and process tables, [agent-architecture](agent-architecture.md) §3.3 |
 | `wal.svg` | What is on disk, and what does each call leave of it | the part and call tables, [wal](wal-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.1, [machine-architecture](machine-architecture.md) §2.1 |
 | `actor.svg` | What does a message meet on its way to an actor and back | the part table, [actor](actor-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.2, [machine-architecture](machine-architecture.md) §2.2 |
 | `entity.svg` | What happens to a command, and when does its caller hear back | the step table, [entity](entity-spec.md) §2; shown in [agent-architecture](agent-architecture.md) §2.3, [machine-architecture](machine-architecture.md) §2.3 |

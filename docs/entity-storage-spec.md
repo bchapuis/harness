@@ -12,7 +12,7 @@ Entity storage is the durable layer an entity's host writes through: per-entity 
 
 Non-goals: a shared log (§5.1), consensus per entity or on the data path (§4), a transport of its own (§3.3), and write availability under quorum loss (§10).
 
-Conformance classes: a *journal* meets §3.1 and §5 to §10 for its durability tier; a *store*, §3.2 and §11 for each format it writes; a *replica*, §3.3; a *blocking I/O provider*, §3.4. A *host* (entity §2) meets the caller obligations of §3.1, §5.1, and §8, and a *deployment* the deployment obligations of §3.2, §3.4, §4, §5.2, §6, and §10.
+Conformance classes: a *journal* meets §3.1 and §5 to §10 for its durability level; a *store*, §3.2 and §11 for each format it writes; a *replica*, §3.3; a *blocking I/O provider*, §3.4. A *host* (entity §2) meets the caller obligations of §3.1, §5.1, and §8, and a *deployment* the deployment obligations of §3.2, §3.4, §4, §5.2, §6, and §10.
 
 ## 2. Model
 
@@ -23,7 +23,7 @@ Conformance classes: a *journal* meets §3.1 and §5 to §10 for its durability 
 - **Shard:** a contiguous range of one entity type's 64-bit space of **name hashes**, held by a **replica set** of R nodes.
 - **Leader:** the node elected for a shard's current **term**, its only writer and the host of its entities. Terms only grow.
 - **Fence:** the highest term a store has accepted for a shard. **Append bound:** the name hash at or above which a store refuses appends to a shard (§3.2).
-- **Durability tier:** **local** (one store) or **quorum** (the replica set), fixed by the hosting system (entity §3.3).
+- **Durability level:** **local** (one store) or **quorum** (the replica set), fixed by the hosting system (entity §3.3).
 - **Quorum:** a majority of the replica set, the leader's own replica counted, or during a migration a majority of each of the current and target sets (**joint**). A **confirmed** quorum has promised the recovering term (§3.2).
 - **Shard map:** the record of each shard's range, replica set, and, during a migration, **target** set (§6).
 - **Journal:** the seam of §3.1.
@@ -47,14 +47,14 @@ A boundary between the host and storage, one per shard a node replicates. Each o
 | has blob | a blob id | presence on any reachable replica, or unavailable |
 | retain blobs, delete blobs | the blob ids to keep, for retain | nothing |
 
-**Committed** means durable on the tier. **Not leader** carries a hint naming the believed leader, **unavailable** a reason. A **read error** is a failed local read.
+**Committed** means durable at its level. **Not leader** carries a hint naming the believed leader, **unavailable** a reason. A **read error** is a failed local read.
 
 - A journal MUST return not leader only when the batch provably did not commit; unavailable is ambiguous (§5.1).
 - Load and term are local, unfenced reads. Two term reads returning the same term bracket no other node's append to the shard.
 - Head performs recovery (§5.2).
 - Retain blobs and delete blobs are best-effort.
-- A quorum-tier append survives the loss of any minority of the replica set.
-- On the local tier the term is 0, not leader never arises, and unavailable arises only from a failed store.
+- A quorum-level append survives the loss of any minority of the replica set.
+- On the local level the term is 0, not leader never arises, and unavailable arises only from a failed store.
 - The journal MAY assume its caller appends only on the shard's leader, one append at a time per entity, after the entity's known head (entity §6).
 
 ### 3.2 The store
@@ -64,28 +64,28 @@ A plug point below the journal, one per entity type and node, supplied by the de
 ```rust
 pub trait EntityStore: Send + Sync + 'static {
     // Fenced writes and the recovery read.
-    fn store_record(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term, records: Vec<Vec<u8>>, kind: WriteKind) -> StoreAck;
-    fn store_snapshot(&self, shard: ShardId, entity: &EntityName, at: Seq, term: Term, state: Vec<u8>, kind: WriteKind) -> StoreAck;
-    fn truncate(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term);
-    fn prepare(&self, shard: ShardId, entity: &EntityName, term: Term) -> ReadOutcome;
+    fn append_records(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term, records: Vec<Vec<u8>>, kind: WriteKind) -> StoreAck;
+    fn save_snapshot(&self, shard: ShardId, entity: &EntityId, at: Seq, term: Term, state: Vec<u8>, kind: WriteKind) -> StoreAck;
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term);
+    fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome;
 
     // Unfenced reads.
-    fn read(&self, shard: ShardId, entity: &EntityName) -> Result<ReadReply, StoreFailed>;
-    fn head(&self, shard: ShardId, entity: &EntityName) -> Result<Seq, StoreFailed>;
-    fn snapshot(&self, shard: ShardId, entity: &EntityName) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed>;
-    fn read_from(&self, shard: ShardId, entity: &EntityName, from: Seq, limit: usize) -> Result<RecordPage, StoreFailed>;
+    fn read(&self, shard: ShardId, entity: &EntityId) -> Result<ReadReply, StoreError>;
+    fn head(&self, shard: ShardId, entity: &EntityId) -> Result<Seq, StoreError>;
+    fn load_snapshot(&self, shard: ShardId, entity: &EntityId) -> Result<Option<(Seq, Vec<u8>)>, StoreError>;
+    fn read_from(&self, shard: ShardId, entity: &EntityId, from: Seq, limit: usize) -> Result<RecordPage, StoreError>;
 
     // The blob area.
-    fn put_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck;
-    fn get_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> Option<Vec<u8>>;
-    fn has_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> bool;
-    fn delete_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId);
-    fn delete_blobs(&self, shard: ShardId, entity: &EntityName);
-    fn retain_blobs(&self, shard: ShardId, entity: &EntityName, retain: &BTreeSet<BlobId>);
-    fn blob_ids(&self, shard: ShardId, entity: &EntityName) -> Vec<BlobId>;
+    fn put_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId, bytes: Vec<u8>) -> BlobAck;
+    fn get_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> Option<Vec<u8>>;
+    fn has_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> bool;
+    fn delete_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId);
+    fn delete_blobs(&self, shard: ShardId, entity: &EntityId);
+    fn retain_blobs(&self, shard: ShardId, entity: &EntityId, retain: &BTreeSet<BlobId>);
+    fn blob_ids(&self, shard: ShardId, entity: &EntityId) -> Vec<BlobId>;
 
     // A shard's entities and its append bound.
-    fn entities(&self, shard: ShardId) -> Vec<EntityName>;
+    fn entities(&self, shard: ShardId) -> Vec<EntityId>;
     fn shard_bytes(&self, shard: ShardId) -> u64;
     fn seal_range(&self, shard: ShardId, from: KeyBound);
     fn unseal(&self, shard: ShardId);
@@ -108,14 +108,14 @@ Fenced writes and the recovery read:
 - A `Repair` fills slots by highest term and never reports `Stale`.
 - No write overwrites a slot holding an equal or higher term.
 - A caller MUST NOT use a `Transfer` outside a split or merge (§7).
-- `store_snapshot` keeps a snapshot only if it advances the stored one.
+- `save_snapshot` keeps a snapshot only if it advances the stored one.
 - `truncate` MUST drop only records past `after` whose term is at most `term`.
 - `prepare` MUST record its promise not to accept a lower term before returning the replica's slots and snapshot (`Fenced` if its fence is higher).
 
 Unfenced reads:
 
 - `read` does not fence and can include records not yet stable, which a caller MUST NOT count toward a quorum.
-- `head` and `snapshot` have default implementations over `read`.
+- `head` and `load_snapshot` have default implementations over `read`.
 
 The blob area:
 
@@ -133,7 +133,7 @@ A shard's entities and its append bound:
 
 Failure and format:
 
-- A store that cannot make a write durable MUST answer `Failed`, and MUST from then on refuse `read`, `head`, `snapshot`, and `read_from` with `StoreFailed`. The condition SHOULD be one-way and store-wide.
+- A store that cannot make a write durable MUST answer `Failed`, and MUST from then on refuse `read`, `head`, `load_snapshot`, and `read_from` with `StoreError`. The condition SHOULD be one-way and store-wide.
 - A deployment MUST NOT share a store across entity types.
 - A store whose records outlive their writer MUST carry an `entity.store` stamp naming the deployment codec (§11), admitted on open before any other state is read (compatibility §3.1). A store with no stamp is fresh and records the running codec.
 
@@ -143,14 +143,14 @@ A boundary between a shard's leader and each replica's store over actor messagin
 
 | Manifest | Runs | Reply |
 |---|---|---|
-| `entity.StoreRecord` | `store_record` | its `StoreAck` |
+| `entity.AppendRecords` | `append_records` | its `StoreAck` |
 | `entity.Prepare` | `prepare` | its `ReadOutcome` |
-| `entity.StoreSnapshot` | `store_snapshot` | its `StoreAck` |
+| `entity.SaveSnapshot` | `save_snapshot` | its `StoreAck` |
 | `entity.SealRange` | `seal_range` | empty, once the bound is durable |
 | `entity.PutBlob` | `put_blob` | its `BlobAck` |
 | `entity.GetBlob` | `get_blob` | the bytes, or none |
 | `entity.HasBlob` | `has_blob` | presence |
-| `entity.SweepBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given | empty |
+| `entity.CollectBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given | empty |
 | `entity.ListEntities` | `entities` | the entity names |
 | `entity.ListBlobs` | `blob_ids` | the blob ids |
 
@@ -194,7 +194,7 @@ pub trait BlockingIo: Send + Sync + 'static {
 
 - The leader assigns each record the next sequence number.
 - Records are ordered per entity only (**E7**).
-- On the quorum tier a batch commits once a write quorum has stored it.
+- On the quorum level a batch commits once a write quorum has stored it.
 - A write commits only while a quorum still accepts its term. A deposed leader commits nothing, and no record forks (**E1**).
 - An unavailable append can still commit later, but only at its own sequence numbers, never twice.
 - On any append outcome but committed, the leader MUST roll back its own replica's copy of the batch (§3.2). Records a newer term wrote above the same head survive (**E14**).
@@ -215,7 +215,7 @@ Before serving an entity under its term, a leader MUST recover its head (§3.1):
 ## 6. The shard map and replica-set migration
 
 - The shard map MUST be consensus-agreed, one group per type (cluster §3.5, **E7**), seeded from the leader-based control plane (cluster §5.4.3).
-- A leader-based control plane is REQUIRED for the quorum tier.
+- A leader-based control plane is REQUIRED for the quorum level.
 - A shard's replica set is the rendezvous choice over the cluster voters (utilities §4), within the domain bound of §4.
 - The map changes only on splits, merges, reconfiguration, and membership changes (**E9**).
 - A not-leader hint is followed only while the committed map lists the hinted node.
@@ -246,7 +246,7 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 ## 8. Snapshots and compaction
 
 - After a commit the host saves a snapshot at the head when the deployment's snapshot trigger calls for one (entity §8).
-- Only the leader saves snapshots, to every replica on the quorum tier.
+- Only the leader saves snapshots, to every replica on the quorum level.
 - **Rehydration** replays the records above the snapshot, up to the recovered head (§5.2), through the entity's and facets' folds (entity §4, facets §4.1).
 - The head comes only from journal and snapshot returns (**E3**). An evicted entity re-activates with identical state (**E12**).
 - A snapshot MUST NOT shorten the effective log (**E4**): the host MUST refuse a snapshot beyond the recovered head and replay from the journal. A replay that would start below the base MUST fail the activation.
@@ -259,9 +259,9 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 Blob operations carry no sequence number or term, and recovery does not repair blobs. A blob is write-once, stored once per entity, and unstamped (compatibility §3.4). An entity's context (entity §3.1) offers six operations:
 
 - **Put** is acknowledged once a write quorum including the leader's copy has stored the bytes, with no consensus round (**E18**). Short of one it is unavailable, and a retry is idempotent.
-- **Get**, of a whole blob or a byte range, MUST verify the bytes against the blob id and MUST NOT return them on a mismatch. On the quorum tier it falls through to the next replica and is unavailable only if none verifies (**E17**). A local miss or corrupt copy is replaced by a verified copy from a peer.
+- **Get**, of a whole blob or a byte range, MUST verify the bytes against the blob id and MUST NOT return them on a mismatch. On the quorum level it falls through to the next replica and is unavailable only if none verifies (**E17**). A local miss or corrupt copy is replaced by a verified copy from a peer.
 - **Has** reports presence, not durability.
-- **Sweep** keeps only the given ids and the facets' roots (facets §4.4).
+- **Collect** keeps only the given ids and the facets' roots (facets §4.4).
 - **Repair facet roots** puts each facet-root blob again to the current replica set, best-effort.
 - **Destroy** drops the whole area.
 
@@ -282,13 +282,13 @@ Each format follows the compatibility convention and registry (compatibility §3
 | Format | Stamp | Holds |
 |---|---|---|
 | `entity.record` | the high bit of the envelope's first byte | one record |
-| `entity.snapshot` | `GRSNAP`, ahead of the composite | one composite snapshot |
-| `entity.store` | `GRSTOR`, once per store | the codec of the store's records |
+| `entity.snapshot` | `ENSNAP`, ahead of the composite | one composite snapshot |
+| `entity.store` | `ENSTOR`, once per store | the codec of the store's records |
 | `entity.store.manifest` | the log header's record schema | a file-backed store's entity index |
 | `entity.store.segment` | the log header's record schema | one entity's records and snapshot, file-backed |
-| `entity.store.fence` | `GRFNCE`, per shard | a shard's fence |
-| `entity.store.seal` | `GRSEAL`, per shard | a shard's append bound |
-| `entity.shardmap` | `GRSMAP`, per committed command | one shard-map command |
+| `entity.store.fence` | `ENFNCE`, per shard | a shard's fence |
+| `entity.store.seal` | `ENSEAL`, per shard | a shard's append bound |
+| `entity.shardmap` | `ENSMAP`, per committed command | one shard-map command |
 
 - **The record envelope** is `[tag][payload]`, with a permanent tag in `0x00..=0x7F`: `0x00..=0x3F` for the built-in facets (facets §5), `0x40..=0x7F` for others. A reader MUST refuse a first byte at or above `0x80` as another envelope version, not as an unknown tag (facets §4.1).
 - **The composite snapshot**'s body records the codec of facet 0's state, inline or as chunks in the blob area named in order. A codec mismatch MUST name both codecs and abort the activation. The chunk puts MUST complete before the snapshot naming them is saved.

@@ -1,0 +1,12 @@
+[package]
+name = "compatibility"
+description = "The format-stamp vocabulary: a named format at one version, the magic-prefixed stamp that carries it, and the named refusal of anything else."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

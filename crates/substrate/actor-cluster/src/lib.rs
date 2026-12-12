@@ -4,7 +4,7 @@
 //! Specified by `docs/cluster-spec.md` and `docs/cluster-utilities-spec.md`.
 //!
 //! A deployment supplies the seams: a [`Transport`] for [`Frame`]s, a
-//! [`MembershipMode`], a [`RaftWAL`] in leader mode, a [`RegistryClient`] in
+//! [`MembershipMode`], a [`RaftWal`] in leader mode, a [`RegistryClient`] in
 //! registry mode, and optionally an [`Authorizer`]. The layers above use
 //! [`RaftConsensus`] for consensus groups of their own.
 //!
@@ -41,11 +41,11 @@ pub use protocol::WIRE;
 pub use raft::Committed;
 pub use raft::EntryPayload;
 pub use raft::GroupId;
-pub use raft::InMemoryRaftWAL;
+pub use raft::MemoryRaftWal;
 pub use raft::PersistedRaft;
 pub use raft::RaftConfig;
 pub use raft::RaftEntry;
-pub use raft::RaftWAL;
+pub use raft::RaftWal;
 pub use raft::WalAck;
 pub use registry::RegistryClient;
 pub use registry::RegistryEntry;

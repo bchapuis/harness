@@ -39,17 +39,17 @@ PIDS+=($!)
 export ANTHROPIC_API_KEY=sk-smoke
 NODE_PIDS=()
 for i in 1 2 3; do
-  # `durable` needs neither docker nor KVM, and the fake API never returns a
+  # `none` needs neither docker nor KVM, and the fake API never returns a
   # tool call anyway.
-  "$BIN" node --id "$i" --data "$DATA/data" --api-url http://127.0.0.1:7600 \
-    --sandbox durable --client "$GATEWAY_ID=127.0.0.1" \
+  "$BIN" node --id "$i" --data "$DATA/node$i" --api-url http://127.0.0.1:7600 \
+    --mechanism none --client "$GATEWAY_ID=127.0.0.1" \
     > "$DATA/node$i.log" 2>&1 &
   NODE_PIDS+=($!)
   PIDS+=($!)
 done
 
-# No --auth-tokens: on loopback the bearer token is taken as the tenant.
-"$GATEWAY_BIN" --bind 127.0.0.1:8080 --node-id "$GATEWAY_ID" --nodes 3 \
+# No --tenants: on loopback the bearer token is taken as the tenant.
+"$GATEWAY_BIN" --http 127.0.0.1:8080 --id "$GATEWAY_ID" --nodes 3 \
   > "$DATA/gateway.log" 2>&1 &
 PIDS+=($!)
 

@@ -402,7 +402,7 @@ fn node_down_synthesizes_terminated_for_remote_watch() {
     // The cascade (spec cluster §5.5): a watcher of an actor on a downed node
     // receives `Terminated { NodeDown }`, even though no stop message can arrive.
     let sim = Simulation::new(4);
-    let net = SimNetwork::new(&sim).with_gossip(
+    let net = SimNetwork::new(&sim).gossip(
         fast_swim(),
         DowningPolicy::Timeout(Duration::from_millis(200)),
     );
@@ -427,7 +427,7 @@ fn node_down_synthesizes_terminated_for_remote_watch() {
 /// recover a frame a partition swallowed (spec §9).
 fn observed_pair(seed: u64) -> (Simulation, SimNetwork, SimNode, SimNode) {
     let sim = Simulation::new(seed);
-    let net = SimNetwork::new(&sim).with_mode(actor_cluster::MembershipMode::Static {
+    let net = SimNetwork::new(&sim).mode(actor_cluster::MembershipMode::Static {
         detector: Some(fast_swim()),
     });
     let node_a = net.join(NodeId::new(1));

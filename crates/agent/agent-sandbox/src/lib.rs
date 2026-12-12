@@ -10,7 +10,7 @@
 //! - `Workspace`: the typed file tools, over a `cap-std` handle that cannot
 //!   name a path outside the workspace (S1).
 //! - `Compute` (feature `quickjs`): `run_js`, a script in the QuickJS runner
-//!   inside a hermetic `wasmtime` guest (S2).
+//!   inside a hermetic `wasmtime` instance (S2).
 //! - `Native` (feature `native`): `shell`, in an OCI container or a
 //!   Firecracker microVM, whichever the deployment configures. Neither has a
 //!   network path.
@@ -23,7 +23,7 @@
 //! `Workspace` and `Compute` calls run to completion inside one poll of the
 //! returned future, once they hold the workspace: under a microVM they first
 //! wait out a `shell` call in flight, whose end replaces the directory
-//! (machine-host §3.3). A file tool is small and capped. A guest is bounded
+//! (machine-host §3.3). A file tool is small and capped. A program is bounded
 //! by fuel, not by the runtime's timeout, which bounds the outcome only.
 
 use std::path::Path;
@@ -45,13 +45,13 @@ use serde_json::Value;
 #[cfg(feature = "quickjs")]
 mod compute;
 #[cfg(feature = "native")]
-mod firecracker;
+mod microvm;
 #[cfg(feature = "native")]
 mod native;
 mod workspace;
 
 #[cfg(feature = "native")]
-pub use firecracker::FirecrackerConfig;
+pub use microvm::MicroVmConfig;
 
 /// The provider (sandbox §3.1). As built by [`new`](TieredSandboxes::new) it
 /// offers `Workspace` alone; each `with_` method configures one more tier.
@@ -71,7 +71,7 @@ impl TieredSandboxes {
     /// Offer `run_js`, through the QuickJS runner built from
     /// `guest/qjs-runner` and committed as `modules/qjs.wasm`.
     #[cfg(feature = "quickjs")]
-    pub fn with_quickjs(mut self) -> TieredSandboxes {
+    pub fn quickjs(mut self) -> TieredSandboxes {
         self.runner = Some(Arc::from(&include_bytes!("../modules/qjs.wasm")[..]));
         self
     }
@@ -80,7 +80,7 @@ impl TieredSandboxes {
     /// that takes the same commands. The profile's `image` names the
     /// container image.
     #[cfg(feature = "native")]
-    pub fn with_container_cli(mut self, cli: impl Into<String>) -> TieredSandboxes {
+    pub fn container_cli(mut self, cli: impl Into<String>) -> TieredSandboxes {
         self.native = Some(native::Realization::Container(cli.into()));
         self
     }
@@ -89,7 +89,7 @@ impl TieredSandboxes {
     /// base rootfs. A provider has one native realization: the last one
     /// configured.
     #[cfg(feature = "native")]
-    pub fn with_firecracker(mut self, config: FirecrackerConfig) -> TieredSandboxes {
+    pub fn microvm(mut self, config: MicroVmConfig) -> TieredSandboxes {
         self.native = Some(native::Realization::MicroVm(Arc::new(config)));
         self
     }

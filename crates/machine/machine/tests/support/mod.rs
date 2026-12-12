@@ -1,4 +1,4 @@
-//! The machine's invariant catalogue, M1 to M6 (machine spec §9): each
+//! The machine's invariant catalogue, M1 to M6 (machine §9): each
 //! invariant, and the tests that verify it. `conformance_catalogue.rs` holds
 //! it equal to the spec's table and its test names to real functions.
 
@@ -12,7 +12,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
         property: "Single workspace, never forked: only the shard leader appends, term-fenced (E1), and each capture's delta is one batch (E19), so two activations never both commit workspace state",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
-             machine_invariants_hold_under_the_cluster_swarm",
+             machine_invariants_hold_under_the_cluster_sweep",
         )],
     },
     CatalogueEntry {
@@ -32,7 +32,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
         property: "Bounded crash window: on ungraceful node loss the workspace rewinds to the last durable capture, never a fork and never a torn tree; the window is the capture cadence, and every boot starts on a fresh copy of the base image",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
-             machine_invariants_hold_under_the_cluster_swarm, \
+             machine_invariants_hold_under_the_cluster_sweep, \
              every_boot_starts_on_a_fresh_copy_of_the_base_image",
         )],
     },
@@ -44,7 +44,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
             "an_authorized_key_attaches_and_bridges_an_exec_channel, \
              an_unauthorized_key_is_rejected, \
              each_machine_draws_its_own_host_key_and_keeps_it_across_hibernation, \
-             front_door_death_folds_detached_and_releases_the_pin",
+             gateway_death_folds_detached_and_releases_the_pin",
         )],
     },
     CatalogueEntry {
@@ -53,7 +53,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
         property: "A deposed activation self-fences within the lease: while attached it commits a fenced append at least once per lease interval, and failing that stops its machine and severs its attachments",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
-             machine_invariants_hold_under_the_cluster_swarm",
+             machine_invariants_hold_under_the_cluster_sweep",
         )],
     },
     CatalogueEntry {

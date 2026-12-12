@@ -47,7 +47,7 @@ const D: NodeId = NodeId::new(4);
 
 /// A three-voter leader-mode network.
 fn leader_net(sim: &Simulation, downing: DowningPolicy) -> SimNetwork {
-    SimNetwork::new(sim).with_leader(swim_config(), raft_config(vec![A, B, C]), downing)
+    SimNetwork::new(sim).leader(swim_config(), raft_config(vec![A, B, C]), downing)
 }
 
 /// The elected leader's system, per the (converged) cluster's own view.
@@ -74,7 +74,7 @@ fn a_leader_is_elected_and_at_most_one_per_term() {
     // node converges on it, and no term ever sees two `LeaderElected` claims.
     let sim = Simulation::new(1);
     let recorder = Recorder::new();
-    let net = leader_net(&sim, DowningPolicy::Conservative).with_events(Arc::new(recorder.clone()));
+    let net = leader_net(&sim, DowningPolicy::Conservative).events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -755,7 +755,7 @@ fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
     // replayed, no self-progress) for future liveness work.
     let sim = Simulation::new(33);
     let recorder = Recorder::new();
-    let net = leader_net(&sim, DowningPolicy::Conservative).with_events(Arc::new(recorder.clone()));
+    let net = leader_net(&sim, DowningPolicy::Conservative).events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);

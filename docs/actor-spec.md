@@ -13,7 +13,7 @@ Non-goals: generic messages over the wire; transparent failure masking (§7); st
 | Role | Conforms by meeting |
 |---|---|
 | Actor system | §3.2 to §3.4, §3.6, §3.7, and §4 to §10 |
-| Host environment | §3.5 |
+| Environment | §3.5 |
 | Actor | what §3.1 asks of it |
 | A system or layer claiming the deterministic profile | §10.2 as well |
 
@@ -51,14 +51,14 @@ The terms:
 - **Call error:** a failure to complete a call (§7), distinct from an application failure, which a handler returns inside its reply.
 - **Envelope:** a message in transit to an actor on another node: the recipient's actor id, the manifest, a correlation for an ask, and the encoded payload.
 - **Codec:** the named encoding of every value that crosses a node boundary.
-- **Host environment:** the clock, entropy source, and task spawner a system runs on.
+- **Environment:** the clock, entropy source, and task spawner a system runs on.
 - **Event stream:** one node's ordered record of what its system did.
 - **Receptionist:** a system's directory of services, found by key and not by a hard-coded actor id. A **registration** is one actor under one **key**, tagged with the node that registered it; a **listing** is the references registered under one key.
 - **Fault:** a failed `started`, a handler panic, or a child's escalation. A **directive** answers it: stop; restart, with a maximum count, a window, and a backoff; escalate; or resume.
 - **Termination signal:** what a watcher receives when a watched actor terminates: the target's id and a reason (stopped, failed, or node down).
 - **Node-down decision:** a system's terminal judgment that a node and every actor on it are gone; the cluster decides who makes it and when (cluster §5).
 - **Rotation:** a system's per-node judgment of whether a node takes new work; a node out of rotation stays reachable.
-- **Deterministic profile:** a system running unchanged over virtual implementations of its host environment and network, a whole cluster in one process over virtual time.
+- **Deterministic profile:** a system running unchanged over virtual implementations of its environment and network, a whole cluster in one process over virtual time.
 
 ## 3. Seams
 
@@ -176,7 +176,7 @@ A system holds exactly one codec, chosen by its deployment. A codec has a name, 
 3. Decoding MUST NOT construct a type outside the recipient's registered messages from untrusted input (§6).
 4. A failure to encode or decode is reported as `Serialization` and MUST NOT stop the node's receive path.
 
-### 3.5 Host environment
+### 3.5 Environment
 
 A deployment supplies a real clock, entropy source, and task spawner; a simulator supplies virtual ones. Three plug points.
 
@@ -336,7 +336,7 @@ Guarantee 2 follows node-down decisions: where nothing declares a node down, wat
 
 A system SHOULD support the deterministic profile. A system or layer that claims it MUST satisfy:
 
-1. **Seed reproducibility.** Given the same seed, configuration, and workload, two runs MUST produce identical event streams. All nondeterminism MUST pass through the host environment (§3.5) and the system's network seams (cluster §3).
+1. **Seed reproducibility.** Given the same seed, configuration, and workload, two runs MUST produce identical event streams. All nondeterminism MUST pass through the environment (§3.5) and the system's network seams (cluster §3).
 2. **Quiescence-driven time.** Logical time MUST advance only when no task is ready to run.
 3. **No ambient nondeterminism.** A build under the profile MUST NOT read the wall clock, spawn operating-system threads, or use an unseeded random source, and SHOULD enforce this statically.
 

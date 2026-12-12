@@ -9,10 +9,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-# The Compute tier (sandbox spec §5.2): `run_js` over the committed QuickJS
-# runner, in a `wasmtime` guest. Optional because `wasmtime` is heavy.
+# The Compute tier (sandbox §5.2): `run_js` over the committed QuickJS
+# runner, in a `wasmtime` instance. Optional because `wasmtime` is heavy.
 quickjs = ["dep:wasmtime"]
-# The Native tier (sandbox spec §5.4): `shell` in an OCI container or a
+# The Native tier (sandbox §5.4): `shell` in an OCI container or a
 # Firecracker microVM, both through `machine-host`. Optional because its calls
 # need a `tokio` runtime, which the other tiers do not.
 native = ["dep:tokio", "dep:rustix", "dep:machine-host", "dep:machine-proto"]
@@ -23,8 +23,8 @@ serde_json.workspace = true
 cap-std.workspace = true
 wasmtime = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs"] }
-machine-host = { workspace = true, optional = true, features = ["ws"] }
-# The microVM tier's guest protocol.
+machine-host = { workspace = true, optional = true, features = ["workspace"] }
+# The guest wire, to the microVM.
 machine-proto = { workspace = true, optional = true, features = ["tokio"] }
 # uid/gid for the container's `--user`.
 rustix = { workspace = true, optional = true }
@@ -37,7 +37,7 @@ tempfile.workspace = true
 wat.workspace = true
 tokio.workspace = true
 # The fake guest of the microVM suite packs and unpacks tars itself, as the
-# real guest agent does, independently of the host's codec.
+# real guest does, independently of the host's codec.
 tar.workspace = true
 
 [lints]

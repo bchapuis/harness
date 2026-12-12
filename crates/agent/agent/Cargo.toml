@@ -19,7 +19,7 @@ futures.workspace = true
 
 [dev-dependencies]
 spec.workspace = true
-# Its own `testing` module, for the swarm suites.
+# Its own `testing` module, for the sweep suites.
 agent = { path = ".", features = ["testing"] }
 actor-simulation.workspace = true
 actor-cluster.workspace = true

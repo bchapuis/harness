@@ -6,7 +6,7 @@ The key words **MUST** and **MUST NOT** carry the meanings defined in RFC 2119.
 
 **Layer:** Machine host ([architecture](architecture.md) §1.2).
 
-The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest agent inside each over the guest-agent wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (facets §5.1). Its consumers are the persistent machine's runtime binding and front door, and the agent sandbox's `Native` tier.
+The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest inside each over the guest wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (facets §5.1). Its consumers are the persistent machine's runtime binding and gateway, and the agent sandbox's `Native` tier.
 
 ### 1.1 Non-goals
 
@@ -17,18 +17,18 @@ The machine host runs a machine for either product. A node's mechanism starts an
 ### 1.2 Conformance classes
 
 - *Mechanism:* §3.1, and its side of §3.3.
-- *Machine image*, with its guest agent: the format and its side of §3.2.
+- *Machine image*, with `machine-guest`: the format and its side of §3.2.
 - *Host:* the format, the host's side of §3.2, and the consumer's side of §3.3.
 - A deployment's *node*: §4.
 
 ## 2. Model
 
 - **Image:** a guest's root filesystem, a fixed-size raw block image.
-- **Workspace:** the tree the guest sees at `/workspace`, the home directory of every process its guest agent starts.
+- **Workspace:** the tree the guest sees at `/workspace`, the home directory of every process `machine-guest` starts.
 - **Mount:** what puts a host directory in a machine as its workspace (§3.3): **shared** when the guest sees the directory itself, **copied** when it sees a copy the host moves.
 - **Machine:** the isolated box a node runs on the image, a microVM or a container, with a **sizing** (vCPU count and memory).
 - **Guest:** what runs inside a machine.
-- **Guest agent:** the process inside the guest that answers the host (§3.2).
+- **`machine-guest`:** the process inside the guest that answers the host (§3.2).
 - **Mechanism:** what a node holds machines with (§3.1).
 - **Grade:** a mechanism's confinement, hardware-virtualized or shared-kernel:
   - **Hardware isolation:** a guest's processes run in a virtual machine and reach the host only through the virtual machine monitor.
@@ -62,25 +62,25 @@ pub trait LiveMachine: Send + Sync + 'static {
 The mechanism's side:
 
 - `isolation` yields the mechanism's grade: `MicroVm`, hardware-virtualized, or `Container`, shared-kernel.
-- `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its agent serves.
-- `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one guest agent serves them all.
+- `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its guest serves.
+- `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one `machine-guest` serves them all.
 - `connect_by_key` MUST answer `HostError::Gone` for a machine this node does not hold.
 - `HostError::Gone` means the machine is absent, `HostError::Mechanism` that the mechanism failed and the machine might be live.
 - `accepts_tap` MUST be true only where a machine can take a host network device.
 - `console_tail` yields the guest's diagnostic output.
 
 
-### 3.2 The guest-agent wire
+### 3.2 The guest wire
 
-A boundary and interop surface between the host (a provider's runtime, a front door's channel backend, or the agent sandbox's `Native` tier) and the guest agent. Every host, and every guest agent a machine image ships, MUST speak it as defined here.
+A boundary and interop surface between the host (a provider's runtime, a gateway's channel backend, or the agent sandbox's `Native` tier) and the guest. Every host, and every guest a machine image ships, MUST speak it as defined here.
 
 | Constant | Value |
 |---|---|
-| `AGENT_PORT` | 62 |
+| `GUEST_PORT` | 62 |
 | `MAX_FRAME` | 1 MiB (1,048,576 bytes) |
 | `MAX_TAR` | 64 MiB (67,108,864 bytes), summed over a workspace stream's frames; equal to the workspace facet's tree bound (facets §5.1) |
 
-The host opens one channel per exchange to the guest listener `AGENT_PORT` (§3.1). It dials by writing the line "CONNECT 62" and reading a line that starts "OK ", each ended by a newline; both ends then exchange frames. Under the microVM mechanism the agent listens on that vsock port and the hypervisor answers the dial; under the container mechanism the agent listens on a Unix socket and answers the dial itself. A frame is a 32-bit little-endian payload length, then the payload. A channel's first frame is its header, which names its kind; every later payload is a one-byte tag, then a body.
+The host opens one channel per exchange to the guest listener `GUEST_PORT` (§3.1). It dials by writing the line "CONNECT 62" and reading a line that starts "OK ", each ended by a newline; both ends then exchange frames. Under the microVM mechanism the guest listens on that vsock port and the hypervisor answers the dial; under the container mechanism the guest listens on a Unix socket and answers the dial itself. A frame is a 32-bit little-endian payload length, then the payload. A channel's first frame is its header, which names its kind; every later payload is a one-byte tag, then a body.
 
 A header's payload is the kind's JSON encoding: the JSON string of its name for a kind without fields (`"Sftp"`), else an object whose one member, named for the kind, holds an object of its fields.
 
@@ -89,12 +89,12 @@ A header's payload is the kind's JSON encoding: the JSON string of its name for 
 | `Pty` | `term`, `cols`, `rows`, `argv` | a process on a pseudo-terminal; an empty `argv` is the login shell |
 | `Exec` | `argv`, `env` (name and value pairs) | `argv` with piped standard streams |
 | `Sftp` | none | the image's SFTP server |
-| `WsPush` | none | the host sends a tar as `Data` frames then `Eof`, and the agent replaces the contents of `/workspace` with it |
-| `WsPull` | none | the agent sends a tar of `/workspace` as `Data` frames then `Eof` |
+| `WorkspacePush` | none | the host sends a tar as `Data` frames then `Eof`, and the guest replaces the contents of `/workspace` with it |
+| `WorkspacePull` | none | the guest sends a tar of `/workspace` as `Data` frames then `Eof` |
 
 A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. The host drops every other entry, and the set-user-id, set-group-id, and sticky bits.
 
-`Pty`, `Exec`, and `Sftp` channels start a process for the host: a front door's session, or a command a consumer runs to its end. `WsPush` and `WsPull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data). That status is the agent's refusal, and the guest is as it was. A channel that ends without a status says the agent is gone.
+`Pty`, `Exec`, and `Sftp` channels start a process for the host: a gateway's session, or a command a consumer runs to its end. `WorkspacePush` and `WorkspacePull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data). That status is `machine-guest`'s refusal, and the guest is as it was. A channel that ends without a status says the guest is gone.
 
 | Tag | Frame | Body |
 |---|---|---|
@@ -109,17 +109,17 @@ A receiver MUST skip a frame whose tag is not in this table, or whose body is sh
 
 The machine image's side:
 
-- It MUST serve the protocol on `AGENT_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
+- It MUST serve the protocol on `GUEST_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
 - It MUST keep the workspace out of the image: `/workspace` ships as an empty directory, which a copied mount fills and a shared mount covers (§3.3).
 - A process a `Pty`, `Exec`, or `Sftp` channel starts MUST start in `/workspace`, and its environment MUST name `/workspace` as its home directory unless the channel's `env` names another.
 
-The host's side, treating the agent as untrusted (§6):
+The host's side, treating the guest as untrusted (§6):
 
 - It MUST refuse a frame whose payload, tag included, is over `MAX_FRAME`, or a workspace stream over `MAX_TAR`, before allocating for it.
 - It MUST bound in time every exchange a boot, a push, or a pull waits on.
-- It MUST treat what the agent sends as data that widens nothing the host bridges or grants.
+- It MUST treat what the guest sends as data that widens nothing the host bridges or grants.
 - It MUST NOT pass authorized-key material into the guest: holding the channel is the authority, and the guest authenticates nothing.
-- A failed or missing agent MUST cost only what its channels would have served: front-door access, a consumer's commands, and the copies of a copied workspace.
+- A failed or missing guest MUST cost only what its channels would have served: gateway access, a consumer's commands, and the copies of a copied workspace.
 
 ### 3.3 The mount
 
@@ -130,7 +130,7 @@ A boundary between a machine's consumer and its mechanism. A machine starts over
 | `Shared` | the directory itself | at once, in both directions |
 | `Copied` | a copy | the guest with a push, the host with a pull |
 
-A **push** sends the directory's tree to the guest on a `WsPush` channel, and a **pull** replaces the directory's contents with the guest's workspace, read on a `WsPull` channel (§3.2). Under `Shared` both are empty. The container mechanism shares the directory. The microVM mechanism copies it, since its virtual machine monitor shares no filesystem with the host.
+A **push** sends the directory's tree to the guest on a `WorkspacePush` channel, and a **pull** replaces the directory's contents with the guest's workspace, read on a `WorkspacePull` channel (§3.2). Under `Shared` both are empty. The container mechanism shares the directory. The microVM mechanism copies it, since its virtual machine monitor shares no filesystem with the host.
 
 The mechanism's side:
 
@@ -153,9 +153,9 @@ A deployment MUST choose each node's mechanism, and so its grade (§2), explicit
 
 | Name | Value |
 |---|---|
-| Guest-agent wire | the constants, channel kinds, and frames of §3.2 |
+| Guest wire | the constants, channel kinds, and frames of §3.2 |
 
 ## 6. Security considerations
 
-- **Untrusted guests:** a guest, its guest agent included, is not the host's code; the host defends as §3.2 requires.
+- **Untrusted guests:** a guest, `machine-guest` included, is not the host's code; the host defends as §3.2 requires.
 - **The shared-kernel grade:** a machine under it runs on the host's kernel, and an escape takes a kernel privilege escalation (§2).

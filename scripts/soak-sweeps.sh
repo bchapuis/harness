@@ -2,24 +2,24 @@
 # Soak the seed sweeps on fresh seeds, on this machine (docs/simulation-testing.md).
 #
 # CI replays the same seeds every time; a soak takes a new seed base and runs
-# every sweep and reproducibility sweep at SWARM_SCALE times its declared
+# every sweep and reproducibility sweep at SWEEP_SCALE times its declared
 # width, so each sweep keeps the share of the run its author gave it. Every
 # failing seed is reported, with the corpus.txt line that keeps it.
 #
-#   scripts/soak-sweeps.sh                     # SWARM_SCALE=50, about 20 minutes on a laptop
-#   SWARM_SCALE=1000 scripts/soak-sweeps.sh    # overnight
-#   SWARM_SEED_BASE=<n> scripts/soak-sweeps.sh   # replay an earlier soak
+#   scripts/soak-sweeps.sh                     # SWEEP_SCALE=50, about 20 minutes on a laptop
+#   SWEEP_SCALE=1000 scripts/soak-sweeps.sh    # overnight
+#   SWEEP_SEED_BASE=<n> scripts/soak-sweeps.sh   # replay an earlier soak
 #
 # The time grows linearly with the scale, and the memory does not.
 set -u
 cd "$(dirname "$0")/.."
 
-export SWARM_SCALE=${SWARM_SCALE:-50}
+export SWEEP_SCALE=${SWEEP_SCALE:-50}
 # A fresh stretch of seeds, a million wide, so that soaks rarely overlap.
-export SWARM_SEED_BASE=${SWARM_SEED_BASE:-$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000 * 1000000 ))}
-export SWARM_CONTINUE=1
+export SWEEP_SEED_BASE=${SWEEP_SEED_BASE:-$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000 * 1000000 ))}
+export SWEEP_CONTINUE=1
 
-# Each crate's sweeps: files named *swarm.rs, and *determinism.rs for the
+# Each crate's sweeps: files named *sweep.rs, and *determinism.rs for the
 # reproducibility sweeps (the guide's naming rule, which a test enforces).
 SUITES=(
   "actor-simulation"
@@ -29,9 +29,9 @@ SUITES=(
   "machine"
 )
 
-LOGS=target/soak/$SWARM_SEED_BASE
+LOGS=target/soak/$SWEEP_SEED_BASE
 mkdir -p "$LOGS"
-echo "▸ soak at ${SWARM_SCALE}x the declared widths, seed base $SWARM_SEED_BASE (logs in $LOGS)"
+echo "▸ soak at ${SWEEP_SCALE}x the declared widths, seed base $SWEEP_SEED_BASE (logs in $LOGS)"
 
 echo "▸ building"
 for suite in "${SUITES[@]}"; do
@@ -43,7 +43,7 @@ failed=()
 for suite in "${SUITES[@]}"; do
   crate=${suite%% *}
   targets=()
-  for file in $(find crates -path "*/$crate/tests/*" \( -name '*swarm.rs' -o -name '*determinism.rs' \)); do
+  for file in $(find crates -path "*/$crate/tests/*" \( -name '*sweep.rs' -o -name '*determinism.rs' \)); do
     targets+=(--test "$(basename "$file" .rs)")
   done
   start=$(date +%s)
@@ -78,7 +78,7 @@ done
 cat <<EOF
 
   The corpus lines replay on every run. To rerun the soak's own seeds for one file:
-    SWARM_SEED_BASE=$SWARM_SEED_BASE SWARM_SCALE=$SWARM_SCALE cargo test -p <crate> --test <file>
+    SWEEP_SEED_BASE=$SWEEP_SEED_BASE SWEEP_SCALE=$SWEEP_SCALE cargo test -p <crate> --test <file>
   A failure without a seed (a build error, a test that is not a sweep) is in $LOGS.
 EOF
 exit 1

@@ -24,23 +24,23 @@ One seed, one hand-built interleaving: a particular handshake, restart, or race,
 
 ### 2. Invariant sweep
 
-A `Workload` or `ClusterWorkload` across many seeds (`run_swarm`, `run_cluster_swarm`), its invariants checked on every event and at the end. A cluster run is time-bounded, since the failure detector never quiesces, so a property claimed for both must hold at every prefix.
+A `Workload` or `ClusterWorkload` across many seeds (`run_sweep`, `run_cluster_sweep`), its invariants checked on every event and at the end. A cluster run is time-bounded, since the failure detector never quiesces, so a property claimed for both must hold at every prefix.
 
 ### 3. Coverage sweep
 
-An invariant sweep that also asserts its faults fired, from the `FaultStats` of `run_cluster_swarm_coverage`. Faults configured but never triggered give false confidence.
+An invariant sweep that also asserts its faults fired, from the `FaultStats` of `run_cluster_sweep_coverage`. Faults configured but never triggered give false confidence.
 
 ### 4. Reproducibility sweep
 
-Each seed runs twice and the event streams must be identical (`replay_cluster_swarm`). Everything else rests on it: a wall-clock read, an operating-system thread, an unseeded random source, or hash-map iteration order breaks it.
+Each seed runs twice and the event streams must be identical (`replay_cluster_sweep`). Everything else rests on it: a wall-clock read, an operating-system thread, an unseeded random source, or hash-map iteration order breaks it.
 
 A narrative too specific for a workload sweeps under a name with `scenario_sweep`; prefer a workload, which also buys invariants and reproducibility. Where the state space is small, enumerate it rather than sample it. For linearizability, record a client `History` and decide it with `check_linearizable` against a sequential `Model`; the search is exponential in concurrent operations, so keep histories small.
 
 ## Files, seeds, and the corpus
 
-Sweeps live in files named `*swarm.rs` (or `*determinism.rs` for reproducibility), scenarios elsewhere; a test enforces it, and the default `nextest` profile skips sweeps by that name. Pair each invariant sweep with a reproducibility sweep of the same workload, under a name unique across the workspace.
+Sweeps live in files named `*sweep.rs` (or `*determinism.rs` for reproducibility), scenarios elsewhere; a test enforces it, and the default `nextest` profile skips sweeps by that name. Pair each invariant sweep with a reproducibility sweep of the same workload, under a name unique across the workspace.
 
-A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `coverage_seeds`), and the run sizes it: a few seeds locally, the declared width in CI (`--profile ci`), and in a soak a multiple of the declared width (`SWARM_SCALE`) from a fresh base (`SWARM_SEED_BASE`). A multiple, not one count for every sweep, because a seed's cost spans orders of magnitude across sweeps and the declared width already says what each can afford. `scripts/soak-sweeps.sh` soaks every sweep on your machine and prints each failing seed as a corpus line. A simulation releases its tasks and its network when it is dropped, so a sweep's memory stays flat however many seeds it runs; a handle that keeps a run alive past its end breaks that. A failing seed goes in `corpus.txt` under its workload's name and replays on every run. A corpus seed guards a bug only while the code draws entropy the same way, so once the bug is understood, write the scenario that reproduces it and keep the line as a backstop.
+A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `coverage_seeds`), and the run sizes it: a few seeds locally, the declared width in CI (`--profile ci`), and in a soak a multiple of the declared width (`SWEEP_SCALE`) from a fresh base (`SWEEP_SEED_BASE`). A multiple, not one count for every sweep, because a seed's cost spans orders of magnitude across sweeps and the declared width already says what each can afford. `scripts/soak-sweeps.sh` soaks every sweep on your machine and prints each failing seed as a corpus line. A simulation releases its tasks and its network when it is dropped, so a sweep's memory stays flat however many seeds it runs; a handle that keeps a run alive past its end breaks that. A failing seed goes in `corpus.txt` under its workload's name and replays on every run. A corpus seed guards a bug only while the code draws entropy the same way, so once the bug is understood, write the scenario that reproduces it and keep the line as a backstop.
 
 ## Assertions that mean something
 

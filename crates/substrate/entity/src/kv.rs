@@ -10,12 +10,12 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::BlobId;
-use crate::blobs::EntityBlobs;
+use crate::blob::BlobId;
+use crate::blob::EntityBlobs;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::error::EntityError;
-use crate::facet_blobs::join_all_results;
+use crate::facet_blob::join_all_results;
 use crate::facet_seam::Facet;
 use crate::facet_seam::FacetCell;
 use crate::facet_seam::FacetEnv;

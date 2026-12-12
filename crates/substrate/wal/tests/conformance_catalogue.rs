@@ -158,6 +158,6 @@ fn the_specification_and_this_catalogue_agree() {
     let found = catalogue::disagreements("wal", L_CATALOGUE.iter().map(|e| (e.invariant, e.spec)));
     assert!(
         found.is_empty(),
-        "wal spec §11 and L_CATALOGUE disagree: {found:?}"
+        "wal §11 and L_CATALOGUE disagree: {found:?}"
     );
 }

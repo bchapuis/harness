@@ -1,15 +1,15 @@
-//! The wire between a host and the agent inside a guest (machine-host §3.2),
-//! defined once for every peer: `guest/machine-agent` serves it, and a front
-//! door's relay, a persistent machine's runtime, and the agent sandbox's
+//! The wire between a host and the guest (machine-host §3.2),
+//! defined once for every peer: `guest/machine-guest` serves it, and a front
+//! gateway's relay, a persistent machine's runtime, and the agent sandbox's
 //! microVM tier speak it.
 //!
 //! A caller names a message and never a byte: a host dials a listener and then
 //! opens a channel; a guest answers the dial and serves it. The functions
-//! here block, so a guest agent needs no async runtime. [`aio`] (feature
+//! here block, so a guest needs no async runtime. [`aio`] (feature
 //! `tokio`) holds the same calls for a host on `tokio`.
 //!
 //! One stream carries one channel. The host [`open`]s it with a header naming
-//! its [`ChannelKind`], and the guest [`accept`]s that; then both ends [`send`]
+//! its [`ChannelRequest`], and the guest [`accept`]s that; then both ends [`send`]
 //! and [`recv`] [`Frame`]s. A workspace tar travels as `Data` frames ended by
 //! `Eof` ([`send_tar`], [`recv_tar`]).
 
@@ -27,8 +27,8 @@ mod frame;
 pub use frame::answer_dial;
 pub use frame::dial;
 
-/// The vsock port the machine's agent listens on.
-pub const AGENT_PORT: u32 = 62;
+/// The vsock port the machine's guest listens on.
+pub const GUEST_PORT: u32 = 62;
 
 /// Cap on one frame body. A reader checks it before allocating.
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -42,7 +42,7 @@ const TAR_CHUNK: usize = 256 * 1024;
 
 /// What one channel does: the header frame, as JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChannelKind {
+pub enum ChannelRequest {
     /// An interactive session on a pseudo-terminal; an empty `argv` is the
     /// login shell.
     Pty {
@@ -60,18 +60,18 @@ pub enum ChannelKind {
     Sftp,
     /// Replace `/workspace` with the tar the host sends as `Data` frames then
     /// `Eof`. The reply is `ExitStatus(0)`, or `Stderr` then `ExitStatus(1)`.
-    WsPush,
+    WorkspacePush,
     /// Send `/workspace` as a tar: `Data` frames, `Eof`, `ExitStatus(0)`; or
     /// `Stderr` then `ExitStatus(1)` and no data.
-    WsPull,
+    WorkspacePull,
 }
 
-impl ChannelKind {
+impl ChannelRequest {
     fn header(&self) -> Vec<u8> {
-        serde_json::to_vec(self).expect("a ChannelKind always encodes")
+        serde_json::to_vec(self).expect("a ChannelRequest always encodes")
     }
 
-    fn parse(header: &[u8]) -> io::Result<ChannelKind> {
+    fn parse(header: &[u8]) -> io::Result<ChannelRequest> {
         serde_json::from_slice(header).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
@@ -129,13 +129,13 @@ impl Frame {
 }
 
 /// Open a channel of `kind` on a dialed stream: the host's first act.
-pub fn open(stream: &mut impl Write, kind: &ChannelKind) -> io::Result<()> {
+pub fn open(stream: &mut impl Write, kind: &ChannelRequest) -> io::Result<()> {
     frame::write(stream, &kind.header())
 }
 
 /// Read the header of the channel a host opened: the guest's first act.
-pub fn accept(stream: &mut impl Read) -> io::Result<ChannelKind> {
-    ChannelKind::parse(&frame::read(stream, MAX_FRAME)?)
+pub fn accept(stream: &mut impl Read) -> io::Result<ChannelRequest> {
+    ChannelRequest::parse(&frame::read(stream, MAX_FRAME)?)
 }
 
 pub fn send(stream: &mut impl Write, frame: &Frame) -> io::Result<()> {
@@ -185,21 +185,21 @@ mod tests {
     #[test]
     fn headers_and_frames_round_trip_and_unknown_tags_are_refused() {
         for kind in [
-            ChannelKind::Pty {
+            ChannelRequest::Pty {
                 term: "xterm".to_string(),
                 cols: 80,
                 rows: 24,
                 argv: vec![],
             },
-            ChannelKind::Exec {
+            ChannelRequest::Exec {
                 argv: vec!["ls".to_string()],
                 env: vec![("K".to_string(), "v".to_string())],
             },
-            ChannelKind::Sftp,
-            ChannelKind::WsPush,
-            ChannelKind::WsPull,
+            ChannelRequest::Sftp,
+            ChannelRequest::WorkspacePush,
+            ChannelRequest::WorkspacePull,
         ] {
-            assert_eq!(ChannelKind::parse(&kind.header()).expect("parse"), kind);
+            assert_eq!(ChannelRequest::parse(&kind.header()).expect("parse"), kind);
         }
         for frame in [
             Frame::Data(b"hello".to_vec()),
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn a_channel_is_the_bytes_the_spec_gives() {
         let mut wire = Vec::new();
-        open(&mut wire, &ChannelKind::Sftp).expect("open");
+        open(&mut wire, &ChannelRequest::Sftp).expect("open");
         send(&mut wire, &Frame::Data(b"hi".to_vec())).expect("data");
         send(&mut wire, &Frame::WindowChange { cols: 80, rows: 24 }).expect("resize");
         send(&mut wire, &Frame::ExitStatus(7)).expect("status");
@@ -236,10 +236,10 @@ mod tests {
         );
 
         let mut wire = &wire[..];
-        assert_eq!(accept(&mut wire).expect("accept"), ChannelKind::Sftp);
+        assert_eq!(accept(&mut wire).expect("accept"), ChannelRequest::Sftp);
         assert_eq!(recv(&mut wire).expect("data"), Frame::Data(b"hi".to_vec()));
 
-        let exec = ChannelKind::Exec {
+        let exec = ChannelRequest::Exec {
             argv: vec!["ls".to_string()],
             env: vec![("K".to_string(), "v".to_string())],
         };

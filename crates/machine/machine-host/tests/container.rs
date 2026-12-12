@@ -76,7 +76,7 @@ async fn an_absent_agent_or_container_is_gone() {
     let gone = |outcome: Result<_, HostError>| matches!(outcome, Err(HostError::Gone(_)));
     let container = host.start_container(idle("gone")).await.expect("start");
 
-    // A bare image ships no agent, so nothing binds the port's socket.
+    // A bare image ships no `machine-guest`, so nothing binds the port's socket.
     assert!(gone(container.connect(62).await.map(drop)));
     assert!(gone(
         host.connect_by_key(&MachineKey::on_node("n9", "never-started"), 62)
@@ -84,13 +84,13 @@ async fn an_absent_agent_or_container_is_gone() {
             .map(drop)
     ));
     // Removed from under the guest, as an operator's `docker rm -f` would.
-    host.remove(&MachineKey::unscoped("gone")).await;
+    host.stop_container(&MachineKey::unscoped("gone")).await;
     assert!(gone(container.exec(&["true"]).await.map(drop)));
 }
 
 #[tokio::test]
 async fn a_tap_is_refused_not_ignored() {
-    let host = ContainerHost::new("docker", "machine-host-test").with_runner_image("unused:1");
+    let host = ContainerHost::new("docker", "machine-host-test").runner_image("unused:1");
     let started = host
         .start(MachineSpec {
             key: MachineKey::on_node("n1", "tap"),

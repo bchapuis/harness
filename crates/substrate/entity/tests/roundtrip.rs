@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use actor::CallError;
 use actor::NodeId;
 use entity::EntityError;
-use entity::EntityName;
+use entity::EntityId;
 use entity::Seq;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -21,7 +21,7 @@ fn assert_round_trips<T: Serialize + DeserializeOwned + PartialEq + Debug>(cases
 
 #[test]
 fn wire_types_round_trip() {
-    assert_round_trips(&[EntityName::new("bank.Account", "account/42")]);
+    assert_round_trips(&[EntityId::new("bank.Account", "account/42")]);
     assert_round_trips(&[0, 1, 2, 256, u64::MAX].map(Seq::new));
     assert_round_trips(&[
         EntityError::Call(CallError::Unreachable),

@@ -7,40 +7,40 @@
 //! machine through a [`MachineRuntimeProvider`]: [`fake`] in simulation, and
 //! `hosted` (feature `host`) in production, over a `machine-host` mechanism.
 //! `relay` (the same feature) carries a channel to a hosted machine's guest
-//! from a front door on another host.
+//! from a gateway on another host.
 //! An [`EgressConfig`] gives a node's machines a network.
 
-mod entity;
+mod machine;
 // Only the hosted runtime installs egress, but its ruleset tests always run.
 #[cfg_attr(not(feature = "host"), allow(dead_code))]
 mod net;
 mod runtime;
 
-pub use entity::AddKey;
-pub use entity::Attach;
-pub use entity::Attachment;
-pub use entity::Detach;
-pub use entity::DetachReason;
-pub use entity::DoorPolicy;
-pub use entity::DoorPolicyReply;
-pub use entity::EgressPolicy;
-pub use entity::HomeCaches;
-pub use entity::MACHINE_TYPE;
-pub use entity::MAX_WS_FILE;
-pub use entity::Machine;
-pub use entity::MachineError;
-pub use entity::MachineEvent;
-pub use entity::MachineState;
-pub use entity::Provision;
-pub use entity::RevokeKey;
-pub use entity::SetEgress;
-pub use entity::Status;
-pub use entity::StatusReply;
-pub use entity::WsFileInfo;
-pub use entity::WsList;
-pub use entity::WsRead;
-pub use entity::WsRemove;
-pub use entity::WsWrite;
+pub use machine::AddKey;
+pub use machine::Attach;
+pub use machine::Attachment;
+pub use machine::Detach;
+pub use machine::DetachReason;
+pub use machine::EgressPolicy;
+pub use machine::GatewayPolicy;
+pub use machine::GatewayPolicyReply;
+pub use machine::HomeCaches;
+pub use machine::MACHINE_TYPE;
+pub use machine::MAX_WS_FILE;
+pub use machine::Machine;
+pub use machine::MachineError;
+pub use machine::MachineEvent;
+pub use machine::MachineState;
+pub use machine::Provision;
+pub use machine::RevokeKey;
+pub use machine::SetEgress;
+pub use machine::Status;
+pub use machine::StatusReply;
+pub use machine::WorkspaceFileInfo;
+pub use machine::WorkspaceList;
+pub use machine::WorkspaceRead;
+pub use machine::WorkspaceRemove;
+pub use machine::WorkspaceWrite;
 pub use net::Cidr;
 pub use net::EgressConfig;
 pub use runtime::BootSpec;

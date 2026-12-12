@@ -2,9 +2,9 @@
 //! write is the commit. It never answers `NotLeader`, and answers `Unavailable`
 //! only once its store has failed (storage §10).
 
-use crate::blobs::BlobId;
+use crate::blob::BlobId;
 use crate::blocking::NodeStore;
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
 use crate::journal::EntityJournalError;
@@ -31,15 +31,15 @@ impl LocalEntityJournal {
 
 /// A failed store's records are out of reach, and nothing can outvote it, so its
 /// reads are refused rather than served empty.
-fn unusable(_: crate::store::StoreFailed) -> EntityJournalError {
+fn unusable(_: crate::store::StoreError) -> EntityJournalError {
     EntityJournalError("local store unusable".into())
 }
 
 impl EntityJournal for LocalEntityJournal {
-    async fn append(&self, entity: &EntityName, after: Seq, events: Vec<Vec<u8>>) -> AppendOutcome {
+    async fn append(&self, entity: &EntityId, after: Seq, events: Vec<Vec<u8>>) -> AppendOutcome {
         let stored = self
             .store
-            .store_record(
+            .append_records(
                 self.shard,
                 entity,
                 after,
@@ -58,7 +58,7 @@ impl EntityJournal for LocalEntityJournal {
 
     async fn load(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
     ) -> Result<RecordPage, EntityJournalError> {
@@ -66,7 +66,7 @@ impl EntityJournal for LocalEntityJournal {
         page.map_err(unusable)
     }
 
-    async fn head(&self, entity: &EntityName) -> Result<Seq, EntityJournalError> {
+    async fn head(&self, entity: &EntityId) -> Result<Seq, EntityJournalError> {
         self.store.head(self.shard, entity).map_err(unusable)
     }
 
@@ -74,10 +74,10 @@ impl EntityJournal for LocalEntityJournal {
         Some(Term::ZERO)
     }
 
-    async fn save_snapshot(&self, entity: &EntityName, at: Seq, state: Vec<u8>) -> AppendOutcome {
+    async fn save_snapshot(&self, entity: &EntityId, at: Seq, state: Vec<u8>) -> AppendOutcome {
         let stored = self
             .store
-            .store_snapshot(self.shard, entity, at, Term::ZERO, state, WriteKind::Append)
+            .save_snapshot(self.shard, entity, at, Term::ZERO, state, WriteKind::Append)
             .await;
         match stored {
             StoreAck::Stored(seq) => AppendOutcome::Committed(seq),
@@ -89,14 +89,16 @@ impl EntityJournal for LocalEntityJournal {
 
     async fn load_snapshot(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
     ) -> Result<Option<(Seq, Vec<u8>)>, EntityJournalError> {
-        self.store.snapshot(self.shard, entity).map_err(unusable)
+        self.store
+            .load_snapshot(self.shard, entity)
+            .map_err(unusable)
     }
 
     async fn put_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
         bytes: Vec<u8>,
     ) -> Result<(), EntityJournalError> {
@@ -110,7 +112,7 @@ impl EntityJournal for LocalEntityJournal {
 
     async fn get_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
         // A single store still suffers bit-rot (**E17**).
@@ -121,17 +123,17 @@ impl EntityJournal for LocalEntityJournal {
         }
     }
 
-    async fn has_blob(&self, entity: &EntityName, id: BlobId) -> Result<bool, EntityJournalError> {
+    async fn has_blob(&self, entity: &EntityId, id: BlobId) -> Result<bool, EntityJournalError> {
         Ok(self.store.has_blob(self.shard, entity, id))
     }
 
-    async fn retain_blobs(&self, entity: &EntityName, retain: Vec<BlobId>) {
+    async fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) {
         self.store
             .retain_blobs(self.shard, entity, retain.into_iter().collect())
             .await;
     }
 
-    async fn delete_blobs(&self, entity: &EntityName) {
+    async fn delete_blobs(&self, entity: &EntityId) {
         self.store.delete_blobs(self.shard, entity).await;
     }
 }
@@ -149,8 +151,8 @@ mod tests {
         LocalEntityJournal::over(NodeStore::new("test.Entity", store, Arc::new(InlineIo)), 0)
     }
 
-    fn name(key: &str) -> EntityName {
-        EntityName::new("test.Entity", key)
+    fn name(key: &str) -> EntityId {
+        EntityId::new("test.Entity", key)
     }
 
     /// Polls once: the local journal's futures never yield over `InlineIo`.

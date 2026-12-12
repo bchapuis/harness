@@ -1,4 +1,4 @@
-//! The agent system (agent spec §3.4): a node's directory of agent
+//! The agent system (agent §3.4): a node's directory of agent
 //! entities, a reference to one agent, and the attach protocol that `prompt`
 //! and a delegation share (§4.3).
 
@@ -22,7 +22,7 @@ use actor::Message;
 use entity::Entities;
 use entity::EntityError;
 use entity::EntityExt;
-use entity::EntityName;
+use entity::EntityId;
 use entity::EntityRef;
 use entity::EntitySystem;
 use entity::EventHistory;
@@ -39,12 +39,12 @@ use crate::agent::Agent;
 use crate::agent::Cancel;
 use crate::agent::RunCompleted;
 use crate::agent::Submit;
-use crate::agent::SubmitReject;
+use crate::agent::SubmitError;
 use crate::agent::TurnOutcome;
 use crate::kind::Kind;
 use crate::kind::Kinds;
 use crate::model::Model;
-use crate::model::ModelParams;
+use crate::model::ModelConfig;
 use crate::record::AgentId;
 use crate::record::ChildRef;
 use crate::record::KindId;
@@ -80,7 +80,7 @@ impl Default for AgentSystemConfig {
         AgentSystemConfig {
             submit_deadline: Duration::from_secs(30),
             tool_timeout: Duration::from_secs(300),
-            budget_floor: ModelParams::default().max_tokens,
+            budget_floor: ModelConfig::default().max_tokens,
             child_wait_floor: Duration::from_secs(600),
             child_wait_per_step: Duration::from_secs(300),
         }
@@ -167,9 +167,9 @@ impl<S: EntitySystem> AgentSystem<S> {
     /// A reference to `agent` of `kind`. No I/O: the agent is created by its
     /// first turn. Kind names come from outside (a URL path), so one this
     /// node neither hosts nor routes is an error, not a panic.
-    pub fn agent(&self, kind: KindId, agent: AgentId) -> Result<AgentRef<S>, UnknownKind> {
+    pub fn agent(&self, kind: KindId, agent: AgentId) -> Result<AgentRef<S>, UnknownKindError> {
         match self.shared.entity(&kind, &agent) {
-            None => Err(UnknownKind { kind }),
+            None => Err(UnknownKindError { kind }),
             Some(entity) => Ok(AgentRef {
                 entity,
                 kind,
@@ -182,11 +182,11 @@ impl<S: EntitySystem> AgentSystem<S> {
 
 /// The kind is neither hosted nor routed on this node. Permanent.
 #[derive(Debug)]
-pub struct UnknownKind {
+pub struct UnknownKindError {
     pub kind: KindId,
 }
 
-impl std::fmt::Display for UnknownKind {
+impl std::fmt::Display for UnknownKindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -200,7 +200,7 @@ impl std::fmt::Display for UnknownKind {
 /// handling: a retry can clear `Entity`, never `Rejected`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptError {
-    Rejected(SubmitReject),
+    Rejected(SubmitError),
     /// The submit could not be delivered or committed, or the wait lapsed
     /// (`Call(Timeout)`). Prompting the same turn again is safe (A6).
     Entity(EntityError),
@@ -332,21 +332,21 @@ pub struct AgentRef<S: EntitySystem> {
 
 impl<S: EntitySystem> AgentRef<S> {
     /// The agent's entity name: its kind's entity type and its id (§2).
-    pub fn name(&self) -> &EntityName {
+    pub fn name(&self) -> &EntityId {
         self.entity.name()
     }
 
-    /// [`prompt_within`](Self::prompt_within) the configured
+    /// [`prompt_timeout`](Self::prompt_timeout) the configured
     /// `submit_deadline`.
     pub async fn prompt(&self, turn: Turn) -> Result<RunOutcome, PromptError> {
-        self.prompt_within(turn, self.submit_deadline).await
+        self.prompt_timeout(turn, self.submit_deadline).await
     }
 
     /// Submit a turn and await its run's outcome (§4.3). `within` bounds the
     /// wait, never the run: when it lapses the call returns
     /// `Entity(Call(Timeout))` and the run continues. A failed submit is not
     /// retried here.
-    pub async fn prompt_within(
+    pub async fn prompt_timeout(
         &self,
         turn: Turn,
         within: Duration,
@@ -370,22 +370,26 @@ impl<S: EntitySystem> AgentRef<S> {
 
     /// A turn's recorded outcome: `None` while it is queued or running, or
     /// was never accepted. Activates the agent, which
-    /// [`tail`](Self::tail) does not.
+    /// [`records`](Self::records) does not.
     pub async fn outcome(&self, turn: &TurnId) -> Result<Option<RunOutcome>, EntityError> {
         self.entity.ask(TurnOutcome { turn: turn.clone() }).await
     }
 
     /// At most `limit` records after `from`, `limit` clamped to
-    /// [`TAIL_PAGE`] (§3.4). It reads the leader's journal and never
+    /// [`RECORDS_PAGE`] (§3.4). It reads the leader's journal and never
     /// activates the agent, so polling a hibernated one leaves it asleep.
     /// A short page means the head was reached.
     ///
     /// The page's `base` is how far compaction has truncated the journal
     /// (storage §8): the records between a `from` below it and the base are
     /// gone.
-    pub async fn tail(&self, from: Seq, limit: u32) -> Result<EventHistory<Record>, EntityError> {
+    pub async fn records(
+        &self,
+        from: Seq,
+        limit: u32,
+    ) -> Result<EventHistory<Record>, EntityError> {
         self.entity
-            .events(from, limit.min(TAIL_PAGE) as usize)
+            .events(from, limit.min(RECORDS_PAGE) as usize)
             .await
     }
 
@@ -400,8 +404,8 @@ impl<S: EntitySystem> AgentRef<S> {
     }
 }
 
-/// The largest page [`AgentRef::tail`] asks for.
-pub const TAIL_PAGE: u32 = 1024;
+/// The largest page [`AgentRef::records`] asks for.
+pub const RECORDS_PAGE: u32 = 1024;
 
 /// What a [`TurnFollower`] yields: the next records, or the compaction base
 /// its cursor jumped to (entity §7.2).
@@ -426,7 +430,7 @@ impl<S: EntitySystem> TurnFollower<S> {
     /// and `None` once the turn has ended. The batch holding the turn's
     /// `RunEnded` is the last one. A turn that ended at or behind the cursor
     /// yields nothing: its records are behind too, where
-    /// [`tail`](AgentRef::tail) pages them. A turn not yet accepted is
+    /// [`records`](AgentRef::records) pages them. A turn not yet accepted is
     /// waited for, so only a caller that knows the turn was submitted is sure
     /// of an end.
     ///
@@ -462,7 +466,7 @@ impl<S: EntitySystem> TurnFollower<S> {
             return Ok(false);
         }
         loop {
-            let page = self.entity.events(cursor, TAIL_PAGE as usize).await?;
+            let page = self.entity.events(cursor, RECORDS_PAGE as usize).await?;
             if ends_turn(&page.events, &self.turn) {
                 return Ok(false);
             }
@@ -601,7 +605,7 @@ pub(crate) async fn run_child<S: EntitySystem>(
     parent: Lineage,
     config: &AgentSystemConfig,
 ) -> Result<Value, ToolError> {
-    let turn = Turn::new(child.turn, prompt).with_budget(child.budget);
+    let turn = Turn::new(child.turn, prompt).budget(child.budget);
     let per_step = config.child_wait_per_step;
     let wait = config
         .child_wait_floor

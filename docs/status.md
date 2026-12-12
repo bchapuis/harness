@@ -50,7 +50,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Defect:** the `entity.record` reader refuses a record whose leading byte has its high bit set in wording of its own, not the wording compatibility §3.3 requires every refusal to carry.
 - **History below the base:** compaction drops an entity's records at or below its snapshot, its events included, so every event read carries a base (storage §8) and history below it is gone.
 - **Ranged blob reads:** a ranged get fetches and verifies the whole blob, then slices it (storage §9), so it costs a whole-blob transfer.
-- **A cold blob tier:** an entity's blobs live only on its shard's replicas (storage §9); no external object store holds them. The journal's blob operations (storage §3.1) are where one would plug in.
+- **A cold blob store:** an entity's blobs live only on its shard's replicas (storage §9); no external object store holds them. The journal's blob operations (storage §3.1) are where one would plug in.
 - **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (storage §6); an operator sees only its shards handed off.
 
 ## 8. Entity facets
@@ -73,14 +73,14 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 10. Machine host
 
-- **The `Native` tier beside the seam:** machine-host §3.1 names the agent sandbox's `Native` tier as a consumer of `MachineHost`, but the tier starts its microVM and its container with the mechanisms' own types and never through the trait. Its container grade runs an image reference under the container engine and runs each command with the engine's own exec. Only its microVM grade boots a machine image and speaks the guest-agent wire, so one image serves both products on that grade alone.
-- **A wire without a version:** the guest-agent wire names no version and is absent from the registry of compatibility §4. An image holds the guest agent as it was built, and a host cannot refuse, by name, an image built against another layout of the wire. Its one rule for change is that a receiver skips a frame it does not know (machine-host §3.2).
+- **The `Native` tier beside the seam:** machine-host §3.1 names the agent sandbox's `Native` tier as a consumer of `MachineHost`, but the tier starts its microVM and its container with the mechanisms' own types and never through the trait. Its container grade runs an image reference under the container engine and runs each command with the engine's own exec. Only its microVM grade boots a machine image and speaks the guest wire, so one image serves both products on that grade alone.
+- **A wire without a version:** the guest wire names no version and is absent from the registry of compatibility §4. An image holds `machine-guest` as it was built, and a host cannot refuse, by name, an image built against another layout of the wire. Its one rule for change is that a receiver skips a frame it does not know (machine-host §3.2).
 - **A filesystem shared with a microVM:** the microVM mechanism copies the workspace, since its virtual machine monitor has no device that shares a filesystem (machine-host §3.3). A home is therefore copied at boot and at each capture, and an agent's command sits between two copies. A filesystem the node serves to the guest over the wire would make the mount shared. It is not tried. A trial needs Linux with KVM, and has three questions to answer: whether the prebuilt guest kernel has FUSE or 9P, what a served tree costs on a command that builds, and how the node confines the server to the directory's capability handle.
 
 ## 11. Machine
 
 - **Capture before a planned handoff:** a cooperative handoff captures nothing, so a rolling restart costs an attached machine with uncaptured writes M3's window (machine §7).
-- **Connections across a move:** a leadership change severs established connections (machine §7), and a door bridges only the machines its own node leads, so clients reconnect to another node.
+- **Connections across a move:** a leadership change severs established connections (machine §7), so a client reconnects, through any gateway.
 - **Ending live connections:** no command ends an attached connection; a revocation acts at the next authentication (machine §4).
 - **Host keys at rest:** the host-key seed is journaled and snapshotted in the clear on every replica, so its confidentiality is that of the cluster's storage (machine §10).
 - **IPv6 egress:** a guest gets an IPv4 address only, an allowlist names IPv4 destinations only, and the node drops every IPv6 packet a guest sends, under every policy; a `machine.SetEgress` naming an IPv6 prefix fails to decode (machine §2, §5.2).
@@ -90,7 +90,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Base images:** the cluster does not distribute a base image. Every node that can host a machine has to hold the image at the path the machine journaled, and provisioning checks only the node that leads it. No command changes a machine's base image (machine §2, §4).
 - **Boot cost:** a boot copies the whole base image to the machine's root before the machine starts, and no pool of roots or copy-on-write layer shortens it (machine §3.1).
 - **Captures of a running home:** under the container mechanism the home is shared with its guest, so every capture but the final one reads a directory the guest is writing. A file caught in mid-write is captured as read, and the next capture corrects it. A capture that fails on a file removed under it is journaled as skipped (machine §6). Under the microVM mechanism a capture stages the copy its pull made, and the guest's agent packs that copy while the guest writes.
-- **File ownership under a container:** the guest agent runs as root in the runner's container, over the node's own directory. On an engine that maps no users, what the guest creates in its home is root's on the host, so a node that is not root can neither capture a file it cannot read nor clear the directory (machine-host §3.3). An engine that maps users, as a desktop engine does, is unaffected.
+- **File ownership under a container:** `machine-guest` runs as root in the runner's container, over the node's own directory. On an engine that maps no users, what the guest creates in its home is root's on the host, so a node that is not root can neither capture a file it cannot read nor clear the directory (machine-host §3.3). An engine that maps users, as a desktop engine does, is unaffected.
 - **Journals of an earlier build:** the persistent machine's events and facets changed on 2026-12-10, when its root stopped being durable, under no new version of a registered format (compatibility §3.2). A data directory written before that is not refused by name, and no migration reads it.
 - **Warm resume:** a hibernated or migrated persistent machine reboots; resuming its guest's processes would need memory snapshots stored as blobs.
 - **Not built:** restore and fork from a checkpoint; port forwarding, and any ingress protocol but SSH; per-owner limits on machine count, home size, CPU, or egress; a command that deletes a machine.
@@ -99,7 +99,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 - **Defect:** a call refused before it runs still captures the workspace. With the workspace over the durable cap or its root gone, a call naming an unknown tool, or a declared tool given a non-object input, resolves as `ToolError::Sandbox` or `EnvironmentLost` instead of the `UnknownTool` or `InvalidArguments` that agent §5.1 requires. No test.
 - **Resumption without a caller:** nothing reactivates an agent on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (facets §5.4).
-- **Stale tail page:** a deposed leader can serve a stale tail page (agent §3.4) until entities offer linearizable reads (§6).
+- **Stale tail page:** a deposed leader can serve a stale records page (agent §3.4) until entities offer linearizable reads (§6).
 - **Context compaction:** an over-long transcript fails the run (agent §3.1); a checkpoint record that replaces earlier transcript would have to preserve A1.
 - **Token streaming:** a model call is one request and one response, so a client sees a step only once it commits.
 - **Permission gating:** the tier cap is the only gate, and it is static; no hook authorizes a single call.
@@ -125,7 +125,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 15. Machine gateway
 
-- **A front door that never returns:** a door that is killed leaves its attachments live until a door joins again under its node id, because the conservative downing policy never declares its member down (machine-gateway §5). Until then its persistent machines do not hibernate. A lease on each attachment, which the door renews, would bound this. It is not built.
+- **A gateway that never returns:** a gateway that is killed leaves its attachments live until a gateway joins again under its node id, because the conservative downing policy never declares its member down (machine-gateway §5). Until then its persistent machines do not hibernate. A lease on each attachment, which the gateway renews, would bound this. It is not built.
 - **The relay in the clear:** session bytes cross the relay unencrypted, behind the cluster secret, which crosses it too (machine §3.5). The cluster's transport has a mutual-TLS mode and the relay has none.
-- **No run to a real guest:** no test runs a session from an SSH client through the gateway and a relay to a booted machine. The tests end at a fake guest agent, and a cluster of fake machines was run by hand for keys, attachments, a stopped and a killed gateway, and a lost quorum.
-- **Signals:** the door forwards, and the stock guest agent honours, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine-gateway §4; machine-host §3.2).
+- **No run to a real guest:** no test runs a session from an SSH client through the gateway and a relay to a booted machine. The tests end at a fake guest, and a cluster of fake machines was run by hand for keys, attachments, a stopped and a killed gateway, and a lost quorum.
+- **Signals:** the gateway forwards, and the stock `machine-guest` honors, only the terminate, interrupt, hang-up, kill, and quit signals; any other SSH signal is dropped silently (machine-gateway §4; machine-host §3.2).

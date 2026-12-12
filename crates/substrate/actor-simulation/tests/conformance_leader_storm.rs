@@ -62,12 +62,12 @@ const VOTERS: [NodeId; 5] = [A, B, C, D, E];
 fn storm_cluster(sim: &Simulation) -> (SimNetwork, Vec<SimNode>, SimNode, Recorder) {
     let recorder = Recorder::new();
     let net = SimNetwork::new(sim)
-        .with_leader(
+        .leader(
             swim_config(),
             raft_config(VOTERS.to_vec()),
             DowningPolicy::Conservative,
         )
-        .with_events(Arc::new(recorder.clone()));
+        .events(Arc::new(recorder.clone()));
     let systems: Vec<SimNode> = VOTERS.iter().map(|&n| net.join(n)).collect();
     sim.run_for(Duration::from_secs(3)); // elect the first leader
     let f = net.join_seeded(F, &[A]); // a non-voter member, admitted through the log

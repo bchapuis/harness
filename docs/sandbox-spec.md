@@ -25,11 +25,11 @@ A sandbox provider supplies the isolated environments in which the agent runtime
 - **Sandbox**: the isolated environment one open yields. Every sandboxed call of one agent activation runs through it, over the workspace.
 - **Tier**: the named capability set a sandboxed call requires and carries (§4.1).
 - **Tier environment**: what a provider provisions to execute calls at one tier.
-- **Guest**: the code a compute, network, or native environment executes for a call.
+- **Program**: the code a compute, network, or native environment executes for a call.
 - **Toolset**: the tools a provider executes, each with a name, a tier, and an input.
-- **Ambient capability**: one a tool or guest reaches without the provider handing it in: the wall clock, entropy, the network, operating-system identity, a file named by path.
+- **Ambient capability**: one a tool or program reaches without the provider handing it in: the wall clock, entropy, the network, operating-system identity, a file named by path.
 - **Capability handle**: a handle on the workspace directory, opened in advance of a call, that resolves each path inside that directory.
-- **Host function**: an operation a provider exposes to a guest.
+- **Host function**: an operation a provider exposes to a program.
 - **Sandbox profile**: the kind's sandbox configuration, passed at open (agent §3.3): an image the provider interprets, the **tier cap** (§4.1), the **egress allowlist** of hosts the network tier can reach, and compute resource bounds.
 - **Held set**: the tiers the current activation has acquired, each through a journaled `TierAcquired` (agent §5.4), which grants the egress allowlist by reference.
 - **Environment loss**: the sandbox itself is gone: its workspace directory or its state has vanished.
@@ -61,8 +61,8 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 
 | Tier | Grants | Withholds |
 |---|---|---|
-| `Workspace` | the agent's confined filesystem, through typed tools the provider implements | guest code; network; ambient clock and entropy |
-| `Compute` | arbitrary guest code over the workspace | network; ambient clock, entropy, operating-system identity |
+| `Workspace` | the agent's confined filesystem, through typed tools the provider implements | programs; network; ambient clock and entropy |
+| `Compute` | arbitrary programs over the workspace | network; ambient clock, entropy, operating-system identity |
 | `Network` | compute, plus egress to the profile's allowlist | egress beyond the allowlist; all ingress |
 | `Native` | operating-system processes and native binaries inside the confined environment | everything outside the environment |
 
@@ -89,14 +89,14 @@ The runtime journals `TierAcquired` before the first call at a tier the activati
 - Filtering a representable path (sanitizing the string, or canonicalizing then checking) does not conform.
 - A workspace tool MUST take no ambient clock or entropy: its result is a function of the call and the workspace's contents (actor §10).
 
-### 5.2 `Compute`: hermetic guests
+### 5.2 `Compute`: hermetic programs
 
-- A compute environment MUST run guest code with no ambient capability: every capability the guest holds enters through a host function, and the only filesystem the guest sees is the workspace, confined as in §5.1.
+- A compute environment MUST run programs with no ambient capability: every capability the program holds enters through a host function, and the only filesystem the program sees is the workspace, confined as in §5.1.
 - A call's outputs MUST be a function of the call, the workspace, and a seed the provider injects.
 - A compute environment MUST satisfy the deterministic profile (actor §10).
 - A provider MUST bound each call's memory and CPU at the profile's values.
-- The bounds MUST cover what a guest can make the host spend: bytes handed to a compiler, allocations instantiation performs on the host, and any buffer a host function or the call's output materializes outside the guest.
-- A size the guest controls (a length passed to a host function, the size of an output) MUST be bounded, or resolved as a view into the guest's bounded memory, before it sizes anything on the host.
+- The bounds MUST cover what a program can make the host spend: bytes handed to a compiler, allocations instantiation performs on the host, and any buffer a host function or the call's output materializes outside the guest.
+- A size the program controls (a length passed to a host function, the size of an output) MUST be bounded, or resolved as a view into the program's bounded memory, before it sizes anything on the host.
 
 ### 5.3 `Network`: granted egress only
 
@@ -107,7 +107,7 @@ The runtime journals `TierAcquired` before the first call at a tier the activati
 ### 5.4 `Native`: confinement
 
 - A native environment MUST start each command in the workspace, as the command's home directory. One that runs in a machine MUST hold the workspace as the machine's mount (machine-host §3.3).
-- A native environment that boots a machine image (machine-host §2) MUST reach it over the guest-agent wire (machine-host §3.2), so that one image serves an agent's commands and a persistent machine alike.
+- A native environment that boots a machine image (machine-host §2) MUST reach it over the guest wire (machine-host §3.2), so that one image serves an agent's commands and a persistent machine alike.
 - Where the mount is copied, the provider MUST keep every other tier's call out of the interval from a command's push to its pull (machine-host §3.3): such a call waits for the command.
 - A native tool's effects MUST be confined to its environment: host files outside the workspace, processes beyond the environment's lifetime, and network beyond the held tiers' grants are unreachable from it (agent A7).
 - A production deployment SHOULD confine native environments by shared-kernel confinement or by hardware isolation.
@@ -133,7 +133,7 @@ The faults a sandbox can show at this seam are closed:
 
 | # | Invariant | Defined in |
 |---|---|---|
-| S1 | **Workspace confinement.** At every tier, no path outside the agent's workspace is representable to a tool or a guest: confinement is by capability handle, never by sanitization of a representable escape. | §5.1, §5.2 |
+| S1 | **Workspace confinement.** At every tier, no path outside the agent's workspace is representable to a tool or a program: confinement is by capability handle, never by sanitization of a representable escape. | §5.1, §5.2 |
 | S2 | **Compute hermeticity.** A `Compute` environment takes no ambient clock, entropy, network, or operating-system identity; its outputs are a function of the call, the workspace, and the injected seed. | §5.2 |
 | S3 | **Granted egress only.** A `Network` environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; attributable per agent. | §5.3, §4.2 |
 | S4 | **Journaled, monotone, capped acquisition.** A `TierAcquired` record precedes the first effect at its tier within the activation; the held set only grows within an activation, never crosses an activation boundary, and never leaves the kind's cap. | §4.2, §6; agent §5.4, §4.2 |
@@ -141,15 +141,15 @@ The faults a sandbox can show at this seam are closed:
 
 ## 8. Security considerations
 
-Guest code and the paths a workspace tool receives are hostile input: a model writes them from inputs prompt injection can steer.
+Programs and the paths a workspace tool receives are hostile input: a model writes them from inputs prompt injection can steer.
 
 | Threat | Bound by |
 |---|---|
 | Escape from the workspace by path | S1 |
-| Host resources a guest makes the host spend | §5.2 |
+| Host resources a program makes the host spend | §5.2 |
 | Egress that is not granted or not attributable | S3 |
 | The host kernel beneath a native environment | §5.4 |
 | Working state passing between agents through pooled environments | §4.2 |
 | A loss absorbed, leaving the journal asserting a workspace or a grant that is gone | §6 |
 | A tier above `Workspace` running for an undeclared tool, outside the kind's cap, or before its journaled acquisition | S4 |
-| Who can cause sandboxed calls, by addressing an agent | the edge ([agent gateway](agent-gateway-spec.md)) |
+| Who can cause sandboxed calls, by addressing an agent | the [agent gateway](agent-gateway-spec.md) |

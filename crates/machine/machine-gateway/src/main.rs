@@ -1,9 +1,9 @@
-//! `machine-gateway`: the front door of `docs/machine-gateway-spec.md` as a
+//! `machine-gateway`: the gateway of `docs/machine-gateway-spec.md` as a
 //! process. It joins the cluster transport under a node id outside the voter
 //! roster, which each node admits with `--client` (machine-gateway §5), and
 //! serves SSH until a signal stops it.
 
-mod edge;
+mod cluster;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -18,30 +18,30 @@ use actor::EventSink;
 use actor::NodeId;
 use actor_cluster::MembershipMode;
 use actor_runtime::Encryption;
-use actor_runtime::JoinOptions;
+use actor_runtime::JoinConfig;
 use actor_runtime::TcpCluster;
 use entity::EntityExt;
-use entity::EntityName;
+use entity::EntityId;
 use machine::MACHINE_TYPE;
 use machine::relay::Relays;
 use machine_gateway::serve_connection;
 
-use crate::edge::Edge;
-use crate::edge::EdgeMachine;
-use crate::edge::FrontDoorMember;
+use crate::cluster::ClusterGateway;
+use crate::cluster::GatewayMachine;
+use crate::cluster::GatewayMember;
 
 const USAGE: &str = "\
 usage:
-  machine-gateway --door <port>=<machine> [--door …] [options]
+  machine-gateway --ssh <port>=<machine> [--ssh …] [options]
 
 options (defaults in parentheses):
-  --door <port>=<machine>  the machine an SSH port serves; repeat per machine.
+  --ssh <port>=<machine>   the machine an SSH port serves; repeat per machine.
                         One per port, because SSH presents the host key before
                         any user name could pick a machine.
-  --bind <host>         interface the SSH ports bind             (127.0.0.1)
+  --ssh-host <host>     interface the SSH ports bind             (127.0.0.1)
   --secret <s>          cluster secret; must match the nodes' --secret
                                                             (machine-standalone)
-  --node-id <n>         this gateway's node id, OUTSIDE 1..=--nodes; each node
+  --id <n>              this gateway's node id, OUTSIDE 1..=--nodes; each node
                         must admit it with --client <n>=<host>   (100)
   --nodes <n>           the voter roster size (nodes are 1..=n)   (3)
   --peer <id>=<host>    a node's reachable host; repeat for the roster. Omit for
@@ -75,8 +75,8 @@ async fn main() {
 }
 
 async fn run(args: &[String]) -> Result<(), String> {
-    let mut doors: BTreeMap<u16, String> = BTreeMap::new();
-    let mut bind = "127.0.0.1".to_string();
+    let mut ports: BTreeMap<u16, String> = BTreeMap::new();
+    let mut ssh_host = "127.0.0.1".to_string();
     // The nodes' own default, so a loopback cluster needs no flag.
     let mut secret = "machine-standalone".to_string();
     let mut node_id: u64 = 100;
@@ -97,13 +97,13 @@ async fn run(args: &[String]) -> Result<(), String> {
             pair.ok_or_else(|| format!("{flag} expects <key>=<value>, got {value}"))
         };
         match flag {
-            "--door" => {
+            "--ssh" => {
                 let (port, machine) = split()?;
-                doors.insert(parse(flag, port)?, machine.to_string());
+                ports.insert(parse(flag, port)?, machine.to_string());
             }
-            "--bind" => bind = value.clone(),
+            "--ssh-host" => ssh_host = value.clone(),
             "--secret" => secret = value.clone(),
-            "--node-id" => node_id = parse(flag, value)?,
+            "--id" => node_id = parse(flag, value)?,
             "--nodes" => nodes = parse(flag, value)?,
             "--peer" => {
                 let (id, host) = split()?;
@@ -118,12 +118,12 @@ async fn run(args: &[String]) -> Result<(), String> {
     }
     if (1..=nodes).contains(&node_id) {
         return Err(format!(
-            "--node-id {node_id} collides with the voter roster 1..={nodes}: the gateway must \
+            "--id {node_id} collides with the voter roster 1..={nodes}: the gateway must \
              use a non-voting id outside it"
         ));
     }
-    if doors.is_empty() {
-        return Err("no --door given: the gateway would serve no machine".to_string());
+    if ports.is_empty() {
+        return Err("no --ssh given: the gateway would serve no machine".to_string());
     }
     let relays = (1..=nodes).map(|id| {
         let host = peer_hosts.get(&NodeId::new(id));
@@ -133,7 +133,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let relays: Vec<String> = relays.collect();
 
     let node = NodeId::new(node_id);
-    let system: TcpCluster = actor_runtime::join(JoinOptions {
+    let system: TcpCluster = actor_runtime::join(JoinConfig {
         node,
         voters: nodes,
         peer_hosts,
@@ -157,7 +157,7 @@ async fn run(args: &[String]) -> Result<(), String> {
 
     let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
     let machines = loop {
-        if let Some(machines) = system.entities_client::<EdgeMachine>(MACHINE_TYPE) {
+        if let Some(machines) = system.entities_client::<GatewayMachine>(MACHINE_TYPE) {
             break machines;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -171,56 +171,57 @@ async fn run(args: &[String]) -> Result<(), String> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
 
-    let edge = Arc::new(Edge {
+    let gateway = Arc::new(ClusterGateway {
         machines,
-        member: system.spawn(FrontDoorMember).id().clone(),
+        member: system.spawn(GatewayMember).id().clone(),
         relays: Relays::new(relays, secret),
         live: Mutex::default(),
     });
-    for (port, name) in &doors {
-        let addr: SocketAddr = format!("{bind}:{port}")
+    for (port, name) in &ports {
+        let addr: SocketAddr = format!("{ssh_host}:{port}")
             .parse()
-            .map_err(|e| format!("--door {port}={name}: {e}"))?;
+            .map_err(|e| format!("--ssh {port}={name}: {e}"))?;
         let listener = tokio::net::TcpListener::bind(addr).await;
-        let listener = listener.map_err(|e| format!("bind door {addr}: {e}"))?;
-        let machine = EntityName::new(MACHINE_TYPE, name.clone());
-        eprintln!("[gateway {node}] ssh front door for {machine} on {addr}");
-        tokio::spawn(serve_door(listener, machine, Arc::clone(&edge), node));
+        let listener = listener.map_err(|e| format!("bind ssh {addr}: {e}"))?;
+        let machine = EntityId::new(MACHINE_TYPE, name.clone());
+        eprintln!("[gateway {node}] ssh gateway for {machine} on {addr}");
+        tokio::spawn(serve_ssh(listener, machine, Arc::clone(&gateway), node));
     }
 
     actor_runtime::shutdown_signal().await;
-    // A machine watches a door's member, and a member of a stopped client
-    // never terminates in the nodes' view, so the door ends its attachments
+    // A machine watches a gateway's member, and a member of a stopped client
+    // never terminates in the nodes' view, so the gateway ends its attachments
     // itself. One that is killed leaves them until it runs again under the
     // same node id, when its old member is seen dead.
-    eprintln!("[gateway {node}] stop signal received; ending this door's attachments");
-    edge.release().await;
+    eprintln!("[gateway {node}] stop signal received; ending this gateway's attachments");
+    gateway.release().await;
     system.leave().await;
     system.shutdown();
     Ok(())
 }
 
 /// Serve SSH connections to `machine` until the process ends.
-async fn serve_door(
+async fn serve_ssh(
     listener: tokio::net::TcpListener,
-    machine: EntityName,
-    edge: Arc<Edge>,
+    machine: EntityId,
+    gateway: Arc<ClusterGateway>,
     node: NodeId,
 ) {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(e) => {
-                eprintln!("[gateway {node}] door {machine}: accept: {e}");
+                eprintln!("[gateway {node}] ssh {machine}: accept: {e}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
         };
-        let (machine, edge) = (machine.clone(), Arc::clone(&edge));
+        let (machine, gateway) = (machine.clone(), Arc::clone(&gateway));
         tokio::spawn(async move {
-            let served = serve_connection(stream, machine.clone(), Arc::clone(&edge), edge).await;
+            let served =
+                serve_connection(stream, machine.clone(), Arc::clone(&gateway), gateway).await;
             if let Err(e) = served {
-                eprintln!("[gateway {node}] door {machine} from {peer}: {e}");
+                eprintln!("[gateway {node}] ssh {machine} from {peer}: {e}");
             }
         });
     }

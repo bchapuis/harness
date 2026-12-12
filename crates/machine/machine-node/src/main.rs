@@ -27,15 +27,15 @@ use machine::SetEgress;
 use crate::admin::AdminReply;
 use crate::admin::AdminRequest;
 use crate::admin::Command;
-use crate::node::MachineKind;
-use crate::node::NodeOptions;
+use crate::node::Mechanism;
+use crate::node::NodeConfig;
 
 const USAGE: &str = "\
 machine-node: persistent lightweight VMs as entities (machine spec)
 
-  node    --id <n> --machine <firecracker|docker|fake> [--nodes 3] [--data DIR]
-          [--fc-binary PATH] [--fc-kernel PATH]
-          [--docker-cli docker] [--docker-image harness-machine-runner:1]
+  node    --id <n> --mechanism <microvm|container|none> [--nodes 3] [--data DIR]
+          [--firecracker PATH] [--kernel PATH]
+          [--container-cli docker] [--runner-image machine-runner:1]
           [--client <id>=<host>]… [--relay-base 7651]
           [--egress-uplink IFACE --egress-pool CIDR [--cluster-cidr CIDR]…]
           [--admin ADDR] [--peer <id>=<host>]… [--bind-host H]
@@ -50,11 +50,11 @@ machine-node: persistent lightweight VMs as entities (machine spec)
 Every client subcommand takes one or more --admin ADDR (a node's admin socket);
 they are tried in turn, so a command still works after one node is killed.
 
-A node serves no SSH. Each --client admits one machine-gateway, by the --node-id
+A node serves no SSH. Each --client admits one machine-gateway, by the --id
 and host it runs with, and the gateway reaches a node's guests through the
 node's relay, on port --relay-base + id - 1.
 
-Egress (Linux with CAP_NET_ADMIN; firecracker only) NATs each machine's tap out
+Egress (Linux with CAP_NET_ADMIN; microvm only) NATs each machine's tap out
 IFACE, giving each running machine one /30 of the pool. No guest reaches its
 node, another guest, a private range, or a --peer's address; --cluster-cidr adds
 the cluster's other public ranges to that. A machine's `egress` policy takes
@@ -74,7 +74,7 @@ async fn main() {
             print!("{USAGE}");
             return;
         }
-        Some(other) => Err(format!("unknown subcommand `{other}`\n\n{USAGE}")),
+        Some(other) => Err(format!("unknown command: {other}\n\n{USAGE}")),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");
@@ -83,7 +83,7 @@ async fn main() {
 }
 
 async fn run_node(args: &[String]) -> Result<(), String> {
-    let mut opts = NodeOptions::default();
+    let mut opts = NodeConfig::default();
     let mut egress_uplink = None;
     let mut egress_pool = None;
     let mut cluster_cidrs = Vec::new();
@@ -97,23 +97,23 @@ async fn run_node(args: &[String]) -> Result<(), String> {
             "--port-base" => opts.port_base = parse(flag, &next(&mut rest, flag)?)?,
             "--secret" => opts.secret = next(&mut rest, flag)?,
             "--shards" => opts.shards = parse(flag, &next(&mut rest, flag)?)?,
-            "--fc-binary" => opts.fc_binary = next(&mut rest, flag)?,
-            "--fc-kernel" => opts.fc_kernel = next(&mut rest, flag)?,
-            "--docker-cli" => opts.docker_cli = next(&mut rest, flag)?,
-            "--docker-image" => opts.docker_image = next(&mut rest, flag)?,
+            "--firecracker" => opts.firecracker = next(&mut rest, flag)?,
+            "--kernel" => opts.kernel = next(&mut rest, flag)?,
+            "--container-cli" => opts.container_cli = next(&mut rest, flag)?,
+            "--runner-image" => opts.runner_image = next(&mut rest, flag)?,
             "--admin" => opts.admin = Some(next(&mut rest, flag)?),
             "--egress-uplink" => egress_uplink = Some(next(&mut rest, flag)?),
             "--egress-pool" => egress_pool = Some(next(&mut rest, flag)?),
             "--cluster-cidr" => cluster_cidrs.push(next(&mut rest, flag)?),
-            "--machine" => {
+            "--mechanism" => {
                 let value = next(&mut rest, flag)?;
-                opts.machine = Some(match value.as_str() {
-                    "firecracker" => MachineKind::Firecracker,
-                    "docker" => MachineKind::Docker,
-                    "fake" => MachineKind::Fake,
+                opts.mechanism = Some(match value.as_str() {
+                    "microvm" => Mechanism::MicroVm,
+                    "container" => Mechanism::Container,
+                    "none" => Mechanism::None,
                     other => {
                         return Err(format!(
-                            "--machine {other}: expected firecracker|docker|fake"
+                            "--mechanism {other}: expected microvm|container|none"
                         ));
                     }
                 });
@@ -127,14 +127,7 @@ async fn run_node(args: &[String]) -> Result<(), String> {
                 opts.clients.insert(NodeId::new(parse(flag, &id)?), host);
             }
             "--relay-base" => opts.relay_base = parse(flag, &next(&mut rest, flag)?)?,
-            "--door" => {
-                return Err(
-                    "--door is machine-gateway's now: a node serves no SSH. Admit the \
-                            gateway here with --client <id>=<host>."
-                        .to_string(),
-                );
-            }
-            other => return Err(format!("unknown flag `{other}`\n\n{USAGE}")),
+            other => return Err(format!("unknown flag: {other}\n\n{USAGE}")),
         }
     }
     opts.egress = egress_config(egress_uplink, egress_pool, cluster_cidrs, &opts.peer_hosts)?;
@@ -228,7 +221,7 @@ fn common(args: &[String]) -> Result<Common, String> {
                 machine = arg.clone();
                 continue;
             }
-            return Err(format!("unexpected argument `{arg}`"));
+            return Err(format!("unexpected argument: {arg}"));
         }
         let value = next(&mut iter, arg)?;
         match arg.as_str() {
@@ -270,7 +263,7 @@ async fn run_create(args: &[String]) -> Result<(), String> {
                 let (fingerprint, line) = read_public_key(value)?;
                 authorized_keys.insert(fingerprint, line);
             }
-            other => return Err(format!("create: unknown flag `{other}`")),
+            other => return Err(format!("create: unknown flag: {other}")),
         }
     }
     if base_image.is_empty() {
@@ -317,7 +310,7 @@ async fn run_create(args: &[String]) -> Result<(), String> {
 async fn run_status(args: &[String]) -> Result<(), String> {
     let common = common(args)?;
     if let Some((flag, _)) = common.rest.first() {
-        return Err(format!("status: unknown flag `{flag}`"));
+        return Err(format!("status: unknown flag: {flag}"));
     }
     let status = match common.call("status", Command::Status).await? {
         AdminReply::Status(status) => status,
@@ -329,12 +322,12 @@ async fn run_status(args: &[String]) -> Result<(), String> {
     println!("egress         {:?}", status.egress);
     println!("running        {}", status.running);
     println!("base image     {}", status.base_image);
-    println!("home bytes     {}", status.ws_bytes);
-    let digest = status.ws_digest.map(|digest| digest.to_string());
+    println!("home bytes     {}", status.workspace_bytes);
+    let digest = status.workspace_digest.map(|digest| digest.to_string());
     println!("home digest    {}", digest.as_deref().unwrap_or("-"));
     println!(
         "captures       {} ({} skipped)",
-        status.ws_captures, status.ws_capture_skips
+        status.workspace_captures, status.workspace_capture_skips
     );
     if status.attachments.is_empty() {
         println!("attachments    none");
@@ -361,7 +354,7 @@ async fn run_key(args: &[String]) -> Result<(), String> {
                 let done = format!("revoked {value} (live connections are unaffected)");
                 (Command::RevokeKey(RevokeKey { fingerprint }), done)
             }
-            other => return Err(format!("key: unknown flag `{other}`")),
+            other => return Err(format!("key: unknown flag: {other}")),
         };
         match common.call("key", command).await? {
             AdminReply::Done => println!("{done}"),
@@ -391,7 +384,7 @@ async fn run_egress(args: &[String]) -> Result<(), String> {
             "--allow" => {
                 allowed.push(parse::<Cidr>(flag, value)?);
             }
-            other => return Err(format!("egress: unknown flag `{other}`")),
+            other => return Err(format!("egress: unknown flag: {other}")),
         }
     }
     let policy = match (policy, allowed.is_empty()) {

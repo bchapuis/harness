@@ -1,4 +1,4 @@
-//! Kinds (agent spec §6): the agent definitions a deployment registers,
+//! Kinds (agent §6): the agent definitions a deployment registers,
 //! identically on every node, and their tool registries.
 
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use entity::EntityConfig;
 use serde_json::Value;
 use workflow::OnOrphan;
 
-use crate::model::ModelParams;
+use crate::model::ModelConfig;
 use crate::record::Budget;
 use crate::record::KindId;
 use crate::record::content_digest;
@@ -68,7 +68,7 @@ impl ToolRegistry {
 #[derive(Clone, Debug)]
 pub struct Kind {
     pub system_prompt: String,
-    pub model: ModelParams,
+    pub model: ModelConfig,
     pub tools: ToolRegistry,
     pub sandbox: SandboxProfile,
     /// The budget of a turn that states none (§8.1).
@@ -83,7 +83,7 @@ impl Kind {
     pub fn new(system_prompt: impl Into<String>) -> Kind {
         Kind {
             system_prompt: system_prompt.into(),
-            model: ModelParams::default(),
+            model: ModelConfig::default(),
             tools: ToolRegistry::default(),
             sandbox: SandboxProfile::default(),
             budget: Budget::new(100_000, 25),
@@ -92,7 +92,7 @@ impl Kind {
         }
     }
 
-    pub fn model(mut self, params: ModelParams) -> Kind {
+    pub fn model(mut self, params: ModelConfig) -> Kind {
         self.model = params;
         self
     }

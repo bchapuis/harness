@@ -6,7 +6,7 @@
 //!   [`Ctx`].
 //! - [`ActorSystem`] is the runtime an actor runs on. [`LocalSystem`] is the
 //!   single-node one; `actor-cluster` implements the trait for a cluster.
-//! - [`Clock`], [`Entropy`], and [`Spawner`] are the host environment.
+//! - [`Clock`], [`Entropy`], and [`Spawner`] are the environment.
 //!   `actor-runtime` implements them for production and `actor-simulation` for
 //!   simulation, so a simulation runs the production code.
 //! - A system reports what it does as [`Event`]s, to an [`EventSink`].
@@ -20,7 +20,9 @@
 //! The crate has no macros of its own.
 
 mod actor;
+mod actor_ref;
 mod context;
+mod environment;
 mod error;
 mod event;
 pub mod host;
@@ -29,26 +31,24 @@ mod mailbox;
 mod message;
 mod rebind;
 mod receptionist;
-mod refs;
 mod registry;
 mod reply;
-mod runtime;
 mod supervision;
 mod system;
 
 pub use actor::{Actor, BoxError, Handler, StopReason, Terminated, TerminationReason};
 // Re-exported so a deployment choosing a codec needs no other dependency.
+pub use actor_ref::ActorRef;
 pub use actor_serialization::{Codec, CodecError};
 pub use context::Ctx;
+pub use environment::{BoxFuture, Clock, Entropy, Instant, Spawner};
 pub use error::CallError;
 pub use event::{AppEvent, Event, EventSink, SupervisionDecision};
 pub use id::{ActorId, NodeId, Path};
 pub use mailbox::Mailbox;
 pub use message::{Manifest, Message};
 pub use receptionist::{Key, Receptionist, Registration};
-pub use refs::ActorRef;
 pub use registry::HandlerRegistry;
 pub use reply::ReplyResult;
-pub use runtime::{BoxFuture, Clock, Entropy, Instant, Spawner};
 pub use supervision::{Backoff, Fault, SupervisionDirective};
 pub use system::{ActorSystem, LocalSystem, LocalSystemBuilder};

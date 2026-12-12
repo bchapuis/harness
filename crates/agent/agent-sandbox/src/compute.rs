@@ -1,14 +1,14 @@
-//! The `Compute` tier (sandbox spec §5.2): `run_js`, a script handed to the
-//! runner module in a hermetic `wasmtime` guest.
+//! The `Compute` tier (sandbox §5.2): `run_js`, a script handed to the
+//! runner module in a hermetic `wasmtime` instance.
 //!
 //! The linker defines the `harness` module and a fixed set of deterministic
-//! WASI stubs, and nothing else, so a guest that imports more does not
+//! WASI stubs, and nothing else, so a module that imports more does not
 //! instantiate: the capability is absent, not filtered (S2). The stubs conform
 //! because §5.2 withholds ambient capabilities, not injected ones. Fuel is the
-//! CPU bound, and it is deterministic: a runaway guest traps at the same
+//! CPU bound, and it is deterministic: a runaway module traps at the same
 //! instruction on every run. There is no epoch interruption, whose ticking
 //! needs an ambient timer thread (actor §10). Each call gets a fresh store, so
-//! no guest state outlives a call except through the workspace.
+//! no module state outlives a call except through the workspace.
 //!
 //! The runner ABI, whose other half is `guest/qjs-runner`:
 //!
@@ -18,18 +18,18 @@
 //!   `(ptr << 32) | len`, UTF-8 JSON.
 //! - imports, module `harness`:
 //!   - `seed() -> i64`: the agent's seed;
-//!   - `ws_size(path_ptr, path_len) -> i64`: a file's length, or -1;
-//!   - `ws_read(path_ptr, path_len, dst_ptr, dst_cap) -> i64`: copies up to
+//!   - `workspace_size(path_ptr, path_len) -> i64`: a file's length, or -1;
+//!   - `workspace_read(path_ptr, path_len, dst_ptr, dst_cap) -> i64`: copies up to
 //!     `dst_cap` bytes and returns the file's length, or -1;
-//!   - `ws_write(path_ptr, path_len, src_ptr, src_len) -> i64`: writes the
+//!   - `workspace_write(path_ptr, path_len, src_ptr, src_len) -> i64`: writes the
 //!     file, creating its parents, and returns `src_len`, or -1.
 //! - imports, module `wasi_snapshot_preview1`, for `wasi-libc`: `random_get`
 //!   (a seeded generator), `clock_time_get` (a fixed epoch plus a step per
 //!   read), `fd_write` (discarded), an empty environment, `proc_exit` (a
 //!   trap), and `fd_close`, `fd_fdstat_get`, `fd_seek` (all `EBADF`).
 //!
-//! A filesystem failure returns -1, because a guest probing for a file is
-//! ordinary control flow. A range outside the guest's memory or a path that is
+//! A filesystem failure returns -1, because a module probing for a file is
+//! ordinary control flow. A range outside the module's memory or a path that is
 //! not UTF-8 traps, and the trap is the call's `ToolError`.
 
 use std::sync::Arc;
@@ -53,9 +53,9 @@ use wasmtime::Store;
 use wasmtime::StoreLimits;
 use wasmtime::StoreLimitsBuilder;
 
-// What a guest can make the host spend beyond its own fuel and memory, each
-// bounded as sandbox §5.2 requires. Host functions work on views of guest
-// memory, never on buffers the guest sizes.
+// What a module can make the host spend beyond its own fuel and memory, each
+// bounded as sandbox §5.2 requires. Host functions work on views of module
+// memory, never on buffers the module sizes.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_PATH_BYTES: i32 = 4096;
 const MAX_TABLE_ELEMENTS: usize = 100_000;
@@ -122,11 +122,11 @@ pub(crate) struct Compute {
     seed: u64,
     limits: ComputeLimits,
     runner: Option<Arc<[u8]>>,
-    guest: Mutex<Option<Arc<Guest>>>,
+    compiled: Mutex<Option<Arc<Compiled>>>,
 }
 
 /// The host surface and the compiled runner.
-type Guest = (Linker<HostState>, Module);
+type Compiled = (Linker<HostState>, Module);
 
 impl Compute {
     pub(crate) fn new(seed: u64, limits: ComputeLimits, runner: Option<Arc<[u8]>>) -> Compute {
@@ -134,11 +134,11 @@ impl Compute {
             seed,
             limits,
             runner,
-            guest: Mutex::new(None),
+            compiled: Mutex::new(None),
         }
     }
 
-    /// Run one call to completion. Fuel bounds a runaway guest, not the
+    /// Run one call to completion. Fuel bounds a runaway module, not the
     /// runtime's timeout.
     pub(crate) fn call(
         &self,
@@ -153,34 +153,34 @@ impl Compute {
         let Some(runner) = &self.runner else {
             return Err(ToolError::Sandbox(
                 "run_js needs the `qjs.wasm` runner module: register it with \
-                 TieredSandboxes::with_quickjs()"
+                 TieredSandboxes::quickjs()"
                     .to_string(),
             ));
         };
-        let guest = {
+        let compiled = {
             // A panic in an earlier call must not fail every later one.
-            let mut guest = self.guest.lock().unwrap_or_else(PoisonError::into_inner);
-            match &*guest {
+            let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*compiled {
                 Some(built) => Arc::clone(built),
-                None => Arc::clone(guest.insert(Arc::new(build(runner)?))),
+                None => Arc::clone(compiled.insert(Arc::new(build(runner)?))),
             }
         };
         let request = json!({
             "script": script,
             "input": input.get("input").cloned().unwrap_or(Value::Null),
         });
-        self.run(dir, &guest, &request)
+        self.run(dir, &compiled, &request)
     }
 
     pub(crate) fn release(&self) {
-        *self.guest.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.compiled.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// One execution: a fresh store, a fresh instance, the ABI round trip.
     fn run(
         &self,
         dir: &Arc<Dir>,
-        (linker, module): &Guest,
+        (linker, module): &Compiled,
         request: &Value,
     ) -> Result<Value, ToolError> {
         let mut store = Store::new(
@@ -232,14 +232,14 @@ impl Compute {
             .call(&mut store, (ptr, len))
             .map_err(|e| ToolError::Sandbox(format!("compute: {e:#}")))?;
         let (out_ptr, out_len) = ((packed >> 32) as i32, packed as u32);
-        // The guest chose the length, and the journal carries the output:
-        // capped first, then read as a view of guest memory.
+        // The module chose the length, and the journal carries the output:
+        // capped first, then read as a view of module memory.
         if out_len as usize > MAX_OUTPUT_BYTES {
             return Err(ToolError::Sandbox(format!(
                 "compute: output is {out_len} bytes, over the {MAX_OUTPUT_BYTES}-byte cap"
             )));
         }
-        let out = guest_slice(
+        let out = module_slice(
             memory.data_mut(&mut store),
             out_ptr,
             out_len as i32,
@@ -283,7 +283,7 @@ fn failed(step: &'static str) -> impl Fn(wasmtime::Error) -> ToolError {
 /// The engine, the host surface, and the compiled runner. Threads and
 /// parallel compilation are not switched off: `wasmtime` is built without
 /// them.
-fn build(runner: &[u8]) -> Result<Guest, ToolError> {
+fn build(runner: &[u8]) -> Result<Compiled, ToolError> {
     let mut config = Config::new();
     config.consume_fuel(true);
     config.cranelift_nan_canonicalization(true);
@@ -305,12 +305,12 @@ fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     })?;
     linker.func_wrap(
         "harness",
-        "ws_size",
+        "workspace_size",
         |mut caller: Caller<'_, HostState>,
          path_ptr: i32,
          path_len: i32|
          -> wasmtime::Result<i64> {
-            let path = guest_path(&mut caller, path_ptr, path_len)?;
+            let path = module_path(&mut caller, path_ptr, path_len)?;
             // Regular files only: a directory's size is OS state (S2).
             let size = caller.data().dir.metadata(&path).ok();
             Ok(size.filter(|m| m.is_file()).map_or(-1, |m| m.len() as i64))
@@ -318,15 +318,15 @@ fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         "harness",
-        "ws_read",
+        "workspace_read",
         |mut caller: Caller<'_, HostState>,
          path_ptr: i32,
          path_len: i32,
          dst_ptr: i32,
          dst_cap: i32|
          -> wasmtime::Result<i64> {
-            let path = guest_path(&mut caller, path_ptr, path_len)?;
-            let (data, state) = guest_memory(&mut caller)?;
+            let path = module_path(&mut caller, path_ptr, path_len)?;
+            let (data, state) = module_memory(&mut caller)?;
             let Ok(mut file) = state.dir.open(&path) else {
                 return Ok(-1);
             };
@@ -338,10 +338,10 @@ fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
             else {
                 return Ok(-1);
             };
-            // The file streams into the guest's own memory: neither its size
+            // The file streams into the module's own memory: neither its size
             // nor `dst_cap` sizes anything on the host.
             let copy = size.min(dst_cap.max(0) as u64) as i32;
-            let dst = guest_slice(data, dst_ptr, copy, "ws_read")?;
+            let dst = module_slice(data, dst_ptr, copy, "workspace_read")?;
             let mut filled = 0;
             while filled < dst.len() {
                 match std::io::Read::read(&mut file, &mut dst[filled..]) {
@@ -355,16 +355,16 @@ fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         "harness",
-        "ws_write",
+        "workspace_write",
         |mut caller: Caller<'_, HostState>,
          path_ptr: i32,
          path_len: i32,
          src_ptr: i32,
          src_len: i32|
          -> wasmtime::Result<i64> {
-            let path = guest_path(&mut caller, path_ptr, path_len)?;
-            let (data, state) = guest_memory(&mut caller)?;
-            let bytes = &*guest_slice(data, src_ptr, src_len, "ws_write")?;
+            let path = module_path(&mut caller, path_ptr, path_len)?;
+            let (data, state) = module_memory(&mut caller)?;
+            let bytes = &*module_slice(data, src_ptr, src_len, "workspace_write")?;
             if let Some(parent) = std::path::Path::new(&path).parent()
                 && !parent.as_os_str().is_empty()
                 && state.dir.create_dir_all(parent).is_err()
@@ -391,8 +391,8 @@ fn wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
         WASI,
         "random_get",
         |mut caller: Caller<'_, HostState>, buf: i32, len: i32| -> wasmtime::Result<i32> {
-            let (data, state) = guest_memory(&mut caller)?;
-            let dst = guest_slice(data, buf, len, "random_get")?;
+            let (data, state) = module_memory(&mut caller)?;
+            let dst = module_slice(data, buf, len, "random_get")?;
             for chunk in dst.chunks_mut(8) {
                 state.rng ^= state.rng << 13;
                 state.rng ^= state.rng >> 7;
@@ -411,10 +411,10 @@ fn wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
          _precision: i64,
          out: i32|
          -> wasmtime::Result<i32> {
-            let (data, state) = guest_memory(&mut caller)?;
+            let (data, state) = module_memory(&mut caller)?;
             state.clock_reads += 1;
             let now = WASI_EPOCH_NANOS + state.clock_reads * WASI_CLOCK_STEP_NANOS;
-            guest_slice(data, out, 8, "clock_time_get")?.copy_from_slice(&now.to_le_bytes());
+            module_slice(data, out, 8, "clock_time_get")?.copy_from_slice(&now.to_le_bytes());
             Ok(SUCCESS)
         },
     )?;
@@ -434,7 +434,7 @@ fn wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
                     "fd_write: iovs count {iovs_len} is outside 0..={MAX_IOVS}"
                 )));
             }
-            let (data, _) = guest_memory(&mut caller)?;
+            let (data, _) = module_memory(&mut caller)?;
             let mut total: u32 = 0;
             for i in 0..iovs_len as usize {
                 let len_at = iovs as u32 as usize + i * 8 + 4;
@@ -451,7 +451,7 @@ fn wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
         WASI,
         "environ_sizes_get",
         |mut caller: Caller<'_, HostState>, count: i32, size: i32| -> wasmtime::Result<i32> {
-            let (data, _) = guest_memory(&mut caller)?;
+            let (data, _) = module_memory(&mut caller)?;
             put_u32(data, count, 0, "environ_sizes_get")?;
             put_u32(data, size, 0, "environ_sizes_get")?;
             Ok(SUCCESS)
@@ -467,7 +467,7 @@ fn wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
         "proc_exit",
         |_: Caller<'_, HostState>, code: i32| -> wasmtime::Result<()> {
             Err(wasmtime::Error::msg(format!(
-                "guest called proc_exit({code})"
+                "module called proc_exit({code})"
             )))
         },
     )?;
@@ -485,20 +485,20 @@ fn wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     Ok(())
 }
 
-/// The guest's exported memory beside the host state, or a trap.
-fn guest_memory<'a>(
+/// The module's exported memory beside the host state, or a trap.
+fn module_memory<'a>(
     caller: &'a mut Caller<'_, HostState>,
 ) -> wasmtime::Result<(&'a mut [u8], &'a mut HostState)> {
     match caller.get_export("memory") {
         Some(wasmtime::Extern::Memory(memory)) => Ok(memory.data_and_store_mut(caller)),
-        _ => Err(wasmtime::Error::msg("guest exports no `memory`")),
+        _ => Err(wasmtime::Error::msg("module exports no `memory`")),
     }
 }
 
-/// `data[ptr .. ptr + len]` of a guest's memory, or a trap. The guest chooses
-/// both numbers, so every host function reaches guest memory through this
+/// `data[ptr .. ptr + len]` of a module's memory, or a trap. The module chooses
+/// both numbers, so every host function reaches module memory through this
 /// one bounds check. A negative length is empty.
-fn guest_slice<'a>(
+fn module_slice<'a>(
     data: &'a mut [u8],
     ptr: i32,
     len: i32,
@@ -508,24 +508,24 @@ fn guest_slice<'a>(
     start
         .checked_add(len.max(0) as usize)
         .and_then(|end| data.get_mut(start..end))
-        .ok_or_else(|| wasmtime::Error::msg(format!("{what}: out of guest memory bounds")))
+        .ok_or_else(|| wasmtime::Error::msg(format!("{what}: out of module memory bounds")))
 }
 
 fn put_u32(data: &mut [u8], ptr: i32, value: u32, what: &str) -> wasmtime::Result<()> {
-    guest_slice(data, ptr, 4, what)?.copy_from_slice(&value.to_le_bytes());
+    module_slice(data, ptr, 4, what)?.copy_from_slice(&value.to_le_bytes());
     Ok(())
 }
 
-/// A UTF-8 path out of guest memory, or a trap. The length is capped before
+/// A UTF-8 path out of module memory, or a trap. The length is capped before
 /// anything is allocated.
-fn guest_path(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtime::Result<String> {
+fn module_path(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtime::Result<String> {
     if !(0..=MAX_PATH_BYTES).contains(&len) {
         return Err(wasmtime::Error::msg(format!(
             "path length {len} is outside 0..={MAX_PATH_BYTES}"
         )));
     }
-    let (data, _) = guest_memory(caller)?;
-    let bytes = guest_slice(data, ptr, len, "path")?.to_vec();
+    let (data, _) = module_memory(caller)?;
+    let bytes = module_slice(data, ptr, len, "path")?.to_vec();
     String::from_utf8(bytes).map_err(|_| wasmtime::Error::msg("path is not UTF-8"))
 }
 

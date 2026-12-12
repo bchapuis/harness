@@ -5,16 +5,16 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: agent
+  name: agent-node
   labels:
-    app: agent
+    app: agent-node
 spec:
-  # Headless: an A record per pod (agent-0.agent, …), which `--peer` dials.
+  # Headless: an A record per pod (agent-node-0.agent-node, …), which `--peer` dials.
   clusterIP: None
   # A node resolves its peers before any pod is Ready.
   publishNotReadyAddresses: true
   selector:
-    app: agent
+    app: agent-node
   # Informational on a headless service: node i binds 7401+i-1.
   ports:
     - { name: transport, port: 7401 }
@@ -22,21 +22,21 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: agent
+  name: agent-node
   labels:
-    app: agent
+    app: agent-node
 spec:
-  serviceName: agent
+  serviceName: agent-node
   replicas: 3
   # A node waits for its peers, so ordered startup would stall on pod 0.
   podManagementPolicy: Parallel
   selector:
     matchLabels:
-      app: agent
+      app: agent-node
   template:
     metadata:
       labels:
-        app: agent
+        app: agent-node
     spec:
       terminationGracePeriodSeconds: 10
       containers:
@@ -47,11 +47,11 @@ spec:
           args:
             - |
               set -eu
-              # Pod "agent-2" is node 3: ids are 1-based.
+              # Pod "agent-node-2" is node 3: ids are 1-based.
               ID="$(( ${HOSTNAME##*-} + 1 ))"
               echo "[$HOSTNAME] node id $ID; waiting for peer DNS…"
-              for p in agent-0 agent-1 agent-2; do
-                until getent hosts "$p.agent" >/dev/null 2>&1; do sleep 1; done
+              for p in agent-node-0 agent-node-1 agent-node-2; do
+                until getent hosts "$p.agent-node" >/dev/null 2>&1; do sleep 1; done
               done
               echo "[$HOSTNAME] peers resolved; starting node"
               # --client admits the two gateway pods as non-voting members.
@@ -60,14 +60,14 @@ spec:
                 --nodes 3 \
                 --data /data \
                 --bind-host 0.0.0.0 \
-                --peer 1=agent-0.agent \
-                --peer 2=agent-1.agent \
-                --peer 3=agent-2.agent \
-                --client 100=agent-gw-0.agent-gw \
-                --client 101=agent-gw-1.agent-gw \
-                --model "${MODEL:-claude-sonnet-4-6}" \
-                --sandbox durable \
-                --secret "$CLUSTER_SECRET"
+                --peer 1=agent-node-0.agent-node \
+                --peer 2=agent-node-1.agent-node \
+                --peer 3=agent-node-2.agent-node \
+                --client 100=agent-gateway-0.agent-gateway \
+                --client 101=agent-gateway-1.agent-gateway \
+                --model "${AGENT_MODEL:-claude-sonnet-4-6}" \
+                --mechanism none \
+                --secret "$AGENT_SECRET"
           env:
             - name: ANTHROPIC_API_KEY
               valueFrom:
@@ -75,12 +75,12 @@ spec:
                   name: agent-anthropic
                   key: api-key
             # The transport's shared secret, also read by the gateways.
-            - name: CLUSTER_SECRET
+            - name: AGENT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: agent-cluster
                   key: secret
-            - name: MODEL
+            - name: AGENT_MODEL
               value: claude-sonnet-4-6
           # Demo sizing, for a laptop cluster. Memory follows entity count,
           # so a node at 512Mi runs out under real load. The design assumes
@@ -109,12 +109,12 @@ spec:
           requests:
             storage: 1Gi
 ---
-# A stable DNS name per gateway pod (agent-gw-0.agent-gw, …), for the nodes'
+# A stable DNS name per gateway pod (agent-gateway-0.agent-gateway, …), for the nodes'
 # --client flags.
 apiVersion: v1
 kind: Service
 metadata:
-  name: agent-gw
+  name: agent-gateway
   labels:
     app: agent-gateway
 spec:
@@ -126,16 +126,16 @@ spec:
     - { name: transport, port: 7500 }
 ---
 # The gateways. A StatefulSet, because a cluster member needs a stable identity:
-# pod N is node id 100+N at agent-gw-N.agent-gw. To scale, raise `replicas` and
+# pod N is node id 100+N at agent-gateway-N.agent-gateway. To scale, raise `replicas` and
 # extend the nodes' --client flags.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: agent-gw
+  name: agent-gateway
   labels:
     app: agent-gateway
 spec:
-  serviceName: agent-gw
+  serviceName: agent-gateway
   replicas: 2
   podManagementPolicy: Parallel
   selector:
@@ -156,27 +156,27 @@ spec:
           args:
             - |
               set -eu
-              # Pod "agent-gw-1" is node 101, outside the voter roster.
+              # Pod "agent-gateway-1" is node 101, outside the voter roster.
               ORD="${HOSTNAME##*-}"
               NODE_ID="$(( 100 + ORD ))"
               echo "[$HOSTNAME] gateway node id $NODE_ID; waiting for node DNS…"
-              for p in agent-0 agent-1 agent-2; do
-                until getent hosts "$p.agent" >/dev/null 2>&1; do sleep 1; done
+              for p in agent-node-0 agent-node-1 agent-node-2; do
+                until getent hosts "$p.agent-node" >/dev/null 2>&1; do sleep 1; done
               done
               echo "[$HOSTNAME] nodes resolved; joining as a cluster client"
               exec agent-gateway \
-                --bind 0.0.0.0:8080 \
-                --secret "$CLUSTER_SECRET" \
-                --node-id "$NODE_ID" \
+                --http 0.0.0.0:8080 \
+                --secret "$AGENT_SECRET" \
+                --id "$NODE_ID" \
                 --nodes 3 \
                 --bind-host 0.0.0.0 \
-                --advertise-host "$HOSTNAME.agent-gw" \
-                --peer 1=agent-0.agent \
-                --peer 2=agent-1.agent \
-                --peer 3=agent-2.agent \
-                --auth-tokens /auth/tenants
+                --advertise-host "$HOSTNAME.agent-gateway" \
+                --peer 1=agent-node-0.agent-node \
+                --peer 2=agent-node-1.agent-node \
+                --peer 3=agent-node-2.agent-node \
+                --tenants /auth/tenants
           env:
-            - name: CLUSTER_SECRET
+            - name: AGENT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: agent-cluster
@@ -213,7 +213,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: agent-gateway
+  name: agent-gateway-http
   labels:
     app: agent-gateway
 spec:

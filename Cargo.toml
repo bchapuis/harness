@@ -27,20 +27,20 @@ actor-runtime = { path = "crates/substrate/actor-runtime", version = "0.1.0" }
 # Test-only: holds `docs/` to the tree. Depends on nothing.
 spec = { path = "crates/tools/spec", version = "0.1.0" }
 # Depends on nothing, so it can sit below `wal`.
-compat = { path = "crates/substrate/compat", version = "0.1.0" }
+compatibility = { path = "crates/substrate/compatibility", version = "0.1.0" }
 wal = { path = "crates/substrate/wal", version = "0.1.0" }
 agent-http = { path = "crates/agent/agent-http", version = "0.1.0" }
 entity = { path = "crates/substrate/entity", version = "0.1.0" }
 workflow = { path = "crates/substrate/workflow", version = "0.1.0" }
 machine-host = { path = "crates/machine/machine-host", version = "0.1.0" }
 machine = { path = "crates/machine/machine", version = "0.1.0" }
-# Also a path dependency of guest/machine-agent.
+# Also a path dependency of guest/machine-guest.
 machine-proto = { path = "crates/machine/machine-proto", version = "0.1.0" }
 machine-gateway = { path = "crates/machine/machine-gateway", version = "0.1.0" }
 agent = { path = "crates/agent/agent", version = "0.1.0" }
 agent-anthropic = { path = "crates/agent/agent-anthropic", version = "0.1.0" }
 agent-sandbox = { path = "crates/agent/agent-sandbox", version = "0.1.0" }
-# A library too: `agent-tui` takes its `wire` module, the edge's declarations.
+# A library too: `agent-tui` takes its `wire` module, the gateway's declarations.
 agent-gateway = { path = "crates/agent/agent-gateway", version = "0.1.0" }
 
 # `wal`'s frame digest. A log verifies every frame on open, so the digest's
@@ -79,7 +79,7 @@ webpki-roots = "1"
 
 cap-std = "3"
 wasmtime = { version = "33", default-features = false, features = ["runtime", "cranelift"] }
-# The guest agents pin the same major: both ends exchange one tar stream.
+# The guest pins the same major as the host: both ends exchange one tar stream.
 tar = "0.4"
 # uid and gid without `unsafe` in this tree.
 rustix = { version = "1", features = ["process"] }

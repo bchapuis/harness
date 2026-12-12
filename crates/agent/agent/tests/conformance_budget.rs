@@ -1,4 +1,4 @@
-//! Budgets and delegation (agent spec §7, §8.1; A3), audited against the
+//! Budgets and delegation (agent §7, §8.1; A3), audited against the
 //! journals, where spend is defined.
 
 mod support;
@@ -176,7 +176,7 @@ fn delegate_to_a_slow_child(
         let agent = agent_system
             .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
-        let run = agent.prompt_within(turn("t-1", "go"), LONG).await;
+        let run = agent.prompt_timeout(turn("t-1", "go"), LONG).await;
         // §7: a delegation that gives up does not fail the parent's run.
         assert_eq!(run.unwrap().unwrap().text(), "parent-answer");
         let outcomes = outcomes(&journal(&agent).await);

@@ -41,7 +41,7 @@ fn static_mode_runs_no_failure_detector() {
     // no reachability transition, no `down`, and the roster is exactly as wired.
     let sim = Simulation::new(1);
     let recorder = Recorder::new();
-    let net = SimNetwork::new(&sim).with_events(Arc::new(recorder.clone())); // static = default
+    let net = SimNetwork::new(&sim).events(Arc::new(recorder.clone())); // static = default
     let a = net.join(A);
     let _b = net.join(B);
     sim.run_for(Duration::from_millis(500));
@@ -148,7 +148,7 @@ fn the_observe_only_detector_reports_reachability_but_never_downs() {
     let sim = Simulation::new(4);
     let recorder = Recorder::new();
     let net = SimNetwork::new(&sim)
-        .with_mode(MembershipMode::Static {
+        .mode(MembershipMode::Static {
             detector: Some(SwimConfig {
                 probe_interval: Duration::from_millis(100),
                 rtt: Duration::from_millis(50),
@@ -156,7 +156,7 @@ fn the_observe_only_detector_reports_reachability_but_never_downs() {
                 indirect_count: 2,
             }),
         })
-        .with_events(Arc::new(recorder.clone()));
+        .events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let _b = net.join(B);
     sim.run_for(Duration::from_millis(500));

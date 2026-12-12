@@ -1,7 +1,7 @@
 //! The shard map: which nodes replicate each shard (spec storage §6).
 //!
 //! A per-node view of membership would diverge with join order, so on the
-//! `Quorum` tier the map is a per-type Raft group whose committed log is the
+//! `Quorum` level the map is a per-type consensus group whose committed log is the
 //! allocation, and every node applies the same entries. The shard leaders'
 //! driver loops commit migrations, splits, and merges (storage §7) through the
 //! same log.
@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::blocking::NodeStore;
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::event::EntityEvent;
 use crate::journal::DynEntityJournal;
 use crate::local_journal::LocalEntityJournal;
@@ -78,8 +78,8 @@ pub trait ShardMapSource: Send + Sync + 'static {
 
     /// Hand each shard this node leads to a caught-up replica, so a planned
     /// departure costs a round trip, not an election timeout. Returns how many
-    /// shards it could not hand off.
-    fn hand_off_leadership(&self) -> BoxFuture<'_, usize> {
+    /// shards it could not transfer.
+    fn transfer_all_leadership(&self) -> BoxFuture<'_, usize> {
         Box::pin(std::future::ready(0))
     }
 }
@@ -135,8 +135,8 @@ enum ShardMapCommand {
 /// The stamp on each committed `ShardMapCommand` (compatibility §4). The Raft
 /// log's version covers only its envelope, so without this a build skew would
 /// read as corruption.
-const SHARDMAP: compat::Stamp =
-    compat::Stamp::new(b"GRSMAP", compat::Format::new("entity.shardmap", 1));
+const SHARDMAP: compatibility::Stamp =
+    compatibility::Stamp::new(b"ENSMAP", compatibility::Format::new("entity.shardmap", 1));
 
 fn encode(command: &ShardMapCommand) -> Vec<u8> {
     SHARDMAP.stamp(&serde_json::to_vec(command).expect("a ShardMapCommand always serializes"))
@@ -168,7 +168,7 @@ fn admit(
         .map_err(|err| refusal(err.to_string()))
 }
 
-/// The `Local` tier's map: this node replicates every shard, and the founding
+/// The `Local` level's map: this node replicates every shard, and the founding
 /// partition never changes.
 pub(crate) struct LocalShardMap {
     node: NodeId,
@@ -235,10 +235,10 @@ struct Inner {
     /// This node's stores, for the shards it replicates or migrates to.
     journals: BTreeMap<u32, Arc<dyn DynEntityJournal>>,
     /// Node-local requests, not committed state: shards to split, and left
-    /// shards to merge with their right neighbour.
+    /// shards to merge with their right neighbor.
     split_requests: BTreeSet<u32>,
     merge_requests: BTreeSet<u32>,
-    /// Bumped per applied command, so the allocator can skip a sweep when
+    /// Bumped per applied command, so the allocator can skip a pass when
     /// neither this nor the voters moved.
     allocation_generation: u64,
     /// Why [`apply_loop`] stopped. Set once and never cleared: a poisoned map
@@ -287,10 +287,10 @@ type EmitEvent = Arc<dyn Fn(EntityEvent) + Send + Sync>;
 /// The replicators of the shards this node hosts, typed, for the drivers.
 type ShardHandles<R> = BTreeMap<u32, Arc<QuorumReplicator<R>>>;
 
-/// The `Quorum` tier's map over a per-type Raft group.
+/// The `Quorum` level's map over a per-type consensus group.
 pub(crate) struct RaftShardMap {
     inner: Arc<Mutex<Inner>>,
-    /// [`hand_off_all`] with the engine captured, since this type is not
+    /// [`transfer_all`] with the engine captured, since this type is not
     /// generic over `R`.
     handoff: Arc<dyn Fn() -> BoxFuture<'static, usize> + Send + Sync>,
 }
@@ -404,14 +404,14 @@ impl RaftShardMap {
             Arc::new(move || {
                 let consensus = consensus.clone();
                 let inner = Arc::clone(&inner);
-                Box::pin(hand_off_all(consensus, entity_type, inner)) as BoxFuture<'static, usize>
+                Box::pin(transfer_all(consensus, entity_type, inner)) as BoxFuture<'static, usize>
             }) as Arc<dyn Fn() -> BoxFuture<'static, usize> + Send + Sync>
         };
         RaftShardMap { inner, handoff }
     }
 }
 
-/// Rounds [`hand_off_all`] tries: enough for a lagging peer to catch up, after
+/// Rounds [`transfer_all`] tries: enough for a lagging peer to catch up, after
 /// which it is unreachable and waiting only delays the shutdown.
 const HANDOFF_ROUNDS: usize = 10;
 
@@ -420,7 +420,7 @@ const HANDOFF_ROUND_WAIT: Duration = Duration::from_millis(50);
 /// Hand each shard this node leads to another replica, one at a time so the
 /// departing node does not flood its peers with elections. Returns how many it
 /// still leads at the end (spec storage §4, §5.2).
-async fn hand_off_all<R: RaftConsensus + ActorSystem>(
+async fn transfer_all<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     inner: Arc<Mutex<Inner>>,
@@ -440,7 +440,7 @@ async fn hand_off_all<R: RaftConsensus + ActorSystem>(
             }
             let mut moved = false;
             for target in replicas.into_iter().filter(|&n| n != self_node) {
-                if consensus.transfer_group_leadership(group, target).await {
+                if consensus.transfer_leadership(group, target).await {
                     moved = true;
                     break;
                 }
@@ -462,7 +462,7 @@ async fn hand_off_all<R: RaftConsensus + ActorSystem>(
 }
 
 impl ShardMapSource for RaftShardMap {
-    fn hand_off_leadership(&self) -> BoxFuture<'_, usize> {
+    fn transfer_all_leadership(&self) -> BoxFuture<'_, usize> {
         (self.handoff)()
     }
 
@@ -768,7 +768,7 @@ async fn apply_loop<R: RaftConsensus + ActorSystem>(
                 // them off instead. It stays in the map group: the entries are
                 // durable, and a build that reads them will apply them.
                 lock(&apply.inner).poison(why);
-                hand_off_all(
+                transfer_all(
                     apply.consensus.clone(),
                     apply.entity_type,
                     Arc::clone(&apply.inner),
@@ -777,7 +777,7 @@ async fn apply_loop<R: RaftConsensus + ActorSystem>(
                 return;
             }
         };
-        // Over-counting costs the allocator one sweep; under-counting would hide
+        // Over-counting costs the allocator one pass; under-counting would hide
         // a drift.
         lock(&apply.inner).allocation_generation += 1;
         match command {
@@ -842,7 +842,7 @@ async fn allocator_loop<R: RaftConsensus + ActorSystem>(
 ) {
     let consensus = &consensus;
     let domains = domains.as_ref();
-    // The voters and generation of the last sweep that found nothing to do.
+    // The voters and generation of the last pass that found nothing to do.
     let last: Mutex<Option<(Vec<NodeId>, u64)>> = Mutex::new(None);
     let last = &last;
     driver_loop(
@@ -911,7 +911,7 @@ async fn allocator_loop<R: RaftConsensus + ActorSystem>(
                 }
             }
             // A proposal is not a commit, and a dropped one bumps no generation,
-            // so only an idle sweep may record the watermark.
+            // so only an idle pass may record the watermark.
             if !proposed {
                 *lock(last) = Some((voters, generation));
             }
@@ -1022,7 +1022,7 @@ async fn transfer_pass<R: RaftConsensus>(
     seal_from: u64,
     dest: u32,
     dest_replicas: &[NodeId],
-    moves: impl Fn(&EntityName) -> bool,
+    moves: impl Fn(&EntityId) -> bool,
 ) -> bool {
     if replicator.seal_shard(seal_from).await.is_err() {
         return false;

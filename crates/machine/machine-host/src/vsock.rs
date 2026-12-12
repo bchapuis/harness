@@ -1,7 +1,7 @@
 //! How a host reaches a listener inside a microVM: Firecracker's host-side
 //! Unix socket, dialed with the handshake its muxer answers
 //! ([`machine_proto::aio::dial`]). What the stream then carries is the
-//! protocol of whichever agent listens (`machine_proto`).
+//! protocol of whichever guest listens (`machine_proto`).
 
 use std::io;
 use std::path::Path;

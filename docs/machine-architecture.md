@@ -37,8 +37,8 @@ Each persistent machine keeps a **journal**: an ordered list of what happened, w
 |---|---|---|
 | 1 | `Provisioned` | The machine `dev-box` exists, with its owner and the keys allowed in |
 | 2 | `Attached` | Alice connected |
-| 3 | `WsCaptured` | The files Alice changed are journaled |
-| 4 | `WsCaptured` | The files she changed since are journaled |
+| 3 | `WorkspaceCaptured` | The files Alice changed are journaled |
+| 4 | `WorkspaceCaptured` | The files she changed since are journaled |
 
 The persistent machine's **state** is what it knows at a given moment: its owner, the keys allowed in, who is connected. Nothing saves the state. Reading the journal from the first record to the last rebuilds it, each record changing it a little, and that reading is a **fold**.
 
@@ -68,7 +68,7 @@ A step is the step under it and what it adds, and its why is what the steps unde
 | Actor | Isolated state that handles one message at a time | the `Mailbox`, the state | So no two things share state, on one node or across nodes |
 | Entity | A durable actor with a name, whose state is folded from its journal | the journal | So state outlives the node that holds it, under one name |
 | Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the workspace, the mount, the machine | So a machine's home outlives the machine and its node |
-| Gateway | The public edge, which an SSH caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
+| Gateway | The public entry, which an SSH caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
 
 Figure 1 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
 
@@ -96,7 +96,7 @@ An actor uses no log. The two lowest steps stand side by side and meet in the st
 
 ### 2.3 The entity
 
-An **entity** is an actor with a name and a journal, and the actor is the journal's one writer. A persistent machine is an entity of type `machine`, under its name, here `dev-box`. A **command** is a message that asks an entity to change. When Alice connects, her connection becomes the command `machine.Attach`, and the entity takes four steps:
+An **entity** is an actor with a name and a journal, and the actor is the journal's one writer. A persistent machine is an entity of type `machine.Machine`, under its name, here `dev-box`. A **command** is a message that asks an entity to change. When Alice connects, her connection becomes the command `machine.Attach`, and the entity takes four steps:
 
 1. It decides. From its state and the command it works out the records to add, here `Attached`, and the reply. Nothing has changed yet.
 2. It appends the records to the journal, and takes no other command until they are committed.
@@ -208,8 +208,6 @@ A session reaches its machine through a gateway (§2.6), in four moves ([machine
 
 A failover severs a session and never moves it. The caller reconnects, to any gateway, and the new leader serves it ([machine](machine-spec.md) §7).
 
-Two specs use other words. The machine gateway's spec calls the gateway a front door. The entity spec's gateway is another thing: the actor, one for each node and entity type, that routes a reference's call to the entity's host.
-
 ### 3.4 How a cluster agrees on a leader
 
 This section can wait on a first reading. A replica set elects its leader (§3.2), and every node has to agree on the result. Agreeing is slow, so the system keeps it off the path of a write.
@@ -243,7 +241,7 @@ The workspace lasts as of its last capture. While someone is connected, the alar
 
 ### 4.2 The machine host
 
-The machine host starts and stops machines, a microVM or a container, and reaches what runs inside, the **guest**, through a process in it, the guest agent ([machine-host](machine-host-spec.md) §2, §3.1). The mount puts the workspace in the guest at `/workspace`, as the home directory of every process the guest agent starts ([machine-host](machine-host-spec.md) §3.3).
+The machine host starts and stops machines, a microVM or a container, and reaches what runs inside, the **guest**, through a process in it, `machine-guest` ([machine-host](machine-host-spec.md) §2, §3.1). The mount puts the workspace in the guest at `/workspace`, as the home directory of every process the guest starts ([machine-host](machine-host-spec.md) §3.3).
 
 An entity has one writer at a time, so a mount lasts no longer than the activation that made it: when the activation ends, its machine stops ([machine-host](machine-host-spec.md) §3.3).
 
@@ -263,7 +261,7 @@ This section is for a reader of the code. Figure 10 draws the product's crates f
 
 ## 6. Deployment
 
-This section is for an operator. Three or more `machine-node` nodes host machine entities, each with an admin socket and a relay. The machine itself runs on the node hosting its entity, which reaches the guest through its guest agent.
+This section is for an operator. Three or more `machine-node` nodes host machine entities, each with an admin socket and a relay. The machine itself runs on the node hosting its entity, which reaches `machine-guest`, the process inside the guest, over the guest wire.
 
 One or more `machine-gateway` processes join the same transport as non-voting members that host nothing. Each terminates SSH, reads a machine's keys and journals its attachments through the machine entity, and bridges a session's channels through the relay of the node that runs the machine. A client connects to any gateway, whichever node leads its machine.
 
@@ -273,5 +271,5 @@ One or more `machine-gateway` processes join the same transport as non-voting me
               │     machine entity ── workspace, alarm facets ── boots, captures
               │ relay                                                  │
               ▼                                                        ▼
-        machine-node that runs the machine ──▶ guest agent ──▶ guest
+        machine-node that runs the machine ──▶ guest ──▶ machine-guest
 ```

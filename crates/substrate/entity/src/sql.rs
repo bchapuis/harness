@@ -22,13 +22,13 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::BlobId;
+use crate::blob::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
-use crate::facet_blobs::RootSet;
-use crate::facet_blobs::get_concat;
-use crate::facet_blobs::io_facet_err;
-use crate::facet_blobs::put_chunked;
+use crate::facet_blob::RootSet;
+use crate::facet_blob::get_concat;
+use crate::facet_blob::io_facet_err;
+use crate::facet_blob::put_chunked;
 use crate::facet_seam::Facet;
 use crate::facet_seam::FacetCell;
 use crate::facet_seam::FacetEnv;

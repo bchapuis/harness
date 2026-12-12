@@ -1,6 +1,6 @@
 //! Per-node durable entity storage: the [`EntityStore`] seam (storage §5.1, §3.2).
 //!
-//! Records are keyed by `(shard, EntityName)` and stamped with the shard term they
+//! Records are keyed by `(shard, EntityId)` and stamped with the shard term they
 //! were written under, the fencing token of storage §5. Each entity is its own
 //! segment behind its own lock; the per-shard fence and append bound are leaf locks
 //! taken inside it, so an entity's write and its recovery `prepare` serialize.
@@ -23,8 +23,8 @@ use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::BlobId;
-use crate::entity::EntityName;
+use crate::blob::BlobId;
+use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::system::ShardId;
 
@@ -118,15 +118,15 @@ pub enum ReadOutcome {
 /// would describe an entity with no history, and the next activation would serve
 /// a fresh default as truth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StoreFailed;
+pub struct StoreError;
 
-impl std::fmt::Display for StoreFailed {
+impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("entity store unusable")
     }
 }
 
-impl std::error::Error for StoreFailed {}
+impl std::error::Error for StoreError {}
 
 /// A point in an entity type's key space, standing for every entity at or above
 /// it: the side of a shard that a split or merge moves (storage §7).
@@ -151,7 +151,7 @@ impl KeyBound {
     }
 
     /// Whether `entity` lies at or above this bound.
-    pub fn covers(&self, entity: &EntityName) -> bool {
+    pub fn covers(&self, entity: &EntityId) -> bool {
         crate::system::name_at_or_above(entity, self.0)
     }
 }
@@ -182,37 +182,37 @@ pub enum WriteKind {
 pub trait EntityStore: Send + Sync + 'static {
     /// Store a content-addressed blob. Idempotent: an `id` already present is kept.
     #[must_use = "a blob store can fail to persist (BlobAck::Failed); read the outcome (E18)"]
-    fn put_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck;
+    fn put_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId, bytes: Vec<u8>) -> BlobAck;
 
     /// The bytes of `id`, unverified: the caller re-hashes them.
     #[must_use = "the answer is the whole point of the call"]
-    fn get_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> Option<Vec<u8>>;
+    fn get_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> Option<Vec<u8>>;
 
     /// Whether this store holds `id` for the entity.
     #[must_use = "the answer is the whole point of the call"]
-    fn has_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> bool;
+    fn has_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> bool;
 
     /// Drop one blob, so a copy that failed verification can be replaced: a put of
     /// an id already present writes nothing.
-    fn delete_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId);
+    fn delete_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId);
 
     /// Drop every blob of the entity.
-    fn delete_blobs(&self, shard: ShardId, entity: &EntityName);
+    fn delete_blobs(&self, shard: ShardId, entity: &EntityId);
 
     /// Drop every blob of the entity not in `retain`.
-    fn retain_blobs(&self, shard: ShardId, entity: &EntityName, retain: &BTreeSet<BlobId>);
+    fn retain_blobs(&self, shard: ShardId, entity: &EntityId, retain: &BTreeSet<BlobId>);
 
     /// Every blob id held for the entity.
     #[must_use = "the answer is the whole point of the call"]
-    fn blob_ids(&self, shard: ShardId, entity: &EntityName) -> Vec<BlobId>;
+    fn blob_ids(&self, shard: ShardId, entity: &EntityId) -> Vec<BlobId>;
 
     /// Store `records` from the slot after `after`, fenced by `term`. A slot already
     /// holding an equal or higher term is kept.
     #[must_use = "a store call can refuse to write (Fenced/Stale/Sealed/Failed); read the outcome (E14)"]
-    fn store_record(
+    fn append_records(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         term: Term,
         records: Vec<Vec<u8>>,
@@ -222,19 +222,19 @@ pub trait EntityStore: Send + Sync + 'static {
     /// Every occupied slot and the latest snapshot, unfenced. Empty for an unknown
     /// entity, and refused by a store that has failed, as the three reads below
     /// are (storage §10).
-    fn read(&self, shard: ShardId, entity: &EntityName) -> Result<ReadReply, StoreFailed>;
+    fn read(&self, shard: ShardId, entity: &EntityId) -> Result<ReadReply, StoreError>;
 
     /// The entity's head (storage §3.1). Override to avoid cloning every record.
-    fn head(&self, shard: ShardId, entity: &EntityName) -> Result<Seq, StoreFailed> {
+    fn head(&self, shard: ShardId, entity: &EntityId) -> Result<Seq, StoreError> {
         Ok(self.read(shard, entity)?.head())
     }
 
     /// The latest snapshot as `(seq, state)`. Override to avoid cloning every record.
-    fn snapshot(
+    fn load_snapshot(
         &self,
         shard: ShardId,
-        entity: &EntityName,
-    ) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed> {
+        entity: &EntityId,
+    ) -> Result<Option<(Seq, Vec<u8>)>, StoreError> {
         let snapshot = self.read(shard, entity)?.snapshot;
         Ok(snapshot.map(|(seq, _term, state)| (seq, state)))
     }
@@ -243,24 +243,24 @@ pub trait EntityStore: Send + Sync + 'static {
     fn read_from(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
-    ) -> Result<RecordPage, StoreFailed>;
+    ) -> Result<RecordPage, StoreError>;
 
     /// Promise not to accept a term below `term`, then return this replica's view
     /// (storage §5). Both happen under the segment lock: a late promise would let a
     /// deposed leader commit, and an early view could miss a record (**E14**).
     #[must_use = "a store call can refuse to write (Fenced/Stale/Sealed/Failed); read the outcome (E14)"]
-    fn prepare(&self, shard: ShardId, entity: &EntityName, term: Term) -> ReadOutcome;
+    fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome;
 
     /// Persist a snapshot at `at`, fenced by `term` unless a transfer (storage §8).
     /// Kept only if it advances the stored one.
     #[must_use = "a store call can refuse to write (Fenced/Stale/Sealed/Failed); read the outcome (E14)"]
-    fn store_snapshot(
+    fn save_snapshot(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         term: Term,
         state: Vec<u8>,
@@ -270,10 +270,10 @@ pub trait EntityStore: Send + Sync + 'static {
     /// Drop records past `after` whose term is at most `term`: a leader rolling back
     /// an append that missed its quorum (storage §5.1). The term bound spares a newer
     /// leader's records, which may be committed (E14).
-    fn truncate(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term);
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term);
 
     /// Every entity holding records, a snapshot, or blobs under `shard` (storage §6).
-    fn entities(&self, shard: ShardId) -> Vec<EntityName>;
+    fn entities(&self, shard: ShardId) -> Vec<EntityId>;
 
     /// Durably refuse appends to the entities `from` covers (storage §7, E15), and
     /// monotonically: a later, greater bound does not lift a lesser one. Repairs
@@ -368,7 +368,7 @@ impl EntityRecords {
         }
     }
 
-    pub(crate) fn store_record(
+    pub(crate) fn append_records(
         &mut self,
         after: Seq,
         term: Term,
@@ -412,7 +412,7 @@ impl EntityRecords {
 
     /// Returns whether the snapshot advanced the base, compacting records, so the
     /// file store knows to rewrite the segment.
-    pub(crate) fn store_snapshot(&mut self, at: Seq, term: Term, state: Vec<u8>) -> bool {
+    pub(crate) fn save_snapshot(&mut self, at: Seq, term: Term, state: Vec<u8>) -> bool {
         let current = self.snapshot.as_ref().map_or(0, |(s, _, _)| s.value());
         if at.value() <= current {
             return false;
@@ -447,13 +447,13 @@ impl EntityRecords {
 }
 
 type Segment = Arc<Mutex<EntityRecords>>;
-type Blobs = HashMap<(ShardId, EntityName), HashMap<BlobId, Vec<u8>>>;
+type Blobs = HashMap<(ShardId, EntityId), HashMap<BlobId, Vec<u8>>>;
 
 #[derive(Default)]
 struct Inner {
     fences: Mutex<HashMap<ShardId, Term>>,
     seals: Mutex<HashMap<ShardId, KeyBound>>,
-    segments: Mutex<HashMap<(ShardId, EntityName), Segment>>,
+    segments: Mutex<HashMap<(ShardId, EntityId), Segment>>,
     blobs: Mutex<Blobs>,
 }
 
@@ -470,7 +470,7 @@ impl MemoryEntityStore {
         MemoryEntityStore::default()
     }
 
-    fn segments(&self) -> MutexGuard<'_, HashMap<(ShardId, EntityName), Segment>> {
+    fn segments(&self) -> MutexGuard<'_, HashMap<(ShardId, EntityId), Segment>> {
         self.inner
             .segments
             .lock()
@@ -491,18 +491,18 @@ impl MemoryEntityStore {
             .expect("entity store seals poisoned")
     }
 
-    fn segment(&self, shard: ShardId, entity: &EntityName) -> Segment {
+    fn segment(&self, shard: ShardId, entity: &EntityId) -> Segment {
         Arc::clone(self.segments().entry((shard, entity.clone())).or_default())
     }
 
-    fn existing(&self, shard: ShardId, entity: &EntityName) -> Option<Segment> {
+    fn existing(&self, shard: ShardId, entity: &EntityId) -> Option<Segment> {
         self.segments().get(&(shard, entity.clone())).cloned()
     }
 
     fn with_records<R>(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         project: impl FnOnce(&EntityRecords) -> R,
     ) -> Option<R> {
         self.existing(shard, entity)
@@ -523,7 +523,7 @@ pub(crate) trait WriteGuard {
     fn guard_record(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         term: Term,
         kind: WriteKind,
     ) -> Result<(), StoreAck> {
@@ -578,7 +578,7 @@ impl WriteGuard for MemoryEntityStore {
 }
 
 impl EntityStore for MemoryEntityStore {
-    fn put_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck {
+    fn put_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId, bytes: Vec<u8>) -> BlobAck {
         self.blobs()
             .entry((shard, entity.clone()))
             .or_default()
@@ -587,45 +587,45 @@ impl EntityStore for MemoryEntityStore {
         BlobAck::Stored
     }
 
-    fn get_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
+    fn get_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> Option<Vec<u8>> {
         self.blobs()
             .get(&(shard, entity.clone()))
             .and_then(|area| area.get(&id).cloned())
     }
 
-    fn has_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> bool {
+    fn has_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> bool {
         self.blobs()
             .get(&(shard, entity.clone()))
             .is_some_and(|area| area.contains_key(&id))
     }
 
-    fn delete_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) {
+    fn delete_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) {
         if let Some(area) = self.blobs().get_mut(&(shard, entity.clone())) {
             area.remove(&id);
         }
     }
 
-    fn delete_blobs(&self, shard: ShardId, entity: &EntityName) {
+    fn delete_blobs(&self, shard: ShardId, entity: &EntityId) {
         self.blobs().remove(&(shard, entity.clone()));
     }
 
-    fn retain_blobs(&self, shard: ShardId, entity: &EntityName, retain: &BTreeSet<BlobId>) {
+    fn retain_blobs(&self, shard: ShardId, entity: &EntityId, retain: &BTreeSet<BlobId>) {
         if let Some(area) = self.blobs().get_mut(&(shard, entity.clone())) {
             area.retain(|id, _| retain.contains(id));
         }
     }
 
-    fn blob_ids(&self, shard: ShardId, entity: &EntityName) -> Vec<BlobId> {
+    fn blob_ids(&self, shard: ShardId, entity: &EntityId) -> Vec<BlobId> {
         self.blobs()
             .get(&(shard, entity.clone()))
             .map(|area| area.keys().copied().collect())
             .unwrap_or_default()
     }
 
-    fn store_record(
+    fn append_records(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         term: Term,
         records: Vec<Vec<u8>>,
@@ -636,24 +636,24 @@ impl EntityStore for MemoryEntityStore {
         if let Err(ack) = self.guard_record(shard, entity, term, kind) {
             return ack;
         }
-        segment.store_record(after, term, records, kind)
+        segment.append_records(after, term, records, kind)
     }
 
-    fn read(&self, shard: ShardId, entity: &EntityName) -> Result<ReadReply, StoreFailed> {
+    fn read(&self, shard: ShardId, entity: &EntityId) -> Result<ReadReply, StoreError> {
         let reply = self.with_records(shard, entity, EntityRecords::read);
         Ok(reply.unwrap_or_default())
     }
 
-    fn head(&self, shard: ShardId, entity: &EntityName) -> Result<Seq, StoreFailed> {
+    fn head(&self, shard: ShardId, entity: &EntityId) -> Result<Seq, StoreError> {
         let head = self.with_records(shard, entity, EntityRecords::head);
         Ok(head.unwrap_or(Seq::ZERO))
     }
 
-    fn snapshot(
+    fn load_snapshot(
         &self,
         shard: ShardId,
-        entity: &EntityName,
-    ) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed> {
+        entity: &EntityId,
+    ) -> Result<Option<(Seq, Vec<u8>)>, StoreError> {
         let snapshot = self.with_records(shard, entity, EntityRecords::snapshot);
         Ok(snapshot.flatten())
     }
@@ -661,15 +661,15 @@ impl EntityStore for MemoryEntityStore {
     fn read_from(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
-    ) -> Result<RecordPage, StoreFailed> {
+    ) -> Result<RecordPage, StoreError> {
         let page = self.with_records(shard, entity, |records| records.read_from(from, limit));
         Ok(page.unwrap_or_default())
     }
 
-    fn prepare(&self, shard: ShardId, entity: &EntityName, term: Term) -> ReadOutcome {
+    fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome {
         let segment = self.segment(shard, entity);
         let segment = segment.lock().expect("entity segment poisoned");
         match self.bump_fence(shard, term) {
@@ -679,10 +679,10 @@ impl EntityStore for MemoryEntityStore {
         }
     }
 
-    fn store_snapshot(
+    fn save_snapshot(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         term: Term,
         state: Vec<u8>,
@@ -693,11 +693,11 @@ impl EntityStore for MemoryEntityStore {
         if let Err(ack) = self.guard_snapshot(shard, term, kind) {
             return ack;
         }
-        segment.store_snapshot(at, term, state);
+        segment.save_snapshot(at, term, state);
         StoreAck::Stored(at)
     }
 
-    fn truncate(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term) {
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term) {
         if let Some(segment) = self.existing(shard, entity) {
             segment
                 .lock()
@@ -706,9 +706,9 @@ impl EntityStore for MemoryEntityStore {
         }
     }
 
-    fn entities(&self, shard: ShardId) -> Vec<EntityName> {
+    fn entities(&self, shard: ShardId) -> Vec<EntityId> {
         // Blobs can precede an entity's first record (storage §9), so take the union.
-        let mut names: BTreeSet<EntityName> = self
+        let mut names: BTreeSet<EntityId> = self
             .segments()
             .keys()
             .filter(|(s, _)| *s == shard)
@@ -734,7 +734,7 @@ impl EntityStore for MemoryEntityStore {
     }
 
     fn remove_range(&self, shard: ShardId, from: KeyBound) {
-        let moved = |(s, entity): &(ShardId, EntityName)| *s == shard && from.covers(entity);
+        let moved = |(s, entity): &(ShardId, EntityId)| *s == shard && from.covers(entity);
         self.segments().retain(|key, _| !moved(key));
         self.blobs().retain(|key, _| !moved(key));
     }
@@ -777,8 +777,8 @@ impl EntityStore for MemoryEntityStore {
 mod tests {
     use super::*;
 
-    fn name(key: &str) -> EntityName {
-        EntityName::new("test.Entity", key)
+    fn name(key: &str) -> EntityId {
+        EntityId::new("test.Entity", key)
     }
 
     fn shard(index: u32) -> ShardId {
@@ -797,7 +797,7 @@ mod tests {
         let n = name("eager");
         // The outcome is deliberately discarded, no read of any kind. `drop` is what
         // discharges the `#[must_use]`, and doing so is the point of the test.
-        drop(store.store_record(
+        drop(store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -820,7 +820,7 @@ mod tests {
         // A bound above the entity's hash leaves its appends unaffected.
         store.seal_range(shard(0), KeyBound::at(hash.saturating_add(1)));
         assert!(matches!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -835,7 +835,7 @@ mod tests {
         // (E15).
         store.seal_range(shard(0), KeyBound::at(hash));
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(1),
@@ -848,7 +848,7 @@ mod tests {
         // Monotone: a later, looser seal does not lift the bound.
         store.seal_range(shard(0), KeyBound::at(hash.saturating_add(1)));
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(1),
@@ -860,7 +860,7 @@ mod tests {
         );
         // The split driver's recovery write-back (`Repair`) still lands.
         assert!(matches!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(1),
@@ -872,7 +872,7 @@ mod tests {
         ));
         // Another shard's bound is independent.
         assert!(matches!(
-            store.store_record(
+            store.append_records(
                 shard(1),
                 &n,
                 Seq::ZERO,
@@ -885,7 +885,7 @@ mod tests {
         // Only a committed merge lifts the bound.
         store.unseal(shard(0));
         assert!(matches!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(2),
@@ -910,7 +910,7 @@ mod tests {
         ));
         // A normal zero-term write is fenced...
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -922,7 +922,7 @@ mod tests {
         );
         // ...but the transfer copy lands, records and snapshot both.
         assert!(matches!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -933,7 +933,7 @@ mod tests {
             StoreAck::Stored(_)
         ));
         assert!(matches!(
-            store.store_snapshot(
+            store.save_snapshot(
                 shard(0),
                 &n,
                 Seq::new(1),
@@ -945,7 +945,7 @@ mod tests {
         ));
         // And the transfer did not poison the fence: the live term still writes.
         assert!(matches!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &name("resident"),
                 Seq::ZERO,
@@ -962,7 +962,7 @@ mod tests {
         let store = MemoryEntityStore::new();
         let n = name("a");
         assert_eq!(store.shard_bytes(shard(0)), 0);
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -980,7 +980,7 @@ mod tests {
         let store = MemoryEntityStore::new();
         let n = name("a");
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -1004,7 +1004,7 @@ mod tests {
     fn read_from_is_exclusive_of_from_and_bounded_by_limit() {
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1041,7 +1041,7 @@ mod tests {
         // A read past a compacted base returns the live tail only, and the page
         // reports the base: the reader's one way to tell the drained prefix
         // from slots that were never occupied.
-        let _ = store.store_snapshot(
+        let _ = store.save_snapshot(
             shard(0),
             &n,
             Seq::new(2),
@@ -1062,7 +1062,7 @@ mod tests {
     fn a_lower_term_write_is_fenced() {
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1072,7 +1072,7 @@ mod tests {
         );
         // A write stamped with a term below the acknowledged shard term is refused.
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -1094,7 +1094,7 @@ mod tests {
             ReadOutcome::Prepared(_)
         ));
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &name("b"),
                 Seq::ZERO,
@@ -1106,7 +1106,7 @@ mod tests {
         );
         // A different shard keeps its own fence.
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(1),
                 &name("b"),
                 Seq::ZERO,
@@ -1122,7 +1122,7 @@ mod tests {
     fn a_stale_head_append_is_rejected_but_repair_overwrites_by_term() {
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1133,7 +1133,7 @@ mod tests {
         // A normal append at a stale head (slot 1 already holds a different record)
         // is rejected, so a stale leader cannot overwrite a committed record.
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -1148,7 +1148,7 @@ mod tests {
             vec![(Seq::new(1), Term::new(1), b"e1".to_vec())]
         );
         // A recovery write-back (repair) read-repairs the slot to the higher term.
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1166,10 +1166,10 @@ mod tests {
     fn an_identical_record_from_a_newer_term_is_still_a_stale_head() {
         // The bytes of a command are not its identity; the shard term is what tells a
         // re-delivery from a different append landing on a stale head (see
-        // `EntityRecords::store_record`, **E14**).
+        // `EntityRecords::append_records`, **E14**).
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1178,7 +1178,7 @@ mod tests {
             WriteKind::Append,
         );
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -1199,7 +1199,7 @@ mod tests {
         // seen no newer term, the very same append re-delivered (a duplicated
         // frame, or a drained straggler arriving late, storage §5.1) is idempotent.
         let fresh = MemoryEntityStore::new();
-        let _ = fresh.store_record(
+        let _ = fresh.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1208,7 +1208,7 @@ mod tests {
             WriteKind::Append,
         );
         assert_eq!(
-            fresh.store_record(
+            fresh.append_records(
                 shard(0),
                 &n,
                 Seq::ZERO,
@@ -1222,7 +1222,7 @@ mod tests {
         // stale head that happens to line up on a gap must not let the rest of the
         // batch overwrite what follows it.
         let gapped = MemoryEntityStore::new();
-        let _ = gapped.store_record(
+        let _ = gapped.append_records(
             shard(0),
             &n,
             Seq::new(2),
@@ -1231,7 +1231,7 @@ mod tests {
             WriteKind::Append,
         );
         assert_eq!(
-            gapped.store_record(
+            gapped.append_records(
                 shard(0),
                 &n,
                 Seq::new(1),
@@ -1248,7 +1248,7 @@ mod tests {
     fn contiguous_head_stops_at_the_first_gap() {
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1258,7 +1258,7 @@ mod tests {
         );
         // A write that skips a slot (an uncommitted tail) does not advance the head.
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(3),
@@ -1274,7 +1274,7 @@ mod tests {
     fn a_snapshot_compacts_the_covered_records_and_holds_the_head() {
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1285,7 +1285,7 @@ mod tests {
         // A snapshot at seq 2 subsumes e1, e2: they drop, the base advances to 2, and
         // only e3 remains as a live record.
         assert_eq!(
-            store.store_snapshot(
+            store.save_snapshot(
                 shard(0),
                 &n,
                 Seq::new(2),
@@ -1307,7 +1307,7 @@ mod tests {
         // The head still reads 3 (base 2 + the one retained record): compaction
         // never regresses it. The next append lands contiguously at seq 4.
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(3),
@@ -1323,7 +1323,7 @@ mod tests {
     fn a_far_ahead_snapshot_carries_a_lagging_replica_to_its_seq() {
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1333,7 +1333,7 @@ mod tests {
         );
         // A snapshot well past this replica's records (an InstallSnapshot analogue):
         // all slots drop, the base jumps to 5, and the head follows.
-        let _ = store.store_snapshot(
+        let _ = store.save_snapshot(
             shard(0),
             &n,
             Seq::new(5),
@@ -1344,7 +1344,7 @@ mod tests {
         assert!(store.read(shard(0), &n).unwrap().slots.is_empty());
         // A write-back of the recovered tail lands cleanly after the new base.
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(5),
@@ -1361,7 +1361,7 @@ mod tests {
         let store = MemoryEntityStore::new();
         let n = name("a");
         // This replica compacted through seq 3.
-        let _ = store.store_snapshot(
+        let _ = store.save_snapshot(
             shard(0),
             &n,
             Seq::new(3),
@@ -1371,7 +1371,7 @@ mod tests {
         );
         // A recovery write-back from base 1 re-offers `Seq`s 2..=4; `Seq`s 2,3 are already
         // subsumed by the snapshot, so only seq 4 is stored, no gap, no regression.
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::new(1),
@@ -1389,7 +1389,7 @@ mod tests {
     fn truncate_drops_own_term_tentative_records() {
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1398,7 +1398,7 @@ mod tests {
             WriteKind::Append,
         );
         // A tentative append at head 1 that failed its quorum rolls back.
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::new(1),
@@ -1423,7 +1423,7 @@ mod tests {
         // records above the same head here. It must drop only its own tentative slot.
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1432,7 +1432,7 @@ mod tests {
             WriteKind::Append,
         );
         // The new leader (term 6) repairs slot 2 and appends slot 3 to this replica.
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::new(1),
@@ -1461,7 +1461,7 @@ mod tests {
         // and the surviving record is re-merged by the next recovery).
         let store = MemoryEntityStore::new();
         let n = name("a");
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
@@ -1470,7 +1470,7 @@ mod tests {
             WriteKind::Append,
         );
         // Own-term tentative at slot 2; a newer leader's record at slot 3.
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::new(1),
@@ -1478,7 +1478,7 @@ mod tests {
             vec![b"mine".to_vec()],
             WriteKind::Append,
         );
-        let _ = store.store_record(
+        let _ = store.append_records(
             shard(0),
             &n,
             Seq::new(2),
@@ -1496,7 +1496,7 @@ mod tests {
         );
         // The head stops at the gap: slot 3 is above an uncommitted hole.
         assert_eq!(
-            store.store_record(
+            store.append_records(
                 shard(0),
                 &n,
                 Seq::new(1),
@@ -1557,7 +1557,7 @@ mod tests {
         for (id, bytes) in [(a, &b"a"[..]), (b, &b"b"[..]), (c, &b"c"[..])] {
             let _ = store.put_blob(shard(0), &n, id, bytes.to_vec());
         }
-        // Keep only a and c: b is swept (the mark-from-roots GC).
+        // Keep only a and c: b is collected (mark from roots).
         store.retain_blobs(shard(0), &n, &BTreeSet::from([a, c]));
         assert!(store.has_blob(shard(0), &n, a));
         assert!(!store.has_blob(shard(0), &n, b));

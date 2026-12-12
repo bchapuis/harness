@@ -8,7 +8,7 @@ use actor_serialization::Codec;
 use divan::Bencher;
 use divan::black_box;
 use divan::counter::ItemsCount;
-use entity::EntityName;
+use entity::EntityId;
 use entity::Seq;
 use entity::cluster::ShardId;
 use entity::store::EntityStore;
@@ -34,12 +34,12 @@ fn batch(records: usize) -> Vec<Vec<u8>> {
     vec![vec![0x5a; 256]; records]
 }
 
-fn name() -> EntityName {
-    EntityName::new("bench.session", "s-1")
+fn name() -> EntityId {
+    EntityId::new("bench.session", "s-1")
 }
 
 /// One commit per iteration. Each gets its own batch, built outside the timing,
-/// since `store_record` takes it by value and a clone inside would double the
+/// since `append_records` takes it by value and a clone inside would double the
 /// memory store's allocation count. The ack is moot: both stores settle
 /// synchronously.
 fn commit(bencher: Bencher, store: impl EntityStore, records: usize) {
@@ -50,7 +50,7 @@ fn commit(bencher: Bencher, store: impl EntityStore, records: usize) {
         .counter(ItemsCount::new(records))
         .with_inputs(|| events.clone())
         .bench_local_values(|events| {
-            let _ = black_box(store.store_record(
+            let _ = black_box(store.append_records(
                 SHARD,
                 black_box(&entity),
                 head,
@@ -77,11 +77,11 @@ fn file(bencher: Bencher, records: usize) {
 }
 
 /// A store holding `history` single-record commits for one entity.
-fn seeded(history: usize) -> (MemoryEntityStore, EntityName) {
+fn seeded(history: usize) -> (MemoryEntityStore, EntityId) {
     let store = MemoryEntityStore::new();
     let entity = name();
     for i in 0..history {
-        let _ = store.store_record(
+        let _ = store.append_records(
             SHARD,
             &entity,
             Seq::new(i as u64),

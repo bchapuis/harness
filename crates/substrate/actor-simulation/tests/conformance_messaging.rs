@@ -74,7 +74,7 @@ fn a_full_remote_mailbox_reports_mailboxfull_never_drops() {
     // (the receive loop must not block on one full mailbox), and the message is
     // never silently dropped; every caller still gets an outcome.
     let sim = Simulation::new(2);
-    let net = SimNetwork::new(&sim).with_mailbox_capacity(1);
+    let net = SimNetwork::new(&sim).mailbox_capacity(1);
     let node_a = net.join(NodeId::new(1));
     let node_b = net.join(NodeId::new(2));
 
@@ -249,8 +249,8 @@ fn a_remote_tell_into_a_full_mailbox_is_recorded_not_dropped() {
     let sim = Simulation::new(7);
     let recorder = Recorder::new();
     let net = SimNetwork::new(&sim)
-        .with_mailbox_capacity(1)
-        .with_events(Arc::new(recorder.clone()));
+        .mailbox_capacity(1)
+        .events(Arc::new(recorder.clone()));
     let node_a = net.join(NodeId::new(1));
     let node_b = net.join(NodeId::new(2));
 

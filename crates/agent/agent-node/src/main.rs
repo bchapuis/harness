@@ -2,7 +2,7 @@
 //!
 //! `node` joins the cluster transport as a voter, hosts every agent kind as
 //! entities under `--data`, and serves until SIGTERM or SIGINT. Its model is
-//! the Anthropic Messages API and its sandbox the mode `--sandbox` names.
+//! the Anthropic Messages API and its sandbox the mechanism `--mechanism` names.
 //! Clients reach it through `agent-gateway`, a cluster client the node admits
 //! with `--client` (agent-gateway §4). `docs/standalone-deployment.md` is the
 //! walkthrough.
@@ -24,8 +24,8 @@ use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::FileRaftWAL;
-use actor_runtime::JoinOptions;
+use actor_runtime::FileRaftWal;
+use actor_runtime::JoinConfig;
 use actor_runtime::OsEntropy;
 use actor_runtime::TcpCluster;
 use actor_runtime::TokioClock;
@@ -36,11 +36,11 @@ use agent::Budget;
 use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
-use agent::ModelParams;
+use agent::ModelConfig;
 use agent::SandboxProfile;
 use agent::ToolDecl;
 use agent_anthropic::AnthropicModel;
-use agent_sandbox::FirecrackerConfig;
+use agent_sandbox::MicroVmConfig;
 use agent_sandbox::TieredSandboxes;
 use entity::cluster::EntityNode;
 
@@ -62,14 +62,16 @@ node options (defaults in parentheses; every node must agree on all of them):
   --model <id>         Anthropic model id                 (claude-sonnet-4-6)
   --secret <s>         cluster secret                     (agent-standalone)
   --api-url <url>      Messages API base                  (https://api.anthropic.com)
-  --sandbox <mode>     sandbox provider, REQUIRED, no default:
-                         docker | firecracker   confined `shell`, durable workspace
-                         durable                typed file tools, no shell
-  --sandbox-image <r>  container image for --sandbox docker (required there)
+  --mechanism <m>      the Native tier's mechanism, REQUIRED, no default:
+                         container | microvm    confined `shell`, durable workspace
+                         none                   typed file tools, no shell
+  --container-image <r>  image the commands run in, --mechanism container
+                                                          (required there)
   --container-cli <c>  container CLI binary               (docker)
-  --fc-binary <path>   firecracker executable, --sandbox firecracker (firecracker)
-  --fc-kernel <path>   vmlinux for --sandbox firecracker  (required there)
-  --fc-rootfs <path>   base machine image, ext4           (required there;
+  --firecracker <path> firecracker executable, --mechanism microvm
+                                                          (firecracker)
+  --kernel <path>      vmlinux for --mechanism microvm    (required there)
+  --base-image <path>  base machine image, ext4           (required there;
                        guest/machine-rootfs/build.sh produces both assets)
 
 environment:
@@ -106,12 +108,12 @@ async fn node(args: &[String]) -> Result<(), String> {
     // gateways that rely on it must keep agreeing.
     let mut secret = "agent-standalone".to_string();
     let mut api_url = "https://api.anthropic.com".to_string();
-    let mut sandbox = None;
-    let mut sandbox_image = None;
+    let mut mechanism = None;
+    let mut container_image = None;
     let mut container_cli = "docker".to_string();
-    let mut fc_binary = "firecracker".to_string();
-    let mut fc_kernel = None;
-    let mut fc_rootfs = None;
+    let mut firecracker = "firecracker".to_string();
+    let mut kernel = None;
+    let mut base_image = None;
     for pair in args.chunks(2) {
         let flag = pair[0].as_str();
         let value = pair
@@ -136,19 +138,19 @@ async fn node(args: &[String]) -> Result<(), String> {
             "--model" => model_id = value.clone(),
             "--secret" => secret = value.clone(),
             "--api-url" => api_url = value.clone(),
-            "--sandbox" => match value.as_str() {
-                "docker" | "firecracker" | "durable" => sandbox = Some(value.as_str()),
+            "--mechanism" => match value.as_str() {
+                "container" | "microvm" | "none" => mechanism = Some(value.as_str()),
                 other => {
                     return Err(format!(
-                        "--sandbox must be `docker`, `firecracker`, or `durable`, got {other}"
+                        "--mechanism must be `container`, `microvm`, or `none`, got {other}"
                     ));
                 }
             },
-            "--sandbox-image" => sandbox_image = Some(value),
+            "--container-image" => container_image = Some(value),
             "--container-cli" => container_cli = value.clone(),
-            "--fc-binary" => fc_binary = value.clone(),
-            "--fc-kernel" => fc_kernel = Some(value),
-            "--fc-rootfs" => fc_rootfs = Some(value),
+            "--firecracker" => firecracker = value.clone(),
+            "--kernel" => kernel = Some(value),
+            "--base-image" => base_image = Some(value),
             other => return Err(format!("unknown flag: {other}")),
         }
     }
@@ -156,39 +158,37 @@ async fn node(args: &[String]) -> Result<(), String> {
         return Err("--id is required".to_string());
     }
     // The sandbox provider, and the profile image its kinds run under. Every
-    // mode keeps the workspace in the agent entity (facets §5.1); the
+    // mechanism keeps the workspace in the agent entity (facets §5.1); the
     // shell-capable ones add `run_js` on QuickJS (sandbox §5.2). A flag for
-    // another mode is an error, not ignored: it would change nothing while
+    // another mechanism is an error, not ignored: it would change nothing while
     // looking like it did.
-    let fc_assets = "--sandbox firecracker requires --fc-kernel and --fc-rootfs \
+    let microvm_assets = "--mechanism microvm requires --kernel and --base-image \
                      (guest/machine-rootfs/build.sh produces both)";
-    let sandbox = match sandbox {
-        Some("docker") => {
-            if fc_kernel.is_some() || fc_rootfs.is_some() {
-                return Err("--fc-kernel/--fc-rootfs apply only to --sandbox firecracker".into());
+    let sandbox = match mechanism {
+        Some("container") => {
+            if kernel.is_some() || base_image.is_some() {
+                return Err("--kernel/--base-image apply only to --mechanism microvm".into());
             }
-            let image = sandbox_image.ok_or("--sandbox docker requires --sandbox-image")?;
-            let sandboxes = TieredSandboxes::new().with_container_cli(container_cli);
-            Some((sandboxes.with_quickjs(), Some(SandboxProfile::image(image))))
+            let image =
+                container_image.ok_or("--mechanism container requires --container-image")?;
+            let sandboxes = TieredSandboxes::new().container_cli(container_cli);
+            Some((sandboxes.quickjs(), Some(SandboxProfile::image(image))))
         }
-        Some("firecracker") => {
-            if sandbox_image.is_some() {
-                return Err("--sandbox-image applies only to --sandbox docker".into());
+        Some("microvm") => {
+            if container_image.is_some() {
+                return Err("--container-image applies only to --mechanism container".into());
             }
             // The rootfs is the profile image, so the kind digest covers it.
             // The kernel is a node-local asset, and it does not.
-            let config = FirecrackerConfig::new(fc_binary, fc_kernel.ok_or(fc_assets)?);
-            let rootfs = fc_rootfs.ok_or(fc_assets)?;
-            let sandboxes = TieredSandboxes::new().with_firecracker(config);
-            Some((
-                sandboxes.with_quickjs(),
-                Some(SandboxProfile::image(rootfs)),
-            ))
+            let config = MicroVmConfig::new(firecracker, kernel.ok_or(microvm_assets)?);
+            let rootfs = base_image.ok_or(microvm_assets)?;
+            let sandboxes = TieredSandboxes::new().microvm(config);
+            Some((sandboxes.quickjs(), Some(SandboxProfile::image(rootfs))))
         }
         Some(_) => {
-            if sandbox_image.is_some() || fc_kernel.is_some() || fc_rootfs.is_some() {
+            if container_image.is_some() || kernel.is_some() || base_image.is_some() {
                 return Err(
-                    "--sandbox durable takes no --sandbox-image/--fc-kernel/--fc-rootfs".into(),
+                    "--mechanism none takes no --container-image/--kernel/--base-image".into(),
                 );
             }
             Some((TieredSandboxes::new(), None))
@@ -202,13 +202,13 @@ async fn node(args: &[String]) -> Result<(), String> {
     }
     // No default: a deployment names its confinement grade.
     let (sandboxes, profile) = sandbox.ok_or(
-        "--sandbox is required: `docker` or `firecracker` (confined shell, durable \
-         workspace), or `durable` (typed file tools, no shell)",
+        "--mechanism is required: `container` or `microvm` (confined shell, durable \
+         workspace), or `none` (typed file tools, no shell)",
     )?;
 
     let node = NodeId::new(id);
     let raft_dir = data.join("raft");
-    let system: TcpCluster = actor_runtime::join(JoinOptions {
+    let system: TcpCluster = actor_runtime::join(JoinConfig {
         node,
         voters: nodes,
         peer_hosts,
@@ -230,7 +230,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         // node keeps its term and vote.
         membership: Box::new(move |roster| {
             let mut raft = RaftConfig::new(roster.to_vec());
-            raft.storage = FileRaftWAL::factory(raft_dir);
+            raft.storage = FileRaftWal::factory(raft_dir);
             MembershipMode::Leader(LeaderMode {
                 swim: SwimConfig::default(),
                 raft,
@@ -266,10 +266,10 @@ async fn node(args: &[String]) -> Result<(), String> {
         data.display()
     );
     actor_runtime::wait_for_cluster(&system, Duration::from_secs(15)).await;
-    eprintln!("[{node}] hosting entities; the public edge is agent-gateway (a cluster client).");
+    eprintln!("[{node}] hosting entities; the public entry is agent-gateway (a cluster client).");
     actor_runtime::shutdown_signal().await;
     // Hand off every shard this node leads before leaving (storage §5.2).
-    actor_runtime::depart(&system, entity_node.hand_off_leadership()).await;
+    actor_runtime::depart(&system, entity_node.transfer_all_leadership()).await;
     Ok(())
 }
 
@@ -300,7 +300,7 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfil
     };
     let tools: Vec<ToolDecl> = sandboxes.tools();
     let kind = |system_prompt: String, budget: Budget| {
-        let kind = Kind::new(system_prompt).model(ModelParams {
+        let kind = Kind::new(system_prompt).model(ModelConfig {
             model: model.to_string(),
             max_tokens: 4096,
         });

@@ -12,8 +12,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::blobs::BlobId;
-use crate::entity::EntityName;
+use crate::blob::BlobId;
+use crate::entity::EntityId;
 use crate::journal::RecordPage;
 use crate::journal::Seq;
 use crate::journal::Term;
@@ -23,7 +23,7 @@ use crate::store::KeyBound;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
 use crate::store::StoreAck;
-use crate::store::StoreFailed;
+use crate::store::StoreError;
 use crate::store::WriteKind;
 use crate::system::ShardId;
 
@@ -101,37 +101,37 @@ impl NodeStore {
         async move { offload(&io, move || call(store.as_ref())).await }
     }
 
-    pub(crate) fn store_record(
+    pub(crate) fn append_records(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         term: Term,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> impl Future<Output = StoreAck> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
-        self.write(move |store| store.store_record(shard, &entity, after, term, records, kind))
+        self.write(move |store| store.append_records(shard, &entity, after, term, records, kind))
     }
 
-    pub(crate) fn store_snapshot(
+    pub(crate) fn save_snapshot(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         term: Term,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> impl Future<Output = StoreAck> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
-        self.write(move |store| store.store_snapshot(shard, &entity, at, term, state, kind))
+        self.write(move |store| store.save_snapshot(shard, &entity, at, term, state, kind))
     }
 
     /// A write: it rewrites the fence file whenever the term advances.
     pub(crate) fn prepare(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         term: Term,
     ) -> impl Future<Output = ReadOutcome> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
@@ -141,7 +141,7 @@ impl NodeStore {
     pub(crate) fn truncate(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         term: Term,
     ) -> impl Future<Output = ()> + Send + use<> {
@@ -152,7 +152,7 @@ impl NodeStore {
     pub(crate) fn put_blob(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
         bytes: Vec<u8>,
     ) -> impl Future<Output = BlobAck> + Send + use<> {
@@ -163,7 +163,7 @@ impl NodeStore {
     pub(crate) fn delete_blob(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> impl Future<Output = ()> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
@@ -173,7 +173,7 @@ impl NodeStore {
     pub(crate) fn delete_blobs(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
     ) -> impl Future<Output = ()> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
         self.write(move |store| store.delete_blobs(shard, &entity))
@@ -182,7 +182,7 @@ impl NodeStore {
     pub(crate) fn retain_blobs(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         retain: BTreeSet<BlobId>,
     ) -> impl Future<Output = ()> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
@@ -217,45 +217,45 @@ impl NodeStore {
         self.write(move |store| store.drop_shard(shard))
     }
 
-    pub(crate) fn read(&self, shard: u32, entity: &EntityName) -> Result<ReadReply, StoreFailed> {
+    pub(crate) fn read(&self, shard: u32, entity: &EntityId) -> Result<ReadReply, StoreError> {
         self.store.read(self.shard(shard), entity)
     }
 
-    pub(crate) fn head(&self, shard: u32, entity: &EntityName) -> Result<Seq, StoreFailed> {
+    pub(crate) fn head(&self, shard: u32, entity: &EntityId) -> Result<Seq, StoreError> {
         self.store.head(self.shard(shard), entity)
     }
 
-    pub(crate) fn snapshot(
+    pub(crate) fn load_snapshot(
         &self,
         shard: u32,
-        entity: &EntityName,
-    ) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed> {
-        self.store.snapshot(self.shard(shard), entity)
+        entity: &EntityId,
+    ) -> Result<Option<(Seq, Vec<u8>)>, StoreError> {
+        self.store.load_snapshot(self.shard(shard), entity)
     }
 
     pub(crate) fn read_from(
         &self,
         shard: u32,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
-    ) -> Result<RecordPage, StoreFailed> {
+    ) -> Result<RecordPage, StoreError> {
         self.store.read_from(self.shard(shard), entity, from, limit)
     }
 
-    pub(crate) fn get_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
+    pub(crate) fn get_blob(&self, shard: u32, entity: &EntityId, id: BlobId) -> Option<Vec<u8>> {
         self.store.get_blob(self.shard(shard), entity, id)
     }
 
-    pub(crate) fn has_blob(&self, shard: u32, entity: &EntityName, id: BlobId) -> bool {
+    pub(crate) fn has_blob(&self, shard: u32, entity: &EntityId, id: BlobId) -> bool {
         self.store.has_blob(self.shard(shard), entity, id)
     }
 
-    pub(crate) fn blob_ids(&self, shard: u32, entity: &EntityName) -> Vec<BlobId> {
+    pub(crate) fn blob_ids(&self, shard: u32, entity: &EntityId) -> Vec<BlobId> {
         self.store.blob_ids(self.shard(shard), entity)
     }
 
-    pub(crate) fn entities(&self, shard: u32) -> Vec<EntityName> {
+    pub(crate) fn entities(&self, shard: u32) -> Vec<EntityId> {
         self.store.entities(self.shard(shard))
     }
 

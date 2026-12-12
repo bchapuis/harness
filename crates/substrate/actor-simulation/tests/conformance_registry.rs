@@ -53,7 +53,7 @@ fn registry_cluster(sim: &Simulation, nodes: &[NodeId]) -> (SimRegistry, SimNetw
     for &node in nodes {
         registry.register(node);
     }
-    let net = SimNetwork::new(sim).with_registry(swim_config(), registry.client(), SYNC);
+    let net = SimNetwork::new(sim).registry(swim_config(), registry.client(), SYNC);
     (registry, net)
 }
 
@@ -71,8 +71,8 @@ fn admission_is_the_registry_entry() {
     registry.register(A);
     registry.register(B);
     let net = SimNetwork::new(&sim)
-        .with_registry(swim_config(), registry.client(), SYNC)
-        .with_events(Arc::new(recorder.clone()));
+        .registry(swim_config(), registry.client(), SYNC)
+        .events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     sim.run_for(Duration::from_millis(500));
@@ -119,8 +119,8 @@ fn drain_then_resume_round_trips_cluster_wide() {
         registry.register(node);
     }
     let net = SimNetwork::new(&sim)
-        .with_registry(swim_config(), registry.client(), SYNC)
-        .with_events(Arc::new(recorder.clone()));
+        .registry(swim_config(), registry.client(), SYNC)
+        .events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -432,7 +432,7 @@ fn a_stale_and_laggy_registry_still_converges() {
     // guard absorbs the staleness and the cluster still converges on the
     // registry's latest state; a stale read can never revert a newer decision.
     let sim = Simulation::new(9);
-    let registry = SimRegistry::new(&sim).with_faults(RegistryFaultPolicy {
+    let registry = SimRegistry::new(&sim).faults(RegistryFaultPolicy {
         max_latency: Duration::from_millis(80),
         stale_num: 1,
         stale_den: 2,
@@ -441,7 +441,7 @@ fn a_stale_and_laggy_registry_still_converges() {
     for node in [A, B, C] {
         registry.register(node);
     }
-    let net = SimNetwork::new(&sim).with_registry(swim_config(), registry.client(), SYNC);
+    let net = SimNetwork::new(&sim).registry(swim_config(), registry.client(), SYNC);
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -488,8 +488,8 @@ fn a_registry_decision_converges_under_transport_faults() {
         registry.register(node);
     }
     let net = SimNetwork::new(&sim)
-        .with_registry(swim_config(), registry.client(), SYNC)
-        .with_faults(faults);
+        .registry(swim_config(), registry.client(), SYNC)
+        .faults(faults);
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);

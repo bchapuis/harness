@@ -75,7 +75,7 @@ impl Entity for BlobEntity {
 struct Put(Vec<u8>);
 impl Message for Put {
     type Reply = Result<BlobId, String>;
-    const MANIFEST: Manifest = Manifest::new("test.blob.Put");
+    const MANIFEST: Manifest = Manifest::new("test.Blob.Put");
 }
 impl EntityHandler<Put> for BlobEntity {
     async fn handle(
@@ -95,7 +95,7 @@ impl EntityHandler<Put> for BlobEntity {
 struct Fetch(BlobId);
 impl Message for Fetch {
     type Reply = Result<Vec<u8>, String>;
-    const MANIFEST: Manifest = Manifest::new("test.blob.Fetch");
+    const MANIFEST: Manifest = Manifest::new("test.Blob.Fetch");
 }
 impl EntityHandler<Fetch> for BlobEntity {
     async fn handle(
@@ -132,7 +132,7 @@ where
 {
     let recorder = Recorder::new();
     let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    let net = leader_net(sim).with_events(sink);
+    let net = leader_net(sim).events(sink);
     let (systems, hosts) = host(sim, &net, config);
     (recorder, systems, hosts)
 }
@@ -380,7 +380,7 @@ fn the_size_trigger_splits_a_shard_and_its_blobs_move() {
     };
     let (recorder, _systems, hosts) = cluster::<BlobEntity>(&sim, cfg);
     let mut stored = Vec::new();
-    for key in keys("ws", 16) {
+    for key in keys("workspace", 16) {
         let put = ask(&hosts[0], key.clone(), Put(vec![b'z'; 512]), secs(5));
         let id = drive(&sim, secs(8), put)
             .expect("put reached the entity")
@@ -417,7 +417,7 @@ fn a_merge_folds_a_shard_into_its_neighbour_and_loses_no_write() {
 
     hosts[0].merge_shards(0);
     let (left, _) = await_first(&sim, || merges(&recorder));
-    assert_eq!(left, 0, "shard 0 absorbs its neighbour");
+    assert_eq!(left, 0, "shard 0 absorbs its neighbor");
     assert_serves(&sim, &hosts[1], &keys, 300);
     assert_eq!(merges(&recorder).len(), 1, "exactly one committed merge");
     assert!(

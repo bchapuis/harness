@@ -16,7 +16,7 @@
 //! serial execution and let two operations interleave.
 //!
 //! The register object itself lives in `tests/support/`, shared with
-//! `conformance_linearizability_swarm.rs` so the local scenarios and the
+//! `conformance_linearizability_sweep.rs` so the local scenarios and the
 //! cluster sweep decide histories against the same object.
 
 mod support;

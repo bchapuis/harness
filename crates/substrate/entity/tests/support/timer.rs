@@ -1,5 +1,5 @@
 //! The alarm-bearing `Timer`, generic over the hosting system so the alarm
-//! suites run it on both tiers.
+//! suites run it on both levels.
 //!
 //! Its alarm journals one `Fired` and does not re-arm, so `fired` counts the
 //! fires that committed, not the handler invocations, which under faults are
@@ -72,7 +72,7 @@ pub struct Arm {
 
 impl Message for Arm {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("test.timer.Arm");
+    const MANIFEST: Manifest = Manifest::new("test.Timer.Arm");
 }
 
 impl<S: EntitySystem> EntityHandler<Arm> for Timer<S> {
@@ -92,7 +92,7 @@ pub struct ReadFired;
 
 impl Message for ReadFired {
     type Reply = u64;
-    const MANIFEST: Manifest = Manifest::new("test.timer.ReadFired");
+    const MANIFEST: Manifest = Manifest::new("test.Timer.ReadFired");
 }
 
 impl<S: EntitySystem> EntityHandler<ReadFired> for Timer<S> {

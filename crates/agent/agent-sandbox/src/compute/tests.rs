@@ -39,7 +39,7 @@ fn seed_writer() -> String {
     format!(
         r#"(module
   (import "harness" "seed" (func $seed (result i64)))
-  (import "harness" "ws_write" (func $ws_write (param i32 i32 i32 i32) (result i64)))
+  (import "harness" "workspace_write" (func $workspace_write (param i32 i32 i32 i32) (result i64)))
   (memory (export "memory") 1)
   (data (i32.const 16) "seed.bin")
   (data (i32.const 32) "{{\"ok\":true}}")
@@ -52,7 +52,7 @@ fn seed_writer() -> String {
     i32.const 8
     i32.const 0
     i32.const 8
-    call $ws_write
+    call $workspace_write
     drop
     ;; (32 << 32) | 11
     i64.const 137438953483))"#
@@ -140,14 +140,14 @@ fn the_runner_receives_the_script_and_the_input() {
     let bare = Compute::new(7, ComputeLimits::default(), None);
     refused(
         bare.call(&bench.dir, "run_js", &json!({"code": "1"})),
-        "with_quickjs",
+        "quickjs",
     );
 }
 
 #[test]
 fn the_guest_is_built_on_the_first_call_and_dropped_on_release() {
     let bench = bench(&echo(), 7, ComputeLimits::default());
-    let built = || bench.compute.guest.lock().expect("lock").is_some();
+    let built = || bench.compute.compiled.lock().expect("lock").is_some();
     assert!(!built(), "opening provisions nothing (sandbox §4.2)");
     bench.run(json!({"code": ""})).expect("run");
     assert!(built());

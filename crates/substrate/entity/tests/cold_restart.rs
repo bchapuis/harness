@@ -1,10 +1,10 @@
-//! A full-cluster cold restart on the `Quorum` tier (entity §1.2, E14).
+//! A full-cluster cold restart on the `Quorum` level (entity §1.2, E14).
 //!
 //! An entity's records live in each replica's `EntityStore`, not in a Raft log
 //! (storage §5.1), so surviving a restart of every replica at once needs a store
 //! that outlives it (storage §3.2). Each entity then recovers its committed head
 //! from a quorum of the reloaded stores. The same holds for a restart of the
-//! only replicas that hold a commit, which is what a swarm's restarts stage.
+//! only replicas that hold a commit, which is what a sweep's restarts stage.
 
 mod support;
 
@@ -135,7 +135,7 @@ fn a_compacted_entity_survives_a_full_cluster_cold_restart() {
 #[test]
 fn an_ephemeral_store_loses_state_on_a_full_cluster_cold_restart() {
     // The contrast: stores that do not outlive the restart cannot recover. A
-    // partial failover, where a quorum stays up, still does (clustered_entities).
+    // partial failover, where a quorum stays up, still does (entity_cluster).
     let sim = Simulation::new(3);
     let key = "account/eph";
     let g = cold_restart(&sim, key, &[100], 0, durable_stores(), durable_stores);
@@ -153,7 +153,7 @@ fn restart_the_two_holders(
 ) -> (Result<i64, EntityError>, Result<(), String>) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let net = leader_net(&sim).with_events(Arc::new(recorder.clone()));
+    let net = leader_net(&sim).events(Arc::new(recorder.clone()));
     let (mut systems, hosts) = host_on::<Account>(&sim, &net, config(0), store.clone());
     let key = "account/held";
     let first = drive(
@@ -207,8 +207,8 @@ fn a_commit_survives_a_restart_of_the_only_replicas_holding_it() {
 
 #[test]
 fn stores_that_die_with_their_process_lose_a_commit_two_restarts_wipe() {
-    // The contrast, and what a swarm whose restarts wiped stores reported: two
-    // restarts wipe a majority's copy, past the quorum tier's promise (storage
+    // The contrast, and what a sweep whose restarts wiped stores reported: two
+    // restarts wipe a majority's copy, past the quorum level's promise (storage
     // §3.1). Recovery finds only the 10, and the 5 commits again at the 20's
     // sequence number, which a commit-order check reads as two writers (E3/E5).
     let (third, order) = restart_the_two_holders(4, None);

@@ -36,7 +36,7 @@ use crate::TokioSpawner;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What a deployment chooses when a process joins a cluster.
-pub struct JoinOptions {
+pub struct JoinConfig {
     /// This process's id: a voter inside `1..=voters`, a non-voting client
     /// outside it.
     pub node: NodeId,
@@ -69,7 +69,7 @@ pub struct JoinOptions {
 
 /// Start this process's node: listen, start the transport and the cluster
 /// system over it, and add every admitted peer to the membership view.
-pub async fn join(opts: JoinOptions) -> Result<TcpCluster, String> {
+pub async fn join(opts: JoinConfig) -> Result<TcpCluster, String> {
     let node = opts.node;
     let roster: Vec<NodeId> = (1..=opts.voters).map(NodeId::new).collect();
     if let Some(id) = opts.clients.keys().find(|id| roster.contains(id)) {

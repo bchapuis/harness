@@ -1,4 +1,4 @@
-//! A voter's Raft state on the local filesystem: the [`RaftWAL`] of spec
+//! A voter's Raft state on the local filesystem: the [`RaftWal`] of spec
 //! cluster §3.4.
 //!
 //! One directory holds one group's state on one node, in three files:
@@ -41,7 +41,7 @@ use actor::NodeId;
 use actor_cluster::GroupId;
 use actor_cluster::PersistedRaft;
 use actor_cluster::RaftEntry;
-use actor_cluster::RaftWAL;
+use actor_cluster::RaftWal;
 use actor_cluster::WalAck;
 use serde::Deserialize;
 use serde::Serialize;
@@ -51,12 +51,12 @@ use wal::Wal;
 const MAX_RECORD: u32 = 1 << 20;
 
 // The three formats of compatibility §4.
-const LOG: compat::Format = compat::Format::new("actor.raft.log", 1);
-const TERM: compat::Stamp =
-    compat::Stamp::new(b"\x89RFTERM\n", compat::Format::new("actor.raft.term", 1));
-const SNAPSHOT: compat::Stamp = compat::Stamp::new(
-    b"\x89RFSNAP\n",
-    compat::Format::new("actor.raft.snapshot", 1),
+const LOG: compatibility::Format = compatibility::Format::new("actor.raft.log", 1);
+const TERM: compatibility::Stamp =
+    compatibility::Stamp::new(b"ACTERM", compatibility::Format::new("actor.raft.term", 1));
+const SNAPSHOT: compatibility::Stamp = compatibility::Stamp::new(
+    b"ACSNAP",
+    compatibility::Format::new("actor.raft.snapshot", 1),
 );
 
 /// The term and the vote cast in it: one decision, so one record.
@@ -73,8 +73,8 @@ struct SnapshotRecord {
     data: Vec<u8>,
 }
 
-/// The file-backed [`RaftWAL`].
-pub struct FileRaftWAL {
+/// The file-backed [`RaftWal`].
+pub struct FileRaftWal {
     dir: PathBuf,
     inner: Mutex<Inner>,
 }
@@ -87,23 +87,23 @@ struct Inner {
     poison: Option<String>,
 }
 
-impl FileRaftWAL {
+impl FileRaftWal {
     /// A `RaftConfig::storage` factory that keeps each group's state for each
     /// node in `data_dir/<group>/<node>/`. It panics when a directory does not
     /// open, because a voter must not start without its state (cluster §5.4.3).
     pub fn factory(
         data_dir: PathBuf,
-    ) -> Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWAL> + Send + Sync> {
+    ) -> Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWal> + Send + Sync> {
         Arc::new(move |group, node| {
             let dir = data_dir.join(group.to_string()).join(node.to_string());
-            match FileRaftWAL::open(&dir) {
+            match FileRaftWal::open(&dir) {
                 Ok(wal) => Arc::new(wal),
                 Err(err) => panic!("cannot open raft storage in {}: {err}", dir.display()),
             }
         })
     }
 
-    fn open(dir: &Path) -> io::Result<FileRaftWAL> {
+    fn open(dir: &Path) -> io::Result<FileRaftWal> {
         fs::create_dir_all(dir)?;
         let term: TermRecord = read_stamped(&dir.join("term"), &TERM, |body| {
             serde_json::from_slice(body)
@@ -137,7 +137,7 @@ impl FileRaftWAL {
             log.rewrite(&records)?;
         }
 
-        Ok(FileRaftWAL {
+        Ok(FileRaftWal {
             dir: dir.to_path_buf(),
             inner: Mutex::new(Inner {
                 log,
@@ -180,7 +180,7 @@ impl FileRaftWAL {
     }
 }
 
-impl RaftWAL for FileRaftWAL {
+impl RaftWal for FileRaftWal {
     fn load(&self) -> PersistedRaft {
         self.lock().state.clone()
     }
@@ -237,7 +237,7 @@ impl RaftWAL for FileRaftWAL {
 /// Read the stamped file at `path`, or `None` when there is none.
 fn read_stamped<T, E: Display>(
     path: &Path,
-    stamp: &compat::Stamp,
+    stamp: &compatibility::Stamp,
     decode: impl FnOnce(&[u8]) -> Result<T, E>,
 ) -> io::Result<Option<T>> {
     let bytes = match fs::read(path) {
@@ -269,7 +269,7 @@ fn invalid(why: impl Display) -> io::Error {
 mod tests {
     use super::*;
     use actor_cluster::EntryPayload;
-    use actor_cluster::InMemoryRaftWAL;
+    use actor_cluster::MemoryRaftWal;
 
     fn entry(term: u64, tag: u8) -> RaftEntry {
         RaftEntry {
@@ -278,19 +278,19 @@ mod tests {
         }
     }
 
-    fn open(dir: &Path) -> FileRaftWAL {
-        FileRaftWAL::open(dir).expect("the store opens")
+    fn open(dir: &Path) -> FileRaftWal {
+        FileRaftWal::open(dir).expect("the store opens")
     }
 
     /// The contract in one run: whatever is written, and with a reopen before
     /// every write, the file store loads what the in-memory store loads.
     #[test]
     fn the_file_store_loads_what_the_in_memory_store_loads_across_reopens() {
-        let vote = |term, node| move |wal: &dyn RaftWAL| wal.save_term_and_vote(term, node);
+        let vote = |term, node| move |wal: &dyn RaftWal| wal.save_term_and_vote(term, node);
         let append =
-            |from, entries: Vec<RaftEntry>| move |wal: &dyn RaftWAL| wal.append(from, &entries);
+            |from, entries: Vec<RaftEntry>| move |wal: &dyn RaftWal| wal.append(from, &entries);
         let snapshot = |index, term, data: &'static [u8]| {
-            move |wal: &dyn RaftWAL| wal.save_snapshot(index, term, data)
+            move |wal: &dyn RaftWal| wal.save_snapshot(index, term, data)
         };
         let noop = RaftEntry {
             term: 1,
@@ -300,7 +300,7 @@ mod tests {
             term: 4,
             payload: EntryPayload::AddVoter(NodeId::new(5)),
         };
-        type Write = Box<dyn Fn(&dyn RaftWAL) -> WalAck>;
+        type Write = Box<dyn Fn(&dyn RaftWal) -> WalAck>;
         let writes: Vec<Write> = vec![
             Box::new(vote(1, Some(NodeId::new(1)))),
             Box::new(append(0, vec![noop])),
@@ -320,7 +320,7 @@ mod tests {
         ];
 
         let dir = tempfile::tempdir().unwrap();
-        let memory = InMemoryRaftWAL::new();
+        let memory = MemoryRaftWal::new();
         for (step, write) in writes.iter().enumerate() {
             let file = open(dir.path());
             assert_eq!(file.load(), memory.load(), "before write {step}");
@@ -390,7 +390,7 @@ mod tests {
         let refusal = |file: &str, bytes: Vec<u8>| {
             let dir = tempfile::tempdir().unwrap();
             fs::write(dir.path().join(file), bytes).unwrap();
-            let err = FileRaftWAL::open(dir.path()).err().expect("refused");
+            let err = FileRaftWal::open(dir.path()).err().expect("refused");
             err.to_string()
         };
         let is_skew = |refusal: &str, format: &str| {

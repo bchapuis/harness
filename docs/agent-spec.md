@@ -6,7 +6,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 **Layer:** Agent ([architecture](architecture.md) §1.2).
 
-An agent runtime runs agents (loops of model calls, tool calls, and delegation) on a shared cluster. An agent is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the agent system (§3.4), on which the HTTP edge builds ([agent gateway](agent-gateway-spec.md)).
+An agent runtime runs agents (loops of model calls, tool calls, and delegation) on a shared cluster. An agent is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; sandbox §1), and the agent system (§3.4), on which the agent gateway builds ([agent gateway](agent-gateway-spec.md)).
 
 ### 1.1 Non-goals
 
@@ -130,7 +130,7 @@ The runtime:
 
 ### 3.4 The agent system (`AgentSystem`, `AgentRef`)
 
-A boundary between the runtime and its callers: applications, the HTTP edge ([agent gateway](agent-gateway-spec.md)), and delegating parents (§7). An agent system opens a reference, and the reference carries every other operation.
+A boundary between the runtime and its callers: applications, the agent gateway ([agent gateway](agent-gateway-spec.md)), and delegating parents (§7). An agent system opens a reference, and the reference carries every other operation.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -187,7 +187,7 @@ A caller submits a turn with `Submit` (§9.1). The first accepted submit creates
 - **Bound:** nothing a caller holds bounds the run. Budgets bound tokens and steps, not wall time, and a run can outlive any caller, who recovers the outcome by re-submitting the turn id or reading the journal (§3.4).
 - **Re-submission:** a submit whose turn id is already journaled MUST NOT start a second run (A6). A queued or live turn registers the new reply-to (`Attached`). An ended one answers `Ended` and at once tells the recorded outcome to the new reply-to, if any, in a `RunCompleted`, without registering it (workflow §8). Deduplication MUST be exact across a resume.
 - **Race:** a re-submission racing the run's `RunEnded` MUST be either registered on the live run or told the outcome, never neither or both (entity §6).
-- **Rejection:** a submit whose kind is not the addressed entity's type (`SubmitReject::KindMismatch`), or a re-submission whose content or budget differs from the journaled `TurnSubmitted` (`SubmitReject::ContentConflict`), MUST be rejected as a value, journaling nothing. The budget is compared literally: a turn stating no budget differs from one stating the kind's default. The rejection is permanent; a caller MUST NOT retry it.
+- **Rejection:** a submit whose kind is not the addressed entity's type (`SubmitError::KindMismatch`), or a re-submission whose content or budget differs from the journaled `TurnSubmitted` (`SubmitError::ContentConflict`), MUST be rejected as a value, journaling nothing. The budget is compared literally: a turn stating no budget differs from one stating the kind's default. The rejection is permanent; a caller MUST NOT retry it.
 
 ### 4.4 Activation and resume
 
@@ -296,7 +296,7 @@ Every node MUST agree on these manifests.
 
 | Message | Carries | Reply | Manifest |
 |---|---|---|---|
-| `Submit` | kind, turn, parent lineage, an optional reply-to | `Accepted` (the turn id and a status, one of `Started`, `Attached`, or `Ended`; §4.3), or a `SubmitReject` | `agent.Submit` |
+| `Submit` | kind, turn, parent lineage, an optional reply-to | `Accepted` (the turn id and a status, one of `Started`, `Attached`, or `Ended`; §4.3), or a `SubmitError` | `agent.Submit` |
 | `Cancel` | turn id | empty | `agent.Cancel` |
 | `TurnOutcome` | turn id | the recorded run outcome, or none | `agent.TurnOutcome` |
 | `RunCompleted` | agent id, turn id, run outcome | none: a tell to a reply-to | `agent.RunCompleted` |
@@ -326,7 +326,7 @@ Every node MUST agree on these manifests.
 | Run errors, in `RunEnded` | `RunError::BudgetExhausted` (§8.1), `RunError::Cancelled` (§8.2), and `RunError::Model`, which carries a `ModelError` (§3.1) |
 | Model errors (§3.1) | `RateLimited`, `Overloaded`, `ContextOverflow`, `InvalidRequest`, and `Api` (any other failure) |
 | Tool errors, in `ToolOutcome` | the `ToolError` values of §3.3 |
-| Submit rejections (§4.3) | `SubmitReject::KindMismatch`, `SubmitReject::ContentConflict` |
+| Submit rejections (§4.3) | `SubmitError::KindMismatch`, `SubmitError::ContentConflict` |
 
 ### 9.4 Event kinds
 
@@ -357,10 +357,10 @@ The fence (E1) and the write-ahead obligation (E5) are wholly the entity's, and 
 
 ## 11. Security considerations
 
-The runtime runs inside the cluster's trust boundary (cluster §10). Outside callers reach agents only through the edge ([agent gateway](agent-gateway-spec.md)). Model output and tool behavior are untrusted.
+The runtime runs inside the cluster's trust boundary (cluster §10). Outside callers reach agents only through the [agent gateway](agent-gateway-spec.md). Model output and tool behavior are untrusted.
 
 - **Model output reaches code only through the registry** (§5.1, §6.1).
 - **Tools are confined to their agent's sandbox** (§3.3), under the provider's tier obligations (sandbox §5).
 - **Capabilities are granted only as declared and journaled** (§5.1, §5.4, §7; sandbox S4): a locked-down kind cannot escalate by delegating to a permissive one.
 - **Peers cannot inject outcomes:** an agent MUST accept only `agent.Submit`, `agent.Cancel`, and `agent.TurnOutcome` from the network (entity §5.2). The workflow commands carrying effects' outcomes are local-only (workflow §3.2).
-- **Turn ids and digests authenticate nothing** (§6.2, §4.3): the comparison of a re-submission guards against accidental turn-id reuse, not a crafted collision. Isolating callers is the edge's ([agent gateway](agent-gateway-spec.md)).
+- **Turn ids and digests authenticate nothing** (§6.2, §4.3): the comparison of a re-submission guards against accidental turn-id reuse, not a crafted collision. Isolating callers is the gateway's ([agent gateway](agent-gateway-spec.md)).

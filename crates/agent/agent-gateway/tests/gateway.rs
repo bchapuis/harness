@@ -1,4 +1,4 @@
-//! The edge's obligations (`docs/agent-gateway-spec.md`), driven through the router
+//! The gateway's obligations (`docs/agent-gateway-spec.md`), driven through the router
 //! with no socket. One `LocalSystem` both hosts the agent entities and
 //! serves as the gateway's client system: the single-node analogue of nodes
 //! that host and a gateway that routes.
@@ -18,8 +18,8 @@ use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
 use agent::Model;
+use agent::ModelConfig;
 use agent::ModelError;
-use agent::ModelParams;
 use agent::ModelRequest;
 use agent::ModelResponse;
 use agent::Sandbox;
@@ -78,7 +78,7 @@ impl SandboxProvider for NoSandbox {
 async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
     let kind = |entity: EntityConfig| {
         Kind::new("a prompt")
-            .model(ModelParams {
+            .model(ModelConfig {
                 model: "test-model".to_string(),
                 max_tokens: 64,
             })
@@ -188,7 +188,7 @@ async fn a_prompt_runs_its_agent_under_its_principal() {
 }
 
 /// Agent-gateway §7.1: the target a client writes for each route reaches it, and the
-/// reply reads back as the body the edge declares.
+/// reply reads back as the body the gateway declares.
 #[tokio::test]
 async fn a_client_target_reaches_its_route() {
     let gw = gateway(Limits::default()).await;

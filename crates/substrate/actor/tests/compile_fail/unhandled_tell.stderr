@@ -14,7 +14,7 @@ help: the return type of this call is `Goodbye` due to the type of the argument 
    |                          |
    |                          this argument influences the return type of `tell`
 note: method defined here
-  --> src/refs.rs
+  --> src/actor_ref.rs
    |
    |     pub async fn tell<M>(&self, msg: M) -> Result<(), CallError>
    |                  ^^^^

@@ -1,16 +1,15 @@
 //! The mechanism (machine-host §3.1): what a node holds machines with.
 //!
 //! The **host** is the node side, the **machine** is the box (a microVM or a
-//! container), its **guest** is what runs inside it, and the **agent** is the
-//! process inside the guest that answers a protocol. A [`LiveMachine`] is one
+//! container), its **guest** is what runs inside it, and **`machine-guest`**
+//! is the process inside the guest that answers the host. A [`LiveMachine`] is one
 //! live machine, a [`MachineKey`] its name on the host, a [`MachineSpec`] what
 //! it starts from, and a [`HostError`] the mechanism's failure.
 //!
 //! Two consumers hold machines: persistent machines (`machine`), through
 //! [`MachineHost`], and the agent sandbox's `Native` tier (`agent-sandbox`),
-//! which drives [`container`] and [`microvm`] itself. A persistent machine's
-//! agent and the sandbox's microVM agent each speak their own protocol;
-//! `machine_proto` defines both.
+//! which drives [`container`] and [`microvm`] itself. Both reach
+//! `machine-guest` over `machine_proto`.
 //!
 //! [`MachineHost`] is a node's mechanism, chosen by the operator and never
 //! probed: [`microvm`] boots Firecracker, [`container`] drives the `docker`
@@ -19,8 +18,8 @@
 //! A machine runs over one host directory, its workspace, which its guest
 //! sees at [`WORKSPACE`] (the mount, machine-host §3.3). A container shares
 //! the directory. A microVM holds a copy, which [`mount`] moves through the
-//! guest agent; [`ws_sync`] is the tar codec both consumers copy with. Both
-//! modules are behind the feature `ws`.
+//! guest; [`workspace_sync`] is the tar codec both consumers copy with. Both
+//! modules are behind the feature `workspace`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,14 +30,14 @@ use tokio::io::AsyncWrite;
 
 pub mod container;
 pub mod microvm;
-#[cfg(feature = "ws")]
+#[cfg(feature = "workspace")]
 pub mod mount;
 pub mod vsock;
-#[cfg(feature = "ws")]
-pub mod ws_sync;
+#[cfg(feature = "workspace")]
+pub mod workspace_sync;
 
 /// Where a guest sees its workspace: the home directory of every process its
-/// guest agent starts (machine-host §2).
+/// guest starts (machine-host §2).
 pub const WORKSPACE: &str = "/workspace";
 
 /// What the two traits' methods return, so both stay object-safe.
@@ -101,7 +100,7 @@ pub struct MachineKey(String);
 
 impl MachineKey {
     /// The machine `machine` of `node`. Several nodes can share a host, where
-    /// one node's sweep must not take another's machine.
+    /// one node's cleanup must not take another's machine.
     pub fn on_node(node: &str, machine: &str) -> MachineKey {
         MachineKey(Self::fit(&format!("{node}-{machine}")))
     }
@@ -157,7 +156,7 @@ pub trait MachineHost: Send + Sync + 'static {
     }
 
     /// Start a machine on `spec.disk`, over `spec.workspace`. It resolves once
-    /// the machine is up, not once its agent serves: [`wait_ready`] waits for
+    /// the machine is up, not once its guest serves: [`wait_ready`] waits for
     /// that.
     fn start(
         &self,
@@ -192,7 +191,7 @@ pub trait LiveMachine: Send + Sync + 'static {
     fn console_tail(&self) -> BoxFuture<'_, String>;
 }
 
-/// Wait until `machine`'s agent answers on `port`. A machine that died fails at
+/// Wait until `machine`'s guest answers on `port`. A machine that died fails at
 /// once as [`HostError::Gone`]; the poll backs off from 50 ms to 1 s because
 /// a container's probe spawns a process.
 pub async fn wait_ready(
@@ -208,12 +207,12 @@ pub async fn wait_ready(
         };
         if !machine.alive().await {
             return Err(HostError::Gone(format!(
-                "machine exited before its agent answered on port {port}: {last}"
+                "machine exited before its guest answered on port {port}: {last}"
             )));
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(HostError::Mechanism(format!(
-                "agent not serving on port {port} within {timeout:?}: {last}"
+                "guest not serving on port {port} within {timeout:?}: {last}"
             )));
         }
         tokio::time::sleep(poll).await;

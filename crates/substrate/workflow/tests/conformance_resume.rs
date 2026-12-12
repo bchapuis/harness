@@ -1,4 +1,4 @@
-//! Resume on a three-node cluster (workflow spec §4.1, §4.2, §5, §6):
+//! Resume on a three-node cluster (workflow §4.1, §4.2, §5, §6):
 //! W1, W3 across activations, and W6. A crash is a process death, which takes
 //! the effect's task with it; a migration is a hand-off, under which the
 //! deposed activation's effect runs on and its outcome reaches the successor.
@@ -139,7 +139,7 @@ fn a_migration_under_an_effect_in_flight_yields_one_record() {
         .position(|n| n.node() == old_leader)
         .unwrap();
     let node = cluster.entity_nodes[leading].clone();
-    sim.run_for_output(CALL, async move { node.hand_off_leadership().await });
+    sim.run_for_output(CALL, async move { node.transfer_all_leadership().await });
     sim.run_for(Duration::from_secs(2));
     assert_ne!(cluster.leader_of(key), old_leader);
 

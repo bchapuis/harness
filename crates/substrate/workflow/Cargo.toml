@@ -1,6 +1,6 @@
 [package]
 name = "workflow"
-description = "The autonomous entity: a durable object that re-derives and drives the work its committed state calls for"
+description = "Workflows: entities that re-derive and drive the work their committed state calls for (workflow spec)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

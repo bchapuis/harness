@@ -12,7 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-compat.workspace = true
+compatibility.workspace = true
 serde = { workspace = true }
 postcard.workspace = true
 xxhash-rust.workspace = true

@@ -51,12 +51,12 @@ pub fn default_invariants() -> Vec<Box<dyn Invariant>> {
 /// test holds this equal to the catalogues' `Verify::Checker` rows.
 pub fn checker_coverage() -> &'static [CheckerCoverage] {
     const COVERAGE: &[CheckerCoverage] = &[
-        CheckerCoverage::core("no-silent-loss", 1),
-        CheckerCoverage::core("serial-execution", 4),
-        CheckerCoverage::core("lifecycle-exactly-once", 6),
-        CheckerCoverage::core("signal-in-band", 13),
-        CheckerCoverage::core("down-is-terminal", 15),
-        CheckerCoverage::core("one-leader-per-term", 22),
+        CheckerCoverage::actor("no-silent-loss", 1),
+        CheckerCoverage::actor("serial-execution", 4),
+        CheckerCoverage::actor("lifecycle-exactly-once", 6),
+        CheckerCoverage::actor("signal-in-band", 13),
+        CheckerCoverage::actor("down-is-terminal", 15),
+        CheckerCoverage::actor("one-leader-per-term", 22),
         CheckerCoverage::utilities("singleton-at-most-one-per-node", 2),
     ];
     COVERAGE

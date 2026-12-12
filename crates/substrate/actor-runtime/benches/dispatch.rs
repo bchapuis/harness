@@ -1,7 +1,7 @@
 //! What one local message costs through the seam a deployed node runs.
 //!
 //! - `tell` and `ask` measure the whole path, `ActorRef` down to the handler.
-//! - `resolve` sweeps the live-actor count: every send looks its target up by actor id.
+//! - `resolve` varies the live-actor count: every send looks its target up by actor id.
 //! - `spawn` covers actor creation.
 //!
 //! Read the allocation counts first: a send is short enough that scheduler noise moves

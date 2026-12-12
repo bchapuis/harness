@@ -72,7 +72,7 @@ pub struct PersistedRaft {
     pub snapshot: Option<Vec<u8>>,
 }
 
-/// How each [`RaftWAL`] write folds into the state `load` returns, shared by
+/// How each [`RaftWal`] write folds into the state `load` returns, shared by
 /// every store.
 impl PersistedRaft {
     pub fn apply_term_and_vote(&mut self, term: u64, voted_for: Option<NodeId>) {
@@ -100,7 +100,7 @@ impl PersistedRaft {
     }
 }
 
-/// Whether a [`RaftWAL`] write reached stable storage.
+/// Whether a [`RaftWal`] write reached stable storage.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[must_use = "a voter that cannot persist must stop voting (cluster §5.4.3 item 2)"]
 pub enum WalAck {
@@ -119,7 +119,7 @@ impl WalAck {
 /// when it returns `Persisted`, and the engine announces it only then. A failed
 /// write answers `Failed` rather than panicking: an unwind could leave the node
 /// up and counted in quorums with its durability gone.
-pub trait RaftWAL: Send + Sync + 'static {
+pub trait RaftWal: Send + Sync + 'static {
     fn load(&self) -> PersistedRaft;
 
     fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck;
@@ -134,15 +134,15 @@ pub trait RaftWAL: Send + Sync + 'static {
     fn poisoned(&self) -> Option<String>;
 }
 
-/// A [`RaftWAL`] in memory, for simulation.
+/// A [`RaftWal`] in memory, for simulation.
 #[derive(Default)]
-pub struct InMemoryRaftWAL {
+pub struct MemoryRaftWal {
     state: Mutex<PersistedRaft>,
 }
 
-impl InMemoryRaftWAL {
-    pub fn new() -> InMemoryRaftWAL {
-        InMemoryRaftWAL::default()
+impl MemoryRaftWal {
+    pub fn new() -> MemoryRaftWal {
+        MemoryRaftWal::default()
     }
 
     fn write(&self, fold: impl FnOnce(&mut PersistedRaft)) -> WalAck {
@@ -151,7 +151,7 @@ impl InMemoryRaftWAL {
     }
 }
 
-impl RaftWAL for InMemoryRaftWAL {
+impl RaftWal for MemoryRaftWal {
     fn load(&self) -> PersistedRaft {
         self.state.lock().expect("raft storage poisoned").clone()
     }
@@ -185,14 +185,14 @@ pub struct RaftConfig {
     pub heartbeat_interval: Duration,
     /// Each `(group, node)`'s store. Calling it again MUST return the same durable
     /// state, or a restarted voter forgets the vote it cast.
-    pub storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWAL> + Send + Sync>,
+    pub storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWal> + Send + Sync>,
 }
 
 impl RaftConfig {
     /// A 1 s election timeout, 250 ms heartbeats, and one in-memory store per
     /// `(group, node)`, kept as long as the config is.
     pub fn new(voters: Vec<NodeId>) -> RaftConfig {
-        let stores: Mutex<BTreeMap<(GroupId, NodeId), Arc<dyn RaftWAL>>> = Mutex::default();
+        let stores: Mutex<BTreeMap<(GroupId, NodeId), Arc<dyn RaftWal>>> = Mutex::default();
         RaftConfig {
             voters,
             election_timeout: Duration::from_secs(1),
@@ -202,7 +202,7 @@ impl RaftConfig {
                 Arc::clone(
                     stores
                         .entry((group, node))
-                        .or_insert_with(|| Arc::new(InMemoryRaftWAL::new())),
+                        .or_insert_with(|| Arc::new(MemoryRaftWal::new())),
                 )
             }),
         }
@@ -214,7 +214,7 @@ pub(crate) struct MultiRaft {
     node: NodeId,
     election_timeout: Duration,
     heartbeat_interval: Duration,
-    storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWAL> + Send + Sync>,
+    storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWal> + Send + Sync>,
     groups: Mutex<BTreeMap<GroupId, Arc<RaftGroup>>>,
 }
 
@@ -492,7 +492,7 @@ impl RaftState {
 pub(crate) struct RaftGroup {
     node: NodeId,
     election_timeout: Duration,
-    storage: Arc<dyn RaftWAL>,
+    storage: Arc<dyn RaftWal>,
     state: Mutex<RaftState>,
 }
 
@@ -1150,13 +1150,13 @@ mod tests {
 
     /// A store that works until it is broken: a volume going read-only.
     #[derive(Default)]
-    struct BreakingWAL {
-        inner: InMemoryRaftWAL,
+    struct BreakingWal {
+        inner: MemoryRaftWal,
         broken: AtomicBool,
     }
 
-    impl BreakingWAL {
-        fn write(&self, write: impl FnOnce(&InMemoryRaftWAL) -> WalAck) -> WalAck {
+    impl BreakingWal {
+        fn write(&self, write: impl FnOnce(&MemoryRaftWal) -> WalAck) -> WalAck {
             if self.broken.load(Ordering::Relaxed) {
                 WalAck::Failed
             } else {
@@ -1165,7 +1165,7 @@ mod tests {
         }
     }
 
-    impl RaftWAL for BreakingWAL {
+    impl RaftWal for BreakingWal {
         fn load(&self) -> PersistedRaft {
             self.inner.load()
         }
@@ -1194,7 +1194,7 @@ mod tests {
         voters: &[NodeId],
         learners: &[NodeId],
         timeout: Duration,
-        wal: Arc<dyn RaftWAL>,
+        wal: Arc<dyn RaftWal>,
     ) -> Arc<RaftGroup> {
         let mut config = RaftConfig::new(Vec::new());
         config.election_timeout = timeout;
@@ -1205,15 +1205,15 @@ mod tests {
             .0
     }
 
-    fn broken_on(voters: &[NodeId]) -> (Arc<RaftGroup>, Arc<BreakingWAL>) {
-        let wal = Arc::new(BreakingWAL::default());
+    fn broken_on(voters: &[NodeId]) -> (Arc<RaftGroup>, Arc<BreakingWal>) {
+        let wal = Arc::new(BreakingWal::default());
         let group = group_on(
             voters[0],
             G,
             voters,
             &[],
             TIMEOUT,
-            Arc::clone(&wal) as Arc<dyn RaftWAL>,
+            Arc::clone(&wal) as Arc<dyn RaftWal>,
         );
         (group, wal)
     }
@@ -1239,7 +1239,7 @@ mod tests {
             let mut groups = BTreeMap::new();
             for &group in ids {
                 for &node in &nodes {
-                    let wal = Arc::new(InMemoryRaftWAL::new());
+                    let wal = Arc::new(MemoryRaftWal::new());
                     groups.insert(
                         (group, node),
                         group_on(node, group, voters, learners, TIMEOUT, wal),
@@ -1457,10 +1457,10 @@ mod tests {
     /// commits resume past it, so a new follower of them needs the prefix.
     #[test]
     fn a_group_created_over_a_snapshot_returns_it() {
-        let wal = Arc::new(InMemoryRaftWAL::new());
+        let wal = Arc::new(MemoryRaftWal::new());
         let mut config = RaftConfig::new(Vec::new());
         let store = Arc::clone(&wal);
-        config.storage = Arc::new(move |_, _| Arc::clone(&store) as Arc<dyn RaftWAL>);
+        config.storage = Arc::new(move |_, _| Arc::clone(&store) as Arc<dyn RaftWal>);
         let engine = MultiRaft::new(N1, &config);
 
         let (_, pristine) = engine.create_group(G, vec![N1], Vec::new(), Instant::ZERO);
@@ -1500,7 +1500,7 @@ mod tests {
             &[N1, N2, N3],
             &[],
             TIMEOUT,
-            Arc::new(InMemoryRaftWAL::new()),
+            Arc::new(MemoryRaftWal::new()),
         );
         let mut state = raft.lock();
         state.role = Role::Leader;
@@ -1527,7 +1527,7 @@ mod tests {
             &[N1, N2],
             &[],
             TIMEOUT,
-            Arc::new(InMemoryRaftWAL::new()),
+            Arc::new(MemoryRaftWal::new()),
         );
         let mut state = raft.lock();
         state.role = Role::Leader;
@@ -1582,7 +1582,7 @@ mod tests {
     #[test]
     fn a_pristine_group_campaigns_before_the_election_timeout() {
         let timeout = Duration::from_secs(20);
-        let raft = group_on(N1, G, &[N1], &[], timeout, Arc::new(InMemoryRaftWAL::new()));
+        let raft = group_on(N1, G, &[N1], &[], timeout, Arc::new(MemoryRaftWal::new()));
         let heartbeat = timeout / 4;
         assert!(
             raft.tick(Instant::ZERO + heartbeat, &entropy(3))
@@ -1600,7 +1600,7 @@ mod tests {
     #[test]
     fn a_group_with_persisted_state_waits_the_full_timeout() {
         let timeout = Duration::from_secs(20);
-        let wal = Arc::new(InMemoryRaftWAL::new());
+        let wal = Arc::new(MemoryRaftWal::new());
         assert!(wal.save_term_and_vote(7, Some(N2)).persisted());
         let raft = group_on(N1, G, &[N1], &[], timeout, wal);
         let early = Instant::ZERO + (timeout - Duration::from_millis(1));

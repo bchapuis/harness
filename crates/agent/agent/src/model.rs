@@ -1,4 +1,4 @@
-//! The model seam (agent spec §3.1): one request, one response.
+//! The model seam (agent §3.1): one request, one response.
 
 use std::sync::Arc;
 
@@ -13,18 +13,18 @@ use crate::record::Usage;
 
 /// A kind's model identifier and per-call output ceiling (§2).
 #[derive(Clone, Debug, PartialEq)]
-pub struct ModelParams {
+pub struct ModelConfig {
     pub model: String,
     /// In a [`ModelRequest`], already clamped to the run's remaining tokens
     /// (§8.1 item 2).
     pub max_tokens: u64,
 }
 
-impl Default for ModelParams {
+impl Default for ModelConfig {
     /// No real model: a kind that states none fails at the provider, and
     /// never calls whichever vendor a default here would name.
     fn default() -> Self {
-        ModelParams {
+        ModelConfig {
             model: "unconfigured".to_string(),
             max_tokens: 4_096,
         }
@@ -43,7 +43,7 @@ pub struct ToolSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelRequest {
     pub system_prompt: String,
-    pub params: ModelParams,
+    pub params: ModelConfig,
     pub tools: Vec<ToolSpec>,
     pub transcript: Arc<Vec<Entry>>,
 }

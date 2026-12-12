@@ -1,4 +1,4 @@
-//! Cancellation (agent spec §8.2; A4), and what a cancelled run leaves behind
+//! Cancellation (agent §8.2; A4), and what a cancelled run leaves behind
 //! for the next one (§3.1, §4.2).
 
 mod support;
@@ -77,7 +77,7 @@ fn a_cancelled_run_answers_its_open_calls_before_the_next_turn() {
             ("call-a", "shell", sleep),
         ];
         let responses = vec![tool_calls(&both), final_message("second turn done")];
-        let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(60));
+        let sandboxes = ScriptedSandboxes::echo().delay(clock.clone(), secs(60));
         let agent_system =
             agent_system(&system, &kinds(), strict(responses, transcript), sandboxes);
         let agent = agent_system
@@ -185,7 +185,7 @@ fn a_cancel_reaches_the_child_and_its_delivery_is_journaled() {
             clock.sleep(secs(4_000)).await;
             agent.cancel(&TurnId::new("t-1")).await.unwrap();
         };
-        let run = agent.prompt_within(turn("t-1", "go"), secs(20_000));
+        let run = agent.prompt_timeout(turn("t-1", "go"), secs(20_000));
         let (outcome, ()) = futures::join!(run, cancel);
         assert_eq!(outcome.unwrap(), Err(RunError::Cancelled));
         clock.sleep(secs(60)).await;
@@ -217,7 +217,7 @@ fn a_cancelled_runs_straggler_leaves_the_next_run_alone() {
     let records = scenario(61, |system| async move {
         let clock = system.clock().clone();
         let model = one_call_per_turn().slow(clock.clone(), secs(10));
-        let sandboxes = ScriptedSandboxes::echo().with_delay(clock.clone(), secs(30));
+        let sandboxes = ScriptedSandboxes::echo().delay(clock.clone(), secs(30));
         let agent_system = agent_system(&system, &kinds(), model, sandboxes);
         let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
@@ -227,11 +227,11 @@ fn a_cancelled_runs_straggler_leaves_the_next_run_alone() {
             clock.sleep(secs(1)).await;
             agent.cancel(&TurnId::new("t-a")).await.unwrap();
             clock.sleep(secs(1)).await;
-            let lapsed = agent.prompt_within(turn("t-b", "go-b"), secs(7)).await;
+            let lapsed = agent.prompt_timeout(turn("t-b", "go-b"), secs(7)).await;
             let timeout = EntityError::Call(CallError::Timeout);
             assert_eq!(lapsed, Err(PromptError::Entity(timeout)));
             clock.sleep(secs(2)).await;
-            let b = agent.prompt_within(turn("t-b", "go-b"), secs(3_600)).await;
+            let b = agent.prompt_timeout(turn("t-b", "go-b"), secs(3_600)).await;
             assert_eq!(b.unwrap().unwrap().text(), "done");
         };
         let (a, ()) = futures::join!(agent.prompt(turn("t-a", "go-a")), driver);

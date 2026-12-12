@@ -1,5 +1,5 @@
 //! The continuous W-checker over the event stream (spec §10), for this crate's
-//! suites and any consumer's swarm.
+//! suites and any consumer's sweep.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use actor::NodeId;
 use actor_simulation::Invariant;
 use actor_simulation::default_invariants;
 use entity::EntityEvent;
-use entity::EntityName;
+use entity::EntityId;
 
 use crate::WorkflowEvent;
 
@@ -19,7 +19,7 @@ use crate::WorkflowEvent;
 ///
 /// A forced step-down abandons its launches (§6) and shows on the stream as
 /// a `Deactivated` with claims open, indistinguishable from a W7 violation.
-/// So the [`strict`](WorkflowCycle::strict) checker, for the single-node tier
+/// So the [`strict`](WorkflowCycle::strict) checker, for the single-node level
 /// where nothing is deposed, rejects that shape, and the
 /// [`under_failover`](WorkflowCycle::under_failover) one leaves it to the
 /// scenario suites.
@@ -30,10 +30,10 @@ use crate::WorkflowEvent;
 /// this grammar.
 pub struct WorkflowCycle {
     strict: bool,
-    open: BTreeMap<(EntityName, NodeId), BTreeSet<String>>,
+    open: BTreeMap<(EntityId, NodeId), BTreeSet<String>>,
     /// Every key ever launched or resolved, so a straggler from an earlier
     /// activation is told apart from an invented one.
-    seen: BTreeSet<(EntityName, String)>,
+    seen: BTreeSet<(EntityId, String)>,
 }
 
 impl WorkflowCycle {
@@ -52,13 +52,13 @@ impl WorkflowCycle {
         }
     }
 
-    fn open(&self, entity: &EntityName, node: NodeId) -> usize {
+    fn open(&self, entity: &EntityId, node: NodeId) -> usize {
         self.open
             .get(&(entity.clone(), node))
             .map_or(0, BTreeSet::len)
     }
 
-    fn close(&mut self, entity: &EntityName, node: NodeId, key: &str) -> bool {
+    fn close(&mut self, entity: &EntityId, node: NodeId, key: &str) -> bool {
         let seen = self.seen.contains(&(entity.clone(), key.to_string()));
         let open = self.open.get_mut(&(entity.clone(), node));
         open.is_some_and(|open| open.remove(key)) || seen
@@ -146,7 +146,7 @@ pub fn checker_coverage() -> &'static [(&'static str, u8)] {
     ]
 }
 
-/// The core checkers plus the workflow's, for a clustered sweep.
+/// The actor checkers plus the workflow's, for a clustered sweep.
 pub fn workflow_invariants_under_failover() -> Vec<Box<dyn Invariant>> {
     let mut v = default_invariants();
     v.push(Box::new(WorkflowCycle::under_failover()));
@@ -160,8 +160,8 @@ mod tests {
     const N1: NodeId = NodeId::new(1);
     const N2: NodeId = NodeId::new(2);
 
-    fn name() -> EntityName {
-        EntityName::new("test.Workflow", "g")
+    fn name() -> EntityId {
+        EntityId::new("test.Workflow", "g")
     }
 
     fn wf(node: NodeId, kind: &str, key: &str) -> Event {

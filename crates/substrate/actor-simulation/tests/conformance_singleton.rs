@@ -1,7 +1,7 @@
-//! Conformance: cluster singleton (utilities spec §5, invariant U2).
+//! Conformance: cluster singleton (utilities §5, invariant U2).
 //!
 //! The per-node half of U2 (activations on one node never overlap) is checked
-//! continuously by the `singleton-at-most-one-per-node` checker on every swarm
+//! continuously by the `singleton-at-most-one-per-node` checker on every sweep
 //! run; these scenario tests pin the rest of utilities §5 and §3.2: exactly-one on a converged
 //! cluster, handoff on drain, re-activation after an anchor crash or an
 //! instance death, dual activation across a partition being *resolved* on heal,
@@ -35,7 +35,7 @@ const B: NodeId = NodeId::new(2);
 const C: NodeId = NodeId::new(3);
 
 /// Host the singleton on `node`: same name, factory, and stop message on every
-/// hosting node, per utilities spec §5 item 1.
+/// hosting node, per utilities §5 item 1.
 fn host(node: &SimNode) -> actor_cluster::SingletonProxy<Greeter<SimNode>> {
     node.singleton(NAME, || Greeter::new("Hello"), Stop)
 }
@@ -76,8 +76,8 @@ fn a_converged_cluster_activates_exactly_one_instance() {
     let sim = Simulation::new(51);
     let recorder = Recorder::new();
     let net = SimNetwork::new(&sim)
-        .with_gossip(swim_config(), DowningPolicy::Conservative)
-        .with_events(Arc::new(recorder.clone()));
+        .gossip(swim_config(), DowningPolicy::Conservative)
+        .events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -124,11 +124,11 @@ fn an_anchor_crash_re_activates_on_a_new_anchor() {
     let sim = Simulation::new(53);
     let recorder = Recorder::new();
     let net = SimNetwork::new(&sim)
-        .with_gossip(
+        .gossip(
             swim_config(),
             DowningPolicy::Timeout(Duration::from_millis(300)),
         )
-        .with_events(Arc::new(recorder.clone()));
+        .events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -171,8 +171,8 @@ fn draining_the_anchor_hands_off_gracefully() {
         registry.register(node);
     }
     let net = SimNetwork::new(&sim)
-        .with_registry(swim_config(), registry.client(), Duration::from_millis(200))
-        .with_events(Arc::new(recorder.clone()));
+        .registry(swim_config(), registry.client(), Duration::from_millis(200))
+        .events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -203,8 +203,8 @@ fn a_partition_may_dual_activate_but_heals_to_exactly_one() {
     let sim = Simulation::new(61);
     let recorder = Recorder::new();
     let net = SimNetwork::new(&sim)
-        .with_gossip(swim_config(), DowningPolicy::Conservative)
-        .with_events(Arc::new(recorder.clone()));
+        .gossip(swim_config(), DowningPolicy::Conservative)
+        .events(Arc::new(recorder.clone()));
     let a = net.join(A);
     let b = net.join(B);
     let c = net.join(C);
@@ -252,7 +252,7 @@ fn an_instance_death_re_activates_while_the_anchor_is_unchanged() {
     // observes the termination and re-activates on the next tick.
     let sim = Simulation::new(67);
     let recorder = Recorder::new();
-    let net = SimNetwork::new(&sim).with_events(Arc::new(recorder.clone()));
+    let net = SimNetwork::new(&sim).events(Arc::new(recorder.clone()));
     let node = net.join(A);
     let proxy = host(&node);
     sim.run_for(Duration::from_secs(3)); // static mode ticks at the default cadence

@@ -1,4 +1,4 @@
-//! The E-catalogue, E1–E21 (entity spec §10), held to the spec and to the files
+//! The E-catalogue, E1–E21 (entity §10), held to the spec and to the files
 //! it names by `conformance_catalogue.rs`. `SimTest` names files under this
 //! crate's `tests/`; `CompileFail` names a path relative to `crates/`.
 
@@ -15,7 +15,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §6, storage §5",
         property: "Single writer per entity: only the shard leader appends, term-fenced; a commit advances the head by exactly the batch appended, and the host folds only such a contiguous commit",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entities.rs, partition_safety.rs",
+            "entity_cluster.rs, entity.rs, partition_safety.rs",
         )],
     },
     CatalogueEntry {
@@ -23,7 +23,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §4",
         property: "Deterministic fold: apply produces identical state on live commit and on replay from any snapshot/journal prefix",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entities.rs, entity_swarm.rs",
+            "entity_cluster.rs, entity.rs, entity_sweep.rs",
         )],
     },
     CatalogueEntry {
@@ -31,48 +31,46 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §1, storage §8",
         property: "EntityJournal is the source of truth: head and state derive only from journal/snapshot returns, never from a prior activation's memory",
         verify: &[Verify::SimTest(
-            "entities.rs, entity_swarm.rs, sql_swarm.rs, subscription_swarm.rs",
+            "entity.rs, entity_sweep.rs, sql_sweep.rs, subscription_sweep.rs",
         )],
     },
     CatalogueEntry {
         invariant: 4,
         spec: "storage §8",
         property: "Snapshot never shortens the log: a head is the best snapshot's seq plus the contiguous run above it, so a snapshot cannot outrun it; the host refuses one the head does not cover and replays from the journal",
-        verify: &[Verify::SimTest("entities.rs")],
+        verify: &[Verify::SimTest("entity.rs")],
     },
     CatalogueEntry {
         invariant: 5,
         spec: "entity §6",
         property: "Reply iff durable: a reply is released, and its events folded, only after the entry commits; a NotLeader/Unavailable outcome yields an error, no fold, no success reply",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entities.rs, entity_swarm.rs, sql_swarm.rs, subscription_swarm.rs",
+            "entity_cluster.rs, entity.rs, entity_sweep.rs, sql_sweep.rs, subscription_sweep.rs",
         )],
     },
     CatalogueEntry {
         invariant: 6,
         spec: "entity §5.1",
-        property: "Exactly-once activation per node: the serial gateway activates a name at most once; concurrent requests find the same host (a count of Activated events in entities.rs, the ActivationSingletonPerNode checker in the swarm suites)",
-        verify: &[Verify::SimTest(
-            "entities.rs, entity_swarm.rs, sql_swarm.rs",
-        )],
+        property: "Exactly-once activation per node: the serial activator activates a name at most once; concurrent requests find the same host (a count of Activated events in entity.rs, the ActivationSingletonPerNode checker in the sweep suites)",
+        verify: &[Verify::SimTest("entity.rs, entity_sweep.rs, sql_sweep.rs")],
     },
     CatalogueEntry {
         invariant: 7,
         spec: "storage §4, §5.1, §6, §7",
-        property: "Bounded consensus groups: O(shards) + O(entity types) Raft groups, kept bounded by split/merge, with no consensus on the data path",
-        verify: &[Verify::SimTest("clustered_entities.rs, shard_split.rs")],
+        property: "Bounded consensus groups: O(shards) + O(entity types) consensus groups, kept bounded by split/merge, with no consensus on the data path",
+        verify: &[Verify::SimTest("entity_cluster.rs, shard_split.rs")],
     },
     CatalogueEntry {
         invariant: 8,
         spec: "entity §5.1, storage §4, entity §8",
         property: "Activation without consensus: activating or hibernating touches no consensus group, paying at most one quorum head-recovery round-trip on the Quorum tier",
-        verify: &[Verify::SimTest("clustered_entities.rs")],
+        verify: &[Verify::SimTest("entity_cluster.rs")],
     },
     CatalogueEntry {
         invariant: 9,
         spec: "storage §6",
         property: "Control plane off the data path: the shard map changes only on cluster events; no entity write or activation contacts it",
-        verify: &[Verify::SimTest("clustered_entities.rs")],
+        verify: &[Verify::SimTest("entity_cluster.rs")],
     },
     CatalogueEntry {
         invariant: 10,
@@ -84,16 +82,14 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         invariant: 11,
         spec: "storage §10",
         property: "CP under partition: a shard that cannot reach a quorum pauses its entities' writes (Unavailable) and never forks; other shards serve",
-        verify: &[Verify::SimTest(
-            "clustered_entities.rs, partition_safety.rs",
-        )],
+        verify: &[Verify::SimTest("entity_cluster.rs, partition_safety.rs")],
     },
     CatalogueEntry {
         invariant: 12,
         spec: "storage §8, entity §8",
         property: "Hibernation round-trip: an entity evicted when idle re-activates with identical state via snapshot + replay; no acknowledged write is lost",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entities.rs, entity_swarm.rs, facets.rs, sql.rs, ws_local.rs",
+            "entity_cluster.rs, entity.rs, entity_sweep.rs, facets.rs, sql.rs, workspace_local.rs",
         )],
     },
     CatalogueEntry {
@@ -101,7 +97,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §5.2",
         property: "Location transparency: a call to a local versus remote entity produces observably identical replies and ordering",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, entity_swarm.rs, blobs.rs, blob_swarm.rs, sql_swarm.rs, subscription_swarm.rs, ws_clustered.rs, ws_swarm.rs",
+            "entity_cluster.rs, entity_sweep.rs, blob.rs, blob_sweep.rs, sql_sweep.rs, subscription_sweep.rs, workspace_cluster.rs, workspace_sweep.rs",
         )],
     },
     CatalogueEntry {
@@ -109,7 +105,7 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "storage §5, §5.2",
         property: "Lossless failover: a new shard leader recovers each entity's committed head by fence-reading a read quorum, taking the highest-term record per slot, and writing the merged tail back to a quorum under its own term before serving; by quorum intersection no acknowledged write is lost across a leadership change",
         verify: &[Verify::SimTest(
-            "clustered_entities.rs, cold_restart.rs, entity_swarm.rs, partition_safety.rs, ws_clustered.rs, ws_swarm.rs",
+            "entity_cluster.rs, cold_restart.rs, entity_sweep.rs, partition_safety.rs, workspace_cluster.rs, workspace_sweep.rs",
         )],
     },
     CatalogueEntry {
@@ -123,39 +119,41 @@ const E_CATALOGUE: &[CatalogueEntry] = &[
         spec: "entity §7.2",
         property: "Subscriptions are observational and lossless-by-seq: delivery never gates a commit, forks state, or advances a head, and a sink reconstructs the committed sequence by seq reconciliation",
         verify: &[Verify::SimTest(
-            "subscription_faults.rs, subscription_swarm.rs, entity_swarm.rs",
+            "subscription_faults.rs, subscription_sweep.rs, entity_sweep.rs",
         )],
     },
     CatalogueEntry {
         invariant: 17,
         spec: "storage §9",
         property: "Blob address integrity: get returns bytes whose BLAKE3 hash equals the id, or an error, verified after any network transfer; a corrupt copy falls through to a verifying replica",
-        verify: &[Verify::SimTest("blobs.rs, blob_swarm.rs, sql_swarm.rs")],
+        verify: &[Verify::SimTest("blob.rs, blob_sweep.rs, sql_sweep.rs")],
     },
     CatalogueEntry {
         invariant: 18,
         spec: "storage §9",
         property: "Blob durability, idempotence, and entity-scoped reclamation: a put acks only on a write quorum including the leader; equal content stores once; gc/destroy is monotonic, idempotent, and never resurrects a referenced blob",
-        verify: &[Verify::SimTest("blobs.rs, blob_swarm.rs")],
+        verify: &[Verify::SimTest("blob.rs, blob_sweep.rs")],
     },
     CatalogueEntry {
         invariant: 19,
         spec: "facets §4",
         property: "Facet atomicity and interpretation safety: a command's records across all facets commit as one atomic batch; replay dispatches by tag and aborts on an unrecognized one; the composite snapshot restores every facet to one seq",
-        verify: &[Verify::SimTest("facets.rs, sql_swarm.rs, ws_local.rs")],
+        verify: &[Verify::SimTest(
+            "facets.rs, sql_sweep.rs, workspace_local.rs",
+        )],
     },
     CatalogueEntry {
         invariant: 20,
         spec: "facets §4, §5.3",
         property: "Physical facets expose only durable state: the materialization is a rebuildable cache, unobservable before the commit and discarded on any non-committed outcome; rehydration reproduces it exactly",
-        verify: &[Verify::SimTest("sql.rs, ws_local.rs")],
+        verify: &[Verify::SimTest("sql.rs, workspace_local.rs")],
     },
     CatalogueEntry {
         invariant: 21,
         spec: "facets §5.4",
         property: "An alarm fires at most once per arm: the fired deadline's Clear joins the same atomic batch as on_alarm's records and the epoch guard voids a superseded timer, so one armed deadline commits at most one callerless effect; the bound is on effects that commit, not on handler invocations",
         verify: &[Verify::SimTest(
-            "alarm.rs, alarm_cluster.rs, alarm_swarm.rs",
+            "alarm.rs, alarm_cluster.rs, alarm_sweep.rs",
         )],
     },
 ];

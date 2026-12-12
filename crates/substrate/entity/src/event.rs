@@ -3,7 +3,7 @@
 
 use actor::NodeId;
 
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::journal::Term;
 
@@ -13,11 +13,11 @@ use crate::journal::Term;
 pub enum EntityEvent {
     Activated {
         node: NodeId,
-        name: EntityName,
+        name: EntityId,
     },
     Rehydrated {
         node: NodeId,
-        name: EntityName,
+        name: EntityId,
         from_snapshot: bool,
         replayed: u64,
     },
@@ -25,18 +25,18 @@ pub enum EntityEvent {
     /// child once while `seq` keeps increasing (**E15**).
     Committed {
         node: NodeId,
-        name: EntityName,
+        name: EntityId,
         shard: u32,
         seq: Seq,
     },
     Snapshotted {
         node: NodeId,
-        name: EntityName,
+        name: EntityId,
         at: Seq,
     },
     Deactivated {
         node: NodeId,
-        name: EntityName,
+        name: EntityId,
     },
     /// From the new leader, once per term it observes.
     LeaderChanged {

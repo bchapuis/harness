@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 actor.workspace = true
 async-channel.workspace = true
-compat.workspace = true
+compatibility.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true

@@ -7,8 +7,8 @@ use actor::BoxFuture;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::BlobId;
-use crate::entity::EntityName;
+use crate::blob::BlobId;
+use crate::entity::EntityId;
 
 /// A record's position in one entity's log. The first commits at `1`;
 /// [`Seq::ZERO`] is the empty head.
@@ -37,7 +37,7 @@ impl std::fmt::Display for Seq {
 
 /// The shard term every append carries, the single-writer fence (storage §5).
 /// A store refuses writes below the highest term it has acknowledged.
-/// `Term::ZERO` is the local tier's, which never elects.
+/// `Term::ZERO` is the local level's, which never elects.
 #[derive(
     Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize,
 )]
@@ -101,7 +101,7 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     /// Append `events` after `after` as one atomic entry.
     fn append(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         events: Vec<Vec<u8>>,
     ) -> impl Future<Output = AppendOutcome> + Send;
@@ -109,16 +109,16 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     /// Up to `limit` records after `from`, read locally.
     fn load(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
     ) -> impl Future<Output = Result<RecordPage, EntityJournalError>> + Send;
 
-    /// The committed head, and the rehydration barrier: the quorum tier recovers
+    /// The committed head, and the rehydration barrier: the quorum level recovers
     /// it from a quorum by read-repair (storage §5), so later `load`s are local.
     fn head(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
     ) -> impl Future<Output = Result<Seq, EntityJournalError>> + Send;
 
     /// The term this node writes under now, if it leads the shard. An unchanged
@@ -127,7 +127,7 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
 
     fn save_snapshot(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         state: Vec<u8>,
     ) -> impl Future<Output = AppendOutcome> + Send;
@@ -135,103 +135,103 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     /// The latest snapshot in the local store; `head` has already recovered it.
     fn load_snapshot(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
     ) -> impl Future<Output = Result<Option<(Seq, Vec<u8>)>, EntityJournalError>> + Send;
 
     /// Store a blob on a write quorum of the entity's replicas (storage §9).
     fn put_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
         bytes: Vec<u8>,
     ) -> impl Future<Output = Result<(), EntityJournalError>> + Send;
 
     fn get_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> impl Future<Output = Result<Option<Vec<u8>>, EntityJournalError>> + Send;
 
     /// Whether any reachable replica holds the blob; not a durability claim.
     fn has_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> impl Future<Output = Result<bool, EntityJournalError>> + Send;
 
     /// Keep only `retain` of the entity's blobs. Best-effort.
     fn retain_blobs(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         retain: Vec<BlobId>,
     ) -> impl Future<Output = ()> + Send;
 
     /// Drop all of the entity's blobs. Best-effort.
-    fn delete_blobs(&self, entity: &EntityName) -> impl Future<Output = ()> + Send;
+    fn delete_blobs(&self, entity: &EntityId) -> impl Future<Output = ()> + Send;
 }
 
 pub type LoadSnapshotFuture =
     BoxFuture<'static, Result<Option<(Seq, Vec<u8>)>, EntityJournalError>>;
 
-/// The object-safe [`EntityJournal`], so the tier is chosen at construction
+/// The object-safe [`EntityJournal`], so the level is chosen at construction
 /// without a type parameter reaching `EntityCtx`. Each future owns clones of the
 /// journal and the name.
 pub trait DynEntityJournal: Send + Sync + 'static {
     fn append(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         events: Vec<Vec<u8>>,
     ) -> BoxFuture<'static, AppendOutcome>;
 
     fn load(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
     ) -> BoxFuture<'static, Result<RecordPage, EntityJournalError>>;
 
-    fn head(&self, entity: &EntityName) -> BoxFuture<'static, Result<Seq, EntityJournalError>>;
+    fn head(&self, entity: &EntityId) -> BoxFuture<'static, Result<Seq, EntityJournalError>>;
 
     fn term(&self) -> Option<Term>;
 
     fn save_snapshot(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         state: Vec<u8>,
     ) -> BoxFuture<'static, AppendOutcome>;
 
-    fn load_snapshot(&self, entity: &EntityName) -> LoadSnapshotFuture;
+    fn load_snapshot(&self, entity: &EntityId) -> LoadSnapshotFuture;
 
     fn put_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<(), EntityJournalError>>;
 
     fn get_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, EntityJournalError>>;
 
     fn has_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> BoxFuture<'static, Result<bool, EntityJournalError>>;
 
-    fn retain_blobs(&self, entity: &EntityName, retain: Vec<BlobId>) -> BoxFuture<'static, ()>;
+    fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) -> BoxFuture<'static, ()>;
 
-    fn delete_blobs(&self, entity: &EntityName) -> BoxFuture<'static, ()>;
+    fn delete_blobs(&self, entity: &EntityId) -> BoxFuture<'static, ()>;
 }
 
 impl<J: EntityJournal> DynEntityJournal for J {
     fn append(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         events: Vec<Vec<u8>>,
     ) -> BoxFuture<'static, AppendOutcome> {
@@ -241,7 +241,7 @@ impl<J: EntityJournal> DynEntityJournal for J {
 
     fn load(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
     ) -> BoxFuture<'static, Result<RecordPage, EntityJournalError>> {
@@ -249,7 +249,7 @@ impl<J: EntityJournal> DynEntityJournal for J {
         Box::pin(async move { journal.load(&entity, from, limit).await })
     }
 
-    fn head(&self, entity: &EntityName) -> BoxFuture<'static, Result<Seq, EntityJournalError>> {
+    fn head(&self, entity: &EntityId) -> BoxFuture<'static, Result<Seq, EntityJournalError>> {
         let (journal, entity) = (self.clone(), entity.clone());
         Box::pin(async move { journal.head(&entity).await })
     }
@@ -260,7 +260,7 @@ impl<J: EntityJournal> DynEntityJournal for J {
 
     fn save_snapshot(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         state: Vec<u8>,
     ) -> BoxFuture<'static, AppendOutcome> {
@@ -268,14 +268,14 @@ impl<J: EntityJournal> DynEntityJournal for J {
         Box::pin(async move { journal.save_snapshot(&entity, at, state).await })
     }
 
-    fn load_snapshot(&self, entity: &EntityName) -> LoadSnapshotFuture {
+    fn load_snapshot(&self, entity: &EntityId) -> LoadSnapshotFuture {
         let (journal, entity) = (self.clone(), entity.clone());
         Box::pin(async move { journal.load_snapshot(&entity).await })
     }
 
     fn put_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<(), EntityJournalError>> {
@@ -285,7 +285,7 @@ impl<J: EntityJournal> DynEntityJournal for J {
 
     fn get_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, EntityJournalError>> {
         let (journal, entity) = (self.clone(), entity.clone());
@@ -294,19 +294,19 @@ impl<J: EntityJournal> DynEntityJournal for J {
 
     fn has_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> BoxFuture<'static, Result<bool, EntityJournalError>> {
         let (journal, entity) = (self.clone(), entity.clone());
         Box::pin(async move { journal.has_blob(&entity, id).await })
     }
 
-    fn retain_blobs(&self, entity: &EntityName, retain: Vec<BlobId>) -> BoxFuture<'static, ()> {
+    fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) -> BoxFuture<'static, ()> {
         let (journal, entity) = (self.clone(), entity.clone());
         Box::pin(async move { journal.retain_blobs(&entity, retain).await })
     }
 
-    fn delete_blobs(&self, entity: &EntityName) -> BoxFuture<'static, ()> {
+    fn delete_blobs(&self, entity: &EntityId) -> BoxFuture<'static, ()> {
         let (journal, entity) = (self.clone(), entity.clone());
         Box::pin(async move { journal.delete_blobs(&entity).await })
     }

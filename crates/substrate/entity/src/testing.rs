@@ -1,5 +1,5 @@
 //! Test support behind the `testing` feature: the entity invariants every
-//! swarm checks, and store doubles for states a real store cannot reach alone.
+//! sweep checks, and store doubles for states a real store cannot reach alone.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -14,10 +14,10 @@ use crate::Entities;
 use crate::Entity;
 use crate::EntityError;
 use crate::EntityEvent;
-use crate::EntityName;
+use crate::EntityId;
 use crate::EntitySystem;
 use crate::Seq;
-use crate::blobs::BlobId;
+use crate::blob::BlobId;
 use crate::cluster::EntityNode;
 use crate::cluster::ShardId;
 use crate::journal::RecordPage;
@@ -30,7 +30,7 @@ use crate::store::MemoryEntityStore;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
 use crate::store::StoreAck;
-use crate::store::StoreFailed;
+use crate::store::StoreError;
 use crate::store::WriteKind;
 
 /// An entity's committed seq strictly increases (**E3**, **E5**); a repeat means
@@ -38,7 +38,7 @@ use crate::store::WriteKind;
 pub struct CommitMonotonic {
     label: &'static str,
     noun: &'static str,
-    last: BTreeMap<EntityName, Seq>,
+    last: BTreeMap<EntityId, Seq>,
 }
 
 impl CommitMonotonic {
@@ -76,7 +76,7 @@ impl Invariant for CommitMonotonic {
 pub struct ActivationSingletonPerNode {
     label: &'static str,
     noun: &'static str,
-    live: BTreeSet<(NodeId, EntityName)>,
+    live: BTreeSet<(NodeId, EntityId)>,
 }
 
 impl ActivationSingletonPerNode {
@@ -128,7 +128,7 @@ impl Invariant for ActivationSingletonPerNode {
 /// promises (simulation-testing, what a run varies). A node's default store
 /// dies with its process, which no deployment's does: a restart then wipes a
 /// replica that keeps its identity and its votes, and two such restarts lose a
-/// majority's copy of a commit, past what the quorum tier promises (storage
+/// majority's copy of a commit, past what the quorum level promises (storage
 /// §3.1). Per type, since a shard index names a different group under each
 /// type and its fence cannot be shared (storage §4). Clones share the stores.
 #[derive(Clone, Default)]
@@ -154,7 +154,7 @@ impl DurableStores {
     }
 
     /// Drop every store, for a workload that runs again on a fresh cluster. A
-    /// swarm clears in `drive`, before its future starts: the runner takes
+    /// sweep clears in `drive`, before its future starts: the runner takes
     /// `rehost` after `drive`, and every run starts on empty disks.
     pub fn clear(&self) {
         self.stores.lock().expect("store map poisoned").clear();
@@ -162,8 +162,7 @@ impl DurableStores {
 }
 
 /// `node`, with the types it hosts afterwards left out of the alarm index it
-/// hosts all the same (facets §5.4): no deadline is registered and no driver
-/// sweeps. No deployment can be built this way; it is the control arm of a test
+/// hosts all the same (facets §5.4): no deadline is registered and no driver\n/// scans. No deployment can be built this way; it is the control arm of a test
 /// that asks what the wiring costs.
 pub fn unwired_alarms<S: EntitySystem>(node: EntityNode<S>) -> EntityNode<S> {
     node.unwired_alarms()
@@ -174,7 +173,7 @@ pub fn unwired_alarms<S: EntitySystem>(node: EntityNode<S>) -> EntityNode<S> {
 pub async fn indexed_alarms<G: Entity>(
     entities: &Entities<G>,
     key: &str,
-) -> Result<Vec<(EntityName, u64)>, EntityError> {
+) -> Result<Vec<(EntityId, u64)>, EntityError> {
     entities.indexed_alarms(key).await
 }
 
@@ -205,35 +204,35 @@ impl EntityStore for StaticEntityStore {
     fn put_blob(
         &self,
         _shard: ShardId,
-        _entity: &EntityName,
+        _entity: &EntityId,
         _id: BlobId,
         _bytes: Vec<u8>,
     ) -> BlobAck {
         BlobAck::Stored
     }
 
-    fn get_blob(&self, _shard: ShardId, _entity: &EntityName, _id: BlobId) -> Option<Vec<u8>> {
+    fn get_blob(&self, _shard: ShardId, _entity: &EntityId, _id: BlobId) -> Option<Vec<u8>> {
         None
     }
 
-    fn has_blob(&self, _shard: ShardId, _entity: &EntityName, _id: BlobId) -> bool {
+    fn has_blob(&self, _shard: ShardId, _entity: &EntityId, _id: BlobId) -> bool {
         false
     }
 
-    fn delete_blob(&self, _shard: ShardId, _entity: &EntityName, _id: BlobId) {}
+    fn delete_blob(&self, _shard: ShardId, _entity: &EntityId, _id: BlobId) {}
 
-    fn delete_blobs(&self, _shard: ShardId, _entity: &EntityName) {}
+    fn delete_blobs(&self, _shard: ShardId, _entity: &EntityId) {}
 
-    fn retain_blobs(&self, _shard: ShardId, _entity: &EntityName, _retain: &BTreeSet<BlobId>) {}
+    fn retain_blobs(&self, _shard: ShardId, _entity: &EntityId, _retain: &BTreeSet<BlobId>) {}
 
-    fn blob_ids(&self, _shard: ShardId, _entity: &EntityName) -> Vec<BlobId> {
+    fn blob_ids(&self, _shard: ShardId, _entity: &EntityId) -> Vec<BlobId> {
         Vec::new()
     }
 
-    fn store_record(
+    fn append_records(
         &self,
         _shard: ShardId,
-        _entity: &EntityName,
+        _entity: &EntityId,
         _after: Seq,
         _term: Term,
         _records: Vec<Vec<u8>>,
@@ -242,29 +241,29 @@ impl EntityStore for StaticEntityStore {
         self.refusal.clone()
     }
 
-    fn read(&self, _shard: ShardId, _entity: &EntityName) -> Result<ReadReply, StoreFailed> {
+    fn read(&self, _shard: ShardId, _entity: &EntityId) -> Result<ReadReply, StoreError> {
         Ok(ReadReply::default())
     }
 
     fn read_from(
         &self,
         _shard: ShardId,
-        _entity: &EntityName,
+        _entity: &EntityId,
         _from: Seq,
         _limit: usize,
-    ) -> Result<RecordPage, StoreFailed> {
+    ) -> Result<RecordPage, StoreError> {
         Ok(RecordPage::default())
     }
 
-    fn prepare(&self, _shard: ShardId, _entity: &EntityName, _term: Term) -> ReadOutcome {
+    fn prepare(&self, _shard: ShardId, _entity: &EntityId, _term: Term) -> ReadOutcome {
         // Prepared, so the refusal lands at the commit, not the activation.
         ReadOutcome::Prepared(ReadReply::default())
     }
 
-    fn store_snapshot(
+    fn save_snapshot(
         &self,
         _shard: ShardId,
-        _entity: &EntityName,
+        _entity: &EntityId,
         _at: Seq,
         _term: Term,
         _state: Vec<u8>,
@@ -273,9 +272,9 @@ impl EntityStore for StaticEntityStore {
         self.refusal.clone()
     }
 
-    fn truncate(&self, _shard: ShardId, _entity: &EntityName, _after: Seq, _term: Term) {}
+    fn truncate(&self, _shard: ShardId, _entity: &EntityId, _after: Seq, _term: Term) {}
 
-    fn entities(&self, _shard: ShardId) -> Vec<EntityName> {
+    fn entities(&self, _shard: ShardId) -> Vec<EntityId> {
         Vec::new()
     }
 
@@ -317,99 +316,99 @@ impl SnapshotAheadOfHeadStore {
 }
 
 impl EntityStore for SnapshotAheadOfHeadStore {
-    fn put_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId, bytes: Vec<u8>) -> BlobAck {
+    fn put_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId, bytes: Vec<u8>) -> BlobAck {
         self.inner.put_blob(shard, entity, id, bytes)
     }
 
-    fn get_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> Option<Vec<u8>> {
+    fn get_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> Option<Vec<u8>> {
         self.inner.get_blob(shard, entity, id)
     }
 
-    fn has_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) -> bool {
+    fn has_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> bool {
         self.inner.has_blob(shard, entity, id)
     }
 
-    fn delete_blob(&self, shard: ShardId, entity: &EntityName, id: BlobId) {
+    fn delete_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) {
         self.inner.delete_blob(shard, entity, id)
     }
 
-    fn delete_blobs(&self, shard: ShardId, entity: &EntityName) {
+    fn delete_blobs(&self, shard: ShardId, entity: &EntityId) {
         self.inner.delete_blobs(shard, entity)
     }
 
-    fn retain_blobs(&self, shard: ShardId, entity: &EntityName, retain: &BTreeSet<BlobId>) {
+    fn retain_blobs(&self, shard: ShardId, entity: &EntityId, retain: &BTreeSet<BlobId>) {
         self.inner.retain_blobs(shard, entity, retain)
     }
 
-    fn blob_ids(&self, shard: ShardId, entity: &EntityName) -> Vec<BlobId> {
+    fn blob_ids(&self, shard: ShardId, entity: &EntityId) -> Vec<BlobId> {
         self.inner.blob_ids(shard, entity)
     }
 
-    fn store_record(
+    fn append_records(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         term: Term,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
         self.inner
-            .store_record(shard, entity, after, term, records, kind)
+            .append_records(shard, entity, after, term, records, kind)
     }
 
     /// Honest: `read` feeds the head, which must not move with the snapshot.
-    fn read(&self, shard: ShardId, entity: &EntityName) -> Result<ReadReply, StoreFailed> {
+    fn read(&self, shard: ShardId, entity: &EntityId) -> Result<ReadReply, StoreError> {
         self.inner.read(shard, entity)
     }
 
-    fn head(&self, shard: ShardId, entity: &EntityName) -> Result<Seq, StoreFailed> {
+    fn head(&self, shard: ShardId, entity: &EntityId) -> Result<Seq, StoreError> {
         self.inner.head(shard, entity)
     }
 
     /// The one method that lies.
-    fn snapshot(
+    fn load_snapshot(
         &self,
         shard: ShardId,
-        entity: &EntityName,
-    ) -> Result<Option<(Seq, Vec<u8>)>, StoreFailed> {
+        entity: &EntityId,
+    ) -> Result<Option<(Seq, Vec<u8>)>, StoreError> {
         let ahead = self.ahead;
-        let snapshot = self.inner.snapshot(shard, entity)?;
+        let snapshot = self.inner.load_snapshot(shard, entity)?;
         Ok(snapshot.map(|(seq, bytes)| (Seq::new(seq.value() + ahead), bytes)))
     }
 
     fn read_from(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
-    ) -> Result<RecordPage, StoreFailed> {
+    ) -> Result<RecordPage, StoreError> {
         self.inner.read_from(shard, entity, from, limit)
     }
 
-    fn prepare(&self, shard: ShardId, entity: &EntityName, term: Term) -> ReadOutcome {
+    fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome {
         self.inner.prepare(shard, entity, term)
     }
 
-    fn store_snapshot(
+    fn save_snapshot(
         &self,
         shard: ShardId,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         term: Term,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> StoreAck {
         self.inner
-            .store_snapshot(shard, entity, at, term, state, kind)
+            .save_snapshot(shard, entity, at, term, state, kind)
     }
 
-    fn truncate(&self, shard: ShardId, entity: &EntityName, after: Seq, term: Term) {
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term) {
         self.inner.truncate(shard, entity, after, term)
     }
 
-    fn entities(&self, shard: ShardId) -> Vec<EntityName> {
+    fn entities(&self, shard: ShardId) -> Vec<EntityId> {
         self.inner.entities(shard)
     }
 

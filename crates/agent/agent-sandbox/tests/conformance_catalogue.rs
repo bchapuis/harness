@@ -1,4 +1,4 @@
-//! The S-catalogue (sandbox spec §7), held equal to the spec's table. A file
+//! The S-catalogue (sandbox §7), held equal to the spec's table. A file
 //! it names is under this crate's `tests/`, or relative to `crates/` when the
 //! name has a slash.
 
@@ -20,8 +20,8 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
                  host side of the native tier's mount and restore",
             ),
             Verify::SimTest(
-                "workspace.rs, quickjs.rs, native.rs, firecracker.rs, \
-                 agent/agent-sandbox/src/firecracker/tests.rs",
+                "workspace.rs, quickjs.rs, container.rs, microvm.rs, \
+                 agent/agent-sandbox/src/microvm/tests.rs",
             ),
         ],
     },
@@ -59,7 +59,7 @@ const S_CATALOGUE: &[CatalogueEntry] = &[
         spec: "sandbox §4.2; agent §3.3",
         property: "Per-tier release: release tears down every provisioned tier's environment and is idempotent; deactivation releases all held tiers (the per-tier face of agent A7)",
         verify: &[Verify::SimTest(
-            "workspace.rs, agent/agent-sandbox/src/compute/tests.rs, native.rs, firecracker.rs",
+            "workspace.rs, agent/agent-sandbox/src/compute/tests.rs, container.rs, microvm.rs",
         )],
     },
 ];

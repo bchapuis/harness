@@ -64,7 +64,7 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 
 - The **substrate** (`crates/substrate/`): a framed write-ahead log, durable
   entities and workflows, and a **distributed actor framework** under them
-  (`crates/substrate/actor-*`) with a runtime-agnostic core, SWIM failure
+  (`crates/substrate/actor-*`) with a runtime-agnostic actor layer, SWIM failure
   detection, rendezvous placement, and a mutual-TLS-capable TCP transport. Seeded deterministic simulation tests all of
   it, FoundationDB-style: one seed reproduces an entire multi-node run,
   partitions and all.
@@ -75,12 +75,12 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 - The **agent node** (`crates/agent/agent-node`): the binary the demo runs,
   one node of the cluster. A file-backed, replicated journal fenced by a per-shard term written
   beside it (`fences/<shard>`), tokio/rustls HTTP to the Messages API, and
-  per-agent workspaces behind an explicit `--sandbox` choice: a `docker`
-  container, a `firecracker` microVM (Linux/KVM), or `durable`, the typed file
+  per-agent workspaces behind an explicit `--mechanism` choice: `container`, an OCI
+  container, `microvm`, a Firecracker microVM (Linux/KVM), or `none`, the typed file
   tools over the same durable workspace, with no shell at all. There is no
-  unconfined mode.
-- A **gateway-as-cluster-client edge** (`crates/agent/agent-gateway`): an `axum`
-  HTTP/SSE tier that is the single public boundary. It joins the actor transport
+  unconfined mechanism.
+- A **gateway as a cluster client** (`crates/agent/agent-gateway`): an `axum`
+  HTTP/SSE gateway that is the single public boundary. It joins the actor transport
   as a non-voting, non-hosting member (the Orleans cluster-client pattern),
   terminates tenant auth (a bearer token → a principal), and addresses the
   agent's entity **directly**: no control protocol, no per-node listener, no
@@ -108,26 +108,26 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 ```
 
 Same cluster, different thing on top of it: three nodes, a machine named
-`dev-box`, and a gateway that is its SSH front door. `ssh alice@127.0.0.1 -p 2222`
+`dev-box`, and a gateway that is its SSH gateway. `ssh alice@127.0.0.1 -p 2222`
 lands you in a Firecracker microVM, in a home directory that an entity keeps:
 your files outlive disconnection, idle hibernation, and the node the machine
 was running on. The rest of the machine is its base image, fresh at every
-boot. The front door authenticates your key against the machine's
+boot. The gateway authenticates your key against the machine's
 *journaled* key set and presents the machine's own journaled host key, so your
 `known_hosts` pin survives every move the machine makes.
 
 The failure drill is the same shape as the agent runtime's: kill the node
-holding your session, reconnect to the same door, and find your
+holding your session, reconnect to the same gateway, and find your
 files where you left them, rewound at most to the last capture, never forked.
 
-The node's `--machine` flag picks what runs the machine, and the script fills it
-in (set `MACHINE_KIND` to choose yourself). `firecracker` is a microVM per
+The node's `--mechanism` flag picks what runs the machine, and the script fills it
+in (set `MACHINE_MECHANISM` to choose yourself). `microvm` is a Firecracker microVM per
 machine, and needs Linux with `/dev/kvm` and the assets
-`guest/machine-rootfs/build.sh` builds. `docker` runs the machine's own rootfs
+`guest/machine-rootfs/build.sh` builds. `container` runs the machine's own rootfs
 in a privileged container, on macOS too: the shell and the persistence are
 real, but the kernel is shared, no init runs, and there is no network, so it is
 for development and not for untrusted guests. With neither, the script picks
-`fake` and says so: everything durable still runs, and only the shell is
+`none` and says so: everything durable still runs, and only the shell is
 missing.
 
 ## Going deeper
@@ -144,14 +144,14 @@ the guides, and the testing conventions. The paths worth taking first:
 - [docs/standalone-deployment.md](docs/standalone-deployment.md): the full
   deployment guide, with configuration, the failure drill step by step, and
   limits.
-- [docs/agent-gateway-spec.md](docs/agent-gateway-spec.md): the HTTP/SSE edge: bearer-token auth,
+- [docs/agent-gateway-spec.md](docs/agent-gateway-spec.md): the HTTP/SSE gateway: bearer-token auth,
   per-tenant isolation, and the gateway-as-cluster-client trust model.
 - [k8s/README.md](k8s/README.md): the cluster as a Kubernetes StatefulSet of
   nodes, with the gateway joining it as a cluster client.
 - [docs/agent-spec.md](docs/agent-spec.md): why the journal
   is the agent. It is one policy over
   [docs/workflow-spec.md](docs/workflow-spec.md), the autonomous entity.
-- [docs/entity-spec.md](docs/entity-spec.md): the durable object under both
+- [docs/entity-spec.md](docs/entity-spec.md): the entity under both
   products:
   what an entity is, its gates and lifecycle. Its two companions are
   [docs/entity-storage-spec.md](docs/entity-storage-spec.md) (the fenced
@@ -160,7 +160,7 @@ the guides, and the testing conventions. The paths worth taking first:
   every storage feature is built from).
 - [docs/machine-spec.md](docs/machine-spec.md): why a machine is a base image
   plus an entity's workspace and a network seam: the home it mounts, the
-  session-grained capture cadence, and the self-fencing lease. Its SSH front door is
+  session-grained capture cadence, and the self-fencing lease. Its SSH gateway is
   [docs/machine-gateway-spec.md](docs/machine-gateway-spec.md), and what runs
   the box, for either product, is
   [docs/machine-host-spec.md](docs/machine-host-spec.md).

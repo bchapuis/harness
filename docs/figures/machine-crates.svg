@@ -53,8 +53,8 @@
 <text x="735.0" y="318.0" font-size="14" fill="#4a43e0" text-anchor="middle">machine-host</text>
 <circle cx="660.0" cy="334.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="740.5" y="337.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MachineHost, LiveMachine</text>
-<circle cx="684.0" cy="347.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="740.5" y="350.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">GUEST-AGENT WIRE</text>
+<circle cx="702.0" cy="347.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="740.5" y="350.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">GUEST WIRE</text>
 <line x1="838.0" y1="300.0" x2="870.0" y2="300.0" stroke="#4a43e0" stroke-dasharray="3 3"/>
 <circle cx="830.0" cy="300.0" r="2.5" fill="#4a43e0"/>
 <text x="878.0" y="304.0" font-size="12" fill="#4a43e0" text-anchor="start">MACHINE HOST</text>

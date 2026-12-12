@@ -18,15 +18,15 @@ mod system;
 pub mod testing;
 
 pub use agent::AgentEvent;
-pub use agent::SubmitReject;
+pub use agent::SubmitError;
 pub use kind::DELEGATE;
 pub use kind::Kind;
 pub use kind::Kinds;
 pub use kind::ToolDecl;
 pub use kind::ToolRegistry;
 pub use model::Model;
+pub use model::ModelConfig;
 pub use model::ModelError;
-pub use model::ModelParams;
 pub use model::ModelRequest;
 pub use model::ModelResponse;
 pub use model::ToolCall;
@@ -59,9 +59,9 @@ pub use system::AgentSystemBuilder;
 pub use system::AgentSystemConfig;
 pub use system::Followed;
 pub use system::PromptError;
-pub use system::TAIL_PAGE;
+pub use system::RECORDS_PAGE;
 pub use system::TurnFollower;
-pub use system::UnknownKind;
+pub use system::UnknownKindError;
 
 // What a seam's signature and a model adapter's retry need, so an adapter
 // depends on this crate alone.
@@ -72,7 +72,7 @@ pub use actor::Entropy;
 // The entity and workflow types in this crate's signatures.
 pub use entity::EntityConfig;
 pub use entity::EntityError;
-pub use entity::EntityName;
+pub use entity::EntityId;
 pub use entity::EventHistory;
 pub use entity::Seq;
 pub use workflow::OnOrphan;

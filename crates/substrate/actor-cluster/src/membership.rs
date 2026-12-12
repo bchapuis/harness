@@ -202,8 +202,8 @@ impl std::error::Error for MembershipError {}
 
 /// The control group's payload format (compatibility §4). The stamp tells a
 /// transition from another build apart from a damaged entry.
-const MEMBERSHIP: compat::Stamp =
-    compat::Stamp::new(b"ACMEMB", compat::Format::new("actor.membership", 1));
+const MEMBERSHIP: compatibility::Stamp =
+    compatibility::Stamp::new(b"ACMEMB", compatibility::Format::new("actor.membership", 1));
 
 impl MembershipCommand {
     /// The member it moves, and the state it moves it to.

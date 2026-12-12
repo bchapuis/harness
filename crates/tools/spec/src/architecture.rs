@@ -8,7 +8,7 @@
 //! its own ([`page`]), which stands alone and holds the tables of its
 //! figures: its build ladder and its steps, the roles, the failover, and the
 //! decisions, and for the Agent the messages, the effects, the rungs, the
-//! tiers, and the hops. A table of what the products share stands on every
+//! processes, and the hops. A table of what the products share stands on every
 //! page with the same rows ([`SHARED`]), and its figure is drawn from the
 //! first product's page. A page shows its figures ([`shown`]) where it
 //! teaches them.
@@ -447,10 +447,10 @@ fn done(document: &str, first: &str) -> Vec<Call> {
         .collect()
 }
 
-/// One row of the tier table.
+/// One row of the process table.
 #[derive(Debug, Clone, Default)]
-pub struct Tier {
-    /// The tier's name.
+pub struct Process {
+    /// The process's name.
     pub name: String,
     /// What runs in it, as the page writes it, its binaries backticked.
     pub runs: String,
@@ -460,22 +460,22 @@ pub struct Tier {
     pub keeps: String,
 }
 
-impl Tier {
-    /// The names the tier writes in backticks: what it runs by name.
+impl Process {
+    /// The names the process writes in backticks: what it runs by name.
     pub fn named(&self) -> Vec<&str> {
         backticked(&self.runs)
     }
 }
 
-/// The rows of the first table in the Agent's page headed `Tier` and
+/// The rows of the first table in the Agent's page headed `Process` and
 /// `Runs`, in page order: from a caller inward, then what is past the
 /// cluster.
-pub fn tiers() -> Vec<Tier> {
-    agent("Tier", "Runs")
+pub fn processes() -> Vec<Process> {
+    agent("Process", "Runs")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
-            Tier {
+            Process {
                 name: cell(0),
                 runs: cell(1),
                 count: cell(2),
@@ -770,14 +770,14 @@ mod tests {
 
     #[test]
     fn a_manifest_gives_its_normal_workspace_dependencies() {
-        let workspace = ["entity", "wal", "agent", "compat"].into();
+        let workspace = ["entity", "wal", "agent", "compatibility"].into();
         let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nentity.workspace = true\n\
                         serde.workspace = true\nwal = { workspace = true, optional = true }\n\
-                        # compat.workspace = true\n\n[dev-dependencies]\nagent.workspace = true\n\n\
-                        [target.'cfg(unix)'.dependencies]\ncompat = { workspace = true }\n";
+                        # compatibility.workspace = true\n\n[dev-dependencies]\nagent.workspace = true\n\n\
+                        [target.'cfg(unix)'.dependencies]\ncompatibility = { workspace = true }\n";
         assert_eq!(
             dependencies(manifest, &workspace, Tables::Normal),
-            ["compat", "entity", "wal?"].map(String::from).into(),
+            ["compatibility", "entity", "wal?"].map(String::from).into(),
         );
     }
 
@@ -791,12 +791,12 @@ mod tests {
 
     #[test]
     fn a_manifest_gives_every_kind_of_workspace_dependency() {
-        let workspace = ["entity", "wal", "agent", "compat", "spec"].into();
+        let workspace = ["entity", "wal", "agent", "compatibility", "spec"].into();
         let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nentity.workspace = true\n\n\
                         [dev-dependencies]\nagent.workspace = true\n\n\
                         [build-dependencies]\nspec.workspace = true\n\n\
                         [target.'cfg(unix)'.dev-dependencies]\nwal = { workspace = true }\n\n\
-                        [workspace.dependencies]\ncompat = { path = \"c\" }\n";
+                        [workspace.dependencies]\ncompatibility = { path = \"c\" }\n";
         assert_eq!(
             dependencies(manifest, &workspace, Tables::All),
             ["agent", "entity", "spec", "wal"].map(String::from).into(),

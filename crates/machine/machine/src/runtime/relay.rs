@@ -1,12 +1,12 @@
-//! The relay (machine §3.5): a channel to a persistent machine's guest agent,
+//! The relay (machine §3.5): a channel to a persistent machine's guest,
 //! opened from another process of the cluster.
 //!
-//! A guest's agent answers only on the node that runs its machine. A node
-//! [`serve`]s a relay so that a front door on another host reaches it: the
-//! door opens a connection through its [`Relays`], names the machine, and
+//! A guest answers only on the node that runs its machine. A node
+//! [`serve`]s a relay so that a gateway on another host reaches it: the
+//! gateway opens a connection through its [`Relays`], names the machine, and
 //! from the node's answer on the connection is a channel of the guest-agent
 //! wire (machine-host §3.2), which the node copies in both directions without
-//! reading it. Only a node knows whether a machine runs on it, so a door asks
+//! reading it. Only a node knows whether a machine runs on it, so a gateway asks
 //! the nodes in turn.
 //!
 //! The opener writes the format's stamp, the cluster secret, and the machine's
@@ -22,10 +22,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use entity::EntityName;
+use entity::EntityId;
 use machine_host::Duplex;
 use machine_host::HostError;
-use machine_proto::ChannelKind;
+use machine_proto::ChannelRequest;
 use machine_proto::aio;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
@@ -34,11 +34,12 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 
-use crate::entity::MACHINE_TYPE;
+use crate::machine::MACHINE_TYPE;
 
 /// The relay's format (compatibility §4). Both ends write the stamp first and
 /// read the other's before anything else.
-const RELAY: compat::Stamp = compat::Stamp::new(b"MCRLAY", compat::Format::new("machine.relay", 1));
+const RELAY: compatibility::Stamp =
+    compatibility::Stamp::new(b"MCRLAY", compatibility::Format::new("machine.relay", 1));
 
 /// A stamp on the wire: the magic, then the version.
 const STAMP_LEN: usize = 8;
@@ -70,7 +71,7 @@ impl From<io::Error> for RelayError {
     }
 }
 
-/// The relays of a cluster's nodes, as a front door holds them.
+/// The relays of a cluster's nodes, as a gateway holds them.
 pub struct Relays {
     /// Each node's relay, as a `host:port`.
     nodes: Vec<String>,
@@ -91,12 +92,12 @@ impl Relays {
         }
     }
 
-    /// Open a channel of `kind` to `machine`'s guest agent, on whichever node
+    /// Open a channel of `kind` to `machine`'s guest, on whichever node
     /// runs the machine. `NotFound` when none does, or none that answers.
     pub async fn open(
         &self,
-        machine: &EntityName,
-        kind: &ChannelKind,
+        machine: &EntityId,
+        kind: &ChannelRequest,
     ) -> io::Result<Box<dyn Duplex>> {
         let hint = self.found.lock().unwrap().get(machine.key()).copied();
         let others = (0..self.nodes.len()).filter(|node| Some(*node) != hint);
@@ -126,13 +127,13 @@ impl Relays {
     }
 }
 
-/// Open a channel of `kind` to `machine`'s guest agent through the relay at
+/// Open a channel of `kind` to `machine`'s guest through the relay at
 /// `node`.
 async fn open(
     node: &str,
     secret: &str,
-    machine: &EntityName,
-    kind: &ChannelKind,
+    machine: &EntityId,
+    kind: &ChannelRequest,
 ) -> Result<Box<dyn Duplex>, RelayError> {
     let opening = async {
         let mut stream = TcpStream::connect(node).await?;
@@ -148,7 +149,7 @@ async fn open(
         .map_err(timed_out)?
 }
 
-/// The opener's half of the exchange: past it, `stream` reaches the agent.
+/// The opener's half of the exchange: past it, `stream` reaches the guest.
 async fn ask(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     secret: &str,
@@ -168,15 +169,15 @@ async fn ask(
     }
 }
 
-/// Serve relayed channels on `listener` until dropped. `agent` gives a
-/// stream to the agent of a machine this node runs, [`HostError::Gone`] for
+/// Serve relayed channels on `listener` until dropped. `dial` gives a
+/// stream to the guest of a machine this node runs, [`HostError::Gone`] for
 /// one it does not.
-pub async fn serve<F, Fut>(listener: TcpListener, secret: String, agent: F)
+pub async fn serve<F, Fut>(listener: TcpListener, secret: String, dial: F)
 where
-    F: Fn(EntityName) -> Fut + Send + Sync + 'static,
+    F: Fn(EntityId) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Box<dyn Duplex>, HostError>> + Send,
 {
-    let shared = Arc::new((secret, agent));
+    let shared = Arc::new((secret, dial));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             // Out of descriptors, most likely: let some close.
@@ -196,10 +197,10 @@ where
 async fn answer<F, Fut>(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     secret: &str,
-    agent: &F,
+    dial: &F,
 ) -> io::Result<()>
 where
-    F: Fn(EntityName) -> Fut,
+    F: Fn(EntityId) -> Fut,
     Fut: Future<Output = Result<Box<dyn Duplex>, HostError>>,
 {
     let asked = async {
@@ -220,7 +221,7 @@ where
         )),
         Ok((_, key)) => {
             let key = String::from_utf8_lossy(&key).into_owned();
-            match agent(EntityName::new(MACHINE_TYPE, key)).await {
+            match dial(EntityId::new(MACHINE_TYPE, key)).await {
                 Ok(guest) => Ok(guest),
                 Err(HostError::Gone(e)) => Err((ABSENT, e)),
                 Err(HostError::Mechanism(e)) => Err((REFUSED, e)),
@@ -293,12 +294,12 @@ mod tests {
 
     const SECRET: &str = "s3cret";
 
-    /// A node that runs `dev-box` alone, whose agent's end is `agent`.
-    fn node(agent: DuplexStream) -> impl Fn(EntityName) -> Dialed {
-        let agent = std::sync::Mutex::new(Some(agent));
+    /// A node that runs `dev-box` alone, whose guest's end is `agent`.
+    fn node(guest: DuplexStream) -> impl Fn(EntityId) -> Dialed {
+        let guest = std::sync::Mutex::new(Some(guest));
         move |machine| {
             let guest = match machine.key() {
-                "dev-box" => Ok(Box::new(agent.lock().unwrap().take().unwrap()) as Box<dyn Duplex>),
+                "dev-box" => Ok(Box::new(guest.lock().unwrap().take().unwrap()) as Box<dyn Duplex>),
                 "broken" => Err(HostError::Mechanism("the socket is gone".to_string())),
                 other => Err(HostError::Gone(format!("no machine {other}"))),
             };
@@ -311,34 +312,34 @@ mod tests {
     #[tokio::test]
     async fn a_relayed_channel_carries_the_wire_both_ways() {
         let (mut opener, served) = tokio::io::duplex(1 << 16);
-        let (guest, mut agent) = tokio::io::duplex(1 << 16);
-        let node = node(guest);
+        let (host, mut guest) = tokio::io::duplex(1 << 16);
+        let node = node(host);
         let serving = answer(served, SECRET, &node);
         let using = async {
             ask(&mut opener, SECRET, "dev-box").await.expect("open");
-            let kind = ChannelKind::Exec {
+            let kind = ChannelRequest::Exec {
                 argv: vec!["true".to_string()],
                 env: Vec::new(),
             };
             aio::open(&mut opener, &kind).await.expect("header");
-            assert_eq!(aio::accept(&mut agent).await.expect("header"), kind);
+            assert_eq!(aio::accept(&mut guest).await.expect("header"), kind);
             aio::send(&mut opener, &Frame::Data(b"in".to_vec()))
                 .await
                 .expect("send");
             assert_eq!(
-                aio::recv(&mut agent).await.expect("recv"),
+                aio::recv(&mut guest).await.expect("recv"),
                 Frame::Data(b"in".to_vec())
             );
-            aio::send(&mut agent, &Frame::ExitStatus(7))
+            aio::send(&mut guest, &Frame::ExitStatus(7))
                 .await
                 .expect("send");
             assert_eq!(
                 aio::recv(&mut opener).await.expect("recv"),
                 Frame::ExitStatus(7)
             );
-            // The opener leaves, and the agent's stream ends with it.
+            // The opener leaves, and the guest's stream ends with it.
             drop(opener);
-            assert!(aio::recv(&mut agent).await.is_err());
+            assert!(aio::recv(&mut guest).await.is_err());
         };
         let (served, ()) = tokio::join!(serving, using);
         served.expect("served");
@@ -348,8 +349,8 @@ mod tests {
     async fn a_node_names_why_it_gives_no_channel() {
         let ask_for = |secret: &'static str, key: &'static str| async move {
             let (mut opener, served) = tokio::io::duplex(1 << 16);
-            let (guest, _agent) = tokio::io::duplex(1 << 16);
-            let node = node(guest);
+            let (host, _guest) = tokio::io::duplex(1 << 16);
+            let node = node(host);
             let (_, answered) =
                 tokio::join!(answer(served, SECRET, &node), ask(&mut opener, secret, key));
             answered.expect_err("no channel")
@@ -376,8 +377,8 @@ mod tests {
 
         // A node hears a later opener, and says so in its answer.
         let (mut opener, served) = tokio::io::duplex(1 << 16);
-        let (guest, _agent) = tokio::io::duplex(1 << 16);
-        let node = node(guest);
+        let (host, _guest) = tokio::io::duplex(1 << 16);
+        let node = node(host);
         let speaking = async {
             opener.write_all(&later).await.expect("stamp");
             let mut answer = Vec::new();
@@ -400,29 +401,29 @@ mod tests {
         );
     }
 
-    /// A relay on a loopback port, for a node whose agent answers `dev-box`
+    /// A relay on a loopback port, for a node whose guest answers `dev-box`
     /// with one frame, or that runs no machine.
     async fn relay(runs_the_machine: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address").to_string();
-        let agent = move |machine: EntityName| async move {
+        let dial = move |machine: EntityId| async move {
             if !runs_the_machine {
                 return Err(HostError::Gone(format!("no machine {machine}")));
             }
-            let (guest, mut agent) = tokio::io::duplex(1 << 16);
+            let (host, mut guest) = tokio::io::duplex(1 << 16);
             tokio::spawn(async move {
-                let _ = aio::accept(&mut agent).await;
-                let _ = aio::send(&mut agent, &Frame::ExitStatus(0)).await;
+                let _ = aio::accept(&mut guest).await;
+                let _ = aio::send(&mut guest, &Frame::ExitStatus(0)).await;
             });
-            Ok(Box::new(guest) as Box<dyn Duplex>)
+            Ok(Box::new(host) as Box<dyn Duplex>)
         };
-        tokio::spawn(serve(listener, SECRET.to_string(), agent));
+        tokio::spawn(serve(listener, SECRET.to_string(), dial));
         address
     }
 
     #[tokio::test]
     async fn a_door_finds_the_node_that_runs_the_machine() {
-        let machine = EntityName::new(MACHINE_TYPE, "dev-box");
+        let machine = EntityId::new(MACHINE_TYPE, "dev-box");
         // A node that is down, one that does not run the machine, and one
         // that does.
         let down = {
@@ -433,7 +434,7 @@ mod tests {
         let relays = Relays::new(nodes, SECRET);
         for _ in 0..2 {
             let mut channel = relays
-                .open(&machine, &ChannelKind::Sftp)
+                .open(&machine, &ChannelRequest::Sftp)
                 .await
                 .expect("open");
             assert_eq!(
@@ -445,14 +446,14 @@ mod tests {
         assert_eq!(relays.found.lock().unwrap().get("dev-box"), Some(&2));
 
         let nowhere = Relays::new(vec![relay(false).await], SECRET);
-        let Err(absent) = nowhere.open(&machine, &ChannelKind::Sftp).await else {
+        let Err(absent) = nowhere.open(&machine, &ChannelRequest::Sftp).await else {
             panic!("no node runs the machine");
         };
         assert_eq!(absent.kind(), io::ErrorKind::NotFound);
         assert!(absent.to_string().contains("no node runs it"), "{absent}");
 
         let unanswered = Relays::new(vec![down, relay(true).await], "guess");
-        let Err(refused) = unanswered.open(&machine, &ChannelKind::Sftp).await else {
+        let Err(refused) = unanswered.open(&machine, &ChannelRequest::Sftp).await else {
             panic!("the secret is wrong");
         };
         let refused = refused.to_string();

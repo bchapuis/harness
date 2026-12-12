@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use actor::BoxFuture;
-use entity::EntityName;
+use entity::EntityId;
 
-use crate::entity::EgressPolicy;
+use crate::machine::EgressPolicy;
 
 pub mod fake;
 #[cfg(feature = "host")]
@@ -43,19 +43,19 @@ pub struct BootSpec {
     pub workspace: PathBuf,
     pub vcpus: u8,
     pub mem_mib: u32,
-    pub machine: EntityName,
+    pub machine: EntityId,
     pub egress: EgressPolicy,
 }
 
 /// One live machine (machine §3.1). Dropping it stops the machine.
 pub trait MachineRuntime: Send + Sync + 'static {
     /// Idempotent.
-    fn kill(&self) -> BoxFuture<'_, ()>;
+    fn stop(&self) -> BoxFuture<'_, ()>;
 
     /// Make the directory the machine booted over hold the guest's
     /// `/workspace`. A failure leaves the directory unchanged. Only a running
     /// guest answers, so the final capture pulls before it stops the machine.
-    fn pull_ws(&self) -> BoxFuture<'_, Result<(), RuntimeError>>;
+    fn pull_workspace(&self) -> BoxFuture<'_, Result<(), RuntimeError>>;
 }
 
 /// A node's runtime binding (machine §3.1), shared by its machines.
@@ -65,7 +65,7 @@ pub trait MachineRuntimeProvider: Send + Sync + 'static {
 
     /// Boot a machine on a fresh root holding `spec.base_image`'s contents,
     /// its `/workspace` holding `spec.workspace`'s.
-    fn boot(
+    fn start(
         &self,
         spec: BootSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>>;

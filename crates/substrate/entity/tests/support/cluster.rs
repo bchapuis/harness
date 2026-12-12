@@ -33,7 +33,7 @@ pub const fn secs(n: u64) -> Duration {
 
 /// A network whose control quorum is A, B, and C.
 pub fn leader_net(sim: &Simulation) -> SimNetwork {
-    SimNetwork::new(sim).with_leader(
+    SimNetwork::new(sim).leader(
         swim_config(),
         raft_config(vec![A, B, C]),
         DowningPolicy::Conservative,

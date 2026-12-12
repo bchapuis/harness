@@ -1,4 +1,4 @@
-//! The agent entity (agent spec §4): one type, hosted under each kind's
+//! The agent entity (agent §4): one type, hosted under each kind's
 //! name, that folds [`Record`]s into [`AgentState`] and drives itself as a
 //! workflow (§4.2).
 //!
@@ -26,8 +26,8 @@ use entity::EntityHandler;
 use entity::EntityRegistry;
 use entity::EntitySystem;
 use entity::HookCtx;
-use entity::facet::Ws;
-use entity::facet::WsError;
+use entity::facet::Workspace;
+use entity::facet::WorkspaceError;
 use futures::future::Either;
 use futures::future::select;
 use serde::Deserialize;
@@ -48,8 +48,8 @@ use workflow::WorkflowEngine;
 use crate::kind::DELEGATE;
 use crate::kind::Kind;
 use crate::model::Model;
+use crate::model::ModelConfig;
 use crate::model::ModelError;
-use crate::model::ModelParams;
 use crate::model::ModelRequest;
 use crate::model::ModelResponse;
 use crate::model::ToolSpec;
@@ -90,7 +90,7 @@ pub struct Submit<S: EntitySystem> {
 }
 
 impl<S: EntitySystem> Message for Submit<S> {
-    type Reply = Result<Accepted, SubmitReject>;
+    type Reply = Result<Accepted, SubmitError>;
     const MANIFEST: Manifest = Manifest::new("agent.Submit");
 }
 
@@ -115,7 +115,7 @@ pub enum SubmitStatus {
 /// A permanent rejection (§4.3): the same submit is always rejected, so a
 /// caller must not retry it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SubmitReject {
+pub enum SubmitError {
     KindMismatch {
         addressed: KindId,
         submitted: KindId,
@@ -125,17 +125,17 @@ pub enum SubmitReject {
 }
 
 // Journaled inside a parent's `ToolError::Delegation`, so the text is a format.
-impl std::fmt::Display for SubmitReject {
+impl std::fmt::Display for SubmitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SubmitReject::KindMismatch {
+            SubmitError::KindMismatch {
                 addressed,
                 submitted,
             } => write!(
                 f,
                 "kind mismatch: addressed entity type '{addressed}', submitted as '{submitted}'"
             ),
-            SubmitReject::ContentConflict { turn } => {
+            SubmitError::ContentConflict { turn } => {
                 write!(
                     f,
                     "turn {turn} re-submitted with different content or budget"
@@ -481,7 +481,7 @@ impl<S: EntitySystem> Agent<S> {
         // so no launch has an environment to wait for.
         if wants_sandbox && act.sandbox.get().is_none() {
             if act.sandbox.begin_open() {
-                match ctx.ws().dir_path() {
+                match ctx.workspace().dir_path() {
                     Ok(workspace) => self.open_sandbox(ctx, workspace),
                     Err(e) => {
                         act.sandbox.take();
@@ -595,7 +595,7 @@ impl<S: EntitySystem> Agent<S> {
         let remaining = live.spend.remaining_tokens(&live.budget);
         ModelRequest {
             system_prompt: kind.system_prompt.clone(),
-            params: ModelParams {
+            params: ModelConfig {
                 model: kind.model.model.clone(),
                 max_tokens: kind.model.max_tokens.min(remaining),
             },
@@ -700,13 +700,13 @@ impl<S: EntitySystem> Agent<S> {
             matches!(outcome, Err(ToolError::EnvironmentLost(_)))
         };
         if pending.name != DELEGATE && !lost(&outcome) {
-            outcome = match ctx.ws().capture() {
+            outcome = match ctx.workspace().capture() {
                 Ok(_) => outcome,
-                Err(WsError::TooLarge { bytes, cap }) => Err(ToolError::Sandbox(format!(
+                Err(WorkspaceError::TooLarge { bytes, cap }) => Err(ToolError::Sandbox(format!(
                     "durable workspace is {bytes} bytes, over the {cap}-byte cap; \
                      remove or exclude large files (this call's changes are not yet persisted)"
                 ))),
-                Err(WsError::RootLost) => {
+                Err(WorkspaceError::RootLost) => {
                     Err(ToolError::EnvironmentLost("workspace root lost".into()))
                 }
                 Err(e) => Err(ToolError::Sandbox(format!("workspace capture: {e}"))),
@@ -743,7 +743,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
     type State = AgentState;
     type Event = Record;
     /// The durable workspace the sandbox runs over (facets §5.1).
-    type Facets = (Ws,);
+    type Facets = (Workspace,);
     /// Unused: each kind is hosted under its own name (§4.1).
     const ENTITY_TYPE: &'static str = "agent.Agent";
 
@@ -764,7 +764,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
         // activation orphaned, and copy the live ones to the current replicas.
         let blobs = ctx.blobs();
         ctx.system().launch(Box::pin(async move {
-            let _ = blobs.gc(&BTreeSet::new()).await;
+            let _ = blobs.collect(&BTreeSet::new()).await;
             blobs.repair_facets().await;
         }));
         Ok(())
@@ -794,11 +794,11 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         state: &AgentState,
         msg: Submit<S>,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, Result<Accepted, SubmitReject>) {
+    ) -> (Vec<Record>, Result<Accepted, SubmitError>) {
         let addressed = KindId::new(ctx.name().entity_type());
         if msg.kind != addressed {
             let submitted = msg.kind;
-            let mismatch = SubmitReject::KindMismatch {
+            let mismatch = SubmitError::KindMismatch {
                 addressed,
                 submitted,
             };
@@ -819,7 +819,7 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         let known = state.turns.get(&turn);
         if let Some(facts) = known {
             if facts.content_digest != turn_digest(&content, budget) {
-                return (Vec::new(), Err(SubmitReject::ContentConflict { turn }));
+                return (Vec::new(), Err(SubmitError::ContentConflict { turn }));
             }
             if let Some(outcome) = &facts.outcome {
                 if let Some(reply_to) = msg.reply_to {

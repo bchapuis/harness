@@ -69,7 +69,7 @@ fn an_unauthorized_ask_is_rejected_as_a_system_failure() {
     // The authorizer denies `conf.Get`; the call is rejected as a system failure
     // and never reaches the actor (spec cluster §3.6).
     let sim = Simulation::new(1);
-    let net = SimNetwork::new(&sim).with_authorizer(Arc::new(Deny("conf.Get")));
+    let net = SimNetwork::new(&sim).authorizer(Arc::new(Deny("conf.Get")));
     let node_a = net.join(NodeId::new(1));
     let node_b = net.join(NodeId::new(2));
 
@@ -91,7 +91,7 @@ fn an_authorized_message_is_delivered_a_denied_one_is_not() {
     // The authorizer denies `conf.Inc` but permits `conf.Get`. The denied `tell`
     // is dropped at the recipient (never applied); the permitted `ask` succeeds.
     let sim = Simulation::new(2);
-    let net = SimNetwork::new(&sim).with_authorizer(Arc::new(Deny("conf.Inc")));
+    let net = SimNetwork::new(&sim).authorizer(Arc::new(Deny("conf.Inc")));
     let node_a = net.join(NodeId::new(1));
     let node_b = net.join(NodeId::new(2));
 

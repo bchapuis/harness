@@ -20,12 +20,12 @@ use spec::architecture::ladders;
 use spec::architecture::layers;
 use spec::architecture::manifests;
 use spec::architecture::messages;
+use spec::architecture::processes;
 use spec::architecture::public_traits;
 use spec::architecture::roles;
 use spec::architecture::rungs;
 use spec::architecture::steps;
 use spec::architecture::table;
-use spec::architecture::tiers;
 use spec::architecture::turns;
 use spec::figures::PRODUCTS;
 use spec::ladder::INBOX;
@@ -239,7 +239,7 @@ fn the_pages_hold_the_same_tables_of_what_the_products_share() {
 }
 
 /// The execution ladder's rungs are the sandbox's tiers, in the order of the
-/// sandbox spec's tier table (§4.1). Each says how a call runs, a rung that
+/// sandbox spec's process table (§4.1). Each says how a call runs, a rung that
 /// adds a mark says why it is there, and the ladder figure can draw every
 /// mark a rung names.
 #[test]
@@ -440,7 +440,7 @@ fn the_decisions_are_the_ones_the_consensus_figure_draws() {
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }
 
-/// The gateway figure can draw every hop: each joins two neighbours of the
+/// The gateway figure can draw every hop: each joins two neighbors of the
 /// way from a caller to the role that has the mailbox, and says what it
 /// carries and what follows. The hops lead there and back, each starting
 /// where the last ended.
@@ -488,7 +488,7 @@ fn a_request_s_hops_lead_from_a_caller_to_the_leader_and_back() {
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }
 
-/// The gateway figure has a column for each tier. A tier says what runs in
+/// The gateway figure has a column for each process. A process says what runs in
 /// it and how many, every crate it names builds an executable, the edge and
 /// the cluster each name one, and what stands past the cluster is something
 /// an effect reaches.
@@ -496,31 +496,34 @@ fn a_request_s_hops_lead_from_a_caller_to_the_leader_and_back() {
 fn the_tiers_name_binaries_the_workspace_builds() {
     use spec::gateway::BEYOND;
     use spec::gateway::ENDS;
-    let (tiers, crates) = (tiers(), manifests());
+    let (processes, crates) = (processes(), manifests());
     let binaries = spec::architecture::binaries();
     assert_eq!(
-        tiers.len(),
+        processes.len(),
         ENDS.len() + 2,
-        "a tier for each column of the figure"
+        "a process for each column of the figure"
     );
     let mut wrong = Vec::new();
-    for tier in &tiers {
-        if tier.runs.is_empty() || tier.count.is_empty() || tier.keeps.is_empty() {
-            wrong.push(format!("the tier {} leaves a cell empty", tier.name));
+    for process in &processes {
+        if process.runs.is_empty() || process.count.is_empty() || process.keeps.is_empty() {
+            wrong.push(format!("the process {} leaves a cell empty", process.name));
         }
-        for name in tier.named() {
+        for name in process.named() {
             if crates.contains_key(name) && !binaries.contains(name) {
                 wrong.push(format!(
-                    "{name} of the tier {} builds no executable",
-                    tier.name
+                    "{name} of the process {} builds no executable",
+                    process.name
                 ));
             }
         }
     }
-    for tier in &tiers[ENDS.len() - 1..=ENDS.len()] {
-        let named = tier.named();
+    for process in &processes[ENDS.len() - 1..=ENDS.len()] {
+        let named = process.named();
         if named.len() != 1 || !binaries.contains(named[0]) {
-            wrong.push(format!("the tier {} does not name one binary", tier.name));
+            wrong.push(format!(
+                "the process {} does not name one binary",
+                process.name
+            ));
         }
     }
     let reached = effects().iter().any(|effect| effect.reaches == BEYOND);

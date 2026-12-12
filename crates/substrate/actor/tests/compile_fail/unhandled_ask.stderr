@@ -14,7 +14,7 @@ help: the return type of this call is `Question` due to the type of the argument
    |                         |
    |                         this argument influences the return type of `ask`
 note: method defined here
-  --> src/refs.rs
+  --> src/actor_ref.rs
    |
    |     pub async fn ask<M>(&self, msg: M) -> Result<M::Reply, CallError>
    |                  ^^^

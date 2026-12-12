@@ -28,7 +28,7 @@ use actor_serialization::SerializationRequirement;
 use entity::Entity;
 use entity::EntityCtx;
 use entity::EntityHandler;
-use entity::EntityName;
+use entity::EntityId;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -122,12 +122,12 @@ impl std::fmt::Display for EffectError {
 /// facets, which is how `perform` is kept off them.
 #[derive(Clone)]
 pub struct Perform<S> {
-    name: EntityName,
+    name: EntityId,
     system: S,
 }
 
 impl<S> Perform<S> {
-    pub fn name(&self) -> &EntityName {
+    pub fn name(&self) -> &EntityId {
         &self.name
     }
 
@@ -177,29 +177,29 @@ impl<D: Workflow> Message for Settled<D> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkflowEvent {
     Launched {
-        entity: EntityName,
+        entity: EntityId,
         key: String,
         node: NodeId,
     },
     Interrupted {
-        entity: EntityName,
+        entity: EntityId,
         key: String,
         node: NodeId,
     },
     Settled {
-        entity: EntityName,
+        entity: EntityId,
         key: String,
         node: NodeId,
         ok: bool,
         committed: bool,
     },
     Discarded {
-        entity: EntityName,
+        entity: EntityId,
         key: String,
         node: NodeId,
     },
     Quiescent {
-        entity: EntityName,
+        entity: EntityId,
         node: NodeId,
     },
 }

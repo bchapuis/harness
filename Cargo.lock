@@ -20,7 +20,7 @@ dependencies = [
  "actor",
  "actor-serialization",
  "async-channel",
- "compat",
+ "compatibility",
  "divan",
  "futures",
  "serde",
@@ -35,7 +35,7 @@ dependencies = [
  "actor-cluster",
  "actor-serialization",
  "async-channel",
- "compat",
+ "compatibility",
  "divan",
  "postcard",
  "rand 0.8.6",
@@ -660,7 +660,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "compat"
+name = "compatibility"
 version = "0.1.0"
 
 [[package]]
@@ -1184,7 +1184,7 @@ dependencies = [
  "actor-simulation",
  "async-channel",
  "blake3",
- "compat",
+ "compatibility",
  "divan",
  "entity",
  "futures",
@@ -1921,7 +1921,7 @@ dependencies = [
  "actor-cluster",
  "actor-simulation",
  "cap-std",
- "compat",
+ "compatibility",
  "entity",
  "futures",
  "machine-host",
@@ -3554,7 +3554,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "wal"
 version = "0.1.0"
 dependencies = [
- "compat",
+ "compatibility",
  "divan",
  "postcard",
  "serde",

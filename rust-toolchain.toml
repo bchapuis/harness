@@ -3,7 +3,7 @@
 # stderr byte for byte, and rustc rewords its diagnostics between releases.
 #
 # To move it: bump `channel`, run
-# `TRYBUILD=overwrite cargo test -p actor -p entity --test conformance_compile_fail --test compile_fail`,
+# `TRYBUILD=overwrite cargo test -p actor -p entity --test compile_fail`,
 # and commit the snapshots in the same change.
 #
 # The MSRV is separate: `workspace.package.rust-version` in Cargo.toml.

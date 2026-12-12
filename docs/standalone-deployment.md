@@ -4,7 +4,7 @@ Install `agent-node`, run a three-node cluster (one OS process and data director
 
 ## What runs
 
-Each `node` process is a full cluster member: a TCP transport, a voter in the fixed three-node roster of the leader-based control plane (cluster spec §5.4.3), and one node's agent runtime with its two seams (agent §3.1, §3.3):
+Each `node` process is a full cluster member: a TCP transport, a voter in the fixed three-node roster of the leader-based control plane (cluster §5.4.3), and one node's agent runtime with its two seams (agent §3.1, §3.3):
 
 - **Model**: the Anthropic Messages API (`agent-anthropic`) over a small tokio/rustls HTTP client.
 - **Journal**: a file-backed store in the node's own `--data` directory, replicated and not shared: a record is appended to a quorum of its shard's replicas over the transport, fenced by the shard's term (storage §5.1, §5).
@@ -19,7 +19,7 @@ Two agent kinds are registered on every node:
 | `assistant` | the file tools, `shell`, `run_js`, `delegate` | `worker`     | 200k tokens, 50 steps |
 | `worker`    | the file tools, `shell`, `run_js`             | none         | 100k tokens, 25 steps |
 
-Every `--sandbox` mode carries the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove`) over the agent's workspace facet (facets §5.1), so its files survive hibernation, migration, and node loss. The `docker` and `firecracker` modes add `shell` (the Native tier) and `run_js` (the hermetic QuickJS Compute tier, sandbox spec §5.2). `--sandbox durable` has the file tools alone.
+Every mechanism carries the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove`) over the agent's workspace facet (facets §5.1), so its files survive hibernation, migration, and node loss. The `container` and `microvm` mechanisms add `shell` (the Native tier) and `run_js` (the hermetic QuickJS Compute tier, sandbox §5.2). `--mechanism none` has the file tools alone.
 
 ## Prerequisites
 
@@ -37,21 +37,21 @@ Or run uninstalled with `cargo run -p agent-node --` in place of `agent-node` be
 
 ## Start the cluster
 
-One terminal per node, each with its own `--data` directory. `--sandbox` is required; with a live API key use a confined mode, since a real model composes the shell commands these nodes run:
+One terminal per node, each with its own `--data` directory. `--mechanism` is required; with a live API key use a confining mechanism, since a real model composes the shell commands these nodes run:
 
 ```sh
 export ANTHROPIC_API_KEY=sk-ant-…
 docker pull python:3.12-slim   # once; the first shell call would otherwise eat its timeout
 
 # terminal 1
-agent-node node --id 1 --data ./agent-data/node1 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
+agent-node node --id 1 --data ./agent-data/node1 --client 100=127.0.0.1 --mechanism container --container-image python:3.12-slim
 # terminal 2
-agent-node node --id 2 --data ./agent-data/node2 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
+agent-node node --id 2 --data ./agent-data/node2 --client 100=127.0.0.1 --mechanism container --container-image python:3.12-slim
 # terminal 3
-agent-node node --id 3 --data ./agent-data/node3 --client 100=127.0.0.1 --sandbox docker --sandbox-image python:3.12-slim
+agent-node node --id 3 --data ./agent-data/node3 --client 100=127.0.0.1 --mechanism container --container-image python:3.12-slim
 ```
 
-On one host the nodes find each other on loopback (the default). `--client 100=127.0.0.1` admits the gateway (node id 100, outside the `1..=3` voter roster) as a non-voting member. The image decides what `shell` finds on its `PATH`. Without docker (or `/dev/kvm` for firecracker), run `--sandbox durable`.
+On one host the nodes find each other on loopback (the default). `--client 100=127.0.0.1` admits the gateway (node id 100, outside the `1..=3` voter roster) as a non-voting member. The image decides what `shell` finds on its `PATH`. Without docker (or `/dev/kvm` for firecracker), run `--mechanism none`.
 
 ### Across machines
 
@@ -65,21 +65,21 @@ Two flags span hosts, the same on every node except `--id`:
 agent-node node --id 1 --data ./agent-data \
   --bind-host 0.0.0.0 \
   --peer 1=host-a --peer 2=host-b --peer 3=host-c \
-  --sandbox docker --sandbox-image python:3.12-slim
+  --mechanism container --container-image python:3.12-slim
 ```
 
 Hostnames go through the system resolver, so container or pod DNS names work directly. Read Limitations before crossing untrusted links: the transport is plaintext.
 
 ## Start the gateway
 
-The gateway is the public edge (agent-gateway §1): it joins the cluster as node id 100 and serves HTTP/SSE:
+The gateway is the public entry (agent-gateway §1): it joins the cluster as node id 100 and serves HTTP/SSE:
 
 ```sh
 # terminal 4
-cargo run -p agent-gateway -- --bind 127.0.0.1:8080 --node-id 100 --nodes 3
+cargo run -p agent-gateway -- --http 127.0.0.1:8080 --id 100 --nodes 3
 ```
 
-`gateway listening on 127.0.0.1:8080` means discovery finished: the HTTP listener binds only once the kinds have resolved. With no `--auth-tokens`, the bearer token is taken as the tenant, unverified (loopback only).
+`gateway listening on 127.0.0.1:8080` means discovery finished: the HTTP listener binds only once the kinds have resolved. With no `--tenants`, the bearer token is taken as the tenant, unverified (loopback only).
 
 ## Talk to it
 
@@ -124,11 +124,11 @@ LimitNOFILE=131072
 
 [`deploy/systemd/`](../deploy/systemd/README.md) has ready-made units with this and the rest of the operational shape.
 
-**Storage.** One unshared filesystem per node, on local NVMe. Network-attached block storage puts a durable flush back near a millisecond (hardware-envelope §6): it works, but slower than the design expects.
+**Storage.** One unshared filesystem per node, on local NVMe. Network-attached block storage puts a durable flush back near a millisecond (hw §6): it works, but slower than the design expects.
 
 ### Timeouts by topology
 
-`EntityConfig::quorum_timeout` and `EntityConfig::recover_timeout` default to 2 s. No flag reaches them: tuning them is an edit to the `EntityConfig` that `agent-node` builds. Set them from the p99.9 commit latency you measure, never from a median. Starting points, against the round trips in hardware-envelope §2:
+`EntityConfig::quorum_timeout` and `EntityConfig::recover_timeout` default to 2 s. No flag reaches them: tuning them is an edit to the `EntityConfig` that `agent-node` builds. Set them from the p99.9 commit latency you measure, never from a median. Starting points, against the round trips in hw §2:
 
 | topology | round trip | commit p99.9 (expect) | timeouts |
 |---|---|---|---|
@@ -157,15 +157,15 @@ let config = EntityConfig {
 
 `agent-node node --help` and `agent-gateway --help` list every flag with its default. Beyond the flags the walkthrough uses:
 
-- `--model`, `--sandbox`, `--sandbox-image`, and `--fc-rootfs` shape the kind digest every agent pins. Every node flag but `--id` and `--data` is deployment configuration (spec §6.2): start all nodes with the same values.
+- `--model`, `--mechanism`, `--container-image`, and `--base-image` shape the kind digest every agent pins. Every node flag but `--id` and `--data` is deployment configuration (spec §6.2): start all nodes with the same values.
 - `--secret` is the cluster association secret; the gateway's must match the nodes'.
 - `--api-url` points the nodes at a fake Messages API for offline testing.
-- `--auth-tokens` gives the gateway a tenants file (`<principal> <token>` per line, reloaded on SIGHUP), required unless `--bind` is loopback.
+- `--tenants` gives the gateway a tenants file (`<principal> <token>` per line, reloaded on SIGHUP), required unless `--http` is loopback.
 
 `scripts/smoke-agent.sh` runs the whole walkthrough against a canned fake API and needs no API key.
 
 ## Limitations
 
 - **The transport is plaintext.** The transport supports mutual TLS (`Encryption::MutualTls`), but this deployment names `Encryption::PlaintextTrusted`, exposes no flag for the other, and provisions no certificates. Do not point the roster across untrusted networks.
-- **There is no unconfined sandbox mode.** `--sandbox docker --sandbox-image <ref>` runs `shell` in a per-agent OCI container: the workspace bind-mounted, no network, shared-kernel confinement (sandbox spec §5.4). On Linux with `/dev/kvm`, `--sandbox firecracker --fc-kernel <vmlinux> --fc-rootfs <ext4>` (both built by `guest/machine-rootfs/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
+- **There is no unconfined mechanism.** `--mechanism container --container-image <ref>` runs `shell` in a per-agent OCI container: the workspace bind-mounted, no network, shared-kernel confinement (sandbox §5.4). On Linux with `/dev/kvm`, `--mechanism microvm --kernel <vmlinux> --base-image <ext4>` (both built by `guest/machine-rootfs/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
 - **One model request is bounded** by a 300 s timeout, under the model client's retry policy.

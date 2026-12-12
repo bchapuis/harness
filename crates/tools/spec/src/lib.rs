@@ -157,7 +157,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         id: "hw",
         path: "docs/hardware-envelope.md",
-        aliases: &["hw", "hardware-envelope"],
+        aliases: &["hw"],
         bare: "hw",
     },
     // Numbers nothing of its own: it is written against the actor spec's
@@ -237,7 +237,7 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("actor-runtime", &["actor"]),
     ("actor-simulation", &["actor"]),
     ("wal", &["wal"]),
-    ("compat", &["compatibility"]),
+    ("compatibility", &["compatibility"]),
     ("entity", &["entity"]),
     ("workflow", &["workflow"]),
     ("agent", &["agent"]),

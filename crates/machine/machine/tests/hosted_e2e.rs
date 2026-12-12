@@ -7,7 +7,7 @@
 //! `/dev/kvm`, and the assets `guest/machine-rootfs/build.sh` builds, read
 //! from `MACHINE_ASSETS` or `guest/machine-rootfs/out`. The container
 //! needs a docker daemon that can mount the temporary directory, the base
-//! image, and the runner image `guest/machine-docker/build.sh` builds.
+//! image, and the runner image `guest/machine-runner/build.sh` builds.
 
 #![cfg(feature = "host")]
 
@@ -20,11 +20,11 @@ use machine::MachineRuntimeProvider;
 use machine::hosted;
 use machine_host::MachineHost;
 use machine_host::MachineIsolation;
-use machine_proto::ChannelKind;
+use machine_proto::ChannelRequest;
 use machine_proto::Frame;
 use machine_proto::aio;
 
-const RUNNER_IMAGE: &str = "harness-machine-runner:1";
+const RUNNER_IMAGE: &str = "machine-runner:1";
 
 /// The assets directory, if it holds every one of `files`.
 fn assets(files: &[&str]) -> Option<PathBuf> {
@@ -55,11 +55,11 @@ async fn docker(args: &[&str]) -> bool {
 /// Run `script` in the machine's shell, and return what it printed.
 async fn sh(
     provider: &hosted::HostedRuntimeProvider,
-    machine: &entity::EntityName,
+    machine: &entity::EntityId,
     script: &str,
 ) -> String {
     let argv = ["/bin/sh", "-c", script].map(String::from).to_vec();
-    let kind = ChannelKind::Exec { argv, env: vec![] };
+    let kind = ChannelRequest::Exec { argv, env: vec![] };
     let mut channel = provider.open_channel(machine, &kind).await.expect("exec");
     let mut printed = Vec::new();
     loop {
@@ -83,17 +83,17 @@ async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
     let roots = scratch.path().join("roots");
 
     let shared = host.isolation() == MachineIsolation::Container;
-    let ws = scratch.path().join("ws");
-    std::fs::create_dir(&ws).expect("ws dir");
-    std::fs::write(ws.join("hello.txt"), b"through the guest").expect("seed");
+    let workspace = scratch.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace dir");
+    std::fs::write(workspace.join("hello.txt"), b"through the guest").expect("seed");
 
     let provider = hosted::HostedRuntimeProvider::new(host, "e2e", &roots, None);
     let base_image = base_image.to_str().expect("a UTF-8 path");
     provider.check_image(base_image).expect("the base image");
-    let machine = entity::EntityName::new(machine::MACHINE_TYPE, name);
-    let booted = provider.boot(BootSpec {
+    let machine = entity::EntityId::new(machine::MACHINE_TYPE, name);
+    let booted = provider.start(BootSpec {
         base_image: base_image.to_owned(),
-        workspace: ws.clone(),
+        workspace: workspace.clone(),
         vcpus: 1,
         mem_mib: 256,
         machine: machine.clone(),
@@ -110,20 +110,20 @@ async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
         "echo from the guest > /workspace/reply.txt",
     )
     .await;
-    runtime.pull_ws().await.expect("pull");
-    let reply = std::fs::read(ws.join("reply.txt")).expect("the guest's write");
+    runtime.pull_workspace().await.expect("pull");
+    let reply = std::fs::read(workspace.join("reply.txt")).expect("the guest's write");
     assert_eq!(reply, b"from the guest\n");
-    let kept = std::fs::read(ws.join("hello.txt")).expect("the host's file");
+    let kept = std::fs::read(workspace.join("hello.txt")).expect("the host's file");
     assert_eq!(kept, b"through the guest");
     // A shared directory needs no copy: the host's later write is the guest's.
     if shared {
-        std::fs::write(ws.join("later.txt"), b"while it runs").expect("write");
+        std::fs::write(workspace.join("later.txt"), b"while it runs").expect("write");
         let seen = sh(&provider, &machine, "cat /workspace/later.txt").await;
         assert_eq!(seen, "while it runs");
     }
 
-    runtime.kill().await;
-    runtime.kill().await;
+    runtime.stop().await;
+    runtime.stop().await;
     drop(runtime);
 
     // The guest wrote its own root, never the image it started from.

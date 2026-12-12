@@ -1,6 +1,6 @@
 //! The actor framework on a real machine.
 //!
-//! The core and cluster crates reach time, randomness, tasks, the network, and
+//! The `actor` and `actor-cluster` crates reach time, randomness, tasks, the network, and
 //! the disk through seams. This crate implements each seam for production, as
 //! `actor-simulation` does for tests:
 //!
@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `Clock`, `Entropy`, `Spawner` | [`TokioClock`], [`OsEntropy`], [`TokioSpawner`] | spec §3.5 |
 //! | `Transport` | [`TcpTransport`] | spec cluster §3.1, §4, §10 |
-//! | `RaftWAL` | [`FileRaftWAL`] | spec cluster §3.4 |
+//! | `RaftWal` | [`FileRaftWal`] | spec cluster §3.4 |
 //!
 //! [`join()`] starts one node over them from a deployment's address plan, and
 //! [`depart`] stops it; `examples/cluster.rs` runs three. A [`TcpCluster`] is
@@ -19,20 +19,20 @@
 // deterministic (spec §10).
 #![allow(clippy::disallowed_methods)]
 
-mod host;
+mod environment;
 mod node;
 mod storage;
 mod transport;
 
-pub use host::OsEntropy;
-pub use host::TokioClock;
-pub use host::TokioSpawner;
-pub use node::JoinOptions;
+pub use environment::OsEntropy;
+pub use environment::TokioClock;
+pub use environment::TokioSpawner;
+pub use node::JoinConfig;
 pub use node::depart;
 pub use node::join;
 pub use node::shutdown_signal;
 pub use node::wait_for_cluster;
-pub use storage::FileRaftWAL;
+pub use storage::FileRaftWal;
 pub use transport::Encryption;
 pub use transport::TcpConfig;
 pub use transport::TcpTransport;

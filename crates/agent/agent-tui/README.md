@@ -48,5 +48,5 @@ Opening the agent reads its records with `GET /v1/{kind}/{agent}/records`.
 - One agent per run of the client, and quitting does not cancel the run in flight.
 - Opening an agent reads one page of its records, 500 by the gateway's default. The rest appear with the next run.
 - The prompt is one line, edited at its end.
-- The transcript is plain text. A tool's input and result are cut to 160 characters, and a record outside the conversation shows in its debug form. Width is counted in characters, so a wide one pushes its row past the edge.
+- The transcript is plain text. A tool's input and result are cut to 160 characters, and a record outside the conversation shows in its debug form. Width is counted in characters, so a wide one pushes its row past the gateway.
 - The tests cover the requests, the state, and the screen as drawn into a buffer. Nothing drives the client through a real terminal.

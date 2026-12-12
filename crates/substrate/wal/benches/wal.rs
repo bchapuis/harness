@@ -39,9 +39,9 @@ impl Rec {
 const MAX_RECORD: u32 = 1 << 20;
 
 /// The record schema: any fixed format does.
-const RECORDS: compat::Format = compat::Format::new("bench.records", 1);
+const RECORDS: compatibility::Format = compatibility::Format::new("bench.records", 1);
 
-/// One `append` to a real file: framing, one write, one fsync. The sweep shows
+/// One `append` to a real file: framing, one write, one fsync. The series shows
 /// that the fsync is paid once per call, not once per record.
 #[divan::bench(args = [1, 8, 64, 1024])]
 fn append(bencher: Bencher, records: usize) {

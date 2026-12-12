@@ -7,7 +7,7 @@
 use actor_serialization::Codec;
 use std::collections::BTreeSet;
 
-use entity::EntityName;
+use entity::EntityId;
 use entity::Seq;
 use entity::cluster::ShardId;
 use entity::facet::BlobId;
@@ -54,11 +54,11 @@ impl Rng {
     }
 }
 
-fn entity(i: u64) -> EntityName {
-    EntityName::new("test.Entity", format!("g{i}"))
+fn entity(i: u64) -> EntityId {
+    EntityId::new("test.Entity", format!("g{i}"))
 }
 
-fn all_entities() -> Vec<EntityName> {
+fn all_entities() -> Vec<EntityId> {
     (0..ENTITIES as u64).map(entity).collect()
 }
 
@@ -78,13 +78,13 @@ fn blob_bytes(i: u64) -> Vec<u8> {
 
 #[derive(Debug)]
 enum Op {
-    StoreRecord {
+    AppendRecords {
         after: Seq,
         term: Term,
         count: usize,
         kind: WriteKind,
     },
-    StoreSnapshot {
+    SaveSnapshot {
         at: Seq,
         term: Term,
         kind: WriteKind,
@@ -146,13 +146,13 @@ fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
         _ => WriteKind::Append,
     };
     match rng.below(100) {
-        0..=24 => Op::StoreRecord {
+        0..=24 => Op::AppendRecords {
             after,
             term,
             count: 1 + rng.below(3) as usize,
             kind,
         },
-        25..=34 => Op::StoreSnapshot {
+        25..=34 => Op::SaveSnapshot {
             at: after,
             term,
             kind,
@@ -192,27 +192,27 @@ fn apply(
     file: &FileEntityStore,
     mem: &MemoryEntityStore,
     shard: ShardId,
-    g: &EntityName,
+    g: &EntityId,
     op: &Op,
     where_: &str,
 ) {
     match op {
-        Op::StoreRecord {
+        Op::AppendRecords {
             after,
             term,
             count,
             kind,
         } => {
             let records: Vec<Vec<u8>> = (0..*count).map(|i| vec![b'r', i as u8]).collect();
-            let f = file.store_record(shard, g, *after, *term, records.clone(), *kind);
-            let m = mem.store_record(shard, g, *after, *term, records, *kind);
-            assert_eq!(f, m, "{where_}: store_record ack diverged ({op:?})");
+            let f = file.append_records(shard, g, *after, *term, records.clone(), *kind);
+            let m = mem.append_records(shard, g, *after, *term, records, *kind);
+            assert_eq!(f, m, "{where_}: append_records ack diverged ({op:?})");
         }
-        Op::StoreSnapshot { at, term, kind } => {
+        Op::SaveSnapshot { at, term, kind } => {
             let state = vec![b's', at.value() as u8];
-            let f = file.store_snapshot(shard, g, *at, *term, state.clone(), *kind);
-            let m = mem.store_snapshot(shard, g, *at, *term, state, *kind);
-            assert_eq!(f, m, "{where_}: store_snapshot ack diverged ({op:?})");
+            let f = file.save_snapshot(shard, g, *at, *term, state.clone(), *kind);
+            let m = mem.save_snapshot(shard, g, *at, *term, state, *kind);
+            assert_eq!(f, m, "{where_}: save_snapshot ack diverged ({op:?})");
         }
         Op::Truncate { after, term } => {
             file.truncate(shard, g, *after, *term);
@@ -385,13 +385,13 @@ fn file_store_matches_memory_store_under_a_seeded_op_stream() {
 }
 
 /// A read of a removed entity leaves it out of `entities`, which the split
-/// driver's GC enumerates.
+/// driver's collection enumerates.
 #[test]
 fn a_read_of_a_removed_entity_does_not_resurrect_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let g = entity(0);
     let store = open(dir.path());
-    let seeded = store.store_record(
+    let seeded = store.append_records(
         shard(0),
         &g,
         Seq::ZERO,

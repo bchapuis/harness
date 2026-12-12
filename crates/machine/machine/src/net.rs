@@ -1,10 +1,10 @@
-//! A machine's egress (machine spec §5.2 "Egress", M6): a tap device per
+//! A machine's egress (machine §5.2 "Egress", M6): a tap device per
 //! machine, an nftables table that decides what the tap may reach, and a
 //! masquerade out the node's uplink.
 //!
 //! A guest needs nothing from its node over IP. The kernel command line gives
 //! it its address and gateway, it resolves names against whatever resolver its
-//! image names, and the node reaches its agent over vsock. So the table drops
+//! image names, and the node reaches its guest over vsock. So the table drops
 //! every packet the tap addresses to the node, and forwards a packet only out
 //! the uplink.
 //!
@@ -21,12 +21,12 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use entity::EntityName;
+use entity::EntityId;
 use entity::facet::BlobId;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::entity::EgressPolicy;
+use crate::machine::EgressPolicy;
 
 /// An IPv4 address or prefix, written `a.b.c.d` or `a.b.c.d/len`: a
 /// destination a firewall rule names (machine §5.2). Parsing is the only way
@@ -149,17 +149,17 @@ const FORBIDDEN_V4: &[&str] = &[
     "127.0.0.0/8",
 ];
 
-fn name_hash(machine: &EntityName) -> BlobId {
+fn name_hash(machine: &EntityId) -> BlobId {
     BlobId::of(machine.to_string().as_bytes())
 }
 
 /// The machine's tap device: stable, so its counters attribute traffic to the
 /// machine, and within Linux's 15-character interface names.
-fn tap_name(machine: &EntityName) -> String {
+fn tap_name(machine: &EntityId) -> String {
     format!("hm-{:.8}", name_hash(machine).to_string())
 }
 
-fn table_name(machine: &EntityName) -> String {
+fn table_name(machine: &EntityId) -> String {
     format!("egress_{}", tap_name(machine).replace('-', "_"))
 }
 
@@ -176,7 +176,7 @@ fn table_name(machine: &EntityName) -> String {
 /// forbidden destinations, and last applies the policy. It always ends in a
 /// verdict.
 fn nft_ruleset(
-    machine: &EntityName,
+    machine: &EntityId,
     policy: &EgressPolicy,
     cluster: &[Cidr],
     uplink: &str,
@@ -265,7 +265,7 @@ impl Egress {
     /// Install `machine`'s tap and ruleset on a free subnet.
     pub(crate) fn wire(
         self: &Arc<Egress>,
-        machine: &EntityName,
+        machine: &EntityId,
         policy: &EgressPolicy,
     ) -> std::io::Result<Wired> {
         let config = &self.config;
@@ -345,8 +345,8 @@ fn run(program: &str, args: &[&str], stdin: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn machine() -> EntityName {
-        EntityName::new("machine", "dev-box")
+    fn machine() -> EntityId {
+        EntityId::new("machine.Machine", "dev-box")
     }
 
     fn rules(policy: EgressPolicy) -> String {
@@ -529,7 +529,7 @@ mod tests {
     fn the_masquerade_counter_attributes_flows_per_machine() {
         let tap = tap_name(&machine());
         assert_eq!(tap.len(), 11);
-        assert_ne!(tap, tap_name(&EntityName::new("machine", "other")));
+        assert_ne!(tap, tap_name(&EntityId::new("machine.Machine", "other")));
         let masquerade = format!("iifname \"{tap}\" oifname \"wan0\" counter masquerade");
         assert!(rules(EgressPolicy::Open).contains(&masquerade));
     }

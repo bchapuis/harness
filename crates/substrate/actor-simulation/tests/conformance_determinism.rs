@@ -41,9 +41,9 @@ use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
 use actor_simulation::Workload;
 use actor_simulation::check_cluster_reproducible;
-use actor_simulation::check_reproducible;
-use actor_simulation::replay_cluster_swarm;
-use actor_simulation::replay_swarm;
+use actor_simulation::replay_cluster_sweep;
+use actor_simulation::replay_seed;
+use actor_simulation::replay_sweep;
 use actor_simulation::sweep_seeds;
 use serde::Deserialize;
 use serde::Serialize;
@@ -72,7 +72,7 @@ fn the_same_seed_yields_an_identical_event_stream() {
 
 #[test]
 fn different_seeds_can_diverge_but_each_is_stable() {
-    // Each seed is internally reproducible (the core determinism guarantee).
+    // Each seed is internally reproducible (the actor layer's determinism guarantee).
     assert_eq!(event_stream(7), event_stream(7));
     assert_eq!(event_stream(8), event_stream(8));
 }
@@ -258,15 +258,15 @@ impl Workload for AskStorm {
 #[test]
 fn single_node_event_stream_is_byte_identical_across_seeds() {
     let workload = AskStorm { actors: 4, asks: 8 };
-    if let Err(divergence) = replay_swarm(&workload, sweep_seeds(0..128)) {
+    if let Err(divergence) = replay_sweep(&workload, sweep_seeds(0..128)) {
         panic!("{divergence}");
     }
 }
 
 #[test]
-fn single_node_one_seed_replays_identically() {
+fn single_node_one_seed_is_reproducible() {
     let workload = AskStorm { actors: 3, asks: 5 };
-    assert!(check_reproducible(&workload, 7).is_ok());
+    assert!(replay_seed(&workload, 7).is_ok());
 }
 
 // --- A cluster workload (the stronger contract: multi-node + faults) ----------
@@ -302,10 +302,10 @@ struct DiscoverAndCall {
     rounds: u64,
 }
 
-/// The swarm suites' detector cadence: a nemesis partitions and heals inside one
+/// The sweep suites' detector cadence: a nemesis partitions and heals inside one
 /// run, so suspicion matures faster here than the tree's default
 /// ([`actor_simulation::swim_config`]) sets it.
-fn swarm_swim() -> SwimConfig {
+fn sweep_swim() -> SwimConfig {
     SwimConfig {
         probe_interval: Duration::from_millis(100),
         rtt: Duration::from_millis(50),
@@ -325,7 +325,7 @@ impl ClusterWorkload for DiscoverAndCall {
 
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Gossip {
-            swim: swarm_swim(),
+            swim: sweep_swim(),
             downing: DowningPolicy::Timeout(Duration::from_millis(300)),
         }
     }
@@ -363,13 +363,13 @@ fn cluster_event_stream_is_byte_identical_under_faults_across_seeds() {
         nodes: 3,
         rounds: 8,
     };
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..24)) {
+    if let Err(divergence) = replay_cluster_sweep(&workload, sweep_seeds(0..24)) {
         panic!("{divergence}");
     }
 }
 
 #[test]
-fn cluster_one_seed_replays_identically() {
+fn cluster_one_seed_is_reproducible() {
     let workload = DiscoverAndCall {
         nodes: 3,
         rounds: 6,
@@ -400,7 +400,7 @@ impl ClusterWorkload for RegistryChurn {
 
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Registry {
-            swim: swarm_swim(),
+            swim: sweep_swim(),
             sync_interval: Duration::from_millis(100),
             faults: RegistryFaultPolicy {
                 max_latency: Duration::from_millis(40),
@@ -454,7 +454,7 @@ fn registry_mode_event_stream_is_byte_identical_across_seeds() {
         nodes: 3,
         rounds: 8,
     };
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..24)) {
+    if let Err(divergence) = replay_cluster_sweep(&workload, sweep_seeds(0..24)) {
         panic!("{divergence}");
     }
 }
@@ -481,7 +481,7 @@ impl ClusterWorkload for LeaderChurn {
 
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::leader(
-            swarm_swim(),
+            sweep_swim(),
             3,
             DowningPolicy::Timeout(Duration::from_millis(300)),
         )
@@ -539,7 +539,7 @@ impl ClusterWorkload for RestartReplay {
     }
 
     fn mode(&self) -> ClusterModeSpec {
-        ClusterModeSpec::leader(swarm_swim(), 3, DowningPolicy::Conservative)
+        ClusterModeSpec::leader(sweep_swim(), 3, DowningPolicy::Conservative)
     }
 
     fn setup(&self, ctx: &ClusterCtx) {
@@ -577,7 +577,7 @@ fn restart_churn_event_stream_is_byte_identical_across_seeds() {
         nodes: 3,
         rounds: 8,
     };
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..24)) {
+    if let Err(divergence) = replay_cluster_sweep(&workload, sweep_seeds(0..24)) {
         panic!("{divergence}");
     }
 }
@@ -591,7 +591,7 @@ fn leader_mode_event_stream_is_byte_identical_across_seeds() {
         nodes: 3,
         rounds: 8,
     };
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..24)) {
+    if let Err(divergence) = replay_cluster_sweep(&workload, sweep_seeds(0..24)) {
         panic!("{divergence}");
     }
 }
@@ -627,7 +627,7 @@ impl Workload for NonDeterministic {
 fn the_checker_catches_a_determinism_leak() {
     // Mirrors `harness_detects_a_silently_lost_ask`: prove the harness fails on a
     // genuinely non-reproducible run rather than passing everything.
-    let failure = check_reproducible(&NonDeterministic, 1)
+    let failure = replay_seed(&NonDeterministic, 1)
         .expect_err("ambient nondeterminism must be caught")
         .to_string();
     assert!(
@@ -637,7 +637,7 @@ fn the_checker_catches_a_determinism_leak() {
     );
 }
 
-// --- Cluster utilities (utilities spec §4–§5, actor §10) ---------------------
+// --- Cluster utilities (utilities §4–§5, actor §10) ---------------------
 
 /// The singleton's handoff message; delivered locally by the manager, so it
 /// needs no `register` entry.
@@ -660,7 +660,7 @@ const UTILITIES_SINGLETON: &str = "repro-singleton";
 /// A workload over the cluster utilities, pinning their deterministic
 /// state: the singleton manager's tick loop and `SingletonStarted`/`Stopped`
 /// event ordering as anchors move under the nemesis, the router's seeded
-/// `Random` draws, and rendezvous selection (utilities spec §4–§5). Like every
+/// `Random` draws, and rendezvous selection (utilities §4–§5). Like every
 /// utility, these must reproduce byte-for-byte from the seed (actor §10 #1).
 struct UtilitiesChurn {
     nodes: usize,
@@ -678,7 +678,7 @@ impl ClusterWorkload for UtilitiesChurn {
 
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::Gossip {
-            swim: swarm_swim(),
+            swim: sweep_swim(),
             downing: DowningPolicy::Conservative,
         }
     }
@@ -733,7 +733,7 @@ fn utilities_event_stream_is_byte_identical_across_seeds() {
         nodes: 3,
         rounds: 8,
     };
-    if let Err(divergence) = replay_cluster_swarm(&workload, sweep_seeds(0..24)) {
+    if let Err(divergence) = replay_cluster_sweep(&workload, sweep_seeds(0..24)) {
         panic!("{divergence}");
     }
 }

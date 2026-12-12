@@ -1,7 +1,7 @@
 # Seeds that once failed, replayed ahead of every sweep of their workload:
 # `<workload name> <seed>` per line, the name as the failure reports it. Seeds
-# are absolute: SWARM_SEED_BASE never shifts them. Replay one alone with
-# `SWARM_SEED_BASE=<seed> SWARM_SEEDS=1 cargo test -p <crate> --test <file>`.
+# are absolute: SWEEP_SEED_BASE never shifts them. Replay one alone with
+# `SWEEP_SEED_BASE=<seed> SWEEP_SEEDS=1 cargo test -p <crate> --test <file>`.
 # Each note names the bug.
 
 # A singleton judged before the healed cluster had converged.
@@ -29,29 +29,29 @@ linearizable-remote-register 88000261
 
 # Asks left pending at quiescence: a flush shorter than the call deadline (1),
 # and asks abandoned by `try_join_all` (2).
-entity-account-swarm 60000014   # (1)
-entity-account-swarm 94000001
-entity-blob-swarm 94000191      # (2)
-entity-blob-swarm 99000090
-entity-ws-swarm 94000683        # (2), on the checkpoint's chunk puts
-entity-ws-swarm 99000858
-entity-sql-account-swarm 95000206
-machine-swarm 70000001
+entity-account-sweep 60000014   # (1)
+entity-account-sweep 94000001
+entity-blob-sweep 94000191      # (2)
+entity-blob-sweep 99000090
+entity-workspace-sweep 94000683        # (2), on the checkpoint's chunk puts
+entity-workspace-sweep 99000858
+entity-sql-account-sweep 95000206
+machine-sweep 70000001
 
 # An acknowledged write lost: a replica took an identical append from a stale
 # head as a re-delivery.
-entity-account-swarm 41000332
+entity-account-sweep 41000332
 
 # A workspace read judged against an `Unavailable` write, which may commit.
-entity-ws-swarm 6
+entity-workspace-sweep 6
 
 # A commit lost to two restarts that wiped the only replicas holding it: the
-# swarm's stores died with their process, past the quorum tier's promise.
-workflow-swarm 457678000179
+# sweep's stores died with their process, past the quorum level's promise.
+workflow-sweep 457678000179
 
 # Live asks read as lost: the seeded loss outlived the traffic, so the alarm
 # drivers' polls ran to their deadlines and one was open at every settle step.
-machine-swarm 6
-machine-swarm 457678000005
-machine-swarm 457678000044
-machine-swarm 457678000068
+machine-sweep 6
+machine-sweep 457678000005
+machine-sweep 457678000044
+machine-sweep 457678000068

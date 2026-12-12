@@ -13,20 +13,20 @@ use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::activator::Activate;
+use crate::activator::Activator;
+use crate::activator::ReadEvents;
+use crate::activator::ReadReply;
+use crate::activator::activator_key;
 use crate::alarm_index::AlarmIndex;
 use crate::alarm_index::AlarmWiring;
 use crate::blocking::NodeStore;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityHandler;
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::entity::EventHistory;
 use crate::error::EntityError;
-use crate::gateway::Activate;
-use crate::gateway::Gateway;
-use crate::gateway::ReadEvents;
-use crate::gateway::ReadReply;
-use crate::gateway::gateway_key;
 use crate::host::Host;
 use crate::host::RunTyped;
 use crate::journal::Seq;
@@ -41,9 +41,9 @@ use crate::subscription::RecordSink;
 use crate::subscription::SUB_BUFFER;
 use crate::subscription::Subscribe;
 use crate::subscription::Subscription;
+use crate::system::Durability;
 use crate::system::EntitySystem;
 use crate::system::ShardId;
-use crate::system::Tier;
 
 const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -53,7 +53,7 @@ const RESOLVE_BACKOFF: Duration = Duration::from_millis(50);
 /// A bound on redirect attempts; the caller's deadline is the real one.
 const RESOLVE_ATTEMPTS: usize = 200;
 
-/// One attempt's wait on a gateway, short so a hint at a crashed leader fails
+/// One attempt's wait on an activator, short so a hint at a crashed leader fails
 /// fast instead of spending the whole deadline.
 const FORWARD_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -62,22 +62,22 @@ const FORWARD_TIMEOUT: Duration = Duration::from_millis(500);
 /// round trip.
 const EVENT_SCAN_FLOOR: usize = 256;
 
-/// How often the alarm driver sweeps the shards this node leads. It bounds only
+/// How often the alarm driver scans the shards this node leads. It bounds only
 /// how late a hibernated or failed-over entity's alarm fires.
 const ALARM_DRIVE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// A bounded cache in two generations (§5.2): a hit promotes into `hot`, and a
 /// full `hot` becomes `cold`, dropping the old `cold`. Approximate LRU at O(1)
-/// per operation; a miss costs one gateway round trip.
+/// per operation; a miss costs one activator round trip.
 struct Generations<V: Clone> {
-    hot: HashMap<EntityName, V>,
-    cold: HashMap<EntityName, V>,
+    hot: HashMap<EntityId, V>,
+    cold: HashMap<EntityId, V>,
     capacity: usize,
 }
 
 /// A retired generation, handed back so the caller frees its `capacity` entries
 /// outside the lock every dispatch takes.
-type Displaced<V> = Option<HashMap<EntityName, V>>;
+type Displaced<V> = Option<HashMap<EntityId, V>>;
 
 impl<V: Clone> Generations<V> {
     fn new(capacity: usize) -> Generations<V> {
@@ -88,7 +88,7 @@ impl<V: Clone> Generations<V> {
         }
     }
 
-    fn get(&mut self, name: &EntityName) -> (Option<V>, Displaced<V>) {
+    fn get(&mut self, name: &EntityId) -> (Option<V>, Displaced<V>) {
         if let Some(host) = self.hot.get(name) {
             return (Some(host.clone()), None);
         }
@@ -99,7 +99,7 @@ impl<V: Clone> Generations<V> {
         (Some(host), displaced)
     }
 
-    fn insert(&mut self, name: EntityName, host: V) -> Displaced<V> {
+    fn insert(&mut self, name: EntityId, host: V) -> Displaced<V> {
         let displaced = if self.hot.len() >= self.capacity && !self.hot.contains_key(&name) {
             Some(std::mem::replace(
                 &mut self.cold,
@@ -112,21 +112,21 @@ impl<V: Clone> Generations<V> {
         displaced
     }
 
-    fn remove(&mut self, name: &EntityName) {
+    fn remove(&mut self, name: &EntityId) {
         self.hot.remove(name);
         self.cold.remove(name);
     }
 
-    fn contains(&self, name: &EntityName) -> bool {
+    fn contains(&self, name: &EntityId) -> bool {
         self.hot.contains_key(name) || self.cold.contains_key(name)
     }
 }
 
 /// The resolved hosts shared by every [`EntityRef`] an [`Entities`] hands out, so
-/// a hit goes straight to the host, off the gateway (§5.2).
+/// a hit goes straight to the host, off the activator (§5.2).
 ///
 /// One mutex, not sharded: `benches/contention.rs` measures 8.6 M lookups/s at
-/// sixteen threads, far above what one gateway's uplink can ask for.
+/// sixteen threads, far above what one activator's uplink can ask for.
 pub(crate) struct HostCache<G: Entity> {
     system: G::System,
     entity_type: &'static str,
@@ -153,7 +153,7 @@ impl<G: Entity> HostCache<G> {
         })
     }
 
-    pub(crate) fn shard_of(&self, name: &EntityName) -> ShardId {
+    pub(crate) fn shard_of(&self, name: &EntityId) -> ShardId {
         resolve_shard(
             self.shard_map.as_ref(),
             self.entity_type,
@@ -166,7 +166,7 @@ impl<G: Entity> HostCache<G> {
     /// leader and the host is not on it: a write to a deposed leader can time out,
     /// and a timeout cannot be retried. A node outside the shard cannot know, so it
     /// relies on the failed call to invalidate.
-    fn get(&self, name: &EntityName) -> Option<ActorRef<Host<G>>> {
+    fn get(&self, name: &EntityId) -> Option<ActorRef<Host<G>>> {
         let (found, displaced) = {
             let mut hosts = self.hosts.lock().expect("host cache mutex poisoned");
             let (host, displaced) = hosts.get(name);
@@ -183,7 +183,7 @@ impl<G: Entity> HostCache<G> {
         found
     }
 
-    fn put(&self, name: EntityName, host: ActorRef<Host<G>>) {
+    fn put(&self, name: EntityId, host: ActorRef<Host<G>>) {
         // The guard is a temporary of this statement, so `displaced` drops unlocked.
         let displaced = self
             .hosts
@@ -193,14 +193,14 @@ impl<G: Entity> HostCache<G> {
         drop(displaced);
     }
 
-    fn remove(&self, name: &EntityName) {
+    fn remove(&self, name: &EntityId) {
         self.hosts
             .lock()
             .expect("host cache mutex poisoned")
             .remove(name);
     }
 
-    fn contains(&self, name: &EntityName) -> bool {
+    fn contains(&self, name: &EntityId) -> bool {
         self.hosts
             .lock()
             .expect("host cache mutex poisoned")
@@ -212,18 +212,18 @@ impl<G: Entity> HostCache<G> {
 /// the `G: EntityHandler<M>` bound on `ask` and `tell` is **E10**.
 pub struct EntityRef<G: Entity> {
     entity_type: &'static str,
-    name: EntityName,
-    gateway: ActorRef<Gateway<G>>,
+    name: EntityId,
+    activator: ActorRef<Activator<G>>,
     system: G::System,
     /// Present only on a ref minted by an [`Entities`] on this node.
     cache: Option<Arc<HostCache<G>>>,
 }
 
-// On the wire a ref is its name and gateway; the gateway rebinds on decode, and
+// On the wire a ref is its name and activator; the activator rebinds on decode, and
 // the system comes from it.
 impl<G: Entity> Serialize for EntityRef<G> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        (&self.name, &self.gateway).serialize(serializer)
+        (&self.name, &self.activator).serialize(serializer)
     }
 }
 
@@ -231,12 +231,12 @@ impl<G: Entity> Serialize for EntityRef<G> {
 // recover, so a type hosted under another name must not ship its refs.
 impl<'de, G: Entity> Deserialize<'de> for EntityRef<G> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let (name, gateway) = <(EntityName, ActorRef<Gateway<G>>)>::deserialize(deserializer)?;
-        let system = gateway.system().clone();
+        let (name, activator) = <(EntityId, ActorRef<Activator<G>>)>::deserialize(deserializer)?;
+        let system = activator.system().clone();
         Ok(EntityRef {
             entity_type: G::ENTITY_TYPE,
             name,
-            gateway,
+            activator,
             system,
             cache: None,
         })
@@ -249,7 +249,7 @@ impl<G: Entity> Clone for EntityRef<G> {
         EntityRef {
             entity_type: self.entity_type,
             name: self.name.clone(),
-            gateway: self.gateway.clone(),
+            activator: self.activator.clone(),
             system: self.system.clone(),
             cache: self.cache.clone(),
         }
@@ -259,21 +259,21 @@ impl<G: Entity> Clone for EntityRef<G> {
 impl<G: Entity> EntityRef<G> {
     pub(crate) fn new(
         entity_type: &'static str,
-        name: EntityName,
-        gateway: ActorRef<Gateway<G>>,
+        name: EntityId,
+        activator: ActorRef<Activator<G>>,
         system: G::System,
         cache: Option<Arc<HostCache<G>>>,
     ) -> EntityRef<G> {
         EntityRef {
             entity_type,
             name,
-            gateway,
+            activator,
             system,
             cache,
         }
     }
 
-    pub fn name(&self) -> &EntityName {
+    pub fn name(&self) -> &EntityId {
         &self.name
     }
 
@@ -363,13 +363,13 @@ impl<G: Entity> EntityRef<G> {
         let mut base = Seq::ZERO;
         let mut events = Vec::new();
         let mut cursor = from;
-        let mut target = self.gateway.clone();
+        let mut target = self.activator.clone();
         while events.len() < limit {
             let want = (limit - events.len())
                 .max(EVENT_SCAN_FLOOR)
                 .min(u32::MAX as usize) as u32;
             let reply = self
-                .gateway_ask(
+                .activator_ask(
                     &mut target,
                     || ReadEvents::new(self.name.clone(), cursor, want),
                     deadline,
@@ -377,11 +377,12 @@ impl<G: Entity> EntityRef<G> {
                 .await?;
             let page = match reply {
                 ReadReply::Page(page) => page,
-                // The gateway is still recovering the committed head.
+                // The activator is still recovering the committed head.
                 ReadReply::Warming => {
                     if deadline.duration_since(self.system.now()).is_zero() {
                         return Err(EntityError::Unavailable(
-                            "read deadline exhausted while the gateway recovered the floor".into(),
+                            "read deadline exhausted while the activator recovered the floor"
+                                .into(),
                         ));
                     }
                     self.system.sleep(RESOLVE_BACKOFF).await;
@@ -408,7 +409,7 @@ impl<G: Entity> EntityRef<G> {
     }
 
     /// The live host for this name: from the cache when `use_cache`, else through
-    /// the gateway, caching the answer.
+    /// the activator, caching the answer.
     async fn resolve(
         &self,
         use_cache: bool,
@@ -418,9 +419,9 @@ impl<G: Entity> EntityRef<G> {
         {
             return Ok(host);
         }
-        let mut target = self.gateway.clone();
+        let mut target = self.activator.clone();
         let host = self
-            .gateway_ask(&mut target, || Activate::new(self.name.clone()), deadline)
+            .activator_ask(&mut target, || Activate::new(self.name.clone()), deadline)
             .await?;
         if let Some(cache) = &self.cache {
             cache.put(self.name.clone(), host.clone());
@@ -429,18 +430,18 @@ impl<G: Entity> EntityRef<G> {
     }
 
     /// The bounded redirect (§5.2): ask `target`, follow each not-leader
-    /// hint, re-discover a gateway when one is unreachable, and back off, until
-    /// an answer or `deadline`. Safe because no gateway request commits anything.
+    /// hint, re-discover an activator when one is unreachable, and back off, until
+    /// an answer or `deadline`. Safe because no activator request commits anything.
     /// `target` keeps the leader found, for a caller that asks again.
-    async fn gateway_ask<M, T>(
+    async fn activator_ask<M, T>(
         &self,
-        target: &mut ActorRef<Gateway<G>>,
+        target: &mut ActorRef<Activator<G>>,
         make: impl Fn() -> M,
         deadline: actor::Instant,
     ) -> Result<T, EntityError>
     where
         M: Message<Reply = Result<T, EntityError>>,
-        Gateway<G>: actor::Handler<M>,
+        Activator<G>: actor::Handler<M>,
     {
         let mut hint = target.id().node();
         for _ in 0..RESOLVE_ATTEMPTS {
@@ -456,26 +457,26 @@ impl<G: Entity> EntityRef<G> {
                 // An undiscovered hint keeps the target: the shard is electing.
                 Ok(Err(EntityError::NotLeader(h))) => {
                     hint = h;
-                    if let Some(gateway) = self
-                        .gateways()
+                    if let Some(activator) = self
+                        .activators()
                         .into_iter()
-                        .find(|gateway| gateway.id().node() == hint)
+                        .find(|activator| activator.id().node() == hint)
                     {
-                        *target = gateway;
+                        *target = activator;
                     }
                 }
                 Ok(Err(other)) => return Err(other),
-                // Prefer any gateway but the one that failed: its registration can
+                // Prefer any activator but the one that failed: its registration can
                 // outlive the crash.
                 Err(_) => {
                     let failed = target.id().node();
-                    let gateways = self.gateways();
-                    if let Some(gateway) = gateways
+                    let activators = self.activators();
+                    if let Some(activator) = activators
                         .iter()
-                        .find(|gateway| gateway.id().node() != failed)
-                        .or_else(|| gateways.first())
+                        .find(|activator| activator.id().node() != failed)
+                        .or_else(|| activators.first())
                     {
-                        *target = gateway.clone();
+                        *target = activator.clone();
                     }
                 }
             }
@@ -484,10 +485,10 @@ impl<G: Entity> EntityRef<G> {
         Err(EntityError::NotLeader(hint))
     }
 
-    fn gateways(&self) -> Vec<ActorRef<Gateway<G>>> {
+    fn activators(&self) -> Vec<ActorRef<Activator<G>>> {
         self.system
             .receptionist()
-            .lookup(gateway_key::<G>(self.entity_type))
+            .lookup(activator_key::<G>(self.entity_type))
     }
 
     /// Run `call` on the resolved host. If its error proves the command never ran,
@@ -529,14 +530,14 @@ impl<G: Entity> EntityRef<G> {
 
 /// A hosted entity type (spec §5.2): address its entities by key.
 pub struct Entities<G: Entity> {
-    gateway: ActorRef<Gateway<G>>,
+    activator: ActorRef<Activator<G>>,
     cache: Arc<HostCache<G>>,
 }
 
 impl<G: Entity> Clone for Entities<G> {
     fn clone(&self) -> Self {
         Entities {
-            gateway: self.gateway.clone(),
+            activator: self.activator.clone(),
             cache: Arc::clone(&self.cache),
         }
     }
@@ -547,8 +548,8 @@ impl<G: Entity> Entities<G> {
     pub fn entity(&self, key: impl Into<String>) -> EntityRef<G> {
         EntityRef::new(
             self.cache.entity_type,
-            EntityName::new(self.cache.entity_type, key),
-            self.gateway.clone(),
+            EntityId::new(self.cache.entity_type, key),
+            self.activator.clone(),
             self.cache.system.clone(),
             Some(Arc::clone(&self.cache)),
         )
@@ -557,13 +558,13 @@ impl<G: Entity> Entities<G> {
     /// The node leading `key`'s shard, if this node knows it (§5.1). An
     /// observation: leadership can move right after.
     pub fn leader(&self, key: impl Into<String>) -> Option<NodeId> {
-        let name = EntityName::new(self.cache.entity_type, key);
+        let name = EntityId::new(self.cache.entity_type, key);
         self.cache.system.shard_leader(self.cache.shard_of(&name))
     }
 
     pub fn is_cached(&self, key: impl Into<String>) -> bool {
         self.cache
-            .contains(&EntityName::new(self.cache.entity_type, key))
+            .contains(&EntityId::new(self.cache.entity_type, key))
     }
 
     /// Ask for shard `index` to split at the midpoint of its hash range
@@ -573,7 +574,7 @@ impl<G: Entity> Entities<G> {
     ///
     /// Best-effort: the request waits on this node while the shard is busy,
     /// and is dropped if the shard is gone, already splitting, or one hash
-    /// wide, or if this node stops first. A no-op on the local tier and on a
+    /// wide, or if this node stops first. A no-op on the local level and on a
     /// routing-only client, which have no shard map to change.
     pub fn split_shard(&self, index: u32) {
         self.cache.shard_map.request_split(index);
@@ -591,7 +592,7 @@ impl<G: Entity> Entities<G> {
     /// The nodes replicating `key`'s shard, from the committed shard map; empty on
     /// a routing-only client.
     pub fn replicas(&self, key: impl Into<String>) -> Vec<NodeId> {
-        let name = EntityName::new(self.cache.entity_type, key);
+        let name = EntityId::new(self.cache.entity_type, key);
         let index = self.cache.shard_of(&name).index;
         self.cache.shard_map.replicas(index).unwrap_or_default()
     }
@@ -604,14 +605,14 @@ impl<G: Entity> Entities<G> {
     pub(crate) async fn indexed_alarms(
         &self,
         key: &str,
-    ) -> Result<Vec<(EntityName, u64)>, EntityError> {
+    ) -> Result<Vec<(EntityId, u64)>, EntityError> {
         let (system, entity_type) = (&self.cache.system, self.cache.entity_type);
         let Some(index) = hosted_here(system, crate::alarm_index::ALARM_INDEX_TYPE) else {
             return Err(EntityError::Unavailable(
                 "this node hosts no alarm index".into(),
             ));
         };
-        let shard = self.cache.shard_of(&EntityName::new(entity_type, key));
+        let shard = self.cache.shard_of(&EntityId::new(entity_type, key));
         let (index, _) = AlarmWiring::new(index, entity_type);
         index.pending(shard.index).await
     }
@@ -634,36 +635,36 @@ pub trait EntityExt: EntitySystem {
     }
 
     /// Address `G` as a routing-only client that hosts nothing, through a host's
-    /// gateway found in the receptionist; `None` until one has gossiped in.
+    /// activator found in the receptionist; `None` until one has gossiped in.
     fn entities_client<G>(&self, entity_type: &'static str) -> Option<Entities<G>>
     where
         G: Entity<System = Self>,
     {
-        let gateway = self
+        let activator = self
             .receptionist()
-            .lookup(gateway_key::<G>(entity_type))
+            .lookup(activator_key::<G>(entity_type))
             .into_iter()
             .next()?;
-        Some(routing_only(self, entity_type, gateway))
+        Some(routing_only(self, entity_type, activator))
     }
 }
 
 impl<T: EntitySystem> EntityExt for T {}
 
-/// A handle that routes through `gateway` and hosts nothing. One shard and no
+/// A handle that routes through `activator` and hosts nothing. One shard and no
 /// map: a client in none of the type's groups knows no leader, so every
-/// uncached name resolves through a gateway.
+/// uncached name resolves through an activator.
 fn routing_only<S, G>(
     system: &S,
     entity_type: &'static str,
-    gateway: ActorRef<Gateway<G>>,
+    activator: ActorRef<Activator<G>>,
 ) -> Entities<G>
 where
     S: EntitySystem,
     G: Entity<System = S>,
 {
     Entities {
-        gateway,
+        activator,
         cache: HostCache::new(
             system.clone(),
             entity_type,
@@ -674,23 +675,25 @@ where
     }
 }
 
-/// A routing-only handle on the gateway this node itself hosts for
-/// `entity_type`, if it hosts the type. A peer's gateway does not count: it
+/// A routing-only handle on the activator this node itself hosts for
+/// `entity_type`, if it hosts the type. A peer's activator does not count: it
 /// says the peer hosts the type, not this node.
 pub(crate) fn hosted_here<S, G>(system: &S, entity_type: &'static str) -> Option<Entities<G>>
 where
     S: EntitySystem,
     G: Entity<System = S>,
 {
-    let gateways = system.receptionist().lookup(gateway_key::<G>(entity_type));
-    let here = gateways
+    let activators = system
+        .receptionist()
+        .lookup(activator_key::<G>(entity_type));
+    let here = activators
         .into_iter()
-        .find(|gateway| gateway.id().node() == system.node())?;
+        .find(|activator| activator.id().node() == system.node())?;
     Some(routing_only(system, entity_type, here))
 }
 
 /// Host a type on this node (§5.3): its store, replica store, shard map, and
-/// gateway, and its alarm driver when it is given the node's alarm index, as a
+/// activator, and its alarm driver when it is given the node's alarm index, as a
 /// type that declares the alarm facet is. Returns the shard map for the node's
 /// handoff.
 pub(crate) fn build_entities<S, G>(
@@ -716,7 +719,7 @@ where
         .register(replica_store_key::<S>(entity_type), &replica_store);
     let shard_map = system.shard_map(entity_type, &config, store);
     let host_cache_capacity = config.host_cache_capacity;
-    let gateway = system.spawn(Gateway::new(
+    let activator = system.spawn(Activator::new(
         entity_type,
         Arc::clone(&shard_map),
         shards,
@@ -727,9 +730,9 @@ where
     ));
     system
         .receptionist()
-        .register(gateway_key::<G>(entity_type), &gateway);
+        .register(activator_key::<G>(entity_type), &activator);
     let handle = Entities {
-        gateway,
+        activator,
         cache: HostCache::new(
             system.clone(),
             entity_type,
@@ -745,11 +748,11 @@ where
     (handle, shard_map)
 }
 
-/// Fire alarms across hibernation and failover (facets §5.4): sweep the shards
+/// Fire alarms across hibernation and failover (facets §5.4): scan the shards
 /// this node leads, every [`ALARM_DRIVE_INTERVAL`], for as long as there may be
 /// an alarm to fire.
 ///
-/// On a tier where leadership arrives by election there always may be: a shard
+/// On a level where leadership arrives by election there always may be: a shard
 /// this node comes to lead brings its registrations with it. Where this node
 /// leads every shard for good, the only deadlines are those the index held at
 /// start and those it has acknowledged to this node's hosts since, so past the
@@ -776,7 +779,7 @@ async fn alarm_driver_loop<S, G>(
             horizon = horizon.max(due);
         }
         let now = system.now().as_nanos();
-        let idle = sweep_alarms(&system, &entities, &index, now).await;
+        let idle = scan_alarms(&system, &entities, &index, now).await;
         if settled && idle && now > horizon {
             match acked.recv().await {
                 Ok(due) => horizon = horizon.max(due),
@@ -788,7 +791,7 @@ async fn alarm_driver_loop<S, G>(
     }
 }
 
-/// The shards an alarm driver sweeps: the committed map's, or the founding
+/// The shards an alarm driver scans: the committed map's, or the founding
 /// ones while it boots.
 fn alarm_shards<G: Entity>(entities: &Entities<G>) -> Vec<u32> {
     let indices = entities.cache.shard_map.shard_indices();
@@ -813,14 +816,14 @@ async fn latest_deadline<G: Entity>(entities: &Entities<G>, index: &AlarmWiring<
     latest
 }
 
-/// One sweep: for each shard this node leads, re-activate every entity its
+/// One scan: for each shard this node leads, re-activate every entity its
 /// alarm index holds as due at `now`. The host re-arms from its folded
-/// deadline, so the index is only a hint. Returns whether the sweep was idle:
+/// deadline, so the index is only a hint. Returns whether the scan was idle:
 /// every index answered, and none held a due entity.
 ///
 /// After a split or merge, a due entity re-activates on its live shard and
 /// registers there; only then is the stale entry cleared, so no wake is orphaned.
-async fn sweep_alarms<S, G>(
+async fn scan_alarms<S, G>(
     system: &S,
     entities: &Entities<G>,
     index: &AlarmWiring<S>,
@@ -863,8 +866,8 @@ where
 mod tests {
     use super::*;
 
-    fn name(key: &str) -> EntityName {
-        EntityName::new("test.Entity", key)
+    fn name(key: &str) -> EntityId {
+        EntityId::new("test.Entity", key)
     }
 
     /// The property the bound exists for: addressing an unbounded stream of distinct

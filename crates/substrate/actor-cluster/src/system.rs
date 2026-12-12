@@ -862,7 +862,7 @@ where
         self.propose_or_forward(group, command, &voters).await;
     }
 
-    async fn transfer_group_leadership(&self, group: GroupId, target: NodeId) -> bool {
+    async fn transfer_leadership(&self, group: GroupId, target: NodeId) -> bool {
         let Some(raft) = self.group(group) else {
             return false;
         };
@@ -1252,10 +1252,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             .copied()
             .filter(|&n| n != self.node())
         {
-            if self
-                .transfer_group_leadership(GroupId::CONTROL, target)
-                .await
-            {
+            if self.transfer_leadership(GroupId::CONTROL, target).await {
                 return;
             }
         }

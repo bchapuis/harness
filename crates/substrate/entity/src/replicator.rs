@@ -1,7 +1,7 @@
-//! The `Quorum` tier's journal (spec storage §5.1, §5): one [`QuorumReplicator`] per
+//! The `Quorum` level's journal (spec storage §5.1, §5): one [`QuorumReplicator`] per
 //! shard appends each entity's records to a quorum of the shard's replicas, fenced
 //! by the shard term, and a new leader recovers each entity's head by read-repair
-//! before it serves the entity (**E14**). The `Local` tier needs none of this.
+//! before it serves the entity (**E14**). The `Local` level needs none of this.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -18,15 +18,17 @@ use futures::StreamExt;
 use futures::future::join_all;
 use futures::stream::FuturesUnordered;
 
-use crate::blobs::BlobId;
+use crate::blob::BlobId;
 use crate::blocking::NodeStore;
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
 use crate::journal::EntityJournalError;
 use crate::journal::RecordPage;
 use crate::journal::Seq;
 use crate::journal::Term;
+use crate::replica_store::AppendRecords;
+use crate::replica_store::CollectBlobs;
 use crate::replica_store::GetBlob;
 use crate::replica_store::HasBlob;
 use crate::replica_store::ListBlobs;
@@ -34,15 +36,13 @@ use crate::replica_store::ListEntities;
 use crate::replica_store::Prepare;
 use crate::replica_store::PutBlob;
 use crate::replica_store::ReplicaTransport;
+use crate::replica_store::SaveSnapshot;
 use crate::replica_store::SealRange;
-use crate::replica_store::StoreRecord;
-use crate::replica_store::StoreSnapshot;
-use crate::replica_store::SweepBlobs;
 use crate::store::BlobAck;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
 use crate::store::StoreAck;
-use crate::store::StoreFailed;
+use crate::store::StoreError;
 use crate::store::WriteKind;
 
 type StoreAckFuture = BoxFuture<'static, (NodeId, Result<StoreAck, CallError>)>;
@@ -332,7 +332,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// and lands later is applied once, with no dedup token.
     pub(crate) async fn append(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         after: Seq,
         events: Vec<Vec<u8>>,
     ) -> AppendOutcome {
@@ -352,9 +352,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         let events_len = events.len();
         // The peers clone the batch and the local write moves it: R-1 copies, not R.
         let mut replicas = self.fan(self.peers_of(&sets), |node| {
-            self.transport.store_record(
+            self.transport.append_records(
                 node,
-                StoreRecord {
+                AppendRecords {
                     shard: self.shard,
                     entity: entity.clone(),
                     after,
@@ -368,7 +368,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         let (local, local_write) = local_store_ack(
             self.self_node,
             self.local
-                .store_record(self.shard, entity, after, term, events, WriteKind::Append),
+                .append_records(self.shard, entity, after, term, events, WriteKind::Append),
         );
         replicas.push(local);
         let (outcome, pending) = self.collect_store_quorum(&sets, replicas).await;
@@ -407,7 +407,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// unless `require_quorum`, which every path that moves data sets.
     async fn recover(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         require_quorum: bool,
     ) -> Result<Seq, EntityJournalError> {
         let Some(term) = self.leadership_term() else {
@@ -431,7 +431,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         if let Some((at, snap_term, state)) = snapshot {
             let _cached = self
                 .local
-                .store_snapshot(
+                .save_snapshot(
                     self.shard,
                     entity,
                     at,
@@ -449,7 +449,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         }
         let local = self
             .local
-            .store_record(
+            .append_records(
                 self.shard,
                 entity,
                 base,
@@ -459,9 +459,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             )
             .await;
         let mut replicas = self.fan(self.peers_of(&sets), |node| {
-            self.transport.store_record(
+            self.transport.append_records(
                 node,
-                StoreRecord {
+                AppendRecords {
                     shard: self.shard,
                     entity: entity.clone(),
                     after: base,
@@ -489,7 +489,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// whether the replies make a joint read quorum. The first reply is this node's.
     async fn fence_read(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         term: Term,
         sets: &ReplicaSets,
     ) -> Result<(Vec<ReadReply>, bool), EntityJournalError> {
@@ -544,7 +544,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
 
     /// The refusal of a local read: a failed store's records are out of reach,
     /// not absent.
-    fn local_unusable(&self, _: StoreFailed) -> EntityJournalError {
+    fn local_unusable(&self, _: StoreError) -> EntityJournalError {
         EntityJournalError(format!("local store for shard {} is unusable", self.shard))
     }
 
@@ -552,7 +552,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// next read (storage §9). `Unavailable` when copies exist but none verifies.
     pub(crate) async fn get_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
         let mut corrupt = false;
@@ -597,11 +597,11 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         }
     }
 
-    async fn sweep_peers(&self, entity: &EntityName, retain: Option<Vec<BlobId>>) {
-        let sweeps = self.peers_of(&self.sets()).into_iter().map(|node| {
-            self.transport.sweep_blobs(
+    async fn collect_on_peers(&self, entity: &EntityId, retain: Option<Vec<BlobId>>) {
+        let collections = self.peers_of(&self.sets()).into_iter().map(|node| {
+            self.transport.collect_blobs(
                 node,
-                SweepBlobs {
+                CollectBlobs {
                     shard: self.shard,
                     entity: entity.clone(),
                     retain: retain.clone(),
@@ -609,13 +609,13 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 self.deadlines.quorum,
             )
         });
-        let _ = join_all(sweeps).await;
+        let _ = join_all(collections).await;
     }
 
     /// Store a snapshot on a quorum under the shard term (spec storage §8).
     pub(crate) async fn save_snapshot(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         at: Seq,
         state: Vec<u8>,
     ) -> AppendOutcome {
@@ -624,9 +624,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         };
         let sets = self.sets();
         let mut replicas = self.fan(self.peers_of(&sets), |node| {
-            self.transport.store_snapshot(
+            self.transport.save_snapshot(
                 node,
-                StoreSnapshot {
+                SaveSnapshot {
                     shard: self.shard,
                     entity: entity.clone(),
                     at,
@@ -640,7 +640,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         let (local, local_write) = local_store_ack(
             self.self_node,
             self.local
-                .store_snapshot(self.shard, entity, at, term, state, WriteKind::Append),
+                .save_snapshot(self.shard, entity, at, term, state, WriteKind::Append),
         );
         replicas.push(local);
         let (outcome, pending) = self.collect_store_quorum(&sets, replicas).await;
@@ -659,11 +659,11 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
 
     /// The union of the shard's entity lists, once the replies cover a majority of
     /// `current`, where every committed entity lives (storage §6).
-    pub(crate) async fn migration_entities(&self) -> Result<Vec<EntityName>, EntityJournalError> {
+    pub(crate) async fn migration_entities(&self) -> Result<Vec<EntityId>, EntityJournalError> {
         let sets = self.sets();
         let mut count = JointCount::new(&sets);
         count.ack(self.self_node);
-        let mut names: BTreeSet<EntityName> = self.local.entities(self.shard).into_iter().collect();
+        let mut names: BTreeSet<EntityId> = self.local.entities(self.shard).into_iter().collect();
         let peers = self.peers_of(&sets);
         let lists = peers.iter().map(|&node| {
             self.transport.entities(
@@ -690,12 +690,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// Catch one entity up on the migration target (storage §6): recover it under
     /// the joint quorum, whose write-back lands its records there, store its
     /// snapshot again on the joint quorum, then copy its blob area.
-    pub(crate) async fn migrate_entity(
-        &self,
-        entity: &EntityName,
-    ) -> Result<(), EntityJournalError> {
+    pub(crate) async fn migrate_entity(&self, entity: &EntityId) -> Result<(), EntityJournalError> {
         self.recover(entity, true).await?;
-        let snapshot = self.local.snapshot(self.shard, entity);
+        let snapshot = self.local.load_snapshot(self.shard, entity);
         if let Some((at, state)) = snapshot.map_err(|failed| self.local_unusable(failed))?
             && let AppendOutcome::NotLeader(_) | AppendOutcome::Unavailable(_) =
                 self.save_snapshot(entity, at, state).await
@@ -759,7 +756,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// aligns, and the blobs best-effort.
     pub(crate) async fn transfer_entity(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         dest: u32,
         dest_replicas: &[NodeId],
     ) -> Result<(), EntityJournalError> {
@@ -780,7 +777,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             let local_stored = is_dest
                 && matches!(
                     self.local
-                        .store_snapshot(
+                        .save_snapshot(
                             dest,
                             entity,
                             at,
@@ -792,9 +789,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     StoreAck::Stored(_)
                 );
             let peers = self.fan(dest_replicas.iter().copied(), |node| {
-                self.transport.store_snapshot(
+                self.transport.save_snapshot(
                     node,
-                    StoreSnapshot {
+                    SaveSnapshot {
                         shard: dest,
                         entity: entity.clone(),
                         at,
@@ -818,7 +815,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             let local_stored = is_dest
                 && matches!(
                     self.local
-                        .store_record(
+                        .append_records(
                             dest,
                             entity,
                             base,
@@ -830,9 +827,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     StoreAck::Stored(_)
                 );
             let peers = self.fan(dest_replicas.iter().copied(), |node| {
-                self.transport.store_record(
+                self.transport.append_records(
                     node,
-                    StoreRecord {
+                    AppendRecords {
                         shard: dest,
                         entity: entity.clone(),
                         after: base,
@@ -909,7 +906,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
     /// A blob no replica holds any more was swept mid-copy and is skipped.
     async fn copy_blob_area(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         dest: u32,
         dest_nodes: impl IntoIterator<Item = NodeId>,
         source_peers: Vec<NodeId>,
@@ -1135,10 +1132,10 @@ fn merge(replies: Vec<ReadReply>, our_term: Term) -> (Vec<Vec<u8>>, Seq, Option<
     (records, head, snapshot, any_below)
 }
 
-/// On `Arc` because a journal clones per activation. On this tier `head` is the
+/// On `Arc` because a journal clones per activation. On this level `head` is the
 /// rehydration barrier: it recovers the entity (storage §5.2).
 impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
-    async fn append(&self, entity: &EntityName, after: Seq, events: Vec<Vec<u8>>) -> AppendOutcome {
+    async fn append(&self, entity: &EntityId, after: Seq, events: Vec<Vec<u8>>) -> AppendOutcome {
         (**self).append(entity, after, events).await
     }
 
@@ -1146,7 +1143,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
     /// round trips.
     async fn load(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         from: Seq,
         limit: usize,
     ) -> Result<RecordPage, EntityJournalError> {
@@ -1154,7 +1151,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
         page.map_err(|failed| self.local_unusable(failed))
     }
 
-    async fn head(&self, entity: &EntityName) -> Result<Seq, EntityJournalError> {
+    async fn head(&self, entity: &EntityId) -> Result<Seq, EntityJournalError> {
         self.recover(entity, false).await
     }
 
@@ -1162,15 +1159,15 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
         self.leadership_term()
     }
 
-    async fn save_snapshot(&self, entity: &EntityName, at: Seq, state: Vec<u8>) -> AppendOutcome {
+    async fn save_snapshot(&self, entity: &EntityId, at: Seq, state: Vec<u8>) -> AppendOutcome {
         (**self).save_snapshot(entity, at, state).await
     }
 
     async fn load_snapshot(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
     ) -> Result<Option<(Seq, Vec<u8>)>, EntityJournalError> {
-        let snapshot = self.local.snapshot(self.shard, entity);
+        let snapshot = self.local.load_snapshot(self.shard, entity);
         snapshot.map_err(|failed| self.local_unusable(failed))
     }
 
@@ -1179,7 +1176,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
     /// areas are per entity, so the round would find nothing the facets missed.
     async fn put_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
         bytes: Vec<u8>,
     ) -> Result<(), EntityJournalError> {
@@ -1222,14 +1219,14 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
 
     async fn get_blob(
         &self,
-        entity: &EntityName,
+        entity: &EntityId,
         id: BlobId,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
         (**self).get_blob(entity, id).await
     }
 
     /// Whether any reachable replica holds the blob: presence, not durability.
-    async fn has_blob(&self, entity: &EntityName, id: BlobId) -> Result<bool, EntityJournalError> {
+    async fn has_blob(&self, entity: &EntityId, id: BlobId) -> Result<bool, EntityJournalError> {
         if self.local.has_blob(self.shard, entity, id) {
             return Ok(true);
         }
@@ -1250,16 +1247,16 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
         Ok(false)
     }
 
-    async fn retain_blobs(&self, entity: &EntityName, retain: Vec<BlobId>) {
+    async fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) {
         self.local
             .retain_blobs(self.shard, entity, retain.iter().copied().collect())
             .await;
-        self.sweep_peers(entity, Some(retain)).await;
+        self.collect_on_peers(entity, Some(retain)).await;
     }
 
-    async fn delete_blobs(&self, entity: &EntityName) {
+    async fn delete_blobs(&self, entity: &EntityId) {
         self.local.delete_blobs(self.shard, entity).await;
-        self.sweep_peers(entity, None).await;
+        self.collect_on_peers(entity, None).await;
     }
 }
 
@@ -1283,9 +1280,9 @@ mod tests {
     }
 
     fn one_record(store: &NodeStore) -> impl Future<Output = StoreAck> + Send + use<> {
-        store.store_record(
+        store.append_records(
             0,
-            &EntityName::new("t", "k"),
+            &EntityId::new("t", "k"),
             Seq::new(0),
             Term::new(1),
             vec![vec![7]],
@@ -1375,7 +1372,7 @@ mod tests {
         }
         fn remove_group(&self, _: GroupId) {}
         async fn propose_to(&self, _: GroupId, _: Vec<u8>) {}
-        async fn transfer_group_leadership(&self, _: GroupId, _: NodeId) -> bool {
+        async fn transfer_leadership(&self, _: GroupId, _: NodeId) -> bool {
             false
         }
         fn group_is_leader(&self, _: GroupId) -> bool {
@@ -1398,10 +1395,10 @@ mod tests {
     }
 
     impl ReplicaTransport for PeersWithSlowReads {
-        fn store_record(
+        fn append_records(
             &self,
             node: NodeId,
-            msg: StoreRecord,
+            msg: AppendRecords,
             _: Duration,
         ) -> actor::BoxFuture<'static, Result<StoreAck, actor::CallError>> {
             let head = Seq::new(msg.after.value() + msg.records.len() as u64);
@@ -1427,10 +1424,10 @@ mod tests {
                 }
             })
         }
-        fn store_snapshot(
+        fn save_snapshot(
             &self,
             _: NodeId,
-            msg: StoreSnapshot,
+            msg: SaveSnapshot,
             _: Duration,
         ) -> actor::BoxFuture<'static, Result<StoreAck, actor::CallError>> {
             Box::pin(async move { Ok(StoreAck::Stored(msg.at)) })
@@ -1467,10 +1464,10 @@ mod tests {
         ) -> actor::BoxFuture<'static, Result<bool, actor::CallError>> {
             Box::pin(async { Ok(false) })
         }
-        fn sweep_blobs(
+        fn collect_blobs(
             &self,
             _: NodeId,
-            _: SweepBlobs,
+            _: CollectBlobs,
             _: Duration,
         ) -> actor::BoxFuture<'static, Result<(), actor::CallError>> {
             Box::pin(async { Ok(()) })
@@ -1480,7 +1477,7 @@ mod tests {
             _: NodeId,
             _: ListEntities,
             _: Duration,
-        ) -> actor::BoxFuture<'static, Result<Vec<EntityName>, actor::CallError>> {
+        ) -> actor::BoxFuture<'static, Result<Vec<EntityId>, actor::CallError>> {
             Box::pin(async { Ok(Vec::new()) })
         }
         fn blob_ids(
@@ -1531,7 +1528,7 @@ mod tests {
         let [d, e] = [4, 5].map(NodeId::new);
         let replicator = migrating_replicator(vec![d, e]);
         let outcome = replicator
-            .migrate_entity(&EntityName::new("t", "k"))
+            .migrate_entity(&EntityId::new("t", "k"))
             .now_or_never()
             .expect("every peer answers immediately");
         assert!(
@@ -1543,7 +1540,7 @@ mod tests {
         // above is the quorum's and not the fixture's.
         let replicator = migrating_replicator(Vec::new());
         let outcome = replicator
-            .migrate_entity(&EntityName::new("t", "k"))
+            .migrate_entity(&EntityId::new("t", "k"))
             .now_or_never()
             .expect("every peer answers immediately");
         assert!(
@@ -1592,7 +1589,7 @@ mod tests {
 
     fn append_one(replicator: &QuorumReplicator<AlwaysLeading>) -> AppendOutcome {
         replicator
-            .append(&EntityName::new("t", "k"), Seq::ZERO, vec![vec![7]])
+            .append(&EntityId::new("t", "k"), Seq::ZERO, vec![vec![7]])
             .now_or_never()
             .expect("every replica answers immediately")
     }

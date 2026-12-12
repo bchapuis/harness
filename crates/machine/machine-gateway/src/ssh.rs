@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use entity::EntityName;
+use entity::EntityId;
 use russh::Channel;
 use russh::ChannelId;
 use russh::Disconnect;
@@ -23,8 +23,8 @@ use machine_proto::Frame;
 use machine_proto::aio;
 
 use crate::ChannelBackend;
-use crate::ChannelKind;
-use crate::FrontDoorError;
+use crate::ChannelRequest;
+use crate::GatewayError;
 use crate::MachineAuthority;
 use crate::keys;
 
@@ -32,10 +32,10 @@ use crate::keys;
 /// journal the detach on the way out.
 pub async fn serve_connection<A, B, S>(
     stream: S,
-    machine: EntityName,
+    machine: EntityId,
     authority: Arc<A>,
     backend: Arc<B>,
-) -> Result<(), FrontDoorError>
+) -> Result<(), GatewayError>
 where
     A: MachineAuthority,
     B: ChannelBackend,
@@ -54,7 +54,7 @@ where
     // once `run_stream` returns, goes in through a `oneshot`.
     let attachment: Arc<std::sync::Mutex<Option<u64>>> = Arc::default();
     let (session_tx, session_rx) = oneshot::channel();
-    let handler = FrontDoorHandler {
+    let handler = GatewayHandler {
         machine: machine.clone(),
         authority: Arc::clone(&authority),
         backend,
@@ -66,7 +66,7 @@ where
     };
     let session = russh::server::run_stream(config, stream, handler)
         .await
-        .map_err(|e| FrontDoorError(format!("ssh handshake: {e}")))?;
+        .map_err(|e| GatewayError(format!("ssh handshake: {e}")))?;
     let _ = session_tx.send(session.handle());
     let outcome = session.await;
     // Copied out first: a lock guard may not span the await.
@@ -74,12 +74,12 @@ where
     if let Some(id) = id {
         authority.detach(&machine, id).await;
     }
-    outcome.map_err(|e| FrontDoorError(format!("ssh session: {e}")))?;
+    outcome.map_err(|e| GatewayError(format!("ssh session: {e}")))?;
     Ok(())
 }
 
-struct FrontDoorHandler<A, B> {
-    machine: EntityName,
+struct GatewayHandler<A, B> {
+    machine: EntityId,
     authority: Arc<A>,
     backend: Arc<B>,
     attachment: Arc<std::sync::Mutex<Option<u64>>>,
@@ -93,12 +93,12 @@ struct FrontDoorHandler<A, B> {
     channels: HashMap<ChannelId, mpsc::Sender<Frame>>,
 }
 
-impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
+impl<A: MachineAuthority, B: ChannelBackend> GatewayHandler<A, B> {
     /// Open a backend channel of `kind` and bridge `channel` to it.
     async fn start_channel(
         &mut self,
         channel: ChannelId,
-        kind: ChannelKind,
+        kind: ChannelRequest,
         session: &mut Session,
     ) -> Result<(), russh::Error> {
         let stream =
@@ -156,15 +156,15 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
 
     /// What a `shell` or `exec` request opens: a terminal if one was
     /// requested, piped stdio otherwise.
-    fn channel_kind(&mut self, argv: Vec<String>) -> ChannelKind {
+    fn channel_kind(&mut self, argv: Vec<String>) -> ChannelRequest {
         match self.pty.take() {
-            Some((term, cols, rows)) => ChannelKind::Pty {
+            Some((term, cols, rows)) => ChannelRequest::Pty {
                 term,
                 cols,
                 rows,
                 argv,
             },
-            None => ChannelKind::Exec {
+            None => ChannelRequest::Exec {
                 argv,
                 env: std::mem::take(&mut self.env),
             },
@@ -178,7 +178,7 @@ impl<A: MachineAuthority, B: ChannelBackend> FrontDoorHandler<A, B> {
     }
 }
 
-impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> {
+impl<A: MachineAuthority, B: ChannelBackend> Handler for GatewayHandler<A, B> {
     type Error = russh::Error;
 
     async fn auth_publickey(
@@ -292,7 +292,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for FrontDoorHandler<A, B> 
             let _ = session.channel_failure(channel);
             return Ok(());
         }
-        self.start_channel(channel, ChannelKind::Sftp, session)
+        self.start_channel(channel, ChannelRequest::Sftp, session)
             .await
     }
 

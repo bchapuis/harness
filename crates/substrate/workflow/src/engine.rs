@@ -189,7 +189,7 @@ impl<D: Workflow> WorkflowEngine<D> {
                 system: ctx.system().clone(),
             };
             let fut = AssertUnwindSafe(workflow.perform(p.effect, cx)).catch_unwind();
-            emit(ctx, event(ctx, &p.key, Kind::Launched));
+            emit(ctx, event(ctx, &p.key, EventKind::Launched));
             let this = ctx.this();
             let key = p.key;
             ctx.system().launch(Box::pin(async move {
@@ -208,7 +208,7 @@ impl<D: Workflow> WorkflowEngine<D> {
             }));
         }
         for key in interrupted {
-            emit(ctx, event(ctx, &key, Kind::Interrupted));
+            emit(ctx, event(ctx, &key, EventKind::Interrupted));
             let outcome = Err(EffectError::Interrupted);
             tell(ctx, Settled::<D> { key, outcome });
         }
@@ -239,7 +239,7 @@ impl<D: Workflow> WorkflowEngine<D> {
             }
         }
         if straggler {
-            emit(ctx, event(ctx, &key, Kind::Discarded));
+            emit(ctx, event(ctx, &key, EventKind::Discarded));
             return Vec::new();
         }
 
@@ -262,7 +262,7 @@ impl<D: Workflow> WorkflowEngine<D> {
             scope.backoff.insert(key.clone(), (failures, until));
             delay
         };
-        let event = event(ctx, &key, Kind::Settled { ok, committed });
+        let event = event(ctx, &key, EventKind::Settled { ok, committed });
         if committed {
             scope.staged.push(event);
         } else {
@@ -299,20 +299,20 @@ where
     }));
 }
 
-enum Kind {
+enum EventKind {
     Launched,
     Interrupted,
     Settled { ok: bool, committed: bool },
     Discarded,
 }
 
-fn event<D: Workflow>(ctx: &EntityCtx<D>, key: &D::Key, kind: Kind) -> WorkflowEvent {
+fn event<D: Workflow>(ctx: &EntityCtx<D>, key: &D::Key, kind: EventKind) -> WorkflowEvent {
     let (entity, key, node) = (ctx.name().clone(), format!("{key:?}"), ctx.system().node());
     match kind {
-        Kind::Launched => WorkflowEvent::Launched { entity, key, node },
-        Kind::Interrupted => WorkflowEvent::Interrupted { entity, key, node },
-        Kind::Discarded => WorkflowEvent::Discarded { entity, key, node },
-        Kind::Settled { ok, committed } => WorkflowEvent::Settled {
+        EventKind::Launched => WorkflowEvent::Launched { entity, key, node },
+        EventKind::Interrupted => WorkflowEvent::Interrupted { entity, key, node },
+        EventKind::Discarded => WorkflowEvent::Discarded { entity, key, node },
+        EventKind::Settled { ok, committed } => WorkflowEvent::Settled {
             entity,
             key,
             node,

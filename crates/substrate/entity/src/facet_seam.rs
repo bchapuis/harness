@@ -19,17 +19,17 @@ use std::sync::Mutex;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::BlobId;
-use crate::blobs::EntityBlobs;
-use crate::blobs::PendingRoots;
-use crate::facet_blobs::RootSet;
+use crate::blob::BlobId;
+use crate::blob::EntityBlobs;
+use crate::blob::PendingRoots;
+use crate::facet_blob::RootSet;
 
 /// The record tag of facet 0, the entity's own events.
 pub(crate) const EVENT_TAG: u8 = 0;
 
 /// The record envelope, `[tag][payload]` (storage §11). Version 1 costs no byte:
 /// a leading byte above [`MAX_TAG`] marks another version.
-pub(crate) const RECORD: compat::Format = compat::Format::new("entity.record", 1);
+pub(crate) const RECORD: compatibility::Format = compatibility::Format::new("entity.record", 1);
 
 /// The largest tag; the high bit is reserved for the envelope version.
 pub(crate) const MAX_TAG: u8 = 0x7F;
@@ -100,8 +100,8 @@ pub(crate) fn decode_payload<T: serde::de::DeserializeOwned>(
 
 /// The composite snapshot's stamp (storage §11). `postcard` bytes carry no
 /// structure of their own, so the version is read before the body.
-pub(crate) const SNAPSHOT: compat::Stamp =
-    compat::Stamp::new(b"GRSNAP", compat::Format::new("entity.snapshot", 1));
+pub(crate) const SNAPSHOT: compatibility::Stamp =
+    compatibility::Stamp::new(b"ENSNAP", compatibility::Format::new("entity.snapshot", 1));
 
 /// Facet 0's encoded state in a snapshot: inline, or past
 /// [`SNAPSHOT_INLINE_MAX`] as content-defined chunks in the blob area, so a
@@ -135,7 +135,7 @@ impl StatePayload {
             return Ok(StatePayload::Inline(state));
         }
         let bytes = state.len() as u64;
-        let parts = crate::cdc::split(&state);
+        let parts = crate::chunking::split(&state);
         let chunks: Vec<BlobId> = parts.iter().map(|part| BlobId::of(part)).collect();
         let fresh: Vec<Vec<u8>> = parts
             .iter()
@@ -143,7 +143,7 @@ impl StatePayload {
             .filter(|(_, id)| !rooted.contains(*id))
             .map(|(part, _)| part.to_vec())
             .collect();
-        crate::facet_blobs::put_chunked(blobs, fresh, "snapshot state").await?;
+        crate::facet_blob::put_chunked(blobs, fresh, "snapshot state").await?;
         Ok(StatePayload::Chunked(StateManifest { bytes, chunks }))
     }
 
@@ -161,7 +161,7 @@ impl StatePayload {
             StatePayload::Inline(bytes) => Ok(bytes),
             StatePayload::Chunked(manifest) => {
                 let state =
-                    crate::facet_blobs::get_concat(blobs, &manifest.chunks, "snapshot state")
+                    crate::facet_blob::get_concat(blobs, &manifest.chunks, "snapshot state")
                         .await?;
                 if state.len() as u64 != manifest.bytes {
                     return Err(FacetError(format!(
@@ -293,7 +293,7 @@ pub trait Facet: Send + Sync + 'static {
         env: &FacetEnv,
     ) -> impl Future<Output = Result<Self::Form, FacetError>> + Send;
 
-    /// Every blob the form can reference (F3). A facet never sweeps.
+    /// Every blob the form can reference (F3). A facet never collects.
     fn roots(form: &Self::Form) -> BTreeSet<BlobId>;
 
     /// The alarm facet's deadline, in nanoseconds since the clock epoch. This hook
@@ -567,8 +567,8 @@ pub(crate) struct FacetCell<FS: FacetSet> {
     forms: Mutex<FS::Forms>,
     stages: Mutex<Option<FS::Stages>>,
     /// Facet 0's roots, the chunks of the latest snapshot's state. Kept here
-    /// because this cell supplies the sweep its roots: kept anywhere else, the
-    /// entity's own sweep would drop them.
+    /// because this cell supplies the collection its roots: kept anywhere else, the
+    /// entity's own collection would drop them.
     state_roots: Mutex<RootSet>,
     /// Blobs put this turn that no root names yet (F3).
     pending_roots: Arc<PendingRoots>,
@@ -653,7 +653,7 @@ impl<FS: FacetSet> FacetCell<FS> {
         FS::discard(&mut forms);
     }
 
-    /// Every facet's roots and facet 0's: what the host adds to a sweep.
+    /// Every facet's roots and facet 0's: what the host adds to a collection.
     pub(crate) fn roots(&self) -> BTreeSet<BlobId> {
         let mut roots = FS::roots(&self.forms.lock().expect("facet forms lock"));
         roots.extend(self.state_roots());
@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn composite_snapshot_round_trips() {
         let bytes = composite().encode().unwrap();
-        assert!(bytes.starts_with(b"GRSNAP"), "the stamp leads the body");
+        assert!(bytes.starts_with(b"ENSNAP"), "the stamp leads the body");
         let back = CompositeSnapshot::decode(&bytes, "json").unwrap();
         assert_eq!(inline(back.state), vec![9, 9]);
         assert_eq!(back.facets, vec![(1, vec![4]), (2, vec![])]);

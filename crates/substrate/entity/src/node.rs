@@ -86,7 +86,7 @@ impl NodeCapabilities {
 }
 
 /// A node's entity hosting: configure it once, then host every type through it so
-/// [`hand_off_leadership`](EntityNode::hand_off_leadership) reaches them all.
+/// [`transfer_all_leadership`](EntityNode::transfer_all_leadership) reaches them all.
 #[derive(Clone)]
 pub struct EntityNode<S: EntitySystem> {
     system: S,
@@ -225,7 +225,7 @@ impl<S: EntitySystem> EntityNode<S> {
     ///
     /// Another `EntityNode` of this system may host it already, since
     /// [`EntityExt::entities`](crate::EntityExt::entities) makes a node per
-    /// call; a type hosted twice would run two gateways and two shard maps, so
+    /// call; a type hosted twice would run two activators and two shard maps, so
     /// this one then addresses the first one's, as a client does.
     fn alarm_index(&self, config: &EntityConfig) -> Entities<AlarmIndex<S>> {
         let mut slot = self.alarm_index.lock().expect("alarm-index mutex poisoned");
@@ -244,14 +244,14 @@ impl<S: EntitySystem> EntityNode<S> {
     /// Hand every shard this node leads to another replica before it departs (spec
     /// storage §5.2), returning how many it still led when it gave up. Best-effort:
     /// skipping it is safe, but each led shard then waits out an election timeout.
-    pub async fn hand_off_leadership(&self) -> usize {
+    pub async fn transfer_all_leadership(&self) -> usize {
         // Copied out so no handoff runs under the lock.
         let hosted = self
             .hosted
             .lock()
             .expect("hosted-types mutex poisoned")
             .clone();
-        futures::future::join_all(hosted.iter().map(|map| map.hand_off_leadership()))
+        futures::future::join_all(hosted.iter().map(|map| map.transfer_all_leadership()))
             .await
             .into_iter()
             .sum()

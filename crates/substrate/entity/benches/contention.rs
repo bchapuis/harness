@@ -24,7 +24,7 @@ use entity::Entities;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityExt;
-use entity::EntityName;
+use entity::EntityId;
 use entity::NoEvent;
 use entity::Seq;
 use entity::cluster::ShardId;
@@ -117,12 +117,12 @@ const SHARD: ShardId = ShardId {
     index: 0,
 };
 
-fn name(i: usize) -> EntityName {
-    EntityName::new("bench.Stored", format!("entity-{i}"))
+fn name(i: usize) -> EntityId {
+    EntityId::new("bench.Stored", format!("entity-{i}"))
 }
 
 fn append(store: &FileEntityStore, i: usize) -> StoreAck {
-    store.store_record(
+    store.append_records(
         SHARD,
         &name(i),
         Seq::ZERO,

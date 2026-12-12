@@ -1,4 +1,4 @@
-//! The edge's wire (agent-gateway §7): its routes, its JSON bodies, and its stream
+//! The gateway's wire (agent-gateway §7): its routes, its JSON bodies, and its stream
 //! events, declared once for the gateway that serves them and the clients
 //! that call them.
 //!
@@ -6,7 +6,7 @@
 //! are a format. A [`Record`] is declared here and not borrowed from the
 //! agent, whose `agent::Record` is the journal's format: the conversion from
 //! one to the other names every field, so a change to the journal stops the
-//! build here and reaches a front end only as this module decides. The values
+//! build here and reaches a client only as this module decides. The values
 //! a record carries are the agent's own, and the tests below pin their JSON.
 
 use serde::Deserialize;
@@ -65,7 +65,7 @@ pub mod target {
             .replace("{agent}", &encode(agent))
     }
 
-    /// Percent-encode what would break the request line. `/` passes: the edge
+    /// Percent-encode what would break the request line. `/` passes: the gateway
     /// refuses an agent id that holds one (agent-gateway §5), and says so.
     fn encode(segment: &str) -> String {
         let mut out = String::new();
@@ -209,7 +209,7 @@ impl StreamEvent {
     }
 }
 
-/// One committed record as the edge serves it: when it was written, on the
+/// One committed record as the gateway serves it: when it was written, on the
 /// writing leader's clock, and one of the record kinds of agent §9.2.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -341,7 +341,7 @@ impl From<agent::Record> for Record {
     }
 }
 
-/// A batch or a page of journaled records, as the edge serves it.
+/// A batch or a page of journaled records, as the gateway serves it.
 pub(crate) fn served(records: Vec<(Seq, agent::Record)>) -> Vec<(Seq, Record)> {
     let serve = |(seq, record): (Seq, agent::Record)| (seq, record.into());
     records.into_iter().map(serve).collect()
@@ -364,7 +364,7 @@ mod tests {
     }
 
     /// One journaled record of every kind, with every value a record can
-    /// carry, beside the JSON the edge serves for it.
+    /// carry, beside the JSON the gateway serves for it.
     fn every_kind() -> Vec<(Journaled, &'static str)> {
         let budget = Budget::new(1000, 5);
         let lineage = Lineage {

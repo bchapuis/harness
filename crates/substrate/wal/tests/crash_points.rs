@@ -24,7 +24,7 @@ use wal::Wal;
 const MAX_RECORD: u32 = 1 << 16;
 
 /// This suite's record schema.
-const RECORDS: compat::Format = compat::Format::new("wal.crash_points", 1);
+const RECORDS: compatibility::Format = compatibility::Format::new("wal.crash_points", 1);
 
 /// Records of varied width, so that a cut lands inside lengths, payloads, and checksums.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

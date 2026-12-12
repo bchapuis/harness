@@ -1,4 +1,4 @@
-//! The `Workspace` tier (sandbox spec §5.1): the typed file tools over the
+//! The `Workspace` tier (sandbox §5.1): the typed file tools over the
 //! agent's capability handle.
 //!
 //! The [`Dir`] handle is the confinement: `cap-std` resolves every component

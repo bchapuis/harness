@@ -1,4 +1,4 @@
-//! The Firecracker mechanism (machine-host §3.1, sandbox spec §5).
+//! The Firecracker mechanism (machine-host §3.1, sandbox §5).
 //!
 //! [`MicroVm`] is one VMM process and its control directory, which holds the
 //! boot document, the API and vsock sockets, the console log, and a PID file.
@@ -129,7 +129,7 @@ pub struct MicroVm {
 impl MicroVm {
     /// Spawn Firecracker against `control`, an existing directory. The VM is
     /// still booting when this returns.
-    pub async fn launch(config: &VmConfig, control: &Path) -> Result<MicroVm, HostError> {
+    pub async fn start(config: &VmConfig, control: &Path) -> Result<MicroVm, HostError> {
         kill_stale_vm(control);
         let config_path = control.join("config.json");
         tokio::fs::write(&config_path, config_json(config, control).to_string())
@@ -204,7 +204,7 @@ impl MicroVm {
     }
 
     /// Kill the VMM and reap it.
-    pub async fn kill(&mut self) {
+    pub async fn stop(&mut self) {
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
@@ -286,11 +286,11 @@ impl MachineHost for MicroVmHost {
         config.mem_mib = spec.mem_mib;
         config.tap = spec.tap;
         // `spec.workspace` reaches the guest as a copy ([`Mount::Copied`]),
-        // which the caller moves once the agent serves.
+        // which the caller moves once the guest serves.
         let (prefix, key) = (self.prefix.clone(), spec.key);
         Box::pin(async move {
             let control = control_dir(&prefix, key.slug()).await?;
-            let vm = MicroVm::launch(&config, &control).await?;
+            let vm = MicroVm::start(&config, &control).await?;
             Ok(Arc::new(LiveMicroVm {
                 vm: tokio::sync::Mutex::new(vm),
                 control,
@@ -331,7 +331,7 @@ impl LiveMachine for LiveMicroVm {
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move { self.vm.lock().await.kill().await })
+        Box::pin(async move { self.vm.lock().await.stop().await })
     }
 
     fn console_tail(&self) -> BoxFuture<'_, String> {

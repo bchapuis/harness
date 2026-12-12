@@ -26,7 +26,7 @@ fn defines(dir: &Path, name: &str) -> bool {
 fn the_catalogue_lists_m1_to_m6_and_every_test_it_names_exists() {
     let numbers: Vec<u8> = M_CATALOGUE.iter().map(|entry| entry.invariant).collect();
     assert_eq!(numbers, [1, 2, 3, 4, 5, 6]);
-    // M4 is verified in the front door's crate, and M6 in this crate's `src`.
+    // M4 is verified in the gateway's crate, and M6 in this crate's `src`.
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -58,6 +58,6 @@ fn the_specification_and_this_catalogue_agree() {
     );
     assert!(
         found.is_empty(),
-        "machine spec §9 and the catalogue disagree: {found:?}"
+        "machine §9 and the catalogue disagree: {found:?}"
     );
 }

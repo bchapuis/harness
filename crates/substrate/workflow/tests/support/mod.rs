@@ -380,7 +380,7 @@ pub fn sim_system(sim: &Simulation, recorder: &Recorder) -> SimSystem {
         .build()
 }
 
-/// `Fanout` on the single-node tier, every activation sharing `seam`.
+/// `Fanout` on the single-node level, every activation sharing `seam`.
 pub fn fanouts(
     system: &SimSystem,
     seam: &Seam,

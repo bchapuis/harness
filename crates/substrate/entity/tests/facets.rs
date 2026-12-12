@@ -1,7 +1,7 @@
-//! Facets on the `Local` tier (facets §4, §5.1, §5.2): events, `kv` records,
+//! Facets on the `Local` level (facets §4, §5.1, §5.2): events, `kv` records,
 //! and workspace deltas commit as one batch (E19), a command reads its own
 //! staged writes, the composite snapshot restores every facet to one seq
-//! (E12), a large value spills to the blob area, and the sweep keeps exactly
+//! (E12), a large value spills to the blob area, and the collection keeps exactly
 //! the live facet roots.
 
 use std::collections::BTreeSet;
@@ -23,7 +23,7 @@ use entity::EntityHandler;
 use entity::facet::BlobId;
 use entity::facet::INLINE_MAX;
 use entity::facet::Kv;
-use entity::facet::Ws;
+use entity::facet::Workspace;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -38,7 +38,7 @@ impl Entity for Project {
     type System = SimSystem;
     type State = u64;
     type Event = Wrote;
-    type Facets = (Kv, Ws);
+    type Facets = (Kv, Workspace);
     const ENTITY_TYPE: &'static str = "test.Project";
 
     fn apply(writes: &mut u64, _event: &Wrote) {
@@ -85,10 +85,10 @@ impl EntityHandler<SaveDoc> for Project {
         SaveDoc(path, bytes): SaveDoc,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Wrote>, ()) {
-        let disk = ctx.ws().dir_path().expect("dir").join(&path);
+        let disk = ctx.workspace().dir_path().expect("dir").join(&path);
         std::fs::create_dir_all(disk.parent().expect("parent")).expect("mkdir");
         std::fs::write(&disk, bytes).expect("write");
-        ctx.ws().capture().expect("capture");
+        ctx.workspace().capture().expect("capture");
         ctx.kv().put("last", path.into_bytes()).await.expect("put");
         (vec![Wrote], ())
     }
@@ -108,17 +108,22 @@ impl EntityHandler<Del> for Project {
     }
 }
 
-/// Sweep with no application roots: what survives comes from the facet roots
+/// Collect with no application roots: what survives comes from the facet roots
 /// the host unions in (facets §4).
 #[derive(Clone, Serialize, Deserialize)]
-struct Sweep;
-impl Message for Sweep {
+struct Collect;
+impl Message for Collect {
     type Reply = ();
     const MANIFEST: Manifest = Manifest::new("test.ProjectSweep");
 }
-impl EntityHandler<Sweep> for Project {
-    async fn handle(&self, _writes: &u64, _msg: Sweep, ctx: &EntityCtx<Self>) -> (Vec<Wrote>, ()) {
-        ctx.blobs().gc(&BTreeSet::new()).await;
+impl EntityHandler<Collect> for Project {
+    async fn handle(
+        &self,
+        _writes: &u64,
+        _msg: Collect,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<Wrote>, ()) {
+        ctx.blobs().collect(&BTreeSet::new()).await;
         (vec![], ())
     }
 }
@@ -159,7 +164,7 @@ impl EntityHandler<Inspect> for Project {
         let kv = ctx.kv();
         let last = kv.get("last").await.expect("get").map(|path| {
             let path = String::from_utf8(path).expect("utf8");
-            std::fs::read(ctx.ws().dir_path().expect("dir").join(path)).expect("read")
+            std::fs::read(ctx.workspace().dir_path().expect("dir").join(path)).expect("read")
         });
         let seen = Seen {
             writes: *writes,
@@ -219,10 +224,10 @@ fn facets_commit_together_and_survive_hibernation() {
     let entity = projects.entity("project/0");
     let (reactivated, swept, deleted) = sim.block_on(async move {
         let reactivated = entity.ask(Inspect).await.expect("inspect");
-        entity.ask(Sweep).await.expect("sweep");
+        entity.ask(Collect).await.expect("collect");
         let swept = entity.ask(Inspect).await.expect("inspect");
         entity.ask(Del("blob".into())).await.expect("del");
-        entity.ask(Sweep).await.expect("sweep");
+        entity.ask(Collect).await.expect("collect");
         (
             reactivated,
             swept,
@@ -230,7 +235,7 @@ fn facets_commit_together_and_survive_hibernation() {
         )
     });
     assert_eq!(reactivated, all, "every facet rehydrates to one seq");
-    assert_eq!(swept, all, "a live spilled value survives the sweep");
+    assert_eq!(swept, all, "a live spilled value survives the collection");
     let reclaimed = Seen {
         keys: vec!["last".into(), "theme".into()],
         blob: None,

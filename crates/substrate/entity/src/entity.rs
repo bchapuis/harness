@@ -14,7 +14,7 @@ use actor_serialization::SerializationRequirement;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::EntityBlobs;
+use crate::blob::EntityBlobs;
 use crate::entity_ref::EntityRef;
 use crate::facet_seam::FacetCell;
 use crate::facet_seam::FacetSet;
@@ -26,14 +26,14 @@ use crate::system::EntitySystem;
 
 /// An entity's cluster-wide identity: its type name and an application key (§5.1).
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
-pub struct EntityName {
+pub struct EntityId {
     entity_type: String,
     key: String,
 }
 
-impl EntityName {
-    pub fn new(entity_type: impl Into<String>, key: impl Into<String>) -> EntityName {
-        EntityName {
+impl EntityId {
+    pub fn new(entity_type: impl Into<String>, key: impl Into<String>) -> EntityId {
+        EntityId {
             entity_type: entity_type.into(),
             key: key.into(),
         }
@@ -48,7 +48,7 @@ impl EntityName {
     }
 }
 
-impl std::fmt::Display for EntityName {
+impl std::fmt::Display for EntityId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.entity_type, self.key)
     }
@@ -75,7 +75,7 @@ pub trait Entity: Sized + Send + 'static {
 
     type Event: SerializationRequirement;
 
-    /// `()` for none, or a tuple of built-in facets such as `(Kv, Ws)`.
+    /// `()` for none, or a tuple of built-in facets such as `(Kv, Workspace)`.
     type Facets: FacetSet;
 
     /// The type name. Explicit because a derived one would not survive a rename.
@@ -158,20 +158,20 @@ pub struct HookCtx<G: Entity> {
 }
 
 impl<G: Entity> HookCtx<G> {
-    pub fn name(&self) -> &EntityName {
+    pub fn name(&self) -> &EntityId {
         &self.activation.name
     }
 
     /// The entity's content-addressed blob area, on its shard's replicas.
     pub fn blobs(&self) -> EntityBlobs {
-        // A sweep unions the facets' live roots, so the entity cannot drop theirs.
+        // A collection unions the facets' live roots, so the entity cannot drop theirs.
         let cell = Arc::clone(&self.activation.facets);
         EntityBlobs::new(
             Arc::clone(&self.activation.journal),
             self.activation.name.clone(),
             Arc::clone(cell.pending_roots()),
         )
-        .with_facet_roots(Arc::new(move || cell.roots()))
+        .facet_roots(Arc::new(move || cell.roots()))
     }
 
     /// A self-reference. It has no host cache.
@@ -179,7 +179,7 @@ impl<G: Entity> HookCtx<G> {
         EntityRef::new(
             self.activation.entity_type,
             self.activation.name.clone(),
-            self.activation.gateway.clone(),
+            self.activation.activator.clone(),
             self.system.clone(),
             None,
         )

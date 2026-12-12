@@ -21,7 +21,7 @@ use serde::Serialize;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::entity::EntityHandler;
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::entity::EntityRegistry;
 use crate::entity_ref::Entities;
 use crate::error::EntityError;
@@ -79,7 +79,7 @@ impl<S: EntitySystem> AlarmWiring<S> {
     pub(crate) async fn sync(
         &self,
         shard: u32,
-        entity: EntityName,
+        entity: EntityId,
         due: Option<u64>,
         head: u64,
     ) -> bool {
@@ -93,12 +93,12 @@ impl<S: EntitySystem> AlarmWiring<S> {
     }
 
     /// The entities registered in `shard`'s index as due at or before `now`.
-    pub(crate) async fn due(&self, shard: u32, now: u64) -> Result<Vec<EntityName>, EntityError> {
+    pub(crate) async fn due(&self, shard: u32, now: u64) -> Result<Vec<EntityId>, EntityError> {
         self.of(shard).ask(DueBefore { before: now }).await
     }
 
     /// Every entity registered in `shard`'s index, and its deadline.
-    pub(crate) async fn pending(&self, shard: u32) -> Result<Vec<(EntityName, u64)>, EntityError> {
+    pub(crate) async fn pending(&self, shard: u32) -> Result<Vec<(EntityId, u64)>, EntityError> {
         self.of(shard).ask(AllPending).await
     }
 }
@@ -114,13 +114,13 @@ struct Slot {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Change {
     /// Entity, deadline in nanoseconds, journal head.
-    Set(EntityName, u64, u64),
-    Cleared(EntityName),
+    Set(EntityId, u64, u64),
+    Cleared(EntityId),
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Pending {
-    slots: BTreeMap<EntityName, Slot>,
+    slots: BTreeMap<EntityId, Slot>,
 }
 
 impl Pending {
@@ -156,13 +156,13 @@ impl Pending {
     }
 
     /// Every registered entity and its deadline, in name order.
-    fn all(&self) -> Vec<(EntityName, u64)> {
+    fn all(&self) -> Vec<(EntityId, u64)> {
         let all = self.slots.iter();
         all.map(|(name, slot)| (name.clone(), slot.due)).collect()
     }
 }
 
-/// One target type's index for one shard, on either durability tier.
+/// One target type's index for one shard, on either durability level.
 pub(crate) struct AlarmIndex<S>(PhantomData<fn() -> S>);
 
 // Derived `Default` would demand `S: Default`.
@@ -194,7 +194,7 @@ impl<S: EntitySystem> Entity for AlarmIndex<S> {
 /// when older than the entry, and idempotent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Sync {
-    pub(crate) entity: EntityName,
+    pub(crate) entity: EntityId,
     pub(crate) due: Option<u64>,
     pub(crate) head: u64,
 }
@@ -220,7 +220,7 @@ pub(crate) struct DueBefore {
     pub(crate) before: u64,
 }
 impl Message for DueBefore {
-    type Reply = Vec<EntityName>;
+    type Reply = Vec<EntityId>;
     const MANIFEST: Manifest = Manifest::new("entity.AlarmIndex.DueBefore");
 }
 impl<S: EntitySystem> EntityHandler<DueBefore> for AlarmIndex<S> {
@@ -229,7 +229,7 @@ impl<S: EntitySystem> EntityHandler<DueBefore> for AlarmIndex<S> {
         state: &Pending,
         msg: DueBefore,
         _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Change>, Vec<EntityName>) {
+    ) -> (Vec<Change>, Vec<EntityId>) {
         let due = state
             .slots
             .iter()
@@ -242,7 +242,7 @@ impl<S: EntitySystem> EntityHandler<DueBefore> for AlarmIndex<S> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AllPending;
 impl Message for AllPending {
-    type Reply = Vec<(EntityName, u64)>;
+    type Reply = Vec<(EntityId, u64)>;
     const MANIFEST: Manifest = Manifest::new("entity.AlarmIndex.AllPending");
 }
 impl<S: EntitySystem> EntityHandler<AllPending> for AlarmIndex<S> {
@@ -251,7 +251,7 @@ impl<S: EntitySystem> EntityHandler<AllPending> for AlarmIndex<S> {
         state: &Pending,
         _msg: AllPending,
         _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Change>, Vec<(EntityName, u64)>) {
+    ) -> (Vec<Change>, Vec<(EntityId, u64)>) {
         (vec![], state.all())
     }
 }
@@ -260,7 +260,7 @@ impl<S: EntitySystem> EntityHandler<AllPending> for AlarmIndex<S> {
 mod tests {
     use super::*;
 
-    fn sync(pending: &mut Pending, entity: &EntityName, due: Option<u64>, head: u64) {
+    fn sync(pending: &mut Pending, entity: &EntityId, due: Option<u64>, head: u64) {
         let change = pending.change(Sync {
             entity: entity.clone(),
             due,
@@ -275,7 +275,7 @@ mod tests {
     /// journal head each carries, not their arrival order, decides which stands.
     #[test]
     fn the_higher_head_wins_whatever_the_arrival_order() {
-        let (a, b) = (EntityName::new("t", "a"), EntityName::new("t", "b"));
+        let (a, b) = (EntityId::new("t", "a"), EntityId::new("t", "b"));
         let mut pending = Pending::default();
         sync(&mut pending, &a, Some(100), 1);
         sync(&mut pending, &b, Some(300), 1);
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_repeated_registration_commits_nothing() {
-        let a = EntityName::new("t", "a");
+        let a = EntityId::new("t", "a");
         let mut pending = Pending::default();
         sync(&mut pending, &a, Some(100), 1);
         let repeat = Sync {

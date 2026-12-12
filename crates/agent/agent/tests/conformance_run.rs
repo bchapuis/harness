@@ -1,4 +1,4 @@
-//! The run loop and the agent system on one node (agent spec §3.4, §4.2,
+//! The run loop and the agent system on one node (agent §3.4, §4.2,
 //! §5.1, §6.2, §4.3; A2, A6), each read back from the journal (§4.1).
 
 mod support;
@@ -19,7 +19,7 @@ use agent::PromptError;
 use agent::RecordBody;
 use agent::RunOutcome;
 use agent::Seq;
-use agent::SubmitReject;
+use agent::SubmitError;
 use agent::Tier;
 use agent::ToolError;
 use agent::TurnId;
@@ -82,9 +82,7 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
         let once: Result<RunOutcome, PromptError> = Ok(Ok(Completion::new("once", 120)));
         let conflict = |id| {
             let turn = TurnId::new(id);
-            Err(PromptError::Rejected(SubmitReject::ContentConflict {
-                turn,
-            }))
+            Err(PromptError::Rejected(SubmitError::ContentConflict { turn }))
         };
 
         let plain = turn("t-1", "go");
@@ -92,13 +90,13 @@ fn a_resubmitted_turn_never_starts_a_second_run() {
         assert_eq!((a, b), (once.clone(), once.clone()));
         assert_eq!(agent.prompt(plain.clone()).await, once);
         assert_eq!(agent.prompt(turn("t-1", "other")).await, conflict("t-1"));
-        let kind_default = plain.with_budget(Budget::new(10_000, 10));
+        let kind_default = plain.budget(Budget::new(10_000, 10));
         assert_eq!(agent.prompt(kind_default).await, conflict("t-1"));
 
-        let budgeted = turn("t-2", "go").with_budget(Budget::new(9_000, 9));
+        let budgeted = turn("t-2", "go").budget(Budget::new(9_000, 9));
         assert_eq!(agent.prompt(budgeted.clone()).await, once);
         assert_eq!(agent.prompt(budgeted.clone()).await, once);
-        let changed = budgeted.with_budget(Budget::new(8_000, 9));
+        let changed = budgeted.budget(Budget::new(8_000, 9));
         assert_eq!(agent.prompt(changed).await, conflict("t-2"));
         journal(&agent).await
     });

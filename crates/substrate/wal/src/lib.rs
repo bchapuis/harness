@@ -124,7 +124,7 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// The body behind the stamp is `postcard`: a checksum of the value, then the
 /// value.
-pub struct Sidecar(compat::Stamp);
+pub struct Sidecar(compatibility::Stamp);
 
 /// The body behind a sidecar's stamp.
 #[derive(Serialize, Deserialize)]
@@ -135,7 +135,7 @@ struct SidecarBody {
 
 impl Sidecar {
     /// A sidecar whose files carry `stamp`.
-    pub const fn new(stamp: compat::Stamp) -> Sidecar {
+    pub const fn new(stamp: compatibility::Stamp) -> Sidecar {
         Sidecar(stamp)
     }
 
@@ -206,8 +206,9 @@ const MAGIC: &[u8; 8] = b"\x89WAL\r\n\x1a\n";
 /// a frame length, so it can never begin with the magic.
 const MAGIC_AS_LENGTH: u32 = u32::from_le_bytes([MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3]]);
 
-/// The frame layout's format (compatibility spec §4).
-const FRAME: compat::Stamp = compat::Stamp::new(MAGIC, compat::Format::new("wal.frame", 1));
+/// The frame layout's format (compatibility §4).
+const FRAME: compatibility::Stamp =
+    compatibility::Stamp::new(MAGIC, compatibility::Format::new("wal.frame", 1));
 
 /// The header's width: `[magic 8][frame version u16][record schema u16]`.
 const HEADER_LEN: usize = MAGIC.len() + 2 * size_of::<u16>();
@@ -218,10 +219,13 @@ fn header(schema: u16) -> Vec<u8> {
 }
 
 /// Admits a header: the magic, the frame version, then the caller's record schema.
-fn admit_header(bytes: &[u8], records: &compat::Format) -> Result<(), compat::Incompatible> {
+fn admit_header(
+    bytes: &[u8],
+    records: &compatibility::Format,
+) -> Result<(), compatibility::CompatError> {
     let Some(schema) = FRAME.unstamp(bytes)?.first_chunk() else {
         // Too short for a header, and not a prefix of this build's own.
-        return Err(compat::Incompatible::Unstamped {
+        return Err(compatibility::CompatError::Unstamped {
             format: FRAME.format().name(),
             expected: FRAME.format().version(),
         });
@@ -304,7 +308,7 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     pub fn open(
         path: impl Into<PathBuf>,
         max_record: u32,
-        records: &compat::Format,
+        records: &compatibility::Format,
     ) -> io::Result<(Wal<T>, Vec<T>)> {
         assert!(
             max_record < MAGIC_AS_LENGTH,
@@ -455,7 +459,7 @@ mod tests {
         }
     }
 
-    const RECORDS: compat::Format = compat::Format::new("wal.test", 1);
+    const RECORDS: compatibility::Format = compatibility::Format::new("wal.test", 1);
 
     fn open(path: &Path) -> (Wal<Rec>, Vec<Rec>) {
         Wal::<Rec>::open(path, MAX, &RECORDS).unwrap()
@@ -624,7 +628,7 @@ mod tests {
         let path = dir.path().join("log");
         open(&path).0.append(&[rec(1, b"a")]).unwrap();
         // The frames are intact, but the caller's records have moved on.
-        const LATER: compat::Format = compat::Format::new("wal.test", 4);
+        const LATER: compatibility::Format = compatibility::Format::new("wal.test", 4);
         let err = Wal::<Rec>::open(&path, MAX, &LATER)
             .err()
             .expect("another schema version must not open");
@@ -708,9 +712,9 @@ mod tests {
     /// writes is refused, not read by its prefix.
     #[test]
     fn a_sidecar_round_trips_and_refuses_a_file_it_did_not_write() {
-        const SIDECAR: Sidecar = Sidecar::new(compat::Stamp::new(
+        const SIDECAR: Sidecar = Sidecar::new(compatibility::Stamp::new(
             b"WLSIDE",
-            compat::Format::new("test.sidecar", 1),
+            compatibility::Format::new("test.sidecar", 1),
         ));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fence");

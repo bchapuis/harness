@@ -38,7 +38,7 @@ impl<S: EntitySystem> MachineRuntimeProvider for FakeRuntimeProvider<S> {
         Ok(())
     }
 
-    fn boot(
+    fn start(
         &self,
         spec: BootSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>> {
@@ -47,7 +47,7 @@ impl<S: EntitySystem> MachineRuntimeProvider for FakeRuntimeProvider<S> {
         let runtime = Arc::new(FakeRuntime {
             killed: AtomicBool::new(false),
             dir: spec.workspace,
-            ws: Mutex::new(copied.as_ref().cloned().unwrap_or_default()),
+            workspace: Mutex::new(copied.as_ref().cloned().unwrap_or_default()),
         });
         if let Err(e) = copied {
             let failed = RuntimeError(format!("workspace push: {e}"));
@@ -78,19 +78,19 @@ struct FakeRuntime {
     /// The directory the machine booted over.
     dir: PathBuf,
     /// The guest's `/workspace`: bytes by relative path.
-    ws: Mutex<BTreeMap<String, Vec<u8>>>,
+    workspace: Mutex<BTreeMap<String, Vec<u8>>>,
 }
 
 impl FakeRuntime {
     /// One guest write: a 32-byte `guest.log` in the workspace.
     fn write(&self, n: u64) {
         let log = (0..32u8).map(|i| (n as u8).wrapping_mul(31).wrapping_add(i));
-        self.lock_ws()
+        self.lock_workspace()
             .insert("guest.log".to_string(), log.collect());
     }
 
-    fn lock_ws(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
-        self.ws.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock_workspace(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
+        self.workspace.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -116,15 +116,15 @@ fn read_tree(root: &Path) -> std::io::Result<BTreeMap<String, Vec<u8>>> {
 }
 
 impl MachineRuntime for FakeRuntime {
-    fn kill(&self) -> BoxFuture<'_, ()> {
+    fn stop(&self) -> BoxFuture<'_, ()> {
         self.killed.store(true, Ordering::Relaxed);
         Box::pin(async {})
     }
 
-    fn pull_ws(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
+    fn pull_workspace(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
         Box::pin(async move {
-            let ws = &self.dir;
-            for entry in std::fs::read_dir(ws)? {
+            let workspace = &self.dir;
+            for entry in std::fs::read_dir(workspace)? {
                 let entry = entry?;
                 if entry.file_type()?.is_dir() {
                     std::fs::remove_dir_all(entry.path())?;
@@ -132,9 +132,9 @@ impl MachineRuntime for FakeRuntime {
                     std::fs::remove_file(entry.path())?;
                 }
             }
-            for (relative, bytes) in self.lock_ws().iter() {
-                let path = ws.join(relative);
-                std::fs::create_dir_all(path.parent().expect("under ws"))?;
+            for (relative, bytes) in self.lock_workspace().iter() {
+                let path = workspace.join(relative);
+                std::fs::create_dir_all(path.parent().expect("under workspace"))?;
                 std::fs::write(&path, bytes)?;
             }
             Ok(())

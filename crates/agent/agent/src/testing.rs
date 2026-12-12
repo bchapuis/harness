@@ -1,4 +1,4 @@
-//! The stream checkers over agent events (agent spec §10): test support,
+//! The stream checkers over agent events (agent §10): test support,
 //! behind the `testing` feature.
 
 use std::collections::BTreeMap;
@@ -145,7 +145,7 @@ impl Invariant for RunDiscipline {
     }
 }
 
-/// The core and entity invariants, and the two agent checkers.
+/// The actor and entity checkers, and the two agent checkers.
 pub fn agent_invariants() -> Vec<Box<dyn Invariant>> {
     let mut invariants = default_invariants();
     invariants.push(Box::new(AgentEventGrammar::default()));

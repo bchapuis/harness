@@ -29,10 +29,10 @@ pub struct CatalogueEntry {
     pub verify: &'static [Verify],
 }
 
-/// The core table numbers #1 to #22, the utilities table U1 and up.
+/// The actor table numbers #1 to #22, the utilities table U1 and up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Catalogue {
-    Core,
+    Actor,
     Utilities,
 }
 
@@ -45,10 +45,10 @@ pub struct CheckerCoverage {
 }
 
 impl CheckerCoverage {
-    pub const fn core(checker: &'static str, invariant: u8) -> CheckerCoverage {
+    pub const fn actor(checker: &'static str, invariant: u8) -> CheckerCoverage {
         CheckerCoverage {
             checker,
-            catalogue: Catalogue::Core,
+            catalogue: Catalogue::Actor,
             invariant,
         }
     }
@@ -62,12 +62,12 @@ impl CheckerCoverage {
     }
 }
 
-/// The actor core's invariants, #1 to #22 (actor spec §12).
-pub fn core_catalogue() -> &'static [CatalogueEntry] {
+/// The actor layer's invariants, #1 to #22 (actor §12).
+pub fn actor_catalogue() -> &'static [CatalogueEntry] {
     CATALOGUE
 }
 
-/// The cluster utilities' invariants, U1 and up (utilities spec §7).
+/// The cluster utilities' invariants, U1 and up (utilities §7).
 pub fn utilities_catalogue() -> &'static [CatalogueEntry] {
     UTILITIES_CATALOGUE
 }
@@ -79,7 +79,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
         property: "No silent loss: every ask reaches exactly one outcome; none pending at quiescence",
         verify: &[
             Verify::Checker("no-silent-loss"),
-            Verify::SimTest("conformance_swarm.rs, conformance_messaging.rs"),
+            Verify::SimTest("conformance_sweep.rs, conformance_messaging.rs"),
         ],
     },
     CatalogueEntry {
@@ -228,7 +228,7 @@ const CATALOGUE: &[CatalogueEntry] = &[
         property: "Quorum-gated control plane: every transition is a quorum-committed log entry applied in log order; at most one leader per term; a minority never evicts the majority",
         verify: &[
             Verify::Checker("one-leader-per-term"),
-            Verify::SimTest("conformance_leader.rs, conformance_restart.rs, conformance_swarm.rs"),
+            Verify::SimTest("conformance_leader.rs, conformance_restart.rs, conformance_sweep.rs"),
         ],
     },
 ];
@@ -246,7 +246,7 @@ const UTILITIES_CATALOGUE: &[CatalogueEntry] = &[
         property: "Singleton activation discipline: a node never runs two live activations of one name concurrently; a healed, converged cluster runs exactly one per name; an anchor failure re-activates within bounded logical time",
         verify: &[
             Verify::Checker("singleton-at-most-one-per-node"),
-            Verify::SimTest("conformance_singleton.rs, conformance_swarm.rs"),
+            Verify::SimTest("conformance_singleton.rs, conformance_sweep.rs"),
         ],
     },
 ];

@@ -1,5 +1,5 @@
 //! An append-only log entity and the reference subscription reconciler, shared
-//! by `subscription_faults.rs` and `subscription_swarm.rs` so the two cannot
+//! by `subscription_faults.rs` and `subscription_sweep.rs` so the two cannot
 //! drift into agreeing with the code.
 //!
 //! [`collect`] is the contract `entity::Follower` implements. Push is only a

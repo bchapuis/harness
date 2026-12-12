@@ -1,7 +1,7 @@
 //! One node of the deployment: a cluster member that hosts machine entities
 //! and runs their machines.
 //!
-//! A node serves no client. A front door is a process of its own
+//! A node serves no client. A gateway is a process of its own
 //! (`machine-gateway`), which the node admits as a cluster client, and whose
 //! channels reach this node's runtimes through the relay the node serves
 //! (machine §3.5).
@@ -22,12 +22,12 @@ use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::FileRaftWAL;
-use actor_runtime::JoinOptions;
+use actor_runtime::FileRaftWal;
+use actor_runtime::JoinConfig;
 use actor_runtime::TcpCluster;
 use entity::Entities;
 use entity::EntityConfig;
-use entity::EntityName;
+use entity::EntityId;
 use entity::cluster::EntityNode;
 use machine::EgressConfig;
 use machine::MACHINE_TYPE;
@@ -43,17 +43,17 @@ pub type NodeMachine = Machine<TcpCluster>;
 
 /// What a node holds its machines with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MachineKind {
+pub enum Mechanism {
     /// No machine at all: a task that writes the workspace, for durability
     /// alone.
-    Fake,
-    Firecracker,
-    Docker,
+    None,
+    MicroVm,
+    Container,
 }
 
 /// What `node` takes from the command line.
 #[derive(Clone, Debug)]
-pub struct NodeOptions {
+pub struct NodeConfig {
     /// `1..=nodes`.
     pub id: u64,
     /// The roster's size, the same on every node.
@@ -71,21 +71,21 @@ pub struct NodeOptions {
     /// The same on every node: a name must hash to the same shard.
     pub shards: usize,
     /// Required: nobody gets the fake machine by not saying.
-    pub machine: Option<MachineKind>,
-    pub fc_binary: String,
-    pub fc_kernel: String,
-    pub docker_cli: String,
-    pub docker_image: String,
-    /// The front doors this node admits as cluster clients, by id and host.
+    pub mechanism: Option<Mechanism>,
+    pub firecracker: String,
+    pub kernel: String,
+    pub container_cli: String,
+    pub runner_image: String,
+    /// The gateways this node admits as cluster clients, by id and host.
     pub clients: BTreeMap<NodeId, String>,
     /// Node `i`'s relay port is `relay_base + i - 1`.
     pub relay_base: u16,
     pub egress: Option<EgressConfig>,
 }
 
-impl Default for NodeOptions {
+impl Default for NodeConfig {
     fn default() -> Self {
-        NodeOptions {
+        NodeConfig {
             id: 0,
             nodes: 3,
             data: PathBuf::from("./machine-data"),
@@ -97,11 +97,11 @@ impl Default for NodeOptions {
             // and the scripts that rely on it must keep agreeing.
             secret: "machine-standalone".to_string(),
             shards: EntityConfig::default().shards,
-            machine: None,
-            fc_binary: "firecracker".to_string(),
-            fc_kernel: String::new(),
-            docker_cli: "docker".to_string(),
-            docker_image: "harness-machine-runner:1".to_string(),
+            mechanism: None,
+            firecracker: "firecracker".to_string(),
+            kernel: String::new(),
+            container_cli: "docker".to_string(),
+            runner_image: "machine-runner:1".to_string(),
             clients: BTreeMap::new(),
             relay_base: 7651,
             egress: None,
@@ -118,7 +118,7 @@ const FAKE_WRITE_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Join the cluster, serve the relay, and host machines until SIGTERM or
 /// SIGINT; then hand off the shards this node leads and leave.
-pub async fn run(opts: NodeOptions) -> Result<(), String> {
+pub async fn run(opts: NodeConfig) -> Result<(), String> {
     if opts.id < 1 || opts.id > opts.nodes {
         return Err(format!(
             "--id must be in 1..={}, got {}",
@@ -126,24 +126,27 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         ));
     }
     // Before any port is bound: a bad configuration is not a half-started node.
-    let kind = opts.machine.ok_or(
-        "--machine is required: `firecracker` (a microVM per machine; Linux with /dev/kvm), \
-         `docker` (the image in a privileged container; anywhere docker runs), or `fake` (no \
+    let mechanism = opts.mechanism.ok_or(
+        "--mechanism is required: `microvm` (a microVM per machine; Linux with /dev/kvm), \
+         `container` (the image in a privileged container; anywhere docker runs), or `none` (no \
          machine: durability only)",
     )?;
-    let host: Option<Arc<dyn MachineHost>> = match kind {
-        MachineKind::Fake => None,
-        MachineKind::Firecracker if opts.fc_kernel.is_empty() => {
-            return Err("--machine firecracker requires --fc-kernel \
+    let host: Option<Arc<dyn MachineHost>> = match mechanism {
+        Mechanism::None => None,
+        Mechanism::MicroVm if opts.kernel.is_empty() => {
+            return Err("--mechanism microvm requires --kernel \
                         (guest/machine-rootfs/build.sh builds one)"
                 .to_string());
         }
-        MachineKind::Firecracker => Some(hosted::microvm_host(&opts.fc_binary, &opts.fc_kernel)),
-        MachineKind::Docker => Some(hosted::container_host(&opts.docker_cli, &opts.docker_image)),
+        Mechanism::MicroVm => Some(hosted::microvm_host(&opts.firecracker, &opts.kernel)),
+        Mechanism::Container => Some(hosted::container_host(
+            &opts.container_cli,
+            &opts.runner_image,
+        )),
     };
     let node = NodeId::new(opts.id);
     let raft_dir = opts.data.join("raft");
-    let system: TcpCluster = actor_runtime::join(JoinOptions {
+    let system: TcpCluster = actor_runtime::join(JoinConfig {
         node,
         voters: opts.nodes,
         peer_hosts: opts.peer_hosts.clone(),
@@ -162,7 +165,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         encryption: Encryption::PlaintextTrusted,
         membership: Box::new(move |roster| {
             let mut raft = RaftConfig::new(roster.to_vec());
-            raft.storage = FileRaftWAL::factory(raft_dir);
+            raft.storage = FileRaftWal::factory(raft_dir);
             // An election deposes the activation that owns a machine and ends
             // its sessions, so both detectors are patient enough for three
             // debug builds sharing one laptop.
@@ -218,7 +221,7 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         Some(host) => format!("{} isolation", host.isolation()),
     };
     eprintln!(
-        "[{node}] joined (voter {}/{}), data {}, machine {kind:?} ({isolation})",
+        "[{node}] joined (voter {}/{}), data {}, mechanism {mechanism:?} ({isolation})",
         opts.id,
         opts.nodes,
         opts.data.display(),
@@ -245,34 +248,32 @@ pub async fn run(opts: NodeOptions) -> Result<(), String> {
         .map_err(|e| format!("relay {}:{relay_port}: {e}", opts.bind_host))?;
     let listener = tokio::net::TcpListener::bind(addr).await;
     let listener = listener.map_err(|e| format!("bind relay {addr}: {e}"))?;
-    eprintln!("[{node}] relay for front doors on {addr}");
-    let agent = move |machine: EntityName| {
+    eprintln!("[{node}] relay for gateways on {addr}");
+    let dial = move |machine: EntityId| {
         let runtimes = runtimes.clone();
         async move {
             match runtimes {
-                Some(runtimes) => runtimes.agent(&machine).await,
+                Some(runtimes) => runtimes.guest(&machine).await,
                 None => Err(HostError::Mechanism(format!(
-                    "{machine}: its node runs --machine fake, which has no machine to reach. Run \
-                     --machine docker or --machine firecracker for a real one."
+                    "{machine}: its node runs --mechanism none, which has no machine to reach. Run \
+                     --mechanism container or --mechanism microvm for a real one."
                 ))),
             }
         }
     };
-    tokio::spawn(relay::serve(listener, opts.secret.clone(), agent));
+    tokio::spawn(relay::serve(listener, opts.secret.clone(), dial));
     if opts.clients.is_empty() {
-        eprintln!(
-            "[{node}] no --client given: no front door can join, so machines have no ingress"
-        );
+        eprintln!("[{node}] no --client given: no gateway can join, so machines have no ingress");
     }
     actor_runtime::shutdown_signal().await;
     // Without the handoff a restart costs one failover per shard this node
     // leads, and each failover ends a machine.
-    actor_runtime::depart(&system, entity_node.hand_off_leadership()).await;
+    actor_runtime::depart(&system, entity_node.transfer_all_leadership()).await;
     Ok(())
 }
 
 /// The observability stream on stderr: membership and reachability
-/// transitions. Dispatch-level core events are swallowed as noise.
+/// transitions. Dispatch-level actor events are swallowed as noise.
 struct StderrEvents {
     node: NodeId,
 }

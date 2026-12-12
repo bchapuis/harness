@@ -23,7 +23,7 @@ use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::JoinOptions;
+use actor_runtime::JoinConfig;
 use actor_runtime::TcpCluster;
 use actor_runtime::TlsConfig;
 use actor_serialization::Codec;
@@ -77,7 +77,7 @@ fn tls() -> TlsConfig {
 
 /// Voter `id` of three, listening on `127.0.0.1:7000 + id - 1`.
 async fn node(id: u64, tls: TlsConfig) -> Result<TcpCluster, String> {
-    actor_runtime::join(JoinOptions {
+    actor_runtime::join(JoinConfig {
         node: NodeId::new(id),
         voters: 3,
         peer_hosts: BTreeMap::new(),
@@ -90,7 +90,7 @@ async fn node(id: u64, tls: TlsConfig) -> Result<TcpCluster, String> {
         events: Arc::new(()),
         encryption: Encryption::MutualTls(tls),
         // The Raft state stays in memory here. A deployment sets
-        // `raft.storage` to `FileRaftWAL::factory(dir)`.
+        // `raft.storage` to `FileRaftWal::factory(dir)`.
         membership: Box::new(|roster| {
             MembershipMode::Leader(LeaderMode {
                 swim: SwimConfig::default(),

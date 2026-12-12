@@ -36,11 +36,11 @@ use crate::architecture::Hop;
 use crate::architecture::LayerRow;
 use crate::architecture::Message;
 use crate::architecture::Part;
+use crate::architecture::Process;
 use crate::architecture::Role;
 use crate::architecture::Rung;
 use crate::architecture::Seam;
 use crate::architecture::Step;
-use crate::architecture::Tier;
 use crate::architecture::Turn;
 use crate::consensus::consensus;
 use crate::gateway::gateway;
@@ -115,8 +115,8 @@ pub struct Tables {
     pub decisions: Vec<Decision>,
     /// The rows of the hop table.
     pub hops: Vec<Hop>,
-    /// The rows of the tier table.
-    pub tiers: Vec<Tier>,
+    /// The rows of the process table.
+    pub processes: Vec<Process>,
     /// The rows of the part table of the write-ahead log's spec.
     pub wal_parts: Vec<Part>,
     /// The rows of the call table of the write-ahead log's spec.
@@ -155,7 +155,7 @@ impl Tables {
             turns: architecture::turns(),
             decisions: architecture::decisions(),
             hops: architecture::hops(),
-            tiers: architecture::tiers(),
+            processes: architecture::processes(),
             wal_parts: architecture::parts(WAL),
             wal_calls: architecture::calls(WAL),
             actor_parts: architecture::parts(ACTOR),
@@ -179,11 +179,11 @@ pub fn figures(tables: &Tables) -> Vec<(String, String)> {
         .map(|(name, prefix)| (of(name, "crates"), figure(tables, prefix)));
     let rest = [
         (of(EXECUTION, "execution-ladder"), execution(tables)),
-        (of(EXECUTION, "loop"), run_loop(tables)),
+        (of(EXECUTION, "run-loop"), run_loop(tables)),
         ("replica-set".to_string(), replica_set(tables)),
         ("failover".to_string(), failover(tables)),
         ("consensus".to_string(), consensus(tables)),
-        ("gateway".to_string(), gateway(tables)),
+        (of(EXECUTION, "gateway"), gateway(tables)),
         ("wal".to_string(), wal(tables)),
         ("actor".to_string(), actor(tables)),
         ("entity".to_string(), steps::entity(tables)),
@@ -701,14 +701,14 @@ impl Svg {
         let lead = if seams.is_empty() { 0.0 } else { LEAD };
         let block = size + lead + seams.len() as f64 * PITCH;
         let (mid, top) = (at.0 + w / 2.0, at.1 + (h - block) / 2.0);
-        // The baseline is set by hand: not every renderer honours
+        // The baseline is set by hand: not every renderer honors
         // `dominant-baseline`.
         let name = escape(name);
         let baseline = top + size / 2.0 + size * 0.36;
         self.text((mid, baseline), size, ink, &name, " text-anchor=\"middle\"");
         for (n, (plug_point, seam)) in seams.iter().enumerate() {
             let y = top + size + lead + (n as f64 + 0.5) * PITCH;
-            // The dot and the name are centred together.
+            // The dot and the name are centered together.
             let half = seam.len() as f64 * (small * 0.6 + TRACK) / 2.0;
             self.dot(
                 (mid - half - 3.0, y),

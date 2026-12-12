@@ -6,7 +6,7 @@
 //! These are scenarios: each proves a fault behaves correctly *when it fires*.
 //! That every fault type fires at all across a seed sweep (drops, duplication,
 //! delay/reorder, partition/crash, and registry outage/staleness) is the
-//! companion claim, and it lives in `conformance_faults_swarm.rs`.
+//! companion claim, and it lives in `conformance_faults_sweep.rs`.
 
 mod support;
 
@@ -88,7 +88,7 @@ impl<S: ActorSystem> Handler<SeqAsk> for Order<S> {
 #[test]
 fn per_pair_fifo_survives_latency_jitter() {
     let sim = Simulation::new(1);
-    let net = SimNetwork::new(&sim).with_faults(latency_only(50));
+    let net = SimNetwork::new(&sim).faults(latency_only(50));
     let node_a = net.join(NodeId::new(1));
     let node_b = net.join(NodeId::new(2));
 
@@ -113,7 +113,7 @@ fn per_pair_fifo_survives_latency_jitter() {
 #[test]
 fn per_pair_fifo_holds_across_interleaved_tell_and_ask() {
     let sim = Simulation::new(7);
-    let net = SimNetwork::new(&sim).with_faults(latency_only(50));
+    let net = SimNetwork::new(&sim).faults(latency_only(50));
     let node_a = net.join(NodeId::new(1));
     let node_b = net.join(NodeId::new(2));
 
@@ -159,7 +159,7 @@ fn per_pair_fifo_holds_across_interleaved_tell_and_ask() {
 #[test]
 fn total_loss_yields_timeout_not_a_hang() {
     let sim = Simulation::new(2);
-    let net = SimNetwork::new(&sim).with_faults(FaultPolicy {
+    let net = SimNetwork::new(&sim).faults(FaultPolicy {
         drop_num: 1,
         drop_den: 1, // every frame is lost
         ..FaultPolicy::default()
@@ -194,13 +194,13 @@ fn total_loss_yields_timeout_not_a_hang() {
 // changes. A duplicated `Cas` succeeds on the first copy and fails on the
 // second, and a caller that loses the first reply learns that its successful
 // swap failed. `tests/support/`'s register carries the key that makes it come
-// out right, and `conformance_linearizability_swarm.rs` sweeps it under the
+// out right, and `conformance_linearizability_sweep.rs` sweeps it under the
 // nemesis to prove it.
 
 #[test]
 fn duplication_is_tolerated_with_one_outcome_at_the_caller() {
     let sim = Simulation::new(3);
-    let net = SimNetwork::new(&sim).with_faults(FaultPolicy {
+    let net = SimNetwork::new(&sim).faults(FaultPolicy {
         duplicate_num: 1,
         duplicate_den: 1, // every frame is duplicated
         ..FaultPolicy::default()
@@ -230,7 +230,7 @@ fn quiescing_the_network_stops_injecting_faults() {
     // flipping peers in and out of every serving set and the views never settle.
     // `quiesce` is what makes that tail quiet.
     let sim = Simulation::new(4);
-    let net = SimNetwork::new(&sim).with_faults(FaultPolicy {
+    let net = SimNetwork::new(&sim).faults(FaultPolicy {
         drop_num: 1,
         drop_den: 1, // every frame is lost
         ..FaultPolicy::default()

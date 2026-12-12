@@ -366,7 +366,7 @@ fn harvest(source: &str, names: &mut BTreeSet<String>) {
         }
     }
 
-    // A format magic is declared by its bytes: `b"GRSNAP"`. Only a byte string
+    // A format magic is declared by its bytes: `b"ENSNAP"`. Only a byte string
     // counts: a plain `"TRUNCATE"` is SQL, not a name the tree defines.
     let mut rest = source;
     while let Some(open) = rest.find("b\"") {
@@ -456,7 +456,7 @@ mod tests {
             "pub struct ReadReply {\n    pub head: Seq,\n}\nfn fold(x: u8) {}\n\
              pub(crate) type Seq = u64;\npub enum Outcome {\n    Committed { seq: u64 },\n    \
              NotLeader,\n}\nid_type! {\n    /// A turn.\n    TurnId\n}\n\
-             const MAGIC: &[u8] = b\"GRSNAP\";\n",
+             const MAGIC: &[u8] = b\"ENSNAP\";\n",
         );
         for name in [
             "ReadReply",
@@ -468,7 +468,7 @@ mod tests {
             "NotLeader",
             "TurnId",
             "MAGIC",
-            "GRSNAP",
+            "ENSNAP",
         ] {
             assert!(index.names().contains(name), "{name}");
         }
@@ -498,7 +498,7 @@ mod tests {
             ("Wal<T>", Some("Wal")),
             ("ClusterSystem<C, E, S, T>", Some("ClusterSystem")),
             ("ReadReply::head", Some("head")),
-            ("compat::Stamp", Some("Stamp")),
+            ("compatibility::Stamp", Some("Stamp")),
             ("entity::store", Some("store")),
             ("wal::checksum()", Some("checksum")),
             ("load_snapshot()", Some("load_snapshot")),
@@ -508,7 +508,7 @@ mod tests {
             ("G::default", None),
             ("Outcome::Committed", None),
             // Prose in code voice.
-            ("--sandbox docker", None),
+            ("--mechanism container", None),
             ("alpine:3.20", None),
             ("127.0.0.1:8080", None),
             ("cargo build", None),
@@ -523,7 +523,7 @@ mod tests {
     fn a_code_line_keeps_its_names_and_drops_its_prose() {
         let mut in_comment = false;
         let code = code_only(
-            r#"let id = BlobId::of(b"GRSNAP"); // a comment naming `Missing`"#,
+            r#"let id = BlobId::of(b"ENSNAP"); // a comment naming `Missing`"#,
             &mut in_comment,
         );
         assert_eq!(code, "let id = BlobId::of(b ); ");

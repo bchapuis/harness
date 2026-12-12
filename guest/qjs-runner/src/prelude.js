@@ -1,5 +1,5 @@
 // The deterministic JavaScript environment the runner installs before a
-// user script (sandbox spec §5.2, S2); lib.rs embeds it with include_str!.
+// user script (sandbox §5.2, S2); lib.rs embeds it with include_str!.
 // Every nondeterministic source a stock engine offers is replaced by a
 // function of the host seed.
 (() => {
@@ -39,8 +39,8 @@
   };
 
   globalThis.workspace = {
-    read: (path) => __ws_read(String(path)),
-    write: (path, content) => __ws_write(String(path), String(content)),
+    read: (path) => __workspace_read(String(path)),
+    write: (path, content) => __workspace_write(String(path), String(content)),
   };
 
   globalThis.input = __input_json == null ? undefined : JSON.parse(__input_json);

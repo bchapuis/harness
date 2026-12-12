@@ -280,7 +280,7 @@ impl<S: EntitySystem> Entity for Pipeline<S> {
 pub struct Drive;
 impl Message for Drive {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("test.pipeline.Drive");
+    const MANIFEST: Manifest = Manifest::new("test.Pipeline.Drive");
 }
 impl<S: EntitySystem> EntityHandler<Drive> for Pipeline<S> {
     async fn handle(
@@ -315,7 +315,7 @@ pub struct Retry {
 }
 impl Message for Retry {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("test.pipeline.Retry");
+    const MANIFEST: Manifest = Manifest::new("test.Pipeline.Retry");
 }
 impl<S: EntitySystem> EntityHandler<Retry> for Pipeline<S> {
     async fn handle(
@@ -335,7 +335,7 @@ impl<S: EntitySystem> EntityHandler<Retry> for Pipeline<S> {
 pub struct Read;
 impl Message for Read {
     type Reply = Option<u32>;
-    const MANIFEST: Manifest = Manifest::new("test.pipeline.Read");
+    const MANIFEST: Manifest = Manifest::new("test.Pipeline.Read");
 }
 impl<S: EntitySystem> EntityHandler<Read> for Pipeline<S> {
     async fn handle(
@@ -354,7 +354,7 @@ impl<S: EntitySystem> EntityHandler<Read> for Pipeline<S> {
 pub struct ReadMemo;
 impl Message for ReadMemo {
     type Reply = Option<u32>;
-    const MANIFEST: Manifest = Manifest::new("test.pipeline.ReadMemo");
+    const MANIFEST: Manifest = Manifest::new("test.Pipeline.ReadMemo");
 }
 impl<S: EntitySystem> EntityHandler<ReadMemo> for Pipeline<S> {
     async fn handle(

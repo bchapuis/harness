@@ -1,4 +1,4 @@
-//! Identity at the edge: the principal a bearer token proves (agent-gateway §5), and
+//! Identity at the gateway: the principal a bearer token proves (agent-gateway §5), and
 //! the agent key a principal's agent id names (agent-gateway §5).
 
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ impl PrincipalId {
     }
 
     /// The scoped key for a client agent id, or `None` for a malformed id:
-    /// an empty one, or one holding `/`. The edge always supplies the prefix,
+    /// an empty one, or one holding `/`. The gateway always supplies the prefix,
     /// so a client names only keys under its own principal. A delegated
     /// child's id opens with a decimal length and a `:` (agent §7), which no
     /// principal holds, so no client can name a child (agent-gateway §5).

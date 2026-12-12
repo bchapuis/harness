@@ -44,7 +44,7 @@ fn a_restarted_voter_recovers_its_persisted_raft_state() {
     // state from its persisted log and the leader's replication, then takes
     // part in committing the next transition.
     let sim = Simulation::new(1);
-    let net = SimNetwork::new(&sim).with_leader(
+    let net = SimNetwork::new(&sim).leader(
         swim_config(),
         raft_config(vec![A, B, C]),
         DowningPolicy::Conservative,
@@ -92,7 +92,7 @@ fn restarting_a_majority_does_not_lose_committed_state() {
     // restarted voter, so the committed drain can only survive if their logs
     // really did (leader completeness over persisted logs).
     let sim = Simulation::new(2);
-    let net = SimNetwork::new(&sim).with_leader(
+    let net = SimNetwork::new(&sim).leader(
         swim_config(),
         raft_config(vec![A, B, C]),
         DowningPolicy::Conservative,
@@ -136,7 +136,7 @@ fn a_restarted_registry_member_keeps_its_membership() {
     let registry = SimRegistry::new(&sim);
     registry.register(A);
     registry.register(B);
-    let net = SimNetwork::new(&sim).with_registry(
+    let net = SimNetwork::new(&sim).registry(
         swim_config(),
         registry.client(),
         Duration::from_millis(100),
@@ -216,7 +216,7 @@ fn a_restarted_gossip_member_recovers_reachability() {
     // a higher one for it, and direct probes (not the gossip merge) restore
     // it to reachable. Conservative downing keeps it a member throughout.
     let sim = Simulation::new(5);
-    let net = SimNetwork::new(&sim).with_gossip(swim_config(), DowningPolicy::Conservative);
+    let net = SimNetwork::new(&sim).gossip(swim_config(), DowningPolicy::Conservative);
     let a = net.join(A);
     let b = net.join(B);
     let _c = net.join(C);

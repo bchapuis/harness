@@ -37,7 +37,7 @@ use actor_cluster::RaftConfig;
 use actor_cluster::Reachability;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::FileRaftWAL;
+use actor_runtime::FileRaftWal;
 use actor_runtime::OsEntropy;
 use actor_runtime::TcpCluster;
 use actor_runtime::TcpConfig;
@@ -509,7 +509,7 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
     let mut raft = RaftConfig::new(vec![A, B, C]);
     raft.election_timeout = Duration::from_millis(500);
     raft.heartbeat_interval = Duration::from_millis(100);
-    raft.storage = FileRaftWAL::factory(data.path().to_path_buf());
+    raft.storage = FileRaftWal::factory(data.path().to_path_buf());
 
     let mut peers = BTreeMap::new();
     let mut listeners = Vec::new();

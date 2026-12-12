@@ -1,6 +1,6 @@
 //! A failed store is refused, not read as empty (entity §7, storage §10).
 //!
-//! The `Local` tier has one file store (storage §3.2) and no quorum to outvote
+//! The `Local` level has one file store (storage §3.2) and no quorum to outvote
 //! it. Once it fails, its reads describe an entity with no history, and serving
 //! them would invent a fresh state; §7 allows staleness but forbids invention.
 
@@ -19,7 +19,7 @@ use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityEvent;
 use entity::EntityExt;
-use entity::EntityName;
+use entity::EntityId;
 use entity::Seq;
 use entity::cluster::ShardId;
 use entity::store::EntityStore;
@@ -74,8 +74,8 @@ fn a_failed_store_is_unavailable_not_empty() {
     // Fail it as a dying device would: take the segment area away, then make it
     // persist an entity that needs a new segment file.
     fs::remove_dir_all(dir.path().join("segments")).unwrap();
-    let doomed = EntityName::new(CounterEntity::ENTITY_TYPE, "counter/doomed");
-    let ack = store.store_record(
+    let doomed = EntityId::new(CounterEntity::ENTITY_TYPE, "counter/doomed");
+    let ack = store.append_records(
         ShardId {
             entity_type: CounterEntity::ENTITY_TYPE,
             index: 0,
@@ -89,7 +89,7 @@ fn a_failed_store_is_unavailable_not_empty() {
     assert_eq!(ack, StoreAck::Failed);
     assert!(store.failure().is_some(), "the store is poisoned");
 
-    // The gateway's non-activating read (§7) is refused, not served empty.
+    // The activator's non-activating read (§7) is refused, not served empty.
     let reread = counters.entity("counter/0");
     let history = sim.block_on(async move { reread.events(Seq::ZERO, 100).await });
     assert!(

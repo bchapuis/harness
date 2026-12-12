@@ -1,6 +1,6 @@
 [package]
 name = "machine-proto"
-description = "The wire between a host and the agent inside a guest (machine-host spec §3.2), shared by every host and by the guest agent under guest/."
+description = "The wire between a host and the guest (machine-host §3.2), shared by every host and by `machine-guest` under guest/"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# The host's half, async over `tokio` (`aio`). Off by default: a guest agent
+# The host's half, async over `tokio` (`aio`). Off by default: a guest
 # blocks and links no runtime.
 tokio = ["dep:tokio"]
 

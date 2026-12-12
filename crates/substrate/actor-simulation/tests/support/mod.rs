@@ -300,7 +300,7 @@ pub fn cluster(seed: u64, swim: Option<SwimConfig>) -> (Simulation, SimNetwork) 
     let sim = Simulation::new(seed);
     let mut net = SimNetwork::new(&sim);
     if let Some(config) = swim {
-        net = net.with_gossip(config, DowningPolicy::Conservative);
+        net = net.gossip(config, DowningPolicy::Conservative);
     }
     (sim, net)
 }
@@ -319,7 +319,7 @@ pub fn drive<T: Send + 'static>(
 // --- Linearizability: the shared register object (docs/simulation-testing.md) ----------------
 //
 // Shared by `conformance_linearizability.rs` (single-node scenarios) and
-// `conformance_linearizability_swarm.rs` (the cluster sweep), so both decide a
+// `conformance_linearizability_sweep.rs` (the cluster sweep), so both decide a
 // history against the *same* object rather than two copies that can drift.
 //
 // The mutating operations carry an **idempotency key** (`ReqId`), which is what

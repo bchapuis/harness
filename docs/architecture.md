@@ -17,13 +17,13 @@ The two ladders share their three lowest steps, the write-ahead log, the actor, 
 
 ### 1.2 Layers
 
-The layers follow the steps of the build ladder. The WAL, actor, entity, and workflow layers are the **substrate**, the shared group under `crates/substrate/`: Machine builds on it up to the entity, and Agent up to the workflow. The machine host layer runs a machine for either product, the machine layer is the Machine product's, the agent layer is the Agent product's, and the gateway layer holds each product's public edge and its binaries. The tools come last and belong to neither product.
+The layers follow the steps of the build ladder. The WAL, actor, entity, and workflow layers are the **substrate**, the shared group under `crates/substrate/`: Machine builds on it up to the entity, and Agent up to the workflow. The machine host layer runs a machine for either product, the machine layer is the Machine product's, the agent layer is the Agent product's, and the gateway layer holds each product's gateway and its binaries. The tools come last and belong to neither product.
 
 Each crate depends only on crates of its own layer or of a layer listed before it in this table.
 
 | Layer | Component | Crates | Contract |
 |---|---|---|---|
-| WAL | Format stamps and refusal by name | `compat` | [compatibility](compatibility-spec.md) |
+| WAL | Format stamps and refusal by name | `compatibility` | [compatibility](compatibility-spec.md) |
 | | The framed, checksummed write-ahead log | `wal` | [wal](wal-spec.md) |
 | Actor | Actors: messages, references, the actor system, supervision, death watch, discovery, determinism | `actor`, `actor-serialization` | [actor](actor-spec.md) |
 | | The cluster: transport, membership, failure detection, consensus groups, authorization | `actor-cluster`, `actor-runtime` | [cluster](cluster-spec.md) |
@@ -33,16 +33,16 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | | Entity storage: journal, fence, replication, shards, snapshots, blobs | `entity` | [storage](entity-storage-spec.md) |
 | | Entity facets: workspace, KV, SQL, alarm, steps | `entity` | [facets](entity-facets-spec.md) |
 | Workflow | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
-| Machine host | What runs a machine for either product: the microVM and container mechanisms, the mount that puts a directory in a machine as its home, and the wire to the agent inside a guest | `machine-proto`, `machine-host` | [machine-host](machine-host-spec.md) |
+| Machine host | What runs a machine for either product: the microVM and container mechanisms, the mount that puts a directory in a machine as its home, and the wire to the guest | `machine-proto`, `machine-host` | [machine-host](machine-host-spec.md) |
 | Machine | Persistent machines: a lightweight VM whose home directory an entity keeps | `machine` | [machine](machine-spec.md) |
 | Agent | Agents: an entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
 | | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [sandbox](sandbox-spec.md) |
-| Gateway | The HTTP/SSE edge and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
-| | The SSH front door of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
-| | Binaries: the agent node, the agent gateway, the machine node, the machine gateway, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `machine-gateway`, `agent-tui` | [standalone-deployment](standalone-deployment.md) |
+| Gateway | The HTTP/SSE gateway and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
+| | The SSH gateway of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
+| | Binaries: the agent node, the agent gateway, the machine node, the machine gateway, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `machine-gateway`, `agent-tui` | [standalone-deployment](standalone-deployment.md), [machine-architecture](machine-architecture.md) |
 | Tools | The gate that holds these documents to the tree | `spec` | [README](README.md) |
 
-`compat` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: the machine node serves its gateway in process ([machine-architecture](machine-architecture.md) §6), the agent gateway is a binary of its own that joins the cluster as a client ([agent-architecture](agent-architecture.md) §6), and the terminal client is a client of its wire. What runs inside a guest is built apart from the workspace, under `guest/`: one guest agent, against `machine-proto`, and one machine image, which both products boot.
+`compatibility` sits in the WAL layer because the log and every later format depend on it, and `actor-simulation` in the actor layer because it simulates that layer's plug points. `agent-http` is the HTTP client of the agent's node and terminal client, so it sits in the agent layer. The nodes and the terminal client share the gateway layer: each gateway is a binary of its own that joins its product's cluster as a client ([agent-architecture](agent-architecture.md) §6, [machine-architecture](machine-architecture.md) §6), and the terminal client is a client of the agent gateway's wire. What runs inside a guest is built apart from the workspace, under `guest/`: `machine-guest`, against `machine-proto`, and one machine image, which both products boot.
 
 The figure of a product's crates is on its page, drawn from the tables of this one ([agent-architecture](agent-architecture.md) §5, [machine-architecture](machine-architecture.md) §5).
 
@@ -52,18 +52,18 @@ The crates are grouped as they are under `crates/`: the substrate first, then th
 
 | Crate | Depends on | Group | Layer |
 |---|---|---|---|
-| `compat` | | substrate | WAL |
-| `wal` | `compat` | | |
+| `compatibility` | | substrate | WAL |
+| `wal` | `compatibility` | | |
 | `actor-serialization` | | | actor |
 | `actor` | `actor-serialization` | | |
-| `actor-cluster` | `compat`, `actor` | | |
+| `actor-cluster` | `compatibility`, `actor` | | |
 | `actor-simulation` | `actor`, `actor-cluster` | | |
-| `actor-runtime` | `compat`, `wal`, `actor-serialization`, `actor`, `actor-cluster` | | |
-| `entity` | `compat`, `wal`, `actor-serialization`, `actor`, `actor-cluster`, `actor-simulation?` | | entity |
+| `actor-runtime` | `compatibility`, `wal`, `actor-serialization`, `actor`, `actor-cluster` | | |
+| `entity` | `compatibility`, `wal`, `actor-serialization`, `actor`, `actor-cluster`, `actor-simulation?` | | entity |
 | `workflow` | `actor-serialization`, `actor`, `actor-simulation?`, `entity` | | workflow |
 | `machine-proto` | | machine | machine host |
 | `machine-host` | `machine-proto` | | |
-| `machine` | `compat?`, `actor`, `entity`, `machine-proto?`, `machine-host?` | | machine |
+| `machine` | `compatibility?`, `actor`, `entity`, `machine-proto?`, `machine-host?` | | machine |
 | `machine-gateway` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `machine-proto`, `machine-host`, `machine` | | gateway |
 | `machine-node` | `actor`, `actor-cluster`, `actor-runtime`, `entity`, `machine-host`, `machine`, `machine-gateway` | | |
 | `agent-http` | | agent | agent |
@@ -77,11 +77,11 @@ The crates are grouped as they are under `crates/`: the substrate first, then th
 
 Five edges are worth knowing before changing one:
 
-- **`entity` on `actor-cluster` is concrete.** Entity storage replicates through the cluster's consensus groups and implements the entity system for `ClusterSystem` itself, so the quorum tier is tied to `actor-cluster`, not to a seam of its own.
+- **`entity` on `actor-cluster` is concrete.** Entity storage replicates through the cluster's consensus groups and implements the entity system for `ClusterSystem` itself, so the quorum level is tied to `actor-cluster`, not to a seam of its own.
 - **`actor-simulation` is an optional normal dependency** of `entity`, `workflow`, and `agent`, behind each crate's `testing` feature, so the crates above them can reuse their test support.
-- **`machine-host` and `machine-proto` are shared** by machines and by the agent's `Native` tier: `machine-host` boots and holds the box for both products, and `machine-proto` is the wire to the agent inside its guest.
+- **`machine-host` and `machine-proto` are shared** by machines and by the agent's `Native` tier: `machine-host` boots and holds the box for both products, and `machine-proto` is the wire to `machine-guest`, the daemon inside every machine.
 - **No node serves a gateway's surface.** Each gateway is a binary of its own, a member of the cluster that hosts nothing, and a node admits it as a client. `machine-node` uses `machine-gateway` for one function, a key's fingerprint, in its one-shot `key` subcommand.
-- **`agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the edge serves** (agent-gateway §7), and no part of the cluster client.
+- **`agent-tui` uses `agent-gateway` only for the routes, bodies, and stream events the gateway serves** (agent-gateway §7), and no part of the cluster client.
 
 ## 3. Seams
 
@@ -89,7 +89,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 
 | Seam | Owner | Implemented by | Used by | Kind | Contract |
 |---|---|---|---|---|---|
-| `Format`, `Stamp` | `compat` | `compat` | every persisted or wire format and its reader | boundary | compatibility §3 |
+| `Format`, `Stamp` | `compatibility` | `compatibility` | every persisted or wire format and its reader | boundary | compatibility §3 |
 | `Wal` | `wal` | `wal` | file-backed entity stores and Raft logs | boundary | wal §3.1 |
 | `Actor`, `Handler`, `Message` | `actor` | every actor and message type | the actor systems | plug point | actor §3.1 |
 | `ActorRef` and the handler context | `actor` | `actor` | every actor and caller | boundary | actor §3.2 |
@@ -101,7 +101,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Transport` | `actor-cluster` | TCP in `actor-runtime`, simulated in `actor-simulation` | `ClusterSystem` | plug point | cluster §3.1 |
 | `Membership` | `actor-cluster` | `actor-cluster` | the utilities, entity storage | boundary | cluster §3.2 |
 | `RegistryClient` | `actor-cluster` | a deployment's registry client; simulated in `actor-simulation` | registry-based membership | plug point | cluster §3.3 |
-| `RaftWAL` | `actor-cluster` | in memory in `actor-cluster`, file-backed in `actor-runtime` | consensus groups | plug point | cluster §3.4 |
+| `RaftWal` | `actor-cluster` | in memory in `actor-cluster`, file-backed in `actor-runtime` | consensus groups | plug point | cluster §3.4 |
 | `RaftConsensus` | `actor-cluster` | `ClusterSystem` | entity storage | boundary | cluster §3.5 |
 | `Authorizer` | `actor-cluster` | a deployment's policy | the receive path | plug point | cluster §3.6 |
 | `Router`, `SingletonProxy` | `actor-cluster` | `actor-cluster` | layers needing placement or one instance | boundary | utilities §3.1, §3.2 |
@@ -118,16 +118,16 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Workflow` | `workflow` | `Agent` | the workflow engine | plug point | workflow §3.1 |
 | `WorkflowEngine` | `workflow` | `workflow` | a workflow entity's hooks and handlers | boundary | workflow §3.2 |
 | `MachineHost`, `LiveMachine` | `machine-host` | the microVM and container mechanisms | machines, the agent's sandbox tiers | plug point | machine-host §3.1 |
-| The guest-agent wire | `machine-proto` | the guest agent under `guest/` | a runtime binding, a front door's channels, the agent's `Native` tier | boundary | machine-host §3.2 |
+| The guest wire | `machine-proto` | `machine-guest` under `guest/` | a runtime binding, a gateway's channels, the agent's `Native` tier | boundary | machine-host §3.2 |
 | The mount | `machine-host` | the container mechanism, which shares the directory, and the microVM mechanism, which copies it | a runtime binding, the agent's `Native` tier | boundary | machine-host §3.3 |
 | `MachineRuntimeProvider`, `MachineRuntime` | `machine` | the hosted binding over `machine-host` | the machine entity | plug point | machine §3.1 |
-| The relay | `machine` | each `machine-node` | a front door's channels | boundary | machine §3.5 |
+| The relay | `machine` | each `machine-node` | a gateway's channels | boundary | machine §3.5 |
 | `Model` | `agent` | `AnthropicModel` in `agent-anthropic` | the run loop | plug point | agent §3.1 |
 | `HttpPost` | `agent-anthropic` | the HTTPS client of `agent-node` | `AnthropicModel` | plug point | agent §3.2 |
 | `SandboxProvider`, `Sandbox` | `agent` | `TieredSandboxes` in `agent-sandbox` | the run loop | plug point | agent §3.3, sandbox §3.1 |
 | `AgentSystem`, `AgentRef` | `agent` | `agent` | the gateway, parent agents | boundary | agent §3.4 |
 | The HTTP/SSE surface | `agent-gateway` | `agent-gateway` | `agent-tui`, any HTTP client | boundary | agent-gateway §3.1 |
-| `TokenVerifier` | `agent-gateway` | static and development verifiers | the edge's authentication | plug point | agent-gateway §3.2 |
-| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | the gateway's process, over the machine's commands and the nodes' relays | the SSH front door | plug point | machine-gateway §3.1 |
+| `TokenVerifier` | `agent-gateway` | static and development verifiers | the gateway's authentication | plug point | agent-gateway §3.2 |
+| `MachineAuthority`, `ChannelBackend` | `machine-gateway` | the gateway's process, over the machine's commands and the nodes' relays | the SSH gateway | plug point | machine-gateway §3.1 |
 
 A test suite plugs into the simulator through `Workload`, `ClusterWorkload`, and `Invariant` ([simulation-testing](simulation-testing.md)).

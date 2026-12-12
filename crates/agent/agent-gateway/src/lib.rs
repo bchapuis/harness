@@ -1,4 +1,4 @@
-//! The HTTP/SSE edge of an agent cluster, specified by `docs/agent-gateway-spec.md`.
+//! The HTTP/SSE gateway of an agent cluster, specified by `docs/agent-gateway-spec.md`.
 //!
 //! On a system that has joined the cluster transport as a client, [`connect`]
 //! resolves the kinds through discovery, and [`router`] serves the routes of
@@ -29,7 +29,7 @@ use agent::KindId;
 use agent::PromptError;
 use agent::RunOutcome;
 use agent::Seq;
-use agent::SubmitReject;
+use agent::SubmitError;
 use agent::Turn;
 use agent::TurnFollower;
 use agent::TurnId;
@@ -171,7 +171,7 @@ async fn log_request(req: Request, next: Next) -> Response {
     resp
 }
 
-/// A failure as a front end sees it: the envelope of agent-gateway §7.1 and the codes
+/// A failure as a client sees it: the envelope of agent-gateway §7.1 and the codes
 /// of agent-gateway §7.3. A run that ran and failed is never one (agent-gateway §3.1).
 struct Error {
     status: StatusCode,
@@ -221,8 +221,8 @@ impl From<PromptError> for Error {
             PromptError::Rejected(reject) => reject,
         };
         let code = match reject {
-            SubmitReject::ContentConflict { .. } => "turn_conflict",
-            SubmitReject::KindMismatch { .. } => "kind_mismatch",
+            SubmitError::ContentConflict { .. } => "turn_conflict",
+            SubmitError::KindMismatch { .. } => "kind_mismatch",
         };
         Error::new(StatusCode::CONFLICT, code, reject)
     }
@@ -335,7 +335,7 @@ async fn prompt<S: EntitySystem>(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
     if !wants_stream {
-        let outcome = agent.prompt_within(turn, wait).await?;
+        let outcome = agent.prompt_timeout(turn, wait).await?;
         return Ok(Json(wire::Outcome { outcome }).into_response());
     }
     let cursor = resume_from(&headers, q.from);
@@ -346,7 +346,7 @@ async fn prompt<S: EntitySystem>(
         cursor,
         turn: turn.id.clone(),
         last: Last::Prompt(tokio::spawn(async move {
-            submit.prompt_within(turn, wait).await
+            submit.prompt_timeout(turn, wait).await
         })),
     }))
 }
@@ -358,7 +358,7 @@ async fn records<S: EntitySystem>(
     headers: HeaderMap,
 ) -> Result<Response, Error> {
     let agent = open(&gw, &headers, kind, &id)?;
-    let page = agent.tail(Seq::new(q.from), q.limit).await?;
+    let page = agent.records(Seq::new(q.from), q.limit).await?;
     let page = wire::Records {
         base: page.base,
         records: wire::served(page.events),
@@ -513,7 +513,7 @@ mod tests {
         }
         assert_eq!(row(call(CallError::Unhandled)), (502, "upstream"));
         let kind = || KindId::new("assistant");
-        let mismatch = SubmitReject::KindMismatch {
+        let mismatch = SubmitError::KindMismatch {
             addressed: kind(),
             submitted: kind(),
         };

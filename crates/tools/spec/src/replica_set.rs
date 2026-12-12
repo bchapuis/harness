@@ -57,7 +57,7 @@ pub const HELD: &[Lane] = &[Lane::Mailbox, Lane::State, Lane::Kept];
 pub const FENCED: &str = "Fenced";
 
 /// The right edge of a node's frame, half its height, where the arrow between
-/// the journals of two neighbours stands, at their last record, and how far
+/// the journals of two neighbors stands, at their last record, and how far
 /// past the frames an arrow between two others goes round.
 pub(crate) const FAR: f64 = 880.0;
 pub(crate) const HALF: f64 = 46.0;

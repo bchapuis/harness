@@ -265,7 +265,7 @@ fn registration_is_pruned_when_its_node_goes_down() {
     // Cascade step 5 (spec cluster §5.5, actor §3.7 rule 3): when B is declared down, A's
     // listing for the key it published loses that registration.
     let sim = Simulation::new(2);
-    let net = SimNetwork::new(&sim).with_gossip(
+    let net = SimNetwork::new(&sim).gossip(
         fast_swim(),
         DowningPolicy::Timeout(Duration::from_millis(200)),
     );

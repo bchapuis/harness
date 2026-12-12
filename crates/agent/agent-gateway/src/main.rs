@@ -1,4 +1,4 @@
-//! `agent-gateway`: the edge of `docs/agent-gateway-spec.md` as a process. It joins the
+//! `agent-gateway`: the gateway of `docs/agent-gateway-spec.md` as a process. It joins the
 //! cluster transport under a node id outside the voter roster, which each node
 //! admits with `--client` (agent-gateway §4), and serves HTTP until a signal drains it.
 
@@ -14,7 +14,7 @@ use actor::EventSink;
 use actor::NodeId;
 use actor_cluster::MembershipMode;
 use actor_runtime::Encryption;
-use actor_runtime::JoinOptions;
+use actor_runtime::JoinConfig;
 use actor_runtime::TcpCluster;
 use agent::KindId;
 use agent_gateway::Limits;
@@ -28,10 +28,10 @@ usage:
   agent-gateway [options]
 
 options (defaults in parentheses):
-  --bind <host:port>    public HTTP bind                    (127.0.0.1:8080)
+  --http <host:port>    public HTTP address                 (127.0.0.1:8080)
   --secret <s>          cluster secret; must match the nodes' --secret
                                                             (agent-standalone)
-  --node-id <n>         this gateway's node id, OUTSIDE 1..=--nodes; each node
+  --id <n>              this gateway's node id, OUTSIDE 1..=--nodes; each node
                         must admit it with --client <n>=<host>   (100)
   --nodes <n>           the voter roster size (nodes are 1..=n)   (3)
   --peer <id>=<host>    a node's reachable host; repeat for the roster. Omit for
@@ -44,7 +44,7 @@ options (defaults in parentheses):
   --kind <name>         a kind the nodes host; repeat per kind. MUST match the
                         nodes' deployment: an unknown name fails discovery.
                         (assistant worker, the kinds agent-node hosts)
-  --auth-tokens <path>  tenants file (`<principal> <token>` per line). Without it
+  --tenants <path>      tenants file (`<principal> <token>` per line). Without it
                         the gateway runs INSECURE: the bearer token IS the tenant.
                         Reloaded on SIGHUP (rotate tokens without a restart).
   --max-within-secs <n> ceiling on a prompt's within_secs                 (3600)
@@ -67,7 +67,7 @@ async fn main() {
 }
 
 async fn run(args: &[String]) -> Result<(), String> {
-    let mut bind = "127.0.0.1:8080".to_string();
+    let mut http = "127.0.0.1:8080".to_string();
     // A fixed wire default, older than the node crate's rename: nodes and
     // gateways that rely on it must keep agreeing.
     let mut secret = "agent-standalone".to_string();
@@ -77,7 +77,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let mut bind_host = "127.0.0.1".to_string();
     let mut advertise_host: Option<String> = None;
     let mut port_base: u16 = 7401;
-    let mut auth_tokens: Option<PathBuf> = None;
+    let mut tenants: Option<PathBuf> = None;
     let mut kinds: Vec<KindId> = Vec::new();
     let mut limits = Limits::default();
 
@@ -87,9 +87,9 @@ async fn run(args: &[String]) -> Result<(), String> {
             .get(1)
             .ok_or_else(|| format!("{flag} requires a value"))?;
         match flag {
-            "--bind" => bind = value.clone(),
+            "--http" => http = value.clone(),
             "--secret" => secret = value.clone(),
-            "--node-id" => node_id = parse(flag, value)?,
+            "--id" => node_id = parse(flag, value)?,
             "--nodes" => nodes = parse(flag, value)?,
             "--peer" => {
                 let (id, host) = value
@@ -100,7 +100,7 @@ async fn run(args: &[String]) -> Result<(), String> {
             "--bind-host" => bind_host = value.clone(),
             "--advertise-host" => advertise_host = Some(value.clone()),
             "--port-base" => port_base = parse(flag, value)?,
-            "--auth-tokens" => auth_tokens = Some(PathBuf::from(value)),
+            "--tenants" => tenants = Some(PathBuf::from(value)),
             "--kind" if value.is_empty() => return Err("--kind expects a kind name".to_string()),
             "--kind" => kinds.push(KindId::new(value.clone())),
             "--max-within-secs" => limits.max_within_secs = parse(flag, value)?,
@@ -110,7 +110,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     }
     if (1..=nodes).contains(&node_id) {
         return Err(format!(
-            "--node-id {node_id} collides with the voter roster 1..={nodes}: the gateway must \
+            "--id {node_id} collides with the voter roster 1..={nodes}: the gateway must \
              use a non-voting id outside it"
         ));
     }
@@ -119,27 +119,27 @@ async fn run(args: &[String]) -> Result<(), String> {
         kinds = vec![KindId::new("assistant"), KindId::new("worker")];
     }
 
-    let tokens: Arc<dyn TokenVerifier> = match &auth_tokens {
+    let tokens: Arc<dyn TokenVerifier> = match &tenants {
         Some(path) => Arc::new(load_tokens(path)?),
         // The token is taken as the tenant, unverified, so the bind must be
-        // loopback: an unauthenticated edge never faces the network (agent-gateway §8).
-        None if !bind_is_loopback(&bind) => {
+        // loopback: an unauthenticated gateway never faces the network (agent-gateway §8).
+        None if !bind_is_loopback(&http) => {
             return Err(format!(
-                "--auth-tokens is required when --bind is {bind} (not loopback): an \
-                 unauthenticated multi-tenant edge must not face the network"
+                "--tenants is required when --http is {http} (not loopback): an \
+                 unauthenticated multi-tenant gateway must not face the network"
             ));
         }
         None => {
             eprintln!(
-                "WARNING: no --auth-tokens: the gateway is INSECURE; the bearer token is taken \
-                 as the tenant, unverified. Loopback only; provide --auth-tokens to authenticate."
+                "WARNING: no --tenants: the gateway is INSECURE; the bearer token is taken \
+                 as the tenant, unverified. Loopback only; provide --tenants to authenticate."
             );
             Arc::new(InsecureTokens)
         }
     };
 
     let node = NodeId::new(node_id);
-    let system: TcpCluster = actor_runtime::join(JoinOptions {
+    let system: TcpCluster = actor_runtime::join(JoinConfig {
         node,
         voters: nodes,
         peer_hosts,
@@ -161,18 +161,18 @@ async fn run(args: &[String]) -> Result<(), String> {
 
     let gateway = agent_gateway::connect(system, &kinds, tokens, limits).await?;
     #[cfg(unix)]
-    if let Some(path) = auth_tokens {
-        tokio::spawn(reload_on_sighup(gateway.clone(), path));
+    if let Some(path) = tenants {
+        tokio::spawn(reload_on_sighup(node, gateway.clone(), path));
     }
 
-    let listener = tokio::net::TcpListener::bind(&bind)
+    let listener = tokio::net::TcpListener::bind(&http)
         .await
-        .map_err(|e| format!("bind {bind}: {e}"))?;
-    eprintln!("gateway listening on {bind}");
+        .map_err(|e| format!("bind http {http}: {e}"))?;
+    eprintln!("[gateway {node}] listening on {http}");
     axum::serve(listener, agent_gateway::router(gateway.clone()))
         .with_graceful_shutdown(async move {
             actor_runtime::shutdown_signal().await;
-            eprintln!("[gateway] shutdown signal received; draining");
+            eprintln!("[gateway {node}] stop signal received; draining");
             // Fail `/readyz` and give a load balancer time to notice before
             // the server stops accepting. A streamed prompt's submit dies with
             // the process, safely: its turn is journaled, and a re-submit
@@ -193,20 +193,24 @@ where
 
 fn load_tokens(path: &Path) -> Result<StaticTokens, String> {
     let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("read --auth-tokens {}: {e}", path.display()))?;
-    StaticTokens::parse(&text).map_err(|e| format!("--auth-tokens {}: {e}", path.display()))
+        .map_err(|e| format!("read --tenants {}: {e}", path.display()))?;
+    StaticTokens::parse(&text).map_err(|e| format!("--tenants {}: {e}", path.display()))
 }
 
 /// Swap in the re-read tokens file on each SIGHUP. A file that fails to load
 /// keeps the current tokens, so a bad edit locks no tenant out.
 #[cfg(unix)]
-async fn reload_on_sighup(gateway: Arc<agent_gateway::Gateway<TcpCluster>>, path: PathBuf) {
+async fn reload_on_sighup(
+    node: NodeId,
+    gateway: Arc<agent_gateway::Gateway<TcpCluster>>,
+    path: PathBuf,
+) {
     use tokio::signal::unix::SignalKind;
     use tokio::signal::unix::signal;
     let mut hup = match signal(SignalKind::hangup()) {
         Ok(hup) => hup,
         Err(e) => {
-            eprintln!("[gateway] cannot install SIGHUP handler; token reload disabled: {e}");
+            eprintln!("[gateway {node}] cannot install SIGHUP handler; token reload disabled: {e}");
             return;
         }
     };
@@ -214,9 +218,9 @@ async fn reload_on_sighup(gateway: Arc<agent_gateway::Gateway<TcpCluster>>, path
         match load_tokens(&path) {
             Ok(tokens) => {
                 gateway.reload_tokens(Arc::new(tokens));
-                eprintln!("[gateway] reloaded --auth-tokens {}", path.display());
+                eprintln!("[gateway {node}] reloaded --tenants {}", path.display());
             }
-            Err(e) => eprintln!("[gateway] reload failed, keeping the current tokens: {e}"),
+            Err(e) => eprintln!("[gateway {node}] reload failed, keeping the current tokens: {e}"),
         }
     }
 }

@@ -10,7 +10,7 @@ A `§` with no document name refers to this spec. `actor §N` is [`actor-spec.md
 
 **Layer:** Entity ([architecture](architecture.md) §1.2).
 
-An **entity** is a durable actor (actor §3.1–§3.7) with a global name and at most one live activation, whose state is a cache folded from its journal in entity storage (storage §1, **E3**) and whose reply waits for durability. Facets extend it (facets §1). The workflow, agent, machine, and agent gateway specs build on it.
+An **entity** is a durable actor (actor §3.1–§3.7) with a global name and at most one live activation, whose state is a cache folded from its journal in entity storage (storage §1, **E3**) and whose reply waits for durability. Facets extend it (facets §1). The workflow, agent, machine, and agent activator specs build on it.
 
 ### 1.1 Non-goals
 
@@ -24,7 +24,7 @@ An **entity** is a durable actor (actor §3.1–§3.7) with a global name and at
 
 | Class | Meets |
 |---|---|
-| **Entity runtime** (hosts, gateways, references) | the runtime's side of §3.1, §3.2, and §3.4, and §4–§9 |
+| **Entity runtime** (hosts, activators, references) | the runtime's side of §3.1, §3.2, and §3.4, and §4–§9 |
 | **Entity type** | the author's side of §3.1, and §4 |
 | **Entity system** | §3.3 |
 | **Metrics sink** | the sink's side of §3.4 |
@@ -70,10 +70,10 @@ The terms:
 - **Entity name:** a type name and a caller-chosen key.
 - **State:** the fold of an entity's committed **events** over the type's default state.
 - **Decision:** the type's function from the state and one input (a **command**, an actor message with a declared reply; a due alarm; or a watched actor's termination) to the events to persist and, for a command, the reply.
-- **Record, batch, journal, sequence number, head, base, snapshot, shard, leader, term, durability tier:** as storage §2 defines them.
-- **Activation, host, gateway:** the live, disposable instance of an entity on its shard's leader; the actor holding one activation (§6); the actor, one per node and type, that routes calls to hosts (§5.1).
+- **Record, batch, journal, sequence number, head, base, snapshot, shard, leader, term, durability level:** as storage §2 defines them.
+- **Activation, host, activator:** the live, disposable instance of an entity on its shard's leader; the actor holding one activation (§6); the actor, one per node and type, that routes calls to hosts (§5.1).
 - **Reference:** a caller's handle on one entity name.
-- **Hosting node, routing-only client:** a node that runs a type's gateway and replicates its allocated shards (storage §6); a node that hosts nothing of the type and routes through a hosting node's gateway.
+- **Hosting node, routing-only client:** a node that runs a type's activator and replicates its allocated shards (storage §6); a node that hosts nothing of the type and routes through a hosting node's activator.
 - **Subscription, follower:** a caller's sink on the leader's host; a stream of one entity's committed events that the runtime reconciles.
 
 ---
@@ -159,7 +159,7 @@ The set of entity error kinds MUST be closed (actor §7):
 
 A boundary between the runtime and the actor system an entity type names as its `System` (actor §3.3). The entity system's side:
 
-- A single-node system gives the local tier, a clustered one the quorum tier.
+- A single-node system gives the local level, a clustered one the quorum level.
 - It carries each entity event (§9) on the node's actor event stream as an application event (actor §3.6).
 - It MUST report that a node leads a shard only while that node's own consensus view holds it the shard's leader; the fence stops a deposed leader's writes (storage §5.1).
 
@@ -197,30 +197,30 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 - A name compares by value, is not locality-classifiable (actor §3.2), and lies in one shard (storage §4) until a split or merge (storage §7).
 - An entity activates only on its shard's leader and moves only with that shard.
 - Activating or hibernating takes no consensus round (**E8**).
-- A hosting node runs one gateway per type, registered in the receptionist (actor §3.7) under the type name.
+- A hosting node runs one activator per type, registered in the receptionist (actor §3.7) under the type name.
 - A node activates a name at most once, concurrent requests finding the same host (**E6**).
 
 ### 5.2 Routing and the command allowlist
 
-- A reference finds the shard by the committed partition (storage §6) and the host through a gateway, then sends commands to the host directly.
-- A non-leader gateway answers not-leader with a hint.
+- A reference finds the shard by the committed partition (storage §6) and the host through an activator, then sends commands to the host directly.
+- A non-leader activator answers not-leader with a hint.
 - The reference re-asks until the call's deadline lapses or its bound on attempts is spent, then surfaces the last not-leader.
 - Local and remote calls are observably identical (**E13**).
 - A node's routing state MUST stay bounded however many names it addresses.
 - A type's registration (§3.1) is its deserialization allowlist (actor §3.4, §13), and a host handles remote commands as an actor does (actor §6).
-- Hosts also accept subscriptions, and gateways activation and event-read requests.
+- Hosts also accept subscriptions, and activators activation and event-read requests.
 
 ### 5.3 Hosting a type
 
 - A node MAY host one behavior under several type names; each type name MUST be stable cluster-wide and across runs.
-- A node MAY instead be a routing-only client of a type, finding a hosting node's gateway in the receptionist (§5.1).
+- A node MAY instead be a routing-only client of a type, finding a hosting node's activator in the receptionist (§5.1).
 - A node MUST share one blocking-I/O provider (storage §3.4), one metrics sink (§3.4), and one alarm index (facets §5.4) across every type it hosts.
 
 A hosting node can request, by shard index, a split of a shard or a merge of a shard with the shard whose range starts just above its own (storage §7).
 
 - A request is best-effort: it waits while the shard is busy, is dropped when the shard is gone, already changing, or cannot change that way, and is lost if the node stops first.
 - Its only outcome is the `ShardSplit` or `ShardMerged` event (§9) as the change commits.
-- On a routing-only client or the local tier a request does nothing.
+- On a routing-only client or the local level a request does nothing.
 
 ---
 
@@ -253,7 +253,7 @@ A command whose batch is empty is answered from the activation without a leaders
 - It falls short of its limit only at the committed head.
 - Every event read MUST report the base (storage §8).
 - An undecodable record surfaces as unavailable, never as a gap.
-- The leader's gateway MUST serve only records at or below a head known committed under the term this node currently leads with (**E5**); until one exists the read reports unavailable at its deadline.
+- The leader's activator MUST serve only records at or below a head known committed under the term this node currently leads with (**E5**); until one exists the read reports unavailable at its deadline.
 
 ### 7.2 Subscriptions and the follower
 
@@ -268,7 +268,7 @@ A command whose batch is empty is answered from the activation without a leaders
 
 ## 8. Lifecycle
 
-- **Activation:** the first message reaching the shard leader's gateway starts rehydration (storage §8), then the activation hook (**E8**).
+- **Activation:** the first message reaching the shard leader's activator starts rehydration (storage §8), then the activation hook (**E8**).
 - **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (facets §5.4), the host runs the deactivation hook, snapshots, and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
 - **Forced step-down** (§6): the host discards its physical facets' local forms (facets §4.2), runs the deactivation hook, and stops without a snapshot.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.

@@ -11,7 +11,7 @@
 //!
 //! - A prefix: one of the two words before the `§`, when it is a registered
 //!   alias ([`Document::aliases`](crate::Document::aliases)). Two words, so
-//!   `utilities spec §2.3` names the utilities spec while a bare `spec §6.1`
+//!   `utilities §2.3` names the utilities spec while a bare `spec §6.1`
 //!   stays unprefixed. Only an alias, so the `in` of `in §4.1` is prose. The
 //!   search crosses a line break, not a blank line.
 //! - A markdown link or a backticked path to a registered file:
@@ -398,10 +398,7 @@ mod tests {
             ("routing (entity §7.12) is", Some("entity")),
             ("routing (Entity §7.12) is", Some("entity")),
             ("the journal (§6.1)", None),
-            (
-                "placement is routing (utilities spec §2.3)",
-                Some("utilities"),
-            ),
+            ("placement is routing (utilities §2.3)", Some("utilities")),
             ("one logical store (spec §6.1)", None),
             ("the fold in §4.1 is", None),
             ("unlike entity, the §5 here", None),

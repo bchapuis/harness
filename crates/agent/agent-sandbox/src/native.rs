@@ -1,6 +1,6 @@
-//! The `Native` tier (sandbox spec §5.4): `shell`, in the agent's container
+//! The `Native` tier (sandbox §5.4): `shell`, in the agent's container
 //! or microVM. This module holds what the two realizations share and the
-//! container; the microVM is [`crate::firecracker`].
+//! container; the microVM is [`crate::microvm`].
 //!
 //! Either way the workspace is the machine's mount (machine-host §3.3), its
 //! home at `/workspace`: a container shares the directory, and a microVM
@@ -44,17 +44,17 @@ use machine_host::container::LiveContainer;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::firecracker::FirecrackerConfig;
-use crate::firecracker::FirecrackerTier;
+use crate::microvm::FirecrackerTier;
+use crate::microvm::MicroVmConfig;
 
 /// Fork-bomb guard on the container.
 const PIDS_LIMIT: u32 = 512;
 
 /// Names this tier's containers apart from any other consumer's on the host.
-const CONTAINER_PREFIX: &str = "agent-sb";
+const NAME_PREFIX: &str = "agent-sandbox";
 
 /// How much of the agent id a container's name keeps.
-const NAME_PREFIX: usize = 80;
+const AGENT_ID_CHARS: usize = 80;
 
 /// Cap on a captured output stream: the journal carries it.
 const OUTPUT_CAP: usize = 16 * 1024;
@@ -64,7 +64,7 @@ const OUTPUT_CAP: usize = 16 * 1024;
 pub(crate) enum Realization {
     /// A container, through this CLI.
     Container(String),
-    MicroVm(Arc<FirecrackerConfig>),
+    MicroVm(Arc<MicroVmConfig>),
 }
 
 /// `shell`, as `realization` declares it. The descriptions differ on purpose:
@@ -212,10 +212,10 @@ pub(crate) struct ContainerTier {
 
 impl ContainerTier {
     fn new(cli: String, image: String, workspace: &Path, agent: &str) -> ContainerTier {
-        let readable: String = agent.chars().take(NAME_PREFIX).collect();
+        let readable: String = agent.chars().take(AGENT_ID_CHARS).collect();
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
         ContainerTier {
-            host: ContainerHost::new(cli, CONTAINER_PREFIX),
+            host: ContainerHost::new(cli, NAME_PREFIX),
             image,
             workspace: workspace.to_path_buf(),
             // No node scope: the workspace path is already local to the node.
@@ -284,13 +284,13 @@ impl ContainerTier {
     }
 
     /// Stops the machine it holds, which latches the handle so that its `Drop`
-    /// starts no second removal still in flight when this returns. The sweep
+    /// starts no second removal still in flight when this returns. The cleanup
     /// by name is for a provision dropped before it recorded its machine.
     async fn release(&self) {
         if let Some(container) = self.container.lock().await.take() {
             container.stop().await;
         } else if self.attempted.load(Ordering::SeqCst) {
-            self.host.remove(&self.key).await;
+            self.host.stop_container(&self.key).await;
         }
     }
 }

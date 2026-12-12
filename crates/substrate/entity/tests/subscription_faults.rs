@@ -53,8 +53,7 @@ fn cluster(
 ) -> (SimNetwork, Vec<SimNode>, Vec<Entities<LogEntity>>) {
     let mut raft = RaftConfig::new(vec![A, B, C]);
     raft.election_timeout = Duration::from_millis(500);
-    let net =
-        SimNetwork::new(sim).with_leader(SwimConfig::default(), raft, DowningPolicy::Conservative);
+    let net = SimNetwork::new(sim).leader(SwimConfig::default(), raft, DowningPolicy::Conservative);
     let systems = vec![net.join(A), net.join(B), net.join(C)];
     sim.run_for(Duration::from_secs(2));
     let hosts: Vec<Entities<LogEntity>> = systems

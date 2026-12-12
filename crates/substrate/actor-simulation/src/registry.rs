@@ -100,7 +100,7 @@ impl SimRegistry {
         }
     }
 
-    pub fn with_faults(mut self, faults: RegistryFaultPolicy) -> SimRegistry {
+    pub fn faults(mut self, faults: RegistryFaultPolicy) -> SimRegistry {
         self.faults = faults;
         self
     }

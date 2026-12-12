@@ -1,5 +1,5 @@
 # One agent-node node. Its identity, roster, and secrets come from
-# /etc/agent/node.env (node.env.example), so the same unit ships to every
+# /etc/agent/agent-node.env (agent-node.env.example), so the same unit ships to every
 # machine. Install, layout, and restart procedure: deploy/systemd/README.md.
 
 [Unit]
@@ -15,7 +15,7 @@ Wants=network-online.target
 Type=exec
 User=agent
 Group=agent
-EnvironmentFile=/etc/agent/node.env
+EnvironmentFile=/etc/agent/agent-node.env
 # The secret is an argument, so `ps` shows it to local users: the machine is
 # assumed trusted, as it also holds the API key and every tenant's data.
 ExecStart=/usr/local/bin/agent-node node \
@@ -25,7 +25,7 @@ ExecStart=/usr/local/bin/agent-node node \
     --bind-host ${AGENT_BIND_HOST} \
     --port-base ${AGENT_PORT_BASE} \
     --model ${AGENT_MODEL} \
-    --sandbox ${AGENT_SANDBOX} \
+    --mechanism ${AGENT_MECHANISM} \
     --secret ${AGENT_SECRET} \
     $AGENT_PEERS \
     $AGENT_CLIENTS
@@ -52,8 +52,8 @@ LimitNOFILE=131072
 # machine instead (docs/hardware-envelope.md §1).
 
 # The node needs its data directory and nothing else on the filesystem.
-# `--sandbox docker` and `--sandbox firecracker` need more (a docker socket or
-# /dev/kvm, and namespaces) and want their own unit; `durable` runs within this.
+# `--mechanism container` and `--mechanism microvm` need more (a docker socket or
+# /dev/kvm, and namespaces) and want their own unit; `none` runs within this.
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

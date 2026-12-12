@@ -1,4 +1,4 @@
-//! The node's alarm index and its driver on the `Local` tier (facets §5.4): a
+//! The node's alarm index and its driver on the `Local` level (facets §5.4): a
 //! host registering its deadline as it arms, and alarm hibernation, which only
 //! an acknowledged registration permits and only the driver ends. The index's
 //! own ordering rule is unit-tested beside it.
@@ -21,7 +21,7 @@ use entity::EntityConfig;
 use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
-use entity::EntityName;
+use entity::EntityId;
 use entity::EntityRef;
 use entity::store::EntityStore;
 use entity::store::MemoryEntityStore;
@@ -111,7 +111,7 @@ fn host_registers_pending_alarm_in_the_index() {
     let pending = sim.block_on(async move { indexed_alarms(&timers, "t/0").await });
     assert_eq!(
         pending,
-        Ok(vec![(EntityName::new(TIMER_TYPE, "t/0"), 10_000_000_000)]),
+        Ok(vec![(EntityId::new(TIMER_TYPE, "t/0"), 10_000_000_000)]),
         "arming registers the deadline (10s in ns) in its shard's index",
     );
 }

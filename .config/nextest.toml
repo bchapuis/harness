@@ -7,12 +7,12 @@
 # - `cargo nextest run`: the fast suite.
 # - `cargo nextest run -p agent-sandbox --ignore-default-filter`: a skipped
 #   suite you are editing.
-# - `cargo nextest run -E 'binary(/swarm/)'`: the sweeps, sized by `SWARM_SEEDS`
-#   or `SWARM_SCALE` (actor-simulation's seeds.rs).
+# - `cargo nextest run -E 'binary(/sweep/)'`: the sweeps, sized by `SWEEP_SEEDS`
+#   or `SWEEP_SCALE` (actor-simulation's seeds.rs).
 # - `cargo nextest run --profile ci`: everything, as CI runs it.
 
 [profile.default]
-default-filter = "not (binary(/swarm/) | binary(native) | binary(quickjs) | binary(store_oracle))"
+default-filter = "not (binary(/sweep/) | binary_id(agent-sandbox::container) | binary(quickjs) | binary(store_oracle))"
 
 [profile.ci]
 default-filter = "all()"

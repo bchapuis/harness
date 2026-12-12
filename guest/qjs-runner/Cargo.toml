@@ -8,8 +8,11 @@
 # Build with ./build.sh; see README.md for the toolchain and provenance.
 [package]
 name = "qjs-runner"
+description = "The QuickJS interpreter the Compute tier runs as `qjs.wasm` (sandbox §5.2)"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"
 publish = false
 
 [workspace]
@@ -20,7 +23,7 @@ crate-type = ["cdylib"]
 [dependencies]
 # quickjs-ng via rquickjs. `bindgen` generates bindings for wasm32-wasip1
 # (no pregenerated set ships for it); needs libclang at build time.
-rquickjs = { version = "0.9", features = ["bindgen"] }
+rquickjs = { version = "0.15", features = ["bindgen"] }
 serde_json = "1"
 
 [profile.release]

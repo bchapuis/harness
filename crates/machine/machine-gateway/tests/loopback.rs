@@ -1,5 +1,5 @@
-//! The front door over an in-memory connection (machine-gateway §4): a `russh`
-//! client against a fake authority and a fake guest agent, reached directly
+//! The gateway over an in-memory connection (machine-gateway §4): a `russh`
+//! client against a fake authority and a fake guest, reached directly
 //! or, as the gateway's process reaches it, through a node's relay.
 
 use std::sync::Arc;
@@ -8,14 +8,14 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use entity::EntityName;
+use entity::EntityId;
 use machine::relay;
 use machine::relay::Relays;
 use machine_gateway::ChannelBackend;
-use machine_gateway::ChannelKind;
-use machine_gateway::DoorKeys;
+use machine_gateway::ChannelRequest;
 use machine_gateway::Duplex;
-use machine_gateway::FrontDoorError;
+use machine_gateway::GatewayError;
+use machine_gateway::GatewayKeys;
 use machine_gateway::MachineAuthority;
 use machine_gateway::serve_connection;
 use machine_proto::Frame;
@@ -70,32 +70,32 @@ struct Authority {
 }
 
 impl MachineAuthority for Authority {
-    async fn keys(&self, _machine: &EntityName) -> Result<DoorKeys, FrontDoorError> {
+    async fn keys(&self, _machine: &EntityId) -> Result<GatewayKeys, GatewayError> {
         if self.reads.fetch_add(1, Ordering::SeqCst) > 0 && self.lost_after_the_handshake {
-            return Err(FrontDoorError("machine/dev-box: no leader".to_string()));
+            return Err(GatewayError("machine/dev-box: no leader".to_string()));
         }
         let line = key(AUTHORIZED_KEY).public_key().to_openssh();
-        Ok(DoorKeys {
+        Ok(GatewayKeys {
             host_key_seed: HOST_KEY_SEED.to_vec(),
             authorized: vec![line.expect("a public key line")],
         })
     }
 
-    async fn attach(&self, _machine: &EntityName, principal: &str) -> Result<u64, FrontDoorError> {
+    async fn attach(&self, _machine: &EntityId, principal: &str) -> Result<u64, GatewayError> {
         if let Some(refusal) = self.refusal {
-            return Err(FrontDoorError(refusal.to_string()));
+            return Err(GatewayError(refusal.to_string()));
         }
         let mut attached = self.attached.lock().unwrap();
         attached.push(principal.to_string());
         Ok(attached.len() as u64)
     }
 
-    async fn detach(&self, _machine: &EntityName, attachment: u64) {
+    async fn detach(&self, _machine: &EntityId, attachment: u64) {
         self.detached.lock().unwrap().push(attachment);
     }
 }
 
-/// A guest agent that answers an exec with its command line and status 0, or,
+/// A guest that answers an exec with its command line and status 0, or,
 /// if `dead`, hangs up without a word.
 struct Guest {
     dead: bool,
@@ -104,16 +104,16 @@ struct Guest {
 impl ChannelBackend for Guest {
     async fn open(
         &self,
-        _machine: &EntityName,
-        kind: ChannelKind,
+        _machine: &EntityId,
+        kind: ChannelRequest,
     ) -> std::io::Result<Box<dyn Duplex>> {
-        let (door, mut agent) = tokio::io::duplex(64 * 1024);
-        if let (false, ChannelKind::Exec { argv, .. }) = (self.dead, kind) {
+        let (gateway, mut guest) = tokio::io::duplex(64 * 1024);
+        if let (false, ChannelRequest::Exec { argv, .. }) = (self.dead, kind) {
             let ran = format!("guest ran: {}\n", argv.join(" "));
-            aio::send(&mut agent, &Frame::Data(ran.into_bytes())).await?;
-            aio::send(&mut agent, &Frame::ExitStatus(0)).await?;
+            aio::send(&mut guest, &Frame::Data(ran.into_bytes())).await?;
+            aio::send(&mut guest, &Frame::ExitStatus(0)).await?;
         }
-        Ok(Box::new(door))
+        Ok(Box::new(gateway))
     }
 }
 
@@ -123,33 +123,33 @@ struct Relayed(Relays);
 impl ChannelBackend for Relayed {
     async fn open(
         &self,
-        machine: &EntityName,
-        kind: ChannelKind,
+        machine: &EntityId,
+        kind: ChannelRequest,
     ) -> std::io::Result<Box<dyn Duplex>> {
         self.0.open(machine, &kind).await
     }
 }
 
-/// A node's relay on a loopback port. Its guest agent answers an exec as
-/// [`Guest`] does, and stays until the door hangs up.
+/// A node's relay on a loopback port. Its guest answers an exec as
+/// [`Guest`] does, and stays until the gateway hangs up.
 async fn node(secret: &str) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
     let listener = listener.expect("bind");
     let address = listener.local_addr().expect("address").to_string();
-    let agent = |_machine: EntityName| async {
-        let (guest, mut agent) = tokio::io::duplex(64 * 1024);
+    let dial = |_machine: EntityId| async {
+        let (host, mut guest) = tokio::io::duplex(64 * 1024);
         tokio::spawn(async move {
-            let Ok(ChannelKind::Exec { argv, .. }) = aio::accept(&mut agent).await else {
+            let Ok(ChannelRequest::Exec { argv, .. }) = aio::accept(&mut guest).await else {
                 return;
             };
             let ran = format!("guest ran: {}\n", argv.join(" "));
-            let _ = aio::send(&mut agent, &Frame::Data(ran.into_bytes())).await;
-            let _ = aio::send(&mut agent, &Frame::ExitStatus(0)).await;
-            while aio::recv(&mut agent).await.is_ok() {}
+            let _ = aio::send(&mut guest, &Frame::Data(ran.into_bytes())).await;
+            let _ = aio::send(&mut guest, &Frame::ExitStatus(0)).await;
+            while aio::recv(&mut guest).await.is_ok() {}
         });
-        Ok(Box::new(guest) as Box<dyn Duplex>)
+        Ok(Box::new(host) as Box<dyn Duplex>)
     };
-    tokio::spawn(relay::serve(listener, secret.to_string(), agent));
+    tokio::spawn(relay::serve(listener, secret.to_string(), dial));
     address
 }
 
@@ -190,7 +190,7 @@ async fn connect(
     client_key: &str,
 ) -> (Client, russh::client::Handle<Client>, bool) {
     let (client_side, server_side) = tokio::io::duplex(64 * 1024);
-    let machine = EntityName::new("machine", "dev-box");
+    let machine = EntityId::new("machine.Machine", "dev-box");
     tokio::spawn(serve_connection(
         server_side,
         machine,
@@ -250,7 +250,7 @@ async fn an_authorized_key_attaches_and_bridges_an_exec_channel() {
     assert_eq!(stdout, "guest ran: /bin/sh -c echo hi\n");
     assert_eq!(status, Some(0));
 
-    // Journaled under the key's fingerprint, the one the door gives for its
+    // Journaled under the key's fingerprint, the one the gateway gives for its
     // line, and detached at the close.
     let line = key(AUTHORIZED_KEY).public_key().to_openssh().expect("line");
     let fingerprint = key(AUTHORIZED_KEY)
@@ -334,7 +334,7 @@ async fn a_session_reaches_its_guest_through_a_nodes_relay() {
     assert_eq!(stdout, "guest ran: /bin/sh -c echo hi\n");
     assert_eq!(status, Some(0));
 
-    // A door with another secret reaches no guest. Its client's channel
+    // A gateway with another secret reaches no guest. Its client's channel
     // ends with no output and no status, and is never left waiting.
     let relays = Relays::new(vec![node("the cluster's").await], "another");
     let (_client, session, authenticated) =

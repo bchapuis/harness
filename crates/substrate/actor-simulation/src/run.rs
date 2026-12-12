@@ -43,7 +43,7 @@ use crate::invariant::NoSilentLoss;
 use crate::invariant::feed;
 use crate::net::ELECTION_TIMEOUT;
 use crate::net::HEARTBEAT_INTERVAL;
-use crate::seeds::sweep;
+use crate::sweep::sweep;
 
 /// The single-node system a [`Workload`] runs on.
 pub type SimSystem = LocalSystem<SimClock, SimEntropy, SimSpawner>;
@@ -164,7 +164,7 @@ pub fn run_seed<W: Workload>(workload: &W, seed: u64) -> Result<(), Failure> {
 }
 
 /// Run a workload across `seeds`, after its corpus seeds.
-pub fn run_swarm<W: Workload>(
+pub fn run_sweep<W: Workload>(
     workload: &W,
     seeds: impl IntoIterator<Item = u64>,
 ) -> Result<(), Failure> {
@@ -177,15 +177,15 @@ pub fn run_cluster_seed<W: ClusterWorkload>(workload: &W, seed: u64) -> Result<(
         .map_err(|detail| Failure::at(workload.name(), seed, &detail))
 }
 
-pub fn run_cluster_swarm<W: ClusterWorkload>(
+pub fn run_cluster_sweep<W: ClusterWorkload>(
     workload: &W,
     seeds: impl IntoIterator<Item = u64>,
 ) -> Result<(), Failure> {
-    run_cluster_swarm_coverage(workload, seeds).map(drop)
+    run_cluster_sweep_coverage(workload, seeds).map(drop)
 }
 
-/// [`run_cluster_swarm`], returning the faults the clean runs injected.
-pub fn run_cluster_swarm_coverage<W: ClusterWorkload>(
+/// [`run_cluster_sweep`], returning the faults the clean runs injected.
+pub fn run_cluster_sweep_coverage<W: ClusterWorkload>(
     workload: &W,
     seeds: impl IntoIterator<Item = u64>,
 ) -> Result<FaultStats, Failure> {
@@ -198,12 +198,12 @@ pub fn run_cluster_swarm_coverage<W: ClusterWorkload>(
 }
 
 /// Run a workload twice under `seed` and demand identical event streams.
-pub fn check_reproducible<W: Workload>(workload: &W, seed: u64) -> Result<(), Failure> {
+pub fn replay_seed<W: Workload>(workload: &W, seed: u64) -> Result<(), Failure> {
     replay(|| record_seed(workload, seed))
         .map_err(|detail| Failure::at(workload.name(), seed, &detail))
 }
 
-pub fn replay_swarm<W: Workload>(
+pub fn replay_sweep<W: Workload>(
     workload: &W,
     seeds: impl IntoIterator<Item = u64>,
 ) -> Result<(), Failure> {
@@ -220,7 +220,7 @@ pub fn check_cluster_reproducible<W: ClusterWorkload>(
         .map_err(|detail| Failure::at(workload.name(), seed, &detail))
 }
 
-pub fn replay_cluster_swarm<W: ClusterWorkload>(
+pub fn replay_cluster_sweep<W: ClusterWorkload>(
     workload: &W,
     seeds: impl IntoIterator<Item = u64>,
 ) -> Result<(), Failure> {
@@ -341,7 +341,7 @@ fn drive_cluster<W: ClusterWorkload>(
             sync_interval,
             faults,
         } => {
-            let registry = SimRegistry::new(&sim).with_faults(faults);
+            let registry = SimRegistry::new(&sim).faults(faults);
             for &id in &ids {
                 registry.register(id);
             }
@@ -374,9 +374,9 @@ fn drive_cluster<W: ClusterWorkload>(
         }
     };
     let net = SimNetwork::new(&sim)
-        .with_mode(mode)
-        .with_events(events)
-        .with_faults(faults);
+        .mode(mode)
+        .events(events)
+        .faults(faults);
     let ctx = ClusterCtx {
         nodes: ids.iter().map(|&id| net.join(id)).collect(),
         net: net.clone(),

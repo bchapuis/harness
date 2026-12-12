@@ -13,7 +13,7 @@ use actor::Instant;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::blobs::BlobId;
+use crate::blob::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::facet_seam::Facet;

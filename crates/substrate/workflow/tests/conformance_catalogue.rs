@@ -49,11 +49,11 @@ fn the_checker_covers_exactly_the_catalogued_pairs() {
     let declared: BTreeSet<(&str, u8)> = checker_coverage().iter().copied().collect();
     assert_eq!(declared, catalogued);
 
-    let core: BTreeSet<_> = default_invariants().iter().map(|i| i.name()).collect();
+    let actor: BTreeSet<_> = default_invariants().iter().map(|i| i.name()).collect();
     let live: BTreeSet<_> = workflow_invariants_under_failover()
         .iter()
         .map(|i| i.name())
-        .filter(|name| !core.contains(name))
+        .filter(|name| !actor.contains(name))
         .collect();
     let named: BTreeSet<_> = declared.iter().map(|(name, _)| *name).collect();
     assert_eq!(live, named);

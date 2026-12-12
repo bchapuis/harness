@@ -101,12 +101,12 @@ A boundary between a consumer and the host.
 - A snapshot MUST be the committed image: a physical form's uncaptured writes MUST NOT enter it.
 - A capture MUST yield a delta that, replayed onto the last committed form, reproduces exactly the form it read at a point no writer was mutating.
 
-### 4.4 Blob roots and sweep safety
+### 4.4 Blob roots and collection safety
 
-- A facet MUST NOT sweep the blob area.
-- The consumer invokes the sweep (storage §9) with its own roots, and the host MUST add every facet's root set, facet 0's included.
-- A sweep MUST keep every blob the activation has put since its current or latest decision began.
-- A put concurrent with a sweep MUST either be kept by that sweep or take effect after it.
+- A facet MUST NOT collect the blob area.
+- The consumer invokes the collection (storage §9) with its own roots, and the host MUST add every facet's root set, facet 0's included.
+- A collection MUST keep every blob the activation has put since its current or latest decision began.
+- A put concurrent with a collection MUST either be kept by that collection or take effect after it.
 
 ---
 

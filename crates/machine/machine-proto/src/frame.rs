@@ -4,7 +4,7 @@
 //!
 //! A frame is a `u32` little-endian body length, then the body. The handshake
 //! is Firecracker's, which its vsock muxer performs on the host's socket: the
-//! host writes `CONNECT <port>\n` and reads `OK <port>\n`. A guest agent on a
+//! host writes `CONNECT <port>\n` and reads `OK <port>\n`. A guest on a
 //! Unix socket answers it itself, so a host dials either the same way.
 
 use std::io;
@@ -92,7 +92,7 @@ pub fn dial(stream: &mut (impl Read + Write), port: u32) -> io::Result<()> {
     check_dial_answer(&read_line(stream)?)
 }
 
-/// Answer a host's dial of `port` as Firecracker's muxer would. A guest agent
+/// Answer a host's dial of `port` as Firecracker's muxer would. A guest
 /// listening on a Unix socket calls this first on each connection; on vsock
 /// the muxer has answered and none of the handshake reaches the guest.
 pub fn answer_dial(stream: &mut (impl Read + Write), port: u32) -> io::Result<()> {

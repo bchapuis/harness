@@ -19,12 +19,13 @@ if [[ -z "${WASI_SDK_PATH:-}" ]]; then
   exit 1
 fi
 
-rustup target add "$TARGET"
+rustup target list --installed | grep -qx "$TARGET" || rustup target add "$TARGET"
 
 # rquickjs's cc/bindgen build uses the WASI SDK's clang and sysroot.
 export CC_wasm32_wasip1="$WASI_SDK_PATH/bin/clang"
 export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SDK_PATH/share/wasi-sysroot"
-export RQUICKJS_WASI_SDK="$WASI_SDK_PATH"
+# rquickjs-sys reads WASI_SDK; unset, it downloads an unpinned SDK of its own.
+export WASI_SDK="$WASI_SDK_PATH"
 
 cargo build --release --target "$TARGET"
 

@@ -8,6 +8,12 @@ use std::time::Duration;
 use actor_serialization::Codec;
 
 use crate::actor::Actor;
+use crate::actor_ref::ActorRef;
+use crate::environment::BoxFuture;
+use crate::environment::Clock;
+use crate::environment::Entropy;
+use crate::environment::Instant;
+use crate::environment::Spawner;
 use crate::error::CallError;
 use crate::event::Event;
 use crate::event::EventSink;
@@ -23,12 +29,6 @@ use crate::message::Manifest;
 use crate::receptionist::Receptionist;
 use crate::receptionist::ReceptionistState;
 use crate::receptionist::Registration;
-use crate::refs::ActorRef;
-use crate::runtime::BoxFuture;
-use crate::runtime::Clock;
-use crate::runtime::Entropy;
-use crate::runtime::Instant;
-use crate::runtime::Spawner;
 
 /// The runtime an actor runs on (spec §3.3). A clone is another handle to the
 /// same system.

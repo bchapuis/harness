@@ -20,8 +20,8 @@
 <path d="M60.0 302.0L980.0 302.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
 <text x="60.0" y="352.0" font-size="12" fill="#4a43e0" text-anchor="start">Compute</text>
 <text x="60.0" y="372.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS JAVASCRIPT ON QUICKJS, IN A</text>
-<text x="60.0" y="385.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WASM GUEST OVER THE WORKSPACE</text>
-<text x="60.0" y="401.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A WASM GUEST, IN THE NODE'S PROCESS</text>
+<text x="60.0" y="385.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WASM MODULE OVER THE WORKSPACE</text>
+<text x="60.0" y="401.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A WASM MODULE, IN THE NODE'S PROCESS</text>
 <text x="60.0" y="413.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A SCRIPT RUNS WITH NO MACHINE</text>
 <path d="M435.0 370.0L546.0 370.0" fill="none" stroke="#4a43e0"/>
 <path d="M540.0 373.5L546.0 370.0L540.0 366.5" fill="none" stroke="#4a43e0"/>
@@ -29,7 +29,7 @@
 <path d="M754.0 373.5L760.0 370.0L754.0 366.5" fill="none" stroke="#4a43e0"/>
 <circle cx="420.0" cy="370.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="550.0" y="348.0" width="120.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="610.0" y="408.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WASM GUEST</text>
+<text x="610.0" y="408.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">WASM MODULE</text>
 <rect x="764.0" y="361.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="786.0" y="361.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="808.0" y="361.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>

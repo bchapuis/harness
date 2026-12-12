@@ -9,7 +9,7 @@ use std::time::Duration;
 pub struct EntityConfig {
     /// The founding shard count; split and merge change it later (storage §7).
     pub shards: usize,
-    /// Replicas per shard. Ignored on the local tier.
+    /// Replicas per shard. Ignored on the local level.
     pub replication_factor: usize,
     /// The shard leader requests a split, as
     /// [`Entities::split_shard`](crate::Entities::split_shard) does, once the

@@ -1,11 +1,11 @@
 #!/bin/bash
 # Build, boot a three-node agent cluster on loopback, and start the HTTP
 # gateway in front of it. Each node is a process with its own data directory;
-# the gateway joins as a non-voting member, and is the only public edge.
+# the gateway joins as a non-voting member, and is the only public entry.
 #
-# The gateway runs without --auth-tokens: the bearer token is taken as the
+# The gateway runs without --tenants: the bearer token is taken as the
 # tenant, unverified, which it allows only on a loopback bind. k8s/ and
-# deploy/systemd/ show the authenticated edge.
+# deploy/systemd/ show the authenticated gateway.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,7 +25,7 @@ DATA=${AGENT_DATA:-./agent-data}
 API_URL=${AGENT_API_URL:-https://api.anthropic.com}
 # The sandbox image: python3, bash, and the GNU coreutils, so the model can
 # run what a newcomer asks for.
-IMAGE=${AGENT_SANDBOX_IMAGE:-python:3.12-slim}
+IMAGE=${AGENT_CONTAINER_IMAGE:-python:3.12-slim}
 mkdir -p "$DATA"
 
 # The model composes the shell commands, so they run in a per-agent
@@ -55,7 +55,7 @@ trap cleanup EXIT INT TERM
 echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
   "$BIN" node --id "$i" --data "$DATA/node$i" --api-url "$API_URL" \
-    --sandbox docker --sandbox-image "$IMAGE" --secret "$SECRET" \
+    --mechanism container --container-image "$IMAGE" --secret "$SECRET" \
     --client "$GATEWAY_ID=127.0.0.1" \
     > "$DATA/node$i.log" 2>&1 &
   PIDS+=($!)
@@ -67,8 +67,8 @@ for i in 0 1 2; do
 done
 
 echo "▸ starting the HTTP gateway on 127.0.0.1:8080 (logs in $DATA/gateway.log)"
-"$GATEWAY_BIN" --bind 127.0.0.1:8080 --secret "$SECRET" \
-  --node-id "$GATEWAY_ID" --nodes 3 \
+"$GATEWAY_BIN" --http 127.0.0.1:8080 --secret "$SECRET" \
+  --id "$GATEWAY_ID" --nodes 3 \
   > "$DATA/gateway.log" 2>&1 &
 PIDS+=($!)
 until (echo > "/dev/tcp/127.0.0.1/8080") 2>/dev/null; do sleep 0.2; done

@@ -1,6 +1,6 @@
 [package]
 name = "machine-gateway"
-description = "The persistent machine's SSH front door (machine-gateway spec §4), as a library and as a process: it terminates SSH against journaled keys, presents each machine's own host key, and bridges channels to the guest's agent through its node's relay."
+description = "The persistent machine's SSH gateway (machine-gateway §4), as a library and as a process: it terminates SSH against journaled keys, presents each machine's own host key, and bridges channels to the guest through its node's relay."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-# The binary's: the door joins the cluster as a client, and reaches a
+# The binary's: the gateway joins the cluster as a client, and reaches a
 # machine's commands and its node's relay.
 actor.workspace = true
 actor-cluster.workspace = true

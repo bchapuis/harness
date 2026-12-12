@@ -1,7 +1,7 @@
 # One agent-gateway: the deployment's only tenant-facing process. It joins the
 # cluster as a non-voting member hosting nothing and presents the cluster
 # secret, so it sits inside the trust boundary (agent-gateway §8). It holds no state and
-# can be restarted freely. Configuration: /etc/agent/gateway.env.
+# can be restarted freely. Configuration: /etc/agent/agent-gateway.env.
 
 [Unit]
 Description=agent-gateway (tenant-facing HTTP)
@@ -13,16 +13,16 @@ Wants=network-online.target
 Type=exec
 User=agent
 Group=agent
-EnvironmentFile=/etc/agent/gateway.env
+EnvironmentFile=/etc/agent/agent-gateway.env
 # As on a node, the secret is an argument, so `ps` shows it to local users.
 ExecStart=/usr/local/bin/agent-gateway \
-    --bind ${AGENT_HTTP_BIND} \
-    --node-id ${AGENT_NODE_ID} \
+    --http ${AGENT_HTTP} \
+    --id ${AGENT_GATEWAY_ID} \
     --nodes ${AGENT_NODES} \
     --bind-host ${AGENT_BIND_HOST} \
     --port-base ${AGENT_PORT_BASE} \
     --advertise-host ${AGENT_ADVERTISE_HOST} \
-    --auth-tokens /etc/agent/tenants \
+    --tenants /etc/agent/tenants \
     --secret ${AGENT_SECRET} \
     $AGENT_PEERS
 

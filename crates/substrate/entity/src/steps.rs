@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::blobs::BlobId;
+use crate::blob::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::error::EntityError;

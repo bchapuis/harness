@@ -1,4 +1,4 @@
-//! The sandbox seam (agent spec §3.3): the environment an agent's tools run
+//! The sandbox seam (agent §3.3): the environment an agent's tools run
 //! in. The fold never reads it, so losing one never loses the agent (§5.3).
 
 use std::collections::BTreeSet;

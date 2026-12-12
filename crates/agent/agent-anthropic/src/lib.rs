@@ -278,7 +278,7 @@ mod tests {
 
     use actor_simulation::SimEntropy;
     use actor_simulation::Simulation;
-    use agent::ModelParams;
+    use agent::ModelConfig;
     use agent::ToolError;
     use agent::ToolSpec;
 
@@ -338,7 +338,7 @@ mod tests {
     fn request() -> ModelRequest {
         ModelRequest {
             system_prompt: "be terse".to_string(),
-            params: ModelParams {
+            params: ModelConfig {
                 model: "claude-sonnet-4-6".to_string(),
                 max_tokens: 1234,
             },

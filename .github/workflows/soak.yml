@@ -1,12 +1,12 @@
 name: Soak
 
 # Fresh seeds, a few at a time. ci.yml replays the same seeds every time; each
-# soak takes a new SWARM_SEED_BASE and runs every sweep at SWARM_SCALE times its
+# soak takes a new SWEEP_SEED_BASE and runs every sweep at SWEEP_SCALE times its
 # declared width, through the script a developer runs locally for a longer
 # soak (scripts/soak-sweeps.sh). A failure prints each failing seed as a
 # corpus.txt line, and replays exactly:
 #
-#     SWARM_SEED_BASE=<base> SWARM_SCALE=<k> cargo test -p <crate> --test <name>
+#     SWEEP_SEED_BASE=<base> SWEEP_SCALE=<k> cargo test -p <crate> --test <name>
 #
 # The scale multiplies each sweep's declared width rather than setting one
 # count for all, because a seed's cost spans orders of magnitude across the
@@ -35,7 +35,7 @@ env:
 
 jobs:
   soak:
-    name: swarm soak (fresh seeds)
+    name: sweep soak (fresh seeds)
     runs-on: ubuntu-latest
     # A backstop: the scale is the budget. Scale 20 takes about eight minutes
     # of sweeps on a laptop, and more here.
@@ -48,12 +48,12 @@ jobs:
 
       - name: Soak every sweep
         env:
-          SWARM_SCALE: ${{ inputs.scale || '20' }}
+          SWEEP_SCALE: ${{ inputs.scale || '20' }}
         run: |
           BASE="${{ inputs.base }}"
           # The run id is unique, so each soak takes its own stretch of seeds.
           [ -n "$BASE" ] || BASE=$(( ${{ github.run_id }} % 1000000 * 1000000 ))
-          SWARM_SEED_BASE=$BASE scripts/soak-sweeps.sh
+          SWEEP_SEED_BASE=$BASE scripts/soak-sweeps.sh
 
       - name: Keep the logs of a failed soak
         if: failure()

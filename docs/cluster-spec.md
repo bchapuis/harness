@@ -89,7 +89,7 @@ pub trait RegistryClient: Send + Sync + 'static {
 A Raft log store persists one voter's state for one consensus group. A plug point: a deployment supplies one store per group and node.
 
 ```rust
-pub trait RaftWAL: Send + Sync + 'static {
+pub trait RaftWal: Send + Sync + 'static {
     fn load(&self) -> PersistedRaft;
     fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck;
     fn append(&self, from_index: u64, entries: &[RaftEntry]) -> WalAck;

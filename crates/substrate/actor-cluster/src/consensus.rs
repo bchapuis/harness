@@ -8,7 +8,7 @@ use async_channel::Receiver;
 use crate::raft::Committed;
 use crate::raft::GroupId;
 
-/// Raft groups beyond membership (cluster §3.5). Live in leader-based mode,
+/// Consensus groups beyond membership (cluster §3.5). Live in leader-based mode,
 /// inert elsewhere: no group, no leader, empty voter sets.
 pub trait RaftConsensus: Clone + Send + Sync + 'static {
     /// The control group's current voters.
@@ -39,7 +39,7 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
 
     /// Invite `target` to take `group` over now (cluster §3.5). `false`
     /// until this node leads and `target` has replicated its last entry.
-    fn transfer_group_leadership(
+    fn transfer_leadership(
         &self,
         group: GroupId,
         target: NodeId,

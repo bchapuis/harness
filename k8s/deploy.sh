@@ -80,33 +80,33 @@ kubectl apply -f k8s/agent.yaml
 # This waits for the containers, not for the cluster to form: a node carries
 # no readiness probe. The logs below show a formed cluster.
 echo "▸ waiting for the rollout (all three nodes + both gateways Ready)…"
-kubectl rollout status statefulset/agent --timeout=180s
-kubectl rollout status statefulset/agent-gw --timeout=120s
+kubectl rollout status statefulset/agent-node --timeout=180s
+kubectl rollout status statefulset/agent-gateway --timeout=120s
 
 cat <<'EOF'
 
-  cluster up. Three node pods (agent-0/1/2) and two gateway pods (agent-gw-0/1)
+  cluster up. Three node pods (agent-node-0/1/2) and two gateway pods (agent-gateway-0/1)
 
   Drive agents over HTTP through the gateway (the only tenant-facing path). The
   bearer token is verified against the tenants Secret; pull the demo token:
     token=$(kubectl get secret agent-auth -o jsonpath='{.data.tenants}' | base64 -d | awk 'NR==1{print $2}')
-    kubectl port-forward service/agent-gateway 8080:8080            # another terminal
+    kubectl port-forward service/agent-gateway-http 8080:8080            # another terminal
     curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
       -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
       -H "Accept: text/event-stream" \
       -d '{"turn":"t-1","content":"Create numbers.txt holding 1..10 and sum them."}'
 
   Watch it form / find an agent's owner:
-    kubectl logs agent-0 | tail            # "cluster ready (leader elected)"
-    kubectl logs agent-gw-0 | tail         # "joined the cluster (client of nodes 1..=3)"
+    kubectl logs agent-node-0 | tail            # "cluster ready (leader elected)"
+    kubectl logs agent-gateway-0 | tail         # "joined the cluster (client of nodes 1..=3)"
 
   Failure drill (an agent outlives its pod):
-    kubectl delete pod agent-1 --grace-period=5   # re-issue the same prompt;
+    kubectl delete pod agent-node-1 --grace-period=5   # re-issue the same prompt;
                                                     # placement re-runs it on a survivor
 
   Tear down:
     kubectl delete -f k8s/agent.yaml
-    kubectl delete pvc -l app=agent        # PVCs outlive the StatefulSet
+    kubectl delete pvc -l app=agent-node        # PVCs outlive the StatefulSet
     kubectl delete secret agent-anthropic agent-auth agent-cluster
 
 EOF

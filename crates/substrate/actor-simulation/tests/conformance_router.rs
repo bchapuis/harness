@@ -1,4 +1,4 @@
-//! Conformance: group routers (utilities spec §3.1).
+//! Conformance: group routers (utilities §3.1).
 //!
 //! Routers are node-local functions over the in-rotation listing, so there is no
 //! numbered invariant, these tests pin the utilities §3.1 requirements directly:
@@ -133,7 +133,7 @@ fn hashed_routing_agrees_across_nodes() {
 
 #[test]
 fn removing_an_unrelated_routee_leaves_other_keys_mapping_unchanged() {
-    // Minimal movement at routee granularity (utilities spec §4 item 5 through
+    // Minimal movement at routee granularity (utilities §4 item 5 through
     // §3.1): stopping one routee only remaps the keys it owned.
     let (sim, net) = support::cluster(29, None);
     let node = net.join(A);
@@ -200,11 +200,8 @@ fn a_drained_routee_is_routed_around_until_resumed() {
     for node in [A, B] {
         registry.register(node);
     }
-    let net = SimNetwork::new(&sim).with_registry(
-        brisk_swim(),
-        registry.client(),
-        Duration::from_millis(200),
-    );
+    let net =
+        SimNetwork::new(&sim).registry(brisk_swim(), registry.client(), Duration::from_millis(200));
     let node_a = net.join(A);
     let node_b = net.join(B);
     for (node, name) in [(&node_a, "a"), (&node_b, "b")] {

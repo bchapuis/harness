@@ -25,9 +25,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_bytes::ByteBuf;
 
-use crate::blobs::BlobId;
+use crate::blob::BlobId;
 use crate::blocking::NodeStore;
-use crate::entity::EntityName;
+use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::journal::Term;
 use crate::store::BlobAck;
@@ -36,7 +36,7 @@ use crate::store::StoreAck;
 use crate::store::WriteKind;
 
 /// The receptionist key of an entity type's replica store, `entity.replica/<type>`:
-/// distinct from the gateway's bare type name, which it would otherwise collide
+/// distinct from the activator's bare type name, which it would otherwise collide
 /// with. Interned, so each type leaks one string, once.
 pub(crate) fn replica_store_key<S: ActorSystem>(entity_type: &'static str) -> Key<ReplicaStore<S>> {
     static IDS: LazyLock<Mutex<HashMap<&'static str, &'static str>>> =
@@ -48,12 +48,12 @@ pub(crate) fn replica_store_key<S: ActorSystem>(entity_type: &'static str) -> Ke
     Key::new(id)
 }
 
-/// [`EntityStore::store_record`](crate::store::EntityStore::store_record) on a
+/// [`EntityStore::append_records`](crate::store::EntityStore::append_records) on a
 /// replica, fenced by the shard `term`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct StoreRecord {
+pub struct AppendRecords {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
     pub after: Seq,
     pub term: Term,
     #[serde(with = "byte_strings")]
@@ -61,9 +61,9 @@ pub struct StoreRecord {
     pub kind: WriteKind,
 }
 
-impl Message for StoreRecord {
+impl Message for AppendRecords {
     type Reply = StoreAck;
-    const MANIFEST: Manifest = Manifest::new("entity.StoreRecord");
+    const MANIFEST: Manifest = Manifest::new("entity.AppendRecords");
 }
 
 /// [`EntityStore::prepare`](crate::store::EntityStore::prepare) on a replica: the
@@ -71,7 +71,7 @@ impl Message for StoreRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Prepare {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
     pub term: Term,
 }
 
@@ -80,12 +80,12 @@ impl Message for Prepare {
     const MANIFEST: Manifest = Manifest::new("entity.Prepare");
 }
 
-/// [`EntityStore::store_snapshot`](crate::store::EntityStore::store_snapshot) on a
+/// [`EntityStore::save_snapshot`](crate::store::EntityStore::save_snapshot) on a
 /// replica, fenced by the shard `term` unless it is a transfer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct StoreSnapshot {
+pub struct SaveSnapshot {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
     pub at: Seq,
     pub term: Term,
     #[serde(with = "serde_bytes")]
@@ -93,9 +93,9 @@ pub struct StoreSnapshot {
     pub kind: WriteKind,
 }
 
-impl Message for StoreSnapshot {
+impl Message for SaveSnapshot {
     type Reply = StoreAck;
-    const MANIFEST: Manifest = Manifest::new("entity.StoreSnapshot");
+    const MANIFEST: Manifest = Manifest::new("entity.SaveSnapshot");
 }
 
 /// Durably refuse every later append to the shard whose entity hash is `>= from`,
@@ -116,7 +116,7 @@ impl Message for SealRange {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PutBlob {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
     pub id: BlobId,
     #[serde(with = "serde_bytes")]
     pub bytes: Vec<u8>,
@@ -132,7 +132,7 @@ impl Message for PutBlob {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetBlob {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
     pub id: BlobId,
 }
 
@@ -145,7 +145,7 @@ impl Message for GetBlob {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HasBlob {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
     pub id: BlobId,
 }
 
@@ -158,15 +158,15 @@ impl Message for HasBlob {
 /// replica, or [`delete_blobs`](crate::store::EntityStore::delete_blobs) when
 /// `retain` is `None`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SweepBlobs {
+pub struct CollectBlobs {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
     pub retain: Option<Vec<BlobId>>,
 }
 
-impl Message for SweepBlobs {
+impl Message for CollectBlobs {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("entity.SweepBlobs");
+    const MANIFEST: Manifest = Manifest::new("entity.CollectBlobs");
 }
 
 /// [`EntityStore::entities`](crate::store::EntityStore::entities) on a replica.
@@ -176,7 +176,7 @@ pub struct ListEntities {
 }
 
 impl Message for ListEntities {
-    type Reply = Vec<EntityName>;
+    type Reply = Vec<EntityId>;
     const MANIFEST: Manifest = Manifest::new("entity.ListEntities");
 }
 
@@ -184,7 +184,7 @@ impl Message for ListEntities {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListBlobs {
     pub shard: u32,
-    pub entity: EntityName,
+    pub entity: EntityId,
 }
 
 impl Message for ListBlobs {
@@ -235,14 +235,14 @@ impl<S: ActorSystem> Actor for ReplicaStore<S> {
     type System = S;
 
     fn register(registry: &mut HandlerRegistry<ReplicaStore<S>>) {
-        registry.accept::<StoreRecord>();
+        registry.accept::<AppendRecords>();
         registry.accept::<Prepare>();
-        registry.accept::<StoreSnapshot>();
+        registry.accept::<SaveSnapshot>();
         registry.accept::<SealRange>();
         registry.accept::<PutBlob>();
         registry.accept::<GetBlob>();
         registry.accept::<HasBlob>();
-        registry.accept::<SweepBlobs>();
+        registry.accept::<CollectBlobs>();
         registry.accept::<ListEntities>();
         registry.accept::<ListBlobs>();
     }
@@ -250,10 +250,10 @@ impl<S: ActorSystem> Actor for ReplicaStore<S> {
 
 // A reply is the replica's acknowledgement, so each handler returns only once the
 // store has made its write durable (**E14**, **E15**).
-impl<S: ActorSystem> Handler<StoreRecord> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: StoreRecord, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
+impl<S: ActorSystem> Handler<AppendRecords> for ReplicaStore<S> {
+    async fn handle(&mut self, msg: AppendRecords, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
         self.store
-            .store_record(
+            .append_records(
                 msg.shard,
                 &msg.entity,
                 msg.after,
@@ -271,10 +271,10 @@ impl<S: ActorSystem> Handler<Prepare> for ReplicaStore<S> {
     }
 }
 
-impl<S: ActorSystem> Handler<StoreSnapshot> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: StoreSnapshot, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
+impl<S: ActorSystem> Handler<SaveSnapshot> for ReplicaStore<S> {
+    async fn handle(&mut self, msg: SaveSnapshot, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
         self.store
-            .store_snapshot(
+            .save_snapshot(
                 msg.shard,
                 &msg.entity,
                 msg.at,
@@ -314,8 +314,8 @@ impl<S: ActorSystem> Handler<HasBlob> for ReplicaStore<S> {
     }
 }
 
-impl<S: ActorSystem> Handler<SweepBlobs> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: SweepBlobs, _ctx: &Ctx<ReplicaStore<S>>) {
+impl<S: ActorSystem> Handler<CollectBlobs> for ReplicaStore<S> {
+    async fn handle(&mut self, msg: CollectBlobs, _ctx: &Ctx<ReplicaStore<S>>) {
         match msg.retain {
             None => self.store.delete_blobs(msg.shard, &msg.entity).await,
             Some(ids) => {
@@ -328,7 +328,7 @@ impl<S: ActorSystem> Handler<SweepBlobs> for ReplicaStore<S> {
 }
 
 impl<S: ActorSystem> Handler<ListEntities> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: ListEntities, _ctx: &Ctx<ReplicaStore<S>>) -> Vec<EntityName> {
+    async fn handle(&mut self, msg: ListEntities, _ctx: &Ctx<ReplicaStore<S>>) -> Vec<EntityId> {
         self.store.entities(msg.shard)
     }
 }
@@ -343,10 +343,10 @@ impl<S: ActorSystem> Handler<ListBlobs> for ReplicaStore<S> {
 /// message, each named for the [`EntityStore`](crate::store::EntityStore) call it
 /// runs, failing with a [`CallError`] past `within`.
 pub trait ReplicaTransport: Send + Sync + 'static {
-    fn store_record(
+    fn append_records(
         &self,
         node: NodeId,
-        msg: StoreRecord,
+        msg: AppendRecords,
         within: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>>;
 
@@ -357,10 +357,10 @@ pub trait ReplicaTransport: Send + Sync + 'static {
         within: Duration,
     ) -> BoxFuture<'static, Result<ReadOutcome, CallError>>;
 
-    fn store_snapshot(
+    fn save_snapshot(
         &self,
         node: NodeId,
-        msg: StoreSnapshot,
+        msg: SaveSnapshot,
         within: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>>;
 
@@ -392,10 +392,10 @@ pub trait ReplicaTransport: Send + Sync + 'static {
         within: Duration,
     ) -> BoxFuture<'static, Result<bool, CallError>>;
 
-    fn sweep_blobs(
+    fn collect_blobs(
         &self,
         node: NodeId,
-        msg: SweepBlobs,
+        msg: CollectBlobs,
         within: Duration,
     ) -> BoxFuture<'static, Result<(), CallError>>;
 
@@ -404,7 +404,7 @@ pub trait ReplicaTransport: Send + Sync + 'static {
         node: NodeId,
         msg: ListEntities,
         within: Duration,
-    ) -> BoxFuture<'static, Result<Vec<EntityName>, CallError>>;
+    ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>>;
 
     fn blob_ids(
         &self,
@@ -463,10 +463,10 @@ impl<S: ActorSystem> ActorReplicaTransport<S> {
 }
 
 impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
-    fn store_record(
+    fn append_records(
         &self,
         node: NodeId,
-        msg: StoreRecord,
+        msg: AppendRecords,
         within: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>> {
         self.ask(node, msg, within)
@@ -481,10 +481,10 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         self.ask(node, msg, within)
     }
 
-    fn store_snapshot(
+    fn save_snapshot(
         &self,
         node: NodeId,
-        msg: StoreSnapshot,
+        msg: SaveSnapshot,
         within: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>> {
         self.ask(node, msg, within)
@@ -527,10 +527,10 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         self.ask(node, msg, within)
     }
 
-    fn sweep_blobs(
+    fn collect_blobs(
         &self,
         node: NodeId,
-        msg: SweepBlobs,
+        msg: CollectBlobs,
         within: Duration,
     ) -> BoxFuture<'static, Result<(), CallError>> {
         self.ask(node, msg, within)
@@ -541,7 +541,7 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         node: NodeId,
         msg: ListEntities,
         within: Duration,
-    ) -> BoxFuture<'static, Result<Vec<EntityName>, CallError>> {
+    ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>> {
         self.ask(node, msg, within)
     }
 
@@ -564,12 +564,12 @@ mod tests {
     use super::*;
     use actor_serialization::Codec;
 
-    /// `StoreRecord` with its records as a list of `ByteBuf`s: the encoding
+    /// `AppendRecords` with its records as a list of `ByteBuf`s: the encoding
     /// `byte_strings` must reproduce byte for byte.
     #[derive(Serialize)]
     struct ByteBufRecords {
         shard: u32,
-        entity: EntityName,
+        entity: EntityId,
         after: Seq,
         term: Term,
         records: Vec<ByteBuf>,
@@ -578,9 +578,9 @@ mod tests {
 
     #[test]
     fn records_travel_as_a_list_of_byte_strings_under_every_codec() {
-        let msg = StoreRecord {
+        let msg = AppendRecords {
             shard: 3,
-            entity: EntityName::new("t", "k"),
+            entity: EntityId::new("t", "k"),
             after: Seq::new(1),
             term: Term::new(2),
             records: vec![vec![1, 2, 3], Vec::new(), vec![255]],
@@ -602,7 +602,7 @@ mod tests {
                 "{}: the record list does not encode as a list of byte strings",
                 codec.name(),
             );
-            let back: StoreRecord = codec.decode(&bytes).unwrap();
+            let back: AppendRecords = codec.decode(&bytes).unwrap();
             assert_eq!(back.records, msg.records, "{}", codec.name());
         }
     }

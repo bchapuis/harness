@@ -18,7 +18,7 @@ const MACHINE_HOST: &[&str] = &["machine-host", "machine-proto"];
 /// The binaries that run a node, which nothing builds on.
 const NODES: &[&str] = &["agent-node", "machine-node"];
 
-/// The public edge of each product.
+/// The gateway of each product.
 const GATEWAYS: &[&str] = &["agent-gateway", "machine-gateway"];
 
 /// The clients of a gateway's wire, which take its declarations.

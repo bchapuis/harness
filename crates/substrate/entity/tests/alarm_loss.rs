@@ -5,7 +5,7 @@
 //! at each loss rate swept.
 //!
 //! **The differential is controlled.** Both arms host the alarm index, so the
-//! Raft group count is identical; both run the same `Timer`, the same seeds, and
+//! Consensus group count is identical; both run the same `Timer`, the same seeds, and
 //! the same [`FaultPolicy`]. Only the timer's wiring differs: hosted as every
 //! deployment hosts it against hosted through `unwired_alarms`, which withholds
 //! the registration from the host and never starts the driver loop.
@@ -36,7 +36,7 @@ use entity::testing::unwired_alarms;
 use support::drive;
 use support::timer::Arm;
 
-/// The `Timer` at this suite's tier.
+/// The `Timer` at this suite's level.
 type Timer = support::timer::Timer<SimNode>;
 
 const A: NodeId = NodeId::new(1);
@@ -85,7 +85,7 @@ fn lossy(one_in: u64) -> FaultPolicy {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Wiring {
     /// As deployed: the host registers deadlines in the node's index and the
-    /// per-type driver sweeps the shards this node leads (facets §5.4).
+    /// per-type driver scans the shards this node leads (facets §5.4).
     Alarms,
     /// The same entity and the same index, with no registration and no driver.
     Plain,
@@ -93,9 +93,9 @@ enum Wiring {
 
 /// Bring up a 3-node leader cluster under `one_in` frame loss. Every node hosts
 /// the alarm index in **both** arms, so the two differ by the timer's wiring
-/// alone and not by how many Raft groups are running.
+/// alone and not by how many consensus groups are running.
 fn cluster(sim: &Simulation, wiring: Wiring, one_in: u64) -> Vec<Entities<Timer>> {
-    let net = SimNetwork::new(sim).with_faults(lossy(one_in)).with_leader(
+    let net = SimNetwork::new(sim).faults(lossy(one_in)).leader(
         swim_config(),
         raft_config(vec![A, B, C]),
         DowningPolicy::Conservative,

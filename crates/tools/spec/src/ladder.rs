@@ -72,7 +72,7 @@ pub const MARKS: &[(&str, Lane)] = &[
     ("effect", Lane::Work),
     ("model", Lane::Work),
     ("sandbox", Lane::Work),
-    ("wasm guest", Lane::Work),
+    ("wasm module", Lane::Work),
     ("machine", Lane::Work),
 ];
 
@@ -725,7 +725,7 @@ mod tests {
         Tables {
             rungs: vec![
                 rung("Files", "nothing", &["workspace"]),
-                rung("Script", "a guest", &["wasm guest"]),
+                rung("Script", "a module", &["wasm module"]),
                 rung("Later", "", &[]),
                 rung("Shell", "a machine", &["mount", "machine"]),
             ],
@@ -817,14 +817,14 @@ mod tests {
         let (notes, named) = (small(&svg, true), labels(&svg));
         assert_eq!(
             named,
-            ["CALL", "WORKSPACE", "WASM GUEST", "MOUNT", "MACHINE"]
+            ["CALL", "WORKSPACE", "WASM MODULE", "MOUNT", "MACHINE"]
         );
         // The rung that names nothing to start has no note, and every other
         // says what it starts, then why it is there.
         let said = [
             "STARTS NOTHING",
             "SO A FILES CALL RUNS",
-            "STARTS A GUEST",
+            "STARTS A MODULE",
             "SO A SCRIPT CALL RUNS",
             "STARTS A MACHINE",
             "SO A SHELL CALL RUNS",

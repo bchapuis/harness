@@ -15,15 +15,15 @@ use std::path::Path;
 use actor_simulation::Catalogue;
 use actor_simulation::CheckerCoverage;
 use actor_simulation::Verify;
+use actor_simulation::actor_catalogue;
 use actor_simulation::checker_coverage;
-use actor_simulation::core_catalogue;
 use actor_simulation::default_invariants;
 use actor_simulation::utilities_catalogue;
 use spec::catalogue;
 
 #[test]
 fn every_invariant_1_through_22_is_present_exactly_once() {
-    let mut numbers: Vec<u8> = core_catalogue().iter().map(|e| e.invariant).collect();
+    let mut numbers: Vec<u8> = actor_catalogue().iter().map(|e| e.invariant).collect();
     numbers.sort_unstable();
     assert_eq!(
         numbers,
@@ -34,7 +34,7 @@ fn every_invariant_1_through_22_is_present_exactly_once() {
 
 #[test]
 fn every_entry_has_spec_property_and_a_verification_method() {
-    for e in core_catalogue() {
+    for e in actor_catalogue() {
         assert!(
             !e.verify.is_empty(),
             "invariant #{} has no verification method",
@@ -48,8 +48,8 @@ fn every_entry_has_spec_property_and_a_verification_method() {
     }
 }
 
-/// The utilities catalogue (utilities spec §7) is held to the same drift
-/// discipline as the core table: U-numbers contiguous from U1, every entry
+/// The utilities catalogue (utilities §7) is held to the same drift
+/// discipline as the actor table: U-numbers contiguous from U1, every entry
 /// fully described and verified somehow.
 #[test]
 fn every_utilities_invariant_is_present_exactly_once_and_described() {
@@ -76,7 +76,7 @@ fn every_utilities_invariant_is_present_exactly_once_and_described() {
 fn catalogued_coverage() -> BTreeSet<CheckerCoverage> {
     let mut pairs = BTreeSet::new();
     for (catalogue, entries) in [
-        (Catalogue::Core, core_catalogue()),
+        (Catalogue::Actor, actor_catalogue()),
         (Catalogue::Utilities, utilities_catalogue()),
     ] {
         for entry in entries {
@@ -101,7 +101,7 @@ fn live_checker_names() -> BTreeSet<&'static str> {
 
 /// The pairing, both ways and **per invariant**, not over the two sets of
 /// checker *names*, which cannot see one entry dropping its `Verify::Checker`
-/// while a sibling entry still names the same checker. Today each core checker
+/// while a sibling entry still names the same checker. Today each actor checker
 /// carries exactly one invariant, so the two comparisons happen to agree; the
 /// pair check is what keeps that a fact rather than an assumption the moment a
 /// checker earns a second row.
@@ -142,7 +142,7 @@ fn every_file_pointer_references_a_real_file() {
         .nth(2)
         .expect("crates/ holds the group");
 
-    for e in core_catalogue().iter().chain(utilities_catalogue()) {
+    for e in actor_catalogue().iter().chain(utilities_catalogue()) {
         for v in e.verify {
             match v {
                 Verify::SimTest(files) | Verify::Differential(files) => {
@@ -179,7 +179,7 @@ fn every_file_pointer_references_a_real_file() {
 
 #[test]
 fn invariant_20_is_verified_by_a_compile_fail_test() {
-    let twenty = core_catalogue()
+    let twenty = actor_catalogue()
         .iter()
         .find(|e| e.invariant == 20)
         .expect("invariant #20 must be catalogued");
@@ -192,7 +192,7 @@ fn invariant_20_is_verified_by_a_compile_fail_test() {
     );
 }
 
-/// `core_catalogue()` and the actor spec's §12 copy of it are the same
+/// `actor_catalogue()` and the actor spec's §12 copy of it are the same
 /// table.
 ///
 /// The rest of this file holds the Rust copy internally consistent. This holds it
@@ -201,20 +201,20 @@ fn invariant_20_is_verified_by_a_compile_fail_test() {
 /// be noticed. The suites each row names are this copy's alone: the spec states
 /// the invariant and where it is defined, and names no tests.
 #[test]
-fn the_specification_and_the_core_catalogue_agree() {
+fn the_specification_and_the_actor_catalogue_agree() {
     let found = catalogue::disagreements(
         "actor",
-        core_catalogue().iter().map(|e| (e.invariant, e.spec)),
+        actor_catalogue().iter().map(|e| (e.invariant, e.spec)),
     );
     assert!(
         found.is_empty(),
-        "actor spec §12 and core_catalogue() disagree:\n  {}\n",
+        "actor §12 and actor_catalogue() disagree:\n  {}\n",
         found.join("\n  "),
     );
 }
 
 /// `utilities_catalogue()` and the utilities spec's §7 copy of it are the same
-/// table: the utilities twin of `the_specification_and_the_core_catalogue_agree`,
+/// table: the utilities twin of `the_specification_and_the_actor_catalogue_agree`,
 /// on the same terms.
 #[test]
 fn the_specification_and_the_utilities_catalogue_agree() {
@@ -224,7 +224,7 @@ fn the_specification_and_the_utilities_catalogue_agree() {
     );
     assert!(
         found.is_empty(),
-        "utilities spec §7 and utilities_catalogue() disagree:\n  {}\n",
+        "utilities §7 and utilities_catalogue() disagree:\n  {}\n",
         found.join("\n  "),
     );
 }
