@@ -46,6 +46,7 @@ use entity::EntityRef;
 use entity::Seq;
 use entity::testing::ActivationSingletonPerNode;
 use entity::testing::CommitMonotonic;
+use entity::testing::DurableStores;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -164,6 +165,8 @@ struct AccountSwarm {
     hibernating: bool,
     /// Let the nemesis kill and re-launch node processes.
     restarting: bool,
+    /// Each node's records, which a restart reloads (`DurableStores`).
+    stores: DurableStores,
     exercised: Exercised,
 }
 
@@ -186,11 +189,13 @@ impl ClusterWorkload for AccountSwarm {
         if !self.restarting {
             return None;
         }
-        // A restarted node comes up empty; without this it would stop leading
+        // A restarted node hosts nothing; without this it would stop leading
         // shards and counting toward quorums.
-        let hibernating = self.hibernating;
+        let (hibernating, stores) = (self.hibernating, self.stores.factory());
         Some(Arc::new(move |node: &SimNode| {
-            node.entities::<Account>(config(hibernating));
+            node.entity_node()
+                .store(stores.clone())
+                .entities::<Account>(config(hibernating));
         }))
     }
 
@@ -206,10 +211,16 @@ impl ClusterWorkload for AccountSwarm {
         let ops = self.ops;
         let hibernating = self.hibernating;
         let restarting = self.restarting;
+        self.stores.clear();
+        let stores = self.stores.factory();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|s| s.entities::<Account>(config(hibernating)))
+                .map(|s| {
+                    s.entity_node()
+                        .store(stores.clone())
+                        .entities::<Account>(config(hibernating))
+                })
                 .collect();
             let clock = nodes[0].clock().clone();
             let entropy = nodes[0].entropy().clone();
@@ -268,6 +279,7 @@ fn resident(clients: usize, ops: u64) -> AccountSwarm {
         ops,
         hibernating: false,
         restarting: false,
+        stores: DurableStores::default(),
         exercised: Exercised::default(),
     }
 }

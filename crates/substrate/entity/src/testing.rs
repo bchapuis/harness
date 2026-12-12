@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use actor::Event;
 use actor::NodeId;
@@ -119,6 +120,44 @@ impl Invariant for ActivationSingletonPerNode {
     fn forget_node(&mut self, node: NodeId) {
         // A process that ended emits no `Deactivated` for its activations.
         self.live.retain(|(n, _)| *n != node);
+    }
+}
+
+/// In-memory stores that outlive a node's process, one per entity type and
+/// node, so a restarted node reloads its records as a simulated restart
+/// promises (simulation-testing, what a run varies). A node's default store
+/// dies with its process, which no deployment's does: a restart then wipes a
+/// replica that keeps its identity and its votes, and two such restarts lose a
+/// majority's copy of a commit, past what the quorum tier promises (storage
+/// §3.1). Per type, since a shard index names a different group under each
+/// type and its fence cannot be shared (storage §4). Clones share the stores.
+#[derive(Clone, Default)]
+pub struct DurableStores {
+    stores: Arc<Mutex<StoreMap>>,
+}
+
+type StoreMap = BTreeMap<(String, NodeId), Arc<MemoryEntityStore>>;
+
+impl DurableStores {
+    /// A factory handing each type and node its own store, the same one on
+    /// every call.
+    pub fn factory(&self) -> EntityStoreFactory {
+        let stores = Arc::clone(&self.stores);
+        Arc::new(move |entity_type: &str, node: NodeId| {
+            let mut stores = stores.lock().expect("store map poisoned");
+            let store = stores
+                .entry((entity_type.to_string(), node))
+                .or_insert_with(|| Arc::new(MemoryEntityStore::new()))
+                .clone();
+            store as Arc<dyn EntityStore>
+        })
+    }
+
+    /// Drop every store, for a workload that runs again on a fresh cluster. A
+    /// swarm clears in `drive`, before its future starts: the runner takes
+    /// `rehost` after `drive`, and every run starts on empty disks.
+    pub fn clear(&self) {
+        self.stores.lock().expect("store map poisoned").clear();
     }
 }
 

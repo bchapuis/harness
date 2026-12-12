@@ -33,6 +33,7 @@ use actor_simulation::swim_config;
 use entity::EntityConfig;
 use entity::EntityExt;
 use entity::testing::CommitMonotonic;
+use entity::testing::DurableStores;
 use support::*;
 use workflow::testing::workflow_invariants_under_failover;
 
@@ -65,6 +66,9 @@ fn config() -> EntityConfig {
 #[derive(Default)]
 struct DriveSwarm {
     script: Seam,
+    /// Each node's records, which a restart reloads: a store that died with
+    /// its process would let two restarts wipe a majority's copy of a commit.
+    stores: DurableStores,
     /// Entities seen finished, and keys run on more than one activation,
     /// across the sweep.
     finished: Arc<AtomicUsize>,
@@ -81,9 +85,9 @@ impl ClusterWorkload for DriveSwarm {
     }
 
     fn rehost(&self) -> Option<Rehost> {
-        let script = self.script.clone();
+        let (script, stores) = (self.script.clone(), self.stores.factory());
         Some(Arc::new(move |node: &SimNode| {
-            cluster::host(&node.entity_node(), &script, config());
+            cluster::host(&node.entity_node().store(stores.clone()), &script, config());
         }))
     }
 
@@ -96,6 +100,8 @@ impl ClusterWorkload for DriveSwarm {
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
         let nodes: Vec<SimNode> = ctx.nodes().to_vec();
         let script = self.script.clone();
+        self.stores.clear();
+        let stores = self.stores.factory();
         let (finished, relaunched) = (self.finished.clone(), self.relaunched.clone());
         Box::pin(async move {
             with_script(&script, |s| {
@@ -104,7 +110,7 @@ impl ClusterWorkload for DriveSwarm {
             });
             let hosts: Vec<_> = nodes
                 .iter()
-                .map(|n| cluster::host(&n.entity_node(), &script, config()))
+                .map(|n| cluster::host(&n.entity_node().store(stores.clone()), &script, config()))
                 .collect();
             let clock = nodes[0].clock().clone();
             clock.sleep(Duration::from_secs(3)).await; // elections

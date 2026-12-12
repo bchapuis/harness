@@ -41,6 +41,7 @@ use entity::facet::Sql;
 use entity::facet::SqlValue;
 use entity::testing::ActivationSingletonPerNode;
 use entity::testing::CommitMonotonic;
+use entity::testing::DurableStores;
 use tempfile::TempDir;
 
 use serde::Deserialize;
@@ -157,6 +158,8 @@ struct SqlAccountSwarm {
     hibernating: bool,
     /// Let the nemesis kill and re-launch node processes.
     restarting: bool,
+    /// Each node's records, which a restart reloads (`DurableStores`).
+    stores: DurableStores,
     exercised: Exercised,
 }
 
@@ -168,6 +171,7 @@ impl SqlAccountSwarm {
             dir: tempfile::tempdir().expect("tempdir"),
             hibernating: false,
             restarting: false,
+            stores: DurableStores::default(),
             exercised: Exercised::default(),
         }
     }
@@ -223,8 +227,10 @@ impl ClusterWorkload for SqlAccountSwarm {
         }
         let config = self.config();
         let dir = self.dir.path().to_path_buf();
+        let stores = self.stores.factory();
         Some(Arc::new(move |node: &SimNode| {
             node.entity_node()
+                .store(stores.clone())
                 .facets_dir(&dir)
                 .entities::<SqlAccount>(config.clone());
         }))
@@ -240,11 +246,14 @@ impl ClusterWorkload for SqlAccountSwarm {
         let restarting = self.restarting;
         let config = self.config();
         let facets = self.dir.path().to_path_buf();
+        self.stores.clear();
+        let stores = self.stores.factory();
         Box::pin(async move {
             let hosts: Vec<_> = nodes
                 .iter()
                 .map(|s| {
                     s.entity_node()
+                        .store(stores.clone())
                         .facets_dir(&facets)
                         .entities::<SqlAccount>(config.clone())
                 })

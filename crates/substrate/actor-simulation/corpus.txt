@@ -44,3 +44,7 @@ entity-account-swarm 41000332
 
 # A workspace read judged against an `Unavailable` write, which may commit.
 entity-ws-swarm 6
+
+# A commit lost to two restarts that wiped the only replicas holding it: the
+# swarm's stores died with their process, past the quorum tier's promise.
+workflow-swarm 457678000179

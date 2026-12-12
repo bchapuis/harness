@@ -41,7 +41,9 @@ use actor_simulation::swim_config;
 use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityExt;
+use entity::store::EntityStoreFactory;
 use entity::testing::CommitMonotonic;
+use entity::testing::DurableStores;
 use entity::testing::unwired_alarms;
 
 use support::exercised::Exercised;
@@ -115,6 +117,8 @@ impl Invariant for MemoWriteOnce {
 struct StepsSwarm {
     fx: Effects,
     memos: Memos,
+    /// Each node's records, which a restart reloads (`DurableStores`).
+    stores: DurableStores,
     exercised: Exercised,
 }
 
@@ -129,13 +133,13 @@ fn config() -> EntityConfig {
     }
 }
 
-fn host(node: &SimNode, fx: &Effects) -> Entities<Pipeline> {
+fn host(node: &SimNode, fx: &Effects, stores: &EntityStoreFactory) -> Entities<Pipeline> {
     let shape = PipelineConfig {
         sleep: None,
         hibernate_mid_workflow: true,
         effect_latency: Some(EFFECT_LATENCY),
     };
-    unwired_alarms(node.entity_node()).entities_named::<Pipeline>(
+    unwired_alarms(node.entity_node().store(Arc::clone(stores))).entities_named::<Pipeline>(
         support::pipeline::PIPELINE_TYPE,
         config(),
         support::pipeline::Pipeline::factory(fx.clone(), shape),
@@ -152,9 +156,9 @@ impl ClusterWorkload for StepsSwarm {
     }
 
     fn rehost(&self) -> Option<Rehost> {
-        let fx = self.fx.clone();
+        let (fx, stores) = (self.fx.clone(), self.stores.factory());
         Some(Arc::new(move |node: &SimNode| {
-            host(node, &fx);
+            host(node, &fx, &stores);
         }))
     }
 
@@ -168,13 +172,16 @@ impl ClusterWorkload for StepsSwarm {
         let nodes: Vec<SimNode> = ctx.nodes().to_vec();
         let fx = self.fx.clone();
         let memos = self.memos.clone();
+        self.stores.clear();
+        let stores = self.stores.factory();
         Box::pin(async move {
             // Launch ordinals must depend on the seed alone, or a replay's
             // second pass would see different step values.
             memos.run.lock().expect("memo mutex poisoned").clear();
             fx.reset();
 
-            let hosts: Vec<Entities<Pipeline>> = nodes.iter().map(|n| host(n, &fx)).collect();
+            let hosts: Vec<Entities<Pipeline>> =
+                nodes.iter().map(|n| host(n, &fx, &stores)).collect();
             let clock = nodes[0].clock().clone();
             clock.sleep(Duration::from_secs(3)).await;
 
@@ -230,6 +237,7 @@ fn workload() -> StepsSwarm {
     StepsSwarm {
         fx: Effects::default(),
         memos: Memos::default(),
+        stores: DurableStores::default(),
         exercised: Exercised::default(),
     }
 }
