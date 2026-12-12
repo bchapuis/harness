@@ -1,5 +1,6 @@
-//! The container mechanism against a real daemon. The tests that need one
-//! skip without it, or without the image (`docker pull alpine:3.20`).
+//! The container mechanism against a real daemon. The image is pulled on the
+//! first run. The tests that need a daemon skip without one, or when the image
+//! cannot be pulled, unless `E2E_REQUIRE` is set, which makes that a failure.
 
 use machine_host::HostError;
 use machine_host::LiveMachine;
@@ -12,20 +13,34 @@ use machine_host::container::ContainerSpec;
 
 const IMAGE: &str = "alpine:3.20";
 
-/// The host, or `None` to skip.
-async fn docker() -> Option<ContainerHost> {
+/// Whether `docker <args>` succeeds, its output discarded.
+async fn docker_succeeds(args: &[&str]) -> bool {
     #[allow(clippy::disallowed_methods)]
-    let pulled = tokio::process::Command::new("docker")
-        .args(["image", "inspect", IMAGE])
+    let status = tokio::process::Command::new("docker")
+        .args(args)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .await
-        .is_ok_and(|status| status.success());
-    if !pulled {
-        eprintln!("skipping: no docker daemon, or {IMAGE} is not pulled");
+        .await;
+    status.is_ok_and(|status| status.success())
+}
+
+/// The host, or `None` to skip.
+async fn docker() -> Option<ContainerHost> {
+    let ready = docker_succeeds(&["version"]).await
+        && (docker_succeeds(&["image", "inspect", IMAGE]).await
+            || docker_succeeds(&["pull", "-q", IMAGE]).await);
+    if !ready {
+        let reason = format!("no docker daemon, or {IMAGE} cannot be pulled");
+        assert!(
+            std::env::var_os("E2E_REQUIRE").is_none(),
+            "E2E_REQUIRE is set but {reason}"
+        );
+        eprintln!("skipping: {reason}");
+        return None;
     }
-    pulled.then(|| ContainerHost::new("docker", "machine-host-test"))
+    Some(ContainerHost::new("docker", "machine-host-test"))
 }
 
 /// A container that stays up until removed.

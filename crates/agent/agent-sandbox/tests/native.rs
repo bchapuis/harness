@@ -1,11 +1,13 @@
 //! `shell` in a container: S1 and S5 at this grade, and the single-tier loss
 //! of sandbox §6.
 //!
-//! A test that needs docker skips itself where `docker version` fails. The
-//! image is pulled on the first run. Under `colima`, only `$HOME` and
-//! `/tmp/colima` are shared with the VM: point `TMPDIR` under `$HOME` if a
-//! mount fails. `docker ps -a --filter name=agent-sb-` lists what a panicking
-//! test left behind.
+//! A test that needs docker skips itself where `docker version` fails, unless
+//! `E2E_REQUIRE` is set, which makes that a failure. The image is pulled on the
+//! first run. Workspaces live under the target directory, because a docker
+//! engine in a VM (Docker Desktop, colima) shares `$HOME` with its containers
+//! but not the system temp directory, where a mount would arrive empty.
+//! `docker ps -a --filter name=agent-sb-` lists what a panicking test left
+//! behind.
 
 #![cfg(feature = "native")]
 
@@ -35,10 +37,21 @@ macro_rules! require_docker {
             .stderr(Stdio::null())
             .status();
         if !version.is_ok_and(|status| status.success()) {
+            assert!(
+                std::env::var_os("E2E_REQUIRE").is_none(),
+                "E2E_REQUIRE is set but docker is unavailable"
+            );
             eprintln!("skipping: docker unavailable");
             return;
         }
     };
+}
+
+/// A directory for one test's workspaces, which a container's mount reaches.
+fn scratch() -> tempfile::TempDir {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    std::fs::create_dir_all(dir).expect("target tmpdir");
+    tempfile::tempdir_in(dir).expect("tempdir")
 }
 
 async fn open(agent: &str, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
@@ -74,7 +87,7 @@ fn remove(container: &str) {
 #[tokio::test]
 async fn shell_runs_in_a_container_over_the_mounted_workspace() {
     require_docker!();
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = scratch();
     let sandbox = open("rt", IMAGE, &root.path().join("rt")).await;
     let file = |name: &'static str, input: Value| sandbox.call(Tier::Workspace, name, input);
 
@@ -114,7 +127,7 @@ async fn shell_runs_in_a_container_over_the_mounted_workspace() {
 #[tokio::test]
 async fn a_command_starts_in_the_workspace_as_its_home() {
     require_docker!();
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = scratch();
     let sandbox = open("home", IMAGE, &root.path().join("home")).await;
     let out = shell(&sandbox, "echo $HOME; pwd; echo $XDG_CACHE_HOME")
         .await
@@ -126,7 +139,7 @@ async fn a_command_starts_in_the_workspace_as_its_home() {
 #[tokio::test]
 async fn a_container_reaches_the_workspace_and_no_network() {
     require_docker!();
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = scratch();
     let sentinel = root.path().join("sentinel");
     std::fs::write(&sentinel, "outside").expect("sentinel");
     let sandbox = open("conf", IMAGE, &root.path().join("workspaces/conf")).await;
@@ -150,7 +163,7 @@ async fn a_container_reaches_the_workspace_and_no_network() {
 #[tokio::test]
 async fn release_removes_the_container_and_is_idempotent() {
     require_docker!();
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = scratch();
     let sandbox = open("rel", IMAGE, &root.path().join("rel")).await;
     shell(&sandbox, "true").await.expect("shell");
     assert_eq!(containers("rel").len(), 1);
@@ -167,7 +180,7 @@ async fn release_removes_the_container_and_is_idempotent() {
 #[tokio::test]
 async fn a_removed_container_is_single_tier_loss() {
     require_docker!();
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = scratch();
     let sandbox = open("stl", IMAGE, &root.path().join("stl")).await;
     shell(&sandbox, "true").await.expect("first");
     remove(&containers("stl")[0]);
@@ -182,7 +195,7 @@ async fn a_removed_container_is_single_tier_loss() {
 
 #[tokio::test]
 async fn a_call_that_cannot_run_is_refused_before_anything_is_provisioned() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = scratch();
     let sandbox = open("refuse", "", &root.path().join("refuse")).await;
 
     let unknown = sandbox.call(Tier::Native, "no_such_tool", json!({})).await;

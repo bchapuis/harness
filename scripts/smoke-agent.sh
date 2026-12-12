@@ -5,7 +5,9 @@
 set -u
 cd "$(dirname "$0")/.."
 
-DATA=$(mktemp -d)
+# Without set -e a failed mktemp leaves DATA empty, and every log would go to
+# the filesystem root while the run times out on a refused connection.
+DATA=$(mktemp -d) || { echo "smoke-agent: cannot create a data directory" >&2; exit 1; }
 BIN=target/debug/agent-node
 GATEWAY_BIN=target/debug/agent-gateway
 GATEWAY_ID=100
