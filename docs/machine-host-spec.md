@@ -92,7 +92,7 @@ A header's payload is the kind's JSON encoding: the JSON string of its name for 
 | `WorkspacePush` | none | the host sends a tar as `Data` frames then `Eof`, and the guest replaces the contents of `/workspace` with it |
 | `WorkspacePull` | none | the guest sends a tar of `/workspace` as `Data` frames then `Eof` |
 
-A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. The host drops every other entry, and the set-user-id, set-group-id, and sticky bits.
+A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. Both ends pack and unpack it with one codec, `machine_proto::workspace_tar`, and an unpack drops every other entry and the set-user-id, set-group-id, and sticky bits.
 
 `Pty`, `Exec`, and `Sftp` channels start a process for the host: a gateway's session, or a command a consumer runs to its end. `WorkspacePush` and `WorkspacePull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data). That status is `machine-guest`'s refusal, and the guest is as it was. A channel that ends without a status says the guest is gone.
 

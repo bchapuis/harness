@@ -1,4 +1,4 @@
-//! The scheduler and the host seams it backs: one seed drives time,
+//! The scheduler and the environment seams it backs: one seed drives time,
 //! randomness, and which ready task runs next.
 
 use std::cell::Cell;

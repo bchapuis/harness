@@ -1,5 +1,8 @@
 //! The journal seam (entity-storage §3.1): an entity's durable, ordered log of
-//! opaque records and its snapshots, the source of truth (**E3**).
+//! opaque records and its snapshots, the source of truth (**E3**). The `Local`
+//! level's journal is `local`; the `Quorum` level's is `cluster::replicator`.
+
+pub(crate) mod local;
 
 use std::future::Future;
 

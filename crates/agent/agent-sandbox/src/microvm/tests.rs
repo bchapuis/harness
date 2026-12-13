@@ -10,6 +10,7 @@ use agent::Sandbox;
 use agent::Tier;
 use machine_proto::ChannelRequest;
 use machine_proto::Frame;
+use machine_proto::workspace_tar;
 
 use super::*;
 
@@ -43,28 +44,24 @@ impl FakeGuest {
     }
 }
 
-/// A file the guest's workspace may hold: while it does, the agent refuses a
-/// pull, as the real one refuses a workspace over the cap.
+/// A file the guest's workspace may hold: while it does, the fake refuses a
+/// pull, as `machine-guest` refuses a workspace over the cap.
 const REFUSE: &str = "refuse-the-pull";
 
-/// Answer the muxer's handshake, then serve one channel as the agent does.
+/// Answer the muxer's handshake, then serve one channel as `machine-guest` does.
 fn serve(mut stream: UnixStream, workspace: &Path) -> std::io::Result<()> {
     machine_proto::answer_dial(&mut stream, GUEST_PORT)?;
     let done = match machine_proto::accept(&mut stream)? {
         ChannelRequest::WorkspacePush => {
             let tar = machine_proto::recv_tar(&mut stream)?;
-            unpack(workspace, &tar)
+            workspace_tar::overwrite(&open(workspace)?, &tar)
         }
         ChannelRequest::WorkspacePull if workspace.join(REFUSE).exists() => {
             Err(std::io::Error::other("refused for the test"))
         }
         ChannelRequest::WorkspacePull => {
-            let mut builder = tar::Builder::new(Vec::new());
-            // As the real agent does: following a symlink would copy its
-            // target into the stream.
-            builder.follow_symlinks(false);
-            builder.append_dir_all("", workspace)?;
-            machine_proto::send_tar(&mut stream, &builder.into_inner()?)
+            let tar = workspace_tar::pack(&open(workspace)?)?;
+            machine_proto::send_tar(&mut stream, &tar)
         }
         ChannelRequest::Exec { argv, .. } => return exec(stream, workspace, &argv),
         other => panic!("the bracket opened {other:?}"),
@@ -75,16 +72,8 @@ fn serve(mut stream: UnixStream, workspace: &Path) -> std::io::Result<()> {
     machine_proto::send(&mut stream, &Frame::ExitStatus(i32::from(done.is_err())))
 }
 
-fn unpack(workspace: &Path, tar: &[u8]) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(workspace)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
-        } else {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    tar::Archive::new(tar).unpack(workspace)
+fn open(workspace: &Path) -> std::io::Result<Dir> {
+    Dir::open_ambient_dir(workspace, cap_std::ambient_authority())
 }
 
 /// Run `argv` in the workspace and report it as frames. One command is the
@@ -293,7 +282,7 @@ fn the_boot_document_names_the_rootfs_and_no_network() {
     assert_eq!(document["boot-source"]["boot_args"], BOOT_ARGS);
     assert!(
         !BOOT_ARGS.contains("init="),
-        "the image's own init starts the agent"
+        "the image's own init starts `machine-guest`"
     );
     assert_eq!(document["drives"][0]["path_on_host"], "/ctl/rootfs.ext4");
     assert_eq!(document["drives"][0]["is_root_device"], true);

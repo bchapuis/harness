@@ -2,7 +2,7 @@
 //! process over virtual time, a virtual network, and one seeded random stream,
 //! so a seed replays a whole multi-node run, faults included (actor §10).
 //!
-//! A [`Simulation`] backs the host seams; a [`SimNetwork`] carries frames
+//! A [`Simulation`] backs the environment seams; a [`SimNetwork`] carries frames
 //! between real cluster nodes and injects faults. A [`Workload`] or
 //! [`ClusterWorkload`] runs across seeds under a [`Checker`] of
 //! [`Invariant`]s ([`run_sweep`], [`run_cluster_sweep`]), or twice per seed to

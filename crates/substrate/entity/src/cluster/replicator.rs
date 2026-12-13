@@ -19,7 +19,17 @@ use futures::future::join_all;
 use futures::stream::FuturesUnordered;
 
 use crate::blob::BlobId;
-use crate::blocking::NodeStore;
+use crate::cluster::replica_store::AppendRecords;
+use crate::cluster::replica_store::CollectBlobs;
+use crate::cluster::replica_store::GetBlob;
+use crate::cluster::replica_store::HasBlob;
+use crate::cluster::replica_store::ListBlobs;
+use crate::cluster::replica_store::ListEntities;
+use crate::cluster::replica_store::Prepare;
+use crate::cluster::replica_store::PutBlob;
+use crate::cluster::replica_store::ReplicaTransport;
+use crate::cluster::replica_store::SaveSnapshot;
+use crate::cluster::replica_store::SealRange;
 use crate::entity::EntityId;
 use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
@@ -27,23 +37,13 @@ use crate::journal::EntityJournalError;
 use crate::journal::RecordPage;
 use crate::journal::Seq;
 use crate::journal::Term;
-use crate::replica_store::AppendRecords;
-use crate::replica_store::CollectBlobs;
-use crate::replica_store::GetBlob;
-use crate::replica_store::HasBlob;
-use crate::replica_store::ListBlobs;
-use crate::replica_store::ListEntities;
-use crate::replica_store::Prepare;
-use crate::replica_store::PutBlob;
-use crate::replica_store::ReplicaTransport;
-use crate::replica_store::SaveSnapshot;
-use crate::replica_store::SealRange;
 use crate::store::BlobAck;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
 use crate::store::StoreAck;
 use crate::store::StoreError;
 use crate::store::WriteKind;
+use crate::store::blocking::NodeStore;
 
 type StoreAckFuture = BoxFuture<'static, (NodeId, Result<StoreAck, CallError>)>;
 
@@ -1267,11 +1267,11 @@ mod tests {
     use futures::FutureExt;
 
     use super::*;
-    use crate::blocking::DeferredIo;
+    use crate::store::blocking::DeferredIo;
     use crate::testing::StaticEntityStore;
 
     /// A store that acknowledges every write, its writes on `io`.
-    fn stored_store(io: Arc<dyn crate::blocking::BlockingIo>) -> NodeStore {
+    fn stored_store(io: Arc<dyn crate::store::blocking::BlockingIo>) -> NodeStore {
         NodeStore::new(
             "t",
             Arc::new(StaticEntityStore::new(StoreAck::Stored(Seq::new(1)))),
@@ -1508,7 +1508,7 @@ mod tests {
             GroupId::application(7),
             0,
             allocation,
-            stored_store(Arc::new(crate::blocking::InlineIo)),
+            stored_store(Arc::new(crate::store::blocking::InlineIo)),
             Arc::new(PeersWithSlowReads {
                 unreadable,
                 record_replies: Vec::new(),
@@ -1574,7 +1574,7 @@ mod tests {
             NodeStore::new(
                 "t",
                 Arc::new(StaticEntityStore::fenced()),
-                Arc::new(crate::blocking::InlineIo),
+                Arc::new(crate::store::blocking::InlineIo),
             ),
             Arc::new(PeersWithSlowReads {
                 unreadable: Vec::new(),

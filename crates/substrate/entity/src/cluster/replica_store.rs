@@ -26,7 +26,6 @@ use serde::Serialize;
 use serde_bytes::ByteBuf;
 
 use crate::blob::BlobId;
-use crate::blocking::NodeStore;
 use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::journal::Term;
@@ -34,6 +33,7 @@ use crate::store::BlobAck;
 use crate::store::ReadOutcome;
 use crate::store::StoreAck;
 use crate::store::WriteKind;
+use crate::store::blocking::NodeStore;
 
 /// The receptionist key of an entity type's replica store, `entity.replica/<type>`:
 /// distinct from the activator's bare type name, which it would otherwise collide

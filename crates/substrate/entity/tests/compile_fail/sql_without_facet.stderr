@@ -4,23 +4,23 @@ error[E0277]: this entity does not declare the `Sql` facet
 23 |     let _ = ctx.sql();
    |                 ^^^ `Sql` is not in the entity's `Facets`
    |
-   = help: the trait `entity::facet_seam::HasFacet<Sql, _>` is not implemented for `()`
+   = help: the trait `facet::seam::HasFacet<Sql, _>` is not implemented for `()`
    = note: add `Sql` to the tuple in `type Facets`
-   = help: the following other types implement trait `entity::facet_seam::HasFacet<F, I>`:
-             `(A, B)` implements `entity::facet_seam::HasFacet<A, entity::facet_seam::Here>`
-             `(A, B)` implements `entity::facet_seam::HasFacet<B, entity::facet_seam::There<entity::facet_seam::Here>>`
-             `(A, B, C)` implements `entity::facet_seam::HasFacet<A, entity::facet_seam::Here>`
-             `(A, B, C)` implements `entity::facet_seam::HasFacet<B, entity::facet_seam::There<entity::facet_seam::Here>>`
-             `(A, B, C)` implements `entity::facet_seam::HasFacet<C, entity::facet_seam::There<entity::facet_seam::There<entity::facet_seam::Here>>>`
-             `(A, B, C, D)` implements `entity::facet_seam::HasFacet<A, entity::facet_seam::Here>`
-             `(A, B, C, D)` implements `entity::facet_seam::HasFacet<B, entity::facet_seam::There<entity::facet_seam::Here>>`
-             `(A, B, C, D)` implements `entity::facet_seam::HasFacet<C, entity::facet_seam::There<entity::facet_seam::There<entity::facet_seam::Here>>>`
+   = help: the following other types implement trait `facet::seam::HasFacet<F, I>`:
+             `(A, B)` implements `facet::seam::HasFacet<A, facet::seam::Here>`
+             `(A, B)` implements `facet::seam::HasFacet<B, facet::seam::There<facet::seam::Here>>`
+             `(A, B, C)` implements `facet::seam::HasFacet<A, facet::seam::Here>`
+             `(A, B, C)` implements `facet::seam::HasFacet<B, facet::seam::There<facet::seam::Here>>`
+             `(A, B, C)` implements `facet::seam::HasFacet<C, facet::seam::There<facet::seam::There<facet::seam::Here>>>`
+             `(A, B, C, D)` implements `facet::seam::HasFacet<A, facet::seam::Here>`
+             `(A, B, C, D)` implements `facet::seam::HasFacet<B, facet::seam::There<facet::seam::Here>>`
+             `(A, B, C, D)` implements `facet::seam::HasFacet<C, facet::seam::There<facet::seam::There<facet::seam::Here>>>`
            and $N others
-note: required by a bound in `entity::sql::<impl EntityCtx<G>>::sql`
-  --> src/sql.rs
+note: required by a bound in `facet::sql::<impl EntityCtx<G>>::sql`
+  --> src/facet/sql.rs
    |
    |     pub fn sql<I>(&self) -> SqlHandle<'_, G, I>
    |            --- required by a bound in this associated function
    |     where
    |         G::Facets: HasFacet<Sql, I>,
-   |                    ^^^^^^^^^^^^^^^^ required by this bound in `entity::sql::<impl EntityCtx<G>>::sql`
+   |                    ^^^^^^^^^^^^^^^^ required by this bound in `facet::sql::<impl EntityCtx<G>>::sql`

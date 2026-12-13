@@ -1,4 +1,4 @@
-//! The node-local actor runtime: what an [`ActorSystem`] implementation is
+//! The node's actor host: what an [`ActorSystem`] implementation is
 //! built from (actor §4, §5, §8, §9). It is not application API.
 //!
 //! One [`LocalHost`] per node owns that node's actors. It assigns ids, runs

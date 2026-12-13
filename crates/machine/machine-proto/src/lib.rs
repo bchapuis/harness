@@ -11,7 +11,8 @@
 //! One stream carries one channel. The host [`open`]s it with a header naming
 //! its [`ChannelRequest`], and the guest [`accept`]s that; then both ends [`send`]
 //! and [`recv`] [`Frame`]s. A workspace tar travels as `Data` frames ended by
-//! `Eof` ([`send_tar`], [`recv_tar`]).
+//! `Eof` ([`send_tar`], [`recv_tar`]), in the format of [`workspace_tar`]
+//! (feature `workspace`).
 
 use std::io;
 use std::io::Read;
@@ -23,6 +24,8 @@ use serde::Serialize;
 #[cfg(feature = "tokio")]
 pub mod aio;
 mod frame;
+#[cfg(feature = "workspace")]
+pub mod workspace_tar;
 
 pub use frame::answer_dial;
 pub use frame::dial;

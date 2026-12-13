@@ -18,23 +18,23 @@ use crate::activator::Activator;
 use crate::activator::ReadEvents;
 use crate::activator::ReadReply;
 use crate::activator::activator_key;
-use crate::alarm_index::AlarmIndex;
-use crate::alarm_index::AlarmWiring;
-use crate::blocking::NodeStore;
+use crate::cluster::replica_store::ReplicaStore;
+use crate::cluster::replica_store::replica_store_key;
+use crate::cluster::shard_map::EmptyShardMap;
+use crate::cluster::shard_map::ShardMapSource;
+use crate::cluster::shard_map::resolve_shard;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityHandler;
 use crate::entity::EntityId;
 use crate::entity::EventHistory;
 use crate::error::EntityError;
+use crate::facet::alarm_index::AlarmIndex;
+use crate::facet::alarm_index::AlarmWiring;
 use crate::host::Host;
 use crate::host::RunTyped;
 use crate::journal::Seq;
-use crate::replica_store::ReplicaStore;
-use crate::replica_store::replica_store_key;
-use crate::shard_map::EmptyShardMap;
-use crate::shard_map::ShardMapSource;
-use crate::shard_map::resolve_shard;
+use crate::store::blocking::NodeStore;
 use crate::subscription::CloseSink;
 use crate::subscription::Follower;
 use crate::subscription::RecordSink;
@@ -606,7 +606,7 @@ impl<G: Entity> Entities<G> {
         key: &str,
     ) -> Result<Vec<(EntityId, u64)>, EntityError> {
         let (system, entity_type) = (&self.cache.system, self.cache.entity_type);
-        let Some(index) = hosted_here(system, crate::alarm_index::ALARM_INDEX_TYPE) else {
+        let Some(index) = hosted_here(system, crate::facet::alarm_index::ALARM_INDEX_TYPE) else {
             return Err(EntityError::Unavailable(
                 "this node hosts no alarm index".into(),
             ));
@@ -621,8 +621,8 @@ impl<G: Entity> Entities<G> {
 pub trait EntityExt: EntitySystem {
     /// This node's hosting, where the node-scoped store, blocking pool, and
     /// metrics sink are set once for every type.
-    fn entity_node(&self) -> crate::node::EntityNode<Self> {
-        crate::node::EntityNode::new(self.clone())
+    fn entity_node(&self) -> crate::cluster::node::EntityNode<Self> {
+        crate::cluster::node::EntityNode::new(self.clone())
     }
 
     /// Host `G` under `G::ENTITY_TYPE` with the node's capabilities defaulted.
@@ -699,7 +699,7 @@ pub(crate) fn build_entities<S, G>(
     system: &S,
     entity_type: &'static str,
     config: EntityConfig,
-    capabilities: &crate::node::NodeCapabilities,
+    capabilities: &crate::cluster::node::NodeCapabilities,
     factory: Arc<dyn Fn() -> G + Send + Sync>,
     alarm_index: Option<Entities<AlarmIndex<S>>>,
 ) -> (Entities<G>, Arc<dyn ShardMapSource>)

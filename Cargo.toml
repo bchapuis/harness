@@ -79,7 +79,7 @@ webpki-roots = "1"
 
 cap-std = "3"
 wasmtime = { version = "33", default-features = false, features = ["runtime", "cranelift"] }
-# The guest pins the same major as the host: both ends exchange one tar stream.
+# The workspace tar, written and read only by `machine_proto::workspace_tar`.
 tar = "0.4"
 # uid and gid without `unsafe` in this tree.
 rustix = { version = "1", features = ["process"] }

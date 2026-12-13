@@ -1,4 +1,4 @@
-//! The actor framework on a real machine.
+//! The actor framework in a real process.
 //!
 //! The `actor` and `actor-cluster` crates reach time, randomness, tasks, the network, and
 //! the disk through seams. This crate implements each seam for production, as

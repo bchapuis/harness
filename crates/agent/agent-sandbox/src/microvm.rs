@@ -19,13 +19,13 @@
 //! directions are capped at [`machine_proto::MAX_TAR_BYTES`]. Files, directories,
 //! relative symlinks, and the executable bit make the round trip; absolute
 //! symlinks, hard links, device and fifo nodes, and the `suid`, `sgid`, and
-//! sticky bits do not ([`machine_host::workspace_sync`]).
+//! sticky bits do not (`machine_proto::workspace_tar`).
 //!
 //! # The guest
 //!
 //! The guest is a machine like any other (machine-host §3.2): the image's
 //! init starts `guest/machine-guest`, and each step of the bracket is one
-//! channel of [`machine_proto`]. A push or a pull the agent refuses fails
+//! channel of [`machine_proto`]. A push or a pull `machine-guest` refuses fails
 //! the call, and the VM is kept. A transport failure (a refused connection, a
 //! short read, a frame over its cap) is single-tier loss (agent-sandbox §6): the VM
 //! is killed and forgotten, the call fails, and the next call boots another
@@ -55,11 +55,12 @@ use agent::ToolError;
 use cap_std::fs::Dir;
 use machine_host::microvm;
 use machine_host::microvm::MicroVm;
+use machine_host::mount;
 use machine_host::vsock;
-use machine_host::workspace_sync;
 use machine_proto::GUEST_PORT;
 use machine_proto::aio;
 use machine_proto::aio::CallError;
+use machine_proto::workspace_tar;
 use serde_json::Value;
 use serde_json::json;
 
@@ -262,7 +263,7 @@ async fn bracket(
     let transport = |what: &str, e: std::io::Error| {
         CallError::Transport(std::io::Error::other(format!("{what}: {e}")))
     };
-    let tar = workspace_sync::tar_workspace(dir).map_err(|e| transport("pack", e))?;
+    let tar = workspace_tar::pack(dir).map_err(|e| transport("pack", e))?;
     let channel = || vsock::connect(vsock, GUEST_PORT);
     aio::workspace_push(channel().await?, &tar).await?;
     let argv = ["/bin/sh", "-c", command].map(String::from).to_vec();
@@ -270,7 +271,7 @@ async fn bracket(
     let tar = aio::workspace_pull(channel().await?).await?;
     // Staged: the workspace is captured after every call, so a truncated tar
     // must leave it untouched, never half replaced.
-    workspace_sync::restore_workspace(workspace, &tar).map_err(|e| transport("unpack", e))?;
+    mount::restore(workspace, &tar).map_err(|e| transport("unpack", e))?;
     // A nonzero exit is an outcome for the model, not an error.
     Ok(json!({
         "exit_code": output.status,

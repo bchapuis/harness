@@ -217,13 +217,13 @@ mod tests {
     use futures::FutureExt;
 
     use super::*;
-    use crate::blocking::BlockingIo;
-    use crate::blocking::DeferredIo;
-    use crate::blocking::InlineIo;
-    use crate::blocking::NodeStore;
-    use crate::local_journal::LocalEntityJournal;
+    use crate::journal::local::LocalEntityJournal;
     use crate::store::EntityStore;
     use crate::store::MemoryEntityStore;
+    use crate::store::blocking::BlockingIo;
+    use crate::store::blocking::DeferredIo;
+    use crate::store::blocking::InlineIo;
+    use crate::store::blocking::NodeStore;
 
     struct Activation {
         store: Arc<MemoryEntityStore>,

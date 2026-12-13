@@ -17,9 +17,8 @@
 //!
 //! A machine runs over one host directory, its workspace, which its guest
 //! sees at [`WORKSPACE`] (the mount, machine-host §3.3). A container shares
-//! the directory. A microVM holds a copy, which [`mount`] moves through the
-//! guest; [`workspace_sync`] is the tar codec both consumers copy with. Both
-//! modules are behind the feature `workspace`.
+//! the directory. A microVM holds a copy, which [`mount`] (feature
+//! `workspace`) moves through the guest as a `machine_proto::workspace_tar`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,8 +32,6 @@ pub mod microvm;
 #[cfg(feature = "workspace")]
 pub mod mount;
 pub mod vsock;
-#[cfg(feature = "workspace")]
-pub mod workspace_sync;
 
 /// Where a guest sees its workspace: the home directory of every process
 /// `machine-guest` starts (machine-host §2).

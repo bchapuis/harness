@@ -1,6 +1,6 @@
 [package]
 name = "actor-runtime"
-description = "The actor framework on a real host: tokio time and tasks, OS-seeded randomness, a TCP transport with mutual TLS, and a file-backed Raft store."
+description = "The actor framework in a real process: tokio time and tasks, OS-seeded randomness, a TCP transport with mutual TLS, and a file-backed Raft store."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

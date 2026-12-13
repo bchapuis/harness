@@ -206,7 +206,6 @@ dependencies = [
  "rustix 1.1.4",
  "serde_json",
  "spec",
- "tar",
  "tempfile",
  "tokio",
  "wasmtime",
@@ -1955,7 +1954,6 @@ dependencies = [
  "cap-std",
  "machine-proto",
  "serde_json",
- "tar",
  "tempfile",
  "tokio",
 ]
@@ -1980,8 +1978,11 @@ dependencies = [
 name = "machine-proto"
 version = "0.1.0"
 dependencies = [
+ "cap-std",
  "serde",
  "serde_json",
+ "tar",
+ "tempfile",
  "tokio",
 ]
 

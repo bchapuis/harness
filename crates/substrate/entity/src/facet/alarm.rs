@@ -2,7 +2,7 @@
 //! which runs [`on_alarm`](crate::Entity::on_alarm) when due.
 //!
 //! The folded deadline is the source of truth; the host arms a timer from it,
-//! and the [`AlarmIndex`](crate::alarm_index::AlarmIndex) wakes a non-resident
+//! and the [`AlarmIndex`](crate::facet::alarm_index::AlarmIndex) wakes a non-resident
 //! entity. The form holds nanoseconds because [`Instant`] is not serializable.
 
 use std::collections::BTreeSet;
@@ -16,14 +16,14 @@ use serde::Serialize;
 use crate::blob::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
-use crate::facet_seam::Facet;
-use crate::facet_seam::FacetCell;
-use crate::facet_seam::FacetEnv;
-use crate::facet_seam::FacetError;
-use crate::facet_seam::FacetSeams;
-use crate::facet_seam::HasFacet;
-use crate::facet_seam::decode_payload;
-use crate::facet_seam::encode_payload;
+use crate::facet::seam::Facet;
+use crate::facet::seam::FacetCell;
+use crate::facet::seam::FacetEnv;
+use crate::facet::seam::FacetError;
+use crate::facet::seam::FacetSeams;
+use crate::facet::seam::HasFacet;
+use crate::facet::seam::decode_payload;
+use crate::facet::seam::encode_payload;
 
 /// The alarm facet marker: declare `type Facets = (Alarm, …)` and use
 /// [`EntityCtx::alarm`](crate::EntityCtx::alarm).

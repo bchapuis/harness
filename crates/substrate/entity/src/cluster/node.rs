@@ -13,16 +13,16 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use crate::alarm_index::ALARM_INDEX_TYPE;
-use crate::alarm_index::AlarmIndex;
-use crate::blocking::BlockingIo;
+use crate::cluster::shard_map::ShardMapSource;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity_ref::Entities;
+use crate::facet::alarm_index::ALARM_INDEX_TYPE;
+use crate::facet::alarm_index::AlarmIndex;
 use crate::metrics::EntityMetrics;
-use crate::shard_map::ShardMapSource;
 use crate::store::EntityStore;
 use crate::store::EntityStoreFactory;
+use crate::store::blocking::BlockingIo;
 use crate::system::EntitySystem;
 
 /// The node-scoped handles every hosted type shares. The default keeps records
@@ -50,7 +50,7 @@ impl Default for NodeCapabilities {
         NodeCapabilities {
             store: None,
             facets_dir: std::env::temp_dir().join(scratch),
-            io: Arc::new(crate::blocking::InlineIo),
+            io: Arc::new(crate::store::blocking::InlineIo),
             metrics: Arc::new(()),
         }
     }
@@ -116,11 +116,13 @@ impl<S: EntitySystem> EntityNode<S> {
     /// I/O, and an atomic metrics registry.
     pub fn durable(system: S, data: &std::path::Path) -> EntityNode<S> {
         let store =
-            crate::file_store::FileEntityStore::factory(data.join("entities"), system.codec());
+            crate::store::file::FileEntityStore::factory(data.join("entities"), system.codec());
         EntityNode::new(system)
             .store(store)
             .facets_dir(data.join("facets"))
-            .blocking_io(Arc::new(crate::blocking::ThreadPoolIo::sized_for_host()))
+            .blocking_io(Arc::new(
+                crate::store::blocking::ThreadPoolIo::sized_for_host(),
+            ))
             .metrics(Arc::new(crate::metrics::AtomicEntityMetrics::new()))
     }
 
@@ -189,7 +191,7 @@ impl<S: EntitySystem> EntityNode<S> {
     where
         G: Entity<System = S>,
     {
-        let alarm_index = crate::alarm::declares_alarm::<G>()
+        let alarm_index = crate::facet::alarm::declares_alarm::<G>()
             .then(|| self.alarm_index(&config))
             .filter(|_| self.wire_alarms);
         self.host(entity_type, config, factory, alarm_index)

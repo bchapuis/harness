@@ -4,7 +4,7 @@
 //! - An application implements [`Actor`], [`Message`], and [`Handler`], and
 //!   sends through an [`ActorRef`]. A handler reaches its system through its
 //!   [`Ctx`].
-//! - [`ActorSystem`] is the runtime an actor runs on. [`LocalSystem`] is the
+//! - [`ActorSystem`] is what an actor runs on. [`LocalSystem`] is the
 //!   single-node one; `actor-cluster` implements the trait for a cluster.
 //! - [`Clock`], [`Entropy`], and [`Spawner`] are the environment.
 //!   `actor-runtime` implements them for production and `actor-simulation` for

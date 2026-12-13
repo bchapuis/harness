@@ -30,7 +30,7 @@ use crate::receptionist::Receptionist;
 use crate::receptionist::ReceptionistState;
 use crate::receptionist::Registration;
 
-/// The runtime an actor runs on (actor §3.3). A clone is another handle to the
+/// What an actor runs on (actor §3.3). A clone is another handle to the
 /// same system.
 ///
 /// The trait has two callers. A layer above spawns and resolves actors

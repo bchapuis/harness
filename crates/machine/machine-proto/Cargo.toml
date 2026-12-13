@@ -15,11 +15,17 @@ workspace = true
 # The host's half, async over `tokio` (`aio`). Off by default: a guest
 # blocks and links no runtime.
 tokio = ["dep:tokio"]
+# The workspace tar (`workspace_tar`), the format of a push or a pull. Off by
+# default: it brings two dependencies.
+workspace = ["dep:tar", "dep:cap-std"]
 
 [dependencies]
 serde = { workspace = true }
 serde_json.workspace = true
 tokio = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
+cap-std = { workspace = true, optional = true }
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros"] }

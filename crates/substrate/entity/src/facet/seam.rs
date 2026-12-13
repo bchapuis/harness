@@ -22,7 +22,7 @@ use serde::Serialize;
 use crate::blob::BlobId;
 use crate::blob::EntityBlobs;
 use crate::blob::PendingRoots;
-use crate::facet_blob::RootSet;
+use crate::facet::checkpoint::RootSet;
 
 /// The record tag of facet 0, the entity's own events.
 pub(crate) const EVENT_TAG: u8 = 0;
@@ -135,7 +135,7 @@ impl StatePayload {
             return Ok(StatePayload::Inline(state));
         }
         let bytes = state.len() as u64;
-        let parts = crate::chunking::split(&state);
+        let parts = crate::facet::chunking::split(&state);
         let chunks: Vec<BlobId> = parts.iter().map(|part| BlobId::of(part)).collect();
         let fresh: Vec<Vec<u8>> = parts
             .iter()
@@ -143,7 +143,7 @@ impl StatePayload {
             .filter(|(_, id)| !rooted.contains(*id))
             .map(|(part, _)| part.to_vec())
             .collect();
-        crate::facet_blob::put_chunked(blobs, fresh, "snapshot state").await?;
+        crate::facet::checkpoint::put_chunked(blobs, fresh, "snapshot state").await?;
         Ok(StatePayload::Chunked(StateManifest { bytes, chunks }))
     }
 
@@ -161,7 +161,7 @@ impl StatePayload {
             StatePayload::Inline(bytes) => Ok(bytes),
             StatePayload::Chunked(manifest) => {
                 let state =
-                    crate::facet_blob::get_concat(blobs, &manifest.chunks, "snapshot state")
+                    crate::facet::checkpoint::get_concat(blobs, &manifest.chunks, "snapshot state")
                         .await?;
                 if state.len() as u64 != manifest.bytes {
                     return Err(FacetError(format!(

@@ -281,10 +281,10 @@ mod tests {
     use cap_std::fs::Dir;
     use machine_host::Grade;
     use machine_host::Mount;
-    use machine_host::workspace_sync;
     use machine_proto::Frame;
     use machine_proto::MAX_FRAME_BYTES;
     use machine_proto::MAX_TAR_BYTES;
+    use machine_proto::workspace_tar;
     use tokio::io::DuplexStream;
 
     use super::*;
@@ -482,7 +482,7 @@ mod tests {
         }
         let dir =
             Dir::open_ambient_dir(workspace.path(), cap_std::ambient_authority()).expect("open");
-        assert_eq!(sent, workspace_sync::tar_workspace(&dir).expect("tar"));
+        assert_eq!(sent, workspace_tar::pack(&dir).expect("tar"));
     }
 
     #[tokio::test]

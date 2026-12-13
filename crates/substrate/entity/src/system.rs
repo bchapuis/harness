@@ -19,14 +19,14 @@ use actor_cluster::GroupId;
 use actor_cluster::RaftConsensus;
 use actor_cluster::Transport;
 
-use crate::blocking::NodeStore;
+use crate::cluster::replica_store::ActorReplicaTransport;
+use crate::cluster::replicator::Deadlines;
+use crate::cluster::shard_map::LocalShardMap;
+use crate::cluster::shard_map::RaftShardMap;
+use crate::cluster::shard_map::ShardMapSource;
 use crate::config::EntityConfig;
 use crate::event::EntityEvent;
-use crate::replica_store::ActorReplicaTransport;
-use crate::replicator::Deadlines;
-use crate::shard_map::LocalShardMap;
-use crate::shard_map::RaftShardMap;
-use crate::shard_map::ShardMapSource;
+use crate::store::blocking::NodeStore;
 
 /// A shard of one entity type's namespace (entity-storage §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

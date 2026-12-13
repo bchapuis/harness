@@ -20,8 +20,6 @@
 // does not apply here, as it does not in `actor-runtime`.
 #![allow(clippy::disallowed_methods)]
 
-mod workspace_sync;
-
 use std::fs::File;
 use std::io;
 use std::io::Read;
@@ -41,6 +39,7 @@ use std::thread;
 use machine_proto::ChannelRequest;
 use machine_proto::Frame;
 use machine_proto::GUEST_PORT;
+use machine_proto::workspace_tar;
 
 /// Where a process's caches go: on the root, outside the workspace.
 const CACHE: &str = "/var/cache";
@@ -103,6 +102,11 @@ fn serve_uds(path: &str, workspace: PathBuf) -> ! {
     }
 }
 
+/// The workspace as a capability handle, so the tar names nothing outside it.
+fn workspace_dir(workspace: &Path) -> io::Result<cap_std::fs::Dir> {
+    cap_std::fs::Dir::open_ambient_dir(workspace, cap_std::ambient_authority())
+}
+
 /// Serve one channel: read the header, then do what its kind says.
 fn serve<S: Read + Write + AsRawFd + Send + 'static>(
     mut stream: S,
@@ -113,11 +117,11 @@ fn serve<S: Read + Write + AsRawFd + Send + 'static>(
             // Received whole before the directory is touched, so an aborted
             // stream never half-clears the workspace.
             let pushed = machine_proto::recv_tar(&mut stream)
-                .and_then(|tar| workspace_sync::unpack(workspace, &tar));
+                .and_then(|tar| workspace_tar::overwrite(&workspace_dir(workspace)?, &tar));
             report(&mut stream, pushed)
         }
         ChannelRequest::WorkspacePull => {
-            let packed = workspace_sync::pack(workspace);
+            let packed = workspace_dir(workspace).and_then(|dir| workspace_tar::pack(&dir));
             if let Ok(tar) = &packed {
                 machine_proto::send_tar(&mut stream, tar)?;
             }
@@ -506,7 +510,7 @@ mod tests {
         let source = tempfile::tempdir().expect("source");
         std::fs::create_dir(source.path().join("d")).expect("mkdir");
         std::fs::write(source.path().join("d/f.txt"), b"hello").expect("write");
-        let tar = workspace_sync::pack(source.path()).expect("pack");
+        let tar = workspace_tar::pack(&workspace_dir(source.path()).expect("open")).expect("pack");
 
         let mut stream = open(&ChannelRequest::WorkspacePush);
         machine_proto::send_tar(&mut stream, &tar).expect("send tar");

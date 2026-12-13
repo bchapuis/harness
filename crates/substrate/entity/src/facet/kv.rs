@@ -15,14 +15,14 @@ use crate::blob::EntityBlobs;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::error::EntityError;
-use crate::facet_blob::join_all_results;
-use crate::facet_seam::Facet;
-use crate::facet_seam::FacetCell;
-use crate::facet_seam::FacetEnv;
-use crate::facet_seam::FacetError;
-use crate::facet_seam::HasFacet;
-use crate::facet_seam::decode_payload;
-use crate::facet_seam::encode_payload;
+use crate::facet::checkpoint::join_all_results;
+use crate::facet::seam::Facet;
+use crate::facet::seam::FacetCell;
+use crate::facet::seam::FacetEnv;
+use crate::facet::seam::FacetError;
+use crate::facet::seam::HasFacet;
+use crate::facet::seam::decode_payload;
+use crate::facet::seam::encode_payload;
 
 /// The largest value stored inline. The map is re-encoded whole at every
 /// snapshot, so larger values spill to the blob area.

@@ -32,18 +32,18 @@ use crate::entity::EntityId;
 use crate::entity::EntityRegistry;
 use crate::error::EntityError;
 use crate::event::EntityEvent;
-use crate::facet_seam::CompositeSnapshot;
-use crate::facet_seam::EVENT_TAG;
-use crate::facet_seam::FacetCell;
-use crate::facet_seam::FacetEnv;
-use crate::facet_seam::FacetSeams;
-use crate::facet_seam::StatePayload;
-use crate::facet_seam::split_record;
-use crate::facet_seam::tag_record;
+use crate::facet::seam::CompositeSnapshot;
+use crate::facet::seam::EVENT_TAG;
+use crate::facet::seam::FacetCell;
+use crate::facet::seam::FacetEnv;
+use crate::facet::seam::FacetSeams;
+use crate::facet::seam::StatePayload;
+use crate::facet::seam::split_record;
+use crate::facet::seam::tag_record;
 use crate::metrics::CommitOutcome;
 use std::sync::Arc;
 
-use crate::alarm_index::AlarmWiring;
+use crate::facet::alarm_index::AlarmWiring;
 use crate::journal::AppendOutcome;
 use crate::journal::DynEntityJournal;
 use crate::journal::EntityJournalError;
@@ -164,7 +164,7 @@ impl<G: Entity> Host<G> {
         shard: u32,
         activation: Arc<Activation<G>>,
         config: EntityConfig,
-        capabilities: &crate::node::NodeCapabilities,
+        capabilities: &crate::cluster::node::NodeCapabilities,
         alarm_index: Option<AlarmWiring<G::System>>,
         committed: CommittedCell,
     ) -> Host<G> {

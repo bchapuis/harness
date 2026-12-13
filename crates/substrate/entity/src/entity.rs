@@ -16,8 +16,8 @@ use serde::Serialize;
 
 use crate::blob::EntityBlobs;
 use crate::entity_ref::EntityRef;
-use crate::facet_seam::FacetCell;
-use crate::facet_seam::FacetSet;
+use crate::facet::seam::FacetCell;
+use crate::facet::seam::FacetSet;
 use crate::host::Activation;
 use crate::host::Host;
 use crate::host::RunTyped;

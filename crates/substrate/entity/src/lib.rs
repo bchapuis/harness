@@ -19,34 +19,17 @@ pub mod facet;
 pub mod store;
 
 mod activator;
-mod alarm;
-mod alarm_index;
 mod blob;
-mod blocking;
-mod chunking;
 mod config;
 mod entity;
 mod entity_ref;
 mod error;
 mod event;
-mod facet_blob;
-mod facet_seam;
-mod file_store;
 mod host;
 mod journal;
-mod kv;
-mod local_journal;
 mod metrics;
-mod node;
-mod replica_store;
-mod replicator;
-mod shard_map;
-#[cfg(feature = "sql")]
-mod sql;
-mod steps;
 mod subscription;
 mod system;
-mod workspace;
 
 pub use config::EntityConfig;
 pub use entity::Entity;

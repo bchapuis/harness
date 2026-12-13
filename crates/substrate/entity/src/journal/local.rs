@@ -3,7 +3,6 @@
 //! only once its store has failed (entity-storage §10).
 
 use crate::blob::BlobId;
-use crate::blocking::NodeStore;
 use crate::entity::EntityId;
 use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
@@ -14,6 +13,7 @@ use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::StoreAck;
 use crate::store::WriteKind;
+use crate::store::blocking::NodeStore;
 
 /// The single-node journal. Clones share one store.
 #[derive(Clone)]
@@ -144,7 +144,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use crate::blocking::InlineIo;
+    use crate::store::blocking::InlineIo;
 
     fn journal() -> LocalEntityJournal {
         let store = Arc::new(crate::store::MemoryEntityStore::new());
@@ -238,7 +238,7 @@ mod tests {
     /// A failed store refuses reads rather than serving an empty entity (entity-storage §10).
     #[test]
     fn a_failed_store_makes_every_read_unavailable() {
-        use crate::file_store::FileEntityStore;
+        use crate::store::file::FileEntityStore;
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
