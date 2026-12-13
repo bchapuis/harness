@@ -231,7 +231,7 @@ pub enum RecordBody {
         budget: Budget,
         explicit: bool,
     },
-    TurnStarted {
+    RunStarted {
         turn: TurnId,
     },
     ModelResponse {
@@ -296,7 +296,7 @@ impl From<agent::Record> for Record {
                 budget,
                 explicit,
             },
-            Journaled::TurnStarted { turn } => RecordBody::TurnStarted { turn },
+            Journaled::RunStarted { turn } => RecordBody::RunStarted { turn },
             Journaled::ModelResponse {
                 turn,
                 content,
@@ -413,8 +413,8 @@ mod tests {
                 r#"{"TurnSubmitted":{"turn":"t-1","content":"hi","budget":{"tokens":1000,"steps":5},"explicit":true}}"#,
             ),
             (
-                Journaled::TurnStarted { turn: turn() },
-                r#"{"TurnStarted":{"turn":"t-1"}}"#,
+                Journaled::RunStarted { turn: turn() },
+                r#"{"RunStarted":{"turn":"t-1"}}"#,
             ),
             (
                 Journaled::ModelResponse {
@@ -513,8 +513,8 @@ mod tests {
                 r#"{"RunEnded":{"turn":"t-1","outcome":{"Err":"BudgetExhausted"}}}"#,
             ),
             (
-                ended(Err(RunError::Cancelled)),
-                r#"{"RunEnded":{"turn":"t-1","outcome":{"Err":"Cancelled"}}}"#,
+                ended(Err(RunError::Canceled)),
+                r#"{"RunEnded":{"turn":"t-1","outcome":{"Err":"Canceled"}}}"#,
             ),
             (
                 ended(Err(RunError::Model(ModelError::RateLimited))),
@@ -614,7 +614,7 @@ mod tests {
             Seq::new(7),
             agent::Record {
                 at_nanos: 2,
-                body: Journaled::TurnStarted { turn: turn() },
+                body: Journaled::RunStarted { turn: turn() },
             },
         )]);
         let failure = Failure {
@@ -625,7 +625,7 @@ mod tests {
             (
                 StreamEvent::Records(records),
                 "records",
-                r#"[[7,{"at_nanos":2,"body":{"TurnStarted":{"turn":"t-1"}}}]]"#,
+                r#"[[7,{"at_nanos":2,"body":{"RunStarted":{"turn":"t-1"}}}]]"#,
                 Some(7),
             ),
             (
@@ -635,9 +635,9 @@ mod tests {
                 Some(5),
             ),
             (
-                StreamEvent::Outcome(Err(RunError::Cancelled)),
+                StreamEvent::Outcome(Err(RunError::Canceled)),
                 "outcome",
-                r#"{"Err":"Cancelled"}"#,
+                r#"{"Err":"Canceled"}"#,
                 None,
             ),
             (StreamEvent::End, "end", "", None),

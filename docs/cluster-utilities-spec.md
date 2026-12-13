@@ -6,7 +6,7 @@ The key words **MUST**, **MUST NOT**, and **SHOULD** carry the meanings defined 
 
 **Layer:** Actor ([architecture](architecture.md) §1.2).
 
-The cluster utilities are three helpers on the [actor framework](actor-spec.md): deterministic placement of keys on members, group routers over the actors registered under one receptionist key, and the cluster singleton, one instance of an actor cluster-wide. They build on the membership view (cluster §3.2), the receptionist (actor §3.7), and the event stream (actor §3.6), and change no core semantics. [Entity storage](entity-storage-spec.md) ranks each shard's replicas by placement.
+The cluster utilities are three helpers on the [actor framework](actor-spec.md): deterministic placement of keys on members, group routers over the actors registered under one receptionist key, and the cluster singleton, one instance of an actor cluster-wide. They build on the membership view (actor-cluster §3.2), the receptionist (actor §3.7), and the event stream (actor §3.6), and change no core semantics. [Entity storage](entity-storage-spec.md) ranks each shard's replicas by placement.
 
 Non-goals:
 
@@ -24,13 +24,13 @@ Every class MUST also meet the deterministic profile (actor §10).
 
 ## 2. Model
 
-- **Serving set:** the serving set of a node's local membership view (cluster §3.2).
+- **Serving set:** the serving set of a node's local membership view (actor-cluster §3.2).
 - **Key:** a byte string naming what is placed or routed.
 - **Tag:** the byte string a candidate is weighed by (§4). A member's **node tag** is its node id as 8 little-endian bytes; an actor's **actor tag** is its node's tag, then its path as UTF-8 bytes, then its incarnation as 8 little-endian bytes (actor §3.2).
 - **Router:** a node-local view over its **routees**, the actors registered under one receptionist key (actor §3.7). It sends each call to one routee, picked by its **strategy** (**round-robin** or **random**) or by **keyed selection** on a key the caller supplies.
 - **Singleton:** one logical instance of an actor cluster-wide, identified by a **name**, which also names its receptionist key.
 - **Manager:** what a hosting node runs for a singleton's name: it starts and stops the node's **activations**, each live until its actor terminates.
-- **Anchor:** the owner (§4) of the singleton's name, as UTF-8 bytes, among a node's serving set: a function of the local view alone, in every control-plane mode (cluster §5.4).
+- **Anchor:** the owner (§4) of the singleton's name, as UTF-8 bytes, among a node's serving set: a function of the local view alone, in every control-plane mode (actor-cluster §5.4).
 - **Stop message:** the application message a manager delivers to its activation to **hand off**.
 - **Proxy:** a handle that sends calls to the singleton's current instance, wherever it runs.
 
@@ -56,7 +56,7 @@ A boundary between a caller and a router, over any actor system, clustered or no
 
 ### 3.2 Cluster singleton
 
-A boundary between a caller and a clustered actor system, the only kind that offers it (cluster §3.2).
+A boundary between a caller and a clustered actor system, the only kind that offers it (actor-cluster §3.2).
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -70,7 +70,7 @@ A boundary between a caller and a clustered actor system, the only kind that off
 
 ## 4. Placement
 
-1. **Candidates:** the candidates MUST be the local view's serving set; a member only suspected (cluster §6) MUST remain one.
+1. **Candidates:** the candidates MUST be the local view's serving set; a member only suspected (actor-cluster §6) MUST remain one.
 2. **Purity:** the owner and the top n MUST be pure functions of the candidate set and the key.
 3. **Weight:** the weight of a tag for a key is the splitmix64 finalizer of the 64-bit FNV-1a hash of the tag followed by the key. FNV-1a takes offset basis `0xcbf29ce484222325` and prime `0x100000001b3`. The finalizer is, in wrapping 64-bit arithmetic, `x ^= x >> 30; x *= 0xbf58476d1ce4e5b9; x ^= x >> 27; x *= 0x94d049bb133111eb; x ^= x >> 31`. The weight is an interop constant: it MUST NOT vary across nodes, platforms, implementation versions, or process runs.
 4. **Owner and top n:** the owner of a key among a set of members is the member whose node tag weighs most for it, a tie going to the lowest node id; an empty set has no owner. The top n are the n distinct members in descending weight order under the same tie rule (all of them when the set is smaller).
@@ -104,4 +104,4 @@ Per node and name, the two strictly alternate.
 
 ## 8. Security considerations
 
-The utilities add no frames and no trust boundary: routers and proxies call through ordinary references, authenticated and authorized as any call (cluster §10). Placement and the singleton trust the local membership view, whose admission is the cluster's (cluster §5, §10), so whoever can change it can move key ownership and the anchor.
+The utilities add no frames and no trust boundary: routers and proxies call through ordinary references, authenticated and authorized as any call (actor-cluster §10). Placement and the singleton trust the local membership view, whose admission is the cluster's (actor-cluster §5, §10), so whoever can change it can move key ownership and the anchor.

@@ -40,10 +40,10 @@ use entity::testing::CommitMonotonic;
 use machine::Attach;
 use machine::Detach;
 use machine::Machine;
-use machine::MachineRuntimeProvider;
+use machine::MachineProvider;
 use machine::Provision;
-use machine::Status;
-use machine::fake::FakeRuntimeProvider;
+use machine::ReadStatus;
+use machine::fake::FakeProvider;
 
 const ASK: Duration = Duration::from_secs(2);
 
@@ -71,7 +71,7 @@ fn provision(owner: &str, interval: Duration) -> Provision {
         owner: owner.into(),
         base_image: "base.img".into(),
         vcpus: 1,
-        mem_mib: 128,
+        memory_mib: 128,
         checkpoint: interval,
         lease: interval,
         authorized_keys: BTreeMap::new(),
@@ -82,8 +82,7 @@ fn provision(owner: &str, interval: Duration) -> Provision {
 fn host(nodes: &[SimNode], dir: &Path) -> Vec<Entities<Machine<SimNode>>> {
     let host = |node: &SimNode| {
         let tick = Duration::from_millis(50);
-        let provider: Arc<dyn MachineRuntimeProvider> =
-            Arc::new(FakeRuntimeProvider::new(node.clone(), tick));
+        let provider: Arc<dyn MachineProvider> = Arc::new(FakeProvider::new(node.clone(), tick));
         node.entity_node().facets_dir(dir).entities_named(
             machine::MACHINE_TYPE,
             config(),
@@ -170,7 +169,7 @@ impl ClusterWorkload for MachineSweep {
                         if let Ok(Ok(attachment)) = attached {
                             let _ = entity.ask_timeout(Detach { attachment }, ASK).await;
                         }
-                        let _ = entity.ask_timeout(Status, ASK).await;
+                        let _ = entity.ask_timeout(ReadStatus, ASK).await;
                     }
                 }
             };
@@ -186,7 +185,7 @@ impl ClusterWorkload for MachineSweep {
                 let mut clear = true;
                 for k in 0..3 {
                     let entity = hosts[0].entity(format!("box/{k}"));
-                    let Ok(status) = entity.ask_timeout(Status, ASK).await else {
+                    let Ok(status) = entity.ask_timeout(ReadStatus, ASK).await else {
                         clear = false;
                         continue;
                     };
@@ -258,10 +257,10 @@ impl Invariant for Live {
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         let mut live = self.0.lock().expect("live");
         match event.as_app::<EntityEvent>() {
-            Some(EntityEvent::Activated { node, name }) if name.key() == "story" => {
+            Some(EntityEvent::Activated { node, entity }) if entity.key() == "story" => {
                 live.insert(*node);
             }
-            Some(EntityEvent::Deactivated { node, name }) if name.key() == "story" => {
+            Some(EntityEvent::Deactivated { node, entity }) if entity.key() == "story" => {
                 live.remove(node);
             }
             _ => {}
@@ -307,7 +306,7 @@ impl ClusterWorkload for Story {
             // Provision and attach, each until it lands: the shard's leader
             // may not have settled yet.
             for _ in 0..20 {
-                if let Ok(status) = entity.ask_timeout(Status, ASK).await
+                if let Ok(status) = entity.ask_timeout(ReadStatus, ASK).await
                     && status.provisioned
                 {
                     committed.extend(status.workspace_digest);
@@ -334,7 +333,7 @@ impl ClusterWorkload for Story {
             let mut captured = false;
             for _ in 0..10 {
                 clock.sleep(Duration::from_millis(300)).await;
-                if let Ok(status) = entity.ask_timeout(Status, ASK).await {
+                if let Ok(status) = entity.ask_timeout(ReadStatus, ASK).await {
                     committed.extend(status.workspace_digest);
                     if status.workspace_captures >= 1 {
                         assert!(status.running, "a session keeps its machine");
@@ -371,7 +370,7 @@ impl ClusterWorkload for Story {
             clock.sleep(Duration::from_secs(3)).await;
             let mut reached = false;
             for node in &hosts {
-                if let Ok(status) = node.entity("story").ask_timeout(Status, ASK).await {
+                if let Ok(status) = node.entity("story").ask_timeout(ReadStatus, ASK).await {
                     assert!(status.provisioned);
                     let digest = status.workspace_digest.expect("a workspace");
                     assert!(
@@ -387,7 +386,7 @@ impl ClusterWorkload for Story {
             // Detach, so the final capture runs and the cluster goes quiet.
             for _ in 0..6 {
                 let _ = entity.ask_timeout(Detach { attachment }, ASK).await;
-                match entity.ask_timeout(Status, ASK).await {
+                match entity.ask_timeout(ReadStatus, ASK).await {
                     Ok(status) if status.attachments.is_empty() => break,
                     _ => clock.sleep(Duration::from_secs(1)).await,
                 }

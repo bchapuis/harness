@@ -40,7 +40,7 @@ mod metrics;
 mod node;
 mod replica_store;
 mod replicator;
-mod shardmap;
+mod shard_map;
 #[cfg(feature = "sql")]
 mod sql;
 mod steps;

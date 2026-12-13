@@ -174,7 +174,7 @@ spec:
                 --peer 1=agent-node-0.agent-node \
                 --peer 2=agent-node-1.agent-node \
                 --peer 3=agent-node-2.agent-node \
-                --tenants /auth/tenants
+                --tokens /auth/tokens
           env:
             - name: AGENT_SECRET
               valueFrom:

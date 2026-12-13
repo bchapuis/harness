@@ -1,4 +1,4 @@
-//! The per-shard alarm index (spec facets §5.4): the pending deadlines of one
+//! The per-shard alarm index (entity-facets §5.4): the pending deadlines of one
 //! entity type's entities in one shard, so a new shard leader can wake them
 //! without scanning every entity.
 //!
@@ -83,7 +83,7 @@ impl<S: EntitySystem> AlarmWiring<S> {
         due: Option<u64>,
         head: u64,
     ) -> bool {
-        let sync = Sync { entity, due, head };
+        let sync = SyncAlarm { entity, due, head };
         let acked = self.of(shard).ask(sync).await.is_ok();
         if acked && let Some(due) = due {
             // Unbounded, and the driver outlives every host: this cannot fail.
@@ -94,12 +94,12 @@ impl<S: EntitySystem> AlarmWiring<S> {
 
     /// The entities registered in `shard`'s index as due at or before `now`.
     pub(crate) async fn due(&self, shard: u32, now: u64) -> Result<Vec<EntityId>, EntityError> {
-        self.of(shard).ask(DueBefore { before: now }).await
+        self.of(shard).ask(ReadDueAlarms { before: now }).await
     }
 
     /// Every entity registered in `shard`'s index, and its deadline.
     pub(crate) async fn pending(&self, shard: u32) -> Result<Vec<(EntityId, u64)>, EntityError> {
-        self.of(shard).ask(AllPending).await
+        self.of(shard).ask(ReadPendingAlarms).await
     }
 }
 
@@ -126,7 +126,7 @@ pub(crate) struct Pending {
 impl Pending {
     /// The change `sync` makes, if any. One older than the entry it concerns is
     /// ignored, and one that repeats it changes nothing.
-    fn change(&self, sync: Sync) -> Option<Change> {
+    fn change(&self, sync: SyncAlarm) -> Option<Change> {
         let slot = self.slots.get(&sync.entity);
         match sync.due {
             Some(due) => {
@@ -184,29 +184,29 @@ impl<S: EntitySystem> Entity for AlarmIndex<S> {
     }
 
     fn register(r: &mut EntityRegistry<Self>) {
-        r.accept::<Sync>();
-        r.accept::<DueBefore>();
-        r.accept::<AllPending>();
+        r.accept::<SyncAlarm>();
+        r.accept::<ReadDueAlarms>();
+        r.accept::<ReadPendingAlarms>();
     }
 }
 
 /// An entity's deadline (`None` once cleared) as of journal head `head`. Ignored
 /// when older than the entry, and idempotent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Sync {
+pub(crate) struct SyncAlarm {
     pub(crate) entity: EntityId,
     pub(crate) due: Option<u64>,
     pub(crate) head: u64,
 }
-impl Message for Sync {
+impl Message for SyncAlarm {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("entity.AlarmIndex.Sync");
+    const MANIFEST: Manifest = Manifest::new("entity.SyncAlarm");
 }
-impl<S: EntitySystem> EntityHandler<Sync> for AlarmIndex<S> {
+impl<S: EntitySystem> EntityHandler<SyncAlarm> for AlarmIndex<S> {
     async fn handle(
         &self,
         state: &Pending,
-        msg: Sync,
+        msg: SyncAlarm,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, ()) {
         let change = state.change(msg);
@@ -216,18 +216,18 @@ impl<S: EntitySystem> EntityHandler<Sync> for AlarmIndex<S> {
 
 /// The registered entities due at or before `before` nanoseconds, in name order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct DueBefore {
+pub(crate) struct ReadDueAlarms {
     pub(crate) before: u64,
 }
-impl Message for DueBefore {
+impl Message for ReadDueAlarms {
     type Reply = Vec<EntityId>;
-    const MANIFEST: Manifest = Manifest::new("entity.AlarmIndex.DueBefore");
+    const MANIFEST: Manifest = Manifest::new("entity.ReadDueAlarms");
 }
-impl<S: EntitySystem> EntityHandler<DueBefore> for AlarmIndex<S> {
+impl<S: EntitySystem> EntityHandler<ReadDueAlarms> for AlarmIndex<S> {
     async fn handle(
         &self,
         state: &Pending,
-        msg: DueBefore,
+        msg: ReadDueAlarms,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, Vec<EntityId>) {
         let due = state
@@ -240,16 +240,16 @@ impl<S: EntitySystem> EntityHandler<DueBefore> for AlarmIndex<S> {
 
 /// Every registered entity and its deadline.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct AllPending;
-impl Message for AllPending {
+pub(crate) struct ReadPendingAlarms;
+impl Message for ReadPendingAlarms {
     type Reply = Vec<(EntityId, u64)>;
-    const MANIFEST: Manifest = Manifest::new("entity.AlarmIndex.AllPending");
+    const MANIFEST: Manifest = Manifest::new("entity.ReadPendingAlarms");
 }
-impl<S: EntitySystem> EntityHandler<AllPending> for AlarmIndex<S> {
+impl<S: EntitySystem> EntityHandler<ReadPendingAlarms> for AlarmIndex<S> {
     async fn handle(
         &self,
         state: &Pending,
-        _msg: AllPending,
+        _msg: ReadPendingAlarms,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Change>, Vec<(EntityId, u64)>) {
         (vec![], state.all())
@@ -261,7 +261,7 @@ mod tests {
     use super::*;
 
     fn sync(pending: &mut Pending, entity: &EntityId, due: Option<u64>, head: u64) {
-        let change = pending.change(Sync {
+        let change = pending.change(SyncAlarm {
             entity: entity.clone(),
             due,
             head,
@@ -294,7 +294,7 @@ mod tests {
         let a = EntityId::new("t", "a");
         let mut pending = Pending::default();
         sync(&mut pending, &a, Some(100), 1);
-        let repeat = Sync {
+        let repeat = SyncAlarm {
             entity: a,
             due: Some(100),
             head: 1,

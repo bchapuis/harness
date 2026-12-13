@@ -44,9 +44,9 @@ kubectl create secret generic agent-cluster --from-literal=secret="$secret"
 
 # One tenant, `demo`, with a random token.
 token=$(head -c 30 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
-printf 'demo %s\n' "$token" > tenants
-kubectl create secret generic agent-auth --from-file=tenants
-rm tenants
+printf 'demo %s\n' "$token" > tokens
+kubectl create secret generic agent-auth --from-file=tokens
+rm tokens
 ```
 
 ## 3. Deploy
@@ -66,7 +66,7 @@ All pods start at once (`podManagementPolicy: Parallel`): a node resolves every 
 The gateway's HTTP API (agent-gateway §7.1) is the only tenant-facing path:
 
 ```sh
-token=$(kubectl get secret agent-auth -o jsonpath='{.data.tenants}' | base64 -d | awk 'NR==1{print $2}')
+token=$(kubectl get secret agent-auth -o jsonpath='{.data.tokens}' | base64 -d | awk 'NR==1{print $2}')
 kubectl port-forward service/agent-gateway-http 8080:8080            # another terminal
 curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
   -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
@@ -94,7 +94,7 @@ The StatefulSet recreates `agent-node-1` with the same name, DNS, and PVC, so it
 
 ## Sandbox boundary
 
-The manifest runs `--mechanism none`: the typed file tools over the agent's workspace facet (facets §5.1), with no `shell` and no `run_js`. It needs no in-cluster runtime. The confined modes need plumbing this manifest leaves out:
+The manifest runs `--mechanism none`: the typed file tools over the agent's workspace facet (entity-facets §5.1), with no `shell` and no `run_js`. It needs no in-cluster runtime. The confined modes need plumbing this manifest leaves out:
 
 - **docker**: a Docker-in-Docker sidecar (`docker:dind`, `privileged: true`, sharing a volume), with `--container-cli docker` pointed at it and `--container-image` pre-pulled.
 - **firecracker**: `/dev/kvm` on the node and a privileged context; best on bare-metal node pools.
@@ -103,7 +103,7 @@ The manifest runs `--mechanism none`: the typed file tools over the agent's work
 
 - **The roster is fixed at three.** `--nodes`, the `--peer` list, and `replicas` must agree; `kubectl scale` alone will not form a larger cluster.
 - **Scale the gateways by id.** Each gateway pod needs a distinct non-voting node id the nodes admit: raise `agent-gateway`'s `replicas` and extend the nodes' `--client` flags (ids `102`, `103`, …).
-- **Tenants:** each line of the tenants file (`agent-auth`) is one tenant; rotate tokens by editing the Secret and restarting.
+- **Tenants:** each line of the token file (`agent-auth`) is one tenant; rotate tokens by editing the Secret and restarting.
 - **Public TLS terminates in front of the gateway** (agent-gateway §8): the gateway Service is `ClusterIP`; expose it with an Ingress or `LoadBalancer`.
 - **The transport is plaintext, guarded by the cluster secret.** It supports mutual TLS (`Encryption::MutualTls`), but neither binary exposes a flag for it.
 - **`storage: 1Gi` per pod** is arbitrary; size it to your agents.

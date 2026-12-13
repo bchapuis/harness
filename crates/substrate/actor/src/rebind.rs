@@ -1,4 +1,4 @@
-//! Rebinding a decoded `ActorRef` to the system that decoded it (spec §3.2).
+//! Rebinding a decoded `ActorRef` to the system that decoded it (actor §3.2).
 //!
 //! A reference travels as its id alone, so decoding one needs a system from
 //! somewhere. Each decode site names it with [`with_decoding_system`].

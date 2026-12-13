@@ -123,13 +123,13 @@ Each time, the next message makes a new activation in the state the last committ
 
 ### 2.5 The persistent machine
 
-A persistent machine is an entity that boots a machine over its workspace while someone is connected ([machine](machine-spec.md) §2). Its state holds only settings: its owner, the image it boots from, the keys allowed in, and who is connected. The workspace is kept beside the state, in the same journal, as a facet: a further kind of durable state an entity keeps ([facets](entity-facets-spec.md) §5.1).
+A persistent machine is an entity that boots a machine over its workspace while someone is connected ([machine](machine-spec.md) §2). Its state holds only settings: its owner, the image it boots from, the keys allowed in, and who is connected. The workspace is kept beside the state, in the same journal, as a facet: a further kind of durable state an entity keeps ([entity-facets](entity-facets-spec.md) §5.1).
 
 Three words more are needed:
 
 - An **attachment** is the record that someone is connected: a session, as the entity sees it.
 - A **mount** puts the workspace in a machine as its home directory, so what the machine writes there can be captured.
-- An **alarm** is a deadline an entity sets for itself. When it is due it reaches the mailbox as a message does, with no caller ([facets](entity-facets-spec.md) §5.4).
+- An **alarm** is a deadline an entity sets for itself. When it is due it reaches the mailbox as a message does, with no caller ([entity-facets](entity-facets-spec.md) §5.4).
 
 A session takes three steps:
 
@@ -162,7 +162,7 @@ A cluster keeps each journal on three nodes by default. It arranges this by grou
 
 Every activation of the shard lives on the leader, and every command goes there. A persistent machine's machine runs on the leader too. The leader sends each record it appends to the two replicas.
 
-In a cluster a record is committed once a majority of the set, the leader counted, has stored it: two nodes of three. So the cluster can lose any one node, disk and all, and no committed record with it ([storage](entity-storage-spec.md) §3.1, §4).
+In a cluster a record is committed once a majority of the set, the leader counted, has stored it: two nodes of three. So the cluster can lose any one node, disk and all, and no committed record with it ([entity-storage](entity-storage-spec.md) §3.1, §4).
 
 A caller need not know which node leads. It holds a **reference**, a handle made from the machine's name. The name alone places the machine: its hash lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). So a reference finds the leader from any node and sends to it.
 
@@ -189,11 +189,11 @@ So a leader that is only cut off commits nothing: the replicas refuse its term. 
 | Leader | Fenced | Dead or cut off, it commits nothing: the replicas refuse its term | So two leaders never both commit |
 | Replica | Replica | It stores what the new leader appends | So the next record still has a majority |
 
-The recovered journal holds every record ever reported committed ([storage](entity-storage-spec.md) §5.2). The old node's memory and its machine are gone, which is the case §1.4 and §2.5 answered: the new leader activates the entity from the journal, and the next attachment boots a fresh machine over the workspace as last captured. The workspace never forks ([machine](machine-spec.md) §7).
+The recovered journal holds every record ever reported committed ([entity-storage](entity-storage-spec.md) §5.2). The old node's memory and its machine are gone, which is the case §1.4 and §2.5 answered: the new leader activates the entity from the journal, and the next attachment boots a fresh machine over the workspace as last captured. The workspace never forks ([machine](machine-spec.md) §7).
 
 In the example, the node that runs `dev-box` is switched off after row 4. One of the other two is elected and recovers rows 1 to 4. Alice's connection drops. She reconnects, her attachment reaches the new leader, and a fresh machine boots over her files as of row 4.
 
-A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([storage](entity-storage-spec.md) §10). Figure 8 draws the set of Figure 7 after its leader failed.
+A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([entity-storage](entity-storage-spec.md) §10). Figure 8 draws the set of Figure 7 after its leader failed.
 
 ![Figure 8, a failover: the three nodes of Figure 7, each with what became of it, how, and why. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](figures/failover.svg)
 
@@ -221,13 +221,13 @@ This section can wait on a first reading. A replica set elects its leader (§3.2
 | Leader | Which node of the set leads the shard, and in which term | a consensus group, one for each shard | So a shard has one writer at a time |
 | Record | What a journal holds next: its leader appends it, and a majority stores it | no consensus | So a write waits on no election |
 
-Each decision is the input of the next: the replica set is chosen among the members, the leader among the set, and only the leader appends a record, under a term the stores check ([cluster](cluster-spec.md) §3.5, §5.4.3; [storage](entity-storage-spec.md) §4, §6). So a write waits on no election, and a failover is the third decision made again.
+Each decision is the input of the next: the replica set is chosen among the members, the leader among the set, and only the leader appends a record, under a term the stores check ([actor-cluster](actor-cluster-spec.md) §3.5, §5.4.3; [entity-storage](entity-storage-spec.md) §4, §6). So a write waits on no election, and a failover is the third decision made again.
 
 Figure 9 draws the four decisions over a cluster of five nodes, the first at the top.
 
 ![Figure 9, the decisions of consensus: four rows over the same five nodes, each with what the decision settles, by what, and why. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](figures/consensus.svg)
 
-The specs hold three details more. A system of one node commits a journal on its one store, with no majority ([storage](entity-storage-spec.md) §2, §3.1). A shard can move from one replica set to another ([storage](entity-storage-spec.md) §6). Replicated storage requires the leader-based control plane the table describes, and the cluster's other modes keep the members some other way ([cluster](cluster-spec.md) §5.4).
+The specs hold three details more. A system of one node commits a journal on its one store, with no majority ([entity-storage](entity-storage-spec.md) §2, §3.1). A shard can move from one replica set to another ([entity-storage](entity-storage-spec.md) §6). Replicated storage requires the leader-based control plane the table describes, and the cluster's other modes keep the members some other way ([actor-cluster](actor-cluster-spec.md) §5.4).
 
 ## 4. The machine: what is kept
 

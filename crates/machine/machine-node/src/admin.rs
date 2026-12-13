@@ -12,9 +12,9 @@ use entity::Entities;
 use machine::AddKey;
 use machine::MachineError;
 use machine::Provision;
+use machine::ReadStatus;
 use machine::RevokeKey;
 use machine::SetEgress;
-use machine::Status;
 use machine::StatusReply;
 use serde::Deserialize;
 use serde::Serialize;
@@ -95,7 +95,7 @@ async fn dispatch(request: AdminRequest, machines: &Entities<NodeMachine>) -> Ad
         Command::RevokeKey(key) => entity.ask_timeout(key, TIMEOUT).await,
         Command::SetEgress(egress) => entity.ask_timeout(egress, TIMEOUT).await,
         Command::Status => {
-            return match entity.ask_timeout(Status, TIMEOUT).await {
+            return match entity.ask_timeout(ReadStatus, TIMEOUT).await {
                 Ok(status) => AdminReply::Status(Box::new(status)),
                 Err(e) => AdminReply::Unavailable(e.to_string()),
             };

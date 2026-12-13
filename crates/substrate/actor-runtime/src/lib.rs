@@ -6,9 +6,9 @@
 //!
 //! | Seam | Implementation | Contract |
 //! |---|---|---|
-//! | `Clock`, `Entropy`, `Spawner` | [`TokioClock`], [`OsEntropy`], [`TokioSpawner`] | spec §3.5 |
-//! | `Transport` | [`TcpTransport`] | spec cluster §3.1, §4, §10 |
-//! | `RaftWal` | [`FileRaftWal`] | spec cluster §3.4 |
+//! | `Clock`, `Entropy`, `Spawner` | [`TokioClock`], [`OsEntropy`], [`TokioSpawner`] | actor §3.5 |
+//! | `Transport` | [`TcpTransport`] | actor-cluster §3.1, §4, §10 |
+//! | `RaftWal` | [`FileRaftWal`] | actor-cluster §3.4 |
 //!
 //! [`join()`] starts one node over them from a deployment's address plan, and
 //! [`depart`] stops it; `examples/cluster.rs` runs three. A [`TcpCluster`] is
@@ -16,7 +16,7 @@
 
 // The one crate that may read the host's clock, randomness, and scheduler:
 // `clippy.toml` forbids them everywhere else, to keep the simulation
-// deterministic (spec §10).
+// deterministic (actor §10).
 #![allow(clippy::disallowed_methods)]
 
 mod environment;

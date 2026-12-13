@@ -6,7 +6,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings
 
 **Layer:** Gateway ([architecture](architecture.md) §1.2).
 
-The gateway, served by the agent gateway, is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (cluster §4) as a non-voting member hosting no entity, and addresses each caller's agent directly (§4). It scopes every agent a request names under the principal its bearer token proves.
+The gateway, served by the agent gateway, is the public HTTP/SSE front of an agent cluster, and its trust boundary. It joins the actor transport (actor-cluster §4) as a non-voting member hosting no entity, and addresses each caller's agent directly (§4). It scopes every agent a request names under the principal its bearer token proves.
 
 Principals exist only at the gateway; the entity layer carries none. A gateway holds no durable state: a deployment MAY run any number of gateways, each joined under its own node id.
 
@@ -125,7 +125,7 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 |---|---|
 | `AgentCreated` | `kind`, `digest`, `parent` (null, or `agent`, `turn`, and `root`), `root` |
 | `TurnSubmitted` | `turn`, `content`, `budget` (`tokens` and `steps`), `explicit` |
-| `TurnStarted` | `turn` |
+| `RunStarted` | `turn` |
 | `ModelResponse` | `turn`, `content`, `calls` (each `id`, `name`, and `input`), `usage` (`input_tokens` and `output_tokens`) |
 | `ToolOutcome` | `turn`, `call`, `outcome` |
 | `ChildRun` | `turn`, `call`, `child_kind`, `child_agent`, `child_turn`, `budget` |

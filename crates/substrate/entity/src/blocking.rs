@@ -1,4 +1,4 @@
-//! Where a store's blocking writes run (spec storage §3.4).
+//! Where a store's blocking writes run (entity-storage §3.4).
 //!
 //! An fsync run inline blocks the worker that also drives Raft heartbeats, so a
 //! device stall of a few hundred milliseconds can cost a shard its leader and
@@ -29,7 +29,7 @@ use crate::system::ShardId;
 
 pub(crate) type Job = Box<dyn FnOnce() + Send + 'static>;
 
-/// Where a store's blocking writes run (storage §3.4). It promises threads, not
+/// Where a store's blocking writes run (entity-storage §3.4). It promises threads, not
 /// order: jobs may run concurrently, and the store's own locks order its writes.
 pub trait BlockingIo: Send + Sync + 'static {
     /// Run `job`, now or on another thread. `false` means it was refused and will

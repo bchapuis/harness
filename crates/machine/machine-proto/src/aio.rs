@@ -15,8 +15,8 @@ use tokio::io::AsyncWriteExt;
 
 use crate::ChannelRequest;
 use crate::Frame;
-use crate::MAX_FRAME;
-use crate::MAX_TAR;
+use crate::MAX_FRAME_BYTES;
+use crate::MAX_TAR_BYTES;
 use crate::TAR_CHUNK;
 use crate::frame;
 
@@ -60,7 +60,7 @@ pub async fn open(stream: &mut (impl AsyncWrite + Unpin), kind: &ChannelRequest)
 
 /// Read the header of the channel a host opened: a test's guest calls it.
 pub async fn accept(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ChannelRequest> {
-    ChannelRequest::parse(&read(stream, MAX_FRAME).await?)
+    ChannelRequest::parse(&read(stream, MAX_FRAME_BYTES).await?)
 }
 
 pub async fn send(stream: &mut (impl AsyncWrite + Unpin), frame: &Frame) -> io::Result<()> {
@@ -70,7 +70,7 @@ pub async fn send(stream: &mut (impl AsyncWrite + Unpin), frame: &Frame) -> io::
 /// The next frame, as [`crate::recv`] gives it: an unknown one is skipped.
 pub async fn recv(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Frame> {
     loop {
-        if let Some(frame) = Frame::decode(&read(stream, MAX_FRAME).await?) {
+        if let Some(frame) = Frame::decode(&read(stream, MAX_FRAME_BYTES).await?) {
             return Ok(frame);
         }
     }
@@ -117,7 +117,7 @@ pub async fn workspace_push(
     finish(&mut channel).await.map(drop)
 }
 
-/// The guest's `/workspace` as a tar of at most [`MAX_TAR`] bytes.
+/// The guest's `/workspace` as a tar of at most [`MAX_TAR_BYTES`] bytes.
 pub async fn workspace_pull(
     mut channel: impl AsyncRead + AsyncWrite + Unpin,
 ) -> Result<Vec<u8>, CallError> {
@@ -127,7 +127,7 @@ pub async fn workspace_pull(
 
 /// Read a workspace exchange to its exit status. Status 0 yields the data the
 /// guest sent; any other is a refusal carrying its stderr. Data and stderr
-/// together may not pass [`MAX_TAR`].
+/// together may not pass [`MAX_TAR_BYTES`].
 async fn finish(channel: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, CallError> {
     let (mut data, mut stderr) = (Vec::new(), Vec::new());
     loop {
@@ -142,7 +142,7 @@ async fn finish(channel: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, CallE
             }
             _ => return Err(io::Error::other("unexpected frame").into()),
         }
-        if data.len() + stderr.len() > MAX_TAR {
+        if data.len() + stderr.len() > MAX_TAR_BYTES {
             return Err(crate::over_tar_cap().into());
         }
     }

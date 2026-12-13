@@ -8,7 +8,7 @@ The key words **MUST**, **MUST NOT**, and **MAY** carry the meanings defined in 
 
 A **workflow** is an entity that drives itself: each activation launches the work its committed state calls for, folds each outcome back into records, and stops when nothing is left. It builds on the entity runtime (entity §4, §6, §8) and adds no journal, fence, or resume protocol. The [agent runtime](agent-spec.md) builds on it.
 
-**Non-goals:** models, tools, and transcripts (the [agent spec](agent-spec.md)); memoization (facets §5.5); a submission or cancellation protocol; exactly-once effects (§4.2); and scheduling beyond the per-key backoff (§4.3).
+**Non-goals:** models, tools, and transcripts (the [agent spec](agent-spec.md)); memoization (entity-facets §5.5); a submission or cancellation protocol; exactly-once effects (§4.2); and scheduling beyond the per-key backoff (§4.3).
 
 **Conformance:**
 
@@ -68,7 +68,7 @@ pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> 
 ```
 
 - `pending` computes the desired set, each `Pending` carrying a `key`, an `effect`, and an `on_orphan` policy.
-- `perform` runs one effect outside the activation; it is the only I/O the engine launches. `Perform` carries the entity's name and the actor system (actor §10.1).
+- `perform` runs one effect outside the activation; it is the only I/O the engine launches. `Perform` carries the entity id and the actor system (actor §10.1).
 - `settle` is the decision of the `workflow.Settled` command (entity §3.1, §4).
 - `Tick` and `Settled` are the engine's commands to its own entity (§9.1).
 
@@ -136,9 +136,9 @@ A tick MUST run after every commit of records, once after rehydration, when a ke
 
 At each tick the engine MUST claim and launch every member of the desired set over committed state that this activation has not claimed and whose backoff has elapsed. It MUST release the claim and backoff count of every key absent from that set. It MUST NOT await a launch; the outcome returns later (§5).
 
-The engine MUST launch an effect only after the records that placed it in the desired set have committed (W4; entity §6, E5). Within one activation the engine MUST launch an effect at most once per claim (W3). Across activations, including two nodes transiently leading the entity's shard (storage §5), an effect can be launched more than once; the settled record is the durable fact.
+The engine MUST launch an effect only after the records that placed it in the desired set have committed (W4; entity §6, E5). Within one activation the engine MUST launch an effect at most once per claim (W3). Across activations, including two nodes transiently leading the entity's shard (entity-storage §5), an effect can be launched more than once; the settled record is the durable fact.
 
-When an append cannot reach a quorum and the activation steps down (storage §10), the engine MUST NOT invent an outcome: the work stays in the desired set for the next activation.
+When an append cannot reach a quorum and the activation steps down (entity-storage §10), the engine MUST NOT invent an outcome: the work stays in the desired set for the next activation.
 
 ### 4.3 Backoff
 
@@ -184,7 +184,7 @@ A consumer that acknowledges a request whose work outlives it and later notifies
 
 The engine MUST emit these events as application events (actor §3.6), with no effect or outcome content. It MUST emit `Settled` for every outcome it hands to the consumer's settle. When the settle decided records, it MUST NOT emit `Settled` before they commit; a settle whose append fails emits none.
 
-In every kind, `entity` is the entity's name, `node` the node hosting the activation, and `key` the key's debug rendering.
+In every kind, `entity` is the entity id, `node` the node hosting the activation, and `key` the key's debug rendering.
 
 | Event | Fields | Emitted when |
 |---|---|---|

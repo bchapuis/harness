@@ -1,4 +1,4 @@
-//! The facet seam (facets §3.1): durable storage features built on the journal's
+//! The facet seam (entity-facets §3.1): durable storage features built on the journal's
 //! tagged records and the entity's blob area.
 //!
 //! Every record carries a one-byte facet tag, 0 being the entity's own events, and
@@ -27,7 +27,7 @@ use crate::facet_blob::RootSet;
 /// The record tag of facet 0, the entity's own events.
 pub(crate) const EVENT_TAG: u8 = 0;
 
-/// The record envelope, `[tag][payload]` (storage §11). Version 1 costs no byte:
+/// The record envelope, `[tag][payload]` (entity-storage §11). Version 1 costs no byte:
 /// a leading byte above [`MAX_TAG`] marks another version.
 pub(crate) const RECORD: compatibility::Format = compatibility::Format::new("entity.record", 1);
 
@@ -38,7 +38,7 @@ pub(crate) const MAX_TAG: u8 = 0x7F;
 /// half is left for facets defined elsewhere.
 pub(crate) const MAX_BUILTIN_TAG: u8 = 0x3F;
 
-/// Tags of facets since removed (facets §6.1): 6, the disk facet's. No facet
+/// Tags of facets since removed (entity-facets §6.1): 6, the disk facet's. No facet
 /// takes one again, so a journal that holds its records is refused and never
 /// misread.
 pub(crate) const RETIRED_TAGS: &[u8] = &[6];
@@ -98,7 +98,7 @@ pub(crate) fn decode_payload<T: serde::de::DeserializeOwned>(
     postcard::from_bytes(bytes).map_err(|e| FacetError(format!("{what}: {e}")))
 }
 
-/// The composite snapshot's stamp (storage §11). `postcard` bytes carry no
+/// The composite snapshot's stamp (entity-storage §11). `postcard` bytes carry no
 /// structure of their own, so the version is read before the body.
 pub(crate) const SNAPSHOT: compatibility::Stamp =
     compatibility::Stamp::new(b"ENSNAP", compatibility::Format::new("entity.snapshot", 1));
@@ -239,8 +239,8 @@ impl FacetEnv {
     }
 }
 
-/// One durable storage feature of an entity (facets §3.1). An implementation
-/// meets F1 to F4 (facets §7).
+/// One durable storage feature of an entity (entity-facets §3.1). An implementation
+/// meets F1 to F4 (entity-facets §7).
 pub trait Facet: Send + Sync + 'static {
     /// The facet's permanent record tag, nonzero.
     const TAG: u8;
@@ -311,14 +311,14 @@ pub trait Facet: Send + Sync + 'static {
     message = "`{Self}` is not a set of facets",
     note = "`Entity::Facets` is `()` or a tuple of one to four of the built-in facets"
 )]
-/// An entity's facets (facets §3.2): `()`, or a tuple of up to four distinct
+/// An entity's facets (entity-facets §3.2): `()`, or a tuple of up to four distinct
 /// facets such as `(Kv, Alarm)`. It has no method an author calls and no
 /// implementation outside this crate.
 pub trait FacetSet: FacetSeams {}
 
 impl<FS: FacetSeams> FacetSet for FS {}
 
-/// The host's side of a facet set (facets §3.1): each method applies
+/// The host's side of a facet set (entity-facets §3.1): each method applies
 /// [`Facet`]'s to every member in tuple order.
 pub trait FacetSeams: Send + Sync + 'static {
     type Forms: Default + Clone + Send + Sync + 'static;
@@ -529,7 +529,7 @@ pub struct There<I>(PhantomData<I>);
     note = "add `{F}` to the tuple in `type Facets`"
 )]
 /// Proof that a facet set holds `F`, at position `I`, so an accessor compiles
-/// only for an entity that declares its facet (facets §3.2). Callers leave `I`
+/// only for an entity that declares its facet (entity-facets §3.2). Callers leave `I`
 /// inferred.
 pub trait HasFacet<F: Facet, I>: FacetSet {
     fn form(forms: &Self::Forms) -> &F::Form;
@@ -703,7 +703,7 @@ impl<FS: FacetSet> FacetCell<FS> {
     }
 
     /// Run `write` against `F`'s stage. Panics outside a decision, which no
-    /// accessor reaches: only a decision's context has them (facets §3.2).
+    /// accessor reaches: only a decision's context has them (entity-facets §3.2).
     pub(crate) fn with_stage<F, I, R>(&self, write: impl FnOnce(&mut F::Stage) -> R) -> R
     where
         F: Facet,
@@ -712,7 +712,7 @@ impl<FS: FacetSet> FacetCell<FS> {
         let mut stages = self.stages.lock().expect("facet stages lock");
         let stage = stages
             .as_mut()
-            .expect("facet writes are only valid inside a command handler (spec facets §4)");
+            .expect("facet writes are only valid inside a command handler (entity-facets §4)");
         write(<FS as HasFacet<F, I>>::stage_mut(stage))
     }
 

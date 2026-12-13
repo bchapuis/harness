@@ -34,7 +34,7 @@ use serde::Serialize;
 
 pub use engine::WorkflowEngine;
 
-/// An entity that drives itself (spec §3.1).
+/// An entity that drives itself (workflow §3.1).
 ///
 /// The handler supertraits make the two forwarding handlers a compile-time
 /// obligation; no blanket `impl` can supply them, because the orphan rule
@@ -122,13 +122,13 @@ impl std::fmt::Display for EffectError {
 /// facets, which is how `perform` is kept off them.
 #[derive(Clone)]
 pub struct Perform<S> {
-    name: EntityId,
+    id: EntityId,
     system: S,
 }
 
 impl<S> Perform<S> {
-    pub fn name(&self) -> &EntityId {
-        &self.name
+    pub fn id(&self) -> &EntityId {
+        &self.id
     }
 
     /// The effect's only clock, entropy, and spawner, or a simulated run stops

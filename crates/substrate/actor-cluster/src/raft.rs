@@ -1,4 +1,4 @@
-//! A deterministic multi-group Raft (cluster §5.4.3, §3.5): elections,
+//! A deterministic multi-group Raft (actor-cluster §5.4.3, §3.5): elections,
 //! replication, quorum commit, single-server voter changes, learners,
 //! snapshots, and leadership transfer. A group's entries carry opaque
 //! application bytes; membership is the group `GroupId::CONTROL`. Time and
@@ -60,7 +60,7 @@ pub struct RaftEntry {
     pub payload: EntryPayload,
 }
 
-/// A voter's durable state (cluster §3.4). `log` holds the entries after
+/// A voter's durable state (actor-cluster §3.4). `log` holds the entries after
 /// `snapshot_index`, so entry `i` (1-based) is `log[i - snapshot_index - 1]`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct PersistedRaft {
@@ -102,7 +102,7 @@ impl PersistedRaft {
 
 /// Whether a [`RaftWal`] write reached stable storage.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[must_use = "a voter that cannot persist must stop voting (cluster §5.4.3 item 2)"]
+#[must_use = "a voter that cannot persist must stop voting (actor-cluster §5.4.3 item 2)"]
 pub enum WalAck {
     Persisted,
     /// Not on stable storage: the store refuses every later write.
@@ -115,7 +115,7 @@ impl WalAck {
     }
 }
 
-/// One voter's durable state for one group (cluster §3.4). Each write is durable
+/// One voter's durable state for one group (actor-cluster §3.4). Each write is durable
 /// when it returns `Persisted`, and the engine announces it only then. A failed
 /// write answers `Failed` rather than panicking: an unwind could leave the node
 /// up and counted in quorums with its durability gone.
@@ -450,7 +450,7 @@ struct RaftState {
     matched: BTreeMap<NodeId, u64>,
     election_deadline: Instant,
     /// Set by the first failed write and never cleared: the node stays a member
-    /// but never votes, leads, or acknowledges again (cluster §5.4.3 item 2).
+    /// but never votes, leads, or acknowledges again (actor-cluster §5.4.3 item 2).
     wal_poisoned: bool,
 }
 
@@ -1640,7 +1640,7 @@ mod tests {
         assert_eq!(firsts.len(), 3, "every voter leads some group first");
     }
 
-    // The failed-persistence policy (cluster §5.4.3 item 2).
+    // The failed-persistence policy (actor-cluster §5.4.3 item 2).
 
     #[test]
     fn a_voter_that_cannot_persist_refuses_its_vote() {

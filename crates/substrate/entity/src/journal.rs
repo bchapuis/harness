@@ -1,4 +1,4 @@
-//! The journal seam (spec storage §3.1): an entity's durable, ordered log of
+//! The journal seam (entity-storage §3.1): an entity's durable, ordered log of
 //! opaque records and its snapshots, the source of truth (**E3**).
 
 use std::future::Future;
@@ -35,7 +35,7 @@ impl std::fmt::Display for Seq {
     }
 }
 
-/// The shard term every append carries, the single-writer fence (storage §5).
+/// The shard term every append carries, the single-writer fence (entity-storage §5).
 /// A store refuses writes below the highest term it has acknowledged.
 /// `Term::ZERO` is the local level's, which never elects.
 #[derive(
@@ -69,7 +69,7 @@ pub enum AppendOutcome {
     /// No replica can hold the batch, so it provably did not commit. An append a
     /// peer may have stored is `Unavailable` instead.
     NotLeader(actor::NodeId),
-    /// No quorum, or a timeout: the batch may still commit (storage §10).
+    /// No quorum, or a timeout: the batch may still commit (entity-storage §10).
     Unavailable(String),
 }
 
@@ -94,7 +94,7 @@ impl std::fmt::Display for EntityJournalError {
 
 impl std::error::Error for EntityJournalError {}
 
-/// An entity's durable log, snapshots, and blobs (spec storage §3.1). The host
+/// An entity's durable log, snapshots, and blobs (entity-storage §3.1). The host
 /// appends only as the shard leader and behind the input gate, so `after` is
 /// always the entity's known head.
 pub trait EntityJournal: Clone + Send + Sync + 'static {
@@ -115,7 +115,7 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<RecordPage, EntityJournalError>> + Send;
 
     /// The committed head, and the rehydration barrier: the quorum level recovers
-    /// it from a quorum by read-repair (storage §5), so later `load`s are local.
+    /// it from a quorum by read-repair (entity-storage §5), so later `load`s are local.
     fn head(
         &self,
         entity: &EntityId,
@@ -138,7 +138,7 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
         entity: &EntityId,
     ) -> impl Future<Output = Result<Option<(Seq, Vec<u8>)>, EntityJournalError>> + Send;
 
-    /// Store a blob on a write quorum of the entity's replicas (storage §9).
+    /// Store a blob on a write quorum of the entity's replicas (entity-storage §9).
     fn put_blob(
         &self,
         entity: &EntityId,
@@ -175,7 +175,7 @@ pub type LoadSnapshotFuture =
 
 /// The object-safe [`EntityJournal`], so the level is chosen at construction
 /// without a type parameter reaching `EntityCtx`. Each future owns clones of the
-/// journal and the name.
+/// journal and the entity id.
 pub trait DynEntityJournal: Send + Sync + 'static {
     fn append(
         &self,

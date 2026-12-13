@@ -1,4 +1,4 @@
-//! The node's alarm index and its driver on the `Local` level (facets §5.4): a
+//! The node's alarm index and its driver on the `Local` level (entity-facets §5.4): a
 //! host registering its deadline as it arms, and alarm hibernation, which only
 //! an acknowledged registration permits and only the driver ends. The index's
 //! own ordering rule is unit-tested beside it.
@@ -36,7 +36,7 @@ use support::timer::TIMER_TYPE;
 
 type Timer = support::timer::Timer<SimSystem>;
 
-/// The entity type a node hosts its alarm index under (facets §6.2).
+/// The entity type a node hosts its alarm index under (entity-facets §6.2).
 const ALARM_INDEX_TYPE: &str = "entity.AlarmIndex";
 
 /// How the alarm index's commits fare.
@@ -95,8 +95,8 @@ fn lifecycle(recorder: &Recorder, key: &str) -> (usize, usize) {
     let (mut up, mut down) = (0, 0);
     for e in recorder.events() {
         match e.as_app::<EntityEvent>() {
-            Some(EntityEvent::Activated { name, .. }) if name.key() == key => up += 1,
-            Some(EntityEvent::Deactivated { name, .. }) if name.key() == key => down += 1,
+            Some(EntityEvent::Activated { entity, .. }) if entity.key() == key => up += 1,
+            Some(EntityEvent::Deactivated { entity, .. }) if entity.key() == key => down += 1,
             _ => {}
         }
     }

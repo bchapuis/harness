@@ -12,10 +12,10 @@ use serde_json::Value;
 
 use crate::record::AgentId;
 
-/// The capability set a call requires (sandbox §4.1).
+/// The capability set a call requires (agent-sandbox §4.1).
 ///
 /// Ordered only so a cap can be a set with a canonical order for the kind
-/// digest. A cap is checked by membership, never by `<` (sandbox §4.1).
+/// digest. A cap is checked by membership, never by `<` (agent-sandbox §4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Tier {
     Workspace,
@@ -24,7 +24,7 @@ pub enum Tier {
     Native,
 }
 
-/// The `Compute` tier's limits (sandbox §5.2).
+/// The `Compute` tier's limits (agent-sandbox §5.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ComputeLimits {
     pub memory_bytes: u64,

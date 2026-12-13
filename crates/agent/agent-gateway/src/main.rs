@@ -44,7 +44,7 @@ options (defaults in parentheses):
   --kind <name>         a kind the nodes host; repeat per kind. MUST match the
                         nodes' deployment: an unknown name fails discovery.
                         (assistant worker, the kinds agent-node hosts)
-  --tenants <path>      tenants file (`<principal> <token>` per line). Without it
+  --tokens <path>       token file (`<principal> <token>` per line). Without it
                         the gateway runs INSECURE: the bearer token IS the tenant.
                         Reloaded on SIGHUP (rotate tokens without a restart).
   --max-within-secs <n> ceiling on a prompt's within_secs                 (3600)
@@ -77,7 +77,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let mut bind_host = "127.0.0.1".to_string();
     let mut advertise_host: Option<String> = None;
     let mut port_base: u16 = 7401;
-    let mut tenants: Option<PathBuf> = None;
+    let mut token_file: Option<PathBuf> = None;
     let mut kinds: Vec<KindId> = Vec::new();
     let mut limits = Limits::default();
 
@@ -100,7 +100,7 @@ async fn run(args: &[String]) -> Result<(), String> {
             "--bind-host" => bind_host = value.clone(),
             "--advertise-host" => advertise_host = Some(value.clone()),
             "--port-base" => port_base = parse(flag, value)?,
-            "--tenants" => tenants = Some(PathBuf::from(value)),
+            "--tokens" => token_file = Some(PathBuf::from(value)),
             "--kind" if value.is_empty() => return Err("--kind expects a kind name".to_string()),
             "--kind" => kinds.push(KindId::new(value.clone())),
             "--max-within-secs" => limits.max_within_secs = parse(flag, value)?,
@@ -119,20 +119,20 @@ async fn run(args: &[String]) -> Result<(), String> {
         kinds = vec![KindId::new("assistant"), KindId::new("worker")];
     }
 
-    let tokens: Arc<dyn TokenVerifier> = match &tenants {
+    let tokens: Arc<dyn TokenVerifier> = match &token_file {
         Some(path) => Arc::new(load_tokens(path)?),
         // The token is taken as the tenant, unverified, so the bind must be
         // loopback: an unauthenticated gateway never faces the network (agent-gateway §8).
         None if !bind_is_loopback(&http) => {
             return Err(format!(
-                "--tenants is required when --http is {http} (not loopback): an \
+                "--tokens is required when --http is {http} (not loopback): an \
                  unauthenticated multi-tenant gateway must not face the network"
             ));
         }
         None => {
             eprintln!(
-                "WARNING: no --tenants: the gateway is INSECURE; the bearer token is taken \
-                 as the tenant, unverified. Loopback only; provide --tenants to authenticate."
+                "WARNING: no --tokens: the gateway is INSECURE; the bearer token is taken \
+                 as the tenant, unverified. Loopback only; provide --tokens to authenticate."
             );
             Arc::new(InsecureTokens)
         }
@@ -161,7 +161,7 @@ async fn run(args: &[String]) -> Result<(), String> {
 
     let gateway = agent_gateway::connect(system, &kinds, tokens, limits).await?;
     #[cfg(unix)]
-    if let Some(path) = tenants {
+    if let Some(path) = token_file {
         tokio::spawn(reload_on_sighup(node, gateway.clone(), path));
     }
 
@@ -193,8 +193,8 @@ where
 
 fn load_tokens(path: &Path) -> Result<StaticTokens, String> {
     let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("read --tenants {}: {e}", path.display()))?;
-    StaticTokens::parse(&text).map_err(|e| format!("--tenants {}: {e}", path.display()))
+        .map_err(|e| format!("read --tokens {}: {e}", path.display()))?;
+    StaticTokens::parse(&text).map_err(|e| format!("--tokens {}: {e}", path.display()))
 }
 
 /// Swap in the re-read tokens file on each SIGHUP. A file that fails to load
@@ -218,7 +218,7 @@ async fn reload_on_sighup(
         match load_tokens(&path) {
             Ok(tokens) => {
                 gateway.reload_tokens(Arc::new(tokens));
-                eprintln!("[gateway {node}] reloaded --tenants {}", path.display());
+                eprintln!("[gateway {node}] reloaded --tokens {}", path.display());
             }
             Err(e) => eprintln!("[gateway {node}] reload failed, keeping the current tokens: {e}"),
         }

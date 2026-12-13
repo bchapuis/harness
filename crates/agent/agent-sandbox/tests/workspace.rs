@@ -58,10 +58,10 @@ fn no_path_reaches_outside_the_workspace() {
         let write = json!({"path": escape, "content": "evil"});
         sandbox_error(call(&sandbox, "write_file", write), escape);
     }
-    call(&sandbox, "remove", json!({"path": "link"})).expect("the link itself is removable");
+    call(&sandbox, "remove_path", json!({"path": "link"})).expect("the link itself is removable");
     sandbox_error(
-        call(&sandbox, "remove", json!({"path": "../sentinel"})),
-        "remove",
+        call(&sandbox, "remove_path", json!({"path": "../sentinel"})),
+        "remove_path",
     );
     assert_eq!(
         std::fs::read_to_string(&sentinel).expect("sentinel"),
@@ -120,7 +120,7 @@ fn the_file_tools_round_trip() {
     // A second removal finds nothing and succeeds: the tools are declared
     // re-executable.
     for _ in 0..2 {
-        ok("remove", json!({"path": "notes", "recursive": true}));
+        ok("remove_path", json!({"path": "notes", "recursive": true}));
     }
     assert_eq!(ok("list_dir", json!({})), json!({"entries": []}));
 }
@@ -160,8 +160,8 @@ fn what_the_provider_cannot_run_or_grant_it_refuses() {
     let network = block_on(sandbox.call(Tier::Network, "anything", json!({})));
     sandbox_error(network, "a tier not offered");
 
-    // `Native` carries `Network`'s grants, and no realization has a network
-    // path: a profile that grants egress is refused at open (sandbox §3.1).
+    // `Native` carries `Network`'s grants, and no mechanism has a network
+    // path: a profile that grants egress is refused at open (agent-sandbox §3.1).
     let mut egress = SandboxProfile::image("alpine:3.20");
     egress.egress = vec!["api.example.com".to_string()];
     let capped = SandboxProfile::default().cap([Tier::Workspace, Tier::Network]);
@@ -219,12 +219,18 @@ fn a_provider_declares_the_tools_it_can_execute() {
     let names = |provider: &TieredSandboxes| -> Vec<String> {
         provider.tools().into_iter().map(|tool| tool.name).collect()
     };
-    let files = ["read_file", "write_file", "edit_file", "list_dir", "remove"];
+    let files = [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "remove_path",
+    ];
     let bare = TieredSandboxes::new();
     assert_eq!(names(&bare), files);
     assert!(!bare.has_shell());
 
-    #[cfg(feature = "quickjs")]
+    #[cfg(feature = "compute")]
     {
         let scripted = TieredSandboxes::new().quickjs();
         assert_eq!(names(&scripted), [&files[..], &["run_js"]].concat());

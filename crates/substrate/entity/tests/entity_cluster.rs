@@ -221,7 +221,7 @@ fn a_call_during_failover_is_absorbed_by_the_redirect() {
 #[test]
 fn an_activator_read_on_a_fresh_leader_serves_the_committed_journal() {
     // §7: a fresh leader's store may miss committed records and hold undecided
-    // ones, so the non-activating read first recovers its floor (storage §5),
+    // ones, so the non-activating read first recovers its floor (entity-storage §5),
     // then returns exactly the committed sequence, activating nothing.
     let sim = Simulation::new(5);
     let (net, systems, hosts) = cluster::<Account>(&sim, config());
@@ -257,7 +257,7 @@ fn an_activator_read_on_a_fresh_leader_serves_the_committed_journal() {
 
 #[test]
 fn a_graceful_handoff_moves_shard_leadership_without_an_election_timeout() {
-    // storage §5.2: a departing node hands its shards to caught-up replicas, so a
+    // entity-storage §5.2: a departing node hands its shards to caught-up replicas, so a
     // rolling restart waits out no election timeouts. Hosted through an
     // `EntityNode` per node, since the handoff covers the types a node hosts.
     let sim = Simulation::new(11);
@@ -289,7 +289,7 @@ fn a_graceful_handoff_moves_shard_leadership_without_an_election_timeout() {
 
 #[test]
 fn growing_the_cluster_rebalances_a_compacted_shard_by_snapshot() {
-    // storage §6, §7, §8: ninety deposits compact the shard's Raft log. When two
+    // entity-storage §6, §7, §8: ninety deposits compact the shard's Raft log. When two
     // nodes join, the allocator moves the shard onto them in place, and since the
     // prefix is gone the leader catches a new replica up by InstallSnapshot. The
     // new node agrees on the allocation, reads the exact balance, and writes (E14).
@@ -330,7 +330,7 @@ fn growing_the_cluster_rebalances_a_compacted_shard_by_snapshot() {
 
 #[test]
 fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
-    // storage §6, §7: when a node leaves the control quorum, the allocator moves
+    // entity-storage §6, §7: when a node leaves the control quorum, the allocator moves
     // its shards onto survivors at the same replication factor, and the shard's
     // surviving quorum carries the committed value (E14).
     let sim = Simulation::new(11);
@@ -383,7 +383,7 @@ fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
 
 #[test]
 fn committed_writes_survive_a_rebalance_that_replaces_their_original_replicas() {
-    // storage §6, E14: a migration moves a shard's entity data onto the target set
+    // entity-storage §6, E14: a migration moves a shard's entity data onto the target set
     // before the map flips, so once it flips, crashing every replica that left
     // loses nothing, and the new set takes writes.
     let sim = Simulation::new(17);
@@ -430,7 +430,7 @@ fn committed_writes_survive_a_rebalance_that_replaces_their_original_replicas() 
 
 #[test]
 fn storage_distributes_and_non_replicas_still_route() {
-    // storage §6, E13: five nodes, R = 3, so two nodes hold no data for the shard,
+    // entity-storage §6, E13: five nodes, R = 3, so two nodes hold no data for the shard,
     // yet route to it and read the same durable balance as its replicas.
     let sim = Simulation::new(7);
     let mut raft = RaftConfig::new(vec![A, B, C, D, E]);
@@ -469,7 +469,7 @@ fn storage_distributes_and_non_replicas_still_route() {
 
 #[test]
 fn quorum_loss_is_contained_to_its_shard_others_keep_serving() {
-    // E11, storage §10: kill both followers of shard X, so its live leader loses
+    // E11, entity-storage §10: kill both followers of shard X, so its live leader loses
     // quorum, while shard Y keeps one. X's active entity pauses with Unavailable
     // rather than fork; Y's commits in the same run.
     let sim = Simulation::new(7);
@@ -587,7 +587,7 @@ fn concurrent_counter_entity_is_linearizable_across_failover() {
 
 #[test]
 fn many_entities_collapse_onto_a_bounded_set_of_shards() {
-    // E7, storage §4, §6: names map onto the fixed shard set, never a group per
+    // E7, entity-storage §4, §6: names map onto the fixed shard set, never a group per
     // entity, and every node reports the same committed replica set for each.
     let sim = Simulation::new(1);
     let (_net, _systems, hosts) = cluster::<Account>(&sim, config());
@@ -613,7 +613,7 @@ fn many_entities_collapse_onto_a_bounded_set_of_shards() {
 
 #[test]
 fn activations_and_writes_leave_the_shard_map_unchanged() {
-    // E8, E9, storage §4, §6: the shard map changes only on cluster events, so a
+    // E8, E9, entity-storage §4, §6: the shard map changes only on cluster events, so a
     // burst of fresh activations and writes leaves its allocation and leaders as
     // they were.
     let sim = Simulation::new(2);
@@ -641,7 +641,7 @@ fn activations_and_writes_leave_the_shard_map_unchanged() {
 }
 
 // Two events per command whose fold keeps `a == b`: a read that ever sees them
-// differ proves a torn batch (storage §3.1, entity §6).
+// differ proves a torn batch (entity-storage §3.1, entity §6).
 
 #[derive(Default)]
 struct Pair;

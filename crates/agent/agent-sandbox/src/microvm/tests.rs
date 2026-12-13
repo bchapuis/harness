@@ -177,7 +177,7 @@ fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
     let dir = Arc::new(host.dir.try_clone().expect("clone the handle"));
     let config = Arc::new(MicroVmConfig::new("/no/firecracker", "/no/kernel"));
     let image = "/no/rootfs.ext4".to_string();
-    let tier = FirecrackerTier::new(config, image, Arc::clone(&dir), host.root.path());
+    let tier = MicroVmTier::new(config, image, Arc::clone(&dir), host.root.path());
     *tier.vm.try_lock().expect("unshared") = Some(Booted {
         vsock: guest.sock.clone(),
         vmm: None,
@@ -185,8 +185,8 @@ fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
     crate::TieredSandbox(Arc::new(crate::Tiers {
         path: host.root.path().to_path_buf(),
         dir,
-        #[cfg(feature = "quickjs")]
-        compute: crate::compute::Compute::new(0, Default::default(), None),
+        #[cfg(feature = "compute")]
+        compute: crate::compute::ComputeTier::new(0, Default::default(), None),
         native: crate::native::Native::MicroVm(tier),
     }))
 }
@@ -302,6 +302,6 @@ fn the_boot_document_names_the_rootfs_and_no_network() {
     assert_eq!(document["vsock"]["uds_path"], "/ctl/v.sock");
     assert!(
         document.get("network-interfaces").is_none(),
-        "no network device (sandbox §1.1)"
+        "no network device (agent-sandbox §1.1)"
     );
 }

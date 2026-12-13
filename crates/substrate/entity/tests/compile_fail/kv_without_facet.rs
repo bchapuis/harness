@@ -1,4 +1,4 @@
-//! facets §3.2, E10: `ctx.kv()` does not compile on an entity without the `Kv` facet.
+//! entity-facets §3.2, E10: `ctx.kv()` does not compile on an entity without the `Kv` facet.
 
 use entity::Entity;
 use entity::EntityCtx;

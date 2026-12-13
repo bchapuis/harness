@@ -1,7 +1,7 @@
-//! The `Compute` tier (sandbox §5.2): `run_js`, a script handed to the
+//! The `Compute` tier (agent-sandbox §5.2): `run_js`, a script handed to the
 //! runner module in a hermetic `wasmtime` instance.
 //!
-//! The linker defines the `harness` module and a fixed set of deterministic
+//! The linker defines the `sandbox` module and a fixed set of deterministic
 //! WASI stubs, and nothing else, so a module that imports more does not
 //! instantiate: the capability is absent, not filtered (S2). The stubs conform
 //! because §5.2 withholds ambient capabilities, not injected ones. Fuel is the
@@ -10,13 +10,13 @@
 //! needs an ambient timer thread (actor §10). Each call gets a fresh store, so
 //! no module state outlives a call except through the workspace.
 //!
-//! The runner ABI, whose other half is `guest/qjs-runner`:
+//! The runner ABI, whose other half is `wasm/qjs-runner`:
 //!
 //! - exports `memory`, `alloc(len: i32) -> i32`, and
 //!   `run(ptr: i32, len: i32) -> i64`. The host writes the JSON
 //!   `{script, input}` at `alloc(len)`; `run` returns the output's location as
 //!   `(ptr << 32) | len`, UTF-8 JSON.
-//! - imports, module `harness`:
+//! - imports, module `sandbox`:
 //!   - `seed() -> i64`: the agent's seed;
 //!   - `workspace_size(path_ptr, path_len) -> i64`: a file's length, or -1;
 //!   - `workspace_read(path_ptr, path_len, dst_ptr, dst_cap) -> i64`: copies up to
@@ -54,7 +54,7 @@ use wasmtime::StoreLimits;
 use wasmtime::StoreLimitsBuilder;
 
 // What a module can make the host spend beyond its own fuel and memory, each
-// bounded as sandbox §5.2 requires. Host functions work on views of module
+// bounded as agent-sandbox §5.2 requires. Host functions work on views of module
 // memory, never on buffers the module sizes.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_PATH_BYTES: i32 = 4096;
@@ -117,7 +117,7 @@ struct HostState {
 
 /// One agent's compute tier. The engine and the compiled runner are built
 /// on the first call and dropped on release (S5).
-pub(crate) struct Compute {
+pub(crate) struct ComputeTier {
     /// The agent's seed (S2).
     seed: u64,
     limits: ComputeLimits,
@@ -128,9 +128,9 @@ pub(crate) struct Compute {
 /// The host surface and the compiled runner.
 type Compiled = (Linker<HostState>, Module);
 
-impl Compute {
-    pub(crate) fn new(seed: u64, limits: ComputeLimits, runner: Option<Arc<[u8]>>) -> Compute {
-        Compute {
+impl ComputeTier {
+    pub(crate) fn new(seed: u64, limits: ComputeLimits, runner: Option<Arc<[u8]>>) -> ComputeTier {
+        ComputeTier {
             seed,
             limits,
             runner,
@@ -300,11 +300,11 @@ fn build(runner: &[u8]) -> Result<Compiled, ToolError> {
 
 /// The workspace and the seed, as host functions.
 fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-    linker.func_wrap("harness", "seed", |caller: Caller<'_, HostState>| {
+    linker.func_wrap("sandbox", "seed", |caller: Caller<'_, HostState>| {
         caller.data().seed as i64
     })?;
     linker.func_wrap(
-        "harness",
+        "sandbox",
         "workspace_size",
         |mut caller: Caller<'_, HostState>,
          path_ptr: i32,
@@ -317,7 +317,7 @@ fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "harness",
+        "sandbox",
         "workspace_read",
         |mut caller: Caller<'_, HostState>,
          path_ptr: i32,
@@ -354,7 +354,7 @@ fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "harness",
+        "sandbox",
         "workspace_write",
         |mut caller: Caller<'_, HostState>,
          path_ptr: i32,
@@ -381,7 +381,7 @@ fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
 }
 
 /// The `wasi_snapshot_preview1` stubs: what `wasi-libc` needs to start, each a
-/// function of the call and the seed (S2). `tests/quickjs.rs` pins the list.
+/// function of the call and the seed (S2). `tests/compute.rs` pins the list.
 fn wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     const WASI: &str = "wasi_snapshot_preview1";
     const SUCCESS: i32 = 0;

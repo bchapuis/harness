@@ -2,7 +2,7 @@
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**, and **MAY** carry the meanings defined in RFC 2119.
 
-A `§` with no document name refers to this spec. `actor §N` is [`actor-spec.md`](actor-spec.md), `cluster §N` is [`cluster-spec.md`](cluster-spec.md), `storage §N` is [`entity-storage-spec.md`](entity-storage-spec.md), and `facets §N` is [`entity-facets-spec.md`](entity-facets-spec.md).
+A `§` with no document name refers to this spec. `actor §N` is [`actor-spec.md`](actor-spec.md), `actor-cluster §N` is [`actor-cluster-spec.md`](actor-cluster-spec.md), `entity-storage §N` is [`entity-storage-spec.md`](entity-storage-spec.md), and `entity-facets §N` is [`entity-facets-spec.md`](entity-facets-spec.md).
 
 ---
 
@@ -10,14 +10,14 @@ A `§` with no document name refers to this spec. `actor §N` is [`actor-spec.md
 
 **Layer:** Entity ([architecture](architecture.md) §1.2).
 
-An **entity** is a durable actor (actor §3.1–§3.7) with a global name and at most one live activation, whose state is a cache folded from its journal in entity storage (storage §1, **E3**) and whose reply waits for durability. Facets extend it (facets §1). The workflow, agent, machine, and agent activator specs build on it.
+An **entity** is a durable actor (actor §3.1–§3.7) with a global id and at most one live activation, whose state is a cache folded from its journal in entity storage (entity-storage §1, **E3**) and whose reply waits for durability. Facets extend it (entity-facets §1). The workflow, agent, machine, and agent activator specs build on it.
 
 ### 1.1 Non-goals
 
-- **One cluster-wide log, or one consensus group per entity** (storage §4, **E7**).
+- **One cluster-wide log, or one consensus group per entity** (entity-storage §4, **E7**).
 - **Cross-entity transactions.**
 - **Exactly-once side effects.** Delivery is at-most-once (§3.2); idempotency is the caller's.
-- **Write availability under quorum loss** (storage §10).
+- **Write availability under quorum loss** (entity-storage §10).
 - **Required code generation.** The hand-written entity type (§3.1) is normative.
 
 ### 1.2 Conformance classes
@@ -58,7 +58,7 @@ An entity is live only while it is used. Its activation, a mailbox and the state
 | Hibernation | Drops the mailbox and the state once the entity is idle, and keeps the journal | So an entity nobody uses holds no memory |
 | Node loss | Takes the mailbox, the state, and any message in flight with the node, and leaves the journal on its replicas | So a failure costs only what was not committed |
 
-Figure 2 draws the three changes on one entity. It draws the fold over the whole journal, where rehydration starts from a snapshot and folds the records above it (storage §8), and it draws one node, where the journal is on a replica set (storage §4). The hibernation veto, a forced step-down, and an alarm that holds an entity resident are left to §8.
+Figure 2 draws the three changes on one entity. It draws the fold over the whole journal, where rehydration starts from a snapshot and folds the records above it (entity-storage §8), and it draws one node, where the journal is on a replica set (entity-storage §4). The hibernation veto, a forced step-down, and an alarm that holds an entity resident are left to §8.
 
 ![Figure 2, the activation of one entity: three rows, each with what the change does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row a message goes from the caller to the mailbox, an arrow leads from the journal to the state, and the mailbox and the state are made. In the second the mailbox and the state are dashed, dropped, and the journal is kept. In the third a message goes from the caller to a dashed mailbox, the mailbox and the state are dropped, and the journal is kept.](figures/entity-activation.svg)
 
@@ -67,13 +67,13 @@ The steps over the entity are the [workflow](workflow-spec.md), on the Agent's l
 The terms:
 
 - **Entity type:** a **behavior** (the fold, decisions, and hooks of §3.1) under a **type name**; two type names are independent types, even over one behavior.
-- **Entity name:** a type name and a caller-chosen key.
+- **Entity id:** a type name and a caller-chosen key.
 - **State:** the fold of an entity's committed **events** over the type's default state.
 - **Decision:** the type's function from the state and one input (a **command**, an actor message with a declared reply; a due alarm; or a watched actor's termination) to the events to persist and, for a command, the reply.
-- **Record, batch, journal, sequence number, head, base, snapshot, shard, leader, term, durability level:** as storage §2 defines them.
+- **Record, batch, journal, sequence number, head, base, snapshot, shard, leader, term, durability level:** as entity-storage §2 defines them.
 - **Activation, host, activator:** the live, disposable instance of an entity on its shard's leader; the actor holding one activation (§6); the actor, one per node and type, that routes calls to hosts (§5.1).
-- **Reference:** a caller's handle on one entity name.
-- **Hosting node, routing-only client:** a node that runs a type's activator and replicates its allocated shards (storage §6); a node that hosts nothing of the type and routes through a hosting node's activator.
+- **Reference:** a caller's handle on one entity id.
+- **Hosting node, routing-only client:** a node that runs a type's activator and replicates its allocated shards (entity-storage §6); a node that hosts nothing of the type and routes through a hosting node's activator.
 - **Subscription, follower:** a caller's sink on the leader's host; a stream of one entity's committed events that the runtime reconciles.
 
 ---
@@ -120,17 +120,17 @@ The runtime's side:
 - `on_activate`, the activation hook, runs once before the first command and aborts the activation on error.
 - `on_deactivate`, the deactivation hook, runs once on every deactivation path (§8).
 - `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
-- A hook's `HookCtx` offers the name, a self-reference, the system, and the blob area (storage §9).
-- A decision's `EntityCtx` offers those and also death watch (§4) and the facet accessors (facets §3.2).
+- A hook's `HookCtx` offers the entity id, a self-reference, the system, and the blob area (entity-storage §9).
+- A decision's `EntityCtx` offers those and also death watch (§4) and the facet accessors (entity-facets §3.2).
 - Neither context can persist or mutate state.
 
 ### 3.2 References
 
-A boundary between a caller and the runtime. A reference carries only the name, routes from any node, and activates nothing when obtained.
+A boundary between a caller and the runtime. A reference carries only the entity id, routes from any node, and activates nothing when obtained.
 
 | Operation | Takes | Yields |
 |---|---|---|
-| Name | nothing | the entity's name |
+| Id | nothing | the entity id |
 | Ask | a command the type accepts, optionally a deadline | the reply, released once the command's records are durable (§6), or an entity error |
 | Tell | a command the type accepts | the host's acceptance, or an enqueue-time entity error (actor §7) |
 | Subscribe | a sequence number | the committed head and a stream of later committed batches (§7.2) |
@@ -161,7 +161,7 @@ A boundary between the runtime and the actor system an entity type names as its 
 
 - A single-node system gives the local level, a clustered one the quorum level.
 - It carries each entity event (§9) on the node's actor event stream as an application event (actor §3.6).
-- It MUST report that a node leads a shard only while that node's own consensus view holds it the shard's leader; the fence stops a deposed leader's writes (storage §5.1).
+- It MUST report that a node leads a shard only while that node's own consensus view holds it the shard's leader; the fence stops a deposed leader's writes (entity-storage §5.1).
 
 ### 3.4 Metrics: `EntityMetrics`
 
@@ -175,38 +175,38 @@ pub trait EntityMetrics: Send + Sync + 'static {
 }
 ```
 
-The runtime reports each append's outcome and latency (§6), each rehydration's duration and records replayed, and +1 per activation and −1 per deactivation. The vocabulary MUST be closed: these three, labelled by nothing wider than the entity type and a commit's outcome.
+The runtime reports each append's outcome and latency (§6), each rehydration's duration and records replayed, and +1 per activation and −1 per deactivation. The vocabulary MUST be closed: these three, labeled by nothing wider than the entity type and a commit's outcome.
 
 ---
 
 ## 4. The entity model
 
-- The fold yields identical state live and on replay from any snapshot and journal prefix (storage §8, **E2**).
+- The fold yields identical state live and on replay from any snapshot and journal prefix (entity-storage §8, **E2**).
 - A decision sees the state before its input and persists nothing.
 - Only the host changes state, one decision at a time (§6).
 - A command that can fail in the application carries the failure in its reply (actor §7).
-- A callerless decision runs through §6: the alarm decision when the entity's alarm is due (facets §5.4), and the peer-termination decision when a watched actor terminates (actor §9).
+- A callerless decision runs through §6: the alarm decision when the entity's alarm is due (entity-facets §5.4), and the peer-termination decision when a watched actor terminates (actor §9).
 - A watch is installed before the requesting decision's reply and belongs to the activation.
 
 ---
 
-## 5. Names, activation, and routing
+## 5. Ids, activation, and routing
 
-### 5.1 Names and placement
+### 5.1 Ids and placement
 
-- A name compares by value, is not locality-classifiable (actor §3.2), and lies in one shard (storage §4) until a split or merge (storage §7).
+- An entity id compares by value, is not locality-classifiable (actor §3.2), and lies in one shard (entity-storage §4) until a split or merge (entity-storage §7).
 - An entity activates only on its shard's leader and moves only with that shard.
 - Activating or hibernating takes no consensus round (**E8**).
 - A hosting node runs one activator per type, registered in the receptionist (actor §3.7) under the type name.
-- A node activates a name at most once, concurrent requests finding the same host (**E6**).
+- A node activates an entity id at most once, concurrent requests finding the same host (**E6**).
 
 ### 5.2 Routing and the command allowlist
 
-- A reference finds the shard by the committed partition (storage §6) and the host through an activator, then sends commands to the host directly.
+- A reference finds the shard by the committed partition (entity-storage §6) and the host through an activator, then sends commands to the host directly.
 - A non-leader activator answers not-leader with a hint.
 - The reference re-asks until the call's deadline lapses or its bound on attempts is spent, then surfaces the last not-leader.
 - Local and remote calls are observably identical (**E13**).
-- A node's routing state MUST stay bounded however many names it addresses.
+- A node's routing state MUST stay bounded however many entity ids it addresses.
 - A type's registration (§3.1) is its deserialization allowlist (actor §3.4, §13), and a host handles remote commands as an actor does (actor §6).
 - Hosts also accept subscriptions, and activators activation and event-read requests.
 
@@ -214,9 +214,9 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 
 - A node MAY host one behavior under several type names; each type name MUST be stable cluster-wide and across runs.
 - A node MAY instead be a routing-only client of a type, finding a hosting node's activator in the receptionist (§5.1).
-- A node MUST share one blocking-I/O provider (storage §3.4), one metrics sink (§3.4), and one alarm index (facets §5.4) across every type it hosts.
+- A node MUST share one blocking-I/O provider (entity-storage §3.4), one metrics sink (§3.4), and one alarm index (entity-facets §5.4) across every type it hosts.
 
-A hosting node can request, by shard index, a split of a shard or a merge of a shard with the shard whose range starts just above its own (storage §7).
+A hosting node can request, by shard index, a split of a shard or a merge of a shard with the shard whose range starts just above its own (entity-storage §7).
 
 - A request is best-effort: it waits while the shard is busy, is dropped when the shard is gone, already changing, or cannot change that way, and is lost if the node stops first.
 - Its only outcome is the `ShardSplit` or `ShardMerged` event (§9) as the change commits.
@@ -228,11 +228,11 @@ A hosting node can request, by shard index, a split of a shard or a merge of a s
 
 The **input gate** admits no command during an append; the **output gate** holds the reply until it is durable. For each decision the host runs:
 
-1. **Decide** on the current state; the decision MAY also stage facet records (facets §3.2).
-2. **Batch** the events, as facet 0, then every facet's staged records (facets §4.1).
+1. **Decide** on the current state; the decision MAY also stage facet records (entity-facets §3.2).
+2. **Batch** the events, as facet 0, then every facet's staged records (entity-facets §4.1).
 3. **Read path:** an empty batch commits nothing; release the reply (§7).
-4. **Append** the batch after the known head (storage §3.1).
-5. **Committed:** fold into the state and facet forms, emit `Committed`, deliver to subscribers (§7.2), snapshot on the trigger (storage §8), and release the reply.
+4. **Append** the batch after the known head (entity-storage §3.1).
+5. **Committed:** fold into the state and facet forms, emit `Committed`, deliver to subscribers (§7.2), snapshot on the trigger (entity-storage §8), and release the reply.
 6. **Not leader** or **unavailable:** end the activation (§8) and answer that error.
 
 - The host MUST NOT fold or release the reply before the batch commits, nor reply success if it does not (**E5**).
@@ -251,7 +251,7 @@ A command whose batch is empty is answered from the activation without a leaders
 - An event read activates nothing.
 - It returns committed events, without facet records, under journal sequence numbers.
 - It falls short of its limit only at the committed head.
-- Every event read MUST report the base (storage §8).
+- Every event read MUST report the base (entity-storage §8).
 - An undecodable record surfaces as unavailable, never as a gap.
 - The leader's activator MUST serve only records at or below a head known committed under the term this node currently leads with (**E5**); until one exists the read reports unavailable at its deadline.
 
@@ -268,27 +268,27 @@ A command whose batch is empty is answered from the activation without a leaders
 
 ## 8. Lifecycle
 
-- **Activation:** the first message reaching the shard leader's activator starts rehydration (storage §8), then the activation hook (**E8**).
-- **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (facets §5.4), the host runs the deactivation hook, snapshots, and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
-- **Forced step-down** (§6): the host discards its physical facets' local forms (facets §4.2), runs the deactivation hook, and stops without a snapshot.
+- **Activation:** the first message reaching the shard leader's activator starts rehydration (entity-storage §8), then the activation hook (**E8**).
+- **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (entity-facets §5.4), the host runs the deactivation hook, snapshots, and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
+- **Forced step-down** (§6): the host discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.
 
 ---
 
 ## 9. Registries
 
-**Entity event kinds**, emitted through the entity system (§3.3), each carrying the emitting node; the first five also carry the entity name.
+**Entity event kinds**, emitted through the entity system (§3.3), each carrying the emitting node; the first five also carry the entity id.
 
 | Kind | Emitted | Also carries |
 |---|---|---|
 | `Activated` | when an activation is ready for its first command (§8) | |
-| `Rehydrated` | when an activation has rebuilt its state (storage §8) and its activation hook has succeeded | whether a snapshot seeded it, the records replayed |
+| `Rehydrated` | when an activation has rebuilt its state (entity-storage §8) and its activation hook has succeeded | whether a snapshot seeded it, the records replayed |
 | `Committed` | at each commit, before the reply (§6) | the shard served under, the new head |
-| `Snapshotted` | when a snapshot is persisted (storage §8) | its sequence number |
+| `Snapshotted` | when a snapshot is persisted (entity-storage §8) | its sequence number |
 | `Deactivated` | when an activation ends (§8) | |
-| `LeaderChanged` | by a shard's newly elected leader, once per term (storage §5) | the type name, the shard, the term |
-| `ShardSplit` | by each node as it applies a committed split (storage §7) | the type name, the parent and child shards, the boundary |
-| `ShardMerged` | by each node as it applies a committed merge (storage §7) | the type name, the left and right shards |
+| `LeaderChanged` | by a shard's newly elected leader, once per term (entity-storage §5) | the type name, the shard, the term |
+| `ShardSplit` | by each node as it applies a committed split (entity-storage §7) | the type name, the parent and child shards, the boundary |
+| `ShardMerged` | by each node as it applies a committed merge (entity-storage §7) | the type name, the left and right shards |
 
 ---
 
@@ -298,33 +298,33 @@ A conforming implementation upholds every row; **E10** holds at compile time.
 
 | # | Invariant | Defined in |
 |---|---|---|
-| **E1** | **Single writer per entity.** Only the shard leader appends, under its term; a record never forks, and the host folds only a contiguous commit. | §6, storage §5 |
+| **E1** | **Single writer per entity.** Only the shard leader appends, under its term; a record never forks, and the host folds only a contiguous commit. | §6, entity-storage §5 |
 | **E2** | **Deterministic fold.** The fold yields identical state live and on replay from any snapshot and journal prefix. | §4 |
-| **E3** | **The journal is the source of truth.** An activation's head and state derive only from the journal and snapshots. | §1, storage §8 |
-| **E4** | **A snapshot never shortens the log.** A head is the best snapshot's sequence number plus the contiguous records above it; a snapshot the head does not cover is refused. | storage §8 |
+| **E3** | **The journal is the source of truth.** An activation's head and state derive only from the journal and snapshots. | §1, entity-storage §8 |
+| **E4** | **A snapshot never shortens the log.** A head is the best snapshot's sequence number plus the contiguous records above it; a snapshot the head does not cover is refused. | entity-storage §8 |
 | **E5** | **Reply iff durable.** A reply is released, and its events folded, only after its batch commits. | §6 |
-| **E6** | **Exactly-once activation per node.** A node activates a name at most once; concurrent requests find the same host. | §5.1 |
-| **E7** | **Bounded consensus groups.** O(shards) plus O(entity types), never O(entities) nor one, none on the data path. | storage §4, §5.1, §6, §7 |
-| **E8** | **Activation without consensus.** Activating or hibernating takes no consensus round and at most one quorum head recovery. | §5.1, storage §4, entity §8 |
-| **E9** | **Control plane off the data path.** The shard map changes only on cluster events; no write or activation contacts it. | storage §6 |
+| **E6** | **Exactly-once activation per node.** A node activates an entity id at most once; concurrent requests find the same host. | §5.1 |
+| **E7** | **Bounded consensus groups.** O(shards) plus O(entity types), never O(entities) nor one, none on the data path. | entity-storage §4, §5.1, §6, §7 |
+| **E8** | **Activation without consensus.** Activating or hibernating takes no consensus round and at most one quorum head recovery. | §5.1, entity-storage §4, entity §8 |
+| **E9** | **Control plane off the data path.** The shard map changes only on cluster events; no write or activation contacts it. | entity-storage §6 |
 | **E10** | **Type-safe calls.** A command an entity has no `EntityHandler` for does not compile. | §3.2 |
-| **E11** | **CP under partition.** A shard short of a quorum pauses its writes and never forks; other shards serve. | storage §10 |
-| **E12** | **Hibernation round-trip.** An entity evicted on idle re-activates with identical state. | storage §8, entity §8 |
+| **E11** | **CP under partition.** A shard short of a quorum pauses its writes and never forks; other shards serve. | entity-storage §10 |
+| **E12** | **Hibernation round-trip.** An entity evicted on idle re-activates with identical state. | entity-storage §8, entity §8 |
 | **E13** | **Location transparency.** Local and remote calls yield observably identical replies and ordering. | §5.2 |
-| **E14** | **Lossless failover.** A head recovered under a confirmed quorum holds every record any earlier term reported committed, at its original sequence number and bytes. | storage §5, §5.2 |
-| **E15** | **Split and merge safety.** An entity is writable in exactly one shard at a time; a split or merge loses or duplicates no write. | storage §7 |
+| **E14** | **Lossless failover.** A head recovered under a confirmed quorum holds every record any earlier term reported committed, at its original sequence number and bytes. | entity-storage §5, §5.2 |
+| **E15** | **Split and merge safety.** An entity is writable in exactly one shard at a time; a split or merge loses or duplicates no write. | entity-storage §7 |
 | **E16** | **Subscriptions are observational and lossless by sequence number.** Delivery never gates a commit or changes state; reconciling by sequence number reconstructs exactly the committed sequence. | §7.2 |
-| **E17** | **Blob address integrity.** A blob read returns bytes whose BLAKE3 hash is the requested id, or an error. | storage §9 |
-| **E18** | **Blob durability and entity-scoped reclamation.** A put is acknowledged only once on a write quorum including the leader, with no consensus; equal content stores once; reclamation is entity-scoped, idempotent, and never removes a referenced blob. | storage §9 |
-| **E19** | **Facet atomicity and interpretation safety.** A command's records across facets commit as one batch or not at all; replay aborts on an unknown tag; the composite snapshot restores every facet to one sequence number. | facets §4 |
-| **E20** | **Physical facets expose only durable state.** Uncommitted local mutations are invisible to entity-level observers and discarded on any outcome but a commit; rehydration reproduces the form exactly. | facets §4, §5.3 |
-| **E21** | **An alarm fires at most once per arm.** One armed deadline commits at most one alarm decision; a failed commit leaves it pending. | facets §5.4 |
+| **E17** | **Blob address integrity.** A blob read returns bytes whose BLAKE3 hash is the requested id, or an error. | entity-storage §9 |
+| **E18** | **Blob durability and entity-scoped reclamation.** A put is acknowledged only once on a write quorum including the leader, with no consensus; equal content stores once; reclamation is entity-scoped, idempotent, and never removes a referenced blob. | entity-storage §9 |
+| **E19** | **Facet atomicity and interpretation safety.** A command's records across facets commit as one batch or not at all; replay aborts on an unknown tag; the composite snapshot restores every facet to one sequence number. | entity-facets §4 |
+| **E20** | **Physical facets expose only durable state.** Uncommitted local mutations are invisible to entity-level observers and discarded on any outcome but a commit; rehydration reproduces the form exactly. | entity-facets §4, §5.3 |
+| **E21** | **An alarm fires at most once per arm.** One armed deadline commits at most one alarm decision; a failed commit leaves it pending. | entity-facets §5.4 |
 
 ---
 
 ## 11. Security considerations
 
-Transport security, peer authentication, and per-envelope authorization are the cluster's (cluster §10).
+Transport security, peer authentication, and per-envelope authorization are the cluster's (actor-cluster §10).
 
 - **Deserialization:** only the command allowlist builds entity commands from network bytes (§5.2).
-- **Authorization:** an actor authorizer (cluster §3.6) gates by peer and manifest, never by entity name: an admitted peer can activate any name and read its events (§5.2).
+- **Authorization:** an actor authorizer (actor-cluster §3.6) gates by peer and manifest, never by entity id: an admitted peer can activate any entity and read its events (§5.2).

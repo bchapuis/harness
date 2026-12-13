@@ -1,9 +1,9 @@
-//! The facets an entity can declare (facets §5): the five markers that go in
+//! The facets an entity can declare (entity-facets §5): the five markers that go in
 //! [`Entity::Facets`](crate::Entity::Facets), the [`FacetSet`] they form, and
 //! what their accessors on [`EntityCtx`](crate::EntityCtx) hand out, each
 //! facet's handle, errors, and bounds.
 //!
-//! How the host drives a facet is not here: that seam (facets §3.1) is private
+//! How the host drives a facet is not here: that seam (entity-facets §3.1) is private
 //! to the crate, and the built-in facets are its only implementations.
 
 pub use crate::alarm::Alarm;

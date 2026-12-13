@@ -54,7 +54,7 @@ fn the_index_still_finds_the_tree() {
     let index = Index::build();
     let names = index.names();
     assert!(names.len() > 2_000, "only {} names indexed", names.len());
-    for name in ["EntityHandler", "EntityRef", "Verify", "CatalogueEntry"] {
+    for name in ["EntityHandler", "EntityRef", "Verify", "CatalogEntry"] {
         assert!(names.contains(name), "{name} should be indexed");
     }
 }

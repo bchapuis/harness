@@ -1,13 +1,13 @@
 //! Turns a typed value into bytes and back, in the one format a system's
-//! deployment chose (spec §3.4).
+//! deployment chose (actor §3.4).
 //!
 //! Which types are built from network bytes is decided by the dispatch
-//! registry in `actor`, not here (spec §6).
+//! registry in `actor`, not here (actor §6).
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// What a message or reply type meets to cross the wire (spec §3.4). Every
+/// What a message or reply type meets to cross the wire (actor §3.4). Every
 /// type that qualifies has it; nothing implements it by hand.
 pub trait SerializationRequirement: Serialize + DeserializeOwned + Send + 'static {}
 

@@ -36,27 +36,27 @@ pub mod vsock;
 #[cfg(feature = "workspace")]
 pub mod workspace_sync;
 
-/// Where a guest sees its workspace: the home directory of every process its
-/// guest starts (machine-host §2).
+/// Where a guest sees its workspace: the home directory of every process
+/// `machine-guest` starts (machine-host §2).
 pub const WORKSPACE: &str = "/workspace";
 
 /// What the two traits' methods return, so both stay object-safe.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The isolation grade a mechanism gives (machine-host §2).
+/// A mechanism's grade, the confinement it gives (machine-host §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MachineIsolation {
-    /// Hardware virtualization.
-    MicroVm,
-    /// A shared kernel: a development mechanism.
-    Container,
+pub enum Grade {
+    /// Hardware isolation: the microVM mechanism.
+    Hardware,
+    /// Shared-kernel confinement: the container mechanism, for development.
+    SharedKernel,
 }
 
-impl std::fmt::Display for MachineIsolation {
+impl std::fmt::Display for Grade {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            MachineIsolation::MicroVm => "microvm",
-            MachineIsolation::Container => "container",
+            Grade::Hardware => "hardware",
+            Grade::SharedKernel => "shared-kernel",
         })
     }
 }
@@ -142,13 +142,13 @@ pub struct MachineSpec {
     /// The host directory the guest sees at [`WORKSPACE`].
     pub workspace: PathBuf,
     pub vcpus: u8,
-    pub mem_mib: u32,
+    pub memory_mib: u32,
     pub tap: Option<Tap>,
 }
 
 /// A node's mechanism (machine-host §3.1).
 pub trait MachineHost: Send + Sync + 'static {
-    fn isolation(&self) -> MachineIsolation;
+    fn grade(&self) -> Grade;
 
     /// Whether a machine here can take a [`Tap`].
     fn accepts_tap(&self) -> bool {

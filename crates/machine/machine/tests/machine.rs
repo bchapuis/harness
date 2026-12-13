@@ -27,21 +27,21 @@ use machine::Attach;
 use machine::BootSpec;
 use machine::Detach;
 use machine::EgressPolicy;
-use machine::GatewayPolicy;
+use machine::ListWorkspace;
 use machine::Machine;
 use machine::MachineError;
-use machine::MachineRuntime;
-use machine::MachineRuntimeProvider;
+use machine::MachineProvider;
+use machine::ProviderError;
 use machine::Provision;
+use machine::ReadGatewayPolicy;
+use machine::ReadStatus;
+use machine::ReadWorkspaceFile;
+use machine::RemoveWorkspacePath;
 use machine::RevokeKey;
-use machine::RuntimeError;
+use machine::RunningMachine;
 use machine::SetEgress;
-use machine::Status;
-use machine::WorkspaceList;
-use machine::WorkspaceRead;
-use machine::WorkspaceRemove;
-use machine::WorkspaceWrite;
-use machine::fake::FakeRuntimeProvider;
+use machine::WriteWorkspaceFile;
+use machine::fake::FakeProvider;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -84,32 +84,32 @@ enum Pull {
 struct Scripted(Pull);
 
 /// One machine of a [`Scripted`] provider, and the directory it booted over.
-struct ScriptedRuntime(Pull, PathBuf);
+struct ScriptedMachine(Pull, PathBuf);
 
-impl MachineRuntimeProvider for Scripted {
-    fn check_image(&self, _base_image: &str) -> Result<(), RuntimeError> {
+impl MachineProvider for Scripted {
+    fn check_image(&self, _base_image: &str) -> Result<(), ProviderError> {
         Ok(())
     }
 
     fn start(
         &self,
         spec: BootSpec,
-    ) -> BoxFuture<'static, Result<Arc<dyn MachineRuntime>, RuntimeError>> {
-        let runtime = Arc::new(ScriptedRuntime(self.0, spec.workspace)) as Arc<dyn MachineRuntime>;
-        Box::pin(async move { Ok(runtime) })
+    ) -> BoxFuture<'static, Result<Arc<dyn RunningMachine>, ProviderError>> {
+        let running = Arc::new(ScriptedMachine(self.0, spec.workspace)) as Arc<dyn RunningMachine>;
+        Box::pin(async move { Ok(running) })
     }
 }
 
-impl MachineRuntime for ScriptedRuntime {
+impl RunningMachine for ScriptedMachine {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 
-    fn pull_workspace(&self) -> BoxFuture<'_, Result<(), RuntimeError>> {
+    fn pull_workspace(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
         Box::pin(async move {
             let workspace = &self.1;
             match self.0 {
-                Pull::Fails => Err(RuntimeError("the guest is gone".into())),
+                Pull::Fails => Err(ProviderError("the guest is gone".into())),
                 Pull::Oversized => {
                     std::fs::write(workspace.join("note.txt"), b"kept")?;
                     // Sparse: the bound counts lengths before it reads a byte.
@@ -136,15 +136,12 @@ impl Rig {
     /// Machines whose fake guests write every 10 ms.
     fn new(seed: u64) -> Rig {
         Rig::booting(seed, |system| {
-            Arc::new(FakeRuntimeProvider::new(system, Duration::from_millis(10)))
+            Arc::new(FakeProvider::new(system, Duration::from_millis(10)))
         })
     }
 
     /// Machines booted by the provider `provider` makes.
-    fn booting(
-        seed: u64,
-        provider: impl FnOnce(SimSystem) -> Arc<dyn MachineRuntimeProvider>,
-    ) -> Rig {
+    fn booting(seed: u64, provider: impl FnOnce(SimSystem) -> Arc<dyn MachineProvider>) -> Rig {
         let scratch = tempfile::tempdir().expect("tempdir");
         let sim = Simulation::new(seed);
         let recorder = Recorder::new();
@@ -181,7 +178,7 @@ impl Rig {
             owner: "alice".into(),
             base_image: "base.img".into(),
             vcpus: 1,
-            mem_mib: 128,
+            memory_mib: 128,
             checkpoint: Duration::from_millis(100),
             lease: Duration::from_millis(100),
             authorized_keys: [("fp1".to_string(), "ssh-ed25519 AAAA...".to_string())].into(),
@@ -205,8 +202,8 @@ impl Rig {
     /// hibernate too, and do not count.
     fn hibernated(&self) -> bool {
         let deactivated = |e: &actor::Event| match e.as_app() {
-            Some(EntityEvent::Deactivated { name, .. }) => {
-                name.entity_type() == machine::MACHINE_TYPE
+            Some(EntityEvent::Deactivated { entity, .. }) => {
+                entity.entity_type() == machine::MACHINE_TYPE
             }
             _ => false,
         };
@@ -214,12 +211,12 @@ impl Rig {
     }
 }
 
-fn read(path: &str) -> WorkspaceRead {
-    WorkspaceRead { path: path.into() }
+fn read(path: &str) -> ReadWorkspaceFile {
+    ReadWorkspaceFile { path: path.into() }
 }
 
-fn write(path: &str, bytes: &[u8]) -> WorkspaceWrite {
-    WorkspaceWrite {
+fn write(path: &str, bytes: &[u8]) -> WriteWorkspaceFile {
+    WriteWorkspaceFile {
         path: path.into(),
         bytes: bytes.to_vec(),
     }
@@ -237,7 +234,7 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
             .await
             .expect("ask")
             .expect("provision");
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert_eq!(status.base_image, "base.img");
         assert!(!status.running, "provisioning boots no machine");
         let empty = status
@@ -245,13 +242,13 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
             .expect("an empty workspace's digest");
 
         let id = entity.ask(attach).await.expect("ask").expect("attach");
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert!(status.running, "an attach boots the machine");
         assert_eq!(status.attachments, vec![(id, "alice".into())]);
 
         // Three checkpoint intervals of guest writes.
         system.sleep(Duration::from_millis(350)).await;
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert!(
             status.workspace_captures >= 1,
             "the alarm captures mid-session"
@@ -259,7 +256,7 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
 
         entity.ask(Detach { attachment: id }).await.expect("detach");
         system.sleep(Duration::from_millis(50)).await;
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert!(!status.running, "the final capture stops the machine");
         assert!(status.attachments.is_empty());
         assert_eq!(status.workspace_bytes, 32, "the guest's one file");
@@ -274,7 +271,7 @@ fn attach_capture_detach_hibernate_reattach_round_trips() {
 
     let entity = rig.machines.entity("dev-box");
     rig.sim.block_on(async move {
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert_eq!(
             status.workspace_digest,
             Some(settled),
@@ -317,7 +314,7 @@ fn workspace_files_survive_boot_capture_and_hibernation() {
 
         // The fake guest writes `guest.log`; a checkpoint pulls it.
         system.sleep(Duration::from_millis(350)).await;
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert!(
             status.workspace_captures >= 1,
             "the alarm captures the workspace"
@@ -333,7 +330,7 @@ fn workspace_files_survive_boot_capture_and_hibernation() {
 
     let entity = rig.machines.entity("workspace-box");
     rig.sim.block_on(async move {
-        let root = WorkspaceList {
+        let root = ListWorkspace {
             path: String::new(),
         };
         let listed = entity.ask(root).await.expect("ask").expect("list");
@@ -344,7 +341,7 @@ fn workspace_files_survive_boot_capture_and_hibernation() {
         let head = entity.ask(read(".git/HEAD")).await.expect("ask");
         assert_eq!(head.expect("read"), b"ref: refs/heads/main");
 
-        let log = WorkspaceRemove {
+        let log = RemoveWorkspacePath {
             path: "guest.log".into(),
         };
         entity.ask(log).await.expect("ask").expect("remove");
@@ -370,7 +367,7 @@ fn a_failed_final_pull_is_journaled_and_the_machine_stops_and_hibernates() {
         let id = entity.ask(attach).await.expect("ask").expect("attach");
         entity.ask(Detach { attachment: id }).await.expect("detach");
         system.sleep(Duration::from_millis(50)).await;
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert!(!status.running, "the final capture stops the machine");
         assert_eq!(
             (status.workspace_captures, status.workspace_capture_skips),
@@ -402,7 +399,7 @@ fn a_home_over_the_bound_stays_on_its_node_until_it_fits() {
         let id = entity.ask(attach).await.expect("ask").expect("attach");
         entity.ask(Detach { attachment: id }).await.expect("detach");
         system.sleep(Duration::from_millis(50)).await;
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert!(!status.running, "the final capture stops the machine");
         assert_eq!(
             (status.workspace_captures, status.workspace_capture_skips),
@@ -419,7 +416,7 @@ fn a_home_over_the_bound_stays_on_its_node_until_it_fits() {
     rig.sim.block_on(async move {
         let note = entity.ask(read("note.txt")).await.expect("ask");
         assert_eq!(note.expect("the pulled home is still here"), b"kept");
-        let big = WorkspaceRemove {
+        let big = RemoveWorkspacePath {
             path: "big.bin".into(),
         };
         entity.ask(big).await.expect("ask").expect("remove");
@@ -448,7 +445,7 @@ fn each_machine_draws_its_own_host_key_and_keeps_it_across_hibernation() {
                 .expect("ask")
                 .expect("provision");
             let policy = entity
-                .ask(GatewayPolicy)
+                .ask(ReadGatewayPolicy)
                 .await
                 .expect("ask")
                 .expect("policy");
@@ -463,7 +460,11 @@ fn each_machine_draws_its_own_host_key_and_keeps_it_across_hibernation() {
 
     let a = rig.machines.entity("box-a");
     rig.sim.block_on(async move {
-        let policy = a.ask(GatewayPolicy).await.expect("ask").expect("policy");
+        let policy = a
+            .ask(ReadGatewayPolicy)
+            .await
+            .expect("ask")
+            .expect("policy");
         assert_eq!(policy.host_key, key_a, "the host key survives hibernation");
     });
 }
@@ -489,7 +490,7 @@ fn gateway_death_folds_detached_and_releases_the_pin() {
 
         gateway.tell(Die).await.expect("die");
         system.sleep(Duration::from_millis(50)).await;
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert!(
             status.attachments.is_empty(),
             "the gateway's attachment is detached"
@@ -528,12 +529,12 @@ fn policy_commands_before_provision_answer_not_provisioned() {
             .expect("ask")
             .expect("provision");
         let policy = entity
-            .ask(GatewayPolicy)
+            .ask(ReadGatewayPolicy)
             .await
             .expect("ask")
             .expect("policy");
         assert_eq!(policy.authorized_keys.keys().collect::<Vec<_>>(), ["fp1"]);
-        let status = entity.ask(Status).await.expect("status");
+        let status = entity.ask(ReadStatus).await.expect("status");
         assert_eq!(status.egress, EgressPolicy::Open);
         entity.ask(key).await.expect("ask").expect("add key");
     });

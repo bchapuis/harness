@@ -1,4 +1,4 @@
-//! What a node gives every entity type it hosts (spec storage §3.2, facets §5.4):
+//! What a node gives every entity type it hosts (entity-storage §3.2, entity-facets §5.4):
 //! the durable store, the facets' directory, the blocking-I/O pool, the metrics
 //! sink, and the alarm index. The first four are set once on the node, not per
 //! type, because a type that omitted one would fail silently: records kept in
@@ -20,7 +20,7 @@ use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity_ref::Entities;
 use crate::metrics::EntityMetrics;
-use crate::shardmap::ShardMapSource;
+use crate::shard_map::ShardMapSource;
 use crate::store::EntityStore;
 use crate::store::EntityStoreFactory;
 use crate::system::EntitySystem;
@@ -59,7 +59,7 @@ impl Default for NodeCapabilities {
 impl NodeCapabilities {
     /// `entity_type`'s store on `node`. Per type as well as node: the store's
     /// fence holds this type's terms, which another type's would fence out
-    /// (storage §4).
+    /// (entity-storage §4).
     pub(crate) fn open_store(
         &self,
         entity_type: &str,
@@ -150,7 +150,7 @@ impl<S: EntitySystem> EntityNode<S> {
         self
     }
 
-    /// Where operator measurements go (spec §3.4).
+    /// Where operator measurements go (entity §3.4).
     #[must_use]
     pub fn metrics(mut self, metrics: Arc<dyn EntityMetrics>) -> EntityNode<S> {
         self.capabilities.metrics = metrics;
@@ -168,7 +168,7 @@ impl<S: EntitySystem> EntityNode<S> {
     /// Host `G` under `G::ENTITY_TYPE`, building each activation with `G::default`.
     ///
     /// A `G` that declares the alarm facet is wired to the node's alarm index
-    /// (spec facets §5.4), which the node hosts on the first such call, as an
+    /// (entity-facets §5.4), which the node hosts on the first such call, as an
     /// entity type of its own under that call's `config`. Every node of a
     /// cluster MUST therefore host its first such type under the same `config`.
     pub fn entities<G>(&self, config: EntityConfig) -> Entities<G>
@@ -179,7 +179,7 @@ impl<S: EntitySystem> EntityNode<S> {
     }
 
     /// Host `G` under `entity_type`, which must be stable cluster-wide and across
-    /// runs (spec §5.3), building each activation with `factory`.
+    /// runs (entity §5.3), building each activation with `factory`.
     pub fn entities_named<G>(
         &self,
         entity_type: &'static str,
@@ -220,7 +220,7 @@ impl<S: EntitySystem> EntityNode<S> {
         entities
     }
 
-    /// The node's alarm index (spec facets §5.4), hosted on first use under
+    /// The node's alarm index (entity-facets §5.4), hosted on first use under
     /// `config`, so it is replicated as the type that first needed it is.
     ///
     /// Another `EntityNode` of this system may host it already, since
@@ -242,7 +242,7 @@ impl<S: EntitySystem> EntityNode<S> {
     }
 
     /// Hand every shard this node leads to another replica before it departs (spec
-    /// storage §5.2), returning how many it still led when it gave up. Best-effort:
+    /// entity-storage §5.2), returning how many it still led when it gave up. Best-effort:
     /// skipping it is safe, but each led shard then waits out an election timeout.
     pub async fn transfer_all_leadership(&self) -> usize {
         // Copied out so no handoff runs under the lock.

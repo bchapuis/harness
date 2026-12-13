@@ -1,5 +1,5 @@
-//! The wire: the frames nodes exchange (cluster §8) and the transport that
-//! carries them (cluster §3.1).
+//! The wire: the frames nodes exchange (actor-cluster §8) and the transport that
+//! carries them (actor-cluster §3.1).
 
 use std::future::Future;
 
@@ -15,7 +15,7 @@ use crate::membership::MemberDigest;
 use crate::raft::GroupId;
 use crate::raft::RaftMessage;
 
-/// The wire version this build speaks (cluster §4). Frames are encoded by
+/// The wire version this build speaks (actor-cluster §4). Frames are encoded by
 /// position, so any change to [`Frame`] is a new version.
 pub const WIRE: compatibility::Format = compatibility::Format::new("actor.wire", 1);
 
@@ -25,7 +25,7 @@ pub enum TransportError {
     Unreachable,
 }
 
-/// Carries frames between nodes (cluster §3.1). Inbound frames reach the system
+/// Carries frames between nodes (actor-cluster §3.1). Inbound frames reach the system
 /// through the channel given to `ClusterSystem::start`.
 pub trait Transport: Clone + Send + Sync + 'static {
     /// Send one frame to `peer`, at most once.
@@ -43,7 +43,7 @@ pub trait Transport: Clone + Send + Sync + 'static {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct CallId(pub u64);
 
-/// One frame of the wire vocabulary (cluster §8).
+/// One frame of the wire vocabulary (actor-cluster §8).
 ///
 /// Bulk bytes are tagged `serde_bytes`: serde's default sequence path decodes a
 /// mebibyte one `u8` at a time (`benches/frame.rs`).
@@ -63,7 +63,7 @@ pub enum Frame {
         #[serde(with = "reply_bytes")]
         outcome: ReplyResult,
     },
-    /// A SWIM probe (cluster §6), carrying the sender's incarnation and view.
+    /// A SWIM probe (actor-cluster §6), carrying the sender's incarnation and view.
     Ping {
         seq: u64,
         incarnation: u64,

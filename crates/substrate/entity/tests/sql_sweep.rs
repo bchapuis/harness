@@ -1,5 +1,5 @@
 //! The SQL facet under the cluster fault sweep and the single-node sweep (spec
-//! facets §5.3, entity §1.2): failover rematerializes the database from the
+//! entity-facets §5.3, entity §1.2): failover rematerializes the database from the
 //! composite-snapshot manifest plus the committed WAL-frame records, and
 //! checkpoints run while frames drop and duplicate.
 #![cfg(feature = "sql")]
@@ -101,7 +101,7 @@ fn total(ctx: &EntityCtx<SqlAccount>) -> i64 {
 }
 
 /// Insert a row and reply with the running total: a WAL-frame record through
-/// the quorum path (facets §5.3, E19).
+/// the quorum path (entity-facets §5.3, E19).
 #[derive(Clone, Serialize, Deserialize)]
 struct Deposit {
     cents: u64,
@@ -216,7 +216,7 @@ impl ClusterWorkload for SqlAccountSweep {
     }
 
     /// The entity layer hosts its shard map on the leader-based control plane
-    /// (storage §6).
+    /// (entity-storage §6).
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
     }

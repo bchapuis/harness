@@ -1,4 +1,4 @@
-//! Node and actor identity (spec §3.2).
+//! Node and actor identity (actor §3.2).
 
 use std::sync::Arc;
 
@@ -82,10 +82,10 @@ impl std::fmt::Display for Path {
     }
 }
 
-/// An actor's cluster-wide identity (spec §3.2).
+/// An actor's cluster-wide identity (actor §3.2).
 ///
 /// The `node` classifies the actor as local or remote with no round trip
-/// (spec §3.2). The `path` comes from a counter its node never reuses. The
+/// (actor §3.2). The `path` comes from a counter its node never reuses. The
 /// `incarnation` is that of the process that issued the id, so an id from
 /// before a restart never reaches the actor now at the same path.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]

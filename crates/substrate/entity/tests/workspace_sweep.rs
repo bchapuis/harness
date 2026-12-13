@@ -1,6 +1,6 @@
-//! The workspace facet under the cluster fault sweep (spec facets §5.1, entity
+//! The workspace facet under the cluster fault sweep (entity-facets §5.1, entity
 //! §1.2): delta records on the record quorum and checkpoint chunks on the blob
-//! quorum (storage §9), under the full fault matrix. A read of a client's own path returns a value it may see, or an
+//! quorum (entity-storage §9), under the full fault matrix. A read of a client's own path returns a value it may see, or an
 //! error: capture byte-determinism (F1) plus lossless failover (E14).
 
 mod support;
@@ -84,7 +84,7 @@ impl<S: EntitySystem> Entity for Studio<S> {
         &mut self,
         ctx: &HookCtx<Self>,
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
-        // Root-driven blob repair off the activation path (storage §9), as the
+        // Root-driven blob repair off the activation path (entity-storage §9), as the
         // agent runtime does.
         let blobs = ctx.blobs();
         let system = ctx.system().clone();
@@ -167,7 +167,7 @@ fn content(n: u64) -> Vec<u8> {
 }
 
 /// What one client may read back at one path: its last committed value, or any
-/// ambiguous write since, which a later quorum recovery may adopt (storage §5.1,
+/// ambiguous write since, which a later quorum recovery may adopt (entity-storage §5.1,
 /// §10). Reads never narrow the set: they are read-your-leader (§7), so a
 /// deposed leader may serve an older admissible value.
 #[derive(Default)]
@@ -358,7 +358,7 @@ impl ClusterWorkload for WorkspaceSweep {
                             let state = paths.entry((key, path)).or_default();
                             match outcome {
                                 Ok(Ok(_)) => state.committed(bytes),
-                                // Refused before any store (§6, storage §5).
+                                // Refused before any store (§6, entity-storage §5).
                                 Err(EntityError::NotLeader(_)) => {}
                                 Err(EntityError::Unavailable(_) | EntityError::Call(_)) => {
                                     state.may_have_landed(bytes)

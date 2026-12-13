@@ -1,4 +1,4 @@
-//! facets §3.2, E10: `ctx.sql()` does not compile on an entity without the `Sql` facet.
+//! entity-facets §3.2, E10: `ctx.sql()` does not compile on an entity without the `Sql` facet.
 
 use entity::Entity;
 use entity::EntityCtx;

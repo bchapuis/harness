@@ -152,7 +152,7 @@ impl Cluster {
     /// The node of the agent's latest activation: its shard's leader.
     fn leader(&self, id: &str) -> NodeId {
         let activated = |e: &actor::Event| match e.as_app::<EntityEvent>() {
-            Some(EntityEvent::Activated { node, name }) if name.key() == id => Some(*node),
+            Some(EntityEvent::Activated { node, entity }) if entity.key() == id => Some(*node),
             _ => None,
         };
         let events = self.recorder.events();
@@ -233,10 +233,10 @@ fn an_orphaned_call_resolves_by_its_policy_on_the_new_leader() {
     check(cluster.recorder.events());
 }
 
-/// A4, §8.2 item 2: the parent's `RunEnded` commits `Cancelled`, and its
+/// A4, §8.2 item 2: the parent's `RunEnded` commits `Canceled`, and its
 /// leader crashes before the cancel it owes the child is sent. The owed cancel
 /// derives from the journal, so the next contact, here a cancel sent again,
-/// drives it from the new leader; the child ends `Cancelled` and the parent
+/// drives it from the new leader; the child ends `Canceled` and the parent
 /// journals `CancelDelivered`.
 ///
 /// Every model call takes an hour, so only a cancel can end the child inside
@@ -259,7 +259,7 @@ fn an_owed_cancel_survives_a_leader_crash() {
 
     // Hold the window open. With the child's leader cut off, the parent's
     // majority commits the cancel and the send cannot land. `block_on` returns
-    // in the instant of the acknowledgement, so the crash that follows it
+    // in the instant of the acknowledgment, so the crash that follows it
     // destroys the send before the child's shard could elect a leader to take
     // it.
     let leader = cluster.leader("root-p");
@@ -289,8 +289,8 @@ fn an_owed_cancel_survives_a_leader_crash() {
     assert_eq!(count(&child_before, "ended"), 0, "the send was lost");
 
     cancel();
-    let cancelled = |records: &[RecordBody]| ended(records) == Some(&Err(RunError::Cancelled));
-    cluster.journal(survivor, child_kind, child, secs(120), cancelled);
+    let canceled = |records: &[RecordBody]| ended(records) == Some(&Err(RunError::Canceled));
+    cluster.journal(survivor, child_kind, child, secs(120), canceled);
     let delivered = |records: &[RecordBody]| count(records, "delivered") == 1;
     cluster.journal(survivor, "parent", "root-p", secs(60), delivered);
     check(cluster.recorder.events());

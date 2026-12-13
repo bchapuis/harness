@@ -1,4 +1,4 @@
-//! The invariant ranges the documents cite stay true to the catalogues they
+//! The invariant ranges the documents cite stay true to the catalogs they
 //! name. `spec::ranges` says why these two rules and not a stricter one.
 
 use spec::ranges::UNREGISTERED;
@@ -7,7 +7,7 @@ use spec::ranges::scan;
 
 /// A range whose label names nothing would otherwise be skipped in silence.
 #[test]
-fn every_range_names_a_catalogue_or_an_unregistered_label() {
+fn every_range_names_a_catalog_or_an_unregistered_label() {
     let extents = extents();
     let unknown: Vec<String> = scan()
         .iter()
@@ -19,15 +19,15 @@ fn every_range_names_a_catalogue_or_an_unregistered_label() {
         .collect();
     assert!(
         unknown.is_empty(),
-        "invariant ranges whose label names no catalogue and no `UNREGISTERED` entry:\n{}",
+        "invariant ranges whose label names no catalog and no `UNREGISTERED` entry:\n{}",
         unknown.join("\n"),
     );
 }
 
 /// A range may stop short of the end (`M1–M3` is a claim about three of six),
-/// but it names no invariant the catalogue lacks.
+/// but it names no invariant the catalog lacks.
 #[test]
-fn no_range_runs_past_its_catalogue() {
+fn no_range_runs_past_its_catalog() {
     let extents = extents();
     let mut wrong = Vec::new();
     for (path, range) in scan() {
@@ -44,16 +44,16 @@ fn no_range_runs_past_its_catalogue() {
     }
     assert!(
         wrong.is_empty(),
-        "invariant ranges reaching past the catalogue they name:\n{}",
+        "invariant ranges reaching past the catalog they name:\n{}",
         wrong.join("\n"),
     );
 }
 
 /// One spec's part is another's whole, so no single sentence is held to state
 /// the extent. Across the documents some range reaches the end, or the
-/// catalogue has grown past every description of it.
+/// catalog has grown past every description of it.
 #[test]
-fn every_catalogues_last_invariant_is_named_somewhere() {
+fn every_catalogs_last_invariant_is_named_somewhere() {
     let scanned = scan();
     let mut behind = Vec::new();
     for (label, (_, high)) in extents() {
@@ -61,14 +61,14 @@ fn every_catalogues_last_invariant_is_named_somewhere() {
         let reached = ranges.map(|(_, range)| range.high).max();
         if reached != Some(high) {
             behind.push(format!(
-                "  the {label} catalogue runs to {label}{high}, the documents reach {}",
+                "  the {label} catalog runs to {label}{high}, the documents reach {}",
                 reached.map_or("no range at all".to_string(), |r| format!("{label}{r}")),
             ));
         }
     }
     assert!(
         behind.is_empty(),
-        "catalogues the documents have fallen behind, or never named:\n{}",
+        "catalogs the documents have fallen behind, or never named:\n{}",
         behind.join("\n"),
     );
 }

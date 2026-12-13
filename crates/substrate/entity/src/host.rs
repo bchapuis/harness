@@ -1,4 +1,4 @@
-//! The host actor: an entity's activation (spec §6, §8).
+//! The host actor: an entity's activation (entity §6, §8).
 //!
 //! The input gate is the actor's serial executor: a handler runs to completion
 //! before the next message, and the fold happens after the commit with no
@@ -78,7 +78,7 @@ impl Message for CheckIdle {
 }
 
 /// The alarm timer's tick. A tick from a superseded arm carries a stale `epoch`
-/// and is ignored, which is how a timer is cancelled.
+/// and is ignored, which is how a timer is canceled.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct AlarmDue {
     epoch: u64,
@@ -101,7 +101,7 @@ impl Message for AlarmSynced {
     const MANIFEST: Manifest = Manifest::new("entity.AlarmSynced");
 }
 
-/// Where the deadline stands with the shard's alarm index (facets §5.4). Only
+/// Where the deadline stands with the shard's alarm index (entity-facets §5.4). Only
 /// `Acked` lets an alarmed entity hibernate: the index replies after its commit,
 /// so the ack proves the driver will find the deadline.
 #[derive(Clone, Copy)]
@@ -123,7 +123,7 @@ pub(crate) type CommittedCell = std::sync::Arc<std::sync::atomic::AtomicU64>;
 /// [`EntityCtx`].
 pub(crate) struct Activation<G: Entity> {
     pub(crate) entity_type: &'static str,
-    pub(crate) name: EntityId,
+    pub(crate) id: EntityId,
     pub(crate) activator: ActorRef<Activator<G>>,
     pub(crate) journal: Arc<dyn DynEntityJournal>,
     pub(crate) facets: Arc<FacetCell<G::Facets>>,
@@ -131,7 +131,7 @@ pub(crate) struct Activation<G: Entity> {
     pub(crate) watches: std::sync::Mutex<Vec<ActorId>>,
 }
 
-/// An entity's live activation (spec §8): state folded from the journal and
+/// An entity's live activation (entity §8): state folded from the journal and
 /// rebuilt from it on the next activation (**E3**).
 pub struct Host<G: Entity> {
     entity: G,
@@ -207,25 +207,25 @@ impl<G: Entity> Host<G> {
         FacetEnv::new(
             EntityBlobs::new(
                 Arc::clone(&self.activation.journal),
-                self.activation.name.clone(),
+                self.activation.id.clone(),
                 Arc::clone(self.activation.facets.pending_roots()),
             ),
             self.facets_dir.join(ctx.system().node().to_string()),
         )
     }
 
-    /// Rebuild from the latest snapshot plus the records after it (storage §8).
+    /// Rebuild from the latest snapshot plus the records after it (entity-storage §8).
     async fn rehydrate(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), BoxError> {
         let rehydrate_started = ctx.system().now();
         let codec = ctx.system().codec();
         // The barrier: on the quorum level this recovers the head from a quorum, so
-        // a new leader never rebuilds from a stale one (storage §5, **E14**).
-        let head = self.activation.journal.head(&self.activation.name).await?;
+        // a new leader never rebuilds from a stale one (entity-storage §5, **E14**).
+        let head = self.activation.journal.head(&self.activation.id).await?;
 
         let (mut seq, from_snapshot) = match self
             .activation
             .journal
-            .load_snapshot(&self.activation.name)
+            .load_snapshot(&self.activation.id)
             .await?
         {
             Some((s_seq, bytes)) if s_seq <= head => {
@@ -258,7 +258,7 @@ impl<G: Entity> Host<G> {
             let batch = self
                 .activation
                 .journal
-                .load(&self.activation.name, seq, REPLAY_BATCH)
+                .load(&self.activation.id, seq, REPLAY_BATCH)
                 .await?;
             // Compaction never passes the newest snapshot, so a base above the
             // cursor is a gap the fold would silently skip.
@@ -303,13 +303,13 @@ impl<G: Entity> Host<G> {
         let node = ctx.system().node();
         ctx.system().emit_entity_event(EntityEvent::Rehydrated {
             node,
-            name: self.activation.name.clone(),
+            entity: self.activation.id.clone(),
             from_snapshot,
             replayed,
         });
         ctx.system().emit_entity_event(EntityEvent::Activated {
             node,
-            name: self.activation.name.clone(),
+            entity: self.activation.id.clone(),
         });
         self.metrics.rehydrated(
             self.activation.entity_type,
@@ -400,7 +400,7 @@ impl<G: Entity> Host<G> {
         let appended = self
             .activation
             .journal
-            .append(&self.activation.name, self.head, encoded)
+            .append(&self.activation.id, self.head, encoded)
             .await;
         self.metrics.commit(
             self.activation.entity_type,
@@ -433,7 +433,7 @@ impl<G: Entity> Host<G> {
                     .store(new_head.value(), std::sync::atomic::Ordering::Release);
                 ctx.system().emit_entity_event(EntityEvent::Committed {
                     node: ctx.system().node(),
-                    name: self.activation.name.clone(),
+                    entity: self.activation.id.clone(),
                     shard: self.shard,
                     seq: new_head,
                 });
@@ -468,7 +468,7 @@ impl<G: Entity> Host<G> {
             .activation_delta(self.activation.entity_type, -1);
         ctx.system().emit_entity_event(EntityEvent::Deactivated {
             node: ctx.system().node(),
-            name: self.activation.name.clone(),
+            entity: self.activation.id.clone(),
         });
         ctx.stop();
     }
@@ -521,13 +521,13 @@ impl<G: Entity> Host<G> {
         if let AppendOutcome::Committed(at) = self
             .activation
             .journal
-            .save_snapshot(&self.activation.name, self.head, bytes)
+            .save_snapshot(&self.activation.id, self.head, bytes)
             .await
         {
             self.last_snapshot = at;
             ctx.system().emit_entity_event(EntityEvent::Snapshotted {
                 node: ctx.system().node(),
-                name: self.activation.name.clone(),
+                entity: self.activation.id.clone(),
                 at,
             });
         }
@@ -576,7 +576,7 @@ impl<G: Entity> Host<G> {
         }));
     }
 
-    /// Register the current deadline with the shard's alarm index (facets §5.4),
+    /// Register the current deadline with the shard's alarm index (entity-facets §5.4),
     /// off the command path, unless it is already acked or in flight. A failed
     /// attempt falls back to `Unsynced`, and the idle tick retries.
     fn sync_alarm_index(&mut self, ctx: &Ctx<Host<G>>) {
@@ -591,11 +591,11 @@ impl<G: Entity> Host<G> {
         self.sync_epoch = self.sync_epoch.wrapping_add(1);
         self.index_sync = IndexSync::Pending { due };
         let epoch = self.sync_epoch;
-        let (shard, name) = (self.shard, self.activation.name.clone());
+        let (shard, id) = (self.shard, self.activation.id.clone());
         let head = self.head.value();
         let me: ActorRef<Host<G>> = ctx.this();
         ctx.system().launch(Box::pin(async move {
-            let ok = index.sync(shard, name, due, head).await;
+            let ok = index.sync(shard, id, due, head).await;
             let _ = me.tell(AlarmSynced { epoch, ok }).await;
         }));
     }
@@ -714,7 +714,7 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
     async fn handle(&mut self, _msg: CheckIdle, ctx: &Ctx<Host<G>>) {
         let now = ctx.system().now();
         // A pending alarm keeps the entity resident, where its timer fires,
-        // until the index has acked the current deadline (facets §5.4).
+        // until the index has acked the current deadline (entity-facets §5.4).
         let alarm_covered = match self.activation.facets.alarm_due() {
             None => true,
             due => matches!(self.index_sync, IndexSync::Acked { due: acked } if acked == due),

@@ -1,5 +1,5 @@
 //! The `ActorSystem` trait, and `LocalSystem`, its single-node implementation
-//! (spec §3.3).
+//! (actor §3.3).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -30,12 +30,12 @@ use crate::receptionist::Receptionist;
 use crate::receptionist::ReceptionistState;
 use crate::receptionist::Registration;
 
-/// The runtime an actor runs on (spec §3.3). A clone is another handle to the
+/// The runtime an actor runs on (actor §3.3). A clone is another handle to the
 /// same system.
 ///
 /// The trait has two callers. A layer above spawns and resolves actors
 /// through it, and takes its identity, time, randomness, tasks, and events
-/// from it, never from the host (spec §10.1). [`ActorRef`],
+/// from it, never from the host (actor §10.1). [`ActorRef`],
 /// [`Ctx`](crate::Ctx), and [`Receptionist`] call the rest, to route sends,
 /// watches, and registrations.
 ///
@@ -84,7 +84,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     }
 
     /// Spawns an actor made by `factory` under `parent`, following the
-    /// lifecycle of spec §4. `spawn`, `spawn_with`, and their
+    /// lifecycle of actor §4. `spawn`, `spawn_with`, and their
     /// [`Ctx`](crate::Ctx) twins all come here.
     fn spawn_factory<A: Actor<System = Self>>(
         &self,
@@ -104,7 +104,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
         true
     }
 
-    /// The one codec of this system (spec §3.4).
+    /// The one codec of this system (actor §3.4).
     fn codec(&self) -> Codec;
 
     /// Sends an encoded ask to an actor on another node and awaits the
@@ -126,7 +126,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
         payload: Vec<u8>,
     ) -> impl Future<Output = Result<(), CallError>> + Send;
 
-    /// Registers `watcher`'s watch of `target` (spec §9). `deliver` runs at
+    /// Registers `watcher`'s watch of `target` (actor §9). `deliver` runs at
     /// once for a target already gone, and never blocks the caller.
     fn watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery);
 
@@ -151,7 +151,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     /// The registrations behind [`receptionist`](Self::receptionist).
     fn receptionist_state(&self) -> Arc<ReceptionistState>;
 
-    /// Carries a registration to every other node (spec §3.7). A system with
+    /// Carries a registration to every other node (actor §3.7). A system with
     /// one node has none to carry it to.
     fn replicate_registration(&self, _registration: &Registration) {}
 }

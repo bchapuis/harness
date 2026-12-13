@@ -6,7 +6,7 @@ The key words **MUST** and **MUST NOT** carry the meanings defined in RFC 2119.
 
 **Layer:** Machine host ([architecture](architecture.md) §1.2).
 
-The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest inside each over the guest wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (facets §5.1). Its consumers are the persistent machine's runtime binding and gateway, and the agent sandbox's `Native` tier.
+The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest inside each over the guest wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (entity-facets §5.1). Its consumers are the persistent machine's runtime binding and gateway, and the agent sandbox's `Native` tier.
 
 ### 1.1 Non-goals
 
@@ -42,7 +42,7 @@ A plug point between a machine's consumer (a provider, or the agent sandbox's `N
 
 ```rust
 pub trait MachineHost: Send + Sync + 'static {
-    fn isolation(&self) -> MachineIsolation;
+    fn grade(&self) -> Grade;
     fn accepts_tap(&self) -> bool;
     async fn start(&self, spec: MachineSpec) -> Result<Arc<dyn LiveMachine>, HostError>;
     async fn connect_by_key(&self, key: &MachineKey, port: u32) -> Result<Box<dyn Duplex>, HostError>;
@@ -61,7 +61,7 @@ pub trait LiveMachine: Send + Sync + 'static {
 
 The mechanism's side:
 
-- `isolation` yields the mechanism's grade: `MicroVm`, hardware-virtualized, or `Container`, shared-kernel.
+- `grade` yields the mechanism's grade: `Hardware`, hardware-virtualized, or `SharedKernel`, shared-kernel.
 - `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its guest serves.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one `machine-guest` serves them all.
 - `connect_by_key` MUST answer `HostError::Gone` for a machine this node does not hold.
@@ -72,13 +72,13 @@ The mechanism's side:
 
 ### 3.2 The guest wire
 
-A boundary and interop surface between the host (a provider's runtime, a gateway's channel backend, or the agent sandbox's `Native` tier) and the guest. Every host, and every guest a machine image ships, MUST speak it as defined here.
+A boundary and interop surface between the host (a provider's running machine, a gateway's channel backend, or the agent sandbox's `Native` tier) and the guest. Every host, and every guest a machine image ships, MUST speak it as defined here.
 
 | Constant | Value |
 |---|---|
 | `GUEST_PORT` | 62 |
-| `MAX_FRAME` | 1 MiB (1,048,576 bytes) |
-| `MAX_TAR` | 64 MiB (67,108,864 bytes), summed over a workspace stream's frames; equal to the workspace facet's tree bound (facets §5.1) |
+| `MAX_FRAME_BYTES` | 1 MiB (1,048,576 bytes) |
+| `MAX_TAR_BYTES` | 64 MiB (67,108,864 bytes), summed over a workspace stream's frames; equal to the workspace facet's tree bound (entity-facets §5.1) |
 
 The host opens one channel per exchange to the guest listener `GUEST_PORT` (§3.1). It dials by writing the line "CONNECT 62" and reading a line that starts "OK ", each ended by a newline; both ends then exchange frames. Under the microVM mechanism the guest listens on that vsock port and the hypervisor answers the dial; under the container mechanism the guest listens on a Unix socket and answers the dial itself. A frame is a 32-bit little-endian payload length, then the payload. A channel's first frame is its header, which names its kind; every later payload is a one-byte tag, then a body.
 
@@ -115,7 +115,7 @@ The machine image's side:
 
 The host's side, treating the guest as untrusted (§6):
 
-- It MUST refuse a frame whose payload, tag included, is over `MAX_FRAME`, or a workspace stream over `MAX_TAR`, before allocating for it.
+- It MUST refuse a frame whose payload, tag included, is over `MAX_FRAME_BYTES`, or a workspace stream over `MAX_TAR_BYTES`, before allocating for it.
 - It MUST bound in time every exchange a boot, a push, or a pull waits on.
 - It MUST treat what the guest sends as data that widens nothing the host bridges or grants.
 - It MUST NOT pass authorized-key material into the guest: holding the channel is the authority, and the guest authenticates nothing.

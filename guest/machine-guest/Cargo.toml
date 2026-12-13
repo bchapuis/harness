@@ -2,7 +2,7 @@
 # static musl Linux and guest/machine-rootfs/build.sh builds it.
 [package]
 name = "machine-guest"
-description = "The process inside every machine guest that serves the host's channels over the `machine-proto` wire (machine-host §3.2)"
+description = "The process inside every machine that serves the host's channels over the `machine-proto` wire (machine-host §3.2)"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"

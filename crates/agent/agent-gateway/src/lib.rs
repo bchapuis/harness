@@ -173,24 +173,24 @@ async fn log_request(req: Request, next: Next) -> Response {
 
 /// A failure as a client sees it: the envelope of agent-gateway §7.1 and the codes
 /// of agent-gateway §7.3. A run that ran and failed is never one (agent-gateway §3.1).
-struct Error {
+struct GatewayError {
     status: StatusCode,
     code: &'static str,
     message: String,
 }
 
-impl Error {
-    fn new(status: StatusCode, code: &'static str, message: impl ToString) -> Error {
+impl GatewayError {
+    fn new(status: StatusCode, code: &'static str, message: impl ToString) -> GatewayError {
         let message = message.to_string();
-        Error {
+        GatewayError {
             status,
             code,
             message,
         }
     }
 
-    fn bad_request(message: impl ToString) -> Error {
-        Error::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    fn bad_request(message: impl ToString) -> GatewayError {
+        GatewayError::new(StatusCode::BAD_REQUEST, "bad_request", message)
     }
 
     fn failure(&self) -> wire::Failure {
@@ -201,8 +201,8 @@ impl Error {
     }
 }
 
-impl From<EntityError> for Error {
-    fn from(e: EntityError) -> Error {
+impl From<EntityError> for GatewayError {
+    fn from(e: EntityError) -> GatewayError {
         let (status, code) = match &e {
             EntityError::Call(CallError::Timeout) => (StatusCode::GATEWAY_TIMEOUT, "timeout"),
             EntityError::Call(CallError::Unreachable | CallError::MailboxFull)
@@ -210,12 +210,12 @@ impl From<EntityError> for Error {
             | EntityError::NotLeader(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             EntityError::Call(_) => (StatusCode::BAD_GATEWAY, "upstream"),
         };
-        Error::new(status, code, e)
+        GatewayError::new(status, code, e)
     }
 }
 
-impl From<PromptError> for Error {
-    fn from(e: PromptError) -> Error {
+impl From<PromptError> for GatewayError {
+    fn from(e: PromptError) -> GatewayError {
         let reject = match e {
             PromptError::Entity(e) => return e.into(),
             PromptError::Rejected(reject) => reject,
@@ -224,11 +224,11 @@ impl From<PromptError> for Error {
             SubmitError::ContentConflict { .. } => "turn_conflict",
             SubmitError::KindMismatch { .. } => "kind_mismatch",
         };
-        Error::new(StatusCode::CONFLICT, code, reject)
+        GatewayError::new(StatusCode::CONFLICT, code, reject)
     }
 }
 
-impl IntoResponse for Error {
+impl IntoResponse for GatewayError {
     fn into_response(self) -> Response {
         let body = Json(wire::Envelope {
             error: self.failure(),
@@ -245,9 +245,9 @@ impl IntoResponse for Error {
 fn authenticate<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
-) -> Result<PrincipalId, Error> {
+) -> Result<PrincipalId, GatewayError> {
     let unauthorized =
-        |message: &str| Error::new(StatusCode::UNAUTHORIZED, "unauthorized", message);
+        |message: &str| GatewayError::new(StatusCode::UNAUTHORIZED, "unauthorized", message);
     let token = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -267,15 +267,15 @@ fn open<S: EntitySystem>(
     headers: &HeaderMap,
     kind: KindId,
     id: &str,
-) -> Result<AgentRef<S>, Error> {
+) -> Result<AgentRef<S>, GatewayError> {
     let principal = authenticate(gw, headers)?;
-    let key = principal
-        .scope(id)
-        .ok_or_else(|| Error::bad_request("agent id must be non-empty and must not contain '/'"))?;
+    let key = principal.scope(id).ok_or_else(|| {
+        GatewayError::bad_request("agent id must be non-empty and must not contain '/'")
+    })?;
     let agent = gw
         .agent_system
         .agent(kind, AgentId::new(key))
-        .map_err(|e| Error::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
+        .map_err(|e| GatewayError::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
     Ok(agent)
 }
 
@@ -325,9 +325,9 @@ async fn prompt<S: EntitySystem>(
     Query(q): Query<PromptQuery>,
     headers: HeaderMap,
     body: Result<Json<wire::Prompt>, JsonRejection>,
-) -> Result<Response, Error> {
+) -> Result<Response, GatewayError> {
     let agent = open(&gw, &headers, kind, &id)?;
-    let Json(body) = body.map_err(|e| Error::bad_request(e.body_text()))?;
+    let Json(body) = body.map_err(|e| GatewayError::bad_request(e.body_text()))?;
     let turn = Turn::new(body.turn, body.content);
     let wait = Duration::from_secs(body.within_secs.min(gw.limits.max_within_secs));
     let wants_stream = headers
@@ -356,7 +356,7 @@ async fn records<S: EntitySystem>(
     Path((kind, id)): Path<(KindId, String)>,
     Query(q): Query<RecordsQuery>,
     headers: HeaderMap,
-) -> Result<Response, Error> {
+) -> Result<Response, GatewayError> {
     let agent = open(&gw, &headers, kind, &id)?;
     let page = agent.records(Seq::new(q.from), q.limit).await?;
     let page = wire::Records {
@@ -371,7 +371,7 @@ async fn cancel<S: EntitySystem>(
     Path((kind, id)): Path<(KindId, String)>,
     Query(q): Query<CancelQuery>,
     headers: HeaderMap,
-) -> Result<StatusCode, Error> {
+) -> Result<StatusCode, GatewayError> {
     let agent = open(&gw, &headers, kind, &id)?;
     agent.cancel(&q.turn).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -382,7 +382,7 @@ async fn stream<S: EntitySystem>(
     Path((kind, id)): Path<(KindId, String)>,
     Query(q): Query<StreamQuery>,
     headers: HeaderMap,
-) -> Result<Response, Error> {
+) -> Result<Response, GatewayError> {
     let agent = open(&gw, &headers, kind, &id)?;
     let cursor = resume_from(&headers, q.from);
     Ok(sse(Live {
@@ -448,7 +448,9 @@ async fn next_event<S: EntitySystem>(
                     Last::Prompt(prompt) => closing(&prompt_event(prompt.await)),
                 };
             }
-            Either::Left(Err(e)) => return closing(&StreamEvent::Error(Error::from(e).failure())),
+            Either::Left(Err(e)) => {
+                return closing(&StreamEvent::Error(GatewayError::from(e).failure()));
+            }
             // The outcome is in before the stream delivered the turn's
             // `RunEnded`. The turn has ended, so following it anew from the
             // cursor ends: after that record when it is ahead, and at once
@@ -479,10 +481,10 @@ fn sse_event(event: &StreamEvent) -> Event {
 fn prompt_event(joined: Result<Result<RunOutcome, PromptError>, JoinError>) -> StreamEvent {
     let error = match joined {
         Ok(Ok(outcome)) => return StreamEvent::Outcome(outcome),
-        Ok(Err(e)) => Error::from(e),
+        Ok(Err(e)) => GatewayError::from(e),
         Err(e) => {
             let message = format!("prompt task failed: {e}");
-            Error::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+            GatewayError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
         }
     };
     StreamEvent::Error(error.failure())
@@ -492,7 +494,7 @@ fn prompt_event(joined: Result<Result<RunOutcome, PromptError>, JoinError>) -> S
 mod tests {
     use super::*;
 
-    fn row(e: impl Into<Error>) -> (u16, &'static str) {
+    fn row(e: impl Into<GatewayError>) -> (u16, &'static str) {
         let e = e.into();
         (e.status.as_u16(), e.code)
     }

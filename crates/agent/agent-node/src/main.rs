@@ -158,8 +158,8 @@ async fn node(args: &[String]) -> Result<(), String> {
         return Err("--id is required".to_string());
     }
     // The sandbox provider, and the profile image its kinds run under. Every
-    // mechanism keeps the workspace in the agent entity (facets §5.1); the
-    // shell-capable ones add `run_js` on QuickJS (sandbox §5.2). A flag for
+    // mechanism keeps the workspace in the agent entity (entity-facets §5.1); the
+    // shell-capable ones add `run_js` on QuickJS (agent-sandbox §5.2). A flag for
     // another mechanism is an error, not ignored: it would change nothing while
     // looking like it did.
     let microvm_assets = "--mechanism microvm requires --kernel and --base-image \
@@ -218,7 +218,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         port_base,
         secret,
         // The entity store stamps its codec and refuses to open under another
-        // (storage §3.2): changing this strands every data directory.
+        // (entity-storage §3.2): changing this strands every data directory.
         codec: Codec::Json,
         events: Arc::new(StderrEvents(node)),
         // Plaintext: the cluster secret crosses the wire in the handshake, so
@@ -268,7 +268,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     actor_runtime::wait_for_cluster(&system, Duration::from_secs(15)).await;
     eprintln!("[{node}] hosting entities; the public entry is agent-gateway (a cluster client).");
     actor_runtime::shutdown_signal().await;
-    // Hand off every shard this node leads before leaving (storage §5.2).
+    // Hand off every shard this node leads before leaving (entity-storage §5.2).
     actor_runtime::depart(&system, entity_node.transfer_all_leadership()).await;
     Ok(())
 }
@@ -289,12 +289,12 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfil
         "Use the `shell` tool for anything you need to inspect, compute, or build; it runs in \
          your agent's private workspace directory, which persists across your turns. To \
          create, read, or edit a file you can also use the typed file tools (`read_file`, \
-         `write_file`, `edit_file`, `list_dir`, `remove`) directly, without spinning up a \
+         `write_file`, `edit_file`, `list_dir`, `remove_path`) directly, without spinning up a \
          container. To run \
          JavaScript, use the `run_js` tool (hermetic QuickJS, no runtime needed) rather than a \
          `node` binary through `shell`."
     } else {
-        "Use the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove`) to work \
+        "Use the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove_path`) to work \
          with files in your agent's private workspace, which persists across your turns. \
          There is no shell in this environment."
     };

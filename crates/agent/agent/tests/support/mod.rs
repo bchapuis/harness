@@ -21,7 +21,7 @@ use actor::Clock;
 use actor::Event;
 use actor::EventSink;
 use actor::LocalSystemBuilder;
-use actor_simulation::CatalogueEntry;
+use actor_simulation::CatalogEntry;
 use actor_simulation::Checker;
 use actor_simulation::Invariant;
 use actor_simulation::Recorder;
@@ -500,7 +500,7 @@ pub fn shape(records: &[RecordBody]) -> Vec<&'static str> {
     let label = |body: &RecordBody| match body {
         RecordBody::AgentCreated { .. } => "created",
         RecordBody::TurnSubmitted { .. } => "turn",
-        RecordBody::TurnStarted { .. } => "started",
+        RecordBody::RunStarted { .. } => "started",
         RecordBody::ModelResponse { .. } => "model",
         RecordBody::ToolOutcome { .. } => "tool",
         RecordBody::ChildRun { .. } => "child",
@@ -520,7 +520,7 @@ pub fn count(records: &[RecordBody], label: &str) -> usize {
 /// The turns that started, in order.
 pub fn started(records: &[RecordBody]) -> Vec<String> {
     let turn = |body: &RecordBody| match body {
-        RecordBody::TurnStarted { turn } => Some(turn.to_string()),
+        RecordBody::RunStarted { turn } => Some(turn.to_string()),
         _ => None,
     };
     records.iter().filter_map(turn).collect()
@@ -563,52 +563,48 @@ pub fn child_run(records: &[RecordBody]) -> (KindId, AgentId, Budget) {
         .expect("a journaled ChildRun")
 }
 
-// -- the A catalogue (§10) ----------------------------------------------------
+// -- the A catalog (§10) ----------------------------------------------------
 
 /// The Rust copy of agent §10, held equal to the spec's table and to the
-/// checkers' declared coverage by `conformance_catalogue.rs`. `SimTest` names
+/// checkers' declared coverage by `catalog.rs`. `SimTest` names
 /// files relative to `crates/`.
-pub const A_CATALOGUE: &[CatalogueEntry] = &[
-    CatalogueEntry {
+pub const A_CATALOG: &[CatalogEntry] = &[
+    CatalogEntry {
         invariant: 1,
         spec: "agent §4.1, §4.4",
         property: "Deterministic fold and resume: state is a pure fold of the journal; an agent resumed from any committed prefix behaves identically to one that never stopped, given the same subsequent outcomes",
         verify: &[Verify::SimTest(
-            "agent/agent/tests/conformance_resume.rs, agent/agent/tests/agent_sweep.rs",
+            "agent/agent/tests/resume.rs, agent/agent/tests/agent_sweep.rs",
         )],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 2,
         spec: "agent §4.2, §4.4, §8",
         property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and a caller re-contacts the agent, no run remains pending past its budget's bound",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest(
-                "agent/agent/tests/conformance_run.rs, agent/agent/tests/agent_cluster.rs",
-            ),
+            Verify::SimTest("agent/agent/tests/run.rs, agent/agent/tests/agent_cluster.rs"),
         ],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 3,
         spec: "agent §8.1",
         property: "Budget bound: no model call after exhaustion; output spend never exceeds the remainder at call time; own spend plus carve-outs exceeds the budget by at most one model call's input at every tree level",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest("agent/agent/tests/conformance_budget.rs"),
+            Verify::SimTest("agent/agent/tests/budget.rs"),
         ],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 4,
         spec: "agent §8.2",
-        property: "Cancellation: after a cancel is journaled, the run and (once faults cease) every descendant run end Cancelled in bounded logical time, issuing no further model calls",
+        property: "Cancellation: after a cancel is journaled, the run and (once faults cease) every descendant run end Canceled in bounded logical time, issuing no further model calls",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest(
-                "agent/agent/tests/conformance_cancel.rs, agent/agent/tests/agent_cluster.rs",
-            ),
+            Verify::SimTest("agent/agent/tests/cancel.rs, agent/agent/tests/agent_cluster.rs"),
         ],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 5,
         spec: "agent §4.4",
         property: "Single autonomous activation: per-node activations never overlap; a converged healed cluster runs at most one activation per agent; an addressed agent activates within bounded logical time of contact",
@@ -617,24 +613,22 @@ pub const A_CATALOGUE: &[CatalogueEntry] = &[
             Verify::SimTest("agent/agent/tests/agent_cluster.rs"),
         ],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 6,
         spec: "agent §4.3",
         property: "Idempotent submission: a re-submitted TurnId never starts a second run; it returns the recorded outcome or attaches to the live run",
         verify: &[
             Verify::Checker("agent-run-discipline"),
-            Verify::SimTest(
-                "agent/agent/tests/conformance_run.rs, agent/agent/tests/agent_cluster.rs",
-            ),
+            Verify::SimTest("agent/agent/tests/run.rs, agent/agent/tests/agent_cluster.rs"),
         ],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 7,
         spec: "agent §3.3, §5.3",
         property: "Effect containment: at most one live sandbox per activation, released on deactivation; sandboxed calls execute in their activation's sandbox; loss surfaces in the journal, never as silent corruption",
         verify: &[
             Verify::Checker("agent-event-grammar"),
-            Verify::SimTest("agent/agent/tests/conformance_sandbox.rs"),
+            Verify::SimTest("agent/agent/tests/sandbox.rs"),
         ],
     },
 ];

@@ -1,5 +1,5 @@
 //! A voter's Raft state on the local filesystem: the [`RaftWal`] of spec
-//! cluster §3.4.
+//! actor-cluster §3.4.
 //!
 //! One directory holds one group's state on one node, in three files:
 //!
@@ -48,7 +48,7 @@ use serde::Serialize;
 use wal::Wal;
 
 /// The longest log record read back. A longer length is corruption.
-const MAX_RECORD: u32 = 1 << 20;
+const MAX_RECORD_BYTES: u32 = 1 << 20;
 
 // The three formats of compatibility §4.
 const LOG: compatibility::Format = compatibility::Format::new("actor.raft.log", 1);
@@ -90,7 +90,7 @@ struct Inner {
 impl FileRaftWal {
     /// A `RaftConfig::storage` factory that keeps each group's state for each
     /// node in `data_dir/<group>/<node>/`. It panics when a directory does not
-    /// open, because a voter must not start without its state (cluster §5.4.3).
+    /// open, because a voter must not start without its state (actor-cluster §5.4.3).
     pub fn factory(
         data_dir: PathBuf,
     ) -> Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWal> + Send + Sync> {
@@ -117,7 +117,7 @@ impl FileRaftWal {
             snapshot.as_ref().map_or((0, 0), |s| (s.index, s.term));
 
         // `Wal::open` has already cut a torn tail.
-        let (mut log, mut records) = Wal::open(dir.join("log"), MAX_RECORD, &LOG)?;
+        let (mut log, mut records) = Wal::open(dir.join("log"), MAX_RECORD_BYTES, &LOG)?;
         let covered = records
             .iter()
             .take_while(|(index, _)| *index <= snapshot_index)

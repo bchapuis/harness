@@ -3,7 +3,7 @@
 # gateway in front of it. Each node is a process with its own data directory;
 # the gateway joins as a non-voting member, and is the only public entry.
 #
-# The gateway runs without --tenants: the bearer token is taken as the
+# The gateway runs without --tokens: the bearer token is taken as the
 # tenant, unverified, which it allows only on a loopback bind. k8s/ and
 # deploy/systemd/ show the authenticated gateway.
 set -euo pipefail

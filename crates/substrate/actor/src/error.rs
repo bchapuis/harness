@@ -1,4 +1,4 @@
-//! Call errors (spec §7).
+//! Call errors (actor §7).
 
 use serde::Deserialize;
 use serde::Serialize;

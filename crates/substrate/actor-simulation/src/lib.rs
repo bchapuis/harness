@@ -10,7 +10,7 @@
 //! A client [`History`] is decided against a [`Model`] by
 //! [`check_linearizable`]. `docs/simulation-testing.md` is the practice.
 
-mod catalogue;
+mod catalog;
 mod invariant;
 mod linearizability;
 mod net;
@@ -19,12 +19,12 @@ mod run;
 mod sim;
 mod sweep;
 
-pub use catalogue::Catalogue;
-pub use catalogue::CatalogueEntry;
-pub use catalogue::CheckerCoverage;
-pub use catalogue::Verify;
-pub use catalogue::actor_catalogue;
-pub use catalogue::utilities_catalogue;
+pub use catalog::Catalog;
+pub use catalog::CatalogEntry;
+pub use catalog::CheckerCoverage;
+pub use catalog::Verify;
+pub use catalog::actor_catalog;
+pub use catalog::utilities_catalog;
 pub use invariant::Checker;
 pub use invariant::Invariant;
 pub use invariant::checker_coverage;

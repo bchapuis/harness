@@ -12,7 +12,7 @@
 //! - [`Stamp`]: a magic, then the version as a little-endian `u16`, written ahead
 //!   of a body at rest. [`Stamp::unstamp`] returns the body only once the version
 //!   is admitted.
-//! - [`CompatError`]: the refusal, and the one wording every refusal reports.
+//! - [`CompatibilityError`]: the refusal, and the one wording every refusal reports.
 //!
 //! A version is a bare `u16`, compared for equality only.
 //!
@@ -54,12 +54,12 @@ impl Format {
     ///
     /// # Errors
     ///
-    /// [`CompatError::Version`] for any other version.
-    pub fn admit(&self, found: u16) -> Result<(), CompatError> {
+    /// [`CompatibilityError::Version`] for any other version.
+    pub fn admit(&self, found: u16) -> Result<(), CompatibilityError> {
         if found == self.version {
             Ok(())
         } else {
-            Err(CompatError::Version {
+            Err(CompatibilityError::Version {
                 format: self.name,
                 found,
                 expected: self.version,
@@ -107,14 +107,14 @@ impl Stamp {
     ///
     /// # Errors
     ///
-    /// [`CompatError::Unstamped`] when the magic does not match or the input is
-    /// too short; [`CompatError::Version`] when the version is not this build's.
-    pub fn unstamp<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8], CompatError> {
+    /// [`CompatibilityError::Unstamped`] when the magic does not match or the input is
+    /// too short; [`CompatibilityError::Version`] when the version is not this build's.
+    pub fn unstamp<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8], CompatibilityError> {
         let version = bytes
             .strip_prefix(self.magic)
             .and_then(|rest| rest.split_first_chunk());
         let Some((version, body)) = version else {
-            return Err(CompatError::Unstamped {
+            return Err(CompatibilityError::Unstamped {
                 format: self.format.name,
                 expected: self.format.version,
             });
@@ -130,7 +130,7 @@ impl Stamp {
 /// A caller reports it with its wording intact, and may add a path or a remedy
 /// (§3.3).
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum CompatError {
+pub enum CompatibilityError {
     /// The magic did not match, or the input was too short for a stamp.
     Unstamped { format: &'static str, expected: u16 },
     /// This format at another version.
@@ -141,14 +141,14 @@ pub enum CompatError {
     },
 }
 
-impl fmt::Display for CompatError {
+impl fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CompatError::Unstamped { format, expected } => write!(
+            CompatibilityError::Unstamped { format, expected } => write!(
                 f,
                 "{format}: not a stamped {format} record (this build reads v{expected})"
             ),
-            CompatError::Version {
+            CompatibilityError::Version {
                 format,
                 found,
                 expected,
@@ -157,7 +157,7 @@ impl fmt::Display for CompatError {
     }
 }
 
-impl std::error::Error for CompatError {}
+impl std::error::Error for CompatibilityError {}
 
 #[cfg(test)]
 mod tests {
@@ -172,7 +172,7 @@ mod tests {
         for other in [0, 2, 4, u16::MAX] {
             assert_eq!(
                 FORMAT.admit(other),
-                Err(CompatError::Version {
+                Err(CompatibilityError::Version {
                     format: "test.format",
                     found: other,
                     expected: 3,
@@ -192,7 +192,7 @@ mod tests {
     fn another_version_is_refused_before_the_body_is_seen() {
         assert_eq!(
             STAMP.unstamp(b"TSTAMP\x04\x00body"),
-            Err(CompatError::Version {
+            Err(CompatibilityError::Version {
                 format: "test.format",
                 found: 4,
                 expected: 3,
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_missing_or_foreign_magic_is_unstamped() {
-        let unstamped = Err(CompatError::Unstamped {
+        let unstamped = Err(CompatibilityError::Unstamped {
             format: "test.format",
             expected: 3,
         });

@@ -1,4 +1,4 @@
-//! The content-addressed blob store under the cluster fault sweep (storage §9),
+//! The content-addressed blob store under the cluster fault sweep (entity-storage §9),
 //! with faults on the unfenced blob RPCs.
 //!
 //! Address integrity (E17) and pure content ids (E18) are asserted in the
@@ -85,7 +85,7 @@ impl Entity for BlobEntity {
     }
 }
 
-/// The bytes reach a write quorum before the id is journaled (storage §9).
+/// The bytes reach a write quorum before the id is journaled (entity-storage §9).
 #[derive(Clone, Serialize, Deserialize)]
 struct Put(Vec<u8>);
 impl Message for Put {
@@ -256,7 +256,7 @@ impl ClusterWorkload for BlobSweep {
     }
 
     /// The entity layer hosts its shard map on the leader-based control plane
-    /// (storage §6).
+    /// (entity-storage §6).
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
     }

@@ -66,7 +66,7 @@ impl EntityHandler<Append> for LogEntity {
     }
 }
 
-/// The backfill read (storage §3.1 `load`): records after `from`, as `(seq, value)`.
+/// The backfill read (entity-storage §3.1 `load`): records after `from`, as `(seq, value)`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ReadFrom {
     pub from: u64,

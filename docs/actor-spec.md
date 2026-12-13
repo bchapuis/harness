@@ -1,4 +1,4 @@
-# Actor Model: Specification
+# Actor: Specification
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED**, and **MAY** carry the meanings defined in RFC 2119.
 
@@ -6,7 +6,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 **Layer:** Actor ([architecture](architecture.md) §1.2).
 
-An actor system hosts actors, isolated units of state that exchange typed messages. It builds on no other specification. The [cluster](cluster-spec.md) builds a multi-node actor system on it; the [cluster utilities](cluster-utilities-spec.md) use its receptionist and event stream; the entity, workflow, and agent layers use the actor system (§3.3), determinism (§10), and the event stream (§3.6).
+An actor system hosts actors, isolated units of state that exchange typed messages. It builds on no other specification. The [actor-cluster](actor-cluster-spec.md) builds a multi-node actor system on it; the [cluster utilities](cluster-utilities-spec.md) use its receptionist and event stream; the entity, workflow, and agent layers use the actor system (§3.3), determinism (§10), and the event stream (§3.6).
 
 Non-goals: generic messages over the wire; transparent failure masking (§7); strong consistency in the data plane, where messaging, death watch, and discovery are eventually consistent; shared memory across nodes; exactly-once or durable delivery.
 
@@ -56,7 +56,7 @@ The terms:
 - **Receptionist:** a system's directory of services, found by key and not by a hard-coded actor id. A **registration** is one actor under one **key**, tagged with the node that registered it; a **listing** is the references registered under one key.
 - **Fault:** a failed `started`, a handler panic, or a child's escalation. A **directive** answers it: stop; restart, with a maximum count, a window, and a backoff; escalate; or resume.
 - **Termination signal:** what a watcher receives when a watched actor terminates: the target's id and a reason (stopped, failed, or node down).
-- **Node-down decision:** a system's terminal judgment that a node and every actor on it are gone; the cluster decides who makes it and when (cluster §5).
+- **Node-down decision:** a system's terminal judgment that a node and every actor on it are gone; the cluster decides who makes it and when (actor-cluster §5).
 - **Rotation:** a system's per-node judgment of whether a node takes new work; a node out of rotation stays reachable.
 - **Deterministic profile:** a system running unchanged over virtual implementations of its environment and network, a whole cluster in one process over virtual time.
 
@@ -172,7 +172,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
 A system holds exactly one codec, chosen by its deployment. A codec has a name, encodes a value to bytes, and decodes bytes to a value; encoding and decoding can fail. A boundary.
 
 1. Every message and reply type MUST be serializable; a type that is not is rejected before run time.
-2. Both ends of an association MUST use the same codec (cluster §4).
+2. Both ends of an association MUST use the same codec (actor-cluster §4).
 3. Decoding MUST NOT construct a type outside the recipient's registered messages from untrusted input (§6).
 4. A failure to encode or decode is reported as `Serialization` and MUST NOT stop the node's receive path.
 
@@ -261,7 +261,7 @@ For each actor, the system MUST observe exactly this order:
 2. **Serial execution.** An actor processes one message to completion before the next, which gives it a total order over the messages it observes.
 3. **No reentrancy.** A handler MAY suspend; while it is suspended, the system MUST NOT begin another message for that actor. Handlers SHOULD hand blocking work elsewhere.
 4. **Backpressure.** When a mailbox is full, the system MUST apply a defined policy (await space, or fail with `MailboxFull`) and MUST NOT drop the message silently; a tell and a local ask await. A remote tell refused on the receiving node (§6) has no reply to carry the error: its trace is `Undelivered` (§3.6).
-5. **Ordering.** Messages from one sender to one recipient, tells and asks alike, are observed in send order, within one association (cluster §4) for a remote recipient. No order holds across senders, or between messages sent before an association was lost and messages sent over its replacement.
+5. **Ordering.** Messages from one sender to one recipient, tells and asks alike, are observed in send order, within one association (actor-cluster §4) for a remote recipient. No order holds across senders, or between messages sent before an association was lost and messages sent over its replacement.
 6. **Fairness.** The system SHOULD schedule actors fairly: no ready actor starves.
 
 ## 6. Dispatch
@@ -320,7 +320,7 @@ A watcher watches through its handler context (§3.2) and accepts the terminatio
 3. Watching an actor that has already terminated MUST yield its termination signal at once.
 4. A termination signal arrives through the mailbox in the watcher's serial order, never out of band.
 
-Guarantee 2 follows node-down decisions: where nothing declares a node down, watchers learn nothing from its crash. Between nodes a termination signal travels in the cluster's own frame (cluster §7), never as an envelope.
+Guarantee 2 follows node-down decisions: where nothing declares a node down, watchers learn nothing from its crash. Between nodes a termination signal travels in the cluster's own frame (actor-cluster §7), never as an envelope.
 
 ## 10. Determinism
 
@@ -336,7 +336,7 @@ Guarantee 2 follows node-down decisions: where nothing declares a node down, wat
 
 A system SHOULD support the deterministic profile. A system or layer that claims it MUST satisfy:
 
-1. **Seed reproducibility.** Given the same seed, configuration, and workload, two runs MUST produce identical event streams. All nondeterminism MUST pass through the environment (§3.5) and the system's network seams (cluster §3).
+1. **Seed reproducibility.** Given the same seed, configuration, and workload, two runs MUST produce identical event streams. All nondeterminism MUST pass through the environment (§3.5) and the system's network seams (actor-cluster §3).
 2. **Quiescence-driven time.** Logical time MUST advance only when no task is ready to run.
 3. **No ambient nondeterminism.** A build under the profile MUST NOT read the wall clock, spawn operating-system threads, or use an unseeded random source, and SHOULD enforce this statically.
 
@@ -358,10 +358,10 @@ A system SHOULD support the deterministic profile. A system or layer that claims
 | `Undelivered` | An inbound envelope is refused (§6). |
 | `Supervised` | The effective supervision decision (§8). |
 | `TerminatedDelivered` | A termination signal reaches a watcher (§9). |
-| `Suspected`, `Unreachable`, `Reachable`, `NodeDown` | Reachability transitions and the node-down decision (cluster §5, §6). |
-| `MemberJoining`, `MemberUp`, `MemberDraining`, `MemberResumed`, `RegistrySynced` | Membership transitions (cluster §5). |
-| `LeaderElected` | A consensus group elects a leader (cluster §3.5). |
-| `SingletonStarted`, `SingletonStopped` | The cluster singleton's hand-over (utilities §6). |
+| `Suspected`, `Unreachable`, `Reachable`, `NodeDown` | Reachability transitions and the node-down decision (actor-cluster §5, §6). |
+| `MemberJoining`, `MemberUp`, `MemberDraining`, `MemberResumed`, `RegistrySynced` | Membership transitions (actor-cluster §5). |
+| `LeaderElected` | A consensus group elects a leader (actor-cluster §3.5). |
+| `SingletonStarted`, `SingletonStopped` | The cluster singleton's hand-over (cluster-utilities §6). |
 | `App` | An event of a layer above (§3.6). |
 
 ## 12. Invariants
@@ -369,7 +369,7 @@ A system SHOULD support the deterministic profile. A system or layer that claims
 | # | Invariant | Defined in |
 |---|---|---|
 | 1 | **No silent loss.** Every ask ends in exactly one reply or call error; none remains pending once the system is quiescent. | §6, §7 |
-| 2 | **A crash completes in-flight calls.** An ask whose target's node is declared down completes with `Unreachable`. | §7, cluster §5.4 |
+| 2 | **A crash completes in-flight calls.** An ask whose target's node is declared down completes with `Unreachable`. | §7, actor-cluster §5.4 |
 | 3 | **Per-pair FIFO.** Messages from one sender to one recipient are observed in send order within one association. | §5 |
 | 4 | **Serial, non-reentrant execution.** An actor never processes two messages concurrently. | §5 |
 | 5 | **Bounded, non-dropping mailbox.** A full mailbox waits or answers `MailboxFull`; it never drops a message silently. | §5 |
@@ -381,16 +381,16 @@ A system SHOULD support the deterministic profile. A system or layer that claims
 | 11 | **Death watch delivers exactly once.** After a watch, the watcher receives exactly one termination signal for any cause, node down included. | §9 |
 | 12 | **Watch after death.** Watching an actor that has already terminated yields its termination signal at once. | §9 |
 | 13 | **Signal ordering.** A termination signal arrives through the mailbox in serial order. | §9 |
-| 14 | **Membership convergence.** Once faults cease and partitions heal, all `up` members converge on one membership set within bounded logical time. | cluster §5.2, §5.4 |
-| 15 | **`down` is terminal.** A node observed `down` never reappears `up` under the same incarnation. | cluster §5.1 |
-| 16 | **Partition tolerance.** Under the default downing policy a partition alone never moves a member to `down`; registry-based mode holds this unconditionally, leader-based mode for any side without a quorum. | cluster §5.4 |
-| 17 | **Suspicion is refuted.** A node that sees itself suspected refutes it with a higher incarnation, clearing the suspicion cluster-wide. | cluster §6 |
+| 14 | **Membership convergence.** Once faults cease and partitions heal, all `up` members converge on one membership set within bounded logical time. | actor-cluster §5.2, §5.4 |
+| 15 | **`down` is terminal.** A node observed `down` never reappears `up` under the same incarnation. | actor-cluster §5.1 |
+| 16 | **Partition tolerance.** Under the default downing policy a partition alone never moves a member to `down`; registry-based mode holds this unconditionally, leader-based mode for any side without a quorum. | actor-cluster §5.4 |
+| 17 | **Suspicion is refuted.** A node that sees itself suspected refutes it with a higher incarnation, clearing the suspicion cluster-wide. | actor-cluster §6 |
 | 18 | **Supervision containment.** A handler panic never crashes the node; the default directive is stop; restarts back off; exceeding the maximum within the window stops the actor. | §8 |
 | 19 | **Receptionist consistency.** Registrations of actors on a down node are pruned and subscribers notified; subscribing delivers the current listing, then every change; concurrent registrations merge. | §3.7 |
 | 20 | **Type safety.** A send of a message type the target does not accept is rejected before run time. | §3.2 |
 | 21 | **Location transparency.** One workload, with its targets local or remote, produces identical replies and ordering. | §3.2 |
-| 22 | **Quorum-gated control plane.** Every leader-based membership transition is a quorum-committed entry applied in log order; at most one leader per term issues them; a side without a voter quorum commits none; each member's view is a prefix of the log, never a gap. | cluster §5.4.3 |
+| 22 | **Quorum-gated control plane.** Every leader-based membership transition is a quorum-committed entry applied in log order; at most one leader per term issues them; a side without a voter quorum commits none; each member's view is a prefix of the log, never a gap. | actor-cluster §5.4.3 |
 
 ## 13. Security considerations
 
-No inbound envelope can construct a type outside the recipient's registered messages (§6, §3.4), and no peer can inject a termination signal (§6). Trust between nodes (authentication, encryption, authorization) is the cluster's (cluster §10). A single-node system exposes no network surface.
+No inbound envelope can construct a type outside the recipient's registered messages (§6, §3.4), and no peer can inject a termination signal (§6). Trust between nodes (authentication, encryption, authorization) is the cluster's (actor-cluster §10). A single-node system exposes no network surface.

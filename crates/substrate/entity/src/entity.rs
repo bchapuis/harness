@@ -1,5 +1,5 @@
 //! The entity model: identity, behavior, the decide/apply split, and the command
-//! allowlist (spec §3.1, §4, §5.2).
+//! allowlist (entity §3.1, §4, §5.2).
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -65,7 +65,7 @@ impl NoEvent {
     }
 }
 
-/// A virtual, durable, single-activation object (spec §3.1). The implementing
+/// A virtual, durable, single-activation object (entity §3.1). The implementing
 /// value is the behavior; the runtime supplies identity, durability, and lifecycle.
 pub trait Entity: Sized + Send + 'static {
     type System: EntitySystem;
@@ -129,7 +129,7 @@ pub trait Entity: Sized + Send + 'static {
     }
 }
 
-/// The decision for one command type (spec §3.1, §4): the events to commit
+/// The decision for one command type (entity §3.1, §4): the events to commit
 /// and the reply. A read-only command returns no events.
 pub trait EntityHandler<M: Message>: Entity {
     fn handle(
@@ -149,7 +149,7 @@ pub struct EventHistory<E> {
     pub events: Vec<(Seq, E)>,
 }
 
-/// What a lifecycle hook receives (§3.1): the name, the system, a
+/// What a lifecycle hook receives (§3.1): the entity id, the system, a
 /// self-reference, and the blob area. It has no facet accessor, so a hook
 /// cannot stage a write that no command would commit.
 pub struct HookCtx<G: Entity> {
@@ -158,8 +158,8 @@ pub struct HookCtx<G: Entity> {
 }
 
 impl<G: Entity> HookCtx<G> {
-    pub fn name(&self) -> &EntityId {
-        &self.activation.name
+    pub fn id(&self) -> &EntityId {
+        &self.activation.id
     }
 
     /// The entity's content-addressed blob area, on its shard's replicas.
@@ -168,7 +168,7 @@ impl<G: Entity> HookCtx<G> {
         let cell = Arc::clone(&self.activation.facets);
         EntityBlobs::new(
             Arc::clone(&self.activation.journal),
-            self.activation.name.clone(),
+            self.activation.id.clone(),
             Arc::clone(cell.pending_roots()),
         )
         .facet_roots(Arc::new(move || cell.roots()))
@@ -178,7 +178,7 @@ impl<G: Entity> HookCtx<G> {
     pub fn this(&self) -> EntityRef<G> {
         EntityRef::new(
             self.activation.entity_type,
-            self.activation.name.clone(),
+            self.activation.id.clone(),
             self.activation.activator.clone(),
             self.system.clone(),
             None,

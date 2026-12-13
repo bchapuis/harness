@@ -1,4 +1,4 @@
-//! The replicas' side of the quorum append (spec storage §5.1, §5): a per-node
+//! The replicas' side of the quorum append (entity-storage §5.1, §5): a per-node
 //! [`ReplicaStore`] actor over this node's [`NodeStore`], and the
 //! [`ReplicaTransport`] a shard leader reaches it through, built on actor messaging
 //! so entity adds no transport.
@@ -99,7 +99,7 @@ impl Message for SaveSnapshot {
 }
 
 /// Durably refuse every later append to the shard whose entity hash is `>= from`,
-/// at any term (spec storage §7, **E15**). The reply is the acknowledgement.
+/// at any term (entity-storage §7, **E15**). The reply is the acknowledgment.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SealRange {
     pub shard: u32,
@@ -248,7 +248,7 @@ impl<S: ActorSystem> Actor for ReplicaStore<S> {
     }
 }
 
-// A reply is the replica's acknowledgement, so each handler returns only once the
+// A reply is the replica's acknowledgment, so each handler returns only once the
 // store has made its write durable (**E14**, **E15**).
 impl<S: ActorSystem> Handler<AppendRecords> for ReplicaStore<S> {
     async fn handle(&mut self, msg: AppendRecords, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
@@ -339,7 +339,7 @@ impl<S: ActorSystem> Handler<ListBlobs> for ReplicaStore<S> {
     }
 }
 
-/// How a shard leader reaches its replicas (spec storage §3.3): one method per
+/// How a shard leader reaches its replicas (entity-storage §3.3): one method per
 /// message, each named for the [`EntityStore`](crate::store::EntityStore) call it
 /// runs, failing with a [`CallError`] past `within`.
 pub trait ReplicaTransport: Send + Sync + 'static {

@@ -1,21 +1,21 @@
-//! The machine's invariant catalogue, M1 to M6 (machine §9): each
-//! invariant, and the tests that verify it. `conformance_catalogue.rs` holds
+//! The machine's invariant catalog, M1 to M6 (machine §9): each
+//! invariant, and the tests that verify it. `catalog.rs` holds
 //! it equal to the spec's table and its test names to real functions.
 
-use actor_simulation::CatalogueEntry;
+use actor_simulation::CatalogEntry;
 use actor_simulation::Verify;
 
-pub const M_CATALOGUE: &[CatalogueEntry] = &[
-    CatalogueEntry {
+pub const M_CATALOG: &[CatalogEntry] = &[
+    CatalogEntry {
         invariant: 1,
-        spec: "machine §6, §7; storage §5, facets §5.1",
+        spec: "machine §6, §7; entity-storage §5, entity-facets §5.1",
         property: "Single workspace, never forked: only the shard leader appends, term-fenced (E1), and each capture's delta is one batch (E19), so two activations never both commit workspace state",
         verify: &[Verify::TestFn(
             "the_machine_survives_the_attach_crash_partition_failover_reconnect_story, \
              machine_invariants_hold_under_the_cluster_sweep",
         )],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 2,
         spec: "machine §6, §7",
         property: "Lossless across idle hibernation: the final capture pulls the workspace before it stops the machine, and a persistent machine hibernates only once its directory is staged, so it re-activates with the workspace as the final capture pulled it; a final capture whose pull fails journals the loss; a cooperative handoff runs no capture of its own, so it is lossless only for a persistent machine already captured",
@@ -26,7 +26,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
              a_home_over_the_bound_stays_on_its_node_until_it_fits",
         )],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 3,
         spec: "machine §6, §7",
         property: "Bounded crash window: on ungraceful node loss the workspace rewinds to the last durable capture, never a fork and never a torn tree; the window is the capture cadence, and every boot starts on a fresh copy of the base image",
@@ -36,7 +36,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
              every_boot_starts_on_a_fresh_copy_of_the_base_image",
         )],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 4,
         spec: "machine §5.1",
         property: "Authenticated, attributable, isolated ingress: a session is bridged only on possession of a key the machine's journaled policy authorizes; each attachment and detachment is journaled with its principal; a bridged session reaches only its own machine's guest",
@@ -47,7 +47,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
              gateway_death_folds_detached_and_releases_the_pin",
         )],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 5,
         spec: "machine §6, §7",
         property: "A deposed activation self-fences within the lease: while attached it commits a fenced append at least once per lease interval, and failing that stops its machine and severs its attachments",
@@ -56,7 +56,7 @@ pub const M_CATALOGUE: &[CatalogueEntry] = &[
              machine_invariants_hold_under_the_cluster_sweep",
         )],
     },
-    CatalogueEntry {
+    CatalogEntry {
         invariant: 6,
         spec: "machine §5.2",
         property: "Policy-bound, attributable, isolated egress: a guest's outbound path is at most what its journaled policy grants, attributable per persistent machine, and can never reach another machine's guest, a sandbox environment, the host's services, or cluster-internal addresses",

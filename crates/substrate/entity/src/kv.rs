@@ -1,4 +1,4 @@
-//! The KV facet (spec facets §5.2): an ordered map of small values on the entity.
+//! The KV facet (entity-facets §5.2): an ordered map of small values on the entity.
 //!
 //! A value above [`INLINE_MAX`] spills to the blob area before the map names it,
 //! and the spilled ids are the facet's roots (F3).

@@ -1,4 +1,4 @@
-//! The environment (spec §3.5) in a real process: time since the Unix
+//! The environment (actor §3.5) in a real process: time since the Unix
 //! epoch, OS-seeded randomness, and `tokio` tasks.
 
 use std::sync::LazyLock;
@@ -31,7 +31,7 @@ fn saturating_nanos(nanos: u128) -> u64 {
 /// from there. So a reading never goes backwards within a process, and readings
 /// on two nodes, or before and after a restart, compare to within the skew of
 /// their wall clocks: a deadline journaled on one node is due at the same
-/// moment on the next (spec §3.5).
+/// moment on the next (actor §3.5).
 #[derive(Clone, Copy)]
 pub struct TokioClock;
 

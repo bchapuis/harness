@@ -52,7 +52,7 @@ impl Gateway {
         Ok((page.base, page.records))
     }
 
-    /// Cancel a run. Cancelling one that has ended is not an error.
+    /// Cancel a run. Canceling one that has ended is not an error.
     pub async fn cancel(&self, agent: &str, turn: &str) -> Result<(), String> {
         let target = wire::target::cancel(&self.kind, agent, &TurnId::new(turn));
         self.call("POST", &target).await.map(drop)
@@ -227,7 +227,7 @@ mod tests {
             ": keep-alive\n\n",
             "event: truncated\ndata: {\"base\":5}\nid: 5\n\n",
             "event: records\n",
-            "data: [[6,{\"at_nanos\":1,\"body\":{\"TurnStarted\":{\"turn\":\"t-12-3\"}}}],",
+            "data: [[6,{\"at_nanos\":1,\"body\":{\"RunStarted\":{\"turn\":\"t-12-3\"}}}],",
             "[7,{\"at_nanos\":2,\"body\":\"WorkspaceReset\"}]]\nid: 7\n\n",
             "event: outcome\ndata: {\"Ok\":{\"content\":\"smoke-ok\",\"tokens\":15}}\n\n",
         );

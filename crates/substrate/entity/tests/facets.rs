@@ -1,4 +1,4 @@
-//! Facets on the `Local` level (facets §4, §5.1, §5.2): events, `kv` records,
+//! Facets on the `Local` level (entity-facets §4, §5.1, §5.2): events, `kv` records,
 //! and workspace deltas commit as one batch (E19), a command reads its own
 //! staged writes, the composite snapshot restores every facet to one seq
 //! (E12), a large value spills to the blob area, and the collection keeps exactly
@@ -109,7 +109,7 @@ impl EntityHandler<Del> for Project {
 }
 
 /// Collect with no application roots: what survives comes from the facet roots
-/// the host unions in (facets §4).
+/// the host unions in (entity-facets §4).
 #[derive(Clone, Serialize, Deserialize)]
 struct Collect;
 impl Message for Collect {

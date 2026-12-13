@@ -1,4 +1,4 @@
-//! What an operator measures about a node's entities (spec §3.4): a closed set of
+//! What an operator measures about a node's entities (entity §3.4): a closed set of
 //! O(1) aggregates keyed by entity type, never by shard, whose count is unbounded.
 //! The event stream is the checker's interface; this is the operator's.
 
@@ -33,7 +33,7 @@ impl CommitOutcome {
     }
 }
 
-/// The metrics sink a node reports to (spec §3.4). `()` discards everything.
+/// The metrics sink a node reports to (entity §3.4). `()` discards everything.
 pub trait EntityMetrics: Send + Sync + 'static {
     fn commit(&self, entity_type: &'static str, outcome: CommitOutcome, took: Duration);
 

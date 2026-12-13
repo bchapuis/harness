@@ -1,5 +1,5 @@
 //! `shell` in a Firecracker microVM: S1 and S5 at this grade, and the
-//! single-tier loss of sandbox §6.
+//! single-tier loss of agent-sandbox §6.
 //!
 //! A test that boots a VM needs Linux, `/dev/kvm`, and the assets
 //! `guest/machine-rootfs/build.sh` produces, under `guest/machine-rootfs/out`

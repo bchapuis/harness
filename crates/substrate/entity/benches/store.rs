@@ -34,8 +34,8 @@ fn batch(records: usize) -> Vec<Vec<u8>> {
     vec![vec![0x5a; 256]; records]
 }
 
-fn name() -> EntityId {
-    EntityId::new("bench.session", "s-1")
+fn entity_id() -> EntityId {
+    EntityId::new("bench.Agent", "a-1")
 }
 
 /// One commit per iteration. Each gets its own batch, built outside the timing,
@@ -43,7 +43,7 @@ fn name() -> EntityId {
 /// memory store's allocation count. The ack is moot: both stores settle
 /// synchronously.
 fn commit(bencher: Bencher, store: impl EntityStore, records: usize) {
-    let entity = name();
+    let entity = entity_id();
     let events = batch(records);
     let mut head = Seq::ZERO;
     bencher
@@ -79,7 +79,7 @@ fn file(bencher: Bencher, records: usize) {
 /// A store holding `history` single-record commits for one entity.
 fn seeded(history: usize) -> (MemoryEntityStore, EntityId) {
     let store = MemoryEntityStore::new();
-    let entity = name();
+    let entity = entity_id();
     for i in 0..history {
         let _ = store.append_records(
             SHARD,

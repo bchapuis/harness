@@ -117,14 +117,14 @@ const SHARD: ShardId = ShardId {
     index: 0,
 };
 
-fn name(i: usize) -> EntityId {
+fn entity_id(i: usize) -> EntityId {
     EntityId::new("bench.Stored", format!("entity-{i}"))
 }
 
 fn append(store: &FileEntityStore, i: usize) -> StoreAck {
     store.append_records(
         SHARD,
-        &name(i),
+        &entity_id(i),
         Seq::ZERO,
         Term::new(1),
         vec![b"e".to_vec()],
@@ -166,7 +166,7 @@ fn store_warm_read(bencher: Bencher, threads: usize) {
             || cursor.fetch_add(OPS as u64, Ordering::Relaxed) as usize,
             |base| {
                 for k in 0..OPS {
-                    let _head = black_box(store.head(SHARD, &name((base + k) % NAMES)));
+                    let _head = black_box(store.head(SHARD, &entity_id((base + k) % NAMES)));
                 }
             },
         );

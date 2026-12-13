@@ -1,4 +1,4 @@
-# Software Design Principles
+# Design principles
 
 Distilled from John Ousterhout, *A Philosophy of Software Design*. Use these as defaults
 when writing or reviewing code anywhere in this tree. The actor framework's

@@ -54,10 +54,10 @@ pub struct JoinConfig {
     /// `peer_hosts` entry, a client's `bind_host`.
     pub advertise_host: Option<String>,
     pub port_base: u16,
-    /// The cluster secret (cluster §10).
+    /// The cluster secret (actor-cluster §10).
     pub secret: String,
     /// The one codec for the transport, the messages, and any store stamped
-    /// with its name (storage §3.2).
+    /// with its name (entity-storage §3.2).
     pub codec: Codec,
     pub events: Arc<dyn EventSink>,
     pub encryption: Encryption,
@@ -128,7 +128,7 @@ pub async fn join(opts: JoinConfig) -> Result<TcpCluster, String> {
             membership: (opts.membership)(&roster),
             // No earlier process under this node id read the clock this late,
             // so its ids fail as `DeadLetter` here and never reach whatever
-            // now holds their paths (spec §3.2).
+            // now holds their paths (actor §3.2).
             incarnation: TokioClock.now().as_nanos(),
             ..ClusterConfig::default()
         },

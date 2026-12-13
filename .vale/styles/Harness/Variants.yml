@@ -1,18 +1,18 @@
 extends: substitution
-message: "Use '%s' instead of '%s': one spelling per word, the one the code uses."
+message: "Use '%s' instead of '%s': the tree spells American, in prose and in code."
 level: error
 ignorecase: true
 swap:
   behaviour: behavior
   behaviours: behaviors
-  acknowledgment: acknowledgement
-  acknowledgments: acknowledgements
-  canceled: cancelled
-  canceling: cancelling
-  labeled: labelled
-  catalog: catalogue
-  catalogs: catalogues
-  cataloged: catalogued
+  acknowledgement: acknowledgment
+  acknowledgements: acknowledgments
+  cancelled: canceled
+  cancelling: canceling
+  labelled: labeled
+  catalogue: catalog
+  catalogues: catalogs
+  catalogued: cataloged
   retriable: retryable
   honour: honor
   honours: honors
@@ -21,3 +21,14 @@ swap:
   favourable: favorable
   centred: centered
   centre: center
+  colour: color
+  colours: colors
+  initialise: initialize
+  initialised: initialized
+  serialise: serialize
+  serialised: serialized
+  modelling: modeling
+  modelled: modeled
+  travelled: traveled
+  signalled: signaled
+  signalling: signaling

@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn static_tokens_authenticate_only_listed_secrets() {
         let tokens =
-            StaticTokens::parse("# tenants\n\nalice  s3cret-alice\nbob\ts3cret-bob  # bob's key\n")
+            StaticTokens::parse("# tokens\n\nalice  s3cret-alice\nbob\ts3cret-bob  # bob's key\n")
                 .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(tokens.verify("s3cret-alice"), Some(principal("alice")));
         assert_eq!(tokens.verify("s3cret-bob"), Some(principal("bob")));

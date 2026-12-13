@@ -1,4 +1,4 @@
-//! The cycle (spec §4, §5, §6). Everything here is activation state: journaling
+//! The cycle (workflow §4, §5, §6). Everything here is activation state: journaling
 //! a claim would make the launch the durable fact, and a launch is exactly what
 //! a crash loses track of.
 
@@ -91,7 +91,7 @@ impl<K: Ord + Clone> Scope<K> {
     }
 }
 
-/// The reconciliation engine a workflow entity holds (spec §3.2). Internally
+/// The reconciliation engine a workflow entity holds (workflow §3.2). Internally
 /// synchronized, so handlers and `can_hibernate` reach it through `&self`.
 pub struct WorkflowEngine<D: Workflow> {
     scope: Mutex<Scope<D::Key>>,
@@ -185,7 +185,7 @@ impl<D: Workflow> WorkflowEngine<D> {
         }
         for p in launch {
             let cx = Perform {
-                name: ctx.name().clone(),
+                id: ctx.id().clone(),
                 system: ctx.system().clone(),
             };
             let fut = AssertUnwindSafe(workflow.perform(p.effect, cx)).catch_unwind();
@@ -213,7 +213,7 @@ impl<D: Workflow> WorkflowEngine<D> {
             tell(ctx, Settled::<D> { key, outcome });
         }
         if announce {
-            let (entity, node) = (ctx.name().clone(), ctx.system().node());
+            let (entity, node) = (ctx.id().clone(), ctx.system().node());
             emit(ctx, WorkflowEvent::Quiescent { entity, node });
         }
     }
@@ -307,7 +307,7 @@ enum EventKind {
 }
 
 fn event<D: Workflow>(ctx: &EntityCtx<D>, key: &D::Key, kind: EventKind) -> WorkflowEvent {
-    let (entity, key, node) = (ctx.name().clone(), format!("{key:?}"), ctx.system().node());
+    let (entity, key, node) = (ctx.id().clone(), format!("{key:?}"), ctx.system().node());
     match kind {
         EventKind::Launched => WorkflowEvent::Launched { entity, key, node },
         EventKind::Interrupted => WorkflowEvent::Interrupted { entity, key, node },

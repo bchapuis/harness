@@ -14,7 +14,7 @@ use std::time::Duration;
 use actor_simulation::Simulation;
 
 pub mod account;
-pub mod catalogue;
+pub mod catalog;
 pub mod cluster;
 pub mod counter;
 pub mod exercised;

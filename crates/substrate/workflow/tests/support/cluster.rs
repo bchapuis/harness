@@ -26,7 +26,7 @@ use super::Seam;
 
 const A: NodeId = NodeId::new(1);
 
-/// No snapshots, so the offline fold in `conformance_resume.rs` reads every
+/// No snapshots, so the offline fold in `resume.rs` reads every
 /// record, and no hibernation within a scenario.
 pub fn config() -> EntityConfig {
     EntityConfig {

@@ -5,10 +5,10 @@
 //!   names a section that exists.
 //! - [`identifiers`]: every backticked name, and every name a rust fence uses
 //!   without declaring it, is declared under `crates/`.
-//! - [`catalogue`]: a spec's invariant table and its Rust copy list the same
+//! - [`catalog`]: a spec's invariant table and its Rust copy list the same
 //!   invariants, defined in the same sections.
-//! - [`ranges`]: a cited extent such as `E1–E20` stays inside the catalogue it
-//!   names, and some range reaches each catalogue's last invariant.
+//! - [`ranges`]: a cited extent such as `E1–E20` stays inside the catalog it
+//!   names, and some range reaches each catalog's last invariant.
 //! - [`architecture`]: the architecture page's dependency table equals the
 //!   manifests, and every public trait cites its contract.
 //! - [`figures`]: the figures under `docs/` are what the architecture page's
@@ -21,8 +21,8 @@
 //!   where a reader first meets it, and few words a section.
 //!
 //! Test-only. The checks run from this crate's `tests/`. The comparison with a
-//! Rust catalogue runs from the owning crate's `conformance_catalogue.rs`
-//! instead: a Rust catalogue lives in a `tests/` module only its own crate can
+//! Rust catalog runs from the owning crate's `catalog.rs`
+//! instead: a Rust catalog lives in a `tests/` module only its own crate can
 //! import.
 //!
 //! A file that cannot be read panics with its path: every caller is a test, and
@@ -30,7 +30,7 @@
 
 pub mod actor;
 pub mod architecture;
-pub mod catalogue;
+pub mod catalog;
 pub mod citations;
 pub mod consensus;
 pub mod direction;
@@ -83,16 +83,16 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "actor",
     },
     Document {
-        id: "cluster",
-        path: "docs/cluster-spec.md",
-        aliases: &["cluster"],
-        bare: "cluster",
+        id: "actor-cluster",
+        path: "docs/actor-cluster-spec.md",
+        aliases: &["actor-cluster"],
+        bare: "actor-cluster",
     },
     Document {
-        id: "utilities",
+        id: "cluster-utilities",
         path: "docs/cluster-utilities-spec.md",
-        aliases: &["utilities"],
-        bare: "utilities",
+        aliases: &["cluster-utilities"],
+        bare: "cluster-utilities",
     },
     Document {
         id: "entity",
@@ -103,13 +103,13 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         id: "entity-storage",
         path: "docs/entity-storage-spec.md",
-        aliases: &["storage"],
+        aliases: &["entity-storage"],
         bare: "entity-storage",
     },
     Document {
         id: "entity-facets",
         path: "docs/entity-facets-spec.md",
-        aliases: &["facets"],
+        aliases: &["entity-facets"],
         bare: "entity-facets",
     },
     Document {
@@ -125,10 +125,10 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "agent",
     },
     Document {
-        id: "sandbox",
-        path: "docs/sandbox-spec.md",
-        aliases: &["sandbox"],
-        bare: "sandbox",
+        id: "agent-sandbox",
+        path: "docs/agent-sandbox-spec.md",
+        aliases: &["agent-sandbox"],
+        bare: "agent-sandbox",
     },
     Document {
         id: "machine-host",
@@ -155,22 +155,22 @@ pub const DOCUMENTS: &[Document] = &[
         bare: "compatibility",
     },
     Document {
-        id: "hw",
+        id: "hardware-envelope",
         path: "docs/hardware-envelope.md",
-        aliases: &["hw"],
-        bare: "hw",
+        aliases: &["hardware-envelope"],
+        bare: "hardware-envelope",
     },
     // Numbers nothing of its own: it is written against the actor spec's
     // §10, and every bare `§N` in it is an actor citation.
     Document {
-        id: "simulation",
+        id: "simulation-testing",
         path: "docs/simulation-testing.md",
         aliases: &["simulation-testing"],
         bare: "actor",
     },
-    // A deployment guide for the agent runtime: its `spec §6.2` is the agent spec.
+    // A deployment guide for the agent runtime: its bare `§6.2` is the agent spec.
     Document {
-        id: "standalone",
+        id: "standalone-deployment",
         path: "docs/standalone-deployment.md",
         aliases: &[],
         bare: "agent",
@@ -220,7 +220,7 @@ pub const DOCUMENTS: &[Document] = &[
     },
     // Its examples are drawn from the actor spec.
     Document {
-        id: "principles",
+        id: "design-principles",
         path: "design-principles.md",
         aliases: &[],
         bare: "actor",
@@ -243,10 +243,10 @@ pub const CRATES: &[(&str, &[&str])] = &[
     ("agent", &["agent"]),
     ("agent-anthropic", &["agent"]),
     ("agent-http", &["agent"]),
-    ("agent-gateway", &["agent"]),
+    ("agent-gateway", &["agent-gateway", "agent"]),
     ("agent-node", &["agent"]),
     ("agent-tui", &["agent"]),
-    ("agent-sandbox", &["sandbox", "agent"]),
+    ("agent-sandbox", &["agent-sandbox", "agent"]),
     ("machine", &["machine"]),
     ("machine-host", &["machine-host"]),
     ("machine-proto", &["machine-host"]),

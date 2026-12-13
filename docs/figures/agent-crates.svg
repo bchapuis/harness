@@ -37,7 +37,7 @@
 <circle cx="210.0" cy="544.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="548.0" font-size="12" fill="#4a43e0" text-anchor="end">ACTOR</text>
 <text x="162.0" y="565.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">ACTOR-SPEC</text>
-<text x="162.0" y="578.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">CLUSTER-SPEC</text>
+<text x="162.0" y="578.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">ACTOR-CLUSTER-SPEC</text>
 <rect x="210.0" y="406.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="416.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="385.0" y="440.0" font-size="14" fill="#4a43e0" text-anchor="middle">entity</text>
@@ -86,7 +86,7 @@
 <circle cx="210.0" cy="178.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="182.0" font-size="12" fill="#4a43e0" text-anchor="end">AGENT</text>
 <text x="162.0" y="199.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">AGENT-SPEC</text>
-<text x="162.0" y="212.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">SANDBOX-SPEC</text>
+<text x="162.0" y="212.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">AGENT-SANDBOX-SPEC</text>
 <rect x="210.0" y="40.0" width="620.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="50.0" width="600.0" height="72.0" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="520.0" y="74.0" font-size="14" fill="#ffffff" text-anchor="middle">agent-gateway</text>

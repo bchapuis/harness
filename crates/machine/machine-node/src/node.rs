@@ -3,7 +3,7 @@
 //!
 //! A node serves no client. A gateway is a process of its own
 //! (`machine-gateway`), which the node admits as a cluster client, and whose
-//! channels reach this node's runtimes through the relay the node serves
+//! channels reach this node's machines through the relay the node serves
 //! (machine §3.5).
 
 use std::collections::BTreeMap;
@@ -32,8 +32,8 @@ use entity::cluster::EntityNode;
 use machine::EgressConfig;
 use machine::MACHINE_TYPE;
 use machine::Machine;
-use machine::MachineRuntimeProvider;
-use machine::fake::FakeRuntimeProvider;
+use machine::MachineProvider;
+use machine::fake::FakeProvider;
 use machine::hosted;
 use machine::relay;
 use machine_host::HostError;
@@ -187,21 +187,18 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     .await?;
 
     // The relay reaches a machine through the provider that boots it.
-    let runtimes = host.as_ref().map(|host| {
+    let hosted_provider = host.as_ref().map(|host| {
         let (host, egress) = (Arc::clone(host), opts.egress.clone());
-        Arc::new(hosted::HostedRuntimeProvider::new(
+        Arc::new(hosted::HostedProvider::new(
             host,
             node.to_string(),
             opts.data.join("roots"),
             egress,
         ))
     });
-    let provider: Arc<dyn MachineRuntimeProvider> = match &runtimes {
-        None => Arc::new(FakeRuntimeProvider::new(
-            system.clone(),
-            FAKE_WRITE_INTERVAL,
-        )),
-        Some(runtimes) => Arc::clone(runtimes) as Arc<dyn MachineRuntimeProvider>,
+    let provider: Arc<dyn MachineProvider> = match &hosted_provider {
+        None => Arc::new(FakeProvider::new(system.clone(), FAKE_WRITE_INTERVAL)),
+        Some(hosted) => Arc::clone(hosted) as Arc<dyn MachineProvider>,
     };
     let entity_node = EntityNode::durable(system.clone(), &opts.data);
     let config = || EntityConfig {
@@ -216,12 +213,12 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
         Arc::new(move || Machine::new(Arc::clone(&provider))),
     );
 
-    let isolation = match &host {
+    let grade = match &host {
         None => "no machine: durability only".to_string(),
-        Some(host) => format!("{} isolation", host.isolation()),
+        Some(host) => format!("{} grade", host.grade()),
     };
     eprintln!(
-        "[{node}] joined (voter {}/{}), data {}, mechanism {mechanism:?} ({isolation})",
+        "[{node}] joined (voter {}/{}), data {}, mechanism {mechanism:?} ({grade})",
         opts.id,
         opts.nodes,
         opts.data.display(),
@@ -250,10 +247,10 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     let listener = listener.map_err(|e| format!("bind relay {addr}: {e}"))?;
     eprintln!("[{node}] relay for gateways on {addr}");
     let dial = move |machine: EntityId| {
-        let runtimes = runtimes.clone();
+        let hosted_provider = hosted_provider.clone();
         async move {
-            match runtimes {
-                Some(runtimes) => runtimes.guest(&machine).await,
+            match hosted_provider {
+                Some(hosted) => hosted.guest(&machine).await,
                 None => Err(HostError::Mechanism(format!(
                     "{machine}: its node runs --mechanism none, which has no machine to reach. Run \
                      --mechanism container or --mechanism microvm for a real one."

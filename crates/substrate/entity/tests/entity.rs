@@ -263,19 +263,19 @@ fn a_snapshot_beyond_the_committed_head_fails_the_activation() {
 #[test]
 fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
     let store = MemoryEntityStore::new();
-    let name = EntityId::new("test.Counter", "e4/structural");
+    let id = EntityId::new("test.Counter", "e4/structural");
     let shard = |index| ShardId {
         entity_type: "test.Counter",
         index,
     };
     let snapshot_seq = || {
-        let snapshot = store.load_snapshot(shard(0), &name).unwrap();
+        let snapshot = store.load_snapshot(shard(0), &id).unwrap();
         snapshot.map(|(seq, _)| seq)
     };
     for round in 0..6u64 {
         let _ = store.append_records(
             shard(0),
-            &name,
+            &id,
             Seq::new(round * 2),
             Term::ZERO,
             vec![vec![round as u8], vec![round as u8]],
@@ -283,14 +283,14 @@ fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
         );
         if let Some(seq) = snapshot_seq() {
             assert!(
-                seq <= store.head(shard(0), &name).unwrap(),
+                seq <= store.head(shard(0), &id).unwrap(),
                 "round {round}: after an append"
             );
         }
-        let head = store.head(shard(0), &name).unwrap();
+        let head = store.head(shard(0), &id).unwrap();
         let _ = store.save_snapshot(
             shard(0),
-            &name,
+            &id,
             head,
             Term::ZERO,
             vec![round as u8],
@@ -298,7 +298,7 @@ fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
         );
         assert_eq!(
             snapshot_seq(),
-            Some(store.head(shard(0), &name).unwrap()),
+            Some(store.head(shard(0), &id).unwrap()),
             "round {round}: a snapshot taken at the head compacts to exactly it",
         );
     }
@@ -346,7 +346,7 @@ fn an_activator_read_leaves_a_hibernated_entity_asleep() {
     );
 }
 
-/// §7, storage §8: a page reports its compaction base rather than a silent gap.
+/// §7, entity-storage §8: a page reports its compaction base rather than a silent gap.
 #[test]
 fn a_compacted_entity_reports_its_base_instead_of_a_silent_gap() {
     let (sim, _, system) = local(13);
@@ -573,11 +573,11 @@ fn entity_named_hosts_one_entity_under_many_type_names() {
     let researchers = named("agent.researcher");
     let summarizers = named("agent.summarizer");
     assert_eq!(
-        researchers.entity("c/0").name().entity_type(),
+        researchers.entity("c/0").id().entity_type(),
         "agent.researcher"
     );
     assert_eq!(
-        summarizers.entity("c/0").name().entity_type(),
+        summarizers.entity("c/0").id().entity_type(),
         "agent.summarizer"
     );
     sim.block_on(async move {

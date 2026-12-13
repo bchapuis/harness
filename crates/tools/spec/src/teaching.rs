@@ -147,7 +147,7 @@ mod tests {
         assert!(uses("two nodes", "node"));
         assert!(uses("the node's disk", "node"));
         assert!(uses("a write-ahead log", "log"));
-        assert!(!uses("a catalogue", "log"));
+        assert!(!uses("a catalog", "log"));
         assert!(!uses("a statement", "state"));
         assert!(!uses("recorded", "record"));
         assert!(uses("a replica set of three", "replica set"));

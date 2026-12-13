@@ -190,7 +190,7 @@ impl Completion {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunError {
     BudgetExhausted,
-    Cancelled,
+    Canceled,
     Model(ModelError),
 }
 
@@ -199,7 +199,7 @@ impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RunError::BudgetExhausted => f.write_str("budget exhausted"),
-            RunError::Cancelled => f.write_str("cancelled"),
+            RunError::Canceled => f.write_str("canceled"),
             RunError::Model(e) => write!(f, "model failure: {e}"),
         }
     }
@@ -232,7 +232,7 @@ pub enum RecordBody {
         budget: Budget,
         explicit: bool,
     },
-    TurnStarted {
+    RunStarted {
         turn: TurnId,
     },
     ModelResponse {
@@ -409,7 +409,7 @@ pub struct AgentState {
     /// Accepted turns not yet started, in acceptance order.
     pub(crate) queue: VecDeque<QueuedTurn>,
     pub(crate) live: Option<LiveRun>,
-    /// The cancels cancelled runs still owe their children (§8.2), by the
+    /// The cancels canceled runs still owe their children (§8.2), by the
     /// delegating turn and call.
     pub(crate) cancels_owed: BTreeMap<TurnId, BTreeMap<CallId, ChildRef>>,
 }
@@ -460,7 +460,7 @@ impl AgentState {
                     budget: *budget,
                 });
             }
-            RecordBody::TurnStarted { turn } => {
+            RecordBody::RunStarted { turn } => {
                 if self.live.is_none()
                     && self.queue.front().is_some_and(|q| &q.turn == turn)
                     && let Some(queued) = self.queue.pop_front()
@@ -544,7 +544,7 @@ impl AgentState {
                 // transcript answers each (§3.1), and each journaled child
                 // becomes an owed cancel (§8.2 item 2).
                 if let Some(live) = self.live.take_if(|l| &l.turn == turn)
-                    && outcome == &Err(RunError::Cancelled)
+                    && outcome == &Err(RunError::Canceled)
                 {
                     self.interrupt_unanswered(&live.pending);
                     let owed: BTreeMap<CallId, ChildRef> = live
@@ -556,7 +556,7 @@ impl AgentState {
                         self.cancels_owed.insert(turn.clone(), owed);
                     }
                 }
-                // A turn cancelled while queued ends without ever starting.
+                // A turn canceled while queued ends without ever starting.
                 self.queue.retain(|q| &q.turn != turn);
                 if let Some(facts) = self.turns.get_mut(turn) {
                     facts.outcome = Some(outcome.clone());
@@ -630,7 +630,7 @@ mod tests {
         let mut state = AgentState::default();
         apply(&mut state, submitted(T1, false));
         let turn = TurnId::new(T1);
-        apply(&mut state, RecordBody::TurnStarted { turn: turn.clone() });
+        apply(&mut state, RecordBody::RunStarted { turn: turn.clone() });
         let calls = calls.iter().map(|(id, name)| ToolCall {
             id: CallId::new(*id),
             name: name.to_string(),
@@ -675,7 +675,7 @@ mod tests {
 
         apply(
             &mut state,
-            RecordBody::TurnStarted {
+            RecordBody::RunStarted {
                 turn: TurnId::new("t2"),
             },
         );
@@ -701,24 +701,24 @@ mod tests {
         };
         apply(&mut base, child);
 
-        let mut cancelled = base.clone();
-        apply(&mut cancelled, ended(T1, Err(RunError::Cancelled)));
+        let mut canceled = base.clone();
+        apply(&mut canceled, ended(T1, Err(RunError::Canceled)));
         let interrupted = |id: &str| Entry::ToolResult {
             call: CallId::new(id),
             outcome: Err(ToolError::Interrupted),
         };
         assert_eq!(
-            cancelled.transcript[cancelled.transcript.len() - 2..],
+            canceled.transcript[canceled.transcript.len() - 2..],
             [interrupted("c"), interrupted("a")],
         );
-        let owed = &cancelled.cancels_owed[&TurnId::new(T1)][&CallId::new("a")];
+        let owed = &canceled.cancels_owed[&TurnId::new(T1)][&CallId::new("a")];
         assert_eq!(owed.agent, AgentId::new("s/t1/a"));
         let delivered = RecordBody::CancelDelivered {
             turn: TurnId::new(T1),
             call: CallId::new("a"),
         };
-        apply(&mut cancelled, delivered);
-        assert!(cancelled.cancels_owed.is_empty());
+        apply(&mut canceled, delivered);
+        assert!(canceled.cancels_owed.is_empty());
 
         // No other outcome answers a call or owes a cancel, and a resolved
         // delegation is owed none.
@@ -727,19 +727,19 @@ mod tests {
         assert_eq!(exhausted.transcript, base.transcript);
         assert!(exhausted.cancels_owed.is_empty());
         apply(&mut base, outcome("a", Ok("child-answer".into())));
-        apply(&mut base, ended(T1, Err(RunError::Cancelled)));
+        apply(&mut base, ended(T1, Err(RunError::Canceled)));
         assert!(base.cancels_owed.is_empty());
     }
 
     #[test]
-    fn a_turn_cancelled_while_queued_ends_without_starting() {
+    fn a_turn_canceled_while_queued_ends_without_starting() {
         let mut state = requested(&[]);
         apply(&mut state, submitted("t2", false));
-        apply(&mut state, ended("t2", Err(RunError::Cancelled)));
+        apply(&mut state, ended("t2", Err(RunError::Canceled)));
         assert!(state.queue.is_empty());
         assert_eq!(state.live.as_ref().expect("t1 live").turn, TurnId::new(T1));
         let recorded = &state.turns[&TurnId::new("t2")].outcome;
-        assert_eq!(recorded, &Some(Err(RunError::Cancelled)));
+        assert_eq!(recorded, &Some(Err(RunError::Canceled)));
         assert_eq!(state.transcript.len(), 2);
     }
 

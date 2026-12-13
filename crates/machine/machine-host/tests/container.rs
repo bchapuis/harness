@@ -97,7 +97,7 @@ async fn a_tap_is_refused_not_ignored() {
             disk: "/nonexistent.img".into(),
             workspace: "/nonexistent".into(),
             vcpus: 1,
-            mem_mib: 64,
+            memory_mib: 64,
             tap: Some(Tap {
                 device: "tap0".to_string(),
                 guest_mac: "02:00:00:00:00:01".to_string(),

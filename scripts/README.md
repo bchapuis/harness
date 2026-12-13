@@ -1,4 +1,4 @@
-# scripts
+# Scripts
 
 Developer scripts beyond the two demos, which stay at the repository root because they are what a newcomer runs first:
 
@@ -14,5 +14,5 @@ The scripts here are named `<verb>-<subject>.sh`, and each changes to the worksp
 
 Two kinds of script live elsewhere:
 
-- A script that builds one artifact sits beside it as `build.sh`: `guest/machine-rootfs`, `guest/machine-runner`, `guest/qjs-runner`. CI cache keys hash these paths.
+- A script that builds one artifact sits beside it as `build.sh`: `guest/machine-rootfs`, `guest/machine-runner`, `wasm/qjs-runner`. CI cache keys hash these paths.
 - A script that drives one deployment sits with its manifests: `k8s/deploy.sh`.

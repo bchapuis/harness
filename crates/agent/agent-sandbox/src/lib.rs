@@ -1,15 +1,15 @@
 //! The tiered sandbox provider: [`TieredSandboxes`] is a
 //! [`SandboxProvider`] (agent §3.3) that opens one sandbox per agent
 //! activation over the workspace directory its caller owns. Its contract is
-//! `docs/sandbox-spec.md`; its catalogue of S1 to S5 is
-//! `tests/conformance_catalogue.rs`.
+//! `docs/agent-sandbox-spec.md`; its catalog of S1 to S5 is
+//! `tests/catalog.rs`.
 //!
 //! What it offers, each tier provisioned on the first call that carries it
-//! (sandbox §4.2):
+//! (agent-sandbox §4.2):
 //!
 //! - `Workspace`: the typed file tools, over a `cap-std` handle that cannot
 //!   name a path outside the workspace (S1).
-//! - `Compute` (feature `quickjs`): `run_js`, a script in the QuickJS runner
+//! - `Compute` (feature `compute`): `run_js`, a script in the QuickJS runner
 //!   inside a hermetic `wasmtime` instance (S2).
 //! - `Native` (feature `native`): `shell`, in an OCI container or a
 //!   Firecracker microVM, whichever the deployment configures. Neither has a
@@ -18,7 +18,7 @@
 //!   egress is refused at [`open`](SandboxProvider::open).
 //!
 //! [`TieredSandboxes::tools`] publishes exactly the tools the provider can
-//! execute as configured (sandbox §3.1).
+//! execute as configured (agent-sandbox §3.1).
 //!
 //! `Workspace` and `Compute` calls run to completion inside one poll of the
 //! returned future, once they hold the workspace: under a microVM they first
@@ -42,8 +42,10 @@ use agent::ToolError;
 use cap_std::fs::Dir;
 use serde_json::Value;
 
-#[cfg(feature = "quickjs")]
+#[cfg(feature = "compute")]
 mod compute;
+#[cfg(feature = "native")]
+mod container;
 #[cfg(feature = "native")]
 mod microvm;
 #[cfg(feature = "native")]
@@ -53,14 +55,14 @@ mod workspace;
 #[cfg(feature = "native")]
 pub use microvm::MicroVmConfig;
 
-/// The provider (sandbox §3.1). As built by [`new`](TieredSandboxes::new) it
+/// The provider (agent-sandbox §3.1). As built by [`new`](TieredSandboxes::new) it
 /// offers `Workspace` alone; each `with_` method configures one more tier.
 #[derive(Default)]
 pub struct TieredSandboxes {
-    #[cfg(feature = "quickjs")]
+    #[cfg(feature = "compute")]
     runner: Option<Arc<[u8]>>,
     #[cfg(feature = "native")]
-    native: Option<native::Realization>,
+    native: Option<native::Mechanism>,
 }
 
 impl TieredSandboxes {
@@ -69,8 +71,8 @@ impl TieredSandboxes {
     }
 
     /// Offer `run_js`, through the QuickJS runner built from
-    /// `guest/qjs-runner` and committed as `modules/qjs.wasm`.
-    #[cfg(feature = "quickjs")]
+    /// `wasm/qjs-runner` and committed as `modules/qjs.wasm`.
+    #[cfg(feature = "compute")]
     pub fn quickjs(mut self) -> TieredSandboxes {
         self.runner = Some(Arc::from(&include_bytes!("../modules/qjs.wasm")[..]));
         self
@@ -81,33 +83,33 @@ impl TieredSandboxes {
     /// container image.
     #[cfg(feature = "native")]
     pub fn container_cli(mut self, cli: impl Into<String>) -> TieredSandboxes {
-        self.native = Some(native::Realization::Container(cli.into()));
+        self.native = Some(native::Mechanism::Container(cli.into()));
         self
     }
 
     /// Offer `shell` in a Firecracker microVM. The profile's `image` names the
-    /// base rootfs. A provider has one native realization: the last one
+    /// base rootfs. A provider has one native mechanism: the last one
     /// configured.
     #[cfg(feature = "native")]
     pub fn microvm(mut self, config: MicroVmConfig) -> TieredSandboxes {
-        self.native = Some(native::Realization::MicroVm(Arc::new(config)));
+        self.native = Some(native::Mechanism::MicroVm(Arc::new(config)));
         self
     }
 
     /// The declarations of the tools this provider executes as configured,
     /// for a deployment to register on its kinds unchanged: the file tools,
     /// `run_js` with the runner, and `shell` in the words of the native
-    /// realization.
+    /// mechanism.
     pub fn tools(&self) -> Vec<ToolDecl> {
         #[allow(unused_mut)] // Unused in a build with `Workspace` alone.
         let mut tools = workspace::tools();
-        #[cfg(feature = "quickjs")]
+        #[cfg(feature = "compute")]
         if self.runner.is_some() {
             tools.push(compute::run_js_tool());
         }
         #[cfg(feature = "native")]
-        if let Some(realization) = &self.native {
-            tools.push(native::shell_tool(realization));
+        if let Some(mechanism) = &self.native {
+            tools.push(native::shell_tool(mechanism));
         }
         tools
     }
@@ -120,9 +122,9 @@ impl TieredSandboxes {
 
 impl SandboxProvider for TieredSandboxes {
     /// Refuses a profile that grants egress or whose cap holds `Network`:
-    /// `Native` carries `Network`'s grants (sandbox §4.1), neither native
-    /// realization has a network path, and a grant is honored or refused,
-    /// never withheld (sandbox §3.1). The refusal does not depend on which
+    /// `Native` carries `Network`'s grants (agent-sandbox §4.1), neither native
+    /// mechanism has a network path, and a grant is honored or refused,
+    /// never withheld (agent-sandbox §3.1). The refusal does not depend on which
     /// tiers the build or the provider has.
     fn open(
         &self,
@@ -140,14 +142,14 @@ impl SandboxProvider for TieredSandboxes {
         // The agent's seed (S2). The zeros stand for a base seed that no
         // deployment set; they stay because a script's `Math.random` stream
         // is a function of this digest.
-        #[cfg(feature = "quickjs")]
-        let compute = compute::Compute::new(
+        #[cfg(feature = "compute")]
+        let compute = compute::ComputeTier::new(
             fnv64(format!("0000000000000000|{}", agent.as_str()).as_bytes()),
             profile.compute,
             self.runner.clone(),
         );
         #[cfg(feature = "native")]
-        let (realization, image, agent) = (
+        let (mechanism, image, agent) = (
             self.native.clone(),
             profile.image.clone(),
             agent.as_str().to_string(),
@@ -174,8 +176,8 @@ impl SandboxProvider for TieredSandboxes {
             let dir = Arc::new(dir);
             Ok(Arc::new(TieredSandbox(Arc::new(Tiers {
                 #[cfg(feature = "native")]
-                native: native::Native::new(realization, image, &agent, &dir, &host_path),
-                #[cfg(feature = "quickjs")]
+                native: native::Native::new(mechanism, image, &agent, &dir, &host_path),
+                #[cfg(feature = "compute")]
                 compute,
                 path,
                 dir,
@@ -192,8 +194,8 @@ struct Tiers {
     path: PathBuf,
     /// The capability handle (S1): the only filesystem any tier sees.
     dir: Arc<Dir>,
-    #[cfg(feature = "quickjs")]
-    compute: compute::Compute,
+    #[cfg(feature = "compute")]
+    compute: compute::ComputeTier,
     #[cfg(feature = "native")]
     native: native::Native,
 }
@@ -214,7 +216,7 @@ impl Sandbox for TieredSandbox {
             };
             let result = match tier {
                 Tier::Workspace => workspace::call(&tiers.dir, &name, &input),
-                #[cfg(feature = "quickjs")]
+                #[cfg(feature = "compute")]
                 Tier::Compute => tiers.compute.call(&tiers.dir, &name, &input),
                 #[cfg(feature = "native")]
                 Tier::Native => tiers.native.call(&name, &input).await,
@@ -225,11 +227,11 @@ impl Sandbox for TieredSandbox {
                 }
             };
             // A vanished workspace is environment loss, whatever the call
-            // returned (sandbox §6): the handle keeps a deleted directory
+            // returned (agent-sandbox §6): the handle keeps a deleted directory
             // open, so a call can succeed against it with nowhere durable
             // for its effects. Only a stat of the path sees the deletion. A
             // lost container or VM over a live workspace stays an ordinary
-            // error (sandbox §6).
+            // error (agent-sandbox §6).
             match (std::fs::metadata(&tiers.path), result) {
                 (Ok(_), result) => result,
                 (Err(stat), Ok(_)) => Err(ToolError::EnvironmentLost(format!(
@@ -242,9 +244,9 @@ impl Sandbox for TieredSandbox {
         })
     }
 
-    /// The workspace directory stays: it is the caller's (sandbox §3.1).
+    /// The workspace directory stays: it is the caller's (agent-sandbox §3.1).
     fn release(&self) -> BoxFuture<'static, ()> {
-        #[cfg(feature = "quickjs")]
+        #[cfg(feature = "compute")]
         self.0.compute.release();
         #[cfg(feature = "native")]
         let tiers = Arc::clone(&self.0);
@@ -265,7 +267,7 @@ fn unknown_tool(name: &str) -> ToolError {
 /// VM's control directory. All three are visible outside the process, so the
 /// function must not change. Not collision-resistant, and no use needs it to
 /// be.
-#[cfg(any(feature = "quickjs", feature = "native"))]
+#[cfg(any(feature = "compute", feature = "native"))]
 fn fnv64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {

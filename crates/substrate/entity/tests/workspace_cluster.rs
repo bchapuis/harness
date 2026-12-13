@@ -1,6 +1,6 @@
-//! The workspace facet on the clustered `Quorum` level (facets §5.1, entity §1.2):
+//! The workspace facet on the clustered `Quorum` level (entity-facets §5.1, entity §1.2):
 //! a file captured on one node reads back from any node (E13), survives the
-//! loss of a minority of replicas (E14), and root-driven repair (storage §9
+//! loss of a minority of replicas (E14), and root-driven repair (entity-storage §9
 //! `repair_facets`) re-replicates a checkpoint chunk a replica missed.
 
 mod support;
@@ -162,7 +162,7 @@ fn cluster(
 }
 
 /// Whether `node`'s store holds a file named for blob `id`. A store is per
-/// entity type, then per node (storage §4).
+/// entity type, then per node (entity-storage §4).
 fn blob_on_node(root: &Path, node: NodeId, id: BlobId) -> bool {
     fn walk(dir: &Path, name: &str) -> bool {
         std::fs::read_dir(dir)

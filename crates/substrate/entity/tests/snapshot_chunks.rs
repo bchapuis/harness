@@ -1,4 +1,4 @@
-//! Facet 0's state through the blob area (storage §8).
+//! Facet 0's state through the blob area (entity-storage §8).
 //!
 //! Past a threshold a composite snapshot stores the encoded `State` as
 //! content-defined chunks and carries only their manifest, so the record a
@@ -153,17 +153,17 @@ impl Fixture {
     }
 
     /// The snapshot record's size in bytes, or 0 without one.
-    fn snapshot_bytes(&self, name: &str) -> usize {
-        let name = EntityId::new(Transcript::ENTITY_TYPE, name);
+    fn snapshot_bytes(&self, key: &str) -> usize {
+        let id = EntityId::new(Transcript::ENTITY_TYPE, key);
         self.store
-            .load_snapshot(shard(0), &name)
+            .load_snapshot(shard(0), &id)
             .unwrap()
             .map_or(0, |(_, bytes)| bytes.len())
     }
 
-    fn blob_count(&self, name: &str) -> usize {
-        let name = EntityId::new(Transcript::ENTITY_TYPE, name);
-        self.store.blob_ids(shard(0), &name).len()
+    fn blob_count(&self, key: &str) -> usize {
+        let id = EntityId::new(Transcript::ENTITY_TYPE, key);
+        self.store.blob_ids(shard(0), &id).len()
     }
 }
 

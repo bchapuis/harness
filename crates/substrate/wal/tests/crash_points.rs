@@ -21,7 +21,7 @@ use serde::Serialize;
 use wal::Wal;
 
 /// The bound on one record.
-const MAX_RECORD: u32 = 1 << 16;
+const MAX_RECORD_BYTES: u32 = 1 << 16;
 
 /// This suite's record schema.
 const RECORDS: compatibility::Format = compatibility::Format::new("wal.crash_points", 1);
@@ -46,7 +46,7 @@ fn entries(n: u64) -> Vec<Entry> {
 /// Writes `records` to a fresh log and returns the file's bytes.
 fn written(dir: &Path, records: &[Entry]) -> Vec<u8> {
     let path = dir.join("full.log");
-    let (mut wal, recovered) = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS).expect("open");
+    let (mut wal, recovered) = Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS).expect("open");
     assert!(recovered.is_empty(), "a fresh log recovers nothing");
     wal.append(records).expect("append");
     fs::read(&path).expect("read back")
@@ -55,7 +55,7 @@ fn written(dir: &Path, records: &[Entry]) -> Vec<u8> {
 /// A log's header width: the length of a log that holds no record.
 fn header_len(dir: &Path) -> usize {
     let path = dir.join("empty.log");
-    drop(Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS).expect("open"));
+    drop(Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS).expect("open"));
     fs::read(&path).expect("read back").len()
 }
 
@@ -63,7 +63,7 @@ fn header_len(dir: &Path) -> usize {
 fn recover(dir: &Path, name: &str, bytes: &[u8]) -> (Vec<Entry>, PathBuf) {
     let path = dir.join(name);
     fs::write(&path, bytes).expect("write case");
-    let (_wal, recovered) = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS).expect("open");
+    let (_wal, recovered) = Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS).expect("open");
     (recovered, path)
 }
 
@@ -97,7 +97,7 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
         previous = recovered.len();
 
         // 3. Durable.
-        let again = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS)
+        let again = Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS)
             .expect("reopen")
             .1;
         assert_eq!(
@@ -107,7 +107,7 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
         );
 
         // 4. Usable.
-        let mut wal = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS)
+        let mut wal = Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS)
             .expect("reopen")
             .0;
         let extra = Entry {
@@ -117,7 +117,7 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
         wal.append(std::slice::from_ref(&extra))
             .expect("append after recovery");
         drop(wal);
-        let after = Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS)
+        let after = Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS)
             .expect("reopen after append")
             .1;
         let mut expected = recovered.clone();
@@ -154,7 +154,7 @@ fn every_single_byte_corruption_drops_that_record_and_the_rest() {
             let path = dir.path().join(format!("hdr{pos}.log"));
             fs::write(&path, &corrupt).expect("write case");
             assert!(
-                Wal::<Entry>::open(&path, MAX_RECORD, &RECORDS).is_err(),
+                Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS).is_err(),
                 "corrupting header byte {pos} was accepted; a log whose identity is \
                  damaged must be refused, not scanned",
             );
@@ -182,10 +182,10 @@ fn a_length_header_claiming_more_than_the_file_holds_is_refused() {
     let records = entries(3);
     let mut full = written(dir.path(), &records);
 
-    // Set the first frame's length to `MAX_RECORD + 1`. The scan must stop there,
+    // Set the first frame's length to `MAX_RECORD_BYTES + 1`. The scan must stop there,
     // not trust the length.
     let header = header_len(dir.path());
-    full[header..header + 4].copy_from_slice(&(MAX_RECORD + 1).to_le_bytes());
+    full[header..header + 4].copy_from_slice(&(MAX_RECORD_BYTES + 1).to_le_bytes());
     let (recovered, _) = recover(dir.path(), "oversized.log", &full);
     assert!(
         recovered.is_empty(),

@@ -1,6 +1,6 @@
-# The Hardware Envelope
+# Hardware envelope
 
-**Status:** a design note, not a specification. It states the machine this tree is written for and the rules that follow, so a review can do arithmetic instead of arguing and a stale number can be found and changed. Specifications and code cite it as **hw §N**. It constrains *performance* reasoning only; §5 says what it does not license.
+**Status:** a design note, not a specification. It states the machine this tree is written for and the rules that follow, so a review can do arithmetic instead of arguing and a stale number can be found and changed. Specifications and code cite it as **hardware-envelope §N**. It constrains *performance* reasoning only; §5 says what it does not license.
 
 ## 1. The machine
 
@@ -60,23 +60,23 @@ Two facts moved as expected: **memory holds the set, not a slice** (128 GB again
 
 Defaults, each overridable by a measurement.
 
-**hw §3.1: Amortize round trips and bytes; never amortize flushes.** Fewer fsyncs earn nothing and cost structure (I3); fewer round trips or fewer bytes on the wire buy the dominant terms (I1, I2).
+**hardware-envelope §3.1: Amortize round trips and bytes; never amortize flushes.** Fewer fsyncs earn nothing and cost structure (I3); fewer round trips or fewer bytes on the wire buy the dominant terms (I1, I2).
 
-**hw §3.2: Prefer holding to tiering.** If it fits, hold it: no spill path, no second format, no promotion policy.
+**hardware-envelope §3.2: Prefer holding to tiering.** If it fits, hold it: no spill path, no second format, no promotion policy.
 
-**hw §3.3: Spend CPU to buy simplicity, and to buy bytes.** Verify every frame on open rather than trusting a checkpoint pointer; re-hash rather than track what was verified; recompute rather than cache-and-invalidate. Each is a rounding error at 5–20 GB/s and deletes state that could be wrong. Against a 125 MB/s port, LZ4 buys forty bytes of link per byte of CPU, so compression on the replication path earns its keep here as it would not on a fast fabric.
+**hardware-envelope §3.3: Spend CPU to buy simplicity, and to buy bytes.** Verify every frame on open rather than trusting a checkpoint pointer; re-hash rather than track what was verified; recompute rather than cache-and-invalidate. Each is a rounding error at 5–20 GB/s and deletes state that could be wrong. Against a 125 MB/s port, LZ4 buys forty bytes of link per byte of CPU, so compression on the replication path earns its keep here as it would not on a fast fabric.
 
-**hw §3.4: Find the serial resource; it is not the device.** Suspects in order: the uplink, a chain of round trips, a shared lock, a single control loop. The NVMe device is last.
+**hardware-envelope §3.4: Find the serial resource; it is not the device.** Suspects in order: the uplink, a chain of round trips, a shared lock, a single control loop. The NVMe device is last.
 
-**hw §3.5: File-per-object is limited by metadata, not throughput.** One file per entity costs inodes, directory size, and descriptors, not the un-shared fsync of the classic objection.
+**hardware-envelope §3.5: File-per-object is limited by metadata, not throughput.** One file per entity costs inodes, directory size, and descriptors, not the un-shared fsync of the classic objection.
 
-**hw §3.6: A number copied from another system is not a default.** Durable Objects evicts at ten seconds because it prices multi-tenant memory. `RLIMIT_NOFILE` is 65536 because a 2010 distribution said so. SQLite pages are 4 KiB because that was a disk sector. Re-derive the number here, or write down that it was inherited.
+**hardware-envelope §3.6: A number copied from another system is not a default.** Durable Objects evicts at ten seconds because it prices multi-tenant memory. `RLIMIT_NOFILE` is 65536 because a 2010 distribution said so. SQLite pages are 4 KiB because that was a disk sector. Re-derive the number here, or write down that it was inherited.
 
-**hw §3.7: Fast hardware buys nothing at the tail.** A median flush of 30 µs and a p99.99 of 200 ms coexist on one device. Every bound, deadline, and backpressure limit exists for the tail, which the median does not change. Removing one because the median is fast is the most likely misreading of this document.
+**hardware-envelope §3.7: Fast hardware buys nothing at the tail.** A median flush of 30 µs and a p99.99 of 200 ms coexist on one device. Every bound, deadline, and backpressure limit exists for the tail, which the median does not change. Removing one because the median is fast is the most likely misreading of this document.
 
-**hw §3.8: Below a millisecond on the agent path is invisible; above a hundred is not.** From I4: no saved microseconds justify a weaker bound or a harder-to-read module. Failover windows, cold starts, capture and restore, and uplink saturation are user-visible latency and deserve the effort microseconds do not.
+**hardware-envelope §3.8: Below a millisecond on the agent path is invisible; above a hundred is not.** From I4: no saved microseconds justify a weaker bound or a harder-to-read module. Failover windows, cold starts, capture and restore, and uplink saturation are user-visible latency and deserve the effort microseconds do not.
 
-**hw §3.9: Every replicated byte is billed R−1 times to the uplink.** Dedup, delta encoding, and compression pay R−1 times over; so does write amplification, in the wrong direction. A snapshot that ships whole state, a checkpoint that re-sends unchanged blocks, a rebalance that copies a shard: each costs 8 ms per megabyte per peer. This is why facet 0's state goes through content-defined chunking (facets §4): snapshotted whole, a 2 MB transcript would cost 16 ms of uplink per peer for one appended turn; chunked, it costs what the turn changed.
+**hardware-envelope §3.9: Every replicated byte is billed R−1 times to the uplink.** Dedup, delta encoding, and compression pay R−1 times over; so does write amplification, in the wrong direction. A snapshot that ships whole state, a checkpoint that re-sends unchanged blocks, a rebalance that copies a shard: each costs 8 ms per megabyte per peer. This is why facet 0's state goes through content-defined chunking (entity-facets §4): snapshotted whole, a 2 MB transcript would cost 16 ms of uplink per peer for one appended turn; chunked, it costs what the turn changed.
 
 ## 4. Where this already decided something
 
@@ -90,7 +90,7 @@ The decisions this envelope settled (no group commit, `sync_all` over `sync_data
 
 **The simulator does not run on this hardware.** Deterministic simulation (actor §10) runs production code on one logical thread over virtual time, so anything justified by real concurrency or real device behavior stays behind a seam it can replace; that is why store I/O is a `BlockingIo` seam defaulting to inline.
 
-**hw §3.8 is not an excuse.** "The model takes a second anyway" justifies the simpler design over the faster one, never one that is both slower *and* more complex. It says nothing about throughput: a node serving many agents is bounded by aggregate work, not one agent's patience.
+**hardware-envelope §3.8 is not an excuse.** "The model takes a second anyway" justifies the simpler design over the faster one, never one that is both slower *and* more complex. It says nothing about throughput: a node serving many agents is bounded by aggregate work, not one agent's patience.
 
 ## 6. When this stops being true
 

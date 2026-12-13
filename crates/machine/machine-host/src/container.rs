@@ -39,10 +39,10 @@ use tokio::process::Command;
 
 use crate::BoxFuture;
 use crate::Duplex;
+use crate::Grade;
 use crate::HostError;
 use crate::LiveMachine;
 use crate::MachineHost;
-use crate::MachineIsolation;
 use crate::MachineKey;
 use crate::MachineSpec;
 use crate::Mount;
@@ -127,8 +127,8 @@ impl ContainerHost {
 }
 
 impl MachineHost for ContainerHost {
-    fn isolation(&self) -> MachineIsolation {
-        MachineIsolation::Container
+    fn grade(&self) -> Grade {
+        Grade::SharedKernel
     }
 
     fn start(
@@ -158,7 +158,7 @@ impl MachineHost for ContainerHost {
             let container = ContainerSpec::image(spec.key, &host.runner_image)
                 .option(&["--privileged"])
                 .option(&["--cpus", &spec.vcpus.max(1).to_string()])
-                .option(&["--memory", &format!("{}m", spec.mem_mib.max(64))])
+                .option(&["--memory", &format!("{}m", spec.memory_mib.max(64))])
                 .option(&["-e", &format!("MACHINE_DISK={GUEST_DISK}")])
                 .option(&["-e", &format!("MACHINE_SOCK_DIR={SOCKET_DIR}")])
                 .option(&["-e", &format!("MACHINE_WORKSPACE={GUEST_WORKSPACE}")])

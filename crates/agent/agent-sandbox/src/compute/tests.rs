@@ -1,10 +1,10 @@
-//! The tier against hand-written guests standing in for the runner: S2, the
-//! bounds of sandbox §5.2, and the release half of S5. `tests/quickjs.rs`
+//! The tier against hand-written modules standing in for the runner: S2, the
+//! bounds of agent-sandbox §5.2, and the release half of S5. `tests/compute.rs`
 //! runs the real runner.
 
 use super::*;
 
-/// A bump allocator, shared by the guests that read their input.
+/// A bump allocator, shared by the modules that read their input.
 const ALLOC: &str = r#"
   (global $bump (mut i32) (i32.const 1024))
   (func (export "alloc") (param i32) (result i32)
@@ -38,8 +38,8 @@ fn echo() -> String {
 fn seed_writer() -> String {
     format!(
         r#"(module
-  (import "harness" "seed" (func $seed (result i64)))
-  (import "harness" "workspace_write" (func $workspace_write (param i32 i32 i32 i32) (result i64)))
+  (import "sandbox" "seed" (func $seed (result i64)))
+  (import "sandbox" "workspace_write" (func $workspace_write (param i32 i32 i32 i32) (result i64)))
   (memory (export "memory") 1)
   (data (i32.const 16) "seed.bin")
   (data (i32.const 32) "{{\"ok\":true}}")
@@ -59,8 +59,8 @@ fn seed_writer() -> String {
     )
 }
 
-/// A guest whose `run` is `body`, with `prelude` before its memory.
-fn guest(prelude: &str, body: &str) -> String {
+/// A module whose `run` is `body`, with `prelude` before its memory.
+fn module(prelude: &str, body: &str) -> String {
     format!(
         r#"(module
   {prelude}
@@ -72,7 +72,7 @@ fn guest(prelude: &str, body: &str) -> String {
 struct Bench {
     root: tempfile::TempDir,
     dir: Arc<Dir>,
-    compute: Compute,
+    compute: ComputeTier,
 }
 
 fn bench(wat: &str, seed: u64, limits: ComputeLimits) -> Bench {
@@ -82,7 +82,7 @@ fn bench(wat: &str, seed: u64, limits: ComputeLimits) -> Bench {
     Bench {
         root,
         dir: Arc::new(dir),
-        compute: Compute::new(seed, limits, Some(runner.into())),
+        compute: ComputeTier::new(seed, limits, Some(runner.into())),
     }
 }
 
@@ -137,7 +137,7 @@ fn the_runner_receives_the_script_and_the_input() {
         bench.compute.call(&bench.dir, "run_module", &json!({})),
         "not provided",
     );
-    let bare = Compute::new(7, ComputeLimits::default(), None);
+    let bare = ComputeTier::new(7, ComputeLimits::default(), None);
     refused(
         bare.call(&bench.dir, "run_js", &json!({"code": "1"})),
         "quickjs",
@@ -145,10 +145,10 @@ fn the_runner_receives_the_script_and_the_input() {
 }
 
 #[test]
-fn the_guest_is_built_on_the_first_call_and_dropped_on_release() {
+fn the_module_is_built_on_the_first_call_and_dropped_on_release() {
     let bench = bench(&echo(), 7, ComputeLimits::default());
     let built = || bench.compute.compiled.lock().expect("lock").is_some();
-    assert!(!built(), "opening provisions nothing (sandbox §4.2)");
+    assert!(!built(), "opening provisions nothing (agent-sandbox §4.2)");
     bench.run(json!({"code": ""})).expect("run");
     assert!(built());
     bench.compute.release();
@@ -157,12 +157,12 @@ fn the_guest_is_built_on_the_first_call_and_dropped_on_release() {
 }
 
 #[test]
-fn fuel_stops_a_runaway_guest_at_the_same_point_every_run() {
+fn fuel_stops_a_runaway_module_at_the_same_point_every_run() {
     let limits = ComputeLimits {
         fuel: 100_000,
         ..ComputeLimits::default()
     };
-    let spin = guest(
+    let spin = module(
         r#"(memory (export "memory") 1)"#,
         "(loop $spin br $spin) i64.const 0",
     );
@@ -172,8 +172,8 @@ fn fuel_stops_a_runaway_guest_at_the_same_point_every_run() {
 }
 
 #[test]
-fn a_guest_importing_beyond_the_host_surface_does_not_instantiate() {
-    let ambient = guest(
+fn a_module_importing_beyond_the_host_surface_does_not_instantiate() {
+    let ambient = module(
         r#"(import "env" "fetch" (func (param i32 i32) (result i32)))
            (memory (export "memory") 1)"#,
         "i64.const 0",
@@ -183,19 +183,19 @@ fn a_guest_importing_beyond_the_host_surface_does_not_instantiate() {
 }
 
 #[test]
-fn what_a_guest_makes_the_host_spend_is_bounded() {
+fn what_a_module_makes_the_host_spend_is_bounded() {
     let run = |wat: &str, limits| bench(wat, 7, limits).run(json!({"code": ""}));
     // An output length of 4 GiB: (0 << 32) | 0xFFFF_FFFF.
-    let output = guest(r#"(memory (export "memory") 1)"#, "i64.const 4294967295");
+    let output = module(r#"(memory (export "memory") 1)"#, "i64.const 4294967295");
     refused(run(&output, ComputeLimits::default()), "over the");
     // A table that costs gigabytes before the first instruction.
-    let table = guest(
+    let table = module(
         r#"(table 100000000 funcref) (memory (export "memory") 1)"#,
         "i64.const 0",
     );
     refused(run(&table, ComputeLimits::default()), "instantiate");
     // Two pages of memory under a one-page limit.
-    let memory = guest(r#"(memory (export "memory") 2)"#, "i64.const 0");
+    let memory = module(r#"(memory (export "memory") 2)"#, "i64.const 0");
     let one_page = ComputeLimits {
         memory_bytes: 65536,
         ..ComputeLimits::default()

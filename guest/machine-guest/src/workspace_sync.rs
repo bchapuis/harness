@@ -7,7 +7,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use machine_proto::MAX_TAR;
+use machine_proto::MAX_TAR_BYTES;
 
 /// Replace the workspace's children with `tar`; the directory itself stays,
 /// since a host may have bound its own over it. No path is filtered: only the host reaches the guest, and
@@ -24,15 +24,15 @@ pub fn unpack(workspace: &Path, tar: &[u8]) -> io::Result<()> {
     tar::Archive::new(tar).unpack(workspace)
 }
 
-/// Tar the workspace, refusing mid-walk once it would pass [`MAX_TAR`].
+/// Tar the workspace, refusing mid-walk once it would pass [`MAX_TAR_BYTES`].
 pub fn pack(workspace: &Path) -> io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
-    append_dir(&mut builder, workspace, Path::new(""), &mut { MAX_TAR })?;
+    append_dir(&mut builder, workspace, Path::new(""), &mut { MAX_TAR_BYTES })?;
     builder.into_inner()
 }
 
 fn over_cap() -> io::Error {
-    io::Error::other(format!("workspace exceeds the {MAX_TAR}-byte sync cap"))
+    io::Error::other(format!("workspace exceeds the {MAX_TAR_BYTES}-byte sync cap"))
 }
 
 fn header(kind: tar::EntryType, mode: u32, size: u64) -> tar::Header {

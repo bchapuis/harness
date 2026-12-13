@@ -1,4 +1,4 @@
-//! The external registry of registry-based membership (cluster §3.3, §5.4.2).
+//! The external registry of registry-based membership (actor-cluster §3.3, §5.4.2).
 
 use actor::BoxFuture;
 use actor::NodeId;
@@ -30,7 +30,7 @@ pub enum RegistryError {
     Unavailable,
 }
 
-/// The registry's client (cluster §3.3). Each mutation returns the revision it
+/// The registry's client (actor-cluster §3.3). Each mutation returns the revision it
 /// produced.
 pub trait RegistryClient: Send + Sync + 'static {
     fn fetch(&self) -> BoxFuture<'static, Result<RegistrySnapshot, RegistryError>>;

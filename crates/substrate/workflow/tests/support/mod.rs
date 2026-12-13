@@ -3,7 +3,7 @@
 
 #![allow(dead_code)] // each suite uses a different part
 
-pub mod catalogue;
+pub mod catalog;
 pub mod cluster;
 
 use std::collections::BTreeMap;

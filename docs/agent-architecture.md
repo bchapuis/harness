@@ -40,7 +40,7 @@ The agent keeps a **journal**: an ordered list of what happened, which only grow
 |---|---|---|
 | 1 | `AgentCreated` | The agent exists |
 | 2 | `TurnSubmitted` | The prompt was accepted |
-| 3 | `TurnStarted` | The run began |
+| 3 | `RunStarted` | The run began |
 | 4 | `ModelResponse` | The model asked to run the tests |
 | 5 | `ToolOutcome` | The tests ran, and one failed |
 | 6 | `ModelResponse` | The model asked to edit a file |
@@ -150,7 +150,7 @@ Step 2 reads only the journal, so an activation made after a crash finds the unf
 
 An agent is a workflow whose effects are model calls and tool calls, and the loop of §1.1 is the workflow's cycle:
 
-1. `TurnStarted` commits, and a tick finds a model call owed and launches it.
+1. `RunStarted` commits, and a tick finds a model call owed and launches it.
 2. The response is journaled as `ModelResponse`. It asks for a tool, so the next tick launches a tool call.
 3. The result is journaled as `ToolOutcome`, and the next tick finds a model call owed again.
 4. A response that asks for no tool ends the run with `RunEnded`.
@@ -163,7 +163,7 @@ Only messages move the agent. A caller submits a turn, cancels one, or asks for 
 |---|---|
 | `agent.Submit` | a caller |
 | `agent.Cancel` | a caller |
-| `agent.TurnOutcome` | a caller |
+| `agent.ReadRunOutcome` | a caller |
 | `workflow.Tick` | the agent itself |
 | `workflow.Settled` | an effect |
 
@@ -201,7 +201,7 @@ A cluster keeps each journal on three nodes by default. It arranges this by grou
 
 Every activation of the shard lives on the leader, and every command goes there. The leader sends each record it appends to the two replicas.
 
-In a cluster a record is committed once a majority of the set, the leader counted, has stored it: two nodes of three. So the cluster can lose any one node, disk and all, and no committed record with it ([storage](entity-storage-spec.md) §3.1, §4).
+In a cluster a record is committed once a majority of the set, the leader counted, has stored it: two nodes of three. So the cluster can lose any one node, disk and all, and no committed record with it ([entity-storage](entity-storage-spec.md) §3.1, §4).
 
 A caller need not know which node leads. It holds a **reference**, a handle made from the agent's name. The name alone places the agent: its hash lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). So a reference finds the leader from any node and sends to it.
 
@@ -228,11 +228,11 @@ So a leader that is only cut off commits nothing: the replicas refuse its term. 
 | Leader | Fenced | Dead or cut off, it commits nothing: the replicas refuse its term | So two leaders never both commit |
 | Replica | Replica | It stores what the new leader appends | So the next record still has a majority |
 
-The recovered journal holds every record ever reported committed ([storage](entity-storage-spec.md) §5.2). The old node's memory is gone, which is the case §2.4 and §2.6 answered: the new leader activates the entity from the journal, and a tick redoes what has no outcome. A caller's reference sends again a command that did not run ([entity](entity-spec.md) §3.2).
+The recovered journal holds every record ever reported committed ([entity-storage](entity-storage-spec.md) §5.2). The old node's memory is gone, which is the case §2.4 and §2.6 answered: the new leader activates the entity from the journal, and a tick redoes what has no outcome. A caller's reference sends again a command that did not run ([entity](entity-spec.md) §3.2).
 
 In the example, the node is switched off after row 6. One of the other two is elected and recovers rows 1 to 6. The agent activates there, settles the edit, and goes on to row 9. The caller sees a pause.
 
-A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([storage](entity-storage-spec.md) §10). Figure 9 draws the set of Figure 8 after its leader failed.
+A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([entity-storage](entity-storage-spec.md) §10). Figure 9 draws the set of Figure 8 after its leader failed.
 
 ![Figure 9, a failover: the three nodes of Figure 8, each with what became of it, how, and why. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](figures/failover.svg)
 
@@ -275,13 +275,13 @@ This section can wait on a first reading. A replica set elects its leader (§3.2
 | Leader | Which node of the set leads the shard, and in which term | a consensus group, one for each shard | So a shard has one writer at a time |
 | Record | What a journal holds next: its leader appends it, and a majority stores it | no consensus | So a write waits on no election |
 
-Each decision is the input of the next: the replica set is chosen among the members, the leader among the set, and only the leader appends a record, under a term the stores check ([cluster](cluster-spec.md) §3.5, §5.4.3; [storage](entity-storage-spec.md) §4, §6). So a write waits on no election, and a failover is the third decision made again.
+Each decision is the input of the next: the replica set is chosen among the members, the leader among the set, and only the leader appends a record, under a term the stores check ([actor-cluster](actor-cluster-spec.md) §3.5, §5.4.3; [entity-storage](entity-storage-spec.md) §4, §6). So a write waits on no election, and a failover is the third decision made again.
 
 Figure 11 draws the four decisions over a cluster of five nodes, the first at the top.
 
 ![Figure 11, the decisions of consensus: four rows over the same five nodes, each with what the decision settles, by what, and why. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](figures/consensus.svg)
 
-The specs hold three details more. A system of one node commits a journal on its one store, with no majority ([storage](entity-storage-spec.md) §2, §3.1). A shard can move from one replica set to another ([storage](entity-storage-spec.md) §6). Replicated storage requires the leader-based control plane the table describes, and the cluster's other modes keep the members some other way ([cluster](cluster-spec.md) §5.4).
+The specs hold three details more. A system of one node commits a journal on its one store, with no majority ([entity-storage](entity-storage-spec.md) §2, §3.1). A shard can move from one replica set to another ([entity-storage](entity-storage-spec.md) §6). Replicated storage requires the leader-based control plane the table describes, and the cluster's other modes keep the members some other way ([actor-cluster](actor-cluster-spec.md) §5.4).
 
 ## 4. The sandbox: what a tool call runs in
 
@@ -289,7 +289,7 @@ A tool call runs in the least it needs: often a directory, sometimes a whole com
 
 ### 4.1 The workspace
 
-An agent's tools work on files. Its **workspace** is the directory that holds them, and it lasts as the state does: after each tool call the files that changed go into the journal with the call's result, and a new activation rebuilds the directory ([agent](agent-spec.md) §5.2). The entity spec calls such further durable state a facet ([facets](entity-facets-spec.md) §5).
+An agent's tools work on files. Its **workspace** is the directory that holds them, and it lasts as the state does: after each tool call the files that changed go into the journal with the call's result, and a new activation rebuilds the directory ([agent](agent-spec.md) §5.2). The entity spec calls such further durable state a facet ([entity-facets](entity-facets-spec.md) §5).
 
 ### 4.2 The execution ladder
 
@@ -298,7 +298,7 @@ Calls differ in what they need. Reading a file needs only the workspace. A scrip
 - A **machine** is an isolated box that a node starts from a base image: a microVM or, in development, a container. Nothing inside it lasts.
 - A **mount** puts an agent's workspace in a machine as the home directory, so what a shell command writes there is captured and outlives the machine.
 
-The sandbox offers these as the rungs of the **execution ladder**. A call climbs only as far as it needs, and a machine is the last rung ([sandbox](sandbox-spec.md) §4.1):
+The sandbox offers these as the rungs of the **execution ladder**. A call climbs only as far as it needs, and a machine is the last rung ([agent-sandbox](agent-sandbox-spec.md) §4.1):
 
 | Rung | A call runs | Starts | Adds | Why |
 |---|---|---|---|---|

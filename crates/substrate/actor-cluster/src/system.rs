@@ -1,7 +1,7 @@
 //! `ClusterSystem`: the local actor host (`LocalHost`) plus the network. It
 //! carries envelopes and replies over a [`Transport`], runs the SWIM detector
-//! (cluster §6) and the node-down cascade (cluster §5.5), runs the membership mode
-//! (cluster §5.4), and keeps the receptionist and remote watches converged by
+//! (actor-cluster §6) and the node-down cascade (actor-cluster §5.5), runs the membership mode
+//! (actor-cluster §5.4), and keeps the receptionist and remote watches converged by
 //! anti-entropy.
 
 use std::collections::BTreeMap;
@@ -71,7 +71,7 @@ use crate::registry::RegistryState;
 /// view has held still, about three intervals; the rest is margin.
 const LEAVE_ROUNDS: u32 = 8;
 
-/// Authorizes each inbound envelope (cluster §3.6) before it is decoded.
+/// Authorizes each inbound envelope (actor-cluster §3.6) before it is decoded.
 pub trait Authorizer: Send + Sync + 'static {
     fn authorize(&self, peer: NodeId, recipient: &ActorId, manifest: &str) -> bool;
 }
@@ -81,7 +81,7 @@ pub struct ClusterConfig {
     pub mailbox_capacity: usize,
     pub events: Arc<dyn EventSink>,
     pub membership: MembershipMode,
-    /// Start joining, to be admitted by the mode's authority (cluster §5.3).
+    /// Start joining, to be admitted by the mode's authority (actor-cluster §5.3).
     /// Only gossip and leader modes admit; elsewhere a node starts up.
     pub joining: bool,
     /// `None` permits every envelope that clears the transport handshake.
@@ -268,14 +268,14 @@ where
         &self.inner.membership
     }
 
-    /// Add `node` to this node's view as an up member (cluster §5.3).
+    /// Add `node` to this node's view as an up member (actor-cluster §5.3).
     pub fn add_member(&self, node: NodeId) {
         self.inner
             .membership
             .add_member(node, self.inner.clock.now());
     }
 
-    /// Leave the cluster (cluster §5.3): announce it, and return once the
+    /// Leave the cluster (actor-cluster §5.3): announce it, and return once the
     /// departure has spread. The caller then drains what it still holds and
     /// calls [`Self::shutdown`].
     ///
@@ -328,7 +328,7 @@ where
         .await;
     }
 
-    /// Admit `node` up through the mode's authority (cluster §5.4).
+    /// Admit `node` up through the mode's authority (actor-cluster §5.4).
     ///
     /// This and the three below succeed once the change holds: the registry
     /// acknowledged it, or this node saw it committed. One that already holds
@@ -337,7 +337,7 @@ where
         self.command(MembershipCommand::Admit(node)).await
     }
 
-    /// Cordon `node`, reversibly (cluster §5.1).
+    /// Cordon `node`, reversibly (actor-cluster §5.1).
     pub async fn drain(&self, node: NodeId) -> Result<(), MembershipError> {
         self.command(MembershipCommand::Drain(node)).await
     }
@@ -438,7 +438,7 @@ where
         }
     }
 
-    /// Make `node` a voter of the control group (cluster §5.4.3 item 2). Only
+    /// Make `node` a voter of the control group (actor-cluster §5.4.3 item 2). Only
     /// its leader can, so elsewhere this is [`MembershipError::NotLeader`].
     pub async fn add_voter(&self, node: NodeId) -> Result<(), MembershipError> {
         self.voter_change(node, true).await
@@ -527,7 +527,7 @@ where
     }
 
     /// The placement owner of `key` among this node's serving members
-    /// (utilities §4), so converged nodes agree.
+    /// (cluster-utilities §4), so converged nodes agree.
     pub fn place(&self, key: &[u8]) -> Option<NodeId> {
         crate::placement::owner(&self.inner.membership.serving_members(), key)
     }
@@ -562,7 +562,7 @@ where
         acked.and_then(Result::ok)
     }
 
-    /// The node-down cascade (cluster §5.5): fail every ask to `node`
+    /// The node-down cascade (actor-cluster §5.5): fail every ask to `node`
     /// `Unreachable`, and tell local watchers of its actors.
     async fn node_down_cascade(&self, node: NodeId) {
         let failed: Vec<_> = {
@@ -581,7 +581,7 @@ where
     }
 
     /// Apply the control group's commits as membership transitions, each stamped
-    /// with its index (cluster §5.2).
+    /// with its index (actor-cluster §5.2).
     ///
     /// Fails closed (compatibility V2): an entry this node skips is one its peers
     /// apply, leaving a gap in its member set while it still votes. So on an entry
@@ -1135,7 +1135,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
     }
 
     /// Record a peer's registration, unless its actor lives on a node already
-    /// down: a broadcast racing the down must not resurrect it (cluster §5.5).
+    /// down: a broadcast racing the down must not resurrect it (actor-cluster §5.5).
     fn record_registration(&self, registration: Registration) {
         if !self.inner.membership.is_down(registration.actor().node()) {
             self.receptionist().record(registration);
@@ -1258,7 +1258,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
         }
     }
 
-    /// The SWIM detector (cluster §6): each interval, apply the timeouts, then
+    /// The SWIM detector (actor-cluster §6): each interval, apply the timeouts, then
     /// probe one random member directly, then through helpers, and suspect it
     /// only if neither answers.
     async fn detector(self) {
@@ -1334,7 +1334,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
         }
     }
 
-    /// Registry mode (cluster §5.4.2): every interval, apply the registry to the
+    /// Registry mode (actor-cluster §5.4.2): every interval, apply the registry to the
     /// view, each entry at its revision. A read older than the last one applied is
     /// skipped, so a lagging read reverts nothing; a member gone since the last read
     /// goes down at the read's revision; a failed read changes nothing.

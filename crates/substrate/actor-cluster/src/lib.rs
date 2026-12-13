@@ -1,7 +1,7 @@
 //! The cluster runtime: [`ClusterSystem`], an
 //! [`ActorSystem`](actor::ActorSystem) across nodes, with its membership
 //! modes, failure detector, consensus engine, and the utilities built on them.
-//! Specified by `docs/cluster-spec.md` and `docs/cluster-utilities-spec.md`.
+//! Specified by `docs/actor-cluster-spec.md` and `docs/cluster-utilities-spec.md`.
 //!
 //! A deployment supplies the seams: a [`Transport`] for [`Frame`]s, a
 //! [`MembershipMode`], a [`RaftWal`] in leader mode, a [`RegistryClient`] in

@@ -38,7 +38,7 @@ GATEWAY=target/debug/machine-gateway
 # guest/machine-rootfs/build.sh builds; docker needs only the rootfs.
 ROOTFS="$ASSETS/machine.ext4"
 KERNEL="$ASSETS/vmlinux"
-FC_BIN="$ASSETS/firecracker"
+FIRECRACKER_BIN="$ASSETS/firecracker"
 BASE_IMAGE="$ROOTFS"
 RUNNER=${MACHINE_RUNNER_IMAGE:-machine-runner:1}
 WANT=${MACHINE_MECHANISM:-auto}
@@ -46,17 +46,17 @@ MECHANISM=none
 MECHANISM_ARGS=()
 
 docker_ok() { docker version >/dev/null 2>&1; }
-fc_ready()  { [ "$kvm" = yes ] && [ -f "$FC_BIN" ] && [ -f "$KERNEL" ] && [ -f "$ROOTFS" ]; }
+microvm_ready()  { [ "$kvm" = yes ] && [ -f "$FIRECRACKER_BIN" ] && [ -f "$KERNEL" ] && [ -f "$ROOTFS" ]; }
 docker_ready() { [ -f "$ROOTFS" ] && docker_ok; }
 # The kernel and VMM count only where KVM can use them.
 assets_missing() {
   [ ! -f "$ROOTFS" ] && return 0
-  [ "$kvm" = yes ] && { [ ! -f "$FC_BIN" ] || [ ! -f "$KERNEL" ]; }
+  [ "$kvm" = yes ] && { [ ! -f "$FIRECRACKER_BIN" ] || [ ! -f "$KERNEL" ]; }
 }
 
 use_microvm() {
   MECHANISM=microvm
-  MECHANISM_ARGS=(--firecracker "$FC_BIN" --kernel "$KERNEL")
+  MECHANISM_ARGS=(--firecracker "$FIRECRACKER_BIN" --kernel "$KERNEL")
 }
 
 use_container() {
@@ -87,8 +87,8 @@ if [ "$WANT" != none ] && assets_missing; then
     # Smaller than the build's 1 GiB default: provisioning imports and
     # replicates the whole image, so its size is the cost of `create`.
     echo "▸ building guest assets (docker; a few minutes the first time)"
-    if [ "$kvm" = yes ]; then vmm=1; else vmm=0; fi
-    MACHINE_IMAGE_MIB=${MACHINE_IMAGE_MIB:-512} VMM_ASSETS=$vmm guest/machine-rootfs/build.sh
+    if [ "$kvm" = yes ]; then microvm=1; else microvm=0; fi
+    MACHINE_IMAGE_MIB=${MACHINE_IMAGE_MIB:-512} MICROVM_ASSETS=$microvm guest/machine-rootfs/build.sh
   else
     echo "  Run guest/machine-rootfs/build.sh to get a real guest (needs docker)."
   fi
@@ -96,7 +96,7 @@ fi
 
 case "$WANT" in
   auto)
-    if fc_ready; then
+    if microvm_ready; then
       use_microvm
     elif docker_ready; then
       echo "  No microVM here, but docker can hold the machine's own rootfs: using --mechanism container."
@@ -107,7 +107,7 @@ case "$WANT" in
     fi
     ;;
   microvm)
-    fc_ready || { echo "MACHINE_MECHANISM=microvm, but this host has no usable /dev/kvm or is missing $FC_BIN/$KERNEL/$ROOTFS." >&2; exit 1; }
+    microvm_ready || { echo "MACHINE_MECHANISM=microvm, but this host has no usable /dev/kvm or is missing $FIRECRACKER_BIN/$KERNEL/$ROOTFS." >&2; exit 1; }
     use_microvm
     ;;
   container)
@@ -153,7 +153,7 @@ trap cleanup EXIT INT TERM
 
 # --- The cluster --------------------------------------------------------------
 # A node serves no SSH: it admits the gateway as a cluster client, and serves
-# the relay the gateway reaches its guests through.
+# the relay the gateway reaches its machines through.
 echo "▸ booting three nodes (logs in $DATA/node*.log)"
 for i in 1 2 3; do
   "$BIN" node --id "$i" --nodes 3 --data "$DATA/node$i" --secret "$SECRET" \
@@ -187,7 +187,7 @@ done
 # host key is drawn here, so its identity survives every move.
 echo "▸ creating machine \`$MACHINE\`"
 "$BIN" create "$MACHINE" "${ADMIN[@]}" --base-image "$BASE_IMAGE" --key "$KEY.pub" \
-  --vcpus 1 --mem-mib 512 --checkpoint-secs 30 --lease-secs 10
+  --vcpus 1 --memory-mib 512 --checkpoint-secs 30 --lease-secs 10
 
 STATUS_CMD="$BIN status $MACHINE ${ADMIN[*]}"
 SSH_OPTS="-i $KEY -o UserKnownHostsFile=$DATA/known_hosts -o StrictHostKeyChecking=accept-new"

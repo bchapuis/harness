@@ -26,7 +26,7 @@ struct Bytes(#[serde(with = "serde_bytes")] Vec<u8>);
 
 #[derive(Serialize, Deserialize)]
 struct Record {
-    session: String,
+    agent: String,
     turn: u64,
     tokens: u64,
     tool: String,
@@ -35,7 +35,7 @@ struct Record {
 
 fn record() -> Record {
     Record {
-        session: "session-01HQ8V3XK2".to_string(),
+        agent: "agent-01HQ8V3XK2".to_string(),
         turn: 42,
         tokens: 1_536,
         tool: "shell".to_string(),

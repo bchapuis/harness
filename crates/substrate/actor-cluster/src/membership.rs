@@ -1,6 +1,6 @@
-//! The membership view (cluster §5, §6): each member's state, reachability,
+//! The membership view (actor-cluster §5, §6): each member's state, reachability,
 //! incarnation, and authority stamp, with the merge rule every mode shares. The
-//! mode (cluster §5.4) decides who writes it.
+//! mode (actor-cluster §5.4) decides who writes it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::registry::RegistryClient;
 const TOMBSTONE_AFTER: Duration = Duration::from_secs(30);
 const PRUNE_AFTER: Duration = Duration::from_secs(30);
 
-/// A member's state (cluster §5.1). The declaration order is the wire format.
+/// A member's state (actor-cluster §5.1). The declaration order is the wire format.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum MemberStatus {
     Joining,
@@ -56,7 +56,7 @@ impl MemberStatus {
     }
 }
 
-/// The detector's verdict (cluster §6), ordered by severity: at equal
+/// The detector's verdict (actor-cluster §6), ordered by severity: at equal
 /// incarnation the more severe claim wins.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub enum Reachability {
@@ -73,7 +73,7 @@ pub enum DowningPolicy {
     Timeout(Duration),
 }
 
-/// The detector's parameters (cluster §6).
+/// The detector's parameters (actor-cluster §6).
 #[derive(Clone, Copy, Debug)]
 pub struct SwimConfig {
     pub probe_interval: Duration,
@@ -95,7 +95,7 @@ impl Default for SwimConfig {
     }
 }
 
-/// Registry-based mode (cluster §5.4.2). The detector only observes.
+/// Registry-based mode (actor-cluster §5.4.2). The detector only observes.
 #[derive(Clone)]
 pub struct RegistryMode {
     pub swim: SwimConfig,
@@ -103,7 +103,7 @@ pub struct RegistryMode {
     pub sync_interval: Duration,
 }
 
-/// Leader-based mode (cluster §5.4.3). The control group's leader commits every
+/// Leader-based mode (actor-cluster §5.4.3). The control group's leader commits every
 /// transition, downs included.
 #[derive(Clone)]
 pub struct LeaderMode {
@@ -112,7 +112,7 @@ pub struct LeaderMode {
     pub downing: DowningPolicy,
 }
 
-/// Gossip-based mode (cluster §5.4.4). The coordinator admits, finalizes
+/// Gossip-based mode (actor-cluster §5.4.4). The coordinator admits, finalizes
 /// leaves, and downs.
 #[derive(Clone, Copy)]
 pub struct GossipMode {
@@ -120,7 +120,7 @@ pub struct GossipMode {
     pub downing: DowningPolicy,
 }
 
-/// Who holds the member set (cluster §5.4). Every node of a cluster runs the
+/// Who holds the member set (actor-cluster §5.4). Every node of a cluster runs the
 /// same one.
 #[derive(Clone)]
 pub enum MembershipMode {
@@ -145,7 +145,7 @@ impl MembershipMode {
     }
 }
 
-/// A transition committed to the control group (cluster §5.4.3 item 1).
+/// A transition committed to the control group (actor-cluster §5.4.3 item 1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MembershipCommand {
     Admit(NodeId),
@@ -155,7 +155,7 @@ pub enum MembershipCommand {
     Down(NodeId),
 }
 
-/// Why an operator's command did not take (cluster §5.4). A command whose
+/// Why an operator's command did not take (actor-cluster §5.4). A command whose
 /// effect already holds succeeds, so none of these means "already done".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MembershipError {
@@ -257,7 +257,7 @@ impl MembershipCommand {
     }
 }
 
-/// One node's view of one member, as gossip carries it (cluster §5.2).
+/// One node's view of one member, as gossip carries it (actor-cluster §5.2).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MemberDigest {
     pub node: NodeId,
@@ -295,7 +295,7 @@ type Roster = BTreeMap<NodeId, Member>;
 /// What the coordinator waits on to hold still: each member's state and reachability.
 type View = Vec<(NodeId, MemberStatus, Reachability)>;
 
-/// One node's view of the cluster (cluster §3.2). This node is not in its own
+/// One node's view of the cluster (actor-cluster §3.2). This node is not in its own
 /// roster: its state, incarnation, and stamp are kept apart.
 pub struct Membership {
     node: NodeId,
@@ -426,7 +426,7 @@ impl Membership {
         self.select(|_, m| !m.status.is_terminal())
     }
 
-    /// The serving set (cluster §3.2): up and not confirmed unreachable, this node
+    /// The serving set (actor-cluster §3.2): up and not confirmed unreachable, this node
     /// included, in id order. A suspect stays: suspicion is refutable noise.
     pub fn serving_members(&self) -> Vec<NodeId> {
         let mut serving = self.select(|_, m| {
@@ -519,7 +519,7 @@ impl Membership {
         }
     }
 
-    /// The gossip coordinator (cluster §5.4.4): the lowest id that is
+    /// The gossip coordinator (actor-cluster §5.4.4): the lowest id that is
     /// reachable and neither terminal nor leaving, joiners and this node included.
     pub(crate) fn coordinator(&self) -> Option<NodeId> {
         self.coordinator_in(&self.roster())
@@ -539,7 +539,7 @@ impl Membership {
             .min()
     }
 
-    /// Fold `(stamp, status)` into `m` by the merge rule (cluster §5.2): down is
+    /// Fold `(stamp, status)` into `m` by the merge rule (actor-cluster §5.2): down is
     /// absorbing, then the higher stamp wins, then the higher rank. Returns the
     /// event to emit and whether `m` just went down.
     fn fold_status(
@@ -636,7 +636,7 @@ impl Membership {
         }
     }
 
-    /// One detector tick (cluster §6, §5.4.4): reachability timeouts, the
+    /// One detector tick (actor-cluster §6, §5.4.4): reachability timeouts, the
     /// coordinator's transitions, and tombstones. Returns the nodes it downed.
     pub(crate) fn tick(&self, now: Instant) -> Vec<NodeId> {
         let mut downed = Vec::new();
@@ -784,7 +784,7 @@ impl Membership {
         digest
     }
 
-    /// Merge a peer's view (cluster §5.2): state by the merge rule, reachability
+    /// Merge a peer's view (actor-cluster §5.2): state by the merge rule, reachability
     /// by incarnation then severity. Returns the nodes it downed.
     pub(crate) fn merge(&self, incoming: Vec<MemberDigest>, now: Instant) -> Vec<NodeId> {
         let mut downed = Vec::new();
@@ -852,7 +852,7 @@ impl Membership {
     }
 
     /// A claim about this node: adopt an authority's decision (a higher stamp),
-    /// refute a suspicion by raising the incarnation (cluster §6 item 4), and
+    /// refute a suspicion by raising the incarnation (actor-cluster §6 item 4), and
     /// adopt a move up the ladder.
     fn merge_self(&self, d: MemberDigest) {
         if d.stamp > self.self_stamp.load(Ordering::Relaxed) {

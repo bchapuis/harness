@@ -1,4 +1,4 @@
-//! The SQL facet on the `Local` level (facets §5.3): WAL frames commit with the
+//! The SQL facet on the `Local` level (entity-facets §5.3): WAL frames commit with the
 //! command, a read or a command without SQL commits nothing, the handler's
 //! statements are guarded, an abandoned command rolls back, and the checkpoint
 //! plus frames replay nondeterministic SQL across hibernation (E12, E20).

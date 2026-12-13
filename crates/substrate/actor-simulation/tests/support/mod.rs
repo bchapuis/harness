@@ -283,7 +283,7 @@ pub fn local(seed: u64) -> (Simulation, SimSystem) {
     (sim, system)
 }
 
-/// A single-node system whose event stream is recorded (spec §3.6).
+/// A single-node system whose event stream is recorded (actor §3.6).
 pub fn local_recorded(seed: u64) -> (Simulation, SimSystem, Recorder) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
@@ -294,7 +294,7 @@ pub fn local_recorded(seed: u64) -> (Simulation, SimSystem, Recorder) {
 }
 
 /// A network for a multi-node cluster; call `.join(node)` to bring nodes up.
-/// `swim` enables gossip-based membership (spec cluster §5.4.4) with conservative
+/// `swim` enables gossip-based membership (actor-cluster §5.4.4) with conservative
 /// downing when `Some`; `None` runs static mode without a detector.
 pub fn cluster(seed: u64, swim: Option<SwimConfig>) -> (Simulation, SimNetwork) {
     let sim = Simulation::new(seed);
@@ -318,8 +318,8 @@ pub fn drive<T: Send + 'static>(
 
 // --- Linearizability: the shared register object (docs/simulation-testing.md) ----------------
 //
-// Shared by `conformance_linearizability.rs` (single-node scenarios) and
-// `conformance_linearizability_sweep.rs` (the cluster sweep), so both decide a
+// Shared by `linearizability.rs` (single-node scenarios) and
+// `linearizability_sweep.rs` (the cluster sweep), so both decide a
 // history against the *same* object rather than two copies that can drift.
 //
 // The mutating operations carry an **idempotency key** (`ReqId`), which is what
@@ -340,7 +340,7 @@ pub fn drive<T: Send + 'static>(
 // `SimNode` (generic actors are allowed by the spec, §3.1).
 
 /// A caller's name for one mutating call *attempt*: the idempotency key of
-/// spec §7. Unique per (client, operation), and identical across every copy
+/// actor §7. Unique per (client, operation), and identical across every copy
 /// of the same request the wire may deliver.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct ReqId {

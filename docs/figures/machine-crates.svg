@@ -36,7 +36,7 @@
 <circle cx="210.0" cy="422.0" r="2.5" fill="#4a43e0"/>
 <text x="162.0" y="426.0" font-size="12" fill="#4a43e0" text-anchor="end">ACTOR</text>
 <text x="162.0" y="443.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">ACTOR-SPEC</text>
-<text x="162.0" y="456.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">CLUSTER-SPEC</text>
+<text x="162.0" y="456.0" font-size="8.5" fill="#4a43e0" text-anchor="end" opacity="0.65">ACTOR-CLUSTER-SPEC</text>
 <rect x="210.0" y="284.0" width="350.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="294.0" width="330.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="385.0" y="318.0" font-size="14" fill="#4a43e0" text-anchor="middle">entity</text>
@@ -62,8 +62,8 @@
 <rect x="210.0" y="162.0" width="620.0" height="92.0" fill="url(#hatch)" stroke="#4a43e0"/>
 <rect x="220.0" y="172.0" width="600.0" height="72.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="520.0" y="196.0" font-size="14" fill="#4a43e0" text-anchor="middle">machine</text>
-<circle cx="403.0" cy="212.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
-<text x="525.5" y="215.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MachineRuntimeProvider, MachineRuntime</text>
+<circle cx="424.0" cy="212.5" r="2.5" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="525.5" y="215.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MachineProvider, RunningMachine</text>
 <circle cx="502.0" cy="225.5" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="525.5" y="228.9" font-size="9.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">RELAY</text>
 <line x1="202.0" y1="178.0" x2="170.0" y2="178.0" stroke="#4a43e0" stroke-dasharray="3 3"/>

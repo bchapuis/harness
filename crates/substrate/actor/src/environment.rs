@@ -1,6 +1,6 @@
-//! The environment: time, randomness, and tasks (spec §3.5).
+//! The environment: time, randomness, and tasks (actor §3.5).
 //!
-//! Nothing in the framework reads any of the three another way (spec §10.1),
+//! Nothing in the framework reads any of the three another way (actor §10.1),
 //! so the same code runs in production and under a deterministic simulator.
 // The trait methods return `impl Future + Send`, not `async fn`, so generic
 // code can spawn their futures through a `Spawner`.
@@ -13,7 +13,7 @@ pub use futures::future::BoxFuture;
 use futures::future::Either;
 
 /// A logical point in time: nanoseconds since an epoch the deployment's clocks
-/// share (spec §3.5), so an instant journaled on one node means the same on the
+/// share (actor §3.5), so an instant journaled on one node means the same on the
 /// node that reads it back. Not [`std::time::Instant`], which a virtual clock
 /// cannot make or advance, and which means nothing in another process.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -51,7 +51,7 @@ impl Add<Duration> for Instant {
     }
 }
 
-/// Real or virtual time (spec §3.5).
+/// Real or virtual time (actor §3.5).
 pub trait Clock: Clone + Send + Sync + 'static {
     fn now(&self) -> Instant;
 
@@ -75,7 +75,7 @@ pub trait Clock: Clone + Send + Sync + 'static {
     }
 }
 
-/// The only source of randomness (spec §3.5): seeded under simulation.
+/// The only source of randomness (actor §3.5): seeded under simulation.
 pub trait Entropy: Send + Sync + 'static {
     fn next_u64(&self) -> u64;
 
@@ -85,7 +85,7 @@ pub trait Entropy: Send + Sync + 'static {
     }
 }
 
-/// Where every background task starts (spec §3.5).
+/// Where every background task starts (actor §3.5).
 pub trait Spawner: Send + Sync + 'static {
     /// Named `launch` so starting a task never reads as spawning an actor.
     fn launch(&self, task: BoxFuture<'static, ()>);

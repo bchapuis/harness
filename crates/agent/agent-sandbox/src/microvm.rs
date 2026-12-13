@@ -1,4 +1,4 @@
-//! The `Native` tier in a Firecracker microVM (sandbox §5.4): hardware
+//! The `Native` tier in a Firecracker microVM (agent-sandbox §5.4): hardware
 //! isolation, one VM per activation, booted on the first `Native` call and
 //! killed on release. It builds everywhere and runs on Linux with `/dev/kvm`;
 //! elsewhere provisioning fails the call as a `ToolError`.
@@ -16,7 +16,7 @@
 //!
 //! The guest's other state lasts for the activation. What a background
 //! process writes after its command returns is pulled by a later call. Both
-//! directions are capped at [`machine_proto::MAX_TAR`]. Files, directories,
+//! directions are capped at [`machine_proto::MAX_TAR_BYTES`]. Files, directories,
 //! relative symlinks, and the executable bit make the round trip; absolute
 //! symlinks, hard links, device and fifo nodes, and the `suid`, `sgid`, and
 //! sticky bits do not ([`machine_host::workspace_sync`]).
@@ -27,7 +27,7 @@
 //! init starts `guest/machine-guest`, and each step of the bracket is one
 //! channel of [`machine_proto`]. A push or a pull the agent refuses fails
 //! the call, and the VM is kept. A transport failure (a refused connection, a
-//! short read, a frame over its cap) is single-tier loss (sandbox §6): the VM
+//! short read, a frame over its cap) is single-tier loss (agent-sandbox §6): the VM
 //! is killed and forgotten, the call fails, and the next call boots another
 //! under the acquisition already journaled.
 //!
@@ -79,7 +79,7 @@ const READY_POLL: Duration = Duration::from_millis(100);
 const KEPT: usize = 256 * 1024;
 
 const VCPUS: u32 = 1;
-const MEM_MIB: u32 = 256;
+const MEMORY_MIB: u32 = 256;
 
 /// The image's own init, over the root drive, as a persistent machine boots.
 /// `quiet`, because the serial console is emulated and kernel messages slow
@@ -106,16 +106,16 @@ impl MicroVmConfig {
         }
     }
 
-    /// One root drive, vsock, and no network device (sandbox §1.1).
-    fn vm(&self, rootfs: &Path) -> microvm::VmConfig {
-        let mut vm = microvm::VmConfig::rooted(&self.binary, &self.kernel, BOOT_ARGS, rootfs);
+    /// One root drive, vsock, and no network device (agent-sandbox §1.1).
+    fn vm(&self, rootfs: &Path) -> microvm::BootConfig {
+        let mut vm = microvm::BootConfig::rooted(&self.binary, &self.kernel, BOOT_ARGS, rootfs);
         vm.vcpus = VCPUS;
-        vm.mem_mib = MEM_MIB;
+        vm.memory_mib = MEMORY_MIB;
         vm
     }
 }
 
-pub(crate) struct FirecrackerTier {
+pub(crate) struct MicroVmTier {
     config: Arc<MicroVmConfig>,
     /// The profile's image: the path of the base rootfs.
     image: String,
@@ -138,15 +138,15 @@ pub(crate) struct FirecrackerTier {
     attempted: AtomicBool,
 }
 
-impl FirecrackerTier {
+impl MicroVmTier {
     pub(crate) fn new(
         config: Arc<MicroVmConfig>,
         image: String,
         dir: Arc<Dir>,
         workspace: &Path,
-    ) -> FirecrackerTier {
+    ) -> MicroVmTier {
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
-        FirecrackerTier {
+        MicroVmTier {
             config,
             image,
             dir,
@@ -181,17 +181,17 @@ impl FirecrackerTier {
         };
         match outcome {
             Ok(outcome) => Ok(outcome),
-            Err(e @ CallError::Refused(_)) => Err(ToolError::Sandbox(format!("firecracker: {e}"))),
+            Err(e @ CallError::Refused(_)) => Err(ToolError::Sandbox(format!("native: {e}"))),
             Err(e @ CallError::Transport(_)) => {
                 stop(&mut slot).await;
-                Err(ToolError::Sandbox(format!("firecracker: {e}")))
+                Err(ToolError::Sandbox(format!("native: {e}")))
             }
         }
     }
 
     async fn provision(&self) -> Result<Booted, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
-        let fail = |e: String| ToolError::Sandbox(format!("firecracker: provision: {e}"));
+        let fail = |e: String| ToolError::Sandbox(format!("native: provision: {e}"));
         let control = microvm::control_dir(NAME_PREFIX, &self.control_key)
             .await
             .map_err(|e| fail(e.to_string()))?;
@@ -230,7 +230,7 @@ impl FirecrackerTier {
     }
 }
 
-/// A booted guest.
+/// A booted machine.
 struct Booted {
     /// Where its agent answers.
     vsock: PathBuf,

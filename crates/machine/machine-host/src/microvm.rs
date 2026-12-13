@@ -1,4 +1,4 @@
-//! The Firecracker mechanism (machine-host §3.1, sandbox §5).
+//! The Firecracker mechanism (machine-host §3.1, agent-sandbox §5).
 //!
 //! [`MicroVm`] is one VMM process and its control directory, which holds the
 //! boot document, the API and vsock sockets, the console log, and a PID file.
@@ -18,10 +18,10 @@ use serde_json::json;
 
 use crate::BoxFuture;
 use crate::Duplex;
+use crate::Grade;
 use crate::HostError;
 use crate::LiveMachine;
 use crate::MachineHost;
-use crate::MachineIsolation;
 use crate::MachineKey;
 use crate::MachineSpec;
 use crate::Mount;
@@ -30,7 +30,7 @@ use crate::Tap;
 /// What one boot needs: one writable root drive, a vsock device, and at most
 /// one network device.
 #[derive(Clone, Debug)]
-pub struct VmConfig {
+pub struct BootConfig {
     /// The `firecracker` executable.
     pub binary: PathBuf,
     /// An uncompressed kernel image.
@@ -38,25 +38,25 @@ pub struct VmConfig {
     pub boot_args: String,
     pub rootfs: PathBuf,
     pub vcpus: u32,
-    pub mem_mib: u32,
+    pub memory_mib: u32,
     pub tap: Option<Tap>,
 }
 
-impl VmConfig {
+impl BootConfig {
     /// One vCPU, 128 MiB, no network device.
     pub fn rooted(
         binary: impl Into<PathBuf>,
         kernel: impl Into<PathBuf>,
         boot_args: impl Into<String>,
         rootfs: impl Into<PathBuf>,
-    ) -> VmConfig {
-        VmConfig {
+    ) -> BootConfig {
+        BootConfig {
             binary: binary.into(),
             kernel: kernel.into(),
             boot_args: boot_args.into(),
             rootfs: rootfs.into(),
             vcpus: 1,
-            mem_mib: 128,
+            memory_mib: 128,
             tap: None,
         }
     }
@@ -86,7 +86,7 @@ pub async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, HostError> 
 }
 
 /// The `--config-file` document Firecracker boots from.
-pub fn config_json(config: &VmConfig, control: &Path) -> Value {
+pub fn config_json(config: &BootConfig, control: &Path) -> Value {
     let mut boot_args = config.boot_args.clone();
     let mut document = json!({
         "drives": [{
@@ -97,7 +97,7 @@ pub fn config_json(config: &VmConfig, control: &Path) -> Value {
         }],
         "machine-config": {
             "vcpu_count": config.vcpus,
-            "mem_size_mib": config.mem_mib,
+            "mem_size_mib": config.memory_mib,
             "smt": false,
         },
         "vsock": {
@@ -129,7 +129,7 @@ pub struct MicroVm {
 impl MicroVm {
     /// Spawn Firecracker against `control`, an existing directory. The VM is
     /// still booting when this returns.
-    pub async fn start(config: &VmConfig, control: &Path) -> Result<MicroVm, HostError> {
+    pub async fn start(config: &BootConfig, control: &Path) -> Result<MicroVm, HostError> {
         kill_stale_vm(control);
         let config_path = control.join("config.json");
         tokio::fs::write(&config_path, config_json(config, control).to_string())
@@ -269,8 +269,8 @@ impl MicroVmHost {
 }
 
 impl MachineHost for MicroVmHost {
-    fn isolation(&self) -> MachineIsolation {
-        MachineIsolation::MicroVm
+    fn grade(&self) -> Grade {
+        Grade::Hardware
     }
 
     fn accepts_tap(&self) -> bool {
@@ -281,9 +281,10 @@ impl MachineHost for MicroVmHost {
         &self,
         spec: MachineSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
-        let mut config = VmConfig::rooted(&self.binary, &self.kernel, &self.boot_args, &spec.disk);
+        let mut config =
+            BootConfig::rooted(&self.binary, &self.kernel, &self.boot_args, &spec.disk);
         config.vcpus = spec.vcpus.max(1) as u32;
-        config.mem_mib = spec.mem_mib;
+        config.memory_mib = spec.memory_mib;
         config.tap = spec.tap;
         // `spec.workspace` reaches the guest as a copy ([`Mount::Copied`]),
         // which the caller moves once the guest serves.
@@ -361,7 +362,8 @@ mod tests {
 
     #[test]
     fn the_config_document_is_the_shape_firecracker_boots_from() {
-        let mut config = VmConfig::rooted("/bin/fc", "/k/vmlinux", "root=/dev/vda", "/ctl/r.ext4");
+        let mut config =
+            BootConfig::rooted("/bin/fc", "/k/vmlinux", "root=/dev/vda", "/ctl/r.ext4");
         config.vcpus = 2;
         let document = config_json(&config, Path::new("/ctl"));
         assert_eq!(document["boot-source"]["kernel_image_path"], "/k/vmlinux");

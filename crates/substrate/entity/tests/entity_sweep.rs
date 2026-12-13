@@ -62,13 +62,13 @@ const IDLE_AFTER: Duration = Duration::from_millis(200);
 const IDLE_FOR: Duration = Duration::from_millis(500);
 
 /// The entity layer hosts its shard map on the leader-based control plane
-/// (storage §6).
+/// (entity-storage §6).
 fn leader_mode() -> ClusterModeSpec {
     ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
 }
 
 /// The hibernating cadence is 1 because idle eviction snapshots only past
-/// storage §8's threshold, and a faulted client often lands fewer than two
+/// entity-storage §8's threshold, and a faulted client often lands fewer than two
 /// commits before idling out: any higher cadence leaves the snapshot restore
 /// unexercised.
 fn config(hibernating: bool) -> EntityConfig {
@@ -345,7 +345,7 @@ fn hibernating_entity_sweep_is_reproducible() {
 /// An account whose deposits carry an idempotency key and whose read is a
 /// writing command.
 ///
-/// The key: delivery is at-most-once at the caller (storage §5.1), so a
+/// The key: delivery is at-most-once at the caller (entity-storage §5.1), so a
 /// duplicated frame lands a bare deposit twice. The key lives in the event, so
 /// a duplicate is recognized even after failover.
 ///
@@ -494,7 +494,7 @@ impl ClusterWorkload for LinearizableAccountSweep {
                             match acct.ask_timeout(deposit, Duration::from_secs(2)).await {
                                 Ok(_) => history.ok(id, CounterRet::AddOk),
                                 // Refused or ambiguous alike: a later recovery
-                                // may adopt it (storage §5.1, §10).
+                                // may adopt it (entity-storage §5.1, §10).
                                 _ => history.info(id),
                             }
                         } else {

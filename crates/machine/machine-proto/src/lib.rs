@@ -1,6 +1,6 @@
 //! The wire between a host and the guest (machine-host §3.2),
 //! defined once for every peer: `guest/machine-guest` serves it, and a front
-//! gateway's relay, a persistent machine's runtime, and the agent sandbox's
+//! gateway's relay, a persistent machine's provider, and the agent sandbox's
 //! microVM tier speak it.
 //!
 //! A caller names a message and never a byte: a host dials a listener and then
@@ -31,13 +31,13 @@ pub use frame::dial;
 pub const GUEST_PORT: u32 = 62;
 
 /// Cap on one frame body. A reader checks it before allocating.
-pub const MAX_FRAME: usize = 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
 /// Cap on one workspace tar, either direction, summed over a stream's `Data`
 /// frames.
-pub const MAX_TAR: usize = 64 * 1024 * 1024;
+pub const MAX_TAR_BYTES: usize = 64 * 1024 * 1024;
 
-/// A `Data` frame's payload in a tar stream, well under [`MAX_FRAME`].
+/// A `Data` frame's payload in a tar stream, well under [`MAX_FRAME_BYTES`].
 const TAR_CHUNK: usize = 256 * 1024;
 
 /// What one channel does: the header frame, as JSON.
@@ -135,7 +135,7 @@ pub fn open(stream: &mut impl Write, kind: &ChannelRequest) -> io::Result<()> {
 
 /// Read the header of the channel a host opened: the guest's first act.
 pub fn accept(stream: &mut impl Read) -> io::Result<ChannelRequest> {
-    ChannelRequest::parse(&frame::read(stream, MAX_FRAME)?)
+    ChannelRequest::parse(&frame::read(stream, MAX_FRAME_BYTES)?)
 }
 
 pub fn send(stream: &mut impl Write, frame: &Frame) -> io::Result<()> {
@@ -144,10 +144,10 @@ pub fn send(stream: &mut impl Write, frame: &Frame) -> io::Result<()> {
 
 /// The next frame. One whose tag this build does not know, or whose payload
 /// is short, is skipped, so a newer peer's frame is not an error. A frame over
-/// [`MAX_FRAME`] is.
+/// [`MAX_FRAME_BYTES`] is.
 pub fn recv(stream: &mut impl Read) -> io::Result<Frame> {
     loop {
-        if let Some(frame) = Frame::decode(&frame::read(stream, MAX_FRAME)?) {
+        if let Some(frame) = Frame::decode(&frame::read(stream, MAX_FRAME_BYTES)?) {
             return Ok(frame);
         }
     }
@@ -161,12 +161,12 @@ pub fn send_tar(stream: &mut impl Write, tar: &[u8]) -> io::Result<()> {
     send(stream, &Frame::Eof)
 }
 
-/// Receive a workspace tar to its `Eof`, refusing one over [`MAX_TAR`].
+/// Receive a workspace tar to its `Eof`, refusing one over [`MAX_TAR_BYTES`].
 pub fn recv_tar(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut tar = Vec::new();
     loop {
         match recv(stream)? {
-            Frame::Data(bytes) if tar.len() + bytes.len() <= MAX_TAR => tar.extend(bytes),
+            Frame::Data(bytes) if tar.len() + bytes.len() <= MAX_TAR_BYTES => tar.extend(bytes),
             Frame::Data(_) => return Err(over_tar_cap()),
             Frame::Eof => return Ok(tar),
             _ => return Err(io::Error::other("unexpected frame in a workspace stream")),
@@ -175,7 +175,9 @@ pub fn recv_tar(stream: &mut impl Read) -> io::Result<Vec<u8>> {
 }
 
 fn over_tar_cap() -> io::Error {
-    io::Error::other(format!("workspace exceeds the {MAX_TAR}-byte sync cap"))
+    io::Error::other(format!(
+        "workspace exceeds the {MAX_TAR_BYTES}-byte sync cap"
+    ))
 }
 
 #[cfg(test)]
@@ -266,9 +268,9 @@ mod tests {
         assert_eq!(recv_tar(&mut &wire[..]).expect("recv"), tar);
 
         // One byte over, as frames of the largest payload.
-        let chunk = Frame::Data(vec![0; MAX_FRAME - 1]);
+        let chunk = Frame::Data(vec![0; MAX_FRAME_BYTES - 1]);
         let mut wire = Vec::new();
-        for _ in 0..MAX_TAR / (MAX_FRAME - 1) + 1 {
+        for _ in 0..MAX_TAR_BYTES / (MAX_FRAME_BYTES - 1) + 1 {
             send(&mut wire, &chunk).expect("chunk");
         }
         let refused = recv_tar(&mut &wire[..]).expect_err("over the cap");

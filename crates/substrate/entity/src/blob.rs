@@ -1,4 +1,4 @@
-//! The entity's content-addressed blob area (spec storage §9), replicated to its
+//! The entity's content-addressed blob area (entity-storage §9), replicated to its
 //! shard's replicas without term or order.
 //!
 //! [`put`](EntityBlobs::put) always sends the bytes to every replica; dedup saves
@@ -70,7 +70,7 @@ impl fmt::Debug for BlobId {
 }
 
 /// An activation's puts that no root may name yet, and the gate ordering puts
-/// against collections (spec facets §4.4).
+/// against collections (entity-facets §4.4).
 ///
 /// A writer roots its blobs only after its puts return, so a collection could read the
 /// roots in between and delete them. A put therefore records its id before its

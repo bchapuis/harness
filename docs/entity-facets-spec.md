@@ -2,7 +2,7 @@
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** carry the meanings defined in RFC 2119.
 
-A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), and `storage §N` is [`entity-storage-spec.md`](entity-storage-spec.md).
+A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), and `entity-storage §N` is [`entity-storage-spec.md`](entity-storage-spec.md).
 
 ---
 
@@ -10,11 +10,11 @@ A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.
 
 **Layer:** Entity ([architecture](architecture.md) §1.2).
 
-A **facet** is a durable storage feature of one entity, built from records and blobs (storage §5.1, §9), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (storage §3.1). **Facet 0** is the event fold (entity §4); five more exist (§5).
+A **facet** is a durable storage feature of one entity, built from records and blobs (entity-storage §5.1, §9), sharing the entity's journal, atomic commit (entity §6), and composite snapshot, and changing nothing below the journal seam (entity-storage §3.1). **Facet 0** is the event fold (entity §4); five more exist (§5).
 
 ### 1.1 Non-goals
 
-- **Durability machinery of a facet's own.** A facet MUST NOT add a replication path, fence, recovery protocol, or compaction (storage §5.1, §5, §8).
+- **Durability machinery of a facet's own.** A facet MUST NOT add a replication path, fence, recovery protocol, or compaction (entity-storage §5.1, §5, §8).
 - **Application features as facets.**
 
 ### 1.2 Conformance
@@ -28,7 +28,7 @@ A **facet** is a durable storage feature of one entity, built from records and b
 ## 2. Model
 
 - **Records, contribution, root set:** a facet's journaled mutations; its part of the composite snapshot; the ids of every blob its form can reference.
-- **Tag:** a facet's byte in the record envelope (storage §11).
+- **Tag:** a facet's byte in the record envelope (entity-storage §11).
 - **Form, stage:** a facet's committed state as the host holds it; one decision's writes through the facet, before its batch.
 - **Logical and physical facets:** a logical facet's form changes only by folding its records; a physical facet's form is node-local state a decision changes directly, and a **capture** records its delta.
 - **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the record order.
@@ -58,7 +58,7 @@ Records, fold, restore, and snapshot can fail with a facet error.
 
 The facet's side:
 
-- A facet's tag MUST be nonzero, stable, and never reused (storage §11), and a facet MUST meet **F1** to **F4** (§7).
+- A facet's tag MUST be nonzero, stable, and never reused (entity-storage §11), and a facet MUST meet **F1** to **F4** (§7).
 - A physical facet whose local form is lost fails the next decision.
 
 The host's side:
@@ -66,7 +66,7 @@ The host's side:
 - A facet error at a decision, or in the fold after its commit, MUST end the activation (entity §6).
 - A facet error during rehydration MUST abort the activation.
 - Every form is complete, blobs named by replayed records included, before the first command.
-- A facet reaches the blob area (storage §9) and a private scratch location, for rebuildable caches only.
+- A facet reaches the blob area (entity-storage §9) and a private scratch location, for rebuildable caches only.
 
 ### 3.2 Declaration, accessors, and staging
 
@@ -97,14 +97,14 @@ A boundary between a consumer and the host.
 
 ### 4.3 The composite snapshot and capture
 
-- The composite snapshot is one snapshot (storage §8) in the `entity.snapshot` format (storage §11); **E4** applies to the whole.
+- The composite snapshot is one snapshot (entity-storage §8) in the `entity.snapshot` format (entity-storage §11); **E4** applies to the whole.
 - A snapshot MUST be the committed image: a physical form's uncaptured writes MUST NOT enter it.
 - A capture MUST yield a delta that, replayed onto the last committed form, reproduces exactly the form it read at a point no writer was mutating.
 
 ### 4.4 Blob roots and collection safety
 
 - A facet MUST NOT collect the blob area.
-- The consumer invokes the collection (storage §9) with its own roots, and the host MUST add every facet's root set, facet 0's included.
+- The consumer invokes the collection (entity-storage §9) with its own roots, and the host MUST add every facet's root set, facet 0's included.
 - A collection MUST keep every blob the activation has put since its current or latest decision began.
 - A put concurrent with a collection MUST either be kept by that collection or take effect after it.
 
@@ -222,15 +222,15 @@ A retired tag MUST NOT be assigned again: a journal written while its facet exis
 |---|---|---|
 | `entity.StepDone` | command | a step's result returning to its entity: the step id and the encoded result (§5.5) |
 | `entity.AlarmIndex` | entity type | the alarm index (§5.4): one entity per hosted type and shard, keyed by the type name, `/`, and the shard index in decimal |
-| `entity.AlarmIndex.Sync` | command | a target entity's deadline, or its absence, as of a head of the target's journal |
-| `entity.AlarmIndex.DueBefore` | command | the registered entities whose deadline is at or before an instant; a read |
-| `entity.AlarmIndex.AllPending` | command | every registered entity and its deadline; a read |
+| `entity.SyncAlarm` | command | a target entity's deadline, or its absence, as of a head of the target's journal |
+| `entity.ReadDueAlarms` | command | the registered entities whose deadline is at or before an instant; a read |
+| `entity.ReadPendingAlarms` | command | every registered entity and its deadline; a read |
 
 ---
 
 ## 7. Invariants
 
-This document defines the catalogue rows **E19** (§4.1, §4.3), **E20** (§4.2, §5.3), and **E21** (§5.4); the catalogue is entity §10. The facet obligations are:
+This document defines the catalog rows **E19** (§4.1, §4.3), **E20** (§4.2, §5.3), and **E21** (§5.4); the catalog is entity §10. The facet obligations are:
 
 | | Obligation |
 |---|---|
@@ -244,6 +244,6 @@ This document defines the catalogue rows **E19** (§4.1, §4.3), **E20** (§4.2,
 ## 8. Security considerations
 
 - The host, its facets, and the consumer's code share one trusted process.
-- A facet reads only what the host wrote under the entity's fence (storage §5), and blob reads are verified (**E17**).
+- A facet reads only what the host wrote under the entity's fence (entity-storage §5), and blob reads are verified (**E17**).
 - Replay stays inside the workspace directory (§5.1), and a SQL statement inside its database (§5.3).
 - Transport security, the deserialization allowlist, and authorization are entity §11's.

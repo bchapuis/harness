@@ -1,4 +1,4 @@
-//! The SQL facet (facets §5.3): a private SQLite database per entity.
+//! The SQL facet (entity-facets §5.3): a private SQLite database per entity.
 //!
 //! A command's statements run in one transaction, opened lazily on the first
 //! statement. Seal commits it locally and ships the WAL frames it appended as one
@@ -509,7 +509,7 @@ where
                 .ok_or_else(|| SqlError("database not materialized".into()))?;
             if *db.txn.lock().expect("sql txn lock") == TxnState::Idle {
                 return Err(SqlError(
-                    "sql statements are only valid inside a command handler (spec facets §3.2)"
+                    "sql statements are only valid inside a command handler (entity-facets §3.2)"
                         .into(),
                 ));
             }

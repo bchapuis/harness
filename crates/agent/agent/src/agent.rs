@@ -95,7 +95,7 @@ impl<S: EntitySystem> Message for Submit<S> {
 }
 
 /// Released once the turn's `TurnSubmitted` commits. It carries no outcome:
-/// that travels to the reply-to as a [`RunCompleted`].
+/// that travels to the reply-to as a [`RunEnded`].
 #[derive(Serialize, Deserialize)]
 pub struct Accepted {
     pub turn: TurnId,
@@ -156,35 +156,35 @@ impl Message for Cancel {
     const MANIFEST: Manifest = Manifest::new("agent.Cancel");
 }
 
-/// `agent.TurnOutcome` (§3.4): the recorded outcome, `None` while the turn is
+/// `agent.ReadRunOutcome` (§3.4): the recorded outcome, `None` while the turn is
 /// queued or running or was never accepted.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct TurnOutcome {
+pub struct ReadRunOutcome {
     pub turn: TurnId,
 }
 
-impl Message for TurnOutcome {
+impl Message for ReadRunOutcome {
     type Reply = Option<RunOutcome>;
-    const MANIFEST: Manifest = Manifest::new("agent.TurnOutcome");
+    const MANIFEST: Manifest = Manifest::new("agent.ReadRunOutcome");
 }
 
-/// `agent.RunCompleted` (§4.3): a tell to a reply-to. The `RunEnded` record is
+/// `agent.RunEnded` (§4.3): a tell to a reply-to. The `RunEnded` record is
 /// the truth; a lost tell is recovered by re-submitting.
 #[derive(Serialize, Deserialize)]
-pub struct RunCompleted {
+pub struct RunEnded {
     pub agent: AgentId,
     pub turn: TurnId,
     pub outcome: RunOutcome,
 }
 
-impl Message for RunCompleted {
+impl Message for RunEnded {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("agent.RunCompleted");
+    const MANIFEST: Manifest = Manifest::new("agent.RunEnded");
 }
 
 /// What the stream checkers read (§10). Each is emitted only after the record
 /// it announces commits, and only by the committing activation, so a resume
-/// emits none again and a turn cancelled while queued emits none at all.
+/// emits none again and a turn canceled while queued emits none at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentEvent {
     /// `parent` is the delegating agent, if any.
@@ -265,7 +265,7 @@ pub enum StepOutcome {
     Model(Result<ModelResponse, ModelError>),
     Tool(Result<Value, ToolError>),
     /// The child acknowledged the cancel.
-    Cancelled,
+    Canceled,
 }
 
 /// The `delegate` tool's input (§7).
@@ -340,7 +340,7 @@ impl<S: EntitySystem> Agent<S> {
     }
 
     fn id(ctx: &HookCtx<Self>) -> AgentId {
-        AgentId::new(ctx.name().key())
+        AgentId::new(ctx.id().key())
     }
 
     fn fail_call(ctx: &EntityCtx<Self>, turn: &TurnId, call: &CallId, error: ToolError) -> Record {
@@ -394,7 +394,7 @@ impl<S: EntitySystem> Agent<S> {
         turn: &TurnId,
         outcome: RunOutcome,
     ) {
-        let msg = RunCompleted {
+        let msg = RunEnded {
             agent: Self::id(ctx),
             turn: turn.clone(),
             outcome,
@@ -692,7 +692,7 @@ impl<S: EntitySystem> Agent<S> {
             )),
         };
         // Capture what the call left in the workspace, so the files commit
-        // with the outcome (facets §5.1). A failed call captures too: it can
+        // with the outcome (entity-facets §5.1). A failed call captures too: it can
         // have written, and what a timed-out one writes later the next capture
         // picks up (§5.2). A delegation never touched the directory, and a
         // lost environment must not be read: a vanished root is no deletion.
@@ -742,7 +742,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
     type System = S;
     type State = AgentState;
     type Event = Record;
-    /// The durable workspace the sandbox runs over (facets §5.1).
+    /// The durable workspace the sandbox runs over (entity-facets §5.1).
     type Facets = (Workspace,);
     /// Unused: each kind is hosted under its own name (§4.1).
     const ENTITY_TYPE: &'static str = "agent.Agent";
@@ -755,7 +755,7 @@ impl<S: EntitySystem> Entity for Agent<S> {
     fn register(registry: &mut EntityRegistry<Self>) {
         registry.accept::<Submit<S>>();
         registry.accept::<Cancel>();
-        registry.accept::<TurnOutcome>();
+        registry.accept::<ReadRunOutcome>();
     }
 
     async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
@@ -795,7 +795,7 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         msg: Submit<S>,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, Result<Accepted, SubmitError>) {
-        let addressed = KindId::new(ctx.name().entity_type());
+        let addressed = KindId::new(ctx.id().entity_type());
         if msg.kind != addressed {
             let submitted = msg.kind;
             let mismatch = SubmitError::KindMismatch {
@@ -874,7 +874,7 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, ()) {
         let turn = msg.turn;
-        let outcome = Err(RunError::Cancelled);
+        let outcome = Err(RunError::Canceled);
         // The live run's children are not read here: the fold owes their
         // cancels once this record commits, so the debt survives a crash
         // (§8.2 item 2). A queued turn never started, so it owes no event.
@@ -893,11 +893,11 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
     }
 }
 
-impl<S: EntitySystem> EntityHandler<TurnOutcome> for Agent<S> {
+impl<S: EntitySystem> EntityHandler<ReadRunOutcome> for Agent<S> {
     async fn handle(
         &self,
         state: &AgentState,
-        msg: TurnOutcome,
+        msg: ReadRunOutcome,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, Option<RunOutcome>) {
         let facts = state.turns.get(&msg.turn);
@@ -941,7 +941,7 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
                     turn: turn.clone(),
                     parent: parent.map(|l| l.agent.clone()),
                 });
-                vec![record(ctx, RecordBody::TurnStarted { turn })]
+                vec![record(ctx, RecordBody::RunStarted { turn })]
             }),
         };
         drop(act);
@@ -1070,7 +1070,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         let model = Arc::clone(&self.model);
         let sandbox = self.lock().sandbox.get().cloned();
         let shared = Arc::clone(&self.shared);
-        let agent = AgentId::new(cx.name().key());
+        let agent = AgentId::new(cx.id().key());
         let system = cx.system().clone();
         async move {
             Ok(match effect {
@@ -1115,7 +1115,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     let entity = shared.child(&child).map_err(EffectError::Failed)?;
                     let sent = entity.ask(Cancel { turn: child.turn }).await;
                     sent.map_err(|e| EffectError::Failed(e.to_string()))?;
-                    StepOutcome::Cancelled
+                    StepOutcome::Canceled
                 }
             })
         }
@@ -1133,10 +1133,10 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         match key {
             StepKey::Model(turn, step) => self.settle_model(state, turn, *step, outcome, ctx),
             StepKey::Call(turn, call) => self.settle_call(state, turn, call, outcome, ctx),
-            // Only the child's acknowledgement clears the debt. A failed send
+            // Only the child's acknowledgment clears the debt. A failed send
             // commits nothing, which is what makes the engine retry it.
             StepKey::Cancel(turn, call) => match outcome {
-                Ok(StepOutcome::Cancelled) => {
+                Ok(StepOutcome::Canceled) => {
                     let (turn, call) = (turn.clone(), call.clone());
                     vec![record(ctx, RecordBody::CancelDelivered { turn, call })]
                 }

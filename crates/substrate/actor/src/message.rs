@@ -1,8 +1,8 @@
-//! Messages and their wire identity (spec §3.1, §6).
+//! Messages and their wire identity (actor §3.1, §6).
 
 use actor_serialization::SerializationRequirement;
 
-/// A message type's stable name on the wire, and its dispatch key (spec §6).
+/// A message type's stable name on the wire, and its dispatch key (actor §6).
 ///
 /// A `Manifest` is always a declared identity. Text read off the wire stays a
 /// `&str` until the recipient's registration matches it.
@@ -25,7 +25,7 @@ impl std::fmt::Display for Manifest {
     }
 }
 
-/// A serializable value sent to an actor (spec §3.1).
+/// A serializable value sent to an actor (actor §3.1).
 ///
 /// A handler that can fail declares `type Reply = Result<T, E>`: an
 /// application failure is a value in the reply, never a

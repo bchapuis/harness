@@ -1,4 +1,4 @@
-//! The entity error (spec §3.2). An application failure travels inside the
+//! The entity error (entity §3.2). An application failure travels inside the
 //! command's reply, never here. The set is closed on purpose, so a caller handles
 //! every kind.
 
@@ -7,7 +7,7 @@ use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// A failure to reach an activation or to commit a command (spec §3.2).
+/// A failure to reach an activation or to commit a command (entity §3.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntityError {
     Call(CallError),

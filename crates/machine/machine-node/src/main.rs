@@ -42,7 +42,7 @@ machine-node: persistent lightweight VMs as entities (machine spec)
           [--port-base 7601] [--secret S] [--shards N]
 
   create  <machine> --base-image PATH [--key PUBKEY]… [--owner WHO]
-          [--vcpus 1] [--mem-mib 512] [--checkpoint-secs 30] [--lease-secs 10]
+          [--vcpus 1] [--memory-mib 512] [--checkpoint-secs 30] [--lease-secs 10]
   status  <machine>
   key     <machine> [--add PUBKEY]… [--revoke FINGERPRINT]…
   egress  <machine> (--policy open|none | --allow CIDR…)
@@ -247,7 +247,7 @@ async fn run_create(args: &[String]) -> Result<(), String> {
     let mut base_image = String::new();
     let mut owner = std::env::var("USER").unwrap_or_else(|_| "operator".to_string());
     let mut vcpus: u8 = 1;
-    let mut mem_mib: u32 = 512;
+    let mut memory_mib: u32 = 512;
     let mut checkpoint_secs: u64 = 30;
     let mut lease_secs: u64 = 10;
     let mut authorized_keys = BTreeMap::new();
@@ -256,7 +256,7 @@ async fn run_create(args: &[String]) -> Result<(), String> {
             "--base-image" => base_image = value.clone(),
             "--owner" => owner.clone_from(value),
             "--vcpus" => vcpus = parse(flag, value)?,
-            "--mem-mib" => mem_mib = parse(flag, value)?,
+            "--memory-mib" => memory_mib = parse(flag, value)?,
             "--checkpoint-secs" => checkpoint_secs = parse(flag, value)?,
             "--lease-secs" => lease_secs = parse(flag, value)?,
             "--key" => {
@@ -284,7 +284,7 @@ async fn run_create(args: &[String]) -> Result<(), String> {
         owner,
         base_image,
         vcpus,
-        mem_mib,
+        memory_mib,
         checkpoint: Duration::from_secs(checkpoint_secs),
         lease: Duration::from_secs(lease_secs),
         authorized_keys,

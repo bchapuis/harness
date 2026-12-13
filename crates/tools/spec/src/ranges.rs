@@ -1,30 +1,30 @@
-//! Invariant ranges, held against the catalogues they name.
+//! Invariant ranges, held against the catalogs they name.
 //!
-//! A spec names a sibling's catalogue by its extent: `E1–E20`, `#1–#22`. When
-//! the catalogue grows, every such sentence describes a shorter catalogue
+//! A spec names a sibling's catalog by its extent: `E1–E20`, `#1–#22`. When
+//! the catalog grows, every such sentence describes a shorter catalog
 //! than the one on disk and still reads right.
 //!
-//! A range need not be the whole catalogue: `M1–M3` is a claim about three of
+//! A range need not be the whole catalog: `M1–M3` is a claim about three of
 //! six. So `tests/ranges.rs` holds two rules that have no exception: no range
-//! runs outside its catalogue, and across all documents some range reaches
-//! each catalogue's last invariant. The second also fails a catalogue that no
+//! runs outside its catalog, and across all documents some range reaches
+//! each catalog's last invariant. The second also fails a catalog that no
 //! document cites.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::DOCUMENTS;
-use crate::catalogue::CATALOGUES;
-use crate::catalogue::documented;
+use crate::catalog::CATALOGS;
+use crate::catalog::documented;
 use crate::read;
 
-/// The range labels that name no catalogue in [`CATALOGUES`], each with the
+/// The range labels that name no catalog in [`CATALOGS`], each with the
 /// reason. A range carrying one is read and then skipped. A label that is
-/// neither here nor a catalogue's fails `tests/ranges.rs`.
+/// neither here nor a catalog's fails `tests/ranges.rs`.
 pub const UNREGISTERED: &[(&str, &str)] = &[
     (
         "F",
-        "the facets spec's facet contract (facets §7): four obligations a table \
+        "the entity-facets spec's facet contract (entity-facets §7): four obligations a table \
          states without a Rust copy in any crate",
     ),
     (
@@ -63,20 +63,20 @@ pub fn scan() -> Vec<(&'static str, Range)> {
     out
 }
 
-/// The lowest and highest row number of every catalogue, by the label its
+/// The lowest and highest row number of every catalog, by the label its
 /// ranges carry: its rows' letter, or `#` for the actor spec's bare numbers
 /// (`#1–#22`).
 ///
 /// # Panics
 ///
-/// If a catalogue has no rows.
+/// If a catalog has no rows.
 pub fn extents() -> BTreeMap<&'static str, (u8, u8)> {
     let mut out = BTreeMap::new();
-    for &(doc, section, label) in CATALOGUES {
+    for &(doc, section, label) in CATALOGS {
         let rows = documented(doc);
         let numbers = || rows.iter().map(|row| row.number);
         let (Some(low), Some(high)) = (numbers().min(), numbers().max()) else {
-            panic!("§{section} of the {doc} spec yielded no catalogue rows");
+            panic!("§{section} of the {doc} spec yielded no catalog rows");
         };
         out.insert(if label.is_empty() { "#" } else { label }, (low, high));
     }

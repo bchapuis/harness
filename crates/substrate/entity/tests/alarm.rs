@@ -1,4 +1,4 @@
-//! The durable alarm on the `Local` level (facets §5.4): an armed deadline
+//! The durable alarm on the `Local` level (entity-facets §5.4): an armed deadline
 //! fires once with no caller, is consumed on fire, and honors cancel and
 //! re-arm. `alarm_index.rs` covers hibernation and the index behind it.
 

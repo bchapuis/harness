@@ -12,7 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# The production runtime: a machine held through `machine-host`.
+# The production provider: a machine held through `machine-host`.
 host = ["dep:machine-host", "machine-host/workspace", "dep:machine-proto", "dep:tokio", "dep:compatibility"]
 
 [dependencies]

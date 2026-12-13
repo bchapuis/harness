@@ -1,4 +1,4 @@
-//! Shard split and merge on a three-node cluster (storage §7, **E15**): an
+//! Shard split and merge on a three-node cluster (entity-storage §7, **E15**): an
 //! entity is writable in exactly one shard at any time, and moving a key range
 //! loses or duplicates no write, through the public API and under faults.
 
@@ -45,7 +45,7 @@ use support::cluster::secs;
 use support::counter_client;
 use support::drive;
 
-/// Stores bulk bytes in its blob area (storage §9), which must move with it.
+/// Stores bulk bytes in its blob area (entity-storage §9), which must move with it.
 #[derive(Default)]
 struct BlobEntity;
 
@@ -185,10 +185,13 @@ fn assert_split_safety(recorder: &Recorder) {
     let mut last = std::collections::BTreeMap::new();
     for event in recorder.events() {
         if let Some(EntityEvent::Committed {
-            name, shard, seq, ..
+            entity: id,
+            shard,
+            seq,
+            ..
         }) = event.as_app::<EntityEvent>()
         {
-            let entity = format!("{}/{}", name.entity_type(), name.key());
+            let entity = format!("{}/{}", id.entity_type(), id.key());
             let prev = last
                 .insert(entity.clone(), *seq)
                 .unwrap_or(entity::Seq::ZERO);
@@ -291,8 +294,8 @@ fn a_split_moves_entities_to_a_child_and_loses_no_write() {
         .events()
         .iter()
         .filter_map(|event| match event.as_app::<EntityEvent>()? {
-            EntityEvent::Committed { name, shard, .. }
-                if name.entity_type() == Account::ENTITY_TYPE && *shard != 0 =>
+            EntityEvent::Committed { entity, shard, .. }
+                if entity.entity_type() == Account::ENTITY_TYPE && *shard != 0 =>
             {
                 Some(*shard)
             }
@@ -369,7 +372,7 @@ fn a_crashed_parent_leader_re_drives_the_split() {
 
 #[test]
 fn the_size_trigger_splits_a_shard_and_its_blobs_move() {
-    // storage §7, §9: sixteen 512-byte blobs put the shard past a 5 KB target, so
+    // entity-storage §7, §9: sixteen 512-byte blobs put the shard past a 5 KB target, so
     // its leader splits it unasked; each half then sits under the target, so the
     // split does not cascade. Every blob area moves with its entity and reads back
     // verified.

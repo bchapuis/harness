@@ -1,6 +1,6 @@
-//! A failed store is refused, not read as empty (entity §7, storage §10).
+//! A failed store is refused, not read as empty (entity §7, entity-storage §10).
 //!
-//! The `Local` level has one file store (storage §3.2) and no quorum to outvote
+//! The `Local` level has one file store (entity-storage §3.2) and no quorum to outvote
 //! it. Once it fails, its reads describe an entity with no history, and serving
 //! them would invent a fresh state; §7 allows staleness but forbids invention.
 

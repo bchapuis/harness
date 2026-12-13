@@ -1,4 +1,4 @@
-//! The per-type activator: routing and the activation table (spec §5.1, §5.2).
+//! The per-type activator: routing and the activation table (entity §5.1, §5.2).
 //!
 //! Get-or-activate runs on this serial actor, so a node activates a name at
 //! most once with no lock (**E6**). Routing is single-shot: an activator that
@@ -41,31 +41,31 @@ use crate::journal::DynEntityJournal;
 use crate::journal::Seq;
 use crate::journal::Term;
 use crate::node::NodeCapabilities;
-use crate::shardmap::ShardMapSource;
-use crate::shardmap::resolve_shard;
+use crate::shard_map::ShardMapSource;
+use crate::shard_map::resolve_shard;
 use crate::system::Durability;
 use crate::system::ShardId;
 
-/// The receptionist key of a type's activators (spec §5.1). Keyed by the runtime
+/// The receptionist key of a type's activators (entity §5.1). Keyed by the runtime
 /// type name, so one Rust entity hosted under two names gets two keys.
 pub(crate) fn activator_key<G: Entity>(entity_type: &'static str) -> Key<Activator<G>> {
     Key::new(entity_type)
 }
 
-/// Get-or-activate a name's host on its shard leader (spec §5.2). The caller
+/// Get-or-activate a name's host on its shard leader (entity §5.2). The caller
 /// then sends commands straight to the host, off the serial activator.
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
 pub(crate) struct Activate<G: Entity> {
-    pub(crate) name: EntityId,
+    pub(crate) id: EntityId,
     #[serde(skip)]
     _marker: PhantomData<fn() -> G>,
 }
 
 impl<G: Entity> Activate<G> {
-    pub(crate) fn new(name: EntityId) -> Activate<G> {
+    pub(crate) fn new(id: EntityId) -> Activate<G> {
         Activate {
-            name,
+            id,
             _marker: PhantomData,
         }
     }
@@ -80,13 +80,13 @@ impl<G: Entity> Message for Activate<G> {
 /// serial activator for long.
 const READ_PAGE: usize = 1024;
 
-/// Read a page of committed events without activating the entity (spec §7),
+/// Read a page of committed events without activating the entity (entity §7),
 /// so polling a hibernated entity leaves it hibernated (§8). `limit` bounds
 /// records scanned, facet records included; the caller decodes the payloads.
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
 pub(crate) struct ReadEvents<G: Entity> {
-    pub(crate) name: EntityId,
+    pub(crate) id: EntityId,
     pub(crate) from: Seq,
     pub(crate) limit: u32,
     #[serde(skip)]
@@ -94,9 +94,9 @@ pub(crate) struct ReadEvents<G: Entity> {
 }
 
 impl<G: Entity> ReadEvents<G> {
-    pub(crate) fn new(name: EntityId, from: Seq, limit: u32) -> ReadEvents<G> {
+    pub(crate) fn new(id: EntityId, from: Seq, limit: u32) -> ReadEvents<G> {
         ReadEvents {
-            name,
+            id,
             from,
             limit,
             _marker: PhantomData,
@@ -119,7 +119,7 @@ pub(crate) enum ReadReply {
 
 /// One [`ReadEvents`] page. `cursor` is the last record scanned, event or not,
 /// so a page of only facet records still advances. `base` is the compaction
-/// base (storage §8): compaction does not wait for readers, so a pager can
+/// base (entity-storage §8): compaction does not wait for readers, so a pager can
 /// find its cursor overtaken.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct EventPage {
@@ -133,7 +133,7 @@ pub(crate) struct EventPage {
 /// Local only: [`Activator::register`] does not accept it off the wire.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Recovered {
-    name: EntityId,
+    id: EntityId,
     shard: u32,
     term: Term,
     head: Option<Seq>,
@@ -146,7 +146,7 @@ impl Message for Recovered {
     const MANIFEST: Manifest = Manifest::new("entity.ActivatorRecovered");
 }
 
-/// The node-local activator for entity type `G` (spec §5.1).
+/// The node-local activator for entity type `G` (entity §5.1).
 pub(crate) struct Activator<G: Entity> {
     /// Resident names: the shard index they activated under, so a split or
     /// merge cannot hand back a stale host, and their committed head (§7).
@@ -198,25 +198,25 @@ impl<G: Entity> Activator<G> {
     /// [`leading_journal`](Activator::leading_journal) carries that proof.
     fn get_or_activate(
         &mut self,
-        name: EntityId,
+        id: EntityId,
         shard: ShardId,
         journal: Arc<dyn DynEntityJournal>,
         ctx: &Ctx<Activator<G>>,
     ) -> ActorRef<Host<G>> {
         // A host that hibernated before its `Terminated` landed, or one activated
         // under a shard the name has since left, must not be handed back.
-        if let Some((activated_shard, host, _)) = self.table.get(&name) {
+        if let Some((activated_shard, host, _)) = self.table.get(&id) {
             if *activated_shard == shard.index
                 && ctx.system().resolve_local::<Host<G>>(host.id()).is_some()
             {
                 return host.clone();
             }
-            self.table.remove(&name);
+            self.table.remove(&id);
         }
         // The activation may append, so the name's recorded floor, and any
         // recovery in flight for it, is stale from here on.
-        self.floors.remove(&name);
-        if let Some(token) = self.warming.get_mut(&name) {
+        self.floors.remove(&id);
+        if let Some(token) = self.warming.get_mut(&id) {
             self.warm_epoch += 1;
             *token = self.warm_epoch;
         }
@@ -225,7 +225,7 @@ impl<G: Entity> Activator<G> {
         let capabilities = self.capabilities.clone();
         let factory = Arc::clone(&self.factory);
         let activator = ctx.this();
-        let activated = name.clone();
+        let activated = id.clone();
         let entity_type = self.entity_type;
         let alarm_index = self.alarm_index.clone();
         let shard_index = shard.index;
@@ -234,7 +234,7 @@ impl<G: Entity> Activator<G> {
         let host = ctx.spawn_with(move || {
             let activation = Arc::new(Activation {
                 entity_type,
-                name: activated.clone(),
+                id: activated.clone(),
                 activator: activator.clone(),
                 journal: journal.clone(),
                 facets: Arc::new(FacetCell::new()),
@@ -252,7 +252,7 @@ impl<G: Entity> Activator<G> {
         });
         ctx.watch(host.id());
         self.table
-            .insert(name, (shard.index, host.clone(), committed));
+            .insert(id, (shard.index, host.clone(), committed));
         host
     }
 
@@ -276,27 +276,27 @@ impl<G: Entity> Activator<G> {
     /// the serial activator never awaits the quorum read; at most one per name.
     fn warm(
         &mut self,
-        name: EntityId,
+        id: EntityId,
         shard: u32,
         term: Term,
         journal: Arc<dyn DynEntityJournal>,
         ctx: &Ctx<Activator<G>>,
     ) {
-        if self.warming.contains_key(&name) {
+        if self.warming.contains_key(&id) {
             return;
         }
         self.warm_epoch += 1;
         let epoch = self.warm_epoch;
-        self.warming.insert(name.clone(), epoch);
+        self.warming.insert(id.clone(), epoch);
         let activator = ctx.this();
         ctx.system().launch(Box::pin(async move {
-            let head = journal.head(&name).await.ok();
+            let head = journal.head(&id).await.ok();
             // An unchanged term proves no other leader appended meanwhile
-            // (storage §5).
+            // (entity-storage §5).
             let head = head.filter(|_| journal.term() == Some(term));
             let _ = activator
                 .tell(Recovered {
-                    name,
+                    id,
                     shard,
                     term,
                     head,
@@ -310,7 +310,7 @@ impl<G: Entity> Activator<G> {
     /// committed map still lists it, else another replica, else this node.
     ///
     /// A node evicted by a rebalance keeps its last Raft view, often naming
-    /// itself, and trusting it would loop callers back here (storage §7).
+    /// itself, and trusting it would loop callers back here (entity-storage §7).
     fn redirect_hint(&self, shard: ShardId, ctx: &Ctx<Activator<G>>) -> NodeId {
         let replicas = self.shard_map.replicas(shard.index).unwrap_or_default();
         if let Some(leader) = ctx.system().shard_leader(shard)
@@ -342,15 +342,15 @@ impl<G: Entity> Handler<Activate<G>> for Activator<G> {
         msg: Activate<G>,
         ctx: &Ctx<Activator<G>>,
     ) -> Result<ActorRef<Host<G>>, EntityError> {
-        let shard = self.shard_of(msg.name.key());
+        let shard = self.shard_of(msg.id.key());
         let journal = self.leading_journal(shard, ctx)?;
-        Ok(self.get_or_activate(msg.name, shard, journal, ctx))
+        Ok(self.get_or_activate(msg.id, shard, journal, ctx))
     }
 }
 
 impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
     /// The local store cannot tell committed records from tentative ones
-    /// (storage §5.1, §5), so a page stops at the entity's committed-head floor:
+    /// (entity-storage §5.1, §5), so a page stops at the entity's committed-head floor:
     /// the resident host's published head, or a recovered floor. No observer
     /// sees an unacknowledged write (**E5**).
     async fn handle(
@@ -358,9 +358,9 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
         msg: ReadEvents<G>,
         ctx: &Ctx<Activator<G>>,
     ) -> Result<ReadReply, EntityError> {
-        let shard = self.shard_of(msg.name.key());
+        let shard = self.shard_of(msg.id.key());
         let journal = self.leading_journal(shard, ctx)?;
-        let floor = match self.table.get(&msg.name) {
+        let floor = match self.table.get(&msg.id) {
             Some((activated_shard, _, committed)) if *activated_shard == shard.index => {
                 let published = committed.load(Ordering::Acquire);
                 if published == HEAD_UNPUBLISHED {
@@ -372,14 +372,14 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
                 let Some(term) = journal.term() else {
                     return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
                 };
-                match self.floors.get(&msg.name) {
+                match self.floors.get(&msg.id) {
                     Some((under_shard, under_term, head))
                         if *under_shard == shard.index && *under_term == term =>
                     {
                         *head
                     }
                     _ => {
-                        self.warm(msg.name.clone(), shard.index, term, journal, ctx);
+                        self.warm(msg.id.clone(), shard.index, term, journal, ctx);
                         return Ok(ReadReply::Warming);
                     }
                 }
@@ -387,9 +387,9 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
         };
         // At least one record, or an empty non-head page would stall the pager.
         let limit = (msg.limit as usize).clamp(1, READ_PAGE);
-        // A read of this node's own store (storage §3.1), so the activator waits on no peer.
+        // A read of this node's own store (entity-storage §3.1), so the activator waits on no peer.
         let page = journal
-            .load(&msg.name, msg.from, limit)
+            .load(&msg.id, msg.from, limit)
             .await
             .map_err(|e| EntityError::Unavailable(e.to_string()))?;
         // Records above the committed head may be an in-flight append's (§7.1).
@@ -424,19 +424,19 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
     /// Record the floor only if it still holds: no activation of this name
     /// since, no resident host under this shard, and the same shard and term.
     /// A stale-shard table entry must not block it, or reads of a moved name
-    /// would warm forever (storage §7).
+    /// would warm forever (entity-storage §7).
     async fn handle(&mut self, msg: Recovered, _ctx: &Ctx<Activator<G>>) {
-        let token = self.warming.remove(&msg.name);
+        let token = self.warming.remove(&msg.id);
         let Some(head) = msg.head else { return };
         if token != Some(msg.epoch)
             || self
                 .table
-                .get(&msg.name)
+                .get(&msg.id)
                 .is_some_and(|(activated_shard, _, _)| *activated_shard == msg.shard)
         {
             return;
         }
-        let shard = self.shard_of(msg.name.key());
+        let shard = self.shard_of(msg.id.key());
         let current = self.shard_map.journal(shard.index).and_then(|j| j.term());
         if shard.index != msg.shard || current != Some(msg.term) {
             return;
@@ -448,7 +448,7 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
         {
             self.floors.remove(&evict);
         }
-        self.floors.insert(msg.name, (msg.shard, msg.term, head));
+        self.floors.insert(msg.id, (msg.shard, msg.term, head));
     }
 }
 

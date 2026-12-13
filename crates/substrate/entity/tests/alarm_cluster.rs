@@ -1,4 +1,4 @@
-//! Durable alarms on the clustered `Quorum` level (facets §5.4): an alarm fires
+//! Durable alarms on the clustered `Quorum` level (entity-facets §5.4): an alarm fires
 //! with no caller after the leader that armed it crashes, and after a split
 //! moves its entity. `alarm_index.rs` covers each mechanism alone.
 
@@ -124,7 +124,7 @@ fn alarm_fires_callerlessly_after_a_leader_crash() {
     });
 }
 
-/// Storage §7: after a split moves about half the entities to a child, the
+/// entity-storage §7: after a split moves about half the entities to a child, the
 /// child's driver fires them from its index, and the parent's clears the stale
 /// entries it inherited.
 #[test]

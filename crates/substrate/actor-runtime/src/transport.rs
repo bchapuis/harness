@@ -1,4 +1,4 @@
-//! The TCP [`Transport`] (spec cluster §3.1, §4, §10).
+//! The TCP [`Transport`] (actor-cluster §3.1, §4, §10).
 //!
 //! A node dials each peer and sends every frame for it over that one
 //! connection, which keeps the frames in order. It only reads from the
@@ -50,8 +50,8 @@ use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 /// The longest message a node writes or reads. A longer length is refused
-/// before anything is allocated for it (cluster §4).
-const MAX_FRAME_LEN: u32 = 16 * 1024 * 1024;
+/// before anything is allocated for it (actor-cluster §4).
+const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 
 /// The most a dial (connect and handshake) or an accepted handshake may take,
 /// so a silent peer holds neither a sender nor a task.
@@ -72,17 +72,17 @@ pub struct TcpConfig {
     pub advertised: SocketAddr,
     /// The addresses known at start: enough to reach the cluster once.
     pub peers: BTreeMap<NodeId, SocketAddr>,
-    /// Both ends must name the same codec (spec §3.4).
+    /// Both ends must name the same codec (actor §3.4).
     pub codec: Codec,
-    /// A peer that presents another secret is refused (cluster §10).
+    /// A peer that presents another secret is refused (actor-cluster §10).
     pub cluster_secret: String,
-    /// When set, the only nodes that may associate (cluster §10).
+    /// When set, the only nodes that may associate (actor-cluster §10).
     pub allowlist: Option<BTreeSet<NodeId>>,
     pub encryption: Encryption,
 }
 
 /// How associations are protected. There is no default, so plaintext is always
-/// a stated choice (cluster §10).
+/// a stated choice (actor-cluster §10).
 #[derive(Clone)]
 pub enum Encryption {
     /// Both ends present a certificate, and the association is encrypted.
@@ -130,7 +130,7 @@ impl TlsConfig {
     }
 }
 
-/// The first message each end sends (cluster §4).
+/// The first message each end sends (actor-cluster §4).
 #[derive(Serialize, Deserialize)]
 struct Hello {
     version: u16,
@@ -260,7 +260,7 @@ impl Shared {
 
     /// Admit a peer's hello and learn its address, or say why not. The version
     /// is checked first, so a build skew never reads as a failed
-    /// authentication (cluster §4). `dialed` is the node a dial meant to reach.
+    /// authentication (actor-cluster §4). `dialed` is the node a dial meant to reach.
     fn meet(&self, hello: &Hello, dialed: Option<NodeId>) -> io::Result<()> {
         let config = &self.config;
         WIRE.admit(hello.version).map_err(invalid)?;
@@ -339,7 +339,7 @@ impl Transport for TcpTransport {
     async fn send(&self, peer: NodeId, frame: Frame) -> Result<(), TransportError> {
         let queue = self.0.queue(peer).await?;
         // A full queue or an ended connection fails this send, and the next one
-        // dials again. Nothing is sent twice (spec §7).
+        // dials again. Nothing is sent twice (actor §7).
         queue.try_send(Wire::Frame(frame)).map_err(|_| {
             self.0.evict(peer, &queue);
             TransportError::Unreachable
@@ -363,7 +363,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
 
 /// Serve one accepted connection: handshake, then read until it closes or
 /// sends something malformed, which ends this association and nothing else
-/// (cluster §4).
+/// (actor-cluster §4).
 async fn read_messages(tcp: TcpStream, shared: Arc<Shared>) {
     let handshake = async {
         let mut stream: Stream = match &shared.config.encryption {
@@ -451,7 +451,7 @@ async fn read_hello(stream: &mut Stream) -> io::Result<Hello> {
 async fn write(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
     let len = u32::try_from(bytes.len())
         .ok()
-        .filter(|len| *len <= MAX_FRAME_LEN)
+        .filter(|len| *len <= MAX_FRAME_BYTES)
         .ok_or_else(|| invalid("message longer than the frame limit"))?;
     stream.write_all(&len.to_be_bytes()).await?;
     stream.write_all(bytes).await?;
@@ -461,7 +461,7 @@ async fn write(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Resu
 /// Read one length-prefixed message.
 async fn read(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let len = stream.read_u32().await?;
-    if len > MAX_FRAME_LEN {
+    if len > MAX_FRAME_BYTES {
         return Err(invalid("message longer than the frame limit"));
     }
     let mut bytes = vec![0; len as usize];

@@ -1,4 +1,4 @@
-//! The file-backed [`EntityStore`] (storage §5.1, §3.2, §8), durable across a restart.
+//! The file-backed [`EntityStore`] (entity-storage §5.1, §3.2, §8), durable across a restart.
 //!
 //! A node's store directory holds:
 //!
@@ -11,10 +11,10 @@
 //! - `manifest`: the append-only `(shard, entity) → id` map, held whole and never
 //!   compacted; revisit past about a million entities per node. Ids outlive their
 //!   entities, so presence is the files' to answer.
-//! - `fences/<shard>` and `seals/<shard>`: the shard's fence (storage §5) and append
-//!   bound (storage §7), loaded on open. An unreadable one fails `open`: read as
+//! - `fences/<shard>` and `seals/<shard>`: the shard's fence (entity-storage §5) and append
+//!   bound (entity-storage §7), loaded on open. An unreadable one fails `open`: read as
 //!   absent, it would silently withdraw **E1** or **E15**.
-//! - `blobs/<id>/<blob hex>`: the entity's blob area (storage §9).
+//! - `blobs/<id>/<blob hex>`: the entity's blob area (entity-storage §9).
 //!
 //! An I/O error after open poisons the store, store-wide and for good: every later
 //! call refuses with `Failed`, so the node drops out of its quorums instead of
@@ -55,7 +55,7 @@ use crate::store::WriteKind;
 use crate::system::ShardId;
 
 /// A frame length above this is corruption, not an allocation.
-const MAX_RECORD: u32 = 1 << 30;
+const MAX_RECORD_BYTES: u32 = 1 << 30;
 
 /// How many segments, and so file descriptors, a store keeps open. A deployment
 /// MUST raise `LimitNOFILE` to about 70000, or the kernel's limit is hit first.
@@ -469,7 +469,7 @@ fn load_sidecars(dir: &Path, kind: &str, sidecar: &wal::Sidecar) -> io::Result<H
 
 fn load_manifest(dir: &Path) -> io::Result<Manifest> {
     let path = dir.join("manifest");
-    let (log, entries) = Wal::<ManifestEntry>::open(&path, MAX_RECORD, &MANIFEST_RECORDS)?;
+    let (log, entries) = Wal::<ManifestEntry>::open(&path, MAX_RECORD_BYTES, &MANIFEST_RECORDS)?;
     let mut ids = HashMap::new();
     let mut next = 0u64;
     for entry in entries {
@@ -486,7 +486,7 @@ fn load_manifest(dir: &Path) -> io::Result<Manifest> {
 
 fn open_segment(dir: &Path, id: u64) -> io::Result<Segment> {
     let path = dir.join("segments").join(id.to_string());
-    let (log, ops) = Wal::<SegOp>::open(&path, MAX_RECORD, &SEGMENT_RECORDS)?;
+    let (log, ops) = Wal::<SegOp>::open(&path, MAX_RECORD_BYTES, &SEGMENT_RECORDS)?;
     let mut records = EntityRecords::default();
     for op in ops {
         match op {
@@ -530,7 +530,7 @@ impl WriteGuard for FileEntityStore {
         }
         if term > fence {
             // File first: a bump held only in memory is forgotten on restart, and
-            // this replica would then accept a term it had refused (storage §5).
+            // this replica would then accept a term it had refused (entity-storage §5).
             let path = self.dir.join("fences").join(shard.index.to_string());
             if let Err(err) = FENCE.write(&path, term.value()) {
                 self.fail(format!(
@@ -866,7 +866,7 @@ mod tests {
     /// refuses.
     const TEST_CODEC: Codec = Codec::Json;
 
-    fn name(key: &str) -> EntityId {
+    fn entity_id(key: &str) -> EntityId {
         EntityId::new("test.Entity", key)
     }
 
@@ -877,7 +877,7 @@ mod tests {
         }
     }
 
-    // --- The store stamp (spec storage §3.2, compatibility §4) -----------------
+    // --- The store stamp (entity-storage §3.2, compatibility §4) -----------------
 
     #[test]
     fn a_fresh_store_is_stamped_and_reopens_under_the_same_codec() {
@@ -897,7 +897,7 @@ mod tests {
         // abort per activation for every entity with records past its last snapshot.
         let dir = tempfile::tempdir().unwrap();
         let store = FileEntityStore::open(dir.path(), Codec::Json).expect("open");
-        let n = name("a");
+        let n = entity_id("a");
         assert!(
             matches!(
                 store.append_records(
@@ -1073,7 +1073,7 @@ mod tests {
     #[test]
     fn records_round_trip_across_a_reopen() {
         let dir = tempfile::tempdir().unwrap();
-        let n = name("a");
+        let n = entity_id("a");
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             assert_eq!(
@@ -1117,7 +1117,7 @@ mod tests {
     #[test]
     fn a_snapshot_compacts_one_entities_segment_on_disk_and_recovers() {
         let dir = tempfile::tempdir().unwrap();
-        let n = name("a");
+        let n = entity_id("a");
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         // Grow the entity's segment with many sizeable records.
         for i in 0..50u64 {
@@ -1182,7 +1182,7 @@ mod tests {
     #[test]
     fn one_entities_snapshot_leaves_another_entities_segment_untouched() {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (name("a"), name("b"));
+        let (a, b) = (entity_id("a"), entity_id("b"));
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         let _ = store.append_records(
             shard(0),
@@ -1228,7 +1228,7 @@ mod tests {
     #[test]
     fn a_redundant_snapshot_writes_nothing_and_does_not_bloat_the_segment() {
         let dir = tempfile::tempdir().unwrap();
-        let n = name("a");
+        let n = entity_id("a");
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         let _ = store.append_records(
             shard(0),
@@ -1288,7 +1288,7 @@ mod tests {
     #[test]
     fn the_append_bound_survives_a_reopen_and_unseal_lifts_it() {
         let dir = tempfile::tempdir().unwrap();
-        let n = name("a");
+        let n = entity_id("a");
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             // Bound the whole space: every append on shard 0 is refused.
@@ -1346,7 +1346,7 @@ mod tests {
     fn a_collection_leaves_the_scratch_file_of_a_put_in_flight_alone() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
-        let n = name("swept");
+        let n = entity_id("swept");
         let (kept, orphan, landing) = (
             BlobId::of(b"kept"),
             BlobId::of(b"orphan"),
@@ -1402,7 +1402,7 @@ mod tests {
     #[test]
     fn remove_entity_drops_the_segment_and_blobs_durably() {
         let dir = tempfile::tempdir().unwrap();
-        let n = name("moved");
+        let n = entity_id("moved");
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             let _ = store.append_records(
@@ -1427,7 +1427,7 @@ mod tests {
     #[test]
     fn the_fence_survives_a_reopen() {
         let dir = tempfile::tempdir().unwrap();
-        let n = name("a");
+        let n = entity_id("a");
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             // A recovery prepare at term 5 promises not to accept a lower term.
@@ -1452,7 +1452,7 @@ mod tests {
     }
 
     /// The fence is keyed by shard *index*, but a shard is `(entity_type, index)` and
-    /// each pair is its own leader-election group with its own term (storage §4). A factory
+    /// each pair is its own leader-election group with its own term (entity-storage §4). A factory
     /// that handed both types one store would let the type that elects more often push
     /// `fences/<index>` past the other's term, and the quieter type's appends and
     /// recovery reads are then refused for good: its entities stop activating at all.
@@ -1505,12 +1505,12 @@ mod tests {
 
     #[test]
     fn prepare_creates_and_locks_the_segment_of_an_unseen_entity() {
-        // The fencing race (storage §5): prepare's promise and its returned (empty) view must
+        // The fencing race (entity-storage §5): prepare's promise and its returned (empty) view must
         // be atomic against a concurrent first append, which requires taking (and so
         // creating) the entity's segment. Without it, a term-1 first append could be
         // stored and acked after a term-2 prepare returned empty.
         let dir = tempfile::tempdir().unwrap();
-        let n = name("fresh");
+        let n = entity_id("fresh");
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert!(matches!(
             store.prepare(shard(0), &n, Term::new(2)),
@@ -1553,7 +1553,7 @@ mod tests {
         for round in 0..64 {
             let dir = tempfile::tempdir().unwrap();
             let store = std::sync::Arc::new(FileEntityStore::open(dir.path(), TEST_CODEC).unwrap());
-            let n = name(&format!("race-{round}"));
+            let n = entity_id(&format!("race-{round}"));
             let barrier = std::sync::Arc::new(Barrier::new(2));
             let (s1, n1, b1) = (store.clone(), n.clone(), barrier.clone());
             let append = std::thread::spawn(move || {
@@ -1591,7 +1591,7 @@ mod tests {
             // which must survive even though no segment was ever written.
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             assert!(matches!(
-                store.prepare(shard(0), &name("ghost"), Term::new(7)),
+                store.prepare(shard(0), &entity_id("ghost"), Term::new(7)),
                 ReadOutcome::Prepared(_)
             ));
         }
@@ -1600,7 +1600,7 @@ mod tests {
         assert_eq!(
             reopened.append_records(
                 shard(0),
-                &name("other"),
+                &entity_id("other"),
                 Seq::ZERO,
                 Term::new(6),
                 vec![b"x".to_vec()],
@@ -1613,7 +1613,7 @@ mod tests {
     #[test]
     fn a_torn_tail_is_discarded_and_appends_continue() {
         let dir = tempfile::tempdir().unwrap();
-        let n = name("a");
+        let n = entity_id("a");
         {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
             let _ = store.append_records(
@@ -1674,7 +1674,7 @@ mod tests {
             Prepare(Term),
             Truncate(Seq, Term),
         }
-        let n = name("acct");
+        let n = entity_id("acct");
         let ops = [
             Op::Record(
                 Seq::ZERO,
@@ -1768,7 +1768,7 @@ mod tests {
         let mut store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
         store.segment_capacity = 16;
         for i in 0..500 {
-            let entity = name(&format!("entity-{i}"));
+            let entity = entity_id(&format!("entity-{i}"));
             let _ = store.append_records(
                 shard(0),
                 &entity,
@@ -1793,7 +1793,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
         store.segment_capacity = 1;
-        let held = name("held");
+        let held = entity_id("held");
         let _ = store.append_records(
             shard(0),
             &held,
@@ -1805,7 +1805,7 @@ mod tests {
         // Hold it the way a caller does, then push far past capacity.
         let live = store.segment(0, &held, false).expect("the held segment");
         for i in 0..50 {
-            let entity = name(&format!("other-{i}"));
+            let entity = entity_id(&format!("other-{i}"));
             let _ = store.append_records(
                 shard(0),
                 &entity,
@@ -1825,7 +1825,7 @@ mod tests {
         // Once released it can be evicted like any other, so holding one entry
         // does not defeat the bound.
         for i in 50..120 {
-            let entity = name(&format!("other-{i}"));
+            let entity = entity_id(&format!("other-{i}"));
             let _ = store.append_records(
                 shard(0),
                 &entity,
@@ -1848,7 +1848,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
         store.segment_capacity = 1;
-        let entity = name("survivor");
+        let entity = entity_id("survivor");
         let _ = store.append_records(
             shard(0),
             &entity,
@@ -1861,7 +1861,7 @@ mod tests {
         for i in 0..20 {
             let _ = store.append_records(
                 shard(0),
-                &name(&format!("filler-{i}")),
+                &entity_id(&format!("filler-{i}")),
                 Seq::ZERO,
                 Term::new(1),
                 vec![b"f".to_vec()],
@@ -1885,7 +1885,7 @@ mod tests {
     fn a_store_that_cannot_write_refuses_instead_of_panicking() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
-        let healthy = name("healthy");
+        let healthy = entity_id("healthy");
         assert!(matches!(
             store.append_records(
                 shard(0),
@@ -1903,7 +1903,7 @@ mod tests {
         // get one. Standing in for the full volume or failing device this guards.
         fs::remove_dir_all(dir.path().join("segments")).unwrap();
 
-        let doomed = name("doomed");
+        let doomed = entity_id("doomed");
         assert_eq!(
             store.append_records(
                 shard(0),
@@ -1925,7 +1925,7 @@ mod tests {
     fn a_poisoned_store_refuses_every_later_operation() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
-        let entity = name("served");
+        let entity = entity_id("served");
         let _ = store.append_records(
             shard(0),
             &entity,
@@ -1937,7 +1937,7 @@ mod tests {
         fs::remove_dir_all(dir.path().join("segments")).unwrap();
         let _ = store.append_records(
             shard(0),
-            &name("other"),
+            &entity_id("other"),
             Seq::ZERO,
             Term::new(1),
             vec![b"b".to_vec()],
@@ -1958,7 +1958,7 @@ mod tests {
             "a previously served entity is refused too: the volume is the unit"
         );
         // The promise, not just the view: a replica that cannot durably record the
-        // term it promised could accept a lower one after a restart (storage §5, E14).
+        // term it promised could accept a lower one after a restart (entity-storage §5, E14).
         assert_eq!(
             store.prepare(shard(0), &entity, Term::new(2)),
             ReadOutcome::Failed,
@@ -1970,7 +1970,7 @@ mod tests {
             "a blob copy it cannot store must not count toward a quorum"
         );
         // The unfenced reads refuse too: served empty, the entity would read as one
-        // with no history (storage §10).
+        // with no history (entity-storage §10).
         assert_eq!(store.read(shard(0), &entity), Err(StoreError));
         assert_eq!(store.head(shard(0), &entity), Err(StoreError));
         assert_eq!(store.load_snapshot(shard(0), &entity), Err(StoreError));

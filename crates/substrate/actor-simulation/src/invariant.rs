@@ -47,8 +47,8 @@ pub fn default_invariants() -> Vec<Box<dyn Invariant>> {
     ]
 }
 
-/// Which catalogued invariant each default checker enforces. The catalogue
-/// test holds this equal to the catalogues' `Verify::Checker` rows.
+/// Which cataloged invariant each default checker enforces. The catalog
+/// test holds this equal to the catalogs' `Verify::Checker` rows.
 pub fn checker_coverage() -> &'static [CheckerCoverage] {
     const COVERAGE: &[CheckerCoverage] = &[
         CheckerCoverage::actor("no-silent-loss", 1),

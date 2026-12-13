@@ -37,10 +37,10 @@ use serde_json::Value;
 
 use crate::agent::Agent;
 use crate::agent::Cancel;
-use crate::agent::RunCompleted;
+use crate::agent::ReadRunOutcome;
+use crate::agent::RunEnded;
 use crate::agent::Submit;
 use crate::agent::SubmitError;
-use crate::agent::TurnOutcome;
 use crate::kind::Kind;
 use crate::kind::Kinds;
 use crate::model::Model;
@@ -331,9 +331,9 @@ pub struct AgentRef<S: EntitySystem> {
 }
 
 impl<S: EntitySystem> AgentRef<S> {
-    /// The agent's entity name: its kind's entity type and its id (§2).
-    pub fn name(&self) -> &EntityId {
-        self.entity.name()
+    /// The agent's entity id: its kind's entity type and its agent id (§2).
+    pub fn entity_id(&self) -> &EntityId {
+        self.entity.id()
     }
 
     /// [`prompt_timeout`](Self::prompt_timeout) the configured
@@ -372,7 +372,7 @@ impl<S: EntitySystem> AgentRef<S> {
     /// was never accepted. Activates the agent, which
     /// [`records`](Self::records) does not.
     pub async fn outcome(&self, turn: &TurnId) -> Result<Option<RunOutcome>, EntityError> {
-        self.entity.ask(TurnOutcome { turn: turn.clone() }).await
+        self.entity.ask(ReadRunOutcome { turn: turn.clone() }).await
     }
 
     /// At most `limit` records after `from`, `limit` clamped to
@@ -381,7 +381,7 @@ impl<S: EntitySystem> AgentRef<S> {
     /// A short page means the head was reached.
     ///
     /// The page's `base` is how far compaction has truncated the journal
-    /// (storage §8): the records between a `from` below it and the base are
+    /// (entity-storage §8): the records between a `from` below it and the base are
     /// gone.
     pub async fn records(
         &self,
@@ -462,7 +462,7 @@ impl<S: EntitySystem> TurnFollower<S> {
     /// compaction (§3.4), which the record does not.
     async fn ended_behind(&self, mut cursor: Seq) -> Result<bool, EntityError> {
         let turn = self.turn.clone();
-        if self.entity.ask(TurnOutcome { turn }).await?.is_none() {
+        if self.entity.ask(ReadRunOutcome { turn }).await?.is_none() {
             return Ok(false);
         }
         loop {
@@ -486,7 +486,7 @@ fn ends_turn(records: &[(Seq, Record)], turn: &TurnId) -> bool {
 }
 
 /// The reply-to of one submit attempt (§4.3): it hands the one
-/// [`RunCompleted`] it receives to its waiter, and stops.
+/// [`RunEnded`] it receives to its waiter, and stops.
 pub struct ReplyMailbox<S: EntitySystem> {
     tx: Option<oneshot::Sender<RunOutcome>>,
     system: PhantomData<S>,
@@ -497,12 +497,12 @@ impl<S: EntitySystem> Actor for ReplyMailbox<S> {
 
     /// `Discard` stays off the allowlist: no peer stops a caller's mailbox.
     fn register(registry: &mut HandlerRegistry<Self>) {
-        registry.accept::<RunCompleted>();
+        registry.accept::<RunEnded>();
     }
 }
 
-impl<S: EntitySystem> Handler<RunCompleted> for ReplyMailbox<S> {
-    async fn handle(&mut self, msg: RunCompleted, ctx: &Ctx<Self>) {
+impl<S: EntitySystem> Handler<RunEnded> for ReplyMailbox<S> {
+    async fn handle(&mut self, msg: RunEnded, ctx: &Ctx<Self>) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(msg.outcome);
         }
@@ -516,7 +516,7 @@ struct Discard;
 
 impl Message for Discard {
     type Reply = ();
-    const MANIFEST: Manifest = Manifest::new("agent.ReplyDiscard");
+    const MANIFEST: Manifest = Manifest::new("agent.DiscardReply");
 }
 
 impl<S: EntitySystem> Handler<Discard> for ReplyMailbox<S> {

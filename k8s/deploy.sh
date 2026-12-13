@@ -68,10 +68,10 @@ if kubectl get secret agent-auth >/dev/null 2>&1; then
 else
   echo "▸ creating secret agent-auth (one tenant: demo, with a random token)"
   token=$(head -c 30 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
-  tenants=$(mktemp)
-  printf 'demo %s\n' "$token" > "$tenants"
-  kubectl create secret generic agent-auth --from-file=tenants="$tenants" >/dev/null
-  rm -f "$tenants"
+  tokens=$(mktemp)
+  printf 'demo %s\n' "$token" > "$tokens"
+  kubectl create secret generic agent-auth --from-file=tokens="$tokens" >/dev/null
+  rm -f "$tokens"
 fi
 
 echo "▸ applying manifest"
@@ -88,8 +88,8 @@ cat <<'EOF'
   cluster up. Three node pods (agent-node-0/1/2) and two gateway pods (agent-gateway-0/1)
 
   Drive agents over HTTP through the gateway (the only tenant-facing path). The
-  bearer token is verified against the tenants Secret; pull the demo token:
-    token=$(kubectl get secret agent-auth -o jsonpath='{.data.tenants}' | base64 -d | awk 'NR==1{print $2}')
+  bearer token is verified against the token Secret; pull the demo token:
+    token=$(kubectl get secret agent-auth -o jsonpath='{.data.tokens}' | base64 -d | awk 'NR==1{print $2}')
     kubectl port-forward service/agent-gateway-http 8080:8080            # another terminal
     curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
       -H "Authorization: Bearer $token" -H "Content-Type: application/json" \

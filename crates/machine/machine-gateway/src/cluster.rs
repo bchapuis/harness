@@ -12,8 +12,8 @@ use entity::Entities;
 use entity::EntityId;
 use machine::Attach;
 use machine::Detach;
-use machine::GatewayPolicy;
 use machine::Machine;
+use machine::ReadGatewayPolicy;
 use machine::relay::Relays;
 use machine_gateway::ChannelBackend;
 use machine_gateway::ChannelRequest;
@@ -61,7 +61,7 @@ impl MachineAuthority for ClusterGateway {
     async fn keys(&self, machine: &EntityId) -> Result<GatewayKeys, GatewayError> {
         let refused = |e: String| GatewayError(format!("{machine}: {e}"));
         let entity = self.machines.entity(machine.key());
-        let asked = entity.ask_timeout(GatewayPolicy, TIMEOUT).await;
+        let asked = entity.ask_timeout(ReadGatewayPolicy, TIMEOUT).await;
         let policy = asked
             .map_err(|e| refused(e.to_string()))?
             .map_err(|e| refused(e.to_string()))?;

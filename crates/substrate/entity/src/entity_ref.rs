@@ -1,4 +1,4 @@
-//! `EntityRef`, the `Entities` handle, and the system extension (spec §3.2, §5.2).
+//! `EntityRef`, the `Entities` handle, and the system extension (entity §3.2, §5.2).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,9 +32,9 @@ use crate::host::RunTyped;
 use crate::journal::Seq;
 use crate::replica_store::ReplicaStore;
 use crate::replica_store::replica_store_key;
-use crate::shardmap::EmptyShardMap;
-use crate::shardmap::ShardMapSource;
-use crate::shardmap::resolve_shard;
+use crate::shard_map::EmptyShardMap;
+use crate::shard_map::ShardMapSource;
+use crate::shard_map::resolve_shard;
 use crate::subscription::CloseSink;
 use crate::subscription::Follower;
 use crate::subscription::RecordSink;
@@ -88,19 +88,19 @@ impl<V: Clone> Generations<V> {
         }
     }
 
-    fn get(&mut self, name: &EntityId) -> (Option<V>, Displaced<V>) {
-        if let Some(host) = self.hot.get(name) {
+    fn get(&mut self, id: &EntityId) -> (Option<V>, Displaced<V>) {
+        if let Some(host) = self.hot.get(id) {
             return (Some(host.clone()), None);
         }
-        let Some(host) = self.cold.remove(name) else {
+        let Some(host) = self.cold.remove(id) else {
             return (None, None);
         };
-        let displaced = self.insert(name.clone(), host.clone());
+        let displaced = self.insert(id.clone(), host.clone());
         (Some(host), displaced)
     }
 
-    fn insert(&mut self, name: EntityId, host: V) -> Displaced<V> {
-        let displaced = if self.hot.len() >= self.capacity && !self.hot.contains_key(&name) {
+    fn insert(&mut self, id: EntityId, host: V) -> Displaced<V> {
+        let displaced = if self.hot.len() >= self.capacity && !self.hot.contains_key(&id) {
             Some(std::mem::replace(
                 &mut self.cold,
                 std::mem::take(&mut self.hot),
@@ -108,17 +108,17 @@ impl<V: Clone> Generations<V> {
         } else {
             None
         };
-        self.hot.insert(name, host);
+        self.hot.insert(id, host);
         displaced
     }
 
-    fn remove(&mut self, name: &EntityId) {
-        self.hot.remove(name);
-        self.cold.remove(name);
+    fn remove(&mut self, id: &EntityId) {
+        self.hot.remove(id);
+        self.cold.remove(id);
     }
 
-    fn contains(&self, name: &EntityId) -> bool {
-        self.hot.contains_key(name) || self.cold.contains_key(name)
+    fn contains(&self, id: &EntityId) -> bool {
+        self.hot.contains_key(id) || self.cold.contains_key(id)
     }
 }
 
@@ -153,11 +153,11 @@ impl<G: Entity> HostCache<G> {
         })
     }
 
-    pub(crate) fn shard_of(&self, name: &EntityId) -> ShardId {
+    pub(crate) fn shard_of(&self, id: &EntityId) -> ShardId {
         resolve_shard(
             self.shard_map.as_ref(),
             self.entity_type,
-            name.key(),
+            id.key(),
             self.shards,
         )
     }
@@ -166,13 +166,13 @@ impl<G: Entity> HostCache<G> {
     /// leader and the host is not on it: a write to a deposed leader can time out,
     /// and a timeout cannot be retried. A node outside the shard cannot know, so it
     /// relies on the failed call to invalidate.
-    fn get(&self, name: &EntityId) -> Option<ActorRef<Host<G>>> {
+    fn get(&self, id: &EntityId) -> Option<ActorRef<Host<G>>> {
         let (found, displaced) = {
             let mut hosts = self.hosts.lock().expect("host cache mutex poisoned");
-            let (host, displaced) = hosts.get(name);
-            let found = host.filter(|host| match self.system.shard_leader(self.shard_of(name)) {
+            let (host, displaced) = hosts.get(id);
+            let found = host.filter(|host| match self.system.shard_leader(self.shard_of(id)) {
                 Some(leader) if host.id().node() != leader => {
-                    hosts.remove(name);
+                    hosts.remove(id);
                     false
                 }
                 _ => true,
@@ -183,36 +183,36 @@ impl<G: Entity> HostCache<G> {
         found
     }
 
-    fn put(&self, name: EntityId, host: ActorRef<Host<G>>) {
+    fn put(&self, id: EntityId, host: ActorRef<Host<G>>) {
         // The guard is a temporary of this statement, so `displaced` drops unlocked.
         let displaced = self
             .hosts
             .lock()
             .expect("host cache mutex poisoned")
-            .insert(name, host);
+            .insert(id, host);
         drop(displaced);
     }
 
-    fn remove(&self, name: &EntityId) {
+    fn remove(&self, id: &EntityId) {
         self.hosts
             .lock()
             .expect("host cache mutex poisoned")
-            .remove(name);
+            .remove(id);
     }
 
-    fn contains(&self, name: &EntityId) -> bool {
+    fn contains(&self, id: &EntityId) -> bool {
         self.hosts
             .lock()
             .expect("host cache mutex poisoned")
-            .contains(name)
+            .contains(id)
     }
 }
 
-/// The handle to an entity (spec §3.2). It carries the name, never the state;
+/// The handle to an entity (entity §3.2). It carries the name, never the state;
 /// the `G: EntityHandler<M>` bound on `ask` and `tell` is **E10**.
 pub struct EntityRef<G: Entity> {
     entity_type: &'static str,
-    name: EntityId,
+    id: EntityId,
     activator: ActorRef<Activator<G>>,
     system: G::System,
     /// Present only on a ref minted by an [`Entities`] on this node.
@@ -223,7 +223,7 @@ pub struct EntityRef<G: Entity> {
 // the system comes from it.
 impl<G: Entity> Serialize for EntityRef<G> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        (&self.name, &self.activator).serialize(serializer)
+        (&self.id, &self.activator).serialize(serializer)
     }
 }
 
@@ -231,11 +231,11 @@ impl<G: Entity> Serialize for EntityRef<G> {
 // recover, so a type hosted under another name must not ship its refs.
 impl<'de, G: Entity> Deserialize<'de> for EntityRef<G> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let (name, activator) = <(EntityId, ActorRef<Activator<G>>)>::deserialize(deserializer)?;
+        let (id, activator) = <(EntityId, ActorRef<Activator<G>>)>::deserialize(deserializer)?;
         let system = activator.system().clone();
         Ok(EntityRef {
             entity_type: G::ENTITY_TYPE,
-            name,
+            id,
             activator,
             system,
             cache: None,
@@ -248,7 +248,7 @@ impl<G: Entity> Clone for EntityRef<G> {
     fn clone(&self) -> Self {
         EntityRef {
             entity_type: self.entity_type,
-            name: self.name.clone(),
+            id: self.id.clone(),
             activator: self.activator.clone(),
             system: self.system.clone(),
             cache: self.cache.clone(),
@@ -259,22 +259,22 @@ impl<G: Entity> Clone for EntityRef<G> {
 impl<G: Entity> EntityRef<G> {
     pub(crate) fn new(
         entity_type: &'static str,
-        name: EntityId,
+        id: EntityId,
         activator: ActorRef<Activator<G>>,
         system: G::System,
         cache: Option<Arc<HostCache<G>>>,
     ) -> EntityRef<G> {
         EntityRef {
             entity_type,
-            name,
+            id,
             activator,
             system,
             cache,
         }
     }
 
-    pub fn name(&self) -> &EntityId {
-        &self.name
+    pub fn id(&self) -> &EntityId {
+        &self.id
     }
 
     /// Send a command; the reply is released once its records are durable (§6).
@@ -371,7 +371,7 @@ impl<G: Entity> EntityRef<G> {
             let reply = self
                 .activator_ask(
                     &mut target,
-                    || ReadEvents::new(self.name.clone(), cursor, want),
+                    || ReadEvents::new(self.id.clone(), cursor, want),
                     deadline,
                 )
                 .await?;
@@ -415,16 +415,15 @@ impl<G: Entity> EntityRef<G> {
         use_cache: bool,
         deadline: actor::Instant,
     ) -> Result<ActorRef<Host<G>>, EntityError> {
-        if use_cache && let Some(host) = self.cache.as_ref().and_then(|cache| cache.get(&self.name))
-        {
+        if use_cache && let Some(host) = self.cache.as_ref().and_then(|cache| cache.get(&self.id)) {
             return Ok(host);
         }
         let mut target = self.activator.clone();
         let host = self
-            .activator_ask(&mut target, || Activate::new(self.name.clone()), deadline)
+            .activator_ask(&mut target, || Activate::new(self.id.clone()), deadline)
             .await?;
         if let Some(cache) = &self.cache {
-            cache.put(self.name.clone(), host.clone());
+            cache.put(self.id.clone(), host.clone());
         }
         Ok(host)
     }
@@ -515,7 +514,7 @@ impl<G: Entity> EntityRef<G> {
             result => return result,
         }
         if let Some(cache) = &self.cache {
-            cache.remove(&self.name);
+            cache.remove(&self.id);
         }
         if guard_budget && deadline.duration_since(self.system.now()).is_zero() {
             return Err(EntityError::Unavailable(
@@ -528,7 +527,7 @@ impl<G: Entity> EntityRef<G> {
     }
 }
 
-/// A hosted entity type (spec §5.2): address its entities by key.
+/// A hosted entity type (entity §5.2): address its entities by key.
 pub struct Entities<G: Entity> {
     activator: ActorRef<Activator<G>>,
     cache: Arc<HostCache<G>>,
@@ -558,8 +557,8 @@ impl<G: Entity> Entities<G> {
     /// The node leading `key`'s shard, if this node knows it (§5.1). An
     /// observation: leadership can move right after.
     pub fn leader(&self, key: impl Into<String>) -> Option<NodeId> {
-        let name = EntityId::new(self.cache.entity_type, key);
-        self.cache.system.shard_leader(self.cache.shard_of(&name))
+        let id = EntityId::new(self.cache.entity_type, key);
+        self.cache.system.shard_leader(self.cache.shard_of(&id))
     }
 
     pub fn is_cached(&self, key: impl Into<String>) -> bool {
@@ -568,7 +567,7 @@ impl<G: Entity> Entities<G> {
     }
 
     /// Ask for shard `index` to split at the midpoint of its hash range
-    /// (storage §7). The founding shards are `0..shards`; a split's child is
+    /// (entity-storage §7). The founding shards are `0..shards`; a split's child is
     /// named by [`EntityEvent::ShardSplit`](crate::EntityEvent::ShardSplit),
     /// which every replica emits as the split commits.
     ///
@@ -581,7 +580,7 @@ impl<G: Entity> Entities<G> {
     }
 
     /// Ask for shard `left` to absorb the shard whose range starts just above
-    /// its own (storage §7). Completion is
+    /// its own (entity-storage §7). Completion is
     /// [`EntityEvent::ShardMerged`](crate::EntityEvent::ShardMerged). As
     /// best-effort as [`split_shard`](Entities::split_shard), and also dropped
     /// when nothing lies above `left`.
@@ -592,8 +591,8 @@ impl<G: Entity> Entities<G> {
     /// The nodes replicating `key`'s shard, from the committed shard map; empty on
     /// a routing-only client.
     pub fn replicas(&self, key: impl Into<String>) -> Vec<NodeId> {
-        let name = EntityId::new(self.cache.entity_type, key);
-        let index = self.cache.shard_of(&name).index;
+        let id = EntityId::new(self.cache.entity_type, key);
+        let index = self.cache.shard_of(&id).index;
         self.cache.shard_map.replicas(index).unwrap_or_default()
     }
 }
@@ -618,7 +617,7 @@ impl<G: Entity> Entities<G> {
     }
 }
 
-/// Entity hosting on every [`EntitySystem`] (spec §5.3).
+/// Entity hosting on every [`EntitySystem`] (entity §5.3).
 pub trait EntityExt: EntitySystem {
     /// This node's hosting, where the node-scoped store, blocking pool, and
     /// metrics sink are set once for every type.
@@ -748,7 +747,7 @@ where
     (handle, shard_map)
 }
 
-/// Fire alarms across hibernation and failover (facets §5.4): scan the shards
+/// Fire alarms across hibernation and failover (entity-facets §5.4): scan the shards
 /// this node leads, every [`ALARM_DRIVE_INTERVAL`], for as long as there may be
 /// an alarm to fire.
 ///
@@ -757,7 +756,7 @@ where
 /// leads every shard for good, the only deadlines are those the index held at
 /// start and those it has acknowledged to this node's hosts since, so past the
 /// latest of them, with nothing left due, the driver waits for the next
-/// acknowledgement rather than for a timer. An idle node then has no timer
+/// acknowledgment rather than for a timer. An idle node then has no timer
 /// pending, and a simulation of it runs to quiescence.
 async fn alarm_driver_loop<S, G>(
     system: S,
@@ -848,14 +847,14 @@ where
             continue;
         };
         idle &= due.is_empty();
-        for name in due {
+        for id in due {
             // `subscribe` serves every type, and activation is all it is for.
-            let entity = entities.entity(name.key().to_string());
+            let entity = entities.entity(id.key().to_string());
             let reactivated = entity.subscribe(Seq::ZERO).await.is_ok();
-            let live = entities.cache.shard_of(&name);
+            let live = entities.cache.shard_of(&id);
             if reactivated && live.index != shard {
                 // The highest head, so this clear wins over any registration.
-                index.sync(shard, name, None, u64::MAX).await;
+                index.sync(shard, id, None, u64::MAX).await;
             }
         }
     }
@@ -866,7 +865,7 @@ where
 mod tests {
     use super::*;
 
-    fn name(key: &str) -> EntityId {
+    fn id(key: &str) -> EntityId {
         EntityId::new("test.Entity", key)
     }
 
@@ -876,7 +875,7 @@ mod tests {
     fn the_cache_stays_bounded_across_unboundedly_many_names() {
         let mut cache: Generations<u32> = Generations::new(16);
         for i in 0..10_000 {
-            cache.insert(name(&format!("entity-{i}")), i);
+            cache.insert(id(&format!("entity-{i}")), i);
         }
         assert!(
             cache.hot.len() + cache.cold.len() <= 32,
@@ -891,16 +890,12 @@ mod tests {
     #[test]
     fn a_name_in_steady_use_is_retained() {
         let mut cache: Generations<u32> = Generations::new(4);
-        let hot = name("hot");
+        let hot = id("hot");
         cache.insert(hot.clone(), 1);
         for i in 0..100 {
-            cache.insert(name(&format!("other-{i}")), i);
+            cache.insert(id(&format!("other-{i}")), i);
             // Touching it each round promotes it back into the young generation.
-            assert_eq!(
-                cache.get(&hot).0,
-                Some(1),
-                "a touched name is never dropped"
-            );
+            assert_eq!(cache.get(&hot).0, Some(1), "a touched id is never dropped");
         }
     }
 
@@ -909,11 +904,11 @@ mod tests {
     #[test]
     fn an_untouched_name_is_evicted() {
         let mut cache: Generations<u32> = Generations::new(2);
-        cache.insert(name("cold"), 1);
+        cache.insert(id("cold"), 1);
         for i in 0..10 {
-            cache.insert(name(&format!("other-{i}")), i);
+            cache.insert(id(&format!("other-{i}")), i);
         }
-        assert_eq!(cache.get(&name("cold")).0, None);
+        assert_eq!(cache.get(&id("cold")).0, None);
     }
 
     /// Invalidation must clear both generations: a handle left in the older one would
@@ -922,9 +917,9 @@ mod tests {
     #[test]
     fn removal_clears_both_generations() {
         let mut cache: Generations<u32> = Generations::new(1);
-        let stale = name("stale");
+        let stale = id("stale");
         cache.insert(stale.clone(), 1);
-        cache.insert(name("push"), 2); // ages `stale` into `cold`
+        cache.insert(id("push"), 2); // ages `stale` into `cold`
         cache.remove(&stale);
         assert_eq!(cache.get(&stale).0, None);
         assert!(!cache.contains(&stale));

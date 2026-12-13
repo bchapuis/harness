@@ -28,7 +28,7 @@ The machine gateway is a persistent machine's gateway: it terminates SSH for one
 
 ### 3.1 The gateway's plug points: `MachineAuthority`, `ChannelBackend`
 
-Two plug points a gateway is built over: `MachineAuthority`, the cluster half, over `machine.GatewayPolicy`, `machine.Attach`, and `machine.Detach` on the persistent machine's leader; and `ChannelBackend`, the guest half, over the nodes' relays (machine §3.5). The gateway's process supplies both, and a test supplies its own.
+Two plug points a gateway is built over: `MachineAuthority`, the cluster half, over `machine.ReadGatewayPolicy`, `machine.Attach`, and `machine.Detach` on the persistent machine's leader; and `ChannelBackend`, the guest half, over the nodes' relays (machine §3.5). The gateway's process supplies both, and a test supplies its own.
 
 ```rust
 pub trait MachineAuthority: Send + Sync + 'static {
@@ -71,7 +71,7 @@ Another ingress protocol MAY replace SSH where its gateway meets this section's 
 
 ## 6. Invariants defined here
 
-The machine catalogue (machine §9) holds M4, which this specification defines in part (§4). The machine's side of M4 is machine §5.1.
+The machine catalog (machine §9) holds M4, which this specification defines in part (§4). The machine's side of M4 is machine §5.1.
 
 ## 7. Security considerations
 

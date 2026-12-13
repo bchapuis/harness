@@ -1,4 +1,4 @@
-# Implementation Status
+# Implementation status
 
 ## 1. Scope
 
@@ -23,15 +23,15 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 4. Actor cluster
 
-- **Defect:** a voter declared down stays in the control group's voter set until an operator removes it; cluster §5.4.3 item 2 requires its removal.
-- **Certificate-bound node identity:** mutual TLS authenticates the cluster, not the node, so a holder of any certificate the cluster's authority issued can claim any node id the allowlist admits (cluster §10).
-- **Downing default:** the leader-based and gossip-based modes require a deployment to name a downing policy and offer no default (cluster §5.4).
-- **Control-group snapshots:** no build installs a snapshot of the control group; a member that met one on the committed stream would stop applying transitions for good (cluster §5.4.3 item 1).
+- **Defect:** a voter declared down stays in the control group's voter set until an operator removes it; actor-cluster §5.4.3 item 2 requires its removal.
+- **Certificate-bound node identity:** mutual TLS authenticates the cluster, not the node, so a holder of any certificate the cluster's authority issued can claim any node id the allowlist admits (actor-cluster §10).
+- **Downing default:** the leader-based and gossip-based modes require a deployment to name a downing policy and offer no default (actor-cluster §5.4).
+- **Control-group snapshots:** no build installs a snapshot of the control group; a member that met one on the committed stream would stop applying transitions for good (actor-cluster §5.4.3 item 1).
 
 ## 5. Cluster utilities
 
-- **Singleton events at shutdown:** a node that shuts down ends its singleton managers without stopping their activations, and emits no `SingletonStopped` for them (utilities §6).
-- **Not built:** a singleton whose activation commits through the leader-based log, so two activations can run while views diverge in every mode (utilities §5); distributed publish and subscribe.
+- **Singleton events at shutdown:** a node that shuts down ends its singleton managers without stopping their activations, and emits no `SingletonStopped` for them (cluster-utilities §6).
+- **Not built:** a singleton whose activation commits through the leader-based log, so two activations can run while views diverge in every mode (cluster-utilities §5); distributed publish and subscribe.
 
 ## 6. Entity
 
@@ -42,21 +42,21 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Subscriptions across hibernation:** a subscription does not survive hibernation (entity §7.2). A follower re-subscribes and backfills after every idle eviction, which activates the entity it follows again.
 - **A waiting event read:** no event read answers once the head passes a given sequence number, so a follower combines a subscription with event reads.
 - **The decision's context:** a decision can watch an actor and reach its facets; it cannot spawn a child or use the rest of an actor handler's context.
-- **Per-entity authorization:** commands can be gated by peer and manifest only, not by entity name (entity §11).
+- **Per-entity authorization:** commands can be gated by peer and manifest only, not by entity id (entity §11).
 - **Not built:** transactions or sagas across entities, and a derive for entity types (entity §1.1).
 
 ## 7. Entity storage
 
 - **Defect:** the `entity.record` reader refuses a record whose leading byte has its high bit set in wording of its own, not the wording compatibility §3.3 requires every refusal to carry.
-- **History below the base:** compaction drops an entity's records at or below its snapshot, its events included, so every event read carries a base (storage §8) and history below it is gone.
-- **Ranged blob reads:** a ranged get fetches and verifies the whole blob, then slices it (storage §9), so it costs a whole-blob transfer.
-- **A cold blob store:** an entity's blobs live only on its shard's replicas (storage §9); no external object store holds them. The journal's blob operations (storage §3.1) are where one would plug in.
-- **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (storage §6); an operator sees only its shards handed off.
+- **History below the base:** compaction drops an entity's records at or below its snapshot, its events included, so every event read carries a base (entity-storage §8) and history below it is gone.
+- **Ranged blob reads:** a ranged get fetches and verifies the whole blob, then slices it (entity-storage §9), so it costs a whole-blob transfer.
+- **A cold blob store:** an entity's blobs live only on its shard's replicas (entity-storage §9); no external object store holds them. The journal's blob operations (entity-storage §3.1) are where one would plug in.
+- **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (entity-storage §6); an operator sees only its shards handed off.
 
 ## 8. Entity facets
 
-- **Defect:** a workspace capture that fails part-way through its scan, on a file read error after earlier changed files were found, returns the error but leaves the writes it already staged, which commit with the decision. Facets §3.2 requires an accessor to stage only after its fallible work succeeds.
-- **Third-party facets:** an entity type cannot supply a facet of its own; the five built-in facets are the only ones, and the tag range storage §11 reserves for others is unallocated.
+- **Defect:** a workspace capture that fails part-way through its scan, on a file read error after earlier changed files were found, returns the error but leaves the writes it already staged, which commit with the decision. entity-facets §3.2 requires an accessor to stage only after its fallible work succeeds.
+- **Third-party facets:** an entity type cannot supply a facet of its own; the five built-in facets are the only ones, and the tag range entity-storage §11 reserves for others is unallocated.
 - **Facet test coverage:** F1 to F4 are exercised per facet, not by one harness over every facet. F3 is tested for the KV and workspace facets only: no test runs a sweep against the SQL or state-chunk roots.
 - **SQL size:** an activation materializes its whole database before the first command, and neither one transaction's captured pages nor the database's size is capped.
 - **Workspace size:** a file travels as one record, files are not faulted in on first access, and file times do not survive a guest round trip, so a capture after one rereads every file.
@@ -66,7 +66,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 9. Workflow
 
 - **Defect:** the engine answers the quiescence question with its last tick's conclusion, so between a commit that adds work and the tick that commit queues, the answer is a stale yes (workflow §6). An activation hibernates on it only if that tick lags the idle window. No test.
-- **Alarm-driven ticks:** no tick is fired by the alarm facet (facets §5.4), so a key at rest waits for a caller's message to wake it (workflow §4.3, §6).
+- **Alarm-driven ticks:** no tick is fired by the alarm facet (entity-facets §5.4), so a key at rest waits for a caller's message to wake it (workflow §4.3, §6).
 - **Effect priority and bounds:** the desired set launches in full, with no priority and no bound on effects in flight; a consumer with one scarce resource bounds its own effects.
 - **Post-commit staging:** the engine stages its `Settled` events owed after a commit (workflow §9.2), and a consumer stages its own separately, as the agent does (agent §9.4); one staging could serve both.
 - **Not built:** a linear step, sleep, and retry surface over the cycle, so a consumer writes the re-entrant form; any rule for effects aimed at another entity, which are ordinary effects.
@@ -85,7 +85,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Host keys at rest:** the host-key seed is journaled and snapshotted in the clear on every replica, so its confidentiality is that of the cluster's storage (machine §10).
 - **IPv6 egress:** a guest gets an IPv4 address only, an allowlist names IPv4 destinations only, and the node drops every IPv6 packet a guest sends, under every policy; a `machine.SetEgress` naming an IPv6 prefix fails to decode (machine §2, §5.2).
 - **Egress on a real machine:** the tests of machine §5.2 (M6) assert the ruleset's text; none boots a machine and sends packets from its guest.
-- **Home size:** a home is bounded at 64 MiB as the workspace facet's tree, and under the microVM mechanism also as one copy to or from the guest, which counts the caches a capture skips (facets §5.1, machine-host §5). A capture of a larger home is skipped and journaled. The home then stays on its node, uncaptured, until it fits, and a node loss or a migration rewinds it to the last capture that fit (machine §6).
+- **Home size:** a home is bounded at 64 MiB as the workspace facet's tree, and under the microVM mechanism also as one copy to or from the guest, which counts the caches a capture skips (entity-facets §5.1, machine-host §5). A capture of a larger home is skipped and journaled. The home then stays on its node, uncaptured, until it fits, and a node loss or a migration rewinds it to the last capture that fit (machine §6).
 - **Skipped names:** a capture skips every directory named `node_modules`, `target`, `.venv`, `__pycache__`, `dist`, or `build`, wherever it is in a home, so a directory a person gives one of these names does not survive hibernation or a move (machine §2).
 - **Base images:** the cluster does not distribute a base image. Every node that can host a machine has to hold the image at the path the machine journaled, and provisioning checks only the node that leads it. No command changes a machine's base image (machine §2, §4).
 - **Boot cost:** a boot copies the whole base image to the machine's root before the machine starts, and no pool of roots or copy-on-write layer shortens it (machine §3.1).
@@ -98,7 +98,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 12. Agent
 
 - **Defect:** a call refused before it runs still captures the workspace. With the workspace over the durable cap or its root gone, a call naming an unknown tool, or a declared tool given a non-object input, resolves as `ToolError::Sandbox` or `EnvironmentLost` instead of the `UnknownTool` or `InvalidArguments` that agent §5.1 requires. No test.
-- **Resumption without a caller:** nothing reactivates an agent on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (facets §5.4).
+- **Resumption without a caller:** nothing reactivates an agent on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (entity-facets §5.4).
 - **Stale tail page:** a deposed leader can serve a stale records page (agent §3.4) until entities offer linearizable reads (§6).
 - **Context compaction:** an over-long transcript fails the run (agent §3.1); a checkpoint record that replaces earlier transcript would have to preserve A1.
 - **Token streaming:** a model call is one request and one response, so a client sees a step only once it commits.
@@ -108,12 +108,12 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 13. Sandbox
 
-- **File tools behind a command:** on the microVM grade a `Workspace` or `Compute` call waits for a `shell` call in flight, whose end replaces the workspace with the guest's copy (machine-host §3.3, sandbox §5.4), and the runtime's timeout counts the wait. The container grade shares the directory, and its calls overlap.
+- **File tools behind a command:** on the microVM grade a `Workspace` or `Compute` call waits for a `shell` call in flight, whose end replaces the workspace with the guest's copy (machine-host §3.3, agent-sandbox §5.4), and the runtime's timeout counts the wait. The container grade shares the directory, and its calls overlap.
 - **Defect:** on the microVM grade a capture can read the workspace while a pull replaces it. The agent captures after every call (agent §5.2), outside the provider's ordering, so a capture that lands inside another call's pull stages a partial tree, against machine-host §3.3. The next capture corrects it, and a crash between the two leaves the partial tree durable. No test.
-- **Cold provisioning:** every activation provisions each tier cold on first use, though sandbox §4.2 permits pooling. On the microVM grade that is a copy of the whole machine image and a boot through the image's own init, where the guest it replaced ran its agent as init. Neither boot is measured.
-- **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any profile that names egress or whose cap holds `Network` (sandbox §3.1).
+- **Cold provisioning:** every activation provisions each tier cold on first use, though agent-sandbox §4.2 permits pooling. On the microVM grade that is a copy of the whole machine image and a boot through the image's own init, where the guest it replaced ran its agent as init. Neither boot is measured.
+- **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any profile that names egress or whose cap holds `Network` (agent-sandbox §3.1).
 - **Compute timeouts:** a compute guest runs to completion under its CPU bound; interrupting it needs a clock source the actor system owns (actor §10).
-- **Not built:** ingress to a sandboxed server (sandbox §1.1); tiers that grant a device such as a browser (sandbox §4.1); provider cost joined to the journal's `TierAcquired` records.
+- **Not built:** ingress to a sandboxed server (agent-sandbox §1.1); tiers that grant a device such as a browser (agent-sandbox §4.1); provider cost joined to the journal's `TierAcquired` records.
 
 ## 14. Agent gateway
 

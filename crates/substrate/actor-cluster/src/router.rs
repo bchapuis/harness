@@ -1,4 +1,4 @@
-//! Group routers over a receptionist key (utilities §3.1). Every pick reads the
+//! Group routers over a receptionist key (cluster-utilities §3.1). Every pick reads the
 //! key's current in-rotation listing; nothing is replicated, buffered, or
 //! retried.
 

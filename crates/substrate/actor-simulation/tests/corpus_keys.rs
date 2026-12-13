@@ -1,4 +1,4 @@
-//! Guard rails on the names that sweeps and the corpus agree about (spec §10).
+//! Guard rails on the names that sweeps and the corpus agree about (actor §10).
 //!
 //! A corpus entry is keyed by a workload's `name()`. Two properties have to hold
 //! for that key to mean anything, and neither is enforced by the type system
@@ -13,7 +13,7 @@
 //!
 //! This test scans the workspace's test sources for the two ways a sweep gets a
 //! name (a `Workload`/`ClusterWorkload` `impl`, and `scenario_sweep`'s literal),
-//! and checks both properties. It is the same shape as the catalogue drift gate:
+//! and checks both properties. It is the same shape as the catalog drift gate:
 //! a cheap source-level assertion standing in for a check the compiler cannot
 //! make across binary boundaries.
 

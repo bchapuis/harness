@@ -1,4 +1,4 @@
-//! The steps-facet `Pipeline` (facets §5.5), generic over the hosting system:
+//! The steps-facet `Pipeline` (entity-facets §5.5), generic over the hosting system:
 //! fetch, an optional durable sleep, double, then `Finished`.
 //!
 //! Two choices make the memo's write-once property observable. Each effect
@@ -169,7 +169,7 @@ impl<S: EntitySystem> Pipeline<S> {
         }));
     }
 
-    /// The re-entrant body (facets §5.5): resolve done steps from the memo and
+    /// The re-entrant body (entity-facets §5.5): resolve done steps from the memo and
     /// drive the first incomplete one.
     fn drive(&self, state: &PipelineState, ctx: &EntityCtx<Self>) -> Vec<PipelineEvent> {
         if state.finished.is_some() {
@@ -210,7 +210,7 @@ impl<S: EntitySystem> Pipeline<S> {
             }));
             return;
         }
-        let value = self.fx.launch(ctx.name().key(), STEP_FETCH);
+        let value = self.fx.launch(ctx.id().key(), STEP_FETCH);
         self.run_effect(ctx, StepDone::new(STEP_FETCH, &value));
     }
 
@@ -218,11 +218,11 @@ impl<S: EntitySystem> Pipeline<S> {
         if !self.eph.lock().unwrap().guard.claim(STEP_DOUBLE) {
             return;
         }
-        self.fx.launch(ctx.name().key(), STEP_DOUBLE);
+        self.fx.launch(ctx.id().key(), STEP_DOUBLE);
         self.run_effect(ctx, StepDone::new(STEP_DOUBLE, &(value * 2)));
     }
 
-    /// The off-command half of a step (facets §5.5). A refused `tell` is a step
+    /// The off-command half of a step (entity-facets §5.5). A refused `tell` is a step
     /// that did not resolve, which the next drive re-launches.
     fn run_effect(&self, ctx: &EntityCtx<Self>, done: StepDone) {
         let this = ctx.this();

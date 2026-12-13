@@ -1,4 +1,4 @@
-# Format Compatibility: Specification
+# Compatibility: Specification
 
 The key words **MUST**, **MUST NOT**, and **MAY** carry the meanings defined in RFC 2119.
 
@@ -41,7 +41,7 @@ An owner MUST declare each format once, with one name and one own version. A for
 
 ### 3.2 Positional bodies
 
-Any change to a positional body's layout, a variant appended at the end included, MUST be a new version of the format that carries it. The same holds for a wire vocabulary. A payload inside another format's body takes the carrier's version, unless the carrier versions only an envelope: `entity.shardmap` and `actor.membership` ride `actor.raft.log` entries and carry their own stamps.
+Any change to a positional body's layout, a variant appended at the end included, MUST be a new version of the format that carries it. The same holds for a wire vocabulary. A payload inside another format's body takes the carrier's version, unless the carrier versions only an envelope: `entity.shard_map` and `actor.membership` ride `actor.raft.log` entries and carry their own stamps.
 
 ### 3.3 Refusal versus corruption
 
@@ -54,7 +54,7 @@ A version refusal MUST differ from a corruption report in wording (V3) and MUST 
 
 An owner stamps at the coarsest grain that still identifies everything it writes. V1 exempts:
 
-- **Content-addressed blobs**, each named by the digest of its bytes and verified on every read (storage §9).
+- **Content-addressed blobs**, each named by the digest of its bytes and verified on every read (entity-storage §9).
 - **Node-local materializations** (facet scratch files, a machine's root), rebuilt on each activation or boot.
 - **Process control files** (a microVM's configuration, PID, and console files), which one process owns.
 
@@ -64,19 +64,19 @@ Every durable or wire format MUST appear in this table.
 
 | Format | Version | Stamp | Owner |
 |---|---|---|---|
-| `actor.wire` | 1 | in the association handshake | cluster §8 |
-| `actor.membership` | 1 | `ACMEMB`, per committed payload | cluster §5.4.3 |
-| `actor.raft.log` | 1 | log header's record schema | cluster §3.4 |
-| `actor.raft.term` | 1 | `ACTERM`, ahead of the persisted term and vote | cluster §3.4 |
-| `actor.raft.snapshot` | 1 | `ACSNAP`, ahead of the persisted snapshot | cluster §3.4 |
-| `entity.record` | 1 | the envelope byte's high bit | storage §11 |
-| `entity.snapshot` | 1 | `ENSNAP`, ahead of the composite | storage §11 |
-| `entity.store` | 1 | `ENSTOR`, once per store | storage §11 |
-| `entity.store.manifest` | 1 | log header's record schema | storage §11 |
-| `entity.store.segment` | 1 | log header's record schema | storage §11 |
-| `entity.store.fence` | 1 | `ENFNCE`, per shard | storage §11 |
-| `entity.store.seal` | 1 | `ENSEAL`, per shard | storage §11 |
-| `entity.shardmap` | 1 | `ENSMAP`, per committed command | storage §11 |
+| `actor.wire` | 1 | in the association handshake | actor-cluster §8 |
+| `actor.membership` | 1 | `ACMEMB`, per committed payload | actor-cluster §5.4.3 |
+| `actor.raft.log` | 1 | log header's record schema | actor-cluster §3.4 |
+| `actor.raft.term` | 1 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |
+| `actor.raft.snapshot` | 1 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
+| `entity.record` | 1 | the envelope byte's high bit | entity-storage §11 |
+| `entity.snapshot` | 1 | `ENSNAP`, ahead of the composite | entity-storage §11 |
+| `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |
+| `entity.store.manifest` | 1 | log header's record schema | entity-storage §11 |
+| `entity.store.segment` | 1 | log header's record schema | entity-storage §11 |
+| `entity.store.fence` | 1 | `ENFNCE`, per shard | entity-storage §11 |
+| `entity.store.seal` | 1 | `ENSEAL`, per shard | entity-storage §11 |
+| `entity.shard_map` | 1 | `ENSMAP`, per committed command | entity-storage §11 |
 | `wal.frame` | 1 | log header's magic and frame version | wal §4 |
 | `machine.relay` | 1 | `MCRLAY`, ahead of each end's half of the exchange | machine §3.5 |
 
@@ -92,4 +92,4 @@ A log header is one stamp for two formats: the frame layout (`wal.frame`) and th
 
 ## 6. Security considerations
 
-A stamp identifies a format and a version. It checks no integrity and authenticates no peer: the owner detects damage to an admitted body, and the association handshake authenticates a peer (cluster §10).
+A stamp identifies a format and a version. It checks no integrity and authenticates no peer: the owner detects damage to an admitted body, and the association handshake authenticates a peer (actor-cluster §10).

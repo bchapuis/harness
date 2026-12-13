@@ -1,6 +1,6 @@
-//! The single-node `Local` journal (spec storage §3.2): one store whose local
+//! The single-node `Local` journal (entity-storage §3.2): one store whose local
 //! write is the commit. It never answers `NotLeader`, and answers `Unavailable`
-//! only once its store has failed (storage §10).
+//! only once its store has failed (entity-storage §10).
 
 use crate::blob::BlobId;
 use crate::blocking::NodeStore;
@@ -151,7 +151,7 @@ mod tests {
         LocalEntityJournal::over(NodeStore::new("test.Entity", store, Arc::new(InlineIo)), 0)
     }
 
-    fn name(key: &str) -> EntityId {
+    fn entity_id(key: &str) -> EntityId {
         EntityId::new("test.Entity", key)
     }
 
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn append_commits_at_sequential_heads() {
         let j = journal();
-        let n = name("a");
+        let n = entity_id("a");
         assert_eq!(run(j.head(&n)), Ok(Seq::ZERO));
         assert_eq!(
             run(j.append(&n, Seq::ZERO, vec![b"e1".to_vec()])),
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn load_is_exclusive_of_from_and_bounded_by_limit() {
         let j = journal();
-        let n = name("a");
+        let n = entity_id("a");
         run(j.append(
             &n,
             Seq::ZERO,
@@ -223,8 +223,8 @@ mod tests {
     #[test]
     fn snapshot_round_trips_and_entities_are_independent() {
         let j = journal();
-        let a = name("a");
-        let b = name("b");
+        let a = entity_id("a");
+        let b = entity_id("b");
         assert_eq!(run(j.load_snapshot(&a)), Ok(None));
         run(j.save_snapshot(&a, Seq::new(2), b"state-a".to_vec()));
         assert_eq!(
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(run(j.load_snapshot(&b)), Ok(None));
     }
 
-    /// A failed store refuses reads rather than serving an empty entity (storage §10).
+    /// A failed store refuses reads rather than serving an empty entity (entity-storage §10).
     #[test]
     fn a_failed_store_makes_every_read_unavailable() {
         use crate::file_store::FileEntityStore;
@@ -248,7 +248,7 @@ mod tests {
             NodeStore::new("test.Entity", store.clone(), Arc::new(InlineIo)),
             0,
         );
-        let entity = name("served");
+        let entity = entity_id("served");
         assert_eq!(
             run(j.append(&entity, Seq::ZERO, vec![b"a".to_vec()])),
             AppendOutcome::Committed(Seq::new(1))
@@ -258,7 +258,7 @@ mod tests {
         // A new entity's segment file cannot be created, which poisons the store.
         std::fs::remove_dir_all(dir.path().join("segments")).unwrap();
         assert!(matches!(
-            run(j.append(&name("doomed"), Seq::ZERO, vec![b"b".to_vec()])),
+            run(j.append(&entity_id("doomed"), Seq::ZERO, vec![b"b".to_vec()])),
             AppendOutcome::Unavailable(_)
         ));
         assert!(store.failure().is_some(), "poisoned by the failed write");

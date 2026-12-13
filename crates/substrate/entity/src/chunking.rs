@@ -4,17 +4,17 @@
 //! Re-encoding a value shifts every byte after an edit, so fixed offsets would
 //! make every later chunk new. A cut lands where a rolling hash of the last few
 //! dozen bytes hits a rare pattern instead, and chunks after an insertion stay
-//! byte-identical and dedup (storage §9). The hash is FastCDC's gear function
+//! byte-identical and dedup (entity-storage §9). The hash is FastCDC's gear function
 //! without normalization: the min and max bounds already cap both tails.
 
 /// Below this, the 32-byte id in the manifest rivals the bytes it names.
-const MIN_CHUNK: usize = 16 * 1024;
+const MIN_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Each chunk is a quorum put with its own round trip, which bounds this from below.
 const AVG_CHUNK: usize = 64 * 1024;
 
 /// Forces a cut when content starves the hash, such as a run of one byte.
-const MAX_CHUNK: usize = 256 * 1024;
+const MAX_CHUNK_BYTES: usize = 256 * 1024;
 
 /// The top `log2(AVG_CHUNK)` bits. Bit *j* of the hash has seen only the last *j*
 /// bytes, so the top bits are the ones that see a whole window.
@@ -38,7 +38,7 @@ const GEAR: [u64; 256] = {
     table
 };
 
-/// Split `bytes` into chunks of `MIN_CHUNK..=MAX_CHUNK` bytes, but for a shorter last one.
+/// Split `bytes` into chunks of `MIN_CHUNK_BYTES..=MAX_CHUNK_BYTES` bytes, but for a shorter last one.
 pub(crate) fn split(bytes: &[u8]) -> Vec<&[u8]> {
     let mut chunks = Vec::new();
     let mut rest = bytes;
@@ -51,14 +51,14 @@ pub(crate) fn split(bytes: &[u8]) -> Vec<&[u8]> {
 }
 
 fn cut_point(bytes: &[u8]) -> usize {
-    let limit = bytes.len().min(MAX_CHUNK);
-    if limit <= MIN_CHUNK {
+    let limit = bytes.len().min(MAX_CHUNK_BYTES);
+    if limit <= MIN_CHUNK_BYTES {
         return limit;
     }
     let mut hash = 0u64;
     for (i, &byte) in bytes[..limit].iter().enumerate() {
         hash = (hash << 1).wrapping_add(GEAR[byte as usize]);
-        if i + 1 >= MIN_CHUNK && hash & MASK == 0 {
+        if i + 1 >= MIN_CHUNK_BYTES && hash & MASK == 0 {
             return i + 1;
         }
     }
@@ -97,18 +97,18 @@ mod tests {
         let chunks = split(&bytes);
         for chunk in &chunks[..chunks.len() - 1] {
             assert!(
-                (MIN_CHUNK..=MAX_CHUNK).contains(&chunk.len()),
-                "chunk of {} bytes is outside {MIN_CHUNK}..={MAX_CHUNK}",
+                (MIN_CHUNK_BYTES..=MAX_CHUNK_BYTES).contains(&chunk.len()),
+                "chunk of {} bytes is outside {MIN_CHUNK_BYTES}..={MAX_CHUNK_BYTES}",
                 chunk.len()
             );
         }
-        assert!(chunks.last().unwrap().len() <= MAX_CHUNK);
+        assert!(chunks.last().unwrap().len() <= MAX_CHUNK_BYTES);
     }
 
     #[test]
     fn a_payload_under_the_minimum_is_one_chunk() {
         assert!(split(&[]).is_empty());
-        let small = content(MIN_CHUNK - 1, 3);
+        let small = content(MIN_CHUNK_BYTES - 1, 3);
         assert_eq!(split(&small).len(), 1);
     }
 
@@ -118,7 +118,7 @@ mod tests {
         let chunks = split(&flat);
         assert_eq!(chunks.concat(), flat);
         for chunk in &chunks[..chunks.len() - 1] {
-            assert_eq!(chunk.len(), MAX_CHUNK);
+            assert_eq!(chunk.len(), MAX_CHUNK_BYTES);
         }
     }
 

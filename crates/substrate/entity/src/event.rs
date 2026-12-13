@@ -1,4 +1,4 @@
-//! Entity and shard events (spec §9), emitted as application events on the
+//! Entity and shard events (entity §9), emitted as application events on the
 //! actor event stream.
 
 use actor::NodeId;
@@ -7,17 +7,17 @@ use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::journal::Term;
 
-/// An entity-lifecycle or shard event (spec §9). Each carries its node, which is
+/// An entity-lifecycle or shard event (entity §9). Each carries its node, which is
 /// what lets a checker tell a migrated activation from a second one (**E6**).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntityEvent {
     Activated {
         node: NodeId,
-        name: EntityId,
+        entity: EntityId,
     },
     Rehydrated {
         node: NodeId,
-        name: EntityId,
+        entity: EntityId,
         from_snapshot: bool,
         replayed: u64,
     },
@@ -25,18 +25,18 @@ pub enum EntityEvent {
     /// child once while `seq` keeps increasing (**E15**).
     Committed {
         node: NodeId,
-        name: EntityId,
+        entity: EntityId,
         shard: u32,
         seq: Seq,
     },
     Snapshotted {
         node: NodeId,
-        name: EntityId,
+        entity: EntityId,
         at: Seq,
     },
     Deactivated {
         node: NodeId,
-        name: EntityId,
+        entity: EntityId,
     },
     /// From the new leader, once per term it observes.
     LeaderChanged {

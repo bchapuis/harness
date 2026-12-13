@@ -1,4 +1,4 @@
-//! The `Workspace` tier (sandbox §5.1): the typed file tools over the
+//! The `Workspace` tier (agent-sandbox §5.1): the typed file tools over the
 //! agent's capability handle.
 //!
 //! The [`Dir`] handle is the confinement: `cap-std` resolves every component
@@ -88,7 +88,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
             }),
         ),
         decl(
-            "remove",
+            "remove_path",
             "Remove a workspace file or directory. A missing path is success; a \
              non-empty directory needs `recursive`.",
             json!({
@@ -109,7 +109,7 @@ pub(crate) fn call(dir: &Dir, name: &str, input: &Value) -> Result<Value, ToolEr
         "write_file" => write_file(dir, input),
         "edit_file" => edit_file(dir, input),
         "list_dir" => list_dir(dir, input),
-        "remove" => remove(dir, input),
+        "remove_path" => remove_path(dir, input),
         other => Err(crate::unknown_tool(other)),
     }
 }
@@ -244,7 +244,7 @@ fn list_dir(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
     Ok(json!({ "entries": entries }))
 }
 
-fn remove(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
+fn remove_path(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
     let path = string(input, "path")?;
     let removed = dir.remove_file(path).or_else(|_| {
         if flag(input, "recursive") {
@@ -254,7 +254,7 @@ fn remove(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
         }
     });
     match removed {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed("remove", path)(e)),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed("remove_path", path)(e)),
         _ => Ok(json!({})),
     }
 }

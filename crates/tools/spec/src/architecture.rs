@@ -560,8 +560,8 @@ pub struct Seam {
     /// The backticked names of its implementer cell: crates and types alike.
     pub implementers: Vec<String>,
     /// The specifications its contract cell cites, as the layer table names
-    /// a document, in its order: `agent §3.3, sandbox §3.1` gives
-    /// `agent-spec` and `sandbox-spec`.
+    /// a document, in its order: `agent §3.3, agent-sandbox §3.1` gives
+    /// `agent-spec` and `agent-sandbox-spec`.
     pub documents: Vec<String>,
     /// Whether its kind is a plug point rather than a boundary.
     pub plug_point: bool,
@@ -590,7 +590,7 @@ pub fn seams() -> Vec<Seam> {
 }
 
 /// The documents a cell cites by alias, in its order and without `.md`:
-/// `storage §3.1` gives `entity-storage-spec`.
+/// `entity-storage §3.1` gives `entity-storage-spec`.
 fn cited_documents(cell: &str) -> Vec<String> {
     let words = cell.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
     let named = words.filter_map(|word| {

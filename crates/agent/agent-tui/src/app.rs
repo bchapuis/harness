@@ -146,7 +146,7 @@ impl App {
         let Some(turn) = self.running.clone() else {
             return;
         };
-        self.status = format!("cancelling {turn}…");
+        self.status = format!("canceling {turn}…");
         let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
         let agent = self.agent.clone();
         tokio::spawn(async move {
@@ -231,7 +231,7 @@ pub mod tests {
         app.key(KeyCode::Enter);
         assert_eq!(app.running.as_ref(), Some(&first), "no second run");
         app.key(KeyCode::Esc);
-        assert_eq!(app.status, format!("cancelling {first}…"));
+        assert_eq!(app.status, format!("canceling {first}…"));
 
         app.apply(Update::Ended(Ok(Ok(Completion::new("ok", 15)))));
         assert_eq!(

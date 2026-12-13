@@ -1,4 +1,4 @@
-//! The workspace facet (facets §5.1): a real directory per entity, made durable by
+//! The workspace facet (entity-facets §5.1): a real directory per entity, made durable by
 //! capture.
 //!
 //! Tools write the directory directly. A capture diffs it against the committed
@@ -42,7 +42,7 @@ pub const MAX_TREE_BYTES: u64 = 64 << 20;
 
 const CHUNK_BYTES: usize = 1 << 20;
 
-/// The names a capture skips, at any depth of the tree (facets §5.1): the
+/// The names a capture skips, at any depth of the tree (entity-facets §5.1): the
 /// workspace's exclusions. An entity type chooses
 /// them where it declares the facet: `Workspace` skips [`Caches`], and `Workspace<X>` skips
 /// `X`'s names. One type keeps one choice, so a later capture never reads an
@@ -291,7 +291,7 @@ impl<X: Exclusions> Facet for Workspace<X> {
                 None => {
                     let bytes = fs::read(rel_to_disk(&dir.root, &path)?)
                         .map_err(io_facet_err("workspace"))?;
-                    // A snapshot is the committed image (facets §4.3): uncaptured
+                    // A snapshot is the committed image (entity-facets §4.3): uncaptured
                     // bytes fail it, and the quiesced idle snapshot lands later.
                     if BlobId::of(&bytes) != hash {
                         return Err(FacetError(format!(
@@ -457,7 +457,7 @@ where
     pub fn capture(&self) -> Result<WorkspaceCapture, WorkspaceError> {
         self.cell.with_overlay::<Workspace<X>, I, _>(|form, stage| {
             let stage = stage
-                .expect("facet writes are only valid inside a command handler (spec facets §4)");
+                .expect("facet writes are only valid inside a command handler (entity-facets §4)");
             let dir = form.0.as_ref().ok_or(WorkspaceError::NotMaterialized)?;
             capture_into(dir, X::NAMES, stage)
         })

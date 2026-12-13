@@ -9,10 +9,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-# The Compute tier (sandbox §5.2): `run_js` over the committed QuickJS
+# The Compute tier (agent-sandbox §5.2): `run_js` over the committed QuickJS
 # runner, in a `wasmtime` instance. Optional because `wasmtime` is heavy.
-quickjs = ["dep:wasmtime"]
-# The Native tier (sandbox §5.4): `shell` in an OCI container or a
+compute = ["dep:wasmtime"]
+# The Native tier (agent-sandbox §5.4): `shell` in an OCI container or a
 # Firecracker microVM, both through `machine-host`. Optional because its calls
 # need a `tokio` runtime, which the other tiers do not.
 native = ["dep:tokio", "dep:rustix", "dep:machine-host", "dep:machine-proto"]

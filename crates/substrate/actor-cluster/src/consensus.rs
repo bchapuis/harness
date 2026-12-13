@@ -1,4 +1,4 @@
-//! Consensus groups for the layers above (cluster §3.5).
+//! Consensus groups for the layers above (actor-cluster §3.5).
 
 use std::future::Future;
 
@@ -8,7 +8,7 @@ use async_channel::Receiver;
 use crate::raft::Committed;
 use crate::raft::GroupId;
 
-/// Consensus groups beyond membership (cluster §3.5). Live in leader-based mode,
+/// Consensus groups beyond membership (actor-cluster §3.5). Live in leader-based mode,
 /// inert elsewhere: no group, no leader, empty voter sets.
 pub trait RaftConsensus: Clone + Send + Sync + 'static {
     /// The control group's current voters.
@@ -37,7 +37,7 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
     /// Offer `command` to `group`'s leader; the commit shows on the stream.
     fn propose_to(&self, group: GroupId, command: Vec<u8>) -> impl Future<Output = ()> + Send;
 
-    /// Invite `target` to take `group` over now (cluster §3.5). `false`
+    /// Invite `target` to take `group` over now (actor-cluster §3.5). `false`
     /// until this node leads and `target` has replicated its last entry.
     fn transfer_leadership(
         &self,

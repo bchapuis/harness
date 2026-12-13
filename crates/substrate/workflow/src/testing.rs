@@ -1,4 +1,4 @@
-//! The continuous W-checker over the event stream (spec §10), for this crate's
+//! The continuous W-checker over the event stream (workflow §10), for this crate's
 //! suites and any consumer's sweep.
 
 use std::collections::BTreeMap;
@@ -78,18 +78,18 @@ impl Invariant for WorkflowCycle {
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         if let Some(event) = event.as_app::<EntityEvent>() {
-            let (EntityEvent::Activated { node, name } | EntityEvent::Deactivated { node, name }) =
-                event
+            let (EntityEvent::Activated { node, entity }
+            | EntityEvent::Deactivated { node, entity }) = event
             else {
                 return Ok(());
             };
-            let open = self.open(name, *node);
+            let open = self.open(entity, *node);
             if self.strict && matches!(event, EntityEvent::Deactivated { .. }) && open > 0 {
                 return Err(format!(
-                    "{name} on {node} deactivated with {open} claim(s) still open (W7)"
+                    "{entity} on {node} deactivated with {open} claim(s) still open (W7)"
                 ));
             }
-            self.open.remove(&(name.clone(), *node));
+            self.open.remove(&(entity.clone(), *node));
             return Ok(());
         }
         match event.as_app::<WorkflowEvent>() {
@@ -135,7 +135,7 @@ impl Invariant for WorkflowCycle {
     }
 }
 
-/// The `(checker, W number)` pairs the catalogue's `Verify::Checker` rows
+/// The `(checker, W number)` pairs the catalog's `Verify::Checker` rows
 /// must match.
 pub fn checker_coverage() -> &'static [(&'static str, u8)] {
     &[
@@ -160,12 +160,12 @@ mod tests {
     const N1: NodeId = NodeId::new(1);
     const N2: NodeId = NodeId::new(2);
 
-    fn name() -> EntityId {
+    fn id() -> EntityId {
         EntityId::new("test.Workflow", "g")
     }
 
     fn wf(node: NodeId, kind: &str, key: &str) -> Event {
-        let (entity, key) = (name(), key.to_string());
+        let (entity, key) = (id(), key.to_string());
         Event::app(match kind {
             "launch" => WorkflowEvent::Launched { entity, key, node },
             "interrupt" => WorkflowEvent::Interrupted { entity, key, node },
@@ -182,11 +182,11 @@ mod tests {
     }
 
     fn entity(node: NodeId, activated: bool) -> Event {
-        let name = name();
+        let entity = id();
         Event::app(if activated {
-            EntityEvent::Activated { node, name }
+            EntityEvent::Activated { node, entity }
         } else {
-            EntityEvent::Deactivated { node, name }
+            EntityEvent::Deactivated { node, entity }
         })
     }
 

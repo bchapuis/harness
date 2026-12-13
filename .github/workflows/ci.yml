@@ -80,7 +80,7 @@ jobs:
       - name: Vale (errors fail)
         run: vale .
 
-  # The suites that boot real guests (sandbox §5.4, machine-host §3.1). The microVM
+  # The suites that boot real microVMs and containers (agent-sandbox §5.4, machine-host §3.1). The microVM
   # mechanism needs /dev/kvm, which the udev rule below opens to the runner, and
   # the container mechanism needs the runner image. The image's build script
   # also runs the guest's own tests. E2E_REQUIRE makes a missing
@@ -133,5 +133,5 @@ jobs:
         run: cargo test -p agent-sandbox --features native
 
       - name: Test the machine binding (workspace sync suite + microVM and container e2e)
-        if: ${{ !cancelled() }}
-        run: cargo test -p machine --features host --lib --test hosted_e2e
+        if: ${{ !canceled() }}
+        run: cargo test -p machine --features host --lib --test hosted

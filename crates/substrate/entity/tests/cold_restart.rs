@@ -1,8 +1,8 @@
 //! A full-cluster cold restart on the `Quorum` level (entity §1.2, E14).
 //!
 //! An entity's records live in each replica's `EntityStore`, not in a Raft log
-//! (storage §5.1), so surviving a restart of every replica at once needs a store
-//! that outlives it (storage §3.2). Each entity then recovers its committed head
+//! (entity-storage §5.1), so surviving a restart of every replica at once needs a store
+//! that outlives it (entity-storage §3.2). Each entity then recovers its committed head
 //! from a quorum of the reloaded stores. The same holds for a restart of the
 //! only replicas that hold a commit, which is what a sweep's restarts stage.
 
@@ -122,7 +122,7 @@ fn committed_writes_survive_a_full_cluster_cold_restart_with_a_file_store() {
 
 #[test]
 fn a_compacted_entity_survives_a_full_cluster_cold_restart() {
-    // storage §8: with snapshots, recovery reloads each replica's snapshot plus its
+    // entity-storage §8: with snapshots, recovery reloads each replica's snapshot plus its
     // tail, with no peer left to install a snapshot from.
     let sim = Simulation::new(2);
     let stores = durable_stores();
@@ -198,7 +198,7 @@ fn restart_the_two_holders(
 
 #[test]
 fn a_commit_survives_a_restart_of_the_only_replicas_holding_it() {
-    // storage §3.1: the 20 is on two of three replicas, and their restart loses
+    // entity-storage §3.1: the 20 is on two of three replicas, and their restart loses
     // no replica's records, so recovery finds it and the 5 commits after it.
     let (third, order) = restart_the_two_holders(4, Some(durable_stores()));
     assert_eq!(third, Ok(35));

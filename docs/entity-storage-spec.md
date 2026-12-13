@@ -2,13 +2,13 @@
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, and **MAY** carry the meanings defined in RFC 2119.
 
-A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), `facets §N` is [`entity-facets-spec.md`](entity-facets-spec.md), `actor §N` is [`actor-spec.md`](actor-spec.md), `cluster §N` is [`cluster-spec.md`](cluster-spec.md), `utilities §N` is [`cluster-utilities-spec.md`](cluster-utilities-spec.md), and `compatibility §N` is [`compatibility-spec.md`](compatibility-spec.md).
+A `§` with no document name refers to this spec. `entity §N` is [`entity-spec.md`](entity-spec.md), `entity-facets §N` is [`entity-facets-spec.md`](entity-facets-spec.md), `actor §N` is [`actor-spec.md`](actor-spec.md), `actor-cluster §N` is [`actor-cluster-spec.md`](actor-cluster-spec.md), `cluster-utilities §N` is [`cluster-utilities-spec.md`](cluster-utilities-spec.md), and `compatibility §N` is [`compatibility-spec.md`](compatibility-spec.md).
 
 ## 1. Scope
 
 **Layer:** Entity ([architecture](architecture.md) §1.2).
 
-Entity storage is the durable layer an entity's host writes through: per-entity ordered, term-fenced records and content-addressed blobs, addressed by entity name (entity §2) and never interpreted. It builds on cluster consensus (cluster §3.5), actor messaging (actor §6), and the compatibility convention (compatibility §3). The entity runtime builds on it (entity §3.3).
+Entity storage is the durable layer an entity's host writes through: per-entity ordered, term-fenced records and content-addressed blobs, addressed by entity id (entity §2) and never interpreted. It builds on cluster consensus (actor-cluster §3.5), actor messaging (actor §6), and the compatibility convention (compatibility §3). The entity runtime builds on it (entity §3.3).
 
 Non-goals: a shared log (§5.1), consensus per entity or on the data path (§4), a transport of its own (§3.3), and write availability under quorum loss (§10).
 
@@ -17,12 +17,12 @@ Conformance classes: a *journal* meets §3.1 and §5 to §10 for its durability 
 ## 2. Model
 
 - **Record:** an opaque byte string at a **sequence number** (from 1) in its entity's order, held in that number's **slot** on each replica. A **batch** is one append's records.
-- **Snapshot:** an entity's composite state (facets §4.3) at a committed sequence number, subsuming the records up to it.
+- **Snapshot:** an entity's composite state (entity-facets §4.3) at a committed sequence number, subsuming the records up to it.
 - **Head:** the best snapshot's sequence number (0 without one) plus the contiguous records above it. **Base:** the sequence number up to which compaction has dropped records.
 - **Blob:** an immutable byte string in its entity's **blob area**, named by its **blob id**, the 32-byte BLAKE3 digest of its bytes.
-- **Shard:** a contiguous range of one entity type's 64-bit space of **name hashes**, held by a **replica set** of R nodes.
+- **Shard:** a contiguous range of one entity type's 64-bit space of **key hashes**, held by a **replica set** of R nodes.
 - **Leader:** the node elected for a shard's current **term**, its only writer and the host of its entities. Terms only grow.
-- **Fence:** the highest term a store has accepted for a shard. **Append bound:** the name hash at or above which a store refuses appends to a shard (§3.2).
+- **Fence:** the highest term a store has accepted for a shard. **Append bound:** the key hash at or above which a store refuses appends to a shard (§3.2).
 - **Durability level:** **local** (one store) or **quorum** (the replica set), fixed by the hosting system (entity §3.3).
 - **Quorum:** a majority of the replica set, the leader's own replica counted, or during a migration a majority of each of the current and target sets (**joint**). A **confirmed** quorum has promised the recovering term (§3.2).
 - **Shard map:** the record of each shard's range, replica set, and, during a migration, **target** set (§6).
@@ -125,7 +125,7 @@ The blob area:
 
 A shard's entities and its append bound:
 
-- A `KeyBound` covers every entity whose name hash is at or above one point of the name-hash space.
+- A `KeyBound` covers every entity whose key hash is at or above one point of the key-hash space.
 - `seal_range` MUST durably refuse every `Append` to an entity the shard's append bound covers, at any term (`Sealed`), while admitting repairs and transfers.
 - A shard's append bound is the least bound it has been sealed at since its last `unseal`.
 - `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge (§7). `remove_range` drops every entity of the shard that its bound covers, and `drop_shard` everything under the shard, its fence and append bound included; both are idempotent.
@@ -151,7 +151,7 @@ A boundary between a shard's leader and each replica's store over actor messagin
 | `entity.GetBlob` | `get_blob` | the bytes, or none |
 | `entity.HasBlob` | `has_blob` | presence |
 | `entity.CollectBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given | empty |
-| `entity.ListEntities` | `entities` | the entity names |
+| `entity.ListEntities` | `entities` | the entity ids |
 | `entity.ListBlobs` | `blob_ids` | the blob ids |
 
 - Both ends MUST use these manifests.
@@ -178,9 +178,9 @@ pub trait BlockingIo: Send + Sync + 'static {
 
 ## 4. Shards
 
-- The name hash MUST agree on every node and across runs, placing each name in exactly one shard.
-- Until the shard map bootstraps, a deployment-chosen number of equal ranges places names; then the map's committed ranges do, changed only by split or merge (§7).
-- Entity storage runs one leader-election group per shard, never one per entity (**E7**), and one shard-map group per type (§6), beside the control plane (cluster §5.4.3). None carries entity data.
+- The key hash MUST agree on every node and across runs, placing each entity in exactly one shard.
+- Until the shard map bootstraps, a deployment-chosen number of equal ranges places entities; then the map's committed ranges do, changed only by split or merge (§7).
+- Entity storage runs one leader-election group per shard, never one per entity (**E7**), and one shard-map group per type (§6), beside the control plane (actor-cluster §5.4.3). None carries entity data.
 - The group identifiers of the three MUST NOT collide.
 - A leader-election group's voters are the replica set plus, during a migration, the target set (§6).
 - No entity write or activation writes to a consensus group (**E9**).
@@ -209,14 +209,14 @@ Before serving an entity under its term, a leader MUST recover its head (§3.1):
 - Short of a confirmed quorum within the recovery deadline (§10), the leader adopts the merged view of the replies it has, without write-back. That view MUST NOT be able to commit a write.
 - Recovery MUST fail as unavailable while the shard is electing, when a higher term has fenced the node, when the local store has failed, or when a confirmed recovery's write-back reaches no quorum.
 - A split or merge transfer (§7) and a migration catch-up (§6) MUST use a confirmed quorum.
-- A node shut down deliberately SHOULD first hand each shard it leads to a caught-up replica (cluster §3.5), and MUST NOT block its shutdown on the handoff.
+- A node shut down deliberately SHOULD first hand each shard it leads to a caught-up replica (actor-cluster §3.5), and MUST NOT block its shutdown on the handoff.
 - No acknowledged write is lost (**E14**).
 
 ## 6. The shard map and replica-set migration
 
-- The shard map MUST be consensus-agreed, one group per type (cluster §3.5, **E7**), seeded from the leader-based control plane (cluster §5.4.3).
+- The shard map MUST be consensus-agreed, one group per type (actor-cluster §3.5, **E7**), seeded from the leader-based control plane (actor-cluster §5.4.3).
 - A leader-based control plane is REQUIRED for the quorum level.
-- A shard's replica set is the rendezvous choice over the cluster voters (utilities §4), within the domain bound of §4.
+- A shard's replica set is the rendezvous choice over the cluster voters (cluster-utilities §4), within the domain bound of §4.
 - The map changes only on splits, merges, reconfiguration, and membership changes (**E9**).
 - A not-leader hint is followed only while the committed map lists the hinted node.
 - A committed map command a node cannot decode MUST stop that node's map and MUST NOT be skipped (compatibility **V2**). The node freezes its map there, hands off its shards, stops proposing, keeps acknowledging map-group appends, and reports the reason to its operator.
@@ -247,7 +247,7 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 
 - After a commit the host saves a snapshot at the head when the deployment's snapshot trigger calls for one (entity §8).
 - Only the leader saves snapshots, to every replica on the quorum level.
-- **Rehydration** replays the records above the snapshot, up to the recovered head (§5.2), through the entity's and facets' folds (entity §4, facets §4.1).
+- **Rehydration** replays the records above the snapshot, up to the recovered head (§5.2), through the entity's and facets' folds (entity §4, entity-facets §4.1).
 - The head comes only from journal and snapshot returns (**E3**). An evicted entity re-activates with identical state (**E12**).
 - A snapshot MUST NOT shorten the effective log (**E4**): the host MUST refuse a snapshot beyond the recovered head and replay from the journal. A replay that would start below the base MUST fail the activation.
 - Storing a snapshot can drop the records it subsumes and advance the base.
@@ -261,7 +261,7 @@ Blob operations carry no sequence number or term, and recovery does not repair b
 - **Put** is acknowledged once a write quorum including the leader's copy has stored the bytes, with no consensus round (**E18**). Short of one it is unavailable, and a retry is idempotent.
 - **Get**, of a whole blob or a byte range, MUST verify the bytes against the blob id and MUST NOT return them on a mismatch. On the quorum level it falls through to the next replica and is unavailable only if none verifies (**E17**). A local miss or corrupt copy is replaced by a verified copy from a peer.
 - **Has** reports presence, not durability.
-- **Collect** keeps only the given ids and the facets' roots (facets §4.4).
+- **Collect** keeps only the given ids and the facets' roots (entity-facets §4.4).
 - **Repair facet roots** puts each facet-root blob again to the current replica set, best-effort.
 - **Destroy** drops the whole area.
 
@@ -288,13 +288,13 @@ Each format follows the compatibility convention and registry (compatibility §3
 | `entity.store.segment` | the log header's record schema | one entity's records and snapshot, file-backed |
 | `entity.store.fence` | `ENFNCE`, per shard | a shard's fence |
 | `entity.store.seal` | `ENSEAL`, per shard | a shard's append bound |
-| `entity.shardmap` | `ENSMAP`, per committed command | one shard-map command |
+| `entity.shard_map` | `ENSMAP`, per committed command | one shard-map command |
 
-- **The record envelope** is `[tag][payload]`, with a permanent tag in `0x00..=0x7F`: `0x00..=0x3F` for the built-in facets (facets §5), `0x40..=0x7F` for others. A reader MUST refuse a first byte at or above `0x80` as another envelope version, not as an unknown tag (facets §4.1).
+- **The record envelope** is `[tag][payload]`, with a permanent tag in `0x00..=0x7F`: `0x00..=0x3F` for the built-in facets (entity-facets §5), `0x40..=0x7F` for others. A reader MUST refuse a first byte at or above `0x80` as another envelope version, not as an unknown tag (entity-facets §4.1).
 - **The composite snapshot**'s body records the codec of facet 0's state, inline or as chunks in the blob area named in order. A codec mismatch MUST name both codecs and abort the activation. The chunk puts MUST complete before the snapshot naming them is saved.
 
 ## 12. Security considerations
 
 - The fence and the append bound stop a deposed leader, not a hostile peer: a node that can deliver replica-protocol messages can write or reclaim entity state on the receiver.
-- The replica protocol inherits the cluster's transport security and authorization (cluster §10) and the actor deserialization allowlist (actor §13).
+- The replica protocol inherits the cluster's transport security and authorization (actor-cluster §10) and the actor deserialization allowlist (actor §13).
 - A node's store is trusted local state, not authenticated.

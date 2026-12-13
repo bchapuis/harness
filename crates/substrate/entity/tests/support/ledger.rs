@@ -1,5 +1,5 @@
 //! The `Ledger` entity, whose durable state is all its SQLite database
-//! (facets §5.3), and the messages both SQL suites send it.
+//! (entity-facets §5.3), and the messages both SQL suites send it.
 
 use actor::Manifest;
 use actor::Message;
@@ -28,7 +28,7 @@ impl Entity for Ledger {
     }
 }
 
-/// Schema setup is a journaled write like any other (facets §5.3); `IF NOT
+/// Schema setup is a journaled write like any other (entity-facets §5.3); `IF NOT
 /// EXISTS` makes it a no-op after the first commit and on every replay.
 pub fn ensure_schema(ctx: &EntityCtx<Ledger>) {
     ctx.sql()
@@ -69,7 +69,7 @@ impl EntityHandler<Add> for Ledger {
 }
 
 /// Insert and reply with a value SQLite draws with `random()`: nondeterministic
-/// SQL is fine under physical replication (facets §5.3; F1 holds on the frames).
+/// SQL is fine under physical replication (entity-facets §5.3; F1 holds on the frames).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AddRandom;
 impl Message for AddRandom {

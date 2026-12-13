@@ -239,13 +239,13 @@ fn the_pages_hold_the_same_tables_of_what_the_products_share() {
 }
 
 /// The execution ladder's rungs are the sandbox's tiers, in the order of the
-/// sandbox spec's process table (§4.1). Each says how a call runs, a rung that
+/// agent-sandbox spec's process table (§4.1). Each says how a call runs, a rung that
 /// adds a mark says why it is there, and the ladder figure can draw every
 /// mark a rung names.
 #[test]
 fn the_rungs_are_the_tiers_and_the_figure_can_draw_them() {
     let rungs = rungs();
-    let spec = spec::read("docs/sandbox-spec.md");
+    let spec = spec::read("docs/agent-sandbox-spec.md");
     let tiers: Vec<&str> = spec
         .lines()
         .skip_while(|line| !line.starts_with("| Tier | Grants |"))
@@ -256,7 +256,7 @@ fn the_rungs_are_the_tiers_and_the_figure_can_draw_them() {
     let named: Vec<&str> = rungs.iter().map(|rung| rung.name.as_str()).collect();
     assert!(
         !tiers.is_empty(),
-        "the sandbox spec's tier table was not found"
+        "the agent-sandbox spec's tier table was not found"
     );
     assert_eq!(named, tiers, "the rungs and the sandbox's tiers differ");
     let mut wrong = Vec::new();

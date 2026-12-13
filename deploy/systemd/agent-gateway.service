@@ -22,7 +22,7 @@ ExecStart=/usr/local/bin/agent-gateway \
     --bind-host ${AGENT_BIND_HOST} \
     --port-base ${AGENT_PORT_BASE} \
     --advertise-host ${AGENT_ADVERTISE_HOST} \
-    --tenants /etc/agent/tenants \
+    --tokens /etc/agent/tokens \
     --secret ${AGENT_SECRET} \
     $AGENT_PEERS
 

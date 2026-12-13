@@ -36,7 +36,7 @@ impl Rec {
 }
 
 /// Wide enough for every payload below.
-const MAX_RECORD: u32 = 1 << 20;
+const MAX_RECORD_BYTES: u32 = 1 << 20;
 
 /// The record schema: any fixed format does.
 const RECORDS: compatibility::Format = compatibility::Format::new("bench.records", 1);
@@ -48,7 +48,7 @@ fn append(bencher: Bencher, records: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
     let batch: Vec<Rec> = (0..records).map(|_| Rec::of(256)).collect();
     let (mut log, _) =
-        wal::Wal::<Rec>::open(dir.path().join("log"), MAX_RECORD, &RECORDS).expect("open");
+        wal::Wal::<Rec>::open(dir.path().join("log"), MAX_RECORD_BYTES, &RECORDS).expect("open");
     bencher
         .counter(ItemsCount::new(records))
         .bench_local(|| log.append(black_box(&batch)).expect("append"));
@@ -61,7 +61,7 @@ fn replay(bencher: Bencher, records: usize) {
     let dir = tempfile::tempdir().expect("scratch dir");
     let path = dir.path().join("log");
     let batch: Vec<Rec> = (0..records).map(|_| Rec::of(256)).collect();
-    let (mut log, _) = wal::Wal::<Rec>::open(&path, MAX_RECORD, &RECORDS).expect("open");
+    let (mut log, _) = wal::Wal::<Rec>::open(&path, MAX_RECORD_BYTES, &RECORDS).expect("open");
     log.append(&batch).expect("seed the log");
     drop(log);
 
@@ -71,7 +71,7 @@ fn replay(bencher: Bencher, records: usize) {
         .counter(ItemsCount::new(records))
         .bench(|| {
             let (log, recovered) =
-                wal::Wal::<Rec>::open(black_box(&path), MAX_RECORD, &RECORDS).expect("open");
+                wal::Wal::<Rec>::open(black_box(&path), MAX_RECORD_BYTES, &RECORDS).expect("open");
             black_box((log, recovered));
         });
 }

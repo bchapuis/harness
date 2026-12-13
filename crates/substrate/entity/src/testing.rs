@@ -57,15 +57,15 @@ impl Invariant for CommitMonotonic {
     }
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
-        if let Some(EntityEvent::Committed { name, seq, .. }) = event.as_app::<EntityEvent>() {
-            let prev = self.last.get(name).copied().unwrap_or(Seq::ZERO);
+        if let Some(EntityEvent::Committed { entity, seq, .. }) = event.as_app::<EntityEvent>() {
+            let prev = self.last.get(entity).copied().unwrap_or(Seq::ZERO);
             if *seq <= prev {
                 return Err(format!(
-                    "{} {name} committed seq {seq} not after previous head {prev} (E3/E5)",
+                    "{} {entity} committed seq {seq} not after previous head {prev} (E3/E5)",
                     self.noun,
                 ));
             }
-            self.last.insert(name.clone(), *seq);
+            self.last.insert(entity.clone(), *seq);
         }
         Ok(())
     }
@@ -100,17 +100,17 @@ impl Invariant for ActivationSingletonPerNode {
             return Ok(());
         }
         match event.as_app::<EntityEvent>() {
-            Some(EntityEvent::Activated { node, name }) => {
-                let fresh = self.live.insert((*node, name.clone()));
+            Some(EntityEvent::Activated { node, entity }) => {
+                let fresh = self.live.insert((*node, entity.clone()));
                 if !fresh {
                     return Err(format!(
-                        "{} {name} activated while already live on {node} (E6)",
+                        "{} {entity} activated while already live on {node} (E6)",
                         self.noun,
                     ));
                 }
             }
-            Some(EntityEvent::Deactivated { node, name }) => {
-                self.live.remove(&(*node, name.clone()));
+            Some(EntityEvent::Deactivated { node, entity }) => {
+                self.live.remove(&(*node, entity.clone()));
             }
             _ => {}
         }
@@ -130,7 +130,7 @@ impl Invariant for ActivationSingletonPerNode {
 /// replica that keeps its identity and its votes, and two such restarts lose a
 /// majority's copy of a commit, past what the quorum level promises (storage
 /// §3.1). Per type, since a shard index names a different group under each
-/// type and its fence cannot be shared (storage §4). Clones share the stores.
+/// type and its fence cannot be shared (entity-storage §4). Clones share the stores.
 #[derive(Clone, Default)]
 pub struct DurableStores {
     stores: Arc<Mutex<StoreMap>>,
@@ -162,7 +162,7 @@ impl DurableStores {
 }
 
 /// `node`, with the types it hosts afterwards left out of the alarm index it
-/// hosts all the same (facets §5.4): no deadline is registered and no driver\n/// scans. No deployment can be built this way; it is the control arm of a test
+/// hosts all the same (entity-facets §5.4): no deadline is registered and no driver\n/// scans. No deployment can be built this way; it is the control arm of a test
 /// that asks what the wiring costs.
 pub fn unwired_alarms<S: EntitySystem>(node: EntityNode<S>) -> EntityNode<S> {
     node.unwired_alarms()

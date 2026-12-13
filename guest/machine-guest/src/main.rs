@@ -577,7 +577,7 @@ mod tests {
         let mut stream = guest(workspace.path())(&ChannelRequest::WorkspacePush);
         // The guest refuses at the cap and may sever the stream mid-send.
         let chunk = Frame::Data(vec![0u8; 512 * 1024]);
-        for _ in 0..(machine_proto::MAX_TAR / (512 * 1024) + 2) {
+        for _ in 0..(machine_proto::MAX_TAR_BYTES / (512 * 1024) + 2) {
             if machine_proto::send(&mut stream, &chunk).is_err() {
                 break;
             }

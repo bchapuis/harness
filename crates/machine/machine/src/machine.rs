@@ -42,15 +42,15 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::net::Cidr;
-use crate::runtime::BootSpec;
-use crate::runtime::MachineRuntime;
-use crate::runtime::MachineRuntimeProvider;
+use crate::provider::BootSpec;
+use crate::provider::MachineProvider;
+use crate::provider::RunningMachine;
 
 /// The entity type; a machine's key is its name.
 pub const MACHINE_TYPE: &str = "machine.Machine";
 
 /// Cap on the bytes one workspace file command carries, either way.
-pub const MAX_WS_FILE: usize = 1024 * 1024;
+pub const MAX_WORKSPACE_FILE_BYTES: usize = 1024 * 1024;
 
 /// What a machine's captures skip: regenerable caches. A repository's history
 /// is kept, since a home holds commits nobody has pushed (machine §2).
@@ -72,7 +72,7 @@ impl Exclusions for HomeCaches {
 pub enum MachineError {
     AlreadyProvisioned,
     NotProvisioned,
-    Runtime(String),
+    Provider(String),
     /// A workspace file command while a machine runs: its guest owns
     /// `/workspace`, and the next pull would overwrite a host write.
     Running,
@@ -84,7 +84,7 @@ impl std::fmt::Display for MachineError {
         match self {
             MachineError::AlreadyProvisioned => write!(f, "machine already provisioned"),
             MachineError::NotProvisioned => write!(f, "machine not provisioned"),
-            MachineError::Runtime(e) => write!(f, "machine runtime: {e}"),
+            MachineError::Provider(e) => write!(f, "machine provider: {e}"),
             MachineError::Running => {
                 write!(
                     f,
@@ -139,7 +139,7 @@ pub struct MachineState {
     pub host_key: Vec<u8>,
     pub egress: EgressPolicy,
     pub vcpus: u8,
-    pub mem_mib: u32,
+    pub memory_mib: u32,
     pub checkpoint_nanos: u64,
     pub lease_nanos: u64,
     pub attachments: BTreeMap<u64, Attachment>,
@@ -162,7 +162,7 @@ pub enum MachineEvent {
         owner: String,
         base_image: String,
         vcpus: u8,
-        mem_mib: u32,
+        memory_mib: u32,
         checkpoint_nanos: u64,
         lease_nanos: u64,
         host_key: Vec<u8>,
@@ -206,7 +206,7 @@ pub enum MachineEvent {
 /// What an activation holds and nothing durable does.
 #[derive(Default)]
 struct Activation {
-    runtime: Option<Arc<dyn MachineRuntime>>,
+    running: Option<Arc<dyn RunningMachine>>,
     /// The workspace directory might hold writes no capture has staged: a
     /// machine has run since the last capture that staged it with none
     /// running. The host cannot see guest writes, so "has run" stands in for
@@ -215,15 +215,15 @@ struct Activation {
     last_capture: Option<Instant>,
 }
 
-/// The machine entity. `provider` is its node's runtime binding.
+/// The machine entity. `provider` is its node's provider.
 pub struct Machine<S: EntitySystem> {
-    provider: Arc<dyn MachineRuntimeProvider>,
+    provider: Arc<dyn MachineProvider>,
     act: Mutex<Activation>,
     _system: PhantomData<fn() -> S>,
 }
 
 impl<S: EntitySystem> Machine<S> {
-    pub fn new(provider: Arc<dyn MachineRuntimeProvider>) -> Machine<S> {
+    pub fn new(provider: Arc<dyn MachineProvider>) -> Machine<S> {
         Machine {
             provider,
             act: Mutex::new(Activation::default()),
@@ -236,34 +236,34 @@ impl<S: EntitySystem> Machine<S> {
     }
 
     /// Boot a machine over the workspace directory if none runs.
-    async fn ensure_runtime(
+    async fn ensure_running(
         &self,
         state: &MachineState,
         ctx: &EntityCtx<Self>,
     ) -> Result<(), MachineError> {
-        if self.lock().runtime.is_some() {
+        if self.lock().running.is_some() {
             return Ok(());
         }
         let spec = BootSpec {
             base_image: state.base_image.clone(),
             workspace: ctx.workspace().dir_path().map_err(workspace_err)?,
             vcpus: state.vcpus,
-            mem_mib: state.mem_mib,
-            machine: ctx.name().clone(),
+            memory_mib: state.memory_mib,
+            machine: ctx.id().clone(),
             egress: state.egress.clone(),
         };
         let booted = self.provider.start(spec).await;
-        let runtime = booted.map_err(|e| MachineError::Runtime(e.to_string()))?;
+        let running = booted.map_err(|e| MachineError::Provider(e.to_string()))?;
         let mut act = self.lock();
-        act.runtime = Some(runtime);
+        act.running = Some(running);
         act.dirty = true;
         Ok(())
     }
 
-    async fn kill_runtime(&self) {
-        let runtime = self.lock().runtime.take();
-        if let Some(runtime) = runtime {
-            runtime.stop().await;
+    async fn kill_running(&self) {
+        let running = self.lock().running.take();
+        if let Some(running) = running {
+            running.stop().await;
         }
     }
 
@@ -281,7 +281,7 @@ impl<S: EntitySystem> Machine<S> {
     fn capture_workspace(&self, ctx: &EntityCtx<Self>) -> Result<WorkspaceCapture, WorkspaceError> {
         let stats = ctx.workspace().capture()?;
         let mut act = self.lock();
-        if act.runtime.is_none() {
+        if act.running.is_none() {
             act.dirty = false;
         }
         Ok(stats)
@@ -294,13 +294,13 @@ impl<S: EntitySystem> Machine<S> {
     /// can hold an earlier pull that no capture staged.
     async fn capture(&self, ctx: &EntityCtx<Self>, now: Instant, stop: bool) -> Vec<MachineEvent> {
         let at_nanos = now.as_nanos();
-        let runtime = self.lock().runtime.clone();
-        let pulled = match &runtime {
+        let running = self.lock().running.clone();
+        let pulled = match &running {
             None => Ok(()),
-            Some(runtime) => runtime.pull_workspace().await.map_err(|e| e.to_string()),
+            Some(running) => running.pull_workspace().await.map_err(|e| e.to_string()),
         };
         if stop {
-            self.kill_runtime().await;
+            self.kill_running().await;
         }
         let staged = self.capture_workspace(ctx);
         self.lock().last_capture = Some(now);
@@ -333,7 +333,7 @@ impl<S: EntitySystem> Machine<S> {
         if !state.provisioned {
             return Err(MachineError::NotProvisioned);
         }
-        if self.lock().runtime.is_some() {
+        if self.lock().running.is_some() {
             return Err(MachineError::Running);
         }
         Ok(())
@@ -366,9 +366,9 @@ fn workspace_path(path: &str) -> Result<&Path, MachineError> {
 }
 
 fn workspace_cap(len: u64) -> Result<(), MachineError> {
-    if len > MAX_WS_FILE as u64 {
+    if len > MAX_WORKSPACE_FILE_BYTES as u64 {
         return Err(MachineError::Workspace(format!(
-            "file is {len} bytes, over the {MAX_WS_FILE}-byte command cap"
+            "file is {len} bytes, over the {MAX_WORKSPACE_FILE_BYTES}-byte command cap"
         )));
     }
     Ok(())
@@ -398,7 +398,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
                 owner,
                 base_image,
                 vcpus,
-                mem_mib,
+                memory_mib,
                 checkpoint_nanos,
                 lease_nanos,
                 host_key,
@@ -408,7 +408,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
                 state.owner = owner;
                 state.base_image = base_image;
                 state.vcpus = vcpus;
-                state.mem_mib = mem_mib;
+                state.memory_mib = memory_mib;
                 state.checkpoint_nanos = checkpoint_nanos;
                 state.lease_nanos = lease_nanos;
                 state.host_key = host_key;
@@ -446,12 +446,12 @@ impl<S: EntitySystem> Entity for Machine<S> {
         r.accept::<AddKey>();
         r.accept::<RevokeKey>();
         r.accept::<SetEgress>();
-        r.accept::<GatewayPolicy>();
-        r.accept::<Status>();
-        r.accept::<WorkspaceWrite>();
-        r.accept::<WorkspaceRead>();
-        r.accept::<WorkspaceList>();
-        r.accept::<WorkspaceRemove>();
+        r.accept::<ReadGatewayPolicy>();
+        r.accept::<ReadStatus>();
+        r.accept::<WriteWorkspaceFile>();
+        r.accept::<ReadWorkspaceFile>();
+        r.accept::<ListWorkspace>();
+        r.accept::<RemoveWorkspacePath>();
     }
 
     async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
@@ -464,7 +464,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
     }
 
     async fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) {
-        self.kill_runtime().await;
+        self.kill_running().await;
     }
 
     async fn on_alarm(&self, state: &MachineState, ctx: &EntityCtx<Self>) -> Vec<MachineEvent> {
@@ -484,7 +484,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
             let due = act
                 .last_capture
                 .is_none_or(|last| now.duration_since(last) >= checkpoint);
-            (due, act.runtime.is_none() && !act.dirty)
+            (due, act.running.is_none() && !act.dirty)
         };
         // An attachment whose machine never booted here, as after a failover,
         // has nothing to capture.
@@ -529,7 +529,7 @@ pub struct Provision {
     /// that can host the machine resolves, a path under the hosted one.
     pub base_image: String,
     pub vcpus: u8,
-    pub mem_mib: u32,
+    pub memory_mib: u32,
     pub checkpoint: Duration,
     pub lease: Duration,
     /// Public keys by fingerprint.
@@ -553,7 +553,7 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
         }
         // Checked on this node only: a typo fails here, not at every boot.
         if let Err(e) = self.provider.check_image(&msg.base_image) {
-            return (vec![], Err(MachineError::Runtime(e.to_string())));
+            return (vec![], Err(MachineError::Provider(e.to_string())));
         }
         // Drawn from the system's randomness: secret in production, and
         // reproduced by a replayed simulation seed.
@@ -564,7 +564,7 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
             owner: msg.owner,
             base_image: msg.base_image,
             vcpus: msg.vcpus,
-            mem_mib: msg.mem_mib,
+            memory_mib: msg.memory_mib,
             checkpoint_nanos: msg.checkpoint.as_nanos() as u64,
             lease_nanos: msg.lease.as_nanos() as u64,
             host_key,
@@ -598,7 +598,7 @@ impl<S: EntitySystem> EntityHandler<Attach> for Machine<S> {
         if !state.provisioned {
             return (vec![], Err(MachineError::NotProvisioned));
         }
-        if let Err(e) = self.ensure_runtime(state, ctx).await {
+        if let Err(e) = self.ensure_running(state, ctx).await {
             return (vec![], Err(e));
         }
         self.watch_attachments(state, ctx);
@@ -719,7 +719,7 @@ impl<S: EntitySystem> EntityHandler<SetEgress> for Machine<S> {
 
 /// What a gateway needs before it serves a connection (machine §5.1).
 #[derive(Clone, Serialize, Deserialize)]
-pub struct GatewayPolicy;
+pub struct ReadGatewayPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayPolicyReply {
@@ -729,16 +729,16 @@ pub struct GatewayPolicyReply {
     pub authorized_keys: BTreeMap<String, String>,
 }
 
-impl Message for GatewayPolicy {
+impl Message for ReadGatewayPolicy {
     type Reply = Result<GatewayPolicyReply, MachineError>;
-    const MANIFEST: Manifest = Manifest::new("machine.GatewayPolicy");
+    const MANIFEST: Manifest = Manifest::new("machine.ReadGatewayPolicy");
 }
 
-impl<S: EntitySystem> EntityHandler<GatewayPolicy> for Machine<S> {
+impl<S: EntitySystem> EntityHandler<ReadGatewayPolicy> for Machine<S> {
     async fn handle(
         &self,
         state: &MachineState,
-        _msg: GatewayPolicy,
+        _msg: ReadGatewayPolicy,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<GatewayPolicyReply, MachineError>) {
         if !state.provisioned {
@@ -753,7 +753,7 @@ impl<S: EntitySystem> EntityHandler<GatewayPolicy> for Machine<S> {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Status;
+pub struct ReadStatus;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusReply {
@@ -773,16 +773,16 @@ pub struct StatusReply {
     pub running: bool,
 }
 
-impl Message for Status {
+impl Message for ReadStatus {
     type Reply = StatusReply;
-    const MANIFEST: Manifest = Manifest::new("machine.Status");
+    const MANIFEST: Manifest = Manifest::new("machine.ReadStatus");
 }
 
-impl<S: EntitySystem> EntityHandler<Status> for Machine<S> {
+impl<S: EntitySystem> EntityHandler<ReadStatus> for Machine<S> {
     async fn handle(
         &self,
         state: &MachineState,
-        _msg: Status,
+        _msg: ReadStatus,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, StatusReply) {
         let committed = ctx.workspace().committed().ok();
@@ -799,7 +799,7 @@ impl<S: EntitySystem> EntityHandler<Status> for Machine<S> {
             workspace_capture_skips: state.workspace_capture_skips,
             workspace_bytes: committed.map_or(0, |tree| tree.bytes),
             workspace_digest: committed.map(|tree| tree.digest),
-            running: self.lock().runtime.is_some(),
+            running: self.lock().running.is_some(),
         };
         (vec![], status)
     }
@@ -808,21 +808,21 @@ impl<S: EntitySystem> EntityHandler<Status> for Machine<S> {
 // --- Workspace file commands (machine §4) -----------------------------------
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct WorkspaceWrite {
+pub struct WriteWorkspaceFile {
     pub path: String,
     pub bytes: Vec<u8>,
 }
 
-impl Message for WorkspaceWrite {
+impl Message for WriteWorkspaceFile {
     type Reply = Result<(), MachineError>;
-    const MANIFEST: Manifest = Manifest::new("machine.WorkspaceWrite");
+    const MANIFEST: Manifest = Manifest::new("machine.WriteWorkspaceFile");
 }
 
-impl<S: EntitySystem> EntityHandler<WorkspaceWrite> for Machine<S> {
+impl<S: EntitySystem> EntityHandler<WriteWorkspaceFile> for Machine<S> {
     async fn handle(
         &self,
         state: &MachineState,
-        msg: WorkspaceWrite,
+        msg: WriteWorkspaceFile,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
         let outcome = (|| {
@@ -841,20 +841,20 @@ impl<S: EntitySystem> EntityHandler<WorkspaceWrite> for Machine<S> {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct WorkspaceRead {
+pub struct ReadWorkspaceFile {
     pub path: String,
 }
 
-impl Message for WorkspaceRead {
+impl Message for ReadWorkspaceFile {
     type Reply = Result<Vec<u8>, MachineError>;
-    const MANIFEST: Manifest = Manifest::new("machine.WorkspaceRead");
+    const MANIFEST: Manifest = Manifest::new("machine.ReadWorkspaceFile");
 }
 
-impl<S: EntitySystem> EntityHandler<WorkspaceRead> for Machine<S> {
+impl<S: EntitySystem> EntityHandler<ReadWorkspaceFile> for Machine<S> {
     async fn handle(
         &self,
         state: &MachineState,
-        msg: WorkspaceRead,
+        msg: ReadWorkspaceFile,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<Vec<u8>, MachineError>) {
         let outcome = (|| {
@@ -868,7 +868,7 @@ impl<S: EntitySystem> EntityHandler<WorkspaceRead> for Machine<S> {
     }
 }
 
-/// One [`WorkspaceList`] entry.
+/// One [`ListWorkspace`] entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceFileInfo {
     pub name: String,
@@ -878,20 +878,20 @@ pub struct WorkspaceFileInfo {
 
 /// List one directory level, sorted by name; an empty `path` is the root.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct WorkspaceList {
+pub struct ListWorkspace {
     pub path: String,
 }
 
-impl Message for WorkspaceList {
+impl Message for ListWorkspace {
     type Reply = Result<Vec<WorkspaceFileInfo>, MachineError>;
-    const MANIFEST: Manifest = Manifest::new("machine.WorkspaceList");
+    const MANIFEST: Manifest = Manifest::new("machine.ListWorkspace");
 }
 
-impl<S: EntitySystem> EntityHandler<WorkspaceList> for Machine<S> {
+impl<S: EntitySystem> EntityHandler<ListWorkspace> for Machine<S> {
     async fn handle(
         &self,
         state: &MachineState,
-        msg: WorkspaceList,
+        msg: ListWorkspace,
         ctx: &EntityCtx<Self>,
     ) -> (
         Vec<MachineEvent>,
@@ -924,20 +924,20 @@ impl<S: EntitySystem> EntityHandler<WorkspaceList> for Machine<S> {
 
 /// Remove a file or a directory tree.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct WorkspaceRemove {
+pub struct RemoveWorkspacePath {
     pub path: String,
 }
 
-impl Message for WorkspaceRemove {
+impl Message for RemoveWorkspacePath {
     type Reply = Result<(), MachineError>;
-    const MANIFEST: Manifest = Manifest::new("machine.WorkspaceRemove");
+    const MANIFEST: Manifest = Manifest::new("machine.RemoveWorkspacePath");
 }
 
-impl<S: EntitySystem> EntityHandler<WorkspaceRemove> for Machine<S> {
+impl<S: EntitySystem> EntityHandler<RemoveWorkspacePath> for Machine<S> {
     async fn handle(
         &self,
         state: &MachineState,
-        msg: WorkspaceRemove,
+        msg: RemoveWorkspacePath,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
         let outcome = (|| {

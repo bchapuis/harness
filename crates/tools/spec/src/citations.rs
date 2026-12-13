@@ -2,7 +2,7 @@
 //!
 //! A document offers a section two ways: a numbered heading (`### 7.12 The facet
 //! model`, which also offers its ancestor `§7`), and a bold label opening a
-//! paragraph (`**hw §3.1: Amortize round trips.**`). A heading inside a code
+//! paragraph (`**hardware-envelope §3.1: Amortize round trips.**`). A heading inside a code
 //! fence is not a section. A citation inside one is checked: a doc comment
 //! quoted in a spec goes stale like prose.
 //!
@@ -10,10 +10,11 @@
 //! document it names:
 //!
 //! - A prefix: one of the two words before the `§`, when it is a registered
-//!   alias ([`Document::aliases`](crate::Document::aliases)). Two words, so
-//!   `utilities §2.3` names the utilities spec while a bare `spec §6.1`
-//!   stays unprefixed. Only an alias, so the `in` of `in §4.1` is prose. The
-//!   search crosses a line break, not a blank line.
+//!   alias ([`Document::aliases`](crate::Document::aliases)), which is the
+//!   document's id: `cluster-utilities §2.3`. Only an alias, so the `in` of
+//!   `in §4.1` is prose. The search crosses a line break, not a blank line.
+//!   The word `spec` right before the `§` is refused: a spec is cited by its
+//!   id, and a citation of the citing document's own spec has no prefix.
 //! - A markdown link or a backticked path to a registered file:
 //!   `[entity](entity-spec.md) §7.12`.
 //! - The citation before it, when only separators lie between: `actor
@@ -60,7 +61,7 @@ pub fn in_docs() -> (usize, Vec<String>) {
 
 /// The same for the Rust sources of [`CRATES`]: `src/`, `tests/`, `benches/`
 /// and `examples/`, their comments and the lines whose string literals carry a
-/// `§` (a Rust catalogue's `spec: "§7.4"`).
+/// `§` (a Rust catalog's `spec: "§7.4"`).
 pub fn in_code() -> (usize, Vec<String>) {
     let offered = offered();
     let mut unresolved = Vec::new();
@@ -146,6 +147,13 @@ fn check(
 ) -> usize {
     let found = citations(text);
     for cite in &found {
+        if cite.spec_word {
+            unresolved.push(format!(
+                "{from}:{}: `spec §{}`: cite a spec by its id, or with no prefix for the citing document's own\n    {}",
+                cite.line, cite.number, cite.quote,
+            ));
+            continue;
+        }
         let tried = match cite.target {
             Some(id) => vec![id],
             None => bare.to_vec(),
@@ -178,6 +186,8 @@ struct Citation {
     number: String,
     /// The text around it, for the failure message.
     quote: String,
+    /// Whether the word right before the `§` is `spec`.
+    spec_word: bool,
 }
 
 /// Every `§` citation in `text`, in source order.
@@ -211,11 +221,18 @@ fn citations(text: &str) -> Vec<Citation> {
         let line_start = before.rfind('\n').map_or(0, |i| i + 1);
         let line_end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
         let at = pos - line_start;
+        let word_end = before.trim_end_matches([' ', '\t']);
+        let word_start = word_end
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '-'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
         out.push(Citation {
             line,
             target,
             number: number.to_string(),
             quote: markdown::excerpt(&text[line_start..line_end], at, at, 48),
+            spec_word: word_end[word_start..].eq_ignore_ascii_case("spec"),
         });
     }
     out
@@ -249,7 +266,7 @@ fn rust_comments(source: &str) -> String {
     out
 }
 
-/// `**hw §3.1: Amortize round trips.**` gives `3.1`. The colon separates a
+/// `**hardware-envelope §3.1: Amortize round trips.**` gives `3.1`. The colon separates a
 /// definition from a citation that happens to open a bold run.
 fn bold_label(line: &str) -> Option<&str> {
     let rest = line.trim_start().strip_prefix("**")?;
@@ -366,7 +383,7 @@ mod tests {
     #[test]
     fn a_bold_label_with_its_colon_offers_a_section() {
         let offered = anchors(
-            "**hw §3.1: Amortize round trips.** Body.\n\n**See hw §3.9 for the arithmetic.**\n",
+            "**hardware-envelope §3.1: Amortize round trips.** Body.\n\n**See hardware-envelope §3.9 for the arithmetic.**\n",
         );
         assert!(offered.contains("3.1"));
         assert!(!offered.contains("3.9"), "a citation, not a definition");
@@ -398,13 +415,16 @@ mod tests {
             ("routing (entity §7.12) is", Some("entity")),
             ("routing (Entity §7.12) is", Some("entity")),
             ("the journal (§6.1)", None),
-            ("placement is routing (utilities §2.3)", Some("utilities")),
+            (
+                "placement is routing (cluster-utilities §2.3)",
+                Some("cluster-utilities"),
+            ),
             ("one logical store (spec §6.1)", None),
             ("the fold in §4.1 is", None),
             ("unlike entity, the §5 here", None),
             (
-                "confinement (sandbox\n  spec §3.4's SHOULD grade)",
-                Some("sandbox"),
+                "confinement (agent-sandbox\n  spec §3.4's SHOULD grade)",
+                Some("agent-sandbox"),
             ),
             ("about entity\n\n§7.2 says", None),
         ] {
@@ -445,10 +465,13 @@ mod tests {
                 Some("entity"),
             ),
             (
-                "([`sandbox-spec.md`](sandbox-spec.md) §3.5), but",
-                Some("sandbox"),
+                "([`agent-sandbox-spec.md`](agent-sandbox-spec.md) §3.5), but",
+                Some("agent-sandbox"),
             ),
-            ("see `docs/hardware-envelope.md` §3.9", Some("hw")),
+            (
+                "see `docs/hardware-envelope.md` §3.9",
+                Some("hardware-envelope"),
+            ),
             ("see [the paper](https://example.com/x.pdf) §4", None),
         ] {
             assert_eq!(targets(text), [target], "{text:?}");

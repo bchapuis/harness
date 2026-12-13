@@ -82,12 +82,12 @@ tenant); `k8s/` shows the authenticated form with opaque per-tenant tokens.
 - A **gateway as a cluster client** (`crates/agent/agent-gateway`): an `axum`
   HTTP/SSE gateway that is the single public boundary. It joins the actor transport
   as a non-voting, non-hosting member (the Orleans cluster-client pattern),
-  terminates tenant auth (a bearer token → a principal), and addresses the
+  verifies bearer tokens (a token → a principal), and addresses the
   agent's entity **directly**: no control protocol, no per-node listener, no
   forwarding hop. It holds no durable state, so it scales independently; SSE
   carries the live record stream.
 - **Multi-tenant isolation** (`crates/agent/agent-gateway`): each tenant's
-  agents stay isolated under a principal-scoped entity name. The gateway is
+  agents stay isolated under a principal-scoped entity id. The gateway is
   where auth terminates, so it joins inside the cluster's trust boundary;
   untrusted callers reach it only over HTTP with a bearer token.
 - **A terminal client** (`crates/agent/agent-tui`): the only part of the tree
@@ -164,10 +164,10 @@ the guides, and the testing conventions. The paths worth taking first:
   [docs/machine-gateway-spec.md](docs/machine-gateway-spec.md), and what runs
   the box, for either product, is
   [docs/machine-host-spec.md](docs/machine-host-spec.md).
-- [docs/sandbox-spec.md](docs/sandbox-spec.md): the execution tiers a tool call
+- [docs/agent-sandbox-spec.md](docs/agent-sandbox-spec.md): the execution tiers a tool call
   runs at, what each grants and withholds, and what a provider must guarantee.
 - [docs/actor-spec.md](docs/actor-spec.md),
-  [docs/cluster-spec.md](docs/cluster-spec.md), and
+  [docs/actor-cluster-spec.md](docs/actor-cluster-spec.md), and
   [docs/cluster-utilities-spec.md](docs/cluster-utilities-spec.md): the framework
   underneath.
 - [docs/compatibility-spec.md](docs/compatibility-spec.md): how a format says

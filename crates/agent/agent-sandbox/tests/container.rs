@@ -1,5 +1,5 @@
 //! `shell` in a container: S1 and S5 at this grade, and the single-tier loss
-//! of sandbox §6.
+//! of agent-sandbox §6.
 //!
 //! A test that needs docker skips itself where `docker version` fails, unless
 //! `E2E_REQUIRE` is set, which makes that a failure. The image is pulled on the

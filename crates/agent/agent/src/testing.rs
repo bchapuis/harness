@@ -37,20 +37,20 @@ impl Invariant for AgentEventGrammar {
     fn observe(&mut self, event: &Event) -> Result<(), String> {
         // An agent's entity key is its id (§4.1).
         match event.as_app::<EntityEvent>() {
-            Some(EntityEvent::Activated { node, name }) => {
-                let w = self.window(AgentId::new(name.key()), *node);
+            Some(EntityEvent::Activated { node, entity }) => {
+                let w = self.window(AgentId::new(entity.key()), *node);
                 if w.0 {
                     return Err(format!(
-                        "second activation of {name} on {node} without deactivation (E6)"
+                        "second activation of {entity} on {node} without deactivation (E6)"
                     ));
                 }
                 *w = (true, false);
             }
-            Some(EntityEvent::Deactivated { node, name }) => {
-                let w = self.window(AgentId::new(name.key()), *node);
+            Some(EntityEvent::Deactivated { node, entity }) => {
+                let w = self.window(AgentId::new(entity.key()), *node);
                 if w.1 {
                     return Err(format!(
-                        "deactivation of {name} on {node} with the sandbox still bound (A7)"
+                        "deactivation of {entity} on {node} with the sandbox still bound (A7)"
                     ));
                 }
                 *w = (false, false);
@@ -155,7 +155,7 @@ pub fn agent_invariants() -> Vec<Box<dyn Invariant>> {
 
 /// Which A-invariant each agent checker enforces, by checker name. Stated
 /// beside the checkers, because an edit to `observe` is what falsifies a
-/// row: `conformance_catalogue` holds these pairs equal to §10's.
+/// row: `tests/catalog.rs` holds these pairs equal to §10's.
 pub fn checker_coverage() -> &'static [(&'static str, u8)] {
     &[
         ("agent-event-grammar", 5),

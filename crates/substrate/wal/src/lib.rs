@@ -20,7 +20,7 @@
 //! A refusal is an [`io::ErrorKind::InvalidData`] error, and every fallible call
 //! returns [`io::Result`].
 //!
-//! `tests/conformance_catalogue.rs` names the tests for each invariant.
+//! `tests/catalog.rs` names the tests for each invariant.
 //! `tests/crash_points.rs` checks L1 and L2 at every byte offset.
 //!
 //! # Mechanism
@@ -222,10 +222,10 @@ fn header(schema: u16) -> Vec<u8> {
 fn admit_header(
     bytes: &[u8],
     records: &compatibility::Format,
-) -> Result<(), compatibility::CompatError> {
+) -> Result<(), compatibility::CompatibilityError> {
     let Some(schema) = FRAME.unstamp(bytes)?.first_chunk() else {
         // Too short for a header, and not a prefix of this build's own.
-        return Err(compatibility::CompatError::Unstamped {
+        return Err(compatibility::CompatibilityError::Unstamped {
             format: FRAME.format().name(),
             expected: FRAME.format().version(),
         });

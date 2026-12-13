@@ -3,7 +3,7 @@
 //!
 //! Every byte crosses a `cap_std::fs::Dir` handle, so a path outside the
 //! workspace cannot be named. A pack is deterministic (sorted entries, zero
-//! `mtime`s) and fails once it would pass [`MAX_TAR`]. An unpack keeps regular
+//! `mtime`s) and fails once it would pass [`MAX_TAR_BYTES`]. An unpack keeps regular
 //! files, directories, relative symlinks, and the `rwx` mode bits. It drops
 //! absolute and `..` paths, absolute symlink targets, hard links, devices,
 //! fifos, and the `suid`, `sgid`, and sticky bits.
@@ -18,7 +18,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use cap_std::fs::Permissions;
 use cap_std::fs::PermissionsExt;
-use machine_proto::MAX_TAR;
+use machine_proto::MAX_TAR_BYTES;
 
 /// What an entry costs beyond its contents: header, name extensions, and
 /// padding. Without it a million empty files would pack unmetered.
@@ -27,7 +27,7 @@ const ENTRY_OVERHEAD: usize = 1024;
 /// Pack the workspace.
 pub fn tar_workspace(dir: &Dir) -> io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
-    append_dir(&mut builder, dir, Path::new(""), &mut { MAX_TAR })?;
+    append_dir(&mut builder, dir, Path::new(""), &mut { MAX_TAR_BYTES })?;
     builder.into_inner()
 }
 
@@ -65,7 +65,9 @@ fn append_dir(
                 0
             };
         *budget = budget.checked_sub(cost).ok_or_else(|| {
-            io::Error::other(format!("workspace exceeds the {MAX_TAR}-byte sync cap"))
+            io::Error::other(format!(
+                "workspace exceeds the {MAX_TAR_BYTES}-byte sync cap"
+            ))
         })?;
         if meta.is_dir() {
             let mut header = header(tar::EntryType::Directory, 0o755, 0);

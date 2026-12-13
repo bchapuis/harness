@@ -11,7 +11,7 @@
 # Both products boot this one image: a persistent machine (`machine-node
 # --mechanism microvm | container`) and the microVM an agent's sandbox runs its
 # commands in (`agent-node --mechanism microvm`). The last two assets are
-# for Firecracker; VMM_ASSETS=0 skips them for a host that only runs
+# for Firecracker; MICROVM_ASSETS=0 skips them for a host that only runs
 # `--mechanism container`.
 #
 # The image is an ordinary rootfs: openrc starts `machine-guest` as a service. It
@@ -20,22 +20,22 @@
 # Needs only docker, so it builds on macOS too. Running a microVM needs Linux
 # with /dev/kvm.
 #
-#   ARCH        x86_64 | aarch64   (default: the docker engine's arch)
-#   ALPINE      alpine image tag                       (default 3.20)
-#   FC_VERSION  firecracker release tag                (default v1.10.1)
-#   CI_VERSION  firecracker-ci kernel folder           (default v1.10)
-#   KERNEL      kernel series prefix to pick           (default 5.10)
-#   MACHINE_IMAGE_MIB  image size in MiB                (default 1024)
-#   VMM_ASSETS  1 | 0: fetch vmlinux + firecracker      (default 1)
+#   ARCH                 x86_64 | aarch64        (default: the docker engine's arch)
+#   ALPINE               alpine image tag                    (default 3.20)
+#   FIRECRACKER_VERSION  firecracker release tag             (default v1.10.1)
+#   CI_VERSION           firecracker-ci kernel folder        (default v1.10)
+#   KERNEL               kernel series prefix to pick        (default 5.10)
+#   MACHINE_IMAGE_MIB    image size in MiB                   (default 1024)
+#   MICROVM_ASSETS       1 | 0: fetch vmlinux + firecracker  (default 1)
 set -eu
 cd "$(dirname "$0")"
 
 ALPINE=${ALPINE:-3.20}
-FC_VERSION=${FC_VERSION:-v1.10.1}
+FIRECRACKER_VERSION=${FIRECRACKER_VERSION:-v1.10.1}
 CI_VERSION=${CI_VERSION:-v1.10}
 KERNEL=${KERNEL:-5.10}
 MACHINE_IMAGE_MIB=${MACHINE_IMAGE_MIB:-1024}
-VMM_ASSETS=${VMM_ASSETS:-1}
+MICROVM_ASSETS=${MICROVM_ASSETS:-1}
 ARCH=${ARCH:-$(docker run --rm alpine:"$ALPINE" uname -m)}
 case "$ARCH" in
   x86_64) PLATFORM=linux/amd64 ;;
@@ -100,8 +100,8 @@ EOF
     mv /out/machine.ext4.tmp /out/machine.ext4
   '
 
-if [ "$VMM_ASSETS" = 0 ]; then
-  echo "--- vmlinux + firecracker: skipped (VMM_ASSETS=0)"
+if [ "$MICROVM_ASSETS" = 0 ]; then
+  echo "--- vmlinux + firecracker: skipped (MICROVM_ASSETS=0)"
   echo "--- done"
   ls -lh out/
   exit 0
@@ -116,13 +116,13 @@ docker run --rm --platform "$PLATFORM" -v "$(pwd)/out":/out alpine:"$ALPINE" sh 
   wget -q "https://s3.amazonaws.com/spec.ccfc.min/$KEY" -O /out/vmlinux
 '
 
-echo "--- firecracker $FC_VERSION"
+echo "--- firecracker $FIRECRACKER_VERSION"
 docker run --rm --platform "$PLATFORM" -v "$(pwd)/out":/out alpine:"$ALPINE" sh -ec '
-  wget -q "https://github.com/firecracker-microvm/firecracker/releases/download/'"$FC_VERSION"'/firecracker-'"$FC_VERSION"'-'"$ARCH"'.tgz" -O /tmp/fc.tgz
+  wget -q "https://github.com/firecracker-microvm/firecracker/releases/download/'"$FIRECRACKER_VERSION"'/firecracker-'"$FIRECRACKER_VERSION"'-'"$ARCH"'.tgz" -O /tmp/fc.tgz
   tar -xzf /tmp/fc.tgz -C /tmp
   # The exact name: a glob would also match the .debug sibling, which busybox
   # install would write last, and which segfaults at exec.
-  install -m 0755 /tmp/release-*/firecracker-'"$FC_VERSION"'-'"$ARCH"' /out/firecracker
+  install -m 0755 /tmp/release-*/firecracker-'"$FIRECRACKER_VERSION"'-'"$ARCH"' /out/firecracker
 '
 
 echo "--- done"
