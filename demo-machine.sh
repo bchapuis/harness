@@ -7,10 +7,10 @@
 # the host can run holds the machine, or set MACHINE_MECHANISM:
 #
 #   microvm      Linux with /dev/kvm: a Firecracker microVM per machine.
-#   container    anywhere docker runs: the machine's own rootfs in a privileged
+#   container    anywhere docker runs: the machine's own image in a privileged
 #                container. A real shell and a home that persists, but a
 #                shared kernel and no init.
-#   none         no guest, so no shell; every durable property is still real.
+#   fake         no guest, so no shell; every durable property is still real.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,7 +23,7 @@ ADMIN_BASE=${MACHINE_ADMIN_BASE:-7701}
 RELAY_BASE=${MACHINE_RELAY_BASE:-7651}
 # The gateway's node id, outside the voters' 1..=3.
 GATEWAY_ID=${MACHINE_GATEWAY_ID:-100}
-ASSETS=${MACHINE_ASSETS:-guest/machine-rootfs/out}
+ASSETS=${MACHINE_ASSETS:-guest/machine-image/out}
 # All three admin sockets, so a command still works after a node is killed.
 ADMIN=(--admin "127.0.0.1:$ADMIN_BASE" --admin "127.0.0.1:$((ADMIN_BASE + 1))" \
        --admin "127.0.0.1:$((ADMIN_BASE + 2))")
@@ -35,22 +35,22 @@ GATEWAY=target/debug/machine-gateway
 
 # --- Which mechanism holds the machine? -------------------------------------
 # Firecracker needs Linux, /dev/kvm, and the three assets
-# guest/machine-rootfs/build.sh builds; docker needs only the rootfs.
-ROOTFS="$ASSETS/machine.ext4"
+# guest/machine-image/build.sh builds; docker needs only the image.
+IMAGE="$ASSETS/machine.ext4"
 KERNEL="$ASSETS/vmlinux"
 FIRECRACKER_BIN="$ASSETS/firecracker"
-BASE_IMAGE="$ROOTFS"
+BASE_IMAGE="$IMAGE"
 RUNNER=${MACHINE_RUNNER_IMAGE:-machine-runner:1}
 WANT=${MACHINE_MECHANISM:-auto}
-MECHANISM=none
+MECHANISM=fake
 MECHANISM_ARGS=()
 
 docker_ok() { docker version >/dev/null 2>&1; }
-microvm_ready()  { [ "$kvm" = yes ] && [ -f "$FIRECRACKER_BIN" ] && [ -f "$KERNEL" ] && [ -f "$ROOTFS" ]; }
-docker_ready() { [ -f "$ROOTFS" ] && docker_ok; }
+microvm_ready()  { [ "$kvm" = yes ] && [ -f "$FIRECRACKER_BIN" ] && [ -f "$KERNEL" ] && [ -f "$IMAGE" ]; }
+docker_ready() { [ -f "$IMAGE" ] && docker_ok; }
 # The kernel and VMM count only where KVM can use them.
 assets_missing() {
-  [ ! -f "$ROOTFS" ] && return 0
+  [ ! -f "$IMAGE" ] && return 0
   [ "$kvm" = yes ] && { [ ! -f "$FIRECRACKER_BIN" ] || [ ! -f "$KERNEL" ]; }
 }
 
@@ -81,16 +81,16 @@ else
   kvm=yes
 fi
 
-if [ "$WANT" != none ] && assets_missing; then
+if [ "$WANT" != fake ] && assets_missing; then
   echo "  Guest assets missing or incomplete ($ASSETS)."
   if [ "${MACHINE_BUILD_ASSETS:-1}" = "1" ] && docker_ok; then
     # Smaller than the build's 1 GiB default: provisioning imports and
-    # replicates the whole image, so its size is the cost of `create`.
+    # replicates the whole image, so its size is the cost of `provision`.
     echo "▸ building guest assets (docker; a few minutes the first time)"
     if [ "$kvm" = yes ]; then microvm=1; else microvm=0; fi
-    MACHINE_IMAGE_MIB=${MACHINE_IMAGE_MIB:-512} MICROVM_ASSETS=$microvm guest/machine-rootfs/build.sh
+    MACHINE_IMAGE_MIB=${MACHINE_IMAGE_MIB:-512} MICROVM_ASSETS=$microvm guest/machine-image/build.sh
   else
-    echo "  Run guest/machine-rootfs/build.sh to get a real guest (needs docker)."
+    echo "  Run guest/machine-image/build.sh to get a real guest (needs docker)."
   fi
 fi
 
@@ -99,27 +99,27 @@ case "$WANT" in
     if microvm_ready; then
       use_microvm
     elif docker_ready; then
-      echo "  No microVM here, but docker can hold the machine's own rootfs: using --mechanism container."
+      echo "  No microVM here, but docker can hold the machine's own image: using --mechanism container."
       use_container
     else
-      echo "  No usable mechanism: falling back to --mechanism none."
+      echo "  No usable mechanism: falling back to --mechanism fake."
       echo "  Everything durable still runs; the SSH shell does not."
     fi
     ;;
   microvm)
-    microvm_ready || { echo "MACHINE_MECHANISM=microvm, but this host has no usable /dev/kvm or is missing $FIRECRACKER_BIN/$KERNEL/$ROOTFS." >&2; exit 1; }
+    microvm_ready || { echo "MACHINE_MECHANISM=microvm, but this host has no usable /dev/kvm or is missing $FIRECRACKER_BIN/$KERNEL/$IMAGE." >&2; exit 1; }
     use_microvm
     ;;
   container)
-    docker_ready || { echo "MACHINE_MECHANISM=container, but docker is not running or $ROOTFS is missing." >&2; exit 1; }
+    docker_ready || { echo "MACHINE_MECHANISM=container, but docker is not running or $IMAGE is missing." >&2; exit 1; }
     use_container
     ;;
-  none) ;;
-  *) echo "MACHINE_MECHANISM=$WANT: expected microvm, container, or none." >&2; exit 1 ;;
+  fake) ;;
+  *) echo "MACHINE_MECHANISM=$WANT: expected microvm, container, or fake." >&2; exit 1 ;;
 esac
 
 mkdir -p "$DATA"
-if [ "$MECHANISM" = "none" ]; then
+if [ "$MECHANISM" = "fake" ]; then
   # With no guest, any file will do as a base image. `bs=1048576` because BSD
   # and GNU dd disagree on the `1m` suffix.
   BASE_IMAGE="$DATA/base.img"
@@ -185,8 +185,8 @@ done
 # --- The machine --------------------------------------------------------------
 # Provisioning is a journaled entity command (machine §4). The machine's SSH
 # host key is drawn here, so its identity survives every move.
-echo "▸ creating machine \`$MACHINE\`"
-"$BIN" create "$MACHINE" "${ADMIN[@]}" --base-image "$BASE_IMAGE" --key "$KEY.pub" \
+echo "▸ provisioning machine \`$MACHINE\`"
+"$BIN" provision "$MACHINE" "${ADMIN[@]}" --base-image "$BASE_IMAGE" --key "$KEY.pub" \
   --vcpus 1 --memory-mib 512 --checkpoint-secs 30 --lease-secs 10
 
 STATUS_CMD="$BIN status $MACHINE ${ADMIN[*]}"
@@ -204,9 +204,9 @@ cat <<EOF
 
 EOF
 
-if [ "$MECHANISM" = "none" ]; then
+if [ "$MECHANISM" = "fake" ]; then
 cat <<EOF
-  --mechanism none has no guest, so no shell. Hold a session open instead: SSH
+  --mechanism fake has no guest, so no shell. Hold a session open instead: SSH
   authenticates against the machine's journaled key, pins its host key, and
   journals the attachment with your username as the principal (M4). \`-N\`
   opens no channel, so nothing has to reach a guest:
@@ -220,8 +220,8 @@ cat <<EOF
 
     kill ${PIDS[0]}                       then run status again
 
-  The survivors move the machine, and its home comes back as the last
-  committed capture left it: a home digest you saw before the kill, no fork.
+  The survivors move the machine, and its workspace comes back as the last
+  committed capture left it: a workspace digest you saw before the kill, no fork.
 
   For a shell, start docker (or use Linux with /dev/kvm) and rerun this script.
 EOF
@@ -232,7 +232,7 @@ if [ "$MECHANISM" = "microvm" ]; then
 else
   CAVEAT="
   This is a container, not a VM: it runs \`--privileged\` on a shared kernel, so
-  it is for development, and no init runs, so the rootfs's services do not start.
+  it is for development, and no init runs, so the image's services do not start.
 "
   DEBUG="docker logs \$(docker ps -aq --filter name=harness-machine | head -1)"
 fi
@@ -255,7 +255,7 @@ $CAVEAT
     ssh $SSH_OPTS -p $SSH_PORT alice@127.0.0.1
 
   The survivors move the machine, and the next attach, through the same gateway,
-  boots it on another node with your home as last captured: your files, rewound at most 30s
+  boots it on another node with your workspace as last captured: your files, rewound at most 30s
   (--checkpoint-secs), behind the same host key. Nothing forks.
 
   If a boot fails, the guest's own output says why:

@@ -72,7 +72,7 @@ def http(method, path, body=None, timeout=70, attempts=40):
             time.sleep(1)
     sys.exit(f"no answer on {method} {path}: {last}")
 
-prompt = {"turn": "t-1", "content": "hello", "within_secs": 60}
+prompt = {"turn": "t-1", "content": "hello", "timeout_secs": 60}
 out = http("POST", "/v1/assistant/demo/prompt", prompt)["outcome"]
 assert "Ok" in out, out
 print("PROMPT:", out["Ok"]["content"])
@@ -102,7 +102,7 @@ def post(path, body, timeout=70):
 
 # The same turn id answers with the recorded outcome, or re-attaches, once
 # placement routes around the dead node.
-prompt = {"turn": "t-1", "content": "hello", "within_secs": 60}
+prompt = {"turn": "t-1", "content": "hello", "timeout_secs": 60}
 deadline = time.time() + 60
 while True:
     try:
@@ -119,7 +119,7 @@ while True:
 
 # A new turn runs on the degraded cluster too.
 out = post("/v1/assistant/demo/prompt",
-           {"turn": "t-2", "content": "again", "within_secs": 60})["outcome"]
+           {"turn": "t-2", "content": "again", "timeout_secs": 60})["outcome"]
 assert "Ok" in out, out
 print("NEW TURN:", out["Ok"]["content"])
 EOF

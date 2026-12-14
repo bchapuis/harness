@@ -18,7 +18,8 @@ use actor::Ctx;
 use actor::Event;
 use actor::Handler;
 use actor::HandlerRegistry;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor::Terminated;
@@ -168,7 +169,13 @@ fn repeated_stop_resigns_exactly_once() {
 #[should_panic(expected = "positive")]
 fn a_zero_capacity_mailbox_is_rejected() {
     let sim = Simulation::new(4);
-    let _ = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .mailbox_capacity(0)
-        .build();
+    let _ = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            mailbox_capacity: 0,
+            ..LocalConfig::default()
+        },
+    );
 }

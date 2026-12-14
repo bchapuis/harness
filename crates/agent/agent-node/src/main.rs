@@ -24,8 +24,7 @@ use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::FileRaftWal;
-use actor_runtime::JoinConfig;
+use actor_runtime::FileRaftStorage;
 use actor_runtime::OsEntropy;
 use actor_runtime::TcpCluster;
 use actor_runtime::TokioClock;
@@ -37,12 +36,16 @@ use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
 use agent::ModelConfig;
-use agent::SandboxProfile;
+use agent::SandboxConfig;
 use agent::ToolDecl;
 use agent_anthropic::AnthropicModel;
 use agent_sandbox::MicroVmConfig;
 use agent_sandbox::TieredSandboxes;
-use entity::cluster::EntityNode;
+use entity::EntityNode;
+
+/// How long the node waits for the cluster before serving anyway: several
+/// probe intervals and elections.
+const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "\
 usage:
@@ -72,7 +75,7 @@ node options (defaults in parentheses; every node must agree on all of them):
                                                           (firecracker)
   --kernel <path>      vmlinux for --mechanism microvm    (required there)
   --base-image <path>  base machine image, ext4           (required there;
-                       guest/machine-rootfs/build.sh produces both assets)
+                       guest/machine-image/build.sh produces both assets)
 
 environment:
   ANTHROPIC_API_KEY    required by `node`";
@@ -157,13 +160,13 @@ async fn node(args: &[String]) -> Result<(), String> {
     if id == 0 {
         return Err("--id is required".to_string());
     }
-    // The sandbox provider, and the profile image its kinds run under. Every
+    // The sandbox provider, and the image its kinds' sandbox config names. Every
     // mechanism keeps the workspace in the agent entity (entity-facets §5.1); the
     // shell-capable ones add `run_js` on QuickJS (agent-sandbox §5.2). A flag for
     // another mechanism is an error, not ignored: it would change nothing while
     // looking like it did.
     let microvm_assets = "--mechanism microvm requires --kernel and --base-image \
-                     (guest/machine-rootfs/build.sh produces both)";
+                     (guest/machine-image/build.sh produces both)";
     let sandbox = match mechanism {
         Some("container") => {
             if kernel.is_some() || base_image.is_some() {
@@ -171,19 +174,19 @@ async fn node(args: &[String]) -> Result<(), String> {
             }
             let image =
                 container_image.ok_or("--mechanism container requires --container-image")?;
-            let sandboxes = TieredSandboxes::new().container_cli(container_cli);
-            Some((sandboxes.quickjs(), Some(SandboxProfile::image(image))))
+            let sandboxes = TieredSandboxes::new().container(container_cli);
+            Some((sandboxes.quickjs(), Some(SandboxConfig::image(image))))
         }
         Some("microvm") => {
             if container_image.is_some() {
                 return Err("--container-image applies only to --mechanism container".into());
             }
-            // The rootfs is the profile image, so the kind digest covers it.
+            // The base image is the sandbox config's image, so the kind digest covers it.
             // The kernel is a node-local asset, and it does not.
             let config = MicroVmConfig::new(firecracker, kernel.ok_or(microvm_assets)?);
-            let rootfs = base_image.ok_or(microvm_assets)?;
+            let base_image = base_image.ok_or(microvm_assets)?;
             let sandboxes = TieredSandboxes::new().microvm(config);
-            Some((sandboxes.quickjs(), Some(SandboxProfile::image(rootfs))))
+            Some((sandboxes.quickjs(), Some(SandboxConfig::image(base_image))))
         }
         Some(_) => {
             if container_image.is_some() || kernel.is_some() || base_image.is_some() {
@@ -201,14 +204,14 @@ async fn node(args: &[String]) -> Result<(), String> {
         return Err(format!("--id must be in 1..={nodes}, got {id}"));
     }
     // No default: a deployment names its confinement grade.
-    let (sandboxes, profile) = sandbox.ok_or(
+    let (sandboxes, sandbox_config) = sandbox.ok_or(
         "--mechanism is required: `container` or `microvm` (confined shell, durable \
          workspace), or `none` (typed file tools, no shell)",
     )?;
 
     let node = NodeId::new(id);
     let raft_dir = data.join("raft");
-    let system: TcpCluster = actor_runtime::join(JoinConfig {
+    let system: TcpCluster = actor_runtime::start(actor_runtime::NodeConfig {
         node,
         voters: nodes,
         peer_hosts,
@@ -216,7 +219,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         bind_host,
         advertise_host: None,
         port_base,
-        secret,
+        cluster_secret: secret,
         // The entity store stamps its codec and refuses to open under another
         // (entity-storage §3.2): changing this strands every data directory.
         codec: Codec::Json,
@@ -230,7 +233,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         // node keeps its term and vote.
         membership: Box::new(move |roster| {
             let mut raft = RaftConfig::new(roster.to_vec());
-            raft.storage = FileRaftWal::factory(raft_dir);
+            raft.storage = FileRaftStorage::factory(raft_dir);
             MembershipMode::Leader(LeaderMode {
                 swim: SwimConfig::default(),
                 raft,
@@ -241,7 +244,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     .await?;
 
     let model = AnthropicModel::new(
-        Arc::new(http::HttpsPost(agent_http::Origin::parse(&api_url)?)),
+        Arc::new(http::OriginPost(agent_http::Origin::parse(&api_url)?)),
         api_key,
         TokioClock,
         Arc::new(OsEntropy),
@@ -249,12 +252,12 @@ async fn node(args: &[String]) -> Result<(), String> {
     // Every entity type is hosted through `entity_node`, so the handoff at the
     // stop covers them all.
     let entity_node = EntityNode::durable(system.clone(), &data);
-    let kinds = kinds(&model_id, &sandboxes, profile);
+    let kinds = kinds(&model_id, &sandboxes, sandbox_config);
     let _agent_system = AgentSystem::builder(system.clone(), &kinds)
         .entity_node(entity_node.clone())
         .config(AgentSystemConfig {
             // Sized for real model calls and multi-step tool runs.
-            submit_deadline: Duration::from_secs(600),
+            prompt_timeout: Duration::from_secs(600),
             tool_timeout: Duration::from_secs(120),
             ..AgentSystemConfig::default()
         })
@@ -265,11 +268,11 @@ async fn node(args: &[String]) -> Result<(), String> {
         "[{node}] joined (voter {id}/{nodes}), data {}, model {model_id}",
         data.display()
     );
-    actor_runtime::wait_for_cluster(&system, Duration::from_secs(15)).await;
+    actor_runtime::wait_for_cluster(&system, CLUSTER_READY_TIMEOUT).await;
     eprintln!("[{node}] hosting entities; the public entry is agent-gateway (a cluster client).");
-    actor_runtime::shutdown_signal().await;
+    actor_runtime::stop_signal().await;
     // Hand off every shard this node leads before leaving (entity-storage §5.2).
-    actor_runtime::depart(&system, entity_node.transfer_all_leadership()).await;
+    actor_runtime::stop(&system, entity_node.transfer_all_leadership()).await;
     Ok(())
 }
 
@@ -284,15 +287,14 @@ where
 /// node must register the same definitions (agent §6.2): hence the same
 /// `--model` and sandbox flags cluster-wide. The tools are the provider's own
 /// declarations, so a kind cannot declare an environment the node lacks.
-fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfile>) -> Kinds {
+fn kinds(model: &str, sandboxes: &TieredSandboxes, sandbox_config: Option<SandboxConfig>) -> Kinds {
     let guidance = if sandboxes.has_shell() {
         "Use the `shell` tool for anything you need to inspect, compute, or build; it runs in \
          your agent's private workspace directory, which persists across your turns. To \
          create, read, or edit a file you can also use the typed file tools (`read_file`, \
-         `write_file`, `edit_file`, `list_dir`, `remove_path`) directly, without spinning up a \
-         container. To run \
-         JavaScript, use the `run_js` tool (hermetic QuickJS, no runtime needed) rather than a \
-         `node` binary through `shell`."
+         `write_file`, `edit_file`, `list_dir`, `remove_path`) directly, without a shell \
+         command. To run JavaScript, use the `run_js` tool (hermetic QuickJS, no runtime \
+         needed) rather than a `node` binary through `shell`."
     } else {
         "Use the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove_path`) to work \
          with files in your agent's private workspace, which persists across your turns. \
@@ -301,12 +303,12 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, profile: Option<SandboxProfil
     let tools: Vec<ToolDecl> = sandboxes.tools();
     let kind = |system_prompt: String, budget: Budget| {
         let kind = Kind::new(system_prompt).model(ModelConfig {
-            model: model.to_string(),
+            id: model.to_string(),
             max_tokens: 4096,
         });
         let kind = tools.iter().cloned().fold(kind, Kind::declare);
-        let kind = match &profile {
-            Some(profile) => kind.sandbox(profile.clone()),
+        let kind = match &sandbox_config {
+            Some(sandbox_config) => kind.sandbox(sandbox_config.clone()),
             None => kind,
         };
         kind.budget(budget)

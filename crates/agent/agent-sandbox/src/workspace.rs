@@ -18,7 +18,7 @@ use serde_json::Value;
 use serde_json::json;
 
 /// Cap on `read_file` content: the journal and the model's context carry it.
-const READ_CAP: usize = 256 * 1024;
+const MAX_READ_BYTES: usize = 256 * 1024;
 
 /// The tier's declarations. Every tool is idempotent, so an orphaned call is
 /// re-executed (agent §5.3).
@@ -157,8 +157,8 @@ fn read_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
         .skip(offset.unwrap_or(1).saturating_sub(1))
         .take(limit.unwrap_or(usize::MAX))
         .collect();
-    let truncated = content.len() > READ_CAP;
-    let mut end = content.len().min(READ_CAP);
+    let truncated = content.len() > MAX_READ_BYTES;
+    let mut end = content.len().min(MAX_READ_BYTES);
     while !content.is_char_boundary(end) {
         end -= 1;
     }

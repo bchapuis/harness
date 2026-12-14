@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering;
 use agent::ToolError;
 use machine_host::HostError;
 use machine_host::LiveMachine;
-use machine_host::MachineKey;
+use machine_host::MachineName;
 use machine_host::container::ContainerHost;
 use machine_host::container::ContainerSpec;
 use machine_host::container::LiveContainer;
@@ -45,9 +45,9 @@ const NAME_PREFIX: &str = "agent-sandbox";
 /// How much of the agent id a container's name keeps.
 const AGENT_ID_CHARS: usize = 80;
 
-pub(crate) struct ContainerTier {
+pub(crate) struct NativeContainer {
     host: ContainerHost,
-    /// The profile's image reference.
+    /// The sandbox config's image reference.
     image: String,
     /// For the mount argument only (module docs).
     workspace: PathBuf,
@@ -55,7 +55,7 @@ pub(crate) struct ContainerTier {
     /// digest of the workspace path. The digest makes it unique, since no two
     /// agents share a workspace. A name, so that a container whose
     /// provision was dropped after `run` succeeded can still be removed.
-    key: MachineKey,
+    name: MachineName,
     /// `tokio`'s mutex, because provisioning awaits under it: two first calls
     /// make one container.
     container: tokio::sync::Mutex<Option<Arc<LiveContainer>>>,
@@ -65,16 +65,21 @@ pub(crate) struct ContainerTier {
     attempted: AtomicBool,
 }
 
-impl ContainerTier {
-    pub(crate) fn new(cli: String, image: String, workspace: &Path, agent: &str) -> ContainerTier {
+impl NativeContainer {
+    pub(crate) fn new(
+        cli: String,
+        image: String,
+        workspace: &Path,
+        agent: &str,
+    ) -> NativeContainer {
         let readable: String = agent.chars().take(AGENT_ID_CHARS).collect();
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
-        ContainerTier {
+        NativeContainer {
             host: ContainerHost::new(cli, NAME_PREFIX),
             image,
             workspace: workspace.to_path_buf(),
             // No node scope: the workspace path is already local to the node.
-            key: MachineKey::unscoped(&format!("{readable}-{digest:016x}")),
+            name: MachineName::unscoped(&format!("{readable}-{digest:016x}")),
             container: tokio::sync::Mutex::new(None),
             attempted: AtomicBool::new(false),
         }
@@ -115,7 +120,7 @@ impl ContainerTier {
 
     async fn provision(&self) -> Result<LiveContainer, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
-        let spec = ContainerSpec::image(self.key.clone(), &self.image)
+        let spec = ContainerSpec::image(self.name.clone(), &self.image)
             // Shared, as every command's home directory. Caches go outside
             // it, where this process's user can write and no capture reads.
             .workspace(&self.workspace)
@@ -145,7 +150,7 @@ impl ContainerTier {
         if let Some(container) = self.container.lock().await.take() {
             container.stop().await;
         } else if self.attempted.load(Ordering::SeqCst) {
-            self.host.stop_container(&self.key).await;
+            self.host.stop_container(&self.name).await;
         }
     }
 }

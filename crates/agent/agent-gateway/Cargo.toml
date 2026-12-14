@@ -15,7 +15,7 @@ actor-runtime.workspace = true
 entity.workspace = true
 agent.workspace = true
 axum.workspace = true
-# `signal`: shutdown on SIGTERM and SIGINT, and the token reload on SIGHUP.
+# `signal`: stop on SIGTERM and SIGINT, and the token reload on SIGHUP.
 tokio = { workspace = true, features = ["signal"] }
 serde.workspace = true
 serde_json.workspace = true

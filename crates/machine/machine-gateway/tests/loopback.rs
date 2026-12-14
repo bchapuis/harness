@@ -77,7 +77,7 @@ impl MachineAuthority for Authority {
         let line = key(AUTHORIZED_KEY).public_key().to_openssh();
         Ok(GatewayKeys {
             host_key_seed: HOST_KEY_SEED.to_vec(),
-            authorized: vec![line.expect("a public key line")],
+            authorized_keys: vec![line.expect("a public key line")],
         })
     }
 

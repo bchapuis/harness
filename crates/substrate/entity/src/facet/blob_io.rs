@@ -1,4 +1,4 @@
-//! Blob helpers shared by the checkpointing facets: the F3 root set and bounded,
+//! Blob helpers shared by the snapshotting facets: the F3 root set and bounded,
 //! ordered chunk transfers.
 
 use std::collections::BTreeSet;

@@ -23,11 +23,11 @@ use entity::Entities;
 use entity::EntityError;
 use entity::EntityExt;
 use entity::EntityId;
+use entity::EntityNode;
 use entity::EntityRef;
 use entity::EntitySystem;
 use entity::EventHistory;
 use entity::Seq;
-use entity::cluster::EntityNode;
 use futures::channel::oneshot;
 use futures::future::Either;
 use futures::future::select;
@@ -36,17 +36,21 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::agent::Agent;
+use crate::agent::Archive;
+use crate::agent::ArchiveError;
 use crate::agent::Cancel;
+use crate::agent::Delete;
 use crate::agent::ReadRunOutcome;
 use crate::agent::RunEnded;
 use crate::agent::Submit;
 use crate::agent::SubmitError;
+use crate::agent::Unarchive;
 use crate::kind::Kind;
 use crate::kind::Kinds;
 use crate::model::Model;
 use crate::model::ModelConfig;
 use crate::record::AgentId;
-use crate::record::ChildRef;
+use crate::record::DelegationTarget;
 use crate::record::KindId;
 use crate::record::Lineage;
 use crate::record::Record;
@@ -61,7 +65,7 @@ use crate::sandbox::ToolError;
 #[derive(Clone, Debug)]
 pub struct AgentSystemConfig {
     /// Bounds a caller's wait in `prompt`, never the run (§4.3).
-    pub submit_deadline: Duration,
+    pub prompt_timeout: Duration,
     /// A tool call's bound when its declaration states none (§5.2).
     pub tool_timeout: Duration,
     /// No model call is issued with this many tokens or fewer left (§8.1
@@ -78,7 +82,7 @@ pub struct AgentSystemConfig {
 impl Default for AgentSystemConfig {
     fn default() -> Self {
         AgentSystemConfig {
-            submit_deadline: Duration::from_secs(30),
+            prompt_timeout: Duration::from_secs(30),
             tool_timeout: Duration::from_secs(300),
             budget_floor: ModelConfig::default().max_tokens,
             child_wait_floor: Duration::from_secs(600),
@@ -93,21 +97,21 @@ pub(crate) struct Shared<S: EntitySystem> {
     pub(crate) config: AgentSystemConfig,
     /// The directory (§6.2): how to address each kind's agents. Set once,
     /// after the entity types whose factories capture this are hosted.
-    hosts: OnceLock<BTreeMap<KindId, Entities<Agent<S>>>>,
+    directory: OnceLock<BTreeMap<KindId, Entities<Agent<S>>>>,
 }
 
 impl<S: EntitySystem> Shared<S> {
     fn entity(&self, kind: &KindId, agent: &AgentId) -> Option<EntityRef<Agent<S>>> {
-        let hosts = self.hosts.get().expect("the directory is set at build");
-        Some(hosts.get(kind)?.entity(agent.as_str()))
+        let directory = self.directory.get().expect("the directory is set at build");
+        Some(directory.get(kind)?.entity(agent.as_str()))
     }
 
     /// A delegation's child agent. The build checks that the directory
     /// covers every delegate, so a miss is a defect, reported and not thrown:
     /// this runs in a launched task.
-    pub(crate) fn child(&self, child: &ChildRef) -> Result<EntityRef<Agent<S>>, String> {
-        self.entity(&child.kind, &child.agent)
-            .ok_or_else(|| format!("child kind '{}' is not hosted on this node", child.kind))
+    pub(crate) fn child(&self, kind: &KindId, agent: &AgentId) -> Result<EntityRef<Agent<S>>, String> {
+        self.entity(kind, agent)
+            .ok_or_else(|| format!("child kind '{kind}' is not hosted on this node"))
     }
 }
 
@@ -149,10 +153,10 @@ impl<S: EntitySystem> AgentSystem<S> {
         system: S,
         kinds: &Kinds,
         model: Arc<dyn Model>,
-        sandbox: Arc<dyn SandboxProvider>,
+        sandboxes: Arc<dyn SandboxProvider>,
     ) -> AgentSystem<S> {
         AgentSystem::builder(system, kinds)
-            .host_all(model, sandbox)
+            .host_all(model, sandboxes)
             .build()
     }
 
@@ -174,7 +178,7 @@ impl<S: EntitySystem> AgentSystem<S> {
                 entity,
                 kind,
                 system: self.system.clone(),
-                submit_deadline: self.shared.config.submit_deadline,
+                prompt_timeout: self.shared.config.prompt_timeout,
             }),
         }
     }
@@ -220,7 +224,7 @@ struct Hosted {
     id: KindId,
     kind: Arc<Kind>,
     model: Arc<dyn Model>,
-    sandbox: Arc<dyn SandboxProvider>,
+    sandboxes: Arc<dyn SandboxProvider>,
 }
 
 impl<S: EntitySystem> AgentSystemBuilder<S> {
@@ -236,13 +240,13 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
         self
     }
 
-    /// Host `kind`, running its agents on `model` and `sandbox`. Panics if
+    /// Host `kind`, running its agents on `model` and `sandboxes`. Panics if
     /// the kind is not registered.
     pub fn host(
         mut self,
         id: KindId,
         model: Arc<dyn Model>,
-        sandbox: Arc<dyn SandboxProvider>,
+        sandboxes: Arc<dyn SandboxProvider>,
     ) -> Self {
         let Some(kind) = self.kinds.get(&id) else {
             panic!("kind '{id}' is not registered");
@@ -251,19 +255,19 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
             id,
             kind,
             model,
-            sandbox,
+            sandboxes,
         });
         self
     }
 
     /// Host every registered kind on the same seams.
-    pub fn host_all(mut self, model: Arc<dyn Model>, sandbox: Arc<dyn SandboxProvider>) -> Self {
+    pub fn host_all(mut self, model: Arc<dyn Model>, sandboxes: Arc<dyn SandboxProvider>) -> Self {
         for (id, kind) in self.kinds.iter() {
             self.hosted.push(Hosted {
                 id: id.clone(),
                 kind: Arc::clone(kind),
                 model: Arc::clone(&model),
-                sandbox: Arc::clone(&sandbox),
+                sandboxes: Arc::clone(&sandboxes),
             });
         }
         self
@@ -290,30 +294,30 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
         }
         // Routes first: an undiscovered one returns before anything is
         // hosted, so a caller that polls hosts nothing twice.
-        let mut hosts = BTreeMap::new();
+        let mut directory = BTreeMap::new();
         for id in &self.routed {
             let entities = self.system.entities_client::<Agent<S>>(entity_type(id))?;
-            hosts.insert(id.clone(), entities);
+            directory.insert(id.clone(), entities);
         }
         let shared = Arc::new(Shared {
             kinds: self.kinds,
             config: self.config,
-            hosts: OnceLock::new(),
+            directory: OnceLock::new(),
         });
         for hosted in self.hosted {
             let (id, config) = (hosted.id, hosted.kind.entity.clone());
             let shared = Arc::clone(&shared);
             let factory = move || {
                 let (shared, kind) = (Arc::clone(&shared), Arc::clone(&hosted.kind));
-                let (model, sandbox) = (Arc::clone(&hosted.model), Arc::clone(&hosted.sandbox));
-                Agent::new(shared, kind, model, sandbox)
+                let (model, sandboxes) = (Arc::clone(&hosted.model), Arc::clone(&hosted.sandboxes));
+                Agent::new(shared, kind, model, sandboxes)
             };
             let entities =
                 self.node
                     .entities_named::<Agent<S>>(entity_type(&id), config, Arc::new(factory));
-            hosts.insert(id, entities);
+            directory.insert(id, entities);
         }
-        let _ = shared.hosts.set(hosts);
+        let _ = shared.directory.set(directory);
         Some(AgentSystem {
             shared,
             system: self.system,
@@ -327,7 +331,7 @@ pub struct AgentRef<S: EntitySystem> {
     entity: EntityRef<Agent<S>>,
     kind: KindId,
     system: S,
-    submit_deadline: Duration,
+    prompt_timeout: Duration,
 }
 
 impl<S: EntitySystem> AgentRef<S> {
@@ -336,24 +340,24 @@ impl<S: EntitySystem> AgentRef<S> {
         self.entity.id()
     }
 
-    /// [`prompt_timeout`](Self::prompt_timeout) the configured
-    /// `submit_deadline`.
+    /// [`prompt_timeout`](Self::prompt_timeout) with the node's
+    /// [`AgentSystemConfig::prompt_timeout`].
     pub async fn prompt(&self, turn: Turn) -> Result<RunOutcome, PromptError> {
-        self.prompt_timeout(turn, self.submit_deadline).await
+        self.prompt_timeout(turn, self.prompt_timeout).await
     }
 
-    /// Submit a turn and await its run's outcome (§4.3). `within` bounds the
+    /// Submit a turn and await its run's outcome (§4.3). `timeout` bounds the
     /// wait, never the run: when it lapses the call returns
     /// `Entity(Call(Timeout))` and the run continues. A failed submit is not
     /// retried here.
     pub async fn prompt_timeout(
         &self,
         turn: Turn,
-        within: Duration,
+        timeout: Duration,
     ) -> Result<RunOutcome, PromptError> {
         let started = self.system.now();
         loop {
-            let Some(left) = left(&self.system, started, within) else {
+            let Some(left) = left(&self.system, started, timeout) else {
                 return Err(PromptError::Entity(EntityError::Call(CallError::Timeout)));
             };
             let attempt = attach(&self.system, &self.entity, &self.kind, &turn, None, left);
@@ -368,6 +372,25 @@ impl<S: EntitySystem> AgentRef<S> {
         self.entity.ask(Cancel { turn: turn.clone() }).await
     }
 
+    /// Archive the agent (§4.5): every turn that has not ended ends
+    /// `Canceled`, and no new turn is accepted until
+    /// [`unarchive`](Self::unarchive). Its records stay readable. Idempotent.
+    pub async fn archive(&self) -> Result<Result<(), ArchiveError>, EntityError> {
+        self.entity.ask(Archive).await
+    }
+
+    /// Accept turns again (§4.5). Idempotent.
+    pub async fn unarchive(&self) -> Result<Result<(), ArchiveError>, EntityError> {
+        self.entity.ask(Unarchive).await
+    }
+
+    /// Delete the agent for good (§4.5): its records, its workspace, and
+    /// every child it delegated to. Its id accepts no turn again. Idempotent,
+    /// and safe to repeat after an error.
+    pub async fn delete(&self) -> Result<(), EntityError> {
+        self.entity.ask(Delete).await
+    }
+
     /// A turn's recorded outcome: `None` while it is queued or running, or
     /// was never accepted. Activates the agent, which
     /// [`records`](Self::records) does not.
@@ -376,7 +399,7 @@ impl<S: EntitySystem> AgentRef<S> {
     }
 
     /// At most `limit` records after `from`, `limit` clamped to
-    /// [`RECORDS_PAGE`] (§3.4). It reads the leader's journal and never
+    /// [`MAX_RECORDS_PAGE`] (§3.4). It reads the leader's journal and never
     /// activates the agent, so polling a hibernated one leaves it asleep.
     /// A short page means the head was reached.
     ///
@@ -389,7 +412,7 @@ impl<S: EntitySystem> AgentRef<S> {
         limit: u32,
     ) -> Result<EventHistory<Record>, EntityError> {
         self.entity
-            .events(from, limit.min(RECORDS_PAGE) as usize)
+            .events(from, limit.min(MAX_RECORDS_PAGE) as usize)
             .await
     }
 
@@ -405,7 +428,7 @@ impl<S: EntitySystem> AgentRef<S> {
 }
 
 /// The largest page [`AgentRef::records`] asks for.
-pub const RECORDS_PAGE: u32 = 1024;
+pub const MAX_RECORDS_PAGE: u32 = 1024;
 
 /// What a [`TurnFollower`] yields: the next records, or the compaction base
 /// its cursor jumped to (entity §7.2).
@@ -466,7 +489,10 @@ impl<S: EntitySystem> TurnFollower<S> {
             return Ok(false);
         }
         loop {
-            let page = self.entity.events(cursor, RECORDS_PAGE as usize).await?;
+            let page = self
+                .entity
+                .events(cursor, MAX_RECORDS_PAGE as usize)
+                .await?;
             if ends_turn(&page.events, &self.turn) {
                 return Ok(false);
             }
@@ -542,14 +568,14 @@ impl<S: EntitySystem> Drop for MailboxGuard<S> {
     }
 }
 
-/// What is left of a wait of `within` that began at `started`.
-fn left<S: EntitySystem>(system: &S, started: Instant, within: Duration) -> Option<Duration> {
+/// What is left of a wait of `timeout` that began at `started`.
+fn left<S: EntitySystem>(system: &S, started: Instant, timeout: Duration) -> Option<Duration> {
     let elapsed = system.now().duration_since(started);
-    within.checked_sub(elapsed).filter(|d| !d.is_zero())
+    timeout.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
 /// One submit carrying a new reply mailbox, and the wait for the run's
-/// outcome, each bounded by `within` (§4.3). `None` when the wait lapsed or
+/// outcome, each bounded by `timeout` (§4.3). `None` when the wait lapsed or
 /// the mailbox dropped: submitting the same turn again attaches again (A6).
 async fn attach<S: EntitySystem>(
     system: &S,
@@ -557,7 +583,7 @@ async fn attach<S: EntitySystem>(
     kind: &KindId,
     turn: &Turn,
     parent: Option<&Lineage>,
-    within: Duration,
+    timeout: Duration,
 ) -> Result<Option<RunOutcome>, PromptError> {
     let (tx, rx) = oneshot::channel();
     let mailbox = system.spawn(ReplyMailbox {
@@ -574,11 +600,11 @@ async fn attach<S: EntitySystem>(
         parent: parent.cloned(),
         reply_to: Some(mailbox),
     };
-    let accepted = entity.ask_timeout(submit, within).await;
+    let accepted = entity.ask_timeout(submit, timeout).await;
     accepted
         .map_err(PromptError::Entity)?
         .map_err(PromptError::Rejected)?;
-    match select(rx, system.sleep(within)).await {
+    match select(rx, system.sleep(timeout)).await {
         Either::Left((Ok(outcome), _)) => {
             // Delivered, so the mailbox has stopped itself.
             guard.mailbox = None;
@@ -593,19 +619,19 @@ async fn attach<S: EntitySystem>(
 const TRANSPORT_RETRIES: u32 = 32;
 
 /// Submit a delegation to its child and await the outcome (§7 step 2),
-/// which becomes the call's. Each lapse of the submit deadline attaches
+/// which becomes the call's. Each lapse of the prompt timeout attaches
 /// again, on whatever activation now hosts the child (§4.4), until a wait
 /// scaled to the child's carved steps runs out. Giving up resolves the call
 /// for the parent only: the child runs on, bounded by its budget (§8.2 item 3).
 pub(crate) async fn run_child<S: EntitySystem>(
     system: &S,
     entity: EntityRef<Agent<S>>,
-    child: ChildRef,
-    prompt: String,
+    child: DelegationTarget,
+    content: String,
     parent: Lineage,
     config: &AgentSystemConfig,
 ) -> Result<Value, ToolError> {
-    let turn = Turn::new(child.turn, prompt).budget(child.budget);
+    let turn = Turn::new(child.turn, content).budget(child.budget);
     let per_step = config.child_wait_per_step;
     let wait = config
         .child_wait_floor
@@ -619,9 +645,9 @@ pub(crate) async fn run_child<S: EntitySystem>(
                 wait.as_secs()
             )));
         };
-        let within = config.submit_deadline.min(left);
-        match attach(system, &entity, &child.kind, &turn, Some(&parent), within).await {
-            Ok(Some(Ok(completion))) => return Ok(Value::String(completion.text().to_string())),
+        let timeout = config.prompt_timeout.min(left);
+        match attach(system, &entity, &child.kind, &turn, Some(&parent), timeout).await {
+            Ok(Some(Ok(completion))) => return Ok(Value::String(completion.content().to_string())),
             Ok(Some(Err(error))) => return Err(ToolError::Delegation(error.to_string())),
             // The child accepted, so it is reachable.
             Ok(None) => unreachable = 0,

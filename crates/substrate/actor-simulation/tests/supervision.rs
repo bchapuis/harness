@@ -459,6 +459,7 @@ mod restart_and_resume {
     use actor::Ctx;
     use actor::Fault;
     use actor::Handler;
+    use actor::LocalConfig;
     use actor::LocalSystem;
     use actor::Manifest;
     use actor::Message;
@@ -474,7 +475,12 @@ mod restart_and_resume {
 
     fn system(seed: u64) -> (Simulation, Sys) {
         let sim = Simulation::new(seed);
-        let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig::default(),
+        );
         (sim, system)
     }
 
@@ -803,6 +809,7 @@ mod escalation {
     use actor::Ctx;
     use actor::Fault;
     use actor::Handler;
+    use actor::LocalConfig;
     use actor::LocalSystem;
     use actor::Manifest;
     use actor::Message;
@@ -818,7 +825,12 @@ mod escalation {
 
     fn sys(seed: u64) -> (Simulation, Sys) {
         let sim = Simulation::new(seed);
-        let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig::default(),
+        );
         (sim, system)
     }
 
@@ -1019,8 +1031,8 @@ mod local_containment {
     use actor::Event;
     use actor::Handler;
     use actor::HandlerRegistry;
+    use actor::LocalConfig;
     use actor::LocalSystem;
-    use actor::LocalSystemBuilder;
     use actor::Manifest;
     use actor::Message;
     use actor_simulation::Recorder;
@@ -1093,9 +1105,15 @@ mod local_containment {
     fn handler_panic_is_contained_node_survives() {
         let recorder = Recorder::new();
         let sim = Simulation::new(0);
-        let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-            .events(Arc::new(recorder.clone()))
-            .build();
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig {
+                events: Arc::new(recorder.clone()),
+                ..LocalConfig::default()
+            },
+        );
 
         let (boom, hello) = sim.block_on(async move {
             let bomb = system.spawn(Panicky);

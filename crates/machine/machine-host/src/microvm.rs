@@ -22,7 +22,7 @@ use crate::Grade;
 use crate::HostError;
 use crate::LiveMachine;
 use crate::MachineHost;
-use crate::MachineKey;
+use crate::MachineName;
 use crate::MachineSpec;
 use crate::Mount;
 use crate::Tap;
@@ -36,7 +36,8 @@ pub struct BootConfig {
     /// An uncompressed kernel image.
     pub kernel: PathBuf,
     pub boot_args: String,
-    pub rootfs: PathBuf,
+    /// The image the VM runs on in place, its first drive.
+    pub image: PathBuf,
     pub vcpus: u32,
     pub memory_mib: u32,
     pub tap: Option<Tap>,
@@ -44,17 +45,17 @@ pub struct BootConfig {
 
 impl BootConfig {
     /// One vCPU, 128 MiB, no network device.
-    pub fn rooted(
+    pub fn new(
         binary: impl Into<PathBuf>,
         kernel: impl Into<PathBuf>,
         boot_args: impl Into<String>,
-        rootfs: impl Into<PathBuf>,
+        image: impl Into<PathBuf>,
     ) -> BootConfig {
         BootConfig {
             binary: binary.into(),
             kernel: kernel.into(),
             boot_args: boot_args.into(),
-            rootfs: rootfs.into(),
+            image: image.into(),
             vcpus: 1,
             memory_mib: 128,
             tap: None,
@@ -90,8 +91,8 @@ pub fn config_json(config: &BootConfig, control: &Path) -> Value {
     let mut boot_args = config.boot_args.clone();
     let mut document = json!({
         "drives": [{
-            "drive_id": "rootfs",
-            "path_on_host": config.rootfs.display().to_string(),
+            "drive_id": "root",
+            "path_on_host": config.image.display().to_string(),
             "is_root_device": true,
             "is_read_only": false,
         }],
@@ -158,7 +159,7 @@ impl MicroVm {
         })
     }
 
-    /// The host-side socket [`crate::vsock::connect`] dials.
+    /// The host-side socket [`connect`] dials.
     pub fn vsock_path(&self) -> PathBuf {
         self.control.join("v.sock")
     }
@@ -281,16 +282,15 @@ impl MachineHost for MicroVmHost {
         &self,
         spec: MachineSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
-        let mut config =
-            BootConfig::rooted(&self.binary, &self.kernel, &self.boot_args, &spec.disk);
+        let mut config = BootConfig::new(&self.binary, &self.kernel, &self.boot_args, &spec.image);
         config.vcpus = spec.vcpus.max(1) as u32;
         config.memory_mib = spec.memory_mib;
         config.tap = spec.tap;
         // `spec.workspace` reaches the guest as a copy ([`Mount::Copied`]),
         // which the caller moves once the guest serves.
-        let (prefix, key) = (self.prefix.clone(), spec.key);
+        let (prefix, key) = (self.prefix.clone(), spec.name);
         Box::pin(async move {
-            let control = control_dir(&prefix, key.slug()).await?;
+            let control = control_dir(&prefix, key.as_str()).await?;
             let vm = MicroVm::start(&config, &control).await?;
             Ok(Arc::new(LiveMicroVm {
                 vm: tokio::sync::Mutex::new(vm),
@@ -299,12 +299,15 @@ impl MachineHost for MicroVmHost {
         })
     }
 
-    fn connect_by_key<'a>(
+    fn connect_by_name<'a>(
         &'a self,
-        key: &'a MachineKey,
+        name: &'a MachineName,
         port: u32,
     ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
-        Box::pin(dial(control_path(&self.prefix, key.slug()), port))
+        Box::pin(connect_port(
+            control_path(&self.prefix, name.as_str()),
+            port,
+        ))
     }
 }
 
@@ -323,7 +326,7 @@ impl LiveMachine for LiveMicroVm {
     }
 
     fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, HostError>> {
-        Box::pin(dial(self.control.clone(), port))
+        Box::pin(connect_port(self.control.clone(), port))
     }
 
     /// Firecracker shares no filesystem with its host.
@@ -340,11 +343,21 @@ impl LiveMachine for LiveMicroVm {
     }
 }
 
+/// Connect to guest listener `port` through Firecracker's host-side Unix
+/// socket `uds`, with the handshake its muxer answers
+/// ([`machine_proto::aio::dial`]). What the stream then carries is the
+/// protocol of whichever guest listens (`machine_proto`).
+pub async fn connect(uds: &Path, port: u32) -> std::io::Result<tokio::net::UnixStream> {
+    let mut stream = tokio::net::UnixStream::connect(uds).await?;
+    machine_proto::aio::dial(&mut stream, port).await?;
+    Ok(stream)
+}
+
 /// Connect to listener `port` of the machine whose control directory is
 /// `control`. A socket that is missing or refuses is a machine that is gone.
-async fn dial(control: PathBuf, port: u32) -> Result<Box<dyn Duplex>, HostError> {
+async fn connect_port(control: PathBuf, port: u32) -> Result<Box<dyn Duplex>, HostError> {
     let socket = control.join("v.sock");
-    match crate::vsock::connect(&socket, port).await {
+    match connect(&socket, port).await {
         Ok(stream) => Ok(Box::new(stream)),
         Err(e) => {
             let message = format!("vsock {} port {port}: {e}", socket.display());
@@ -362,8 +375,7 @@ mod tests {
 
     #[test]
     fn the_config_document_is_the_shape_firecracker_boots_from() {
-        let mut config =
-            BootConfig::rooted("/bin/fc", "/k/vmlinux", "root=/dev/vda", "/ctl/r.ext4");
+        let mut config = BootConfig::new("/bin/fc", "/k/vmlinux", "root=/dev/vda", "/ctl/r.ext4");
         config.vcpus = 2;
         let document = config_json(&config, Path::new("/ctl"));
         assert_eq!(document["boot-source"]["kernel_image_path"], "/k/vmlinux");

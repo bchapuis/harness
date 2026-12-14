@@ -11,14 +11,14 @@
 const MIN_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Each chunk is a quorum put with its own round trip, which bounds this from below.
-const AVG_CHUNK: usize = 64 * 1024;
+const AVG_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Forces a cut when content starves the hash, such as a run of one byte.
 const MAX_CHUNK_BYTES: usize = 256 * 1024;
 
-/// The top `log2(AVG_CHUNK)` bits. Bit *j* of the hash has seen only the last *j*
+/// The top `log2(AVG_CHUNK_BYTES)` bits. Bit *j* of the hash has seen only the last *j*
 /// bytes, so the top bits are the ones that see a whole window.
-const MASK: u64 = !(u64::MAX >> AVG_CHUNK.trailing_zeros());
+const MASK: u64 = !(u64::MAX >> AVG_CHUNK_BYTES.trailing_zeros());
 
 /// One pseudo-random word per byte value, from a fixed SplitMix64 sequence.
 /// It must never change: a new table cuts new boundaries, and every chunk

@@ -129,6 +129,9 @@ pub(crate) struct Activation<G: Entity> {
     pub(crate) facets: Arc<FacetCell<G::Facets>>,
     /// Watches a decision requested, installed after it.
     pub(crate) watches: std::sync::Mutex<Vec<ActorId>>,
+    /// The compactions a decision requested (entity-storage §8), each answered
+    /// after it: dropping one answers that nothing was compacted.
+    pub(crate) compactions: std::sync::Mutex<Vec<futures::channel::oneshot::Sender<bool>>>,
 }
 
 /// An entity's live activation (entity §8): state folded from the journal and
@@ -164,7 +167,7 @@ impl<G: Entity> Host<G> {
         shard: u32,
         activation: Arc<Activation<G>>,
         config: EntityConfig,
-        capabilities: &crate::cluster::node::NodeCapabilities,
+        capabilities: &crate::node::NodeCapabilities,
         alarm_index: Option<AlarmWiring<G::System>>,
         committed: CommittedCell,
     ) -> Host<G> {
@@ -346,7 +349,17 @@ impl<G: Entity> Host<G> {
         }
         let ectx = self.entity_ctx(ctx);
         let (events, reply) = decide(&self.entity, &self.state, &ectx, &with).await;
+        // Taken before the commit: a decision that does not commit drops its
+        // requests, which answers each that nothing was compacted.
+        let compactions =
+            std::mem::take(&mut *self.activation.compactions.lock().expect("compaction lock"));
         self.commit(events, ctx).await?;
+        if !compactions.is_empty() {
+            let compacted = self.snapshot(ctx).await;
+            for waiter in compactions {
+                let _ = waiter.send(compacted);
+            }
+        }
         self.register_watches(ctx);
         Ok(reply)
     }
@@ -484,9 +497,6 @@ impl<G: Entity> Host<G> {
 
     /// Snapshot once `snapshot_every` records have passed the last one (storage
     /// §8). A snapshot is an optimization, so a failure is dropped.
-    ///
-    /// Facet 0's chunks are rooted before the snapshot naming them is written, so
-    /// no order leaves a live manifest over bytes a collection may take (**F3**).
     async fn maybe_snapshot(&mut self, ctx: &Ctx<Host<G>>) {
         if self.config.snapshot_every == 0
             || self.head.value().saturating_sub(self.last_snapshot.value())
@@ -494,21 +504,33 @@ impl<G: Entity> Host<G> {
         {
             return;
         }
+        self.snapshot(ctx).await;
+    }
+
+    /// Save a snapshot at the head, and say whether one at the head is durable
+    /// now: storage then holds no record of the entity (entity-storage §8).
+    ///
+    /// Facet 0's chunks are rooted before the snapshot naming them is written, so
+    /// no order leaves a live manifest over bytes a collection may take (**F3**).
+    async fn snapshot(&mut self, ctx: &Ctx<Host<G>>) -> bool {
+        if self.last_snapshot == self.head {
+            return true;
+        }
         let codec = ctx.system().codec();
         let Ok(state) = codec.encode(&self.state) else {
-            return;
+            return false;
         };
         let env = self.facet_env(ctx);
         let Ok(state) =
             StatePayload::store(state, env.blobs(), &self.activation.facets.state_roots()).await
         else {
-            return;
+            return false;
         };
         self.activation.facets.keep_state_chunks(state.chunks());
         // A clone of the forms, so no lock spans the await.
         let forms = self.activation.facets.forms();
         let Ok(facets) = G::Facets::snapshot(&forms, &env).await else {
-            return;
+            return false;
         };
         let snapshot = CompositeSnapshot {
             codec: codec.name().to_string(),
@@ -516,7 +538,7 @@ impl<G: Entity> Host<G> {
             facets,
         };
         let Ok(bytes) = snapshot.encode() else {
-            return;
+            return false;
         };
         if let AppendOutcome::Committed(at) = self
             .activation
@@ -531,6 +553,7 @@ impl<G: Entity> Host<G> {
                 at,
             });
         }
+        self.last_snapshot == self.head
     }
 
     /// Hibernate on idle (§8). The snapshot takes the write path's threshold:

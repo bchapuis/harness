@@ -223,7 +223,7 @@ mod tests {
     use crate::store::blocking::BlockingIo;
     use crate::store::blocking::DeferredIo;
     use crate::store::blocking::InlineIo;
-    use crate::store::blocking::NodeStore;
+    use crate::store::node::NodeStore;
 
     struct Activation {
         store: Arc<MemoryEntityStore>,
@@ -235,7 +235,7 @@ mod tests {
     impl Activation {
         fn over(io: Arc<dyn BlockingIo>) -> Activation {
             let store = Arc::new(MemoryEntityStore::new());
-            let journal = LocalEntityJournal::over(NodeStore::new("t", store.clone(), io), 0);
+            let journal = LocalEntityJournal::new(NodeStore::new("t", store.clone(), io), 0);
             let pending = Arc::new(PendingRoots::default());
             let facet_roots = Arc::new(Mutex::new(BTreeSet::new()));
             let roots = Arc::clone(&facet_roots);
@@ -254,7 +254,7 @@ mod tests {
         }
 
         fn holds(&self, id: BlobId) -> bool {
-            let shard = crate::system::ShardId {
+            let shard = crate::shard::ShardId {
                 entity_type: "t",
                 index: 0,
             };
@@ -266,7 +266,7 @@ mod tests {
         future.poll_unpin(&mut Context::from_waker(futures::task::noop_waker_ref()))
     }
 
-    /// A collection between a checkpoint's put and its root must keep the chunk.
+    /// A collection between a snapshot's put and its root must keep the chunk.
     #[test]
     fn a_collection_between_a_put_and_its_root_keeps_the_blob() {
         let act = Activation::over(Arc::new(InlineIo));

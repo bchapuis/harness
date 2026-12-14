@@ -14,10 +14,9 @@ use actor::EventSink;
 use actor::NodeId;
 use actor_cluster::MembershipMode;
 use actor_runtime::Encryption;
-use actor_runtime::JoinConfig;
 use actor_runtime::TcpCluster;
 use agent::KindId;
-use agent_gateway::Limits;
+use agent_gateway::GatewayConfig;
 use agent_gateway::auth::InsecureTokens;
 use agent_gateway::auth::StaticTokens;
 use agent_gateway::auth::TokenVerifier;
@@ -45,12 +44,13 @@ options (defaults in parentheses):
                         nodes' deployment: an unknown name fails discovery.
                         (assistant worker, the kinds agent-node hosts)
   --tokens <path>       token file (`<principal> <token>` per line). Without it
-                        the gateway runs INSECURE: the bearer token IS the tenant.
+                        the gateway runs INSECURE: the bearer token IS the principal.
                         Reloaded on SIGHUP (rotate tokens without a restart).
-  --max-within-secs <n> ceiling on a prompt's within_secs                 (3600)
+  --max-timeout-secs <n>
+                        ceiling on a prompt's timeout_secs          (3600)
   --max-body-bytes <n>  max request body size in bytes                 (1048576)
 
-Each request carries `Authorization: Bearer <tenant-token>`. The public side is
+Each request carries `Authorization: Bearer <token>`. The public side is
 plaintext; terminate TLS at an ingress/LB. SIGTERM/SIGINT drains gracefully.";
 
 #[tokio::main]
@@ -79,7 +79,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let mut port_base: u16 = 7401;
     let mut token_file: Option<PathBuf> = None;
     let mut kinds: Vec<KindId> = Vec::new();
-    let mut limits = Limits::default();
+    let mut config = GatewayConfig::default();
 
     for pair in args.chunks(2) {
         let flag = pair[0].as_str();
@@ -103,8 +103,8 @@ async fn run(args: &[String]) -> Result<(), String> {
             "--tokens" => token_file = Some(PathBuf::from(value)),
             "--kind" if value.is_empty() => return Err("--kind expects a kind name".to_string()),
             "--kind" => kinds.push(KindId::new(value.clone())),
-            "--max-within-secs" => limits.max_within_secs = parse(flag, value)?,
-            "--max-body-bytes" => limits.max_body_bytes = parse(flag, value)?,
+            "--max-timeout-secs" => config.max_timeout_secs = parse(flag, value)?,
+            "--max-body-bytes" => config.max_body_bytes = parse(flag, value)?,
             other => return Err(format!("unknown flag: {other}")),
         }
     }
@@ -121,7 +121,7 @@ async fn run(args: &[String]) -> Result<(), String> {
 
     let tokens: Arc<dyn TokenVerifier> = match &token_file {
         Some(path) => Arc::new(load_tokens(path)?),
-        // The token is taken as the tenant, unverified, so the bind must be
+        // The token is taken as the principal, unverified, so the bind must be
         // loopback: an unauthenticated gateway never faces the network (agent-gateway §8).
         None if !bind_is_loopback(&http) => {
             return Err(format!(
@@ -132,14 +132,14 @@ async fn run(args: &[String]) -> Result<(), String> {
         None => {
             eprintln!(
                 "WARNING: no --tokens: the gateway is INSECURE; the bearer token is taken \
-                 as the tenant, unverified. Loopback only; provide --tokens to authenticate."
+                 as the principal, unverified. Loopback only; provide --tokens to authenticate."
             );
             Arc::new(InsecureTokens)
         }
     };
 
     let node = NodeId::new(node_id);
-    let system: TcpCluster = actor_runtime::join(JoinConfig {
+    let system: TcpCluster = actor_runtime::start(actor_runtime::NodeConfig {
         node,
         voters: nodes,
         peer_hosts,
@@ -147,7 +147,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         bind_host,
         advertise_host,
         port_base,
-        secret,
+        cluster_secret: secret,
         codec: Codec::Json,
         events: Arc::new(MembershipLog(node)),
         // The gateway sits inside the cluster's trust boundary (agent-gateway §8).
@@ -159,7 +159,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     .await?;
     eprintln!("[gateway {node}] joined the cluster (client of nodes 1..={nodes})");
 
-    let gateway = agent_gateway::connect(system, &kinds, tokens, limits).await?;
+    let gateway = agent_gateway::connect(system, &kinds, tokens, config).await?;
     #[cfg(unix)]
     if let Some(path) = token_file {
         tokio::spawn(reload_on_sighup(node, gateway.clone(), path));
@@ -171,7 +171,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     eprintln!("[gateway {node}] listening on {http}");
     axum::serve(listener, agent_gateway::router(gateway.clone()))
         .with_graceful_shutdown(async move {
-            actor_runtime::shutdown_signal().await;
+            actor_runtime::stop_signal().await;
             eprintln!("[gateway {node}] stop signal received; draining");
             // Fail `/readyz` and give a load balancer time to notice before
             // the server stops accepting. A streamed prompt's submit dies with
@@ -198,7 +198,7 @@ fn load_tokens(path: &Path) -> Result<StaticTokens, String> {
 }
 
 /// Swap in the re-read tokens file on each SIGHUP. A file that fails to load
-/// keeps the current tokens, so a bad edit locks no tenant out.
+/// keeps the current tokens, so a bad edit locks no principal out.
 #[cfg(unix)]
 async fn reload_on_sighup(
     node: NodeId,

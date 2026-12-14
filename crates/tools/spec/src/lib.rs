@@ -11,8 +11,8 @@
 //!   names, and some range reaches each catalog's last invariant.
 //! - [`architecture`]: the architecture page's dependency table equals the
 //!   manifests, and every public trait cites its contract.
-//! - [`figures`]: the figures under `docs/` are what the architecture page's
-//!   tables draw.
+//! - [`figures`]: the figures under `docs/` are what the tables of the
+//!   architecture page and of the specs draw. Its submodules draw them.
 //! - [`index`]: each spec's layer, as the index gives it, the layer table
 //!   names it, and its Scope states it.
 //! - [`direction`]: a spec cites only its own layer or an earlier one, and the
@@ -28,24 +28,16 @@
 //! A file that cannot be read panics with its path: every caller is a test, and
 //! a missing document fails it.
 
-pub mod actor;
 pub mod architecture;
 pub mod catalog;
 pub mod citations;
-pub mod consensus;
 pub mod direction;
 pub mod figures;
-pub mod gateway;
 pub mod identifiers;
 pub mod index;
-pub mod ladder;
 mod markdown;
 pub mod ranges;
-pub mod replica_set;
-pub mod run_loop;
-pub mod steps;
 pub mod teaching;
-pub mod wal;
 
 use std::collections::BTreeMap;
 use std::path::Path;

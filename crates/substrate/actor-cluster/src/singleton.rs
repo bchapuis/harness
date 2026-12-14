@@ -81,7 +81,7 @@ async fn manager<C, E, S, T, A, M, F>(
     let factory = Arc::new(Mutex::new(factory));
     let mut state = State::Idle;
     loop {
-        if system.is_shutting_down() {
+        if system.is_stopped() {
             return;
         }
         let anchor = system.place(name.as_bytes()) == Some(system.node());

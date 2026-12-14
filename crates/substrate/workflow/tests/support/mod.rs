@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use actor::Event;
 use actor::EventSink;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
@@ -375,9 +376,15 @@ pub fn request(tasks: Vec<Task>) -> Request {
 
 pub fn sim_system(sim: &Simulation, recorder: &Recorder) -> SimSystem {
     let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(sink)
-        .build()
+    LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: sink,
+            ..LocalConfig::default()
+        },
+    )
 }
 
 /// `Fanout` on the single-node level, every activation sharing `seam`.

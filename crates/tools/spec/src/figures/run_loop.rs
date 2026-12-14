@@ -12,28 +12,28 @@
 //! the frame in one column, after the journal, and each reaches what the
 //! table says it reaches, which stands outside.
 
-use crate::figures::FOOT;
-use crate::figures::INK;
-use crate::figures::PAPER;
-use crate::figures::Svg;
-use crate::figures::TINT;
-use crate::figures::Tables;
-use crate::figures::num;
-use crate::ladder::BOX;
-use crate::ladder::EFFECT;
-use crate::ladder::INBOX;
-use crate::ladder::QUEUE;
-use crate::ladder::STRIP;
-use crate::ladder::TOP;
-use crate::ladder::arrow;
-use crate::ladder::boxed;
-use crate::ladder::code;
-use crate::ladder::key;
-use crate::ladder::label;
-use crate::ladder::legend;
-use crate::ladder::plain;
-use crate::ladder::round;
-use crate::ladder::stroke;
+use super::Tables;
+use super::draw::FOOT;
+use super::draw::INK;
+use super::draw::PAPER;
+use super::draw::Svg;
+use super::draw::TINT;
+use super::draw::TOP;
+use super::draw::arrow;
+use super::draw::boxed;
+use super::draw::code;
+use super::draw::key;
+use super::draw::label;
+use super::draw::legend;
+use super::draw::num;
+use super::draw::plain;
+use super::draw::round;
+use super::draw::stroke;
+use super::ladder::BOX;
+use super::ladder::EFFECT;
+use super::ladder::INBOX;
+use super::ladder::QUEUE;
+use super::ladder::STRIP;
 
 /// Who can send an agent a message, as the message table's second column
 /// writes it: each gives the way its message takes to the mailbox.

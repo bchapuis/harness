@@ -28,6 +28,8 @@ mod event;
 mod host;
 mod journal;
 mod metrics;
+mod node;
+mod shard;
 mod subscription;
 mod system;
 
@@ -47,6 +49,7 @@ pub use entity_ref::EntityRef;
 pub use error::EntityError;
 pub use event::EntityEvent;
 pub use journal::Seq;
+pub use node::EntityNode;
 pub use subscription::Followed;
 pub use subscription::Follower;
 pub use subscription::RecordStream;

@@ -17,7 +17,7 @@ use crate::ChannelRequest;
 use crate::Frame;
 use crate::MAX_FRAME_BYTES;
 use crate::MAX_TAR_BYTES;
-use crate::TAR_CHUNK;
+use crate::TAR_CHUNK_BYTES;
 use crate::frame;
 
 pub(crate) async fn write(stream: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> io::Result<()> {
@@ -47,7 +47,7 @@ pub async fn dial(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), port: u32)
             b'\n' => return frame::check_dial_answer(&line),
             byte => line.push(byte),
         }
-        if line.len() > frame::LINE_MAX {
+        if line.len() > frame::MAX_LINE_BYTES {
             return Err(frame::oversized_line());
         }
     }
@@ -76,10 +76,10 @@ pub async fn recv(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Frame> {
     }
 }
 
-/// Why a workspace exchange failed. Only a transport failure says the guest,
-/// or its guest, is lost.
+/// Why an exchange with a guest failed. Only a transport failure says the
+/// machine, or its guest, is lost.
 #[derive(Debug)]
-pub enum CallError {
+pub enum ExchangeError {
     /// The guest answered that it could not do it, with its reason. The guest
     /// is as it was.
     Refused(String),
@@ -88,18 +88,18 @@ pub enum CallError {
     Transport(io::Error),
 }
 
-impl std::fmt::Display for CallError {
+impl std::fmt::Display for ExchangeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CallError::Refused(e) => write!(f, "guest: {e}"),
-            CallError::Transport(e) => write!(f, "{e}"),
+            ExchangeError::Refused(e) => write!(f, "guest: {e}"),
+            ExchangeError::Transport(e) => write!(f, "{e}"),
         }
     }
 }
 
-impl From<io::Error> for CallError {
-    fn from(e: io::Error) -> CallError {
-        CallError::Transport(e)
+impl From<io::Error> for ExchangeError {
+    fn from(e: io::Error) -> ExchangeError {
+        ExchangeError::Transport(e)
     }
 }
 
@@ -108,9 +108,9 @@ impl From<io::Error> for CallError {
 pub async fn workspace_push(
     mut channel: impl AsyncRead + AsyncWrite + Unpin,
     tar: &[u8],
-) -> Result<(), CallError> {
+) -> Result<(), ExchangeError> {
     open(&mut channel, &ChannelRequest::WorkspacePush).await?;
-    for chunk in tar.chunks(TAR_CHUNK) {
+    for chunk in tar.chunks(TAR_CHUNK_BYTES) {
         send(&mut channel, &Frame::Data(chunk.to_vec())).await?;
     }
     send(&mut channel, &Frame::Eof).await?;
@@ -120,7 +120,7 @@ pub async fn workspace_push(
 /// The guest's `/workspace` as a tar of at most [`MAX_TAR_BYTES`] bytes.
 pub async fn workspace_pull(
     mut channel: impl AsyncRead + AsyncWrite + Unpin,
-) -> Result<Vec<u8>, CallError> {
+) -> Result<Vec<u8>, ExchangeError> {
     open(&mut channel, &ChannelRequest::WorkspacePull).await?;
     finish(&mut channel).await
 }
@@ -128,7 +128,7 @@ pub async fn workspace_pull(
 /// Read a workspace exchange to its exit status. Status 0 yields the data the
 /// guest sent; any other is a refusal carrying its stderr. Data and stderr
 /// together may not pass [`MAX_TAR_BYTES`].
-async fn finish(channel: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, CallError> {
+async fn finish(channel: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, ExchangeError> {
     let (mut data, mut stderr) = (Vec::new(), Vec::new());
     loop {
         match recv(channel).await? {
@@ -138,7 +138,7 @@ async fn finish(channel: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, CallE
             Frame::ExitStatus(0) => return Ok(data),
             Frame::ExitStatus(_) => {
                 let stderr = String::from_utf8_lossy(&stderr);
-                return Err(CallError::Refused(stderr.into_owned()));
+                return Err(ExchangeError::Refused(stderr.into_owned()));
             }
             _ => return Err(io::Error::other("unexpected frame").into()),
         }
@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pull_returns_the_agents_data() {
+    async fn a_pull_returns_the_guests_data() {
         let frames = [
             Frame::Data(b"ta".to_vec()),
             Frame::Data(b"r".to_vec()),
@@ -240,23 +240,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_status_from_the_agent_is_a_refusal() {
+    async fn only_a_status_from_the_guest_is_a_refusal() {
         let refusal = [Frame::Stderr(b"too large".to_vec()), Frame::ExitStatus(1)];
         let (host, _guest) = answered(&refusal).await;
         let refused = workspace_pull(host).await;
         assert!(
-            matches!(&refused, Err(CallError::Refused(e)) if e == "too large"),
+            matches!(&refused, Err(ExchangeError::Refused(e)) if e == "too large"),
             "{refused:?}"
         );
         let (host, _guest) = answered(&refusal).await;
         let refused = workspace_push(host, b"tar").await;
-        assert!(matches!(refused, Err(CallError::Refused(_))), "{refused:?}");
+        assert!(
+            matches!(refused, Err(ExchangeError::Refused(_))),
+            "{refused:?}"
+        );
 
         // A guest that went away before it reported.
         let (host, guest) = answered(&[Frame::Data(b"half".to_vec())]).await;
         drop(guest);
         let cut = workspace_pull(host).await;
-        assert!(matches!(cut, Err(CallError::Transport(_))), "{cut:?}");
+        assert!(matches!(cut, Err(ExchangeError::Transport(_))), "{cut:?}");
         let (host, guest) = answered(&[]).await;
         drop(guest);
         let cut = exec(host, Vec::new(), 16).await;

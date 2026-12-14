@@ -1,6 +1,6 @@
 # agent-tui
 
-A terminal client of an `agent-gateway`. It opens one agent, the one its argument names or a new one, sends it a turn, shows the records the run commits as they stream in, and cancels the run.
+A terminal client of an `agent-gateway`. It opens one agent, the one its argument names or a new one, sends it a turn, shows the records the run commits as they stream in, cancels the run, and archives or deletes the agent.
 
 It speaks the gateway's HTTP and Server-Sent Events surface ([agent gateway spec](../../../docs/agent-gateway-spec.md)) and nothing else: it joins no cluster and keeps no state on disk. It depends on `agent-gateway` for its `wire` module alone: the routes, bodies, and stream events the gateway serves, so the client cannot drift from the server.
 
@@ -33,13 +33,23 @@ The defaults match the demo, whose gateway takes the bearer token as the tenant 
 
 Opening the agent reads its records with `GET /v1/{kind}/{agent}/records`.
 
+## Commands
+
+A prompt that is one of these words alone is a command on the open agent, not a turn. A command is taken during a run too.
+
+| Command | Effect | Request |
+| --- | --- | --- |
+| `/archive` | End the agent's runs as canceled and close it to new turns. Its records stay readable. | `POST /v1/{kind}/{agent}/archive` |
+| `/unarchive` | Open an archived agent to new turns again | `POST /v1/{kind}/{agent}/unarchive` |
+| `/delete` | Delete the agent for good: its records, workspace, and stored files go, and its id is never usable again. The client asks first: `Enter` deletes, any other key keeps the agent. | `DELETE /v1/{kind}/{agent}` |
+
 ## Layout
 
 | File | Role |
 | --- | --- |
 | `src/main.rs` | The flags, and the loop that draws and reads keys |
 | `src/app.rs` | The state, and how a key or a gateway reply changes it |
-| `src/client.rs` | The three gateway calls, over `agent-http` |
+| `src/client.rs` | The gateway calls, over `agent-http` |
 | `src/ui.rs` | The screen |
 
 ## Limits

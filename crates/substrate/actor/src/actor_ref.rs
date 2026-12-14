@@ -119,11 +119,11 @@ impl<A: Actor> ActorRef<A> {
         self.ask_timeout(msg, DEFAULT_ASK_TIMEOUT).await
     }
 
-    /// Sends `msg` and awaits its reply, for at most `within`.
+    /// Sends `msg` and awaits its reply, for at most `timeout`.
     pub async fn ask_timeout<M: Message>(
         &self,
         msg: M,
-        within: Duration,
+        timeout: Duration,
     ) -> Result<M::Reply, CallError>
     where
         A: Handler<M>,
@@ -137,9 +137,9 @@ impl<A: Actor> ActorRef<A> {
             manifest: M::MANIFEST,
         });
         let result = match self.target() {
-            Target::Local(mailbox) => mailbox.ask(msg, self.system.clock(), within).await,
+            Target::Local(mailbox) => mailbox.ask(msg, self.system.clock(), timeout).await,
             Target::DeadLetter => Err(CallError::DeadLetter),
-            Target::Remote => self.remote_ask(msg, within).await,
+            Target::Remote => self.remote_ask(msg, timeout).await,
         };
         self.system.emit(Event::AskOutcome {
             actor: self.id.clone(),
@@ -150,7 +150,7 @@ impl<A: Actor> ActorRef<A> {
         result
     }
 
-    async fn remote_ask<M: Message>(&self, msg: M, within: Duration) -> Result<M::Reply, CallError>
+    async fn remote_ask<M: Message>(&self, msg: M, timeout: Duration) -> Result<M::Reply, CallError>
     where
         A: Handler<M>,
     {
@@ -158,7 +158,7 @@ impl<A: Actor> ActorRef<A> {
         let payload = codec.encode(&msg)?;
         let reply = self
             .system
-            .remote_ask(&self.id, M::MANIFEST, payload, within)
+            .remote_ask(&self.id, M::MANIFEST, payload, timeout)
             .await?;
         // A reference inside the reply binds to this system.
         with_decoding_system(&self.system, || Ok(codec.decode(&reply)?))

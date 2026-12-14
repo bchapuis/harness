@@ -7,7 +7,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor_simulation::SimSystem;
@@ -112,7 +113,12 @@ struct Fixture {
 impl Fixture {
     fn new(snapshot_every: u64) -> Fixture {
         let sim = Simulation::new(7);
-        let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig::default(),
+        );
         let store = Arc::new(MemoryEntityStore::new());
         let shared = Arc::clone(&store);
         let entities = system

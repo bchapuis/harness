@@ -8,13 +8,14 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::record::CallId;
-use crate::record::Entry;
+use crate::record::TranscriptEntry;
 use crate::record::Usage;
 
 /// A kind's model identifier and per-call output ceiling (§2).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelConfig {
-    pub model: String,
+    /// The model identifier, as the vendor names it.
+    pub id: String,
     /// In a [`ModelRequest`], already clamped to the run's remaining tokens
     /// (§8.1 item 2).
     pub max_tokens: u64,
@@ -25,7 +26,7 @@ impl Default for ModelConfig {
     /// never calls whichever vendor a default here would name.
     fn default() -> Self {
         ModelConfig {
-            model: "unconfigured".to_string(),
+            id: "unconfigured".to_string(),
             max_tokens: 4_096,
         }
     }
@@ -43,9 +44,9 @@ pub struct ToolSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelRequest {
     pub system_prompt: String,
-    pub params: ModelConfig,
+    pub config: ModelConfig,
     pub tools: Vec<ToolSpec>,
-    pub transcript: Arc<Vec<Entry>>,
+    pub transcript: Arc<Vec<TranscriptEntry>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,7 +72,8 @@ pub enum ModelError {
     /// The transcript exceeds the context window, which fails the run (§1.1).
     ContextOverflow,
     InvalidRequest(String),
-    Api(String),
+    /// Any other failure: the vendor's, the transport's, or the runtime's own.
+    Other(String),
 }
 
 impl std::fmt::Display for ModelError {
@@ -81,7 +83,7 @@ impl std::fmt::Display for ModelError {
             ModelError::Overloaded => f.write_str("overloaded"),
             ModelError::ContextOverflow => f.write_str("context window exceeded"),
             ModelError::InvalidRequest(e) => write!(f, "invalid request: {e}"),
-            ModelError::Api(e) => write!(f, "api failure: {e}"),
+            ModelError::Other(e) => write!(f, "model failure: {e}"),
         }
     }
 }

@@ -11,7 +11,8 @@ use actor::BoxFuture;
 use actor::Ctx;
 use actor::EventSink;
 use actor::Handler;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor_simulation::Recorder;
@@ -146,9 +147,15 @@ impl Rig {
         let sim = Simulation::new(seed);
         let recorder = Recorder::new();
         let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-        let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-            .events(sink)
-            .build();
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig {
+                events: sink,
+                ..LocalConfig::default()
+            },
+        );
         let provider = provider(system.clone());
         let config = EntityConfig {
             idle_after: Duration::from_millis(200),
@@ -449,8 +456,8 @@ fn each_machine_draws_its_own_host_key_and_keeps_it_across_hibernation() {
                 .await
                 .expect("ask")
                 .expect("policy");
-            assert_eq!(policy.host_key.len(), 32);
-            keys.push(policy.host_key);
+            assert_eq!(policy.host_key_seed.len(), 32);
+            keys.push(policy.host_key_seed);
         }
         assert_ne!(keys[0], keys[1], "two machines never share a host key");
         keys.swap_remove(0)
@@ -465,7 +472,10 @@ fn each_machine_draws_its_own_host_key_and_keeps_it_across_hibernation() {
             .await
             .expect("ask")
             .expect("policy");
-        assert_eq!(policy.host_key, key_a, "the host key survives hibernation");
+        assert_eq!(
+            policy.host_key_seed, key_a,
+            "the host key survives hibernation"
+        );
     });
 }
 

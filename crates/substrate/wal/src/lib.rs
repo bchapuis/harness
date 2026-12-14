@@ -202,7 +202,7 @@ const MAGIC: &[u8; 8] = b"\x89WAL\r\n\x1a\n";
 
 /// The magic's first four bytes read as a frame length: `0x4C41_5789`.
 ///
-/// [`Wal::open`] requires `max_record` below it. A file with no header begins with
+/// [`Wal::open`] requires `max_record_bytes` below it. A file with no header begins with
 /// a frame length, so it can never begin with the magic.
 const MAGIC_AS_LENGTH: u32 = u32::from_le_bytes([MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3]]);
 
@@ -211,7 +211,7 @@ const FRAME: compatibility::Stamp =
     compatibility::Stamp::new(MAGIC, compatibility::Format::new("wal.frame", 1));
 
 /// The header's width: `[magic 8][frame version u16][record schema u16]`.
-const HEADER_LEN: usize = MAGIC.len() + 2 * size_of::<u16>();
+const HEADER_BYTES: usize = MAGIC.len() + 2 * size_of::<u16>();
 
 /// The header of a log whose records are at version `schema`.
 fn header(schema: u16) -> Vec<u8> {
@@ -240,15 +240,15 @@ fn admit_header(
 ///
 /// # Panics
 ///
-/// If the payload exceeds `max_record` (L4).
-fn frame_onto<T: Serialize>(mut buf: Vec<u8>, record: &T, max_record: u32) -> Vec<u8> {
+/// If the payload exceeds `max_record_bytes` (L4).
+fn frame_onto<T: Serialize>(mut buf: Vec<u8>, record: &T, max_record_bytes: u32) -> Vec<u8> {
     let frame = buf.len();
     buf.extend_from_slice(&[0; LEN_BYTES]);
     let mut buf = postcard::to_extend(record, buf).expect("a WAL record always serializes");
     let payload = buf.len() - frame - LEN_BYTES;
     assert!(
-        payload as u64 <= u64::from(max_record),
-        "WAL record of {payload} bytes exceeds the {max_record}-byte limit; recovery \
+        payload as u64 <= u64::from(max_record_bytes),
+        "WAL record of {payload} bytes exceeds the {max_record_bytes}-byte limit; recovery \
          would discard it, so it must not be written",
     );
     buf[frame..frame + LEN_BYTES].copy_from_slice(&(payload as u32).to_le_bytes());
@@ -259,10 +259,10 @@ fn frame_onto<T: Serialize>(mut buf: Vec<u8>, record: &T, max_record: u32) -> Ve
 
 /// The record framed at the head of `bytes` and its frame's width, or `None` if
 /// the bytes are not one whole valid frame. The inverse of [`frame_onto`].
-fn unframe<T: DeserializeOwned>(bytes: &[u8], max_record: u32) -> Option<(T, usize)> {
+fn unframe<T: DeserializeOwned>(bytes: &[u8], max_record_bytes: u32) -> Option<(T, usize)> {
     let (len, rest) = bytes.split_first_chunk::<LEN_BYTES>()?;
     let len = u32::from_le_bytes(*len);
-    if len > max_record {
+    if len > max_record_bytes {
         return None;
     }
     let (payload, rest) = rest.split_at_checked(len as usize)?;
@@ -285,7 +285,7 @@ pub struct Wal<T> {
     /// The file's length, where the next frame lands.
     end: u64,
     /// The bound on one frame's payload.
-    max_record: u32,
+    max_record_bytes: u32,
     /// The caller's record-schema version, for the header `rewrite` writes.
     schema: u16,
     _records: PhantomData<fn() -> T>,
@@ -293,7 +293,7 @@ pub struct Wal<T> {
 
 impl<T: Serialize + DeserializeOwned> Wal<T> {
     /// Opens the log at `path`, creating it if absent, and returns the records it
-    /// holds. A torn tail is truncated away first. `max_record` bounds one frame's
+    /// holds. A torn tail is truncated away first. `max_record_bytes` bounds one frame's
     /// payload, and `records` is the format the header must carry.
     ///
     /// # Errors
@@ -304,15 +304,15 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// # Panics
     ///
-    /// If `max_record` is not below the magic's `u32` reading (wal §7).
+    /// If `max_record_bytes` is not below the magic's `u32` reading (wal §7).
     pub fn open(
         path: impl Into<PathBuf>,
-        max_record: u32,
+        max_record_bytes: u32,
         records: &compatibility::Format,
     ) -> io::Result<(Wal<T>, Vec<T>)> {
         assert!(
-            max_record < MAGIC_AS_LENGTH,
-            "max_record must stay below the magic's u32 reading so an unstamped file \
+            max_record_bytes < MAGIC_AS_LENGTH,
+            "max_record_bytes must stay below the magic's u32 reading so an unstamped file \
              is never mistaken for a stamped one"
         );
         let path = path.into();
@@ -322,8 +322,8 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
 
         let mut recovered = Vec::new();
         let mut offsets = Vec::new();
-        let mut end = HEADER_LEN;
-        if bytes.len() < HEADER_LEN && fresh.starts_with(&bytes) {
+        let mut end = HEADER_BYTES;
+        if bytes.len() < HEADER_BYTES && fresh.starts_with(&bytes) {
             // A missing file, an empty one, or a header cut short by a crash. No frame
             // can follow a header that was never fsynced, so writing it again loses
             // nothing.
@@ -337,7 +337,7 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
             // Any other short file is refused here, not overwritten.
             admit_header(&bytes, records)
                 .map_err(|refusal| io::Error::new(io::ErrorKind::InvalidData, refusal))?;
-            while let Some((record, width)) = unframe(&bytes[end..], max_record) {
+            while let Some((record, width)) = unframe(&bytes[end..], max_record_bytes) {
                 if recovered.is_empty() {
                     // The first frame's width estimates the record count. Capped: it is a guess.
                     let estimate = (bytes.len() / width).min(1 << 16);
@@ -359,7 +359,7 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
             file,
             offsets,
             end: end as u64,
-            max_record,
+            max_record_bytes,
             schema: records.version(),
             _records: PhantomData,
         };
@@ -378,7 +378,7 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// # Panics
     ///
-    /// If a record's payload exceeds `max_record`, before anything is written.
+    /// If a record's payload exceeds `max_record_bytes`, before anything is written.
     pub fn append(&mut self, records: &[T]) -> io::Result<()> {
         if records.is_empty() {
             return Ok(());
@@ -389,7 +389,7 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
         let mut offsets = Vec::with_capacity(records.len());
         for record in records {
             offsets.push(self.end + frames.len() as u64);
-            frames = frame_onto(frames, record, self.max_record);
+            frames = frame_onto(frames, record, self.max_record_bytes);
         }
         self.file.write_all(&frames)?;
         self.file.sync_all()?;
@@ -424,13 +424,13 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// # Panics
     ///
-    /// If a record's payload exceeds `max_record`, before anything is written.
+    /// If a record's payload exceeds `max_record_bytes`, before anything is written.
     pub fn rewrite(&mut self, records: &[T]) -> io::Result<()> {
         let mut bytes = header(self.schema);
         let mut offsets = Vec::with_capacity(records.len());
         for record in records {
             offsets.push(bytes.len() as u64);
-            bytes = frame_onto(bytes, record, self.max_record);
+            bytes = frame_onto(bytes, record, self.max_record_bytes);
         }
         atomic_replace(&self.path, &bytes)?;
         self.file = OpenOptions::new().append(true).open(&self.path)?;
@@ -516,7 +516,7 @@ mod tests {
         let (mut wal, _) = open(&path);
         wal.append(&[rec(1, b"a"), rec(2, b"b")]).unwrap();
         wal.truncate(0).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().len(), HEADER_LEN as u64);
+        assert_eq!(fs::metadata(&path).unwrap().len(), HEADER_BYTES as u64);
         // The emptied log still opens.
         wal.append(&[rec(3, b"c")]).unwrap();
         assert_eq!(reopened(&path), [rec(3, b"c")]);
@@ -555,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "max_record must stay below the magic")]
+    #[should_panic(expected = "max_record_bytes must stay below the magic")]
     fn a_max_record_that_could_alias_the_magic_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let _ = Wal::<Rec>::open(dir.path().join("log"), 0x4C41_5789, &RECORDS);
@@ -569,7 +569,7 @@ mod tests {
         assert!(recovered.is_empty());
         // An empty log is still a recognizable one.
         assert_eq!(fs::read(&path).unwrap(), header(RECORDS.version()));
-        assert_eq!(HEADER_LEN, 12);
+        assert_eq!(HEADER_BYTES, 12);
     }
 
     #[test]

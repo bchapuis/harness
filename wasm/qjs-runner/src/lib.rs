@@ -143,7 +143,7 @@ const PRELUDE: &str = include_str!("prelude.js");
 
 // --- host helpers -----------------------------------------------------------
 
-const READ_CAP: usize = 256 * 1024;
+const MAX_READ_BYTES: usize = 256 * 1024;
 
 fn read_workspace(path: &str) -> Option<String> {
     let p = path.as_bytes();
@@ -151,7 +151,7 @@ fn read_workspace(path: &str) -> Option<String> {
     if size < 0 {
         return None;
     }
-    let want = (size as usize).min(READ_CAP);
+    let want = (size as usize).min(MAX_READ_BYTES);
     let mut buf = vec![0u8; want];
     let got = unsafe { workspace_read(p.as_ptr(), p.len() as i32, buf.as_mut_ptr(), want as i32) };
     if got < 0 {

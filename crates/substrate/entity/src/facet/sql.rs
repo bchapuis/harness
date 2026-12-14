@@ -25,10 +25,10 @@ use serde::Serialize;
 use crate::blob::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
-use crate::facet::checkpoint::RootSet;
-use crate::facet::checkpoint::get_concat;
-use crate::facet::checkpoint::io_facet_err;
-use crate::facet::checkpoint::put_chunked;
+use crate::facet::blob_io::RootSet;
+use crate::facet::blob_io::get_concat;
+use crate::facet::blob_io::io_facet_err;
+use crate::facet::blob_io::put_chunked;
 use crate::facet::seam::Facet;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
@@ -38,8 +38,8 @@ use crate::facet::seam::decode_payload;
 use crate::facet::seam::encode_payload;
 
 const PAGE_SIZE: u32 = 4096;
-const WAL_HEADER: u64 = 32;
-const FRAME_HEADER: u64 = 24;
+const WAL_HEADER_BYTES: u64 = 32;
+const FRAME_HEADER_BYTES: u64 = 24;
 const CHUNK_BYTES: usize = (PAGE_SIZE as usize) * 64;
 
 /// The most rows one query returns. Statements run on the shard leader, so an
@@ -233,12 +233,12 @@ impl SqlDb {
             // A checkpoint truncated the WAL.
             *tail = 0;
         }
-        let start = (*tail).max(WAL_HEADER);
+        let start = (*tail).max(WAL_HEADER_BYTES);
         if len <= start {
             return Ok(None);
         }
         let mut file = fs::File::open(&wal).map_err(io_facet_err("sql"))?;
-        let mut header = [0u8; WAL_HEADER as usize];
+        let mut header = [0u8; WAL_HEADER_BYTES as usize];
         file.read_exact(&mut header).map_err(io_facet_err("sql"))?;
         let page_size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
         if page_size != PAGE_SIZE {
@@ -246,7 +246,7 @@ impl SqlDb {
                 "sql: wal page size {page_size}, facet fixes {PAGE_SIZE}"
             )));
         }
-        let frame_len = FRAME_HEADER + page_size as u64;
+        let frame_len = FRAME_HEADER_BYTES + page_size as u64;
         let count = (len - start) / frame_len;
         if count == 0 {
             return Ok(None);
@@ -263,7 +263,7 @@ impl SqlDb {
             if after != 0 {
                 db_pages = after; // only a commit frame carries the size
             }
-            frames.push((pgno, frame[FRAME_HEADER as usize..].to_vec()));
+            frames.push((pgno, frame[FRAME_HEADER_BYTES as usize..].to_vec()));
         }
         *tail = start + count * frame_len;
         if db_pages == 0 {
@@ -414,7 +414,7 @@ impl Facet for Sql {
             Err(e) => return Err(io_facet_err("sql")(e)),
         }
         let db_bytes = parts.iter().map(|part| part.len() as u64).sum();
-        let chunks = put_chunked(env.blobs(), parts, "sql checkpoint").await?;
+        let chunks = put_chunked(env.blobs(), parts, "sql snapshot").await?;
         db.roots
             .lock()
             .expect("sql roots lock")
@@ -450,7 +450,7 @@ impl Facet for Sql {
                     manifest.page_size
                 )));
             }
-            let mut image = get_concat(env.blobs(), &manifest.chunks, "sql checkpoint").await?;
+            let mut image = get_concat(env.blobs(), &manifest.chunks, "sql snapshot").await?;
             image.truncate(manifest.db_bytes as usize);
             db.roots
                 .lock()

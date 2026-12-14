@@ -25,7 +25,7 @@ fn decode_failure_is_serialization_and_the_actor_keeps_serving() {
     let (garbage, good) = sim.block_on(async move {
         let greeter = node_a.spawn(Greeter::<SimNode>::new("Hello"));
         let codec = node_b.codec();
-        let within = Duration::from_secs(5);
+        let timeout = Duration::from_secs(5);
 
         // Garbage bytes for a registered manifest must be rejected, not panic.
         let garbage = node_b
@@ -33,7 +33,7 @@ fn decode_failure_is_serialization_and_the_actor_keeps_serving() {
                 greeter.id(),
                 Greet::MANIFEST,
                 b"not json at all".to_vec(),
-                within,
+                timeout,
             )
             .await;
 
@@ -44,7 +44,7 @@ fn decode_failure_is_serialization_and_the_actor_keeps_serving() {
             })
             .unwrap();
         let reply = node_b
-            .remote_ask(greeter.id(), Greet::MANIFEST, payload, within)
+            .remote_ask(greeter.id(), Greet::MANIFEST, payload, timeout)
             .await
             .unwrap();
         let good = codec.decode::<String>(&reply).unwrap();

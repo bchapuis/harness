@@ -167,7 +167,7 @@ Only messages move the agent. A caller submits a turn, cancels one, or asks for 
 | `workflow.Tick` | the agent itself |
 | `workflow.Settled` | an effect |
 
-A tick launches four kinds of effect. Two concern a child: an agent can hand part of its task to another agent, which it starts with `Delegate` and stops with `Cancel`.
+A tick launches five kinds of effect. Three concern a child: an agent can hand part of its task to another agent, which it starts with `Delegate`, stops with `Cancel`, and deletes with `Delete` when the agent itself is deleted.
 
 | Effect | Reaches |
 |---|---|
@@ -175,12 +175,20 @@ A tick launches four kinds of effect. Two concern a child: an agent can hand par
 | `Tool` | the sandbox |
 | `Delegate` | a child agent |
 | `Cancel` | a child agent |
+| `Delete` | a child agent |
 
 `Fail` is the one effect that reaches nothing: it answers a call the agent refused. Figure 7 draws the loop from the two tables. It draws the sandbox apart from the node, though part of it runs in the node's process (§4.2), and a child agent apart, though a child is an agent like this one.
 
-![Figure 7, the run loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox. The journal sends a tick back to the mailbox and launches four effects inside the frame, which reach the model, the sandbox, and a child agent outside it. An effect's outcome comes back to the mailbox as a message.](figures/agent-run-loop.svg)
+![Figure 7, the run loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox. The journal sends a tick back to the mailbox and launches five effects inside the frame, which reach the model, the sandbox, and a child agent outside it. An effect's outcome comes back to the mailbox as a message.](figures/agent-run-loop.svg)
 
 After the crash of §1.4 the new activation ticks and finds what rows 1 to 6 owe: the edit. Each tool declares what happens then: the agent runs it again, or reports it as interrupted and lets the model decide ([agent](agent-spec.md) §5.3). A model call cut short is made again, since no record answers it. An agent resumes when a message next reaches it, such as its caller asking again ([agent](agent-spec.md) §4.4).
+
+An agent nobody needs any more still holds its journal and its files. A caller has three more messages for that, outside the loop Figure 7 draws:
+
+- **Archiving** an agent (`agent.Archive`) ends its runs and closes it to new turns. Its journal stays, so the conversation can still be read, and `agent.Unarchive` opens the agent again.
+- **Deleting** an agent (`agent.Delete`) gives its storage back. The agent writes one last record, the **tombstone**, drops every record before it, and deletes its files. The tombstone stays, and the agent's name is never used again.
+
+The tombstone is what makes a deletion hold on every replica: a replica that only lost its copy of the journal would be handed it back by the others, while one that holds the tombstone hands that on. A deleted agent's children are deleted with it, each by a `Delete` effect the parent sends until the child answers ([agent](agent-spec.md) §4.5).
 
 ### 2.7 The gateway
 

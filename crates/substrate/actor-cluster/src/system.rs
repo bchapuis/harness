@@ -155,7 +155,7 @@ struct Inner<C, E, S, T> {
     receptionist: Arc<ReceptionistState>,
     /// Each open application group's committed stream.
     commit_sinks: Mutex<BTreeMap<GroupId, Sender<Committed>>>,
-    shutdown: AtomicBool,
+    stopped: AtomicBool,
     authorizer: Option<Arc<dyn Authorizer>>,
 }
 
@@ -229,7 +229,7 @@ where
                 pings: Waiters::new(),
                 receptionist: Arc::default(),
                 commit_sinks: Mutex::default(),
-                shutdown: AtomicBool::new(false),
+                stopped: AtomicBool::new(false),
                 authorizer: config.authorizer,
             }),
         };
@@ -277,7 +277,7 @@ where
 
     /// Leave the cluster (actor-cluster §5.3): announce it, and return once the
     /// departure has spread. The caller then drains what it still holds and
-    /// calls [`Self::shutdown`].
+    /// calls [`Self::stop`].
     ///
     /// Where a member finalizes a leave (leader and gossip modes), it has spread
     /// when this node sees its own down, and the wait is bounded for when that
@@ -535,13 +535,13 @@ where
     /// Stop this node: its loops end and the transport is released. Frames
     /// already queued are dropped, so a successor can take over its durable state.
     /// Idempotent.
-    pub fn shutdown(&self) {
-        self.inner.shutdown.store(true, Ordering::Relaxed);
-        self.inner.transport.shutdown();
+    pub fn stop(&self) {
+        self.inner.stopped.store(true, Ordering::Relaxed);
+        self.inner.transport.stop();
     }
 
-    pub(crate) fn is_shutting_down(&self) -> bool {
-        self.inner.shutdown.load(Ordering::Relaxed)
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.inner.stopped.load(Ordering::Relaxed)
     }
 
     /// The detector's probe interval, the cadence other loops reuse.
@@ -668,7 +668,7 @@ where
         recipient: &ActorId,
         manifest: Manifest,
         payload: Vec<u8>,
-        within: Duration,
+        timeout: Duration,
     ) -> Result<Vec<u8>, CallError> {
         if self.inner.membership.is_down(recipient.node()) {
             return Err(CallError::Unreachable);
@@ -692,7 +692,7 @@ where
             return Err(CallError::Unreachable);
         }
         // The cascade completes the waiter first if the node goes down.
-        let outcome = self.inner.clock.timeout(within, rx).await;
+        let outcome = self.inner.clock.timeout(timeout, rx).await;
         if !matches!(outcome, Some(Ok(_))) {
             self.inner.calls.take(id);
         }
@@ -887,7 +887,7 @@ where
 impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
     async fn receive_loop(self, inbound: Receiver<(NodeId, Frame)>) {
         while let Ok((from, frame)) = inbound.recv().await {
-            if self.is_shutting_down() {
+            if self.is_stopped() {
                 return;
             }
             self.dispatch(from, frame).await;
@@ -1185,7 +1185,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
         let membership = &self.inner.membership;
         loop {
             self.inner.clock.sleep(mode.raft.heartbeat_interval).await;
-            if self.is_shutting_down() {
+            if self.is_stopped() {
                 return;
             }
             let now = self.inner.clock.now();
@@ -1265,7 +1265,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
         let membership = &self.inner.membership;
         loop {
             self.inner.clock.sleep(self.inner.swim.probe_interval).await;
-            if self.is_shutting_down() {
+            if self.is_stopped() {
                 return;
             }
             for node in membership.tick(self.inner.clock.now()) {
@@ -1378,7 +1378,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
                 }
             }
             self.inner.clock.sleep(interval).await;
-            if self.is_shutting_down() {
+            if self.is_stopped() {
                 return;
             }
         }
@@ -1394,7 +1394,7 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
         let mut turn = 0usize;
         loop {
             self.inner.clock.sleep(interval).await;
-            if self.is_shutting_down() {
+            if self.is_stopped() {
                 return;
             }
             self.repair_watches(turn).await;

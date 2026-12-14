@@ -20,7 +20,8 @@ use actor::BoxFuture;
 use actor::Clock;
 use actor::Event;
 use actor::EventSink;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor_simulation::CatalogEntry;
 use actor_simulation::Checker;
 use actor_simulation::Invariant;
@@ -39,7 +40,6 @@ use agent::Budget;
 use agent::CallId;
 use agent::DELEGATE;
 use agent::EntityConfig;
-use agent::Entry;
 use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
@@ -50,13 +50,14 @@ use agent::ModelResponse;
 use agent::RecordBody;
 use agent::RunOutcome;
 use agent::Sandbox;
+use agent::SandboxConfig;
 use agent::SandboxError;
-use agent::SandboxProfile;
 use agent::SandboxProvider;
 use agent::Seq;
 use agent::Tier;
 use agent::ToolCall;
 use agent::ToolError;
+use agent::TranscriptEntry;
 use agent::Turn;
 use agent::TurnId;
 use agent::Usage;
@@ -109,9 +110,15 @@ impl Workload for Once {
 pub fn node(sim: &Simulation) -> (SimSystem, Recorder) {
     let recorder = Recorder::new();
     let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(sink)
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: sink,
+            ..LocalConfig::default()
+        },
+    );
     (system, recorder)
 }
 
@@ -322,7 +329,7 @@ impl Model for ScriptedModel {
 /// first call of every run on an agent has the same one.
 pub fn one_call_per_turn() -> ScriptedModel {
     ScriptedModel::new(|req| match req.transcript.last() {
-        Some(Entry::ToolResult { .. }) => Ok(final_message("done")),
+        Some(TranscriptEntry::ToolOutcome { .. }) => Ok(final_message("done")),
         _ => Ok(tool_call("", "shell", json!({}))),
     })
 }
@@ -330,7 +337,7 @@ pub fn one_call_per_turn() -> ScriptedModel {
 /// The step a request asks for: the assistant entries already in its
 /// transcript.
 pub fn step(req: &ModelRequest) -> usize {
-    let assistant = |e: &&Entry| matches!(e, Entry::Assistant { .. });
+    let assistant = |e: &&TranscriptEntry| matches!(e, TranscriptEntry::Assistant { .. });
     req.transcript.iter().filter(assistant).count()
 }
 
@@ -435,7 +442,7 @@ impl SandboxProvider for ScriptedSandboxes {
     fn open(
         &self,
         _agent: &AgentId,
-        _profile: &SandboxProfile,
+        _config: &SandboxConfig,
         _workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
         let result: Result<Arc<dyn Sandbox>, SandboxError> =
@@ -485,10 +492,10 @@ impl Sandbox for ScriptedSandboxes {
 /// An agent's journal, read through the tail of its reference. Its sequence
 /// numbers are journal slots (§3.4), so they ascend.
 pub async fn journal<S: EntitySystem>(agent: &AgentRef<S>) -> Vec<RecordBody> {
-    let page = agent.records(Seq::ZERO, agent::RECORDS_PAGE).await;
+    let page = agent.records(Seq::ZERO, agent::MAX_RECORDS_PAGE).await;
     let events = page.expect("tail").events;
     assert!(
-        events.len() < agent::RECORDS_PAGE as usize,
+        events.len() < agent::MAX_RECORDS_PAGE as usize,
         "one page holds it"
     );
     assert!(events.windows(2).all(|w| w[0].0 < w[1].0));
@@ -508,6 +515,10 @@ pub fn shape(records: &[RecordBody]) -> Vec<&'static str> {
         RecordBody::TierAcquired { .. } => "tier",
         RecordBody::RunEnded { .. } => "ended",
         RecordBody::CancelDelivered { .. } => "delivered",
+        RecordBody::AgentArchived => "archived",
+        RecordBody::AgentUnarchived => "unarchived",
+        RecordBody::AgentDeleted => "deleted",
+        RecordBody::DeleteDelivered { .. } => "delete-delivered",
     };
     records.iter().map(label).collect()
 }

@@ -12,33 +12,33 @@
 //! ink is what the step moves. The top row names the marks, and the legend
 //! says what each tone means in the figure's own words ([`Figure::tones`]).
 
+use super::Tables;
+use super::draw::INK;
+use super::draw::MID;
+use super::draw::PAPER;
+use super::draw::Says;
+use super::draw::Svg;
+use super::draw::TINT;
+use super::draw::arrow;
+use super::draw::boxed;
+use super::draw::gone;
+use super::draw::key;
+use super::draw::label;
+use super::draw::num;
+use super::draw::round;
+use super::draw::sheet;
+use super::draw::stroke;
+use super::ladder::BOX;
+use super::ladder::CALLER;
+use super::ladder::EFFECT;
+use super::ladder::INBOX;
+use super::ladder::KEPT;
+use super::ladder::MAILBOX;
+use super::ladder::QUEUE;
+use super::ladder::STATE;
+use super::ladder::STRIP;
 use crate::architecture::Call;
 use crate::architecture::bare;
-use crate::figures::INK;
-use crate::figures::MID;
-use crate::figures::PAPER;
-use crate::figures::Svg;
-use crate::figures::TINT;
-use crate::figures::Tables;
-use crate::figures::num;
-use crate::ladder::BOX;
-use crate::ladder::CALLER;
-use crate::ladder::EFFECT;
-use crate::ladder::INBOX;
-use crate::ladder::KEPT;
-use crate::ladder::MAILBOX;
-use crate::ladder::QUEUE;
-use crate::ladder::STATE;
-use crate::ladder::STRIP;
-use crate::ladder::Says;
-use crate::ladder::arrow;
-use crate::ladder::boxed;
-use crate::ladder::gone;
-use crate::ladder::key;
-use crate::ladder::label;
-use crate::ladder::round;
-use crate::ladder::sheet;
-use crate::ladder::stroke;
 
 /// A mark of a step figure, by its lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,7 +478,7 @@ fn row(svg: &mut Svg, y: f64, drawn: &Figure, does: Option<&Does>, named: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ladder::shown;
+    use crate::figures::draw::shown;
 
     fn table(drawn: &Figure) -> Vec<Call> {
         let step = |(name, _): &(&str, Does)| Call {

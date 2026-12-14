@@ -107,7 +107,7 @@ const MAX_HISTORY: usize = 128;
 
 /// Decide `history` against `M` by the Wing & Gong search. The search is
 /// exponential in concurrent operations, so keep histories small.
-pub fn check<M: Model>(history: &History<M>) -> Result<(), String> {
+pub fn check_linearizable<M: Model>(history: &History<M>) -> Result<(), String> {
     let ops: Vec<Op<M>> = {
         let marks = history.lock();
         marks
@@ -287,7 +287,7 @@ mod tests {
                 Done(i, None) => h.info(started[i]),
             }
         }
-        check(&h).is_ok()
+        check_linearizable(&h).is_ok()
     }
 
     #[test]
@@ -351,9 +351,9 @@ mod tests {
         h.ok(b, CounterRet::AddOk);
         let read = h.invoke(CounterOp::Read);
         h.ok(read, CounterRet::Read(2));
-        assert!(check(&h).is_ok());
+        assert!(check_linearizable(&h).is_ok());
         let read = h.invoke(CounterOp::Read);
         h.ok(read, CounterRet::Read(3));
-        assert!(check(&h).is_err());
+        assert!(check_linearizable(&h).is_err());
     }
 }

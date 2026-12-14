@@ -33,18 +33,25 @@ pub const PROMPT: &str = "/v1/{kind}/{agent}/prompt";
 pub const RECORDS: &str = "/v1/{kind}/{agent}/records";
 pub const STREAM: &str = "/v1/{kind}/{agent}/stream";
 pub const CANCEL: &str = "/v1/{kind}/{agent}/cancel";
+pub const ARCHIVE: &str = "/v1/{kind}/{agent}/archive";
+pub const UNARCHIVE: &str = "/v1/{kind}/{agent}/unarchive";
+/// The agent itself: what `DELETE` names.
+pub const AGENT: &str = "/v1/{kind}/{agent}";
 pub const HEALTHZ: &str = "/healthz";
 pub const READYZ: &str = "/readyz";
 
 /// The request target of each route, as a client writes it: the path and the
 /// query, percent-encoded. `agent` is the client agent id (agent-gateway §2).
 pub mod target {
+    use super::AGENT;
+    use super::ARCHIVE;
     use super::CANCEL;
     use super::KindId;
     use super::PROMPT;
     use super::RECORDS;
     use super::Seq;
     use super::TurnId;
+    use super::UNARCHIVE;
 
     pub fn prompt(kind: &KindId, agent: &str, from: Seq) -> String {
         format!("{}?from={}", path(PROMPT, kind, agent), from.value())
@@ -57,6 +64,19 @@ pub mod target {
     pub fn cancel(kind: &KindId, agent: &str, turn: &TurnId) -> String {
         let turn = encode(turn.as_str());
         format!("{}?turn={turn}", path(CANCEL, kind, agent))
+    }
+
+    pub fn archive(kind: &KindId, agent: &str) -> String {
+        path(ARCHIVE, kind, agent)
+    }
+
+    pub fn unarchive(kind: &KindId, agent: &str) -> String {
+        path(UNARCHIVE, kind, agent)
+    }
+
+    /// The target a `DELETE` deletes.
+    pub fn agent(kind: &KindId, agent: &str) -> String {
+        path(AGENT, kind, agent)
     }
 
     fn path(route: &str, kind: &KindId, agent: &str) -> String {
@@ -81,7 +101,7 @@ pub mod target {
 }
 
 /// The wait of a prompt that states none, in seconds.
-pub const DEFAULT_WITHIN_SECS: u64 = 600;
+pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
 
 /// The page size of a read that states none.
 pub const DEFAULT_LIMIT: u32 = 500;
@@ -93,8 +113,11 @@ pub struct Prompt {
     pub turn: TurnId,
     /// The caller's wait (agent-gateway §6). Left out of the body when it is the
     /// default.
-    #[serde(default = "default_within", skip_serializing_if = "is_default_within")]
-    pub within_secs: u64,
+    #[serde(
+        default = "default_timeout",
+        skip_serializing_if = "is_default_timeout"
+    )]
+    pub timeout_secs: u64,
 }
 
 impl Prompt {
@@ -103,17 +126,17 @@ impl Prompt {
         Prompt {
             content: content.into(),
             turn,
-            within_secs: DEFAULT_WITHIN_SECS,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
         }
     }
 }
 
-fn default_within() -> u64 {
-    DEFAULT_WITHIN_SECS
+fn default_timeout() -> u64 {
+    DEFAULT_TIMEOUT_SECS
 }
 
-fn is_default_within(secs: &u64) -> bool {
-    *secs == DEFAULT_WITHIN_SECS
+fn is_default_timeout(secs: &u64) -> bool {
+    *secs == DEFAULT_TIMEOUT_SECS
 }
 
 /// A prompt's answer when it is not streamed.
@@ -266,6 +289,12 @@ pub enum RecordBody {
         turn: TurnId,
         call: CallId,
     },
+    AgentArchived,
+    AgentUnarchived,
+    AgentDeleted,
+    DeleteDelivered {
+        child: AgentId,
+    },
 }
 
 // No arm takes `..`: a field the journal gains has to be placed here.
@@ -336,6 +365,10 @@ impl From<agent::Record> for Record {
             Journaled::TierAcquired { turn, tier } => RecordBody::TierAcquired { turn, tier },
             Journaled::RunEnded { turn, outcome } => RecordBody::RunEnded { turn, outcome },
             Journaled::CancelDelivered { turn, call } => RecordBody::CancelDelivered { turn, call },
+            Journaled::AgentArchived => RecordBody::AgentArchived,
+            Journaled::AgentUnarchived => RecordBody::AgentUnarchived,
+            Journaled::AgentDeleted => RecordBody::AgentDeleted,
+            Journaled::DeleteDelivered { child } => RecordBody::DeleteDelivered { child },
         };
         Record { at_nanos, body }
     }
@@ -533,8 +566,12 @@ mod tests {
                 r#"{"RunEnded":{"turn":"t-1","outcome":{"Err":{"Model":{"InvalidRequest":"e"}}}}}"#,
             ),
             (
-                ended(Err(RunError::Model(ModelError::Api("f".into())))),
-                r#"{"RunEnded":{"turn":"t-1","outcome":{"Err":{"Model":{"Api":"f"}}}}}"#,
+                ended(Err(RunError::Model(ModelError::Other("f".into())))),
+                r#"{"RunEnded":{"turn":"t-1","outcome":{"Err":{"Model":{"Other":"f"}}}}}"#,
+            ),
+            (
+                ended(Err(RunError::Deleted)),
+                r#"{"RunEnded":{"turn":"t-1","outcome":{"Err":"Deleted"}}}"#,
             ),
             (
                 Journaled::CancelDelivered {
@@ -542,6 +579,15 @@ mod tests {
                     call: call(),
                 },
                 r#"{"CancelDelivered":{"turn":"t-1","call":"c-1"}}"#,
+            ),
+            (Journaled::AgentArchived, r#""AgentArchived""#),
+            (Journaled::AgentUnarchived, r#""AgentUnarchived""#),
+            (Journaled::AgentDeleted, r#""AgentDeleted""#),
+            (
+                Journaled::DeleteDelivered {
+                    child: AgentId::new("1:s/3:t-1/3:c-1"),
+                },
+                r#"{"DeleteDelivered":{"child":"1:s/3:t-1/3:c-1"}}"#,
             ),
         ]
     }
@@ -566,13 +612,13 @@ mod tests {
         let json = r#"{"content":"say \"hi\"","turn":"t-1"}"#;
         assert_eq!(serde_json::to_string(&prompt).unwrap(), json);
         assert_eq!(serde_json::from_str::<Prompt>(json).unwrap(), prompt);
-        let waited = r#"{"turn":"t-1","content":"hi","within_secs":30}"#;
+        let waited = r#"{"turn":"t-1","content":"hi","timeout_secs":30}"#;
         let waited: Prompt = serde_json::from_str(waited).unwrap();
-        assert_eq!(waited.within_secs, 30);
+        assert_eq!(waited.timeout_secs, 30);
         assert!(
             serde_json::to_string(&waited)
                 .unwrap()
-                .ends_with(r#","within_secs":30}"#)
+                .ends_with(r#","timeout_secs":30}"#)
         );
 
         let outcome = Outcome {
@@ -676,5 +722,14 @@ mod tests {
             target::cancel(&kind, "demo", &TurnId::new("t-12-3?&")),
             "/v1/assistant/demo/cancel?turn=t-12-3%3F%26"
         );
+        assert_eq!(
+            target::archive(&kind, "de mo"),
+            "/v1/assistant/de%20mo/archive"
+        );
+        assert_eq!(
+            target::unarchive(&kind, "demo"),
+            "/v1/assistant/demo/unarchive"
+        );
+        assert_eq!(target::agent(&kind, "demo"), "/v1/assistant/demo");
     }
 }

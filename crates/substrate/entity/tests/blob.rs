@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
@@ -33,10 +34,10 @@ use entity::EntityCtx;
 use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
+use entity::EntityNode;
 use entity::EntityRef;
 use entity::EntityRegistry;
 use entity::EntitySystem;
-use entity::cluster::EntityNode;
 use entity::facet::BlobId;
 use entity::store::EntityStoreFactory;
 use entity::store::FileEntityStore;
@@ -187,9 +188,15 @@ fn local(
 ) -> (Simulation, Recorder, Entities<BlobEntity<SimSystem>>) {
     let sim = Simulation::new(7);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     let blobs = node(&system, store).entities::<BlobEntity<SimSystem>>(cfg);
     (sim, recorder, blobs)
 }

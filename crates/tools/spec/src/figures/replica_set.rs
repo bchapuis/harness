@@ -17,33 +17,33 @@
 //! [`FENCED`] is out of the set's service: it is drawn faint, with what it
 //! held, and no arrow reaches it.
 
+use super::Tables;
+use super::draw::INK;
+use super::draw::MARGIN;
+use super::draw::MEASURE;
+use super::draw::MID;
+use super::draw::PAPER;
+use super::draw::ROW;
+use super::draw::Svg;
+use super::draw::TOP;
+use super::draw::arrow;
+use super::draw::boxed;
+use super::draw::escape;
+use super::draw::label;
+use super::draw::noted;
+use super::draw::num;
+use super::draw::wrap;
+use super::ladder::BOX;
+use super::ladder::CALLER;
+use super::ladder::EDGE;
+use super::ladder::KEPT;
+use super::ladder::Lane;
+use super::ladder::MAILBOX;
+use super::ladder::QUEUE;
+use super::ladder::STATE;
+use super::ladder::STRIP;
+use super::ladder::lane;
 use crate::architecture::Role;
-use crate::figures::INK;
-use crate::figures::MID;
-use crate::figures::PAPER;
-use crate::figures::Svg;
-use crate::figures::Tables;
-use crate::figures::escape;
-use crate::figures::num;
-use crate::ladder::BOX;
-use crate::ladder::CALLER;
-use crate::ladder::EDGE;
-use crate::ladder::KEPT;
-use crate::ladder::Lane;
-use crate::ladder::MAILBOX;
-use crate::ladder::MARGIN;
-use crate::ladder::MEASURE;
-use crate::ladder::QUEUE;
-use crate::ladder::ROW;
-use crate::ladder::STATE;
-use crate::ladder::STRIP;
-use crate::ladder::TOP;
-use crate::ladder::arrow;
-use crate::ladder::boxed;
-use crate::ladder::label;
-use crate::ladder::lane;
-use crate::ladder::noted;
-use crate::ladder::wrap;
 
 /// The nodes of the replica set the figures draw: the default of an entity
 /// system, and the fewest that survive the loss of one.
@@ -291,7 +291,7 @@ pub(crate) fn set(svg: &mut Svg, nodes: &[Node], (shift, down): (f64, f64), name
 mod tests {
     use super::*;
     use crate::architecture::Turn;
-    use crate::ladder::INBOX;
+    use crate::figures::ladder::INBOX;
 
     fn role(name: &str, holds: &[&str]) -> Role {
         Role {

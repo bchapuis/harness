@@ -6,7 +6,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, **RECOMMENDED*
 
 **Layer:** Agent ([architecture](architecture.md) §1.2).
 
-An agent runtime runs agents (loops of model calls, tool calls, and delegation) on a shared cluster. An agent is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; agent-sandbox §1), and the agent system (§3.4), on which the agent gateway builds ([agent gateway](agent-gateway-spec.md)).
+An agent runtime runs agents (loops of model calls, tool calls, and delegation) on a shared cluster. An agent is an entity (entity §1) that drives itself as a workflow (workflow §3). Identity, the journal, the fence, placement, activation, hibernation, and failover are the entity's (entity §4–§8). Deriving, launching, and settling effects are the workflow's (workflow §4, §5). The runtime adds the transcript, kinds, budgets, delegation, cancellation, archive and deletion, and three seams: the model (§3.1, §3.2), the sandbox (§3.3; agent-sandbox §1), and the agent system (§3.4), on which the agent gateway builds ([agent gateway](agent-gateway-spec.md)).
 
 ### 1.1 Non-goals
 
@@ -30,7 +30,7 @@ An agent runtime runs agents (loops of model calls, tool calls, and delegation) 
 
 - **Agent:** a durable conversation: an entity whose type is its kind's name and whose key is its application-chosen **agent id** (entity §5.1). Its **activation** is the entity's (entity §5.1).
 - **Record:** one entry of an agent's journal (entity §2), of a kind registered in §9.2, stamped with the writing leader's clock reading. Only the agent writes its records.
-- **Kind:** a named agent definition: a system prompt, a model identifier, a per-call **output ceiling**, a **tool registry**, a sandbox profile (§3.3), a default budget, a **delegation allowlist** of the kinds its agents can delegate to, and its entity type's configuration. Its **kind digest** covers them all (§6.1).
+- **Kind:** a named agent definition: a system prompt, a model identifier, a per-call **output ceiling**, a **tool registry**, a sandbox config (§3.3), a default budget, a **delegation allowlist** of the kinds its agents can delegate to, and its entity type's configuration. Its **kind digest** covers them all (§6.1).
 - **Tool declaration:** one entry of a tool registry: a name, a description, an input schema, a tier, an orphan policy (`Reexecute` or `Interrupt`, workflow §5), and an optional timeout.
 - **Turn:** one submitted input: a content, a caller-chosen **turn id** that is its idempotency key, and an optional budget. An agent's **turn queue** holds its accepted turns that have not started, in acceptance order.
 - **Run:** the loop of model and tool calls a turn triggers, named by the turn id and **live** from its `RunStarted` to its `RunEnded`. A **step** is one model call plus the resolution of every call it requested.
@@ -43,6 +43,9 @@ An agent runtime runs agents (loops of model calls, tool calls, and delegation) 
 - **Lineage:** a delegated agent's parent agent and turn, and the **root** agent of its delegation tree.
 - **Reply-to:** an address a caller registers on a turn to receive its run outcome.
 - **Owed cancel:** a cancel a canceled run still owes a child it started.
+- **Archived agent:** an agent closed to new turns, with its journal intact, until it is unarchived (§4.5).
+- **Deleted agent:** an agent whose journal has been cut down to a **tombstone**: the fact of the deletion and its owed deletes (§4.5). Its agent id is **retired**.
+- **Owed delete:** a delete a deleted agent still owes a child one of its delegations created.
 - **Agent system:** one node's view of the agent namespace. Per kind, the node **hosts** it (runs its agents with its own model and sandbox provider) or only routes to it. Its **directory** is the kinds it hosts or routes (entity §5.1).
 
 ## 3. Seams
@@ -89,7 +92,7 @@ pub trait HttpPost: Send + Sync + 'static {
 ```
 
 - **Socket:** `post` sends `body` with `headers` to `path` under the socket's base URL and returns the status and body, or an `HttpError` if the exchange did not complete. It MUST resolve every post under its own timeout, and SHOULD NOT retry.
-- **Adapter:** meets the model's side of §3.1, counting an `HttpError` as `Api`.
+- **Adapter:** meets the model's side of §3.1, counting an `HttpError` as `Other`.
 
 ### 3.3 The sandbox (`SandboxProvider`, `Sandbox`)
 
@@ -97,7 +100,7 @@ A plug point between the runtime and the sandbox provider a deployment supplies 
 
 ```rust
 pub trait SandboxProvider: Send + Sync + 'static {
-    async fn open(&self, agent: &AgentId, profile: &SandboxProfile, workspace: &Path) -> Result<Arc<dyn Sandbox>, SandboxError>;
+    async fn open(&self, agent: &AgentId, config: &SandboxConfig, workspace: &Path) -> Result<Arc<dyn Sandbox>, SandboxError>;
 }
 
 pub trait Sandbox: Send + Sync + 'static {
@@ -106,7 +109,7 @@ pub trait Sandbox: Send + Sync + 'static {
 }
 ```
 
-A `SandboxProfile` is a provider-interpreted image, the tier cap, the `Network` tier's egress allowlist, and the `Compute` tier's resource bounds (agent-sandbox §5.2). A `Tier` is `Workspace`, `Compute`, `Network`, or `Native` (agent-sandbox §4.1). A `ToolError` is one of:
+A `SandboxConfig` is a provider-interpreted image, the tier cap, the `Network` tier's egress allowlist, and the `Compute` tier's resource bounds (agent-sandbox §5.2). A `Tier` is `Workspace`, `Compute`, `Network`, or `Native` (agent-sandbox §4.1). A `ToolError` is one of:
 
 | `ToolError` | Meaning |
 |---|---|
@@ -114,7 +117,7 @@ A `SandboxProfile` is a provider-interpreted image, the tier cap, the `Network` 
 | `Interrupted` | The call was cut off before its outcome was recorded (§5.3, §8.2). |
 | `UnknownTool` | The named tool is outside the registry; nothing executed (§5.1). |
 | `InvalidArguments` | The input is structurally malformed; nothing executed (§5.1). |
-| `Sandbox` | The sandbox failed the call or was not bound for it, its open failed, or its capture failed or exceeded the durable cap (§5.2). |
+| `Sandbox` | The sandbox failed the call or was not open for it, its open failed, or its capture failed or exceeded the durable cap (§5.2). |
 | `EnvironmentLost` | The environment itself is gone (§5.3; agent-sandbox §6). |
 | `Delegation` | A delegation failed (§7). |
 
@@ -136,14 +139,17 @@ A boundary between the runtime and its callers: applications, the agent gateway 
 |---|---|---|
 | Open an agent reference | a kind name, an agent id | an agent reference, or an unknown-kind error; no I/O |
 | Entity id | nothing | the agent's entity id (§2); no I/O |
-| Prompt | a turn, a deadline | the run outcome, a rejection (§4.3), or an entity error (entity §3.2) |
+| Prompt | a turn, a timeout | the run outcome, a rejection (§4.3), or an entity error (entity §3.2) |
 | Cancel | a turn id | nothing, once the agent has handled it (§8.2) |
+| Archive | nothing | nothing once the agent is archived, or an `ArchiveError` (§4.5) |
+| Unarchive | nothing | nothing once the agent takes turns again, or an `ArchiveError` (§4.5) |
+| Delete | nothing | nothing, once the agent's tombstone has committed (§4.5) |
 | Outcome | a turn id | the turn's recorded run outcome, or none |
 | Tail | a cursor, a limit | a bounded page of committed records, with the compaction base |
 | Follow a turn | a turn id, a cursor | the committed records after the cursor, or a truncation where compaction outran it (entity §7.2), until the turn has ended |
 
 - **Open** MUST return the unknown-kind error as a value for a kind the node neither hosts nor routes.
-- **Prompt** submits with a reply-to (§4.3). A lapsed deadline MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §7); the run continues. Prompt MUST NOT transparently retry a failed submit (actor §1). When its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
+- **Prompt** submits with a reply-to (§4.3). A lapsed timeout MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §7); the run continues. Prompt MUST NOT transparently retry a failed submit (actor §1). When its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
 - **Outcome** yields none while the turn is queued or running, or was never accepted. It commits nothing, activates the agent, and answers even after compaction removed the turn's `RunEnded`.
 - **Follow a turn** MUST end after the batch holding the turn's `RunEnded`. When the turn's recorded outcome exists and no `RunEnded` of the turn is committed after the cursor, it MUST end at once, yielding nothing. A turn not yet accepted keeps it open. Opening it reads the turn's outcome, which activates the agent; from then on it only reads.
 - **Tail**, and a follow once opened, read the leader's journal (entity §7.1, §7.2). Such a read MUST NOT write, activate a hibernated agent, or refresh an active one's idle clock. A page's sequence numbers are journal slots, with the workspace facet's records in the gaps (entity-facets §5.1). Reads are read-your-leader (entity §7): a deposed leader not yet fenced can serve a stale page, though writes never fork.
@@ -175,7 +181,7 @@ Each step of a run:
 - A run error is an application outcome, carried in `RunEnded`. A transport or durability failure is an entity error on the submit (entity §3.2).
 - The agent MUST discard an outcome that arrives after its run ended or its activation stepped down (workflow §5).
 - Each record commits before the effect it precedes, held by the entity's output gate (entity §6, E5): `RunStarted` before the run's first model call, `ModelResponse` before any call it requested executes, `ChildRun` before its child submit, and `ToolOutcome` before the next step presents the outcome to the model. A model call has no intent record. The orders of `TurnSubmitted` and `RunEnded` are stated in §4.3, and that of `TierAcquired` in §5.4.
-- As a workflow, the agent has a desired set (workflow §4) that holds every owed cancel and, for a live run, either the current step's model call or every journaled call lacking an outcome, each under its orphan policy (§5.3). Its pre-tick gate (workflow §3.2) is the sandbox open (§3.3), tier acquisition (§5.4), and a lost workspace's reset (§5.3).
+- As a workflow, the agent has a desired set (workflow §4) that holds every owed cancel, every owed delete (§4.5), and, for a live run, either the current step's model call or every journaled call lacking an outcome, each under its orphan policy (§5.3). Its pre-tick gate (workflow §3.2) is the sandbox open (§3.3), tier acquisition (§5.4), and a lost workspace's reset (§5.3).
 
 ### 4.3 Submission and idempotency
 
@@ -188,6 +194,7 @@ A caller submits a turn with `Submit` (§9.1). The first accepted submit creates
 - **Re-submission:** a submit whose turn id is already journaled MUST NOT start a second run (A6). A queued or live turn registers the new reply-to (`Attached`). An ended one answers `Ended` and at once tells the recorded outcome to the new reply-to, if any, in a `RunEnded`, without registering it (workflow §8). Deduplication MUST be exact across a resume.
 - **Race:** a re-submission racing the run's `RunEnded` MUST be either registered on the live run or told the outcome, never neither or both (entity §6).
 - **Rejection:** a submit whose kind is not the addressed entity's type (`SubmitError::KindMismatch`), or a re-submission whose content or budget differs from the journaled `TurnSubmitted` (`SubmitError::ContentConflict`), MUST be rejected as a value, journaling nothing. The budget is compared literally: a turn stating no budget differs from one stating the kind's default. The rejection is permanent; a caller MUST NOT retry it.
+- **Closed agent:** a new turn submitted to an archived agent MUST be rejected with `SubmitError::Archived`, and any submit to a deleted agent with `SubmitError::Deleted`, each as a value, journaling nothing (§4.5). The first lasts until the agent is unarchived; the second is permanent.
 
 ### 4.4 Activation and resume
 
@@ -196,11 +203,34 @@ An agent's cluster life is the entity's lifecycle (entity §8). The runtime adds
 - The agent activates on its shard leader at the first message, exactly once per node (E6; entity §5).
 - The leader MUST NOT hibernate an agent whose run is live, whose turn queue is non-empty, or whose sandbox open is in flight (workflow §6, §7).
 - An acknowledged turn survives crash, hibernation, and migration (E14).
-- The runtime MUST NOT proceed past a record that did not commit (entity-storage §3.1, §10): the run pauses and does not end, and its caller receives the entity's unavailable error or a lapsed deadline (entity §1.1, E11).
+- The runtime MUST NOT proceed past a record that did not commit (entity-storage §3.1, §10): the run pauses and does not end, and its caller receives the entity's unavailable error or a lapsed timeout (entity §1.1, E11).
 - The next message activates the agent (entity §8), which MUST resolve its orphaned calls (§5.3) and continue any unfinished run from its last committed record.
 - The resumed activation MUST behave identically to one that never stopped, given the same subsequent model and tool outcomes (A1).
 - Resumption is caller-driven: an interrupted run or a waiting turn resumes only when a message reaches the agent, such as a re-submitted turn id, a parent's re-executed delegation, or a cancel (which also drives an owed propagation, §8.2).
 - A run nobody asks after stays interrupted, its cost bounded by its budget. The liveness of A2 depends on this contact, as does that of A4 for a propagation a crash interrupted.
+
+### 4.5 Archive and deletion
+
+A caller archives an agent to close it and deletes it to give back what it stores. Both are records of the agent's own journal (§9.2), so both survive a crash, hibernation, and migration like any other record (E14).
+
+**Archive.**
+
+- `Archive` MUST end the live run and every queued turn with `RunError::Canceled`, each as its cancel would (§8.2), and journal `AgentArchived` in the same batch.
+- An archived agent MUST reject a new turn (§4.3). A re-submission of a journaled turn answers as it did before (§4.3), and the agent's records stay readable (§3.4).
+- An archived agent's activation MUST release its sandbox (§3.3). An archive compacts nothing and removes nothing: the journal, the workspace, and the blob area stay as they were.
+- `Unarchive` journals `AgentUnarchived`, and the agent accepts turns again. The turns the archive ended stay ended.
+- Archiving an archived agent, and unarchiving one that is not archived, MUST succeed and journal nothing.
+- `Archive` and `Unarchive` MUST fail with `ArchiveError::Absent` for an agent no turn created and with `ArchiveError::Deleted` for a deleted one, journaling nothing.
+
+**Deletion.**
+
+- `Delete` MUST end the live run and every queued turn with `RunError::Deleted` and journal `AgentDeleted` in the same batch. From that record on, the agent's state is its tombstone.
+- A deleted agent MUST reject every submit (§4.3) and MUST report `RunError::Deleted` as the outcome of every turn id, the ones it never accepted included. A deletion is not undone, and the agent id never names a new agent.
+- `Delete` of a deleted agent MUST succeed and journal nothing. `Delete` of an agent no turn created MUST journal the tombstone all the same: a delegation's submit still in flight then cannot create a child after its parent's delete reached it.
+- The deleting activation MUST release its sandbox before it clears the workspace (entity-facets §5.1). With the tombstone it asks for a compaction of the journal (entity §3.1), and it destroys the blob area (entity-storage §9) only once that compaction is durable and no delete is owed. What then remains of the agent is the snapshot of its tombstone.
+- A deletion MUST NOT drop the entity's journal outright. A replica that missed the drop would restore the agent on the next recovery (entity-storage §5.2); a tombstone is recovered like any record.
+- Each child a delegation of the agent created (§7) is owed a delete, so a deletion reaches the whole delegation tree under it. Owed deletes MUST derive from the tombstone alone. Each is re-sent under the workflow's backoff (workflow §4.3) until the child acknowledges, which it does only after its own commit, and the parent then journals `DeleteDelivered`. An owed delete at rest does not hold off hibernation (workflow §6), and the next message re-drives it, as for an owed cancel (§8.2).
+- A reclamation step that fails (the clear, the compaction, the destroy) is attempted again by the next `Delete` to reach the agent.
 
 ## 5. Tools
 
@@ -239,7 +269,7 @@ The sandbox is not agent state: only what the capture journals, and what tools p
 The runtime's side of the tier model (agent-sandbox §4):
 
 1. Opening grants `Workspace` only.
-2. Before the first call at a tier the activation does not hold, the runtime MUST journal `TierAcquired` (§4.2). The record references the profile's egress allowlist, never inlines it.
+2. Before the first call at a tier the activation does not hold, the runtime MUST journal `TierAcquired` (§4.2). The record references the sandbox config's egress allowlist, never inlines it.
 3. Held tiers are additive and activation-scoped. They reset to `Workspace` when `WorkspaceReset` is journaled, and a fresh activation starts from `Workspace`. Only the acquisition records survive.
 
 ## 6. Kinds
@@ -299,6 +329,9 @@ Every node MUST agree on these manifests.
 | `Submit` | kind, turn, parent lineage, an optional reply-to | `Accepted` (the turn id and a status, one of `Started`, `Attached`, or `Ended`; §4.3), or a `SubmitError` | `agent.Submit` |
 | `Cancel` | turn id | empty | `agent.Cancel` |
 | `ReadRunOutcome` | turn id | the recorded run outcome, or none | `agent.ReadRunOutcome` |
+| `Archive` | nothing | empty, or an `ArchiveError` (§4.5) | `agent.Archive` |
+| `Unarchive` | nothing | empty, or an `ArchiveError` (§4.5) | `agent.Unarchive` |
+| `Delete` | nothing | empty | `agent.Delete` |
 | `RunEnded` | agent id, turn id, run outcome | none: a tell to a reply-to | `agent.RunEnded` |
 
 ### 9.2 Record kinds
@@ -315,6 +348,10 @@ Every node MUST agree on these manifests.
 | `WorkspaceReset` | The environment the transcript asserts is gone (§5.3). |
 | `RunEnded` | The turn's one run outcome (§4.2). |
 | `CancelDelivered` | A propagated cancel reached a child (§8.2). |
+| `AgentArchived` | The agent is closed to new turns (§4.5). |
+| `AgentUnarchived` | The agent accepts turns again (§4.5). |
+| `AgentDeleted` | The agent's tombstone: the state before it is dropped, less the children owed a delete (§4.5). |
+| `DeleteDelivered` | A propagated delete reached a child (§4.5). |
 
 ### 9.3 Names and values
 
@@ -323,10 +360,11 @@ Every node MUST agree on these manifests.
 | Built-in delegation tool (§7) | `delegate` |
 | Prefix of every derived agent id (§7) | a decimal length followed by `:` |
 | Workspace-reset notice (§3.1) | "[agent] The workspace was reset: files, processes, and servers from earlier in this conversation no longer exist. Re-derive anything you need before relying on it." |
-| Run errors, in `RunEnded` | `RunError::BudgetExhausted` (§8.1), `RunError::Canceled` (§8.2), and `RunError::Model`, which carries a `ModelError` (§3.1) |
-| Model errors (§3.1) | `RateLimited`, `Overloaded`, `ContextOverflow`, `InvalidRequest`, and `Api` (any other failure) |
+| Run errors, in `RunEnded` | `RunError::BudgetExhausted` (§8.1), `RunError::Canceled` (§8.2), `RunError::Deleted` (§4.5), and `RunError::Model`, which carries a `ModelError` (§3.1) |
+| Model errors (§3.1) | `RateLimited`, `Overloaded`, `ContextOverflow`, `InvalidRequest`, and `Other` (any other failure) |
 | Tool errors, in `ToolOutcome` | the `ToolError` values of §3.3 |
-| Submit rejections (§4.3) | `SubmitError::KindMismatch`, `SubmitError::ContentConflict` |
+| Submit rejections (§4.3) | `SubmitError::KindMismatch`, `SubmitError::ContentConflict`, `SubmitError::Archived`, `SubmitError::Deleted` |
+| Archive rejections (§4.5) | `ArchiveError::Absent`, `ArchiveError::Deleted` |
 
 ### 9.4 Event kinds
 
@@ -338,7 +376,7 @@ The runtime emits these as application events on the actor event stream (actor �
 | `ModelCompleted` | a `ModelResponse` record commits |
 | `ToolCompleted` | a `ToolOutcome` record commits |
 | `RunEnded` | a `RunEnded` record commits; it carries the outcome less its completion |
-| `SandboxBound` | an activation's sandbox opens (§3.3) |
+| `SandboxOpened` | an activation's sandbox opens (§3.3) |
 | `SandboxReleased` | an activation releases its sandbox |
 
 ## 10. Invariants
@@ -353,7 +391,7 @@ The fence (E1) and the write-ahead obligation (E5) are wholly the entity's, and 
 | A4 | **Cancellation.** After a cancel is journaled, the run and, once faults cease, every descendant run end `Canceled` within bounded logical time, issuing no further model calls. | §8.2 | (none) |
 | A5 | **Single autonomous activation.** A node never runs two concurrent activations of one agent; on a converged cluster at most one is live; an addressed agent activates within bounded logical time of a message reaching its shard leader. | §4.4 | E6, entity-storage §5 |
 | A6 | **Idempotent submission.** A re-submitted turn id never starts a second run: it registers the caller's reply-to, or delivers the recorded outcome if the run ended, under any duplication or retry. | §4.3 | E1 (one commit) |
-| A7 | **Effect containment.** An activation binds at most one live sandbox and releases it on deactivation; every sandboxed call executes in its issuing activation's sandbox, never another agent's; sandbox loss surfaces in the journal (`ToolError` outcomes, `WorkspaceReset`), never as silent corruption. | §3.3, §5.3 | entity §5.1 (where an entity lives) |
+| A7 | **Effect containment.** An activation opens at most one live sandbox and releases it on deactivation; every sandboxed call executes in its issuing activation's sandbox, never another agent's; sandbox loss surfaces in the journal (`ToolError` outcomes, `WorkspaceReset`), never as silent corruption. | §3.3, §5.3 | entity §5.1 (where an entity lives) |
 
 ## 11. Security considerations
 
@@ -362,5 +400,5 @@ The runtime runs inside the cluster's trust boundary (actor-cluster §10). Outsi
 - **Model output reaches code only through the registry** (§5.1, §6.1).
 - **Tools are confined to their agent's sandbox** (§3.3), under the provider's tier obligations (agent-sandbox §5).
 - **Capabilities are granted only as declared and journaled** (§5.1, §5.4, §7; sandbox S4): a locked-down kind cannot escalate by delegating to a permissive one.
-- **Peers cannot inject outcomes:** an agent MUST accept only `agent.Submit`, `agent.Cancel`, and `agent.ReadRunOutcome` from the network (entity §5.2). The workflow commands carrying effects' outcomes are local-only (workflow §3.2).
+- **Peers cannot inject outcomes:** an agent MUST accept only `agent.Submit`, `agent.Cancel`, `agent.ReadRunOutcome`, `agent.Archive`, `agent.Unarchive`, and `agent.Delete` from the network (entity §5.2). The workflow commands carrying effects' outcomes are local-only (workflow §3.2).
 - **Turn ids and digests authenticate nothing** (§6.2, §4.3): the comparison of a re-submission guards against accidental turn-id reuse, not a crafted collision. Isolating callers is the gateway's ([agent gateway](agent-gateway-spec.md)).

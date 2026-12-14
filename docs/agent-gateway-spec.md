@@ -13,7 +13,7 @@ Principals exist only at the gateway; the entity layer carries none. A gateway h
 ### 1.1 Non-goals
 
 - Per-tenant budgets and quotas: a budget bounds a run (agent §8.1).
-- Agent deletion.
+- A list of a principal's agents: an agent is reached by its id alone.
 - Token formats and introspection: a token means what the verifier says (§3.2).
 - Any transport but HTTP and Server-Sent Events.
 
@@ -81,7 +81,7 @@ pub trait TokenVerifier: Send + Sync {
 - A client agent id MUST be non-empty and free of `/`; a request naming any other MUST fail with `400`.
 - The gateway MUST validate the agent id and resolve the kind before any side effect.
 - A child agent id (agent §7) MUST differ from every scoped agent key a gateway can admit.
-- The gateway MUST NOT address a child agent for a client.
+- The gateway MUST NOT address a child agent for a client. A client's delete of an agent reaches that agent's children through the agent itself (agent §4.5).
 - Children of distinct principals have distinct ids (agent §7).
 
 ## 6. Prompts and streams
@@ -95,7 +95,7 @@ A stream carries committed records as Server-Sent Events (§7.2).
 - A follow stream MUST end with `end` once its turn has ended, as following a turn does (agent §3.4): after the batch holding the turn's `RunEnded`, or at once when the turn's recorded outcome shows it ended behind the cursor.
 - A follow stream MUST stay open on a turn not yet accepted.
 - A streamed prompt MUST end with `outcome` once its run has ended: after the batch holding the turn's `RunEnded`, or alone, without waiting for that record, when it lies behind the cursor.
-- A streamed prompt MUST end with `error` once its submit is refused (a `409` code, §7.3) or the caller's wait ends.
+- A streamed prompt MUST end with `error` once its submit is refused (a `409` or `410` code, §7.3) or the caller's wait ends.
 
 ## 7. Registries
 
@@ -109,11 +109,14 @@ A stream carries committed records as Server-Sent Events (§7.2).
 | `GET /v1/{kind}/{agent}/records` | `from`, `limit` | One page of committed records after `from`. |
 | `GET /v1/{kind}/{agent}/stream` | `turn`, `from` | Stream committed records after `from` until `turn` has ended (§6). |
 | `POST /v1/{kind}/{agent}/cancel` | `turn` | Cancel the named run (agent §8.2); `204` on success. |
-| `GET /healthz`, `GET /readyz` | none | Unauthenticated liveness, and readiness (`503` once a shutdown drain begins). |
+| `POST /v1/{kind}/{agent}/archive` | none | Archive the agent (agent §4.5); `204` on success, and again when it is already archived. |
+| `POST /v1/{kind}/{agent}/unarchive` | none | Unarchive the agent (agent §4.5); `204` on success, and again when it is not archived. |
+| `DELETE /v1/{kind}/{agent}` | none | Delete the agent for good (agent §4.5); `204` on success, and again when it is already deleted or was never created. |
+| `GET /healthz`, `GET /readyz` | none | Unauthenticated liveness, and readiness (`503` once the drain of a stop begins). |
 
 | Body | JSON |
 |---|---|
-| a prompt's request | `{"turn": …, "content": …, "within_secs": …}`, the wait optional and 600 seconds when absent |
+| a prompt's request | `{"turn": …, "content": …, "timeout_secs": …}`, the wait optional and 600 seconds when absent |
 | a prompt's reply | `{"outcome": …}` |
 | a page of records | `{"records": […], "base": …}`: (sequence number, record) pairs, and the compaction base |
 | a record | `{"at_nanos": …, "body": …}`: the writing leader's clock reading, and one of the record kinds of agent §9.2 |
@@ -133,6 +136,10 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 | `TierAcquired` | `turn`, `tier` (the tier's name) |
 | `RunEnded` | `turn`, `outcome` |
 | `CancelDelivered` | `turn`, `call` |
+| `AgentArchived` | none |
+| `AgentUnarchived` | none |
+| `AgentDeleted` | none |
+| `DeleteDelivered` | `child` |
 
 | Header | On | Meaning |
 |---|---|---|
@@ -158,13 +165,16 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 | `400` | `bad_request` | malformed agent id or body, or a body over the bound (§6) |
 | `401` | `unauthorized` | missing or rejected token |
 | `404` | `unknown_kind` | a kind the gateway does not route |
+| `404` | `unknown_agent` | an archive or unarchive of an agent no turn created |
 | `409` | `turn_conflict` | the turn id is held with different content or budget |
 | `409` | `kind_mismatch` | the agent is not of the named kind |
+| `409` | `archived` | a new turn for an archived agent: refused until it is unarchived |
+| `410` | `deleted` | a prompt, archive, or unarchive of a deleted agent |
 | `502` | `upstream` | any other failure reaching the cluster |
 | `503` | `unavailable` | unreachable, backpressure, no quorum, or a leadership move: retryable |
 | `504` | `timeout` | the wait lapsed: re-submitting the same turn id re-attaches |
 
-Both `409` codes are permanent submit rejections, which a client MUST NOT retry (agent §4.3).
+`turn_conflict`, `kind_mismatch`, and `deleted` are permanent rejections, which a client MUST NOT retry (agent §4.3, §4.5).
 
 ## 8. Security considerations
 

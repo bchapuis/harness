@@ -121,7 +121,7 @@ The runtime's side:
 - `on_deactivate`, the deactivation hook, runs once on every deactivation path (§8).
 - `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
 - A hook's `HookCtx` offers the entity id, a self-reference, the system, and the blob area (entity-storage §9).
-- A decision's `EntityCtx` offers those and also death watch (§4) and the facet accessors (entity-facets §3.2).
+- A decision's `EntityCtx` offers those and also death watch (§4), the facet accessors (entity-facets §3.2), and a **compaction request**: the host snapshots at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8), and tells the requester whether a snapshot at the head is durable. A request whose batch fails to commit is answered that none is.
 - Neither context can persist or mutate state.
 
 ### 3.2 References
@@ -131,7 +131,7 @@ A boundary between a caller and the runtime. A reference carries only the entity
 | Operation | Takes | Yields |
 |---|---|---|
 | Id | nothing | the entity id |
-| Ask | a command the type accepts, optionally a deadline | the reply, released once the command's records are durable (§6), or an entity error |
+| Ask | a command the type accepts, optionally a timeout | the reply, released once the command's records are durable (§6), or an entity error |
 | Tell | a command the type accepts | the host's acceptance, or an enqueue-time entity error (actor §7) |
 | Subscribe | a sequence number | the committed head and a stream of later committed batches (§7.2) |
 | Follow | a sequence number | a follower over the committed events after it (§7.2) |
@@ -232,7 +232,7 @@ The **input gate** admits no command during an append; the **output gate** holds
 2. **Batch** the events, as facet 0, then every facet's staged records (entity-facets §4.1).
 3. **Read path:** an empty batch commits nothing; release the reply (§7).
 4. **Append** the batch after the known head (entity-storage §3.1).
-5. **Committed:** fold into the state and facet forms, emit `Committed`, deliver to subscribers (§7.2), snapshot on the trigger (entity-storage §8), and release the reply.
+5. **Committed:** fold into the state and facet forms, emit `Committed`, deliver to subscribers (§7.2), snapshot on the trigger or on the decision's compaction request (§3.1, entity-storage §8), and release the reply.
 6. **Not leader** or **unavailable:** end the activation (§8) and answer that error.
 
 - The host MUST NOT fold or release the reply before the batch commits, nor reply success if it does not (**E5**).

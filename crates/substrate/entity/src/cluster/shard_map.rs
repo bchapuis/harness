@@ -26,23 +26,23 @@ use serde::Serialize;
 
 use crate::cluster::replica_store::ReplicaTransport;
 use crate::cluster::replicator::Allocation;
-use crate::cluster::replicator::Deadlines;
 use crate::cluster::replicator::InFlight;
 use crate::cluster::replicator::MergeRole;
-use crate::cluster::replicator::QuorumReplicator;
+use crate::cluster::replicator::QuorumEntityJournal;
 use crate::cluster::replicator::SplitPlan;
+use crate::cluster::replicator::Timeouts;
 use crate::entity::EntityId;
 use crate::event::EntityEvent;
 use crate::journal::DynEntityJournal;
 use crate::journal::local::LocalEntityJournal;
-use crate::store::blocking::NodeStore;
-use crate::system::FailureDomains;
-use crate::system::KeyRange;
-use crate::system::MAP_SHARD_INDEX;
-use crate::system::ShardId;
-use crate::system::group_id_for;
-use crate::system::initial_ranges;
-use crate::system::select_replicas;
+use crate::shard::FailureDomains;
+use crate::shard::KeyRange;
+use crate::shard::MAP_SHARD_INDEX;
+use crate::shard::ShardId;
+use crate::shard::group_id_for;
+use crate::shard::initial_ranges;
+use crate::shard::select_replicas;
+use crate::store::node::NodeStore;
 
 /// Every lock here guards plain data, so a poisoned one means a bug elsewhere.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -92,9 +92,9 @@ pub(crate) fn resolve_shard(
     key: &str,
     shards: usize,
 ) -> ShardId {
-    match map.shard_of(crate::system::name_hash(entity_type, key)) {
+    match map.shard_of(crate::shard::name_hash(entity_type, key)) {
         Some(index) => ShardId { entity_type, index },
-        None => crate::system::shard_for(entity_type, key, shards),
+        None => crate::shard::shard_for(entity_type, key, shards),
     }
 }
 
@@ -179,7 +179,7 @@ impl LocalShardMap {
     pub(crate) fn new(node: NodeId, shards: usize, store: NodeStore) -> LocalShardMap {
         let journals = (0..shards)
             .map(|shard| {
-                Arc::new(LocalEntityJournal::over(store.clone(), shard as u32))
+                Arc::new(LocalEntityJournal::new(store.clone(), shard as u32))
                     as Arc<dyn DynEntityJournal>
             })
             .collect();
@@ -197,7 +197,7 @@ impl ShardMapSource for LocalShardMap {
     }
 
     fn shard_of(&self, hash: u64) -> Option<u32> {
-        Some(crate::system::founding_index(hash, self.journals.len()))
+        Some(crate::shard::founding_index(hash, self.journals.len()))
     }
 
     fn shard_indices(&self) -> Vec<u32> {
@@ -285,7 +285,7 @@ impl Inner {
 type EmitEvent = Arc<dyn Fn(EntityEvent) + Send + Sync>;
 
 /// The replicators of the shards this node hosts, typed, for the drivers.
-type ShardHandles<R> = BTreeMap<u32, Arc<QuorumReplicator<R>>>;
+type ShardHandles<R> = BTreeMap<u32, Arc<QuorumEntityJournal<R>>>;
 
 /// The `Quorum` level's map over a per-type consensus group.
 pub(crate) struct RaftShardMap {
@@ -306,7 +306,7 @@ impl RaftShardMap {
         split_threshold_bytes: u64,
         local: NodeStore,
         transport: Arc<dyn ReplicaTransport>,
-        deadlines: Deadlines,
+        timeouts: Timeouts,
         domains: Option<FailureDomains>,
         emit: EmitEvent,
     ) -> RaftShardMap {
@@ -341,7 +341,7 @@ impl RaftShardMap {
                 handles: Arc::clone(&handles),
                 local: local.clone(),
                 transport,
-                deadlines,
+                timeouts,
                 emit: Arc::clone(&emit),
             },
             commits,
@@ -412,7 +412,7 @@ impl RaftShardMap {
 }
 
 /// Rounds [`transfer_all`] tries: enough for a lagging peer to catch up, after
-/// which it is unreachable and waiting only delays the shutdown.
+/// which it is unreachable and waiting only delays the stop.
 const HANDOFF_ROUNDS: usize = 10;
 
 const HANDOFF_ROUND_WAIT: Duration = Duration::from_millis(50);
@@ -508,7 +508,7 @@ struct ShardApply<R: RaftConsensus> {
     handles: Arc<Mutex<ShardHandles<R>>>,
     local: NodeStore,
     transport: Arc<dyn ReplicaTransport>,
-    deadlines: Deadlines,
+    timeouts: Timeouts,
     emit: EmitEvent,
 }
 
@@ -522,7 +522,7 @@ impl<R: RaftConsensus> ShardApply<R> {
     /// Build and register this node's journal for `shard`.
     fn build(&self, shard: u32, allocation: Arc<Mutex<Allocation>>) {
         let shard_group = shard_group_id(self.entity_type, shard);
-        let replicator = QuorumReplicator::for_shard(
+        let replicator = QuorumEntityJournal::new(
             self.consensus.clone(),
             self.self_node,
             shard_group,
@@ -530,7 +530,7 @@ impl<R: RaftConsensus> ShardApply<R> {
             allocation,
             self.local.clone(),
             Arc::clone(&self.transport),
-            self.deadlines,
+            self.timeouts,
         );
         lock(&self.handles).insert(shard, Arc::clone(&replicator));
         lock(&self.inner)
@@ -1018,7 +1018,7 @@ async fn migrate_loop<R: RaftConsensus + ActorSystem>(
 /// majority, so no append to the moving range reaches a quorum (**E15**), then
 /// transfer each entity `moves` keeps to `dest`. `false` means try again.
 async fn transfer_pass<R: RaftConsensus>(
-    replicator: &QuorumReplicator<R>,
+    replicator: &QuorumEntityJournal<R>,
     seal_from: u64,
     dest: u32,
     dest_replicas: &[NodeId],
@@ -1116,7 +1116,7 @@ async fn split_loop<R: RaftConsensus + ActorSystem>(
                     plan.boundary,
                     plan.child,
                     &replicas,
-                    |entity| crate::system::name_at_or_above(entity, plan.boundary),
+                    |entity| crate::shard::name_at_or_above(entity, plan.boundary),
                 )
                 .await;
                 if complete

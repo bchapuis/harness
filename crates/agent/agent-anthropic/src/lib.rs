@@ -9,12 +9,12 @@ use agent::BoxFuture;
 use agent::CallId;
 use agent::Clock;
 use agent::Entropy;
-use agent::Entry;
 use agent::Model;
 use agent::ModelError;
 use agent::ModelRequest;
 use agent::ModelResponse;
 use agent::ToolCall;
+use agent::TranscriptEntry;
 use agent::Usage;
 use agent::WORKSPACE_RESET_NOTICE;
 use serde::Deserialize;
@@ -96,14 +96,16 @@ impl<C: Clock, E: Entropy> Model for AnthropicModel<C, E> {
             loop {
                 let outcome = match http.post(PATH, &headers, body.clone()).await {
                     Ok(response) => classify(&response),
-                    Err(HttpError(e)) => Err(ModelError::Api(format!("transport: {e}"))),
+                    Err(HttpError(e)) => Err(ModelError::Other(format!("transport: {e}"))),
                 };
                 // A completion has no side effect, so retrying one is safe;
                 // a request the API refuses as malformed or too long would be
                 // refused again (§3.1).
                 match (outcome, backoffs.next()) {
                     (
-                        Err(ModelError::RateLimited | ModelError::Overloaded | ModelError::Api(_)),
+                        Err(
+                            ModelError::RateLimited | ModelError::Overloaded | ModelError::Other(_),
+                        ),
                         Some(delay),
                     ) => clock.sleep(delay).await,
                     (outcome, _) => return outcome,
@@ -123,8 +125,8 @@ fn encode(req: &ModelRequest) -> Value {
     };
     for entry in req.transcript.iter() {
         match entry {
-            Entry::User(text) => push("user", json!({"type": "text", "text": text})),
-            Entry::Assistant { content, calls } => {
+            TranscriptEntry::User(text) => push("user", json!({"type": "text", "text": text})),
+            TranscriptEntry::Assistant { content, calls } => {
                 if !content.is_empty() {
                     push("assistant", json!({"type": "text", "text": content}));
                 }
@@ -140,7 +142,7 @@ fn encode(req: &ModelRequest) -> Value {
                     );
                 }
             }
-            Entry::ToolResult { call, outcome } => {
+            TranscriptEntry::ToolOutcome { call, outcome } => {
                 let content = match outcome {
                     Ok(Value::String(text)) => text.clone(),
                     Ok(value) => value.to_string(),
@@ -157,7 +159,7 @@ fn encode(req: &ModelRequest) -> Value {
                 );
             }
             // Runtime-authored input, never a tool result: it answers no call.
-            Entry::WorkspaceReset => push(
+            TranscriptEntry::WorkspaceReset => push(
                 "user",
                 json!({"type": "text", "text": WORKSPACE_RESET_NOTICE}),
             ),
@@ -168,8 +170,8 @@ fn encode(req: &ModelRequest) -> Value {
         .map(|(role, content)| json!({"role": role, "content": content}))
         .collect();
     let mut body = json!({
-        "model": req.params.model,
-        "max_tokens": req.params.max_tokens,
+        "model": req.config.id,
+        "max_tokens": req.config.max_tokens,
         "system": req.system_prompt,
         "messages": messages,
     });
@@ -233,7 +235,7 @@ struct ApiErrorBody {
 fn classify(response: &HttpResponse) -> Result<ModelResponse, ModelError> {
     if response.status == 200 {
         let parsed: ApiResponse = serde_json::from_slice(&response.body)
-            .map_err(|e| ModelError::Api(format!("malformed response body: {e}")))?;
+            .map_err(|e| ModelError::Other(format!("malformed response body: {e}")))?;
         let mut content = String::new();
         let mut calls = Vec::new();
         for block in parsed.content {
@@ -268,7 +270,7 @@ fn classify(response: &HttpResponse) -> Result<ModelResponse, ModelError> {
         // The API reports an over-long prompt as an invalid request.
         (400, _) if detail.message.contains("prompt is too long") => ModelError::ContextOverflow,
         (400, _) | (_, "invalid_request_error") => ModelError::InvalidRequest(detail.message),
-        _ => ModelError::Api(format!("{}: {}", detail.kind, detail.message)),
+        _ => ModelError::Other(format!("{}: {}", detail.kind, detail.message)),
     })
 }
 
@@ -338,8 +340,8 @@ mod tests {
     fn request() -> ModelRequest {
         ModelRequest {
             system_prompt: "be terse".to_string(),
-            params: ModelConfig {
-                model: "claude-sonnet-4-6".to_string(),
+            config: ModelConfig {
+                id: "claude-sonnet-4-6".to_string(),
                 max_tokens: 1234,
             },
             tools: vec![ToolSpec {
@@ -348,8 +350,8 @@ mod tests {
                 input_schema: json!({"type": "object"}),
             }],
             transcript: Arc::new(vec![
-                Entry::User("hello".to_string()),
-                Entry::Assistant {
+                TranscriptEntry::User("hello".to_string()),
+                TranscriptEntry::Assistant {
                     content: "using a tool".to_string(),
                     calls: vec![ToolCall {
                         id: CallId::new("tu_1"),
@@ -357,11 +359,11 @@ mod tests {
                         input: json!({"cmd": "ls"}),
                     }],
                 },
-                Entry::ToolResult {
+                TranscriptEntry::ToolOutcome {
                     call: CallId::new("tu_1"),
                     outcome: Err(ToolError::Timeout),
                 },
-                Entry::WorkspaceReset,
+                TranscriptEntry::WorkspaceReset,
             ]),
         }
     }

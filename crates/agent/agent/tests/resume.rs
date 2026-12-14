@@ -14,7 +14,7 @@ use agent::AgentId;
 use agent::EntityConfig;
 use agent::Followed;
 use agent::KindId;
-use agent::RECORDS_PAGE;
+use agent::MAX_RECORDS_PAGE;
 use agent::RecordBody;
 use agent::Seq;
 use agent::TurnId;
@@ -36,7 +36,7 @@ fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let first = agent.prompt(turn("t-1", "one")).await.unwrap().unwrap();
-        assert_eq!(first.text(), "done");
+        assert_eq!(first.content(), "done");
         if hibernate {
             clock.sleep(Duration::from_secs(5)).await;
             assert_eq!(lifecycle(&stream.events()), (1, 1), "asleep");
@@ -50,7 +50,7 @@ fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
             clock.sleep(Duration::from_secs(5)).await;
         }
         let second = agent.prompt(turn("t-2", "two")).await.unwrap().unwrap();
-        assert_eq!(second.text(), "done");
+        assert_eq!(second.content(), "done");
         let records = journal(&agent).await;
         clock.sleep(Duration::from_secs(5)).await;
         records
@@ -116,12 +116,12 @@ fn a_read_below_the_compaction_base_reports_the_truncation() {
             agent.prompt(turn(id, "go")).await.unwrap().unwrap();
         }
 
-        let page = agent.records(Seq::ZERO, RECORDS_PAGE).await.unwrap();
+        let page = agent.records(Seq::ZERO, MAX_RECORDS_PAGE).await.unwrap();
         assert!(page.base > Seq::ZERO, "compaction ran");
         assert!(!page.events.is_empty(), "a suffix survives it");
         assert!(page.events.iter().all(|(seq, _)| *seq > page.base));
 
-        let from_base = agent.records(page.base, RECORDS_PAGE).await.unwrap();
+        let from_base = agent.records(page.base, MAX_RECORDS_PAGE).await.unwrap();
         assert!(from_base.base <= page.base, "complete from its cursor");
         assert_eq!(from_base.events, page.events);
 

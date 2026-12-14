@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Message;
 use actor::Spawner;
 use actor_simulation::Recorder;
@@ -51,9 +52,15 @@ enum Index {
 fn rig(seed: u64, idle_after: Duration, index: Index) -> (Simulation, Recorder, Entities<Timer>) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     let store = move |entity_type: &str, _| -> Arc<dyn EntityStore> {
         match index {
             Index::Refuses if entity_type == ALARM_INDEX_TYPE => Arc::new(StaticEntityStore::new(

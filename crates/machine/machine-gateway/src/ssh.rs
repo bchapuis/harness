@@ -190,7 +190,7 @@ impl<A: MachineAuthority, B: ChannelBackend> Handler for GatewayHandler<A, B> {
         // against the set as it is now. An unreachable machine authorizes
         // nothing.
         let keys = self.authority.keys(&self.machine).await;
-        if !keys.is_ok_and(|keys| keys::is_authorized(public_key, &keys.authorized)) {
+        if !keys.is_ok_and(|keys| keys::is_authorized(public_key, &keys.authorized_keys)) {
             return Ok(Auth::reject());
         }
         let principal = keys::principal(user, public_key);

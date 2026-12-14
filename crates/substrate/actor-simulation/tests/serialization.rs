@@ -44,11 +44,11 @@ fn the_dispatch_registry_is_an_allowlist() {
     let (greet, get, unknown) = sim.block_on(async move {
         let greeter = node_a.spawn(Greeter::<SimNode>::new("Hello"));
         let codec = node_b.codec();
-        let within = Duration::from_secs(5);
+        let timeout = Duration::from_secs(5);
         let greet = Greet {
             name: "world".into(),
         };
-        let ask = |manifest, payload| node_b.remote_ask(greeter.id(), manifest, payload, within);
+        let ask = |manifest, payload| node_b.remote_ask(greeter.id(), manifest, payload, timeout);
         (
             ask(Greet::MANIFEST, codec.encode(&greet).unwrap()).await,
             ask(Get::MANIFEST, codec.encode(&Get).unwrap()).await,

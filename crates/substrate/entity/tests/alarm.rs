@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor_simulation::SimSystem;
@@ -81,7 +82,12 @@ impl EntityHandler<Status> for AlarmEntity {
 
 fn rig(seed: u64) -> (Simulation, Entities<AlarmEntity>) {
     let sim = Simulation::new(seed);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner()).build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig::default(),
+    );
     let entities = system.entities::<AlarmEntity>(EntityConfig {
         idle_after: Duration::from_secs(10),
         ..EntityConfig::default()

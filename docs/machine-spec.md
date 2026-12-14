@@ -11,9 +11,9 @@ A persistent machine is a name-addressed machine, a lightweight VM that a person
 ### 1.1 Non-goals
 
 - **An agent:** a persistent machine has no run loop or autonomy and does nothing until a person attaches (the [agent spec](agent-spec.md)).
-- **A durable root:** every boot starts from the base image, and what a guest writes outside its home lasts until the machine stops (§6).
-- **Per-keystroke durability:** the home is durable to the last capture (§6).
-- **Live process migration:** a migration or crash reboots the machine from its base image, with its home as last captured (§7).
+- **A durable root:** every boot starts from the base image, and what a guest writes outside its workspace lasts until the machine stops (§6).
+- **Per-keystroke durability:** the workspace is durable to the last capture (§6).
+- **Live process migration:** a migration or crash reboots the machine from its base image, with its workspace as last captured (§7).
 - **New consensus or isolation:** durability and the fence are the entity layer's, confinement the mechanism's (machine-host §2).
 - **Network for the agent sandbox:** the persistent machine's network seam is outside the sandbox's tier model (the [agent-sandbox spec](agent-sandbox-spec.md)) and grants it nothing.
 
@@ -30,7 +30,7 @@ Each class conforms by meeting:
 
 ## 2. Model
 
-A persistent machine is there so that a home outlives the machine that mounts it: the machine is disposable, and the home is durable to its last capture. A session takes three steps (§5.1, §6):
+A persistent machine is there so that a workspace outlives the machine that mounts it: the machine is disposable, and the workspace is durable to its last capture. A session takes three steps (§5.1, §6):
 
 | Step | Does | Why |
 |---|---|---|
@@ -199,7 +199,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 - **Hibernation:** the persistent machine MUST refuse idle hibernation while an attachment is live or the workspace directory might hold writes no capture has staged (§6).
 - **Deactivation:** every end of an activation MUST stop the machine.
 - **The session lease:** while attached, the activation MUST commit a fenced append at least once per lease interval. Any outcome but a contiguous commit ends the activation (entity §6).
-- **The deposed side:** a deposed activation MUST stop its machine and sever its attachments within the lease interval plus one bounded capture and the quorum deadline (entity-storage §10; M5). Until then its machine can run beside the new leader's, unable to commit, and its workspace directory is discarded (E20).
+- **The deposed side:** a deposed activation MUST stop its machine and sever its attachments within the lease interval plus one bounded capture and the quorum timeout (entity-storage §10; M5). Until then its machine can run beside the new leader's, unable to commit, and its workspace directory is discarded (E20).
 - **Crash and failover:** the new leader boots the base image on the next attach, with the workspace as last captured (entity-storage §5, E14); later writes are lost and the connection dropped, and the workspace never forks or corrupts (entity-storage §10, E11).
 - **Planned migration:** a cooperative handoff (entity-storage §5.2) is a forced step-down, which stages nothing (entity-facets §3.2): lossless for a persistent machine already captured, M3's window for an attached persistent machine with uncaptured writes.
 - **Routing:** any gateway serves a connection, and its channels reach the guest through the relay of the node that runs the machine (§3.5, §5.1). A leadership change severs the connection and never moves it; the client reconnects, to any gateway.
@@ -223,7 +223,7 @@ These add to E1–E21 and F1–F4.
 
 | # | Invariant | Defined in |
 |---|---|---|
-| **M1** | **Single workspace, never forked.** Only the shard leader appends workspace state, term-fenced (E1), each capture's delta in one batch (E19), so the home never forks or mixes histories. | §6, §7; entity-storage §5, entity-facets §5.1 |
+| **M1** | **Single workspace, never forked.** Only the shard leader appends workspace state, term-fenced (E1), each capture's delta in one batch (E19), so the workspace never forks or mixes histories. | §6, §7; entity-storage §5, entity-facets §5.1 |
 | **M2** | **Lossless across idle hibernation.** The final capture, run when the last attachment goes, pulls the workspace before it stops the machine, and a persistent machine hibernates only once its directory is staged, so it re-activates with the workspace as the final capture pulled it (E12, E14). A final capture whose pull fails loses the writes since the last pull, and journals the loss. A cooperative handoff runs no capture, so it is lossless only for a persistent machine already captured. | §6, §7 |
 | **M3** | **Bounded crash window.** On node loss mid-session the workspace rewinds to the last committed capture, never a fork or a torn tree (E19, F4, E11); the window is the capture cadence. The root is the base image's at every boot. | §6, §7 |
 | **M4** | **Authenticated, attributable, isolated ingress.** A session is bridged only for a key the current journaled policy authorizes; every attachment and detachment is journaled with a principal derived from that key; a session reaches only its own machine's guest. | §5.1 |
@@ -232,7 +232,7 @@ These add to E1–E21 and F1–F4.
 
 ## 10. Security considerations
 
-- **Untrusted guests:** the base image and `machine-guest` are the owner's code. A compromise of a root ends when its machine stops; one written into the home, a shell startup file for one, returns at every boot. The host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
+- **Untrusted guests:** the base image and `machine-guest` are the owner's code. A compromise of a root ends when its machine stops; one written into the workspace, a shell startup file for one, returns at every boot. The host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
 - **Gateways** are cluster members inside the cluster's trust boundary, as the agent gateway is ([agent gateway](agent-gateway-spec.md)): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
 - **The relay** is as trusted as the cluster's plaintext transport (actor-cluster §10): the secret that opens it crosses it in the clear, and so does every session byte between a gateway and a node. Both belong on a network the operator controls (§3.5).
 - **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a persistent machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (actor-cluster §3.6) bound who that is.

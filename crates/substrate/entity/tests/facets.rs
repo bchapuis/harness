@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor_simulation::Recorder;
@@ -21,8 +22,8 @@ use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::facet::BlobId;
-use entity::facet::INLINE_MAX;
 use entity::facet::Kv;
+use entity::facet::MAX_INLINE_BYTES;
 use entity::facet::Workspace;
 use serde::Deserialize;
 use serde::Serialize;
@@ -131,7 +132,7 @@ impl EntityHandler<Collect> for Project {
 /// A value one byte past the inline bound, so it spills to the blob area
 /// (§5.1).
 fn big() -> Vec<u8> {
-    vec![7; INLINE_MAX + 1]
+    vec![7; MAX_INLINE_BYTES + 1]
 }
 
 /// Everything observable, read in one command.
@@ -183,9 +184,15 @@ fn facets_commit_together_and_survive_hibernation() {
     let scratch = tempfile::tempdir().expect("tempdir");
     let sim = Simulation::new(11);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     let projects = system
         .entity_node()
         .facets_dir(scratch.path())

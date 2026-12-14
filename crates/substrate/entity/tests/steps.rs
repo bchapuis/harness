@@ -7,7 +7,8 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Spawner;
 use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
@@ -37,9 +38,15 @@ fn rig(
 ) -> (Simulation, Recorder, Entities<Pipeline>) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     let pipelines = system.entity_node().entities_named::<Pipeline>(
         PIPELINE_TYPE,
         EntityConfig {

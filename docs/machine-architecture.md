@@ -67,7 +67,7 @@ A step is the step under it and what it adds, and its why is what the steps unde
 | WAL | An append-only file of records | the log | So a record that was acknowledged survives a crash |
 | Actor | Isolated state that handles one message at a time | the `Mailbox`, the state | So no two things share state, on one node or across nodes |
 | Entity | A durable actor with a name, whose state is folded from its journal | the journal | So state outlives the node that holds it, under one name |
-| Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the workspace, the mount, the machine | So a machine's home outlives the machine and its node |
+| Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the workspace, the mount, the machine | So a machine's workspace outlives the machine and its node |
 | Gateway | The public entry, which an SSH caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
 
 Figure 1 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
@@ -235,7 +235,7 @@ Of a persistent machine, only the workspace lasts. The machine itself is thrown 
 
 ### 4.1 What lasts
 
-A machine boots from its base image, which the owner supplies, and runs on its own copy of it. The machine writes that copy, and the copy is discarded when the machine stops. So a program installed outside the home lasts until the machine stops, and every boot starts fresh ([machine](machine-spec.md) §2).
+A machine boots from its base image, which the owner supplies, and runs on its own copy of it. The machine writes that copy, and the copy is discarded when the machine stops. So a program installed outside the workspace lasts until the machine stops, and every boot starts fresh ([machine](machine-spec.md) §2).
 
 The workspace lasts as of its last capture. While someone is connected, the alarm captures it once per checkpoint interval, set when the machine is provisioned. A crash loses at most the writes since the last capture, and a capture that fails is journaled as skipped ([machine](machine-spec.md) §6). The workspace's file commands read and write it with no machine running ([machine](machine-spec.md) §4).
 

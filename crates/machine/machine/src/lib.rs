@@ -10,12 +10,14 @@
 //! from a gateway on another host.
 //! An [`EgressConfig`] gives a node's machines a network.
 
-mod machine;
 // Only the hosted provider installs egress, but its ruleset tests always run.
 #[cfg_attr(not(feature = "host"), allow(dead_code))]
-mod net;
+mod egress;
+mod machine;
 mod provider;
 
+pub use egress::Cidr;
+pub use egress::EgressConfig;
 pub use machine::AddKey;
 pub use machine::Attach;
 pub use machine::Attachment;
@@ -23,7 +25,6 @@ pub use machine::Detach;
 pub use machine::DetachReason;
 pub use machine::EgressPolicy;
 pub use machine::GatewayPolicyReply;
-pub use machine::HomeCaches;
 pub use machine::ListWorkspace;
 pub use machine::MACHINE_TYPE;
 pub use machine::MAX_WORKSPACE_FILE_BYTES;
@@ -39,10 +40,9 @@ pub use machine::RemoveWorkspacePath;
 pub use machine::RevokeKey;
 pub use machine::SetEgress;
 pub use machine::StatusReply;
+pub use machine::WorkspaceCaches;
 pub use machine::WorkspaceFileInfo;
 pub use machine::WriteWorkspaceFile;
-pub use net::Cidr;
-pub use net::EgressConfig;
 pub use provider::BootSpec;
 pub use provider::MachineProvider;
 pub use provider::ProviderError;

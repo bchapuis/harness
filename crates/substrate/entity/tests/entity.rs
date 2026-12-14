@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use actor::ActorId;
 use actor::BoxError;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor::Spawner;
@@ -50,9 +51,15 @@ use support::ReadCount;
 fn local(seed: u64) -> (Simulation, Recorder, SimSystem) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     (sim, recorder, system)
 }
 

@@ -42,7 +42,7 @@ impl Default for ComputeLimits {
 
 /// A kind's sandbox configuration (§3.3), covered by the kind digest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SandboxProfile {
+pub struct SandboxConfig {
     /// Interpreted by the provider.
     pub image: String,
     /// `None` is exactly the tiers the kind's tools declare (§6.1).
@@ -52,15 +52,15 @@ pub struct SandboxProfile {
     pub compute: ComputeLimits,
 }
 
-impl SandboxProfile {
-    pub fn image(image: impl Into<String>) -> SandboxProfile {
-        SandboxProfile {
+impl SandboxConfig {
+    pub fn image(image: impl Into<String>) -> SandboxConfig {
+        SandboxConfig {
             image: image.into(),
-            ..SandboxProfile::default()
+            ..SandboxConfig::default()
         }
     }
 
-    pub fn cap(mut self, tiers: impl IntoIterator<Item = Tier>) -> SandboxProfile {
+    pub fn tier_cap(mut self, tiers: impl IntoIterator<Item = Tier>) -> SandboxConfig {
         self.tier_cap = Some(tiers.into_iter().collect());
         self
     }
@@ -135,7 +135,7 @@ pub trait SandboxProvider: Send + Sync + 'static {
     fn open(
         &self,
         agent: &AgentId,
-        profile: &SandboxProfile,
+        config: &SandboxConfig,
         workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>>;
 }

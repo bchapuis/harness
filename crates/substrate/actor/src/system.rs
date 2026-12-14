@@ -108,14 +108,14 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
     fn codec(&self) -> Codec;
 
     /// Sends an encoded ask to an actor on another node and awaits the
-    /// encoded reply, for at most `within`. [`ActorRef`] emits the ask's
+    /// encoded reply, for at most `timeout`. [`ActorRef`] emits the ask's
     /// events.
     fn remote_ask(
         &self,
         recipient: &ActorId,
         manifest: Manifest,
         payload: Vec<u8>,
-        within: Duration,
+        timeout: Duration,
     ) -> impl Future<Output = Result<Vec<u8>, CallError>> + Send;
 
     /// Sends an encoded tell to an actor on another node.
@@ -179,82 +179,57 @@ impl<C, E, S> Clone for LocalSystem<C, E, S> {
     }
 }
 
-/// Configures a [`LocalSystem`]. The defaults are node 0, mailboxes of 64
-/// messages, the JSON codec, and no event sink.
-pub struct LocalSystemBuilder<C, E, S> {
-    clock: C,
-    entropy: E,
-    spawner: S,
-    node: NodeId,
-    mailbox_capacity: usize,
-    codec: Codec,
-    events: Arc<dyn EventSink>,
+/// What a [`LocalSystem`] takes beside its seams. The defaults are node 0,
+/// mailboxes of 64 messages, the JSON codec, and no event sink.
+pub struct LocalConfig {
+    pub node: NodeId,
+    /// Positive.
+    pub mailbox_capacity: usize,
+    pub codec: Codec,
+    pub events: Arc<dyn EventSink>,
 }
 
-impl<C: Clock, E: Entropy, S: Spawner> LocalSystemBuilder<C, E, S> {
-    pub fn new(clock: C, entropy: E, spawner: S) -> LocalSystemBuilder<C, E, S> {
-        LocalSystemBuilder {
-            clock,
-            entropy,
-            spawner,
+impl Default for LocalConfig {
+    fn default() -> LocalConfig {
+        LocalConfig {
             node: NodeId::new(0),
             mailbox_capacity: 64,
             codec: Codec::Json,
             events: Arc::new(()),
         }
     }
+}
 
-    pub fn node(mut self, node: NodeId) -> Self {
-        self.node = node;
-        self
-    }
-
+impl<C: Clock, E: Entropy, S: Spawner> LocalSystem<C, E, S> {
+    /// Start a single-node system over the given seams.
+    ///
     /// # Panics
     ///
-    /// If `capacity` is zero.
-    pub fn mailbox_capacity(mut self, capacity: usize) -> Self {
-        assert!(capacity > 0, "mailbox capacity must be positive");
-        self.mailbox_capacity = capacity;
-        self
-    }
-
-    pub fn codec(mut self, codec: Codec) -> Self {
-        self.codec = codec;
-        self
-    }
-
-    pub fn events(mut self, events: Arc<dyn EventSink>) -> Self {
-        self.events = events;
-        self
-    }
-
-    pub fn build(self) -> LocalSystem<C, E, S> {
+    /// If `config.mailbox_capacity` is zero.
+    pub fn start(clock: C, entropy: E, spawner: S, config: LocalConfig) -> LocalSystem<C, E, S> {
+        assert!(
+            config.mailbox_capacity > 0,
+            "mailbox capacity must be positive"
+        );
         // Incarnation 0: no reference to a single node's actors outlives its
         // process.
         let host = LocalHost::new(
-            self.node,
-            Arc::clone(&self.events),
-            self.mailbox_capacity,
+            config.node,
+            Arc::clone(&config.events),
+            config.mailbox_capacity,
             0,
         );
         LocalSystem {
             inner: Arc::new(Inner {
-                clock: self.clock,
-                entropy: self.entropy,
-                spawner: self.spawner,
-                codec: self.codec,
-                events: self.events,
+                clock,
+                entropy,
+                spawner,
+                codec: config.codec,
+                events: config.events,
                 host,
                 receptionist: Arc::default(),
             }),
         }
-    }
-}
-
-impl<C: Clock, E: Entropy, S: Spawner> LocalSystem<C, E, S> {
-    /// A system with the builder's defaults.
-    pub fn new(clock: C, entropy: E, spawner: S) -> LocalSystem<C, E, S> {
-        LocalSystemBuilder::new(clock, entropy, spawner).build()
     }
 
     /// The entropy source itself, for what [`ActorSystem::next_random`] does
@@ -290,7 +265,7 @@ impl<C: Clock, E: Entropy, S: Spawner> ActorSystem for LocalSystem<C, E, S> {
         _recipient: &ActorId,
         _manifest: Manifest,
         _payload: Vec<u8>,
-        _within: Duration,
+        _timeout: Duration,
     ) -> Result<Vec<u8>, CallError> {
         Err(CallError::Unreachable)
     }

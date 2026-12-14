@@ -24,11 +24,11 @@ use serde::Serialize;
 use crate::blob::BlobId;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
-use crate::facet::checkpoint::RootSet;
-use crate::facet::checkpoint::get_concat;
-use crate::facet::checkpoint::io_facet_err;
-use crate::facet::checkpoint::join_all_results;
-use crate::facet::checkpoint::put_chunked;
+use crate::facet::blob_io::RootSet;
+use crate::facet::blob_io::get_concat;
+use crate::facet::blob_io::io_facet_err;
+use crate::facet::blob_io::join_all_results;
+use crate::facet::blob_io::put_chunked;
 use crate::facet::seam::Facet;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
@@ -311,7 +311,7 @@ impl<X: Exclusions> Facet for Workspace<X> {
             };
             files.push(WorkspaceManifestFile { path, len, chunks });
         }
-        put_chunked(env.blobs(), to_put, "workspace checkpoint").await?;
+        put_chunked(env.blobs(), to_put, "workspace snapshot").await?;
         let mut roots = dir.roots.lock().expect("workspace roots lock");
         for file in &files {
             roots.extend(file.chunks.iter().copied());
@@ -341,7 +341,7 @@ impl<X: Exclusions> Facet for Workspace<X> {
                 manifest
                     .files
                     .iter()
-                    .map(|file| get_concat(env.blobs(), &file.chunks, "workspace checkpoint")),
+                    .map(|file| get_concat(env.blobs(), &file.chunks, "workspace snapshot")),
             )
             .await?;
             for (file, content) in manifest.files.into_iter().zip(contents) {
@@ -460,6 +460,36 @@ where
                 .expect("facet writes are only valid inside a command handler (entity-facets §4)");
             let dir = form.0.as_ref().ok_or(WorkspaceError::NotMaterialized)?;
             capture_into(dir, X::NAMES, stage)
+        })
+    }
+
+    /// Remove everything under the directory, the excluded names included, and
+    /// stage the removal of the whole durable tree into this command's batch.
+    /// The directory itself stays. Synchronous disk I/O. Panics outside a
+    /// command.
+    pub fn clear(&self) -> Result<(), WorkspaceError> {
+        self.cell.with_overlay::<Workspace<X>, I, _>(|form, stage| {
+            let stage = stage
+                .expect("facet writes are only valid inside a command handler (entity-facets §4)");
+            let dir = form.0.as_ref().ok_or(WorkspaceError::NotMaterialized)?;
+            if !dir.root.is_dir() {
+                return Err(WorkspaceError::RootLost);
+            }
+            for entry in fs::read_dir(&dir.root).map_err(io_ws_err)? {
+                let entry = entry.map_err(io_ws_err)?;
+                // A link is removed, never followed.
+                if entry.file_type().map_err(io_ws_err)?.is_dir() {
+                    fs::remove_dir_all(entry.path()).map_err(io_ws_err)?;
+                } else {
+                    fs::remove_file(entry.path()).map_err(io_ws_err)?;
+                }
+            }
+            // Staged last, once nothing can fail: what an earlier capture of
+            // this command staged is gone from the directory too.
+            let index = dir.index.lock().expect("workspace index lock");
+            stage.writes.clear();
+            stage.removes = index.keys().cloned().collect();
+            Ok(())
         })
     }
 }

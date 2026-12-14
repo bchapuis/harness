@@ -45,7 +45,7 @@ impl<S: EntitySystem> MachineProvider for FakeProvider<S> {
         // The guest takes a copy of the directory, as a microVM does.
         let copied = read_tree(&spec.workspace);
         let running = Arc::new(FakeMachine {
-            killed: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
             dir: spec.workspace,
             workspace: Mutex::new(copied.as_ref().cloned().unwrap_or_default()),
         });
@@ -62,7 +62,7 @@ impl<S: EntitySystem> MachineProvider for FakeProvider<S> {
             loop {
                 clock.sleep(tick).await;
                 let Some(guest) = guest.upgrade() else { break };
-                if guest.killed.load(Ordering::Relaxed) {
+                if guest.stopped.load(Ordering::Relaxed) {
                     break;
                 }
                 n = n.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -74,7 +74,7 @@ impl<S: EntitySystem> MachineProvider for FakeProvider<S> {
 }
 
 struct FakeMachine {
-    killed: AtomicBool,
+    stopped: AtomicBool,
     /// The directory the machine booted over.
     dir: PathBuf,
     /// The guest's `/workspace`: bytes by relative path.
@@ -117,7 +117,7 @@ fn read_tree(root: &Path) -> std::io::Result<BTreeMap<String, Vec<u8>>> {
 
 impl RunningMachine for FakeMachine {
     fn stop(&self) -> BoxFuture<'_, ()> {
-        self.killed.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Relaxed);
         Box::pin(async {})
     }
 

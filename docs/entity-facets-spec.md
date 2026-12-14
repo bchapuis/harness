@@ -121,9 +121,11 @@ A node-local directory whose durable tree is bounded at 64 MiB (2^26 bytes).
 | directory | | the directory's path, valid once rehydration has materialized it |
 | capture | | the count of files written and removed and the durable tree's size, or an error: not materialized, directory lost, tree over the bound, or a local I/O failure |
 | committed tree | | the committed durable tree's size and a digest of its paths and contents, or an error: not materialized |
+| clear | | nothing, or an error: not materialized, directory lost, or a local I/O failure |
 
 - A capture stages one record per changed file, with its content, and one naming the deleted paths (**E19**).
 - A capture of an unchanged tree stages nothing.
+- A clear empties the directory, the excluded names included, and stages the deletion of every durable path in place of whatever was staged. It follows no link out of the directory.
 - An entity type's exclusions are fixed: a capture reads a name excluded after its files were captured as their deletion.
 - The contribution and the root set are the blobs of each durable file's content (**F3**).
 - A snapshot that finds a durable file differing from its committed content MUST fail.

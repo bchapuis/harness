@@ -1,5 +1,5 @@
 //! The wire between a host and the guest (machine-host §3.2),
-//! defined once for every peer: `guest/machine-guest` serves it, and a front
+//! defined once for every peer: `guest/machine-guest` serves it, and a
 //! gateway's relay, a persistent machine's provider, and the agent sandbox's
 //! microVM tier speak it.
 //!
@@ -41,7 +41,7 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_TAR_BYTES: usize = 64 * 1024 * 1024;
 
 /// A `Data` frame's payload in a tar stream, well under [`MAX_FRAME_BYTES`].
-const TAR_CHUNK: usize = 256 * 1024;
+const TAR_CHUNK_BYTES: usize = 256 * 1024;
 
 /// What one channel does: the header frame, as JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +59,7 @@ pub enum ChannelRequest {
         argv: Vec<String>,
         env: Vec<(String, String)>,
     },
-    /// The rootfs's `sftp-server`, stdio relayed.
+    /// The image's `sftp-server`, stdio relayed.
     Sftp,
     /// Replace `/workspace` with the tar the host sends as `Data` frames then
     /// `Eof`. The reply is `ExitStatus(0)`, or `Stderr` then `ExitStatus(1)`.
@@ -158,7 +158,7 @@ pub fn recv(stream: &mut impl Read) -> io::Result<Frame> {
 
 /// Send a workspace tar: `Data` frames, then `Eof`.
 pub fn send_tar(stream: &mut impl Write, tar: &[u8]) -> io::Result<()> {
-    for chunk in tar.chunks(TAR_CHUNK) {
+    for chunk in tar.chunks(TAR_CHUNK_BYTES) {
         send(stream, &Frame::Data(chunk.to_vec()))?;
     }
     send(stream, &Frame::Eof)
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn a_tar_stream_round_trips_in_chunks_and_stops_at_the_cap() {
-        let tar: Vec<u8> = (0..TAR_CHUNK * 2 + 5).map(|i| i as u8).collect();
+        let tar: Vec<u8> = (0..TAR_CHUNK_BYTES * 2 + 5).map(|i| i as u8).collect();
         let mut wire = Vec::new();
         send_tar(&mut wire, &tar).expect("send");
         assert_eq!(recv_tar(&mut &wire[..]).expect("recv"), tar);

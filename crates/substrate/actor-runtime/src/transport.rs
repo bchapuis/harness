@@ -69,7 +69,7 @@ const OUTBOUND_CAPACITY: usize = 1024;
 pub struct TcpConfig {
     pub node: NodeId,
     /// Where peers dial this node. The listener's own address can be a wildcard.
-    pub advertised: SocketAddr,
+    pub advertise_addr: SocketAddr,
     /// The addresses known at start: enough to reach the cluster once.
     pub peers: BTreeMap<NodeId, SocketAddr>,
     /// Both ends must name the same codec (actor §3.4).
@@ -135,7 +135,7 @@ impl TlsConfig {
 struct Hello {
     version: u16,
     node: NodeId,
-    advertised: SocketAddr,
+    advertise_addr: SocketAddr,
     codec_name: String,
     cluster_secret: String,
 }
@@ -214,7 +214,7 @@ impl Shared {
 
     /// Every address this node knows, its own first.
     fn table(&self) -> Vec<(NodeId, SocketAddr)> {
-        let mut table = vec![(self.config.node, self.config.advertised)];
+        let mut table = vec![(self.config.node, self.config.advertise_addr)];
         table.extend(self.book().iter().map(|(node, addr)| (*node, *addr)));
         table
     }
@@ -252,7 +252,7 @@ impl Shared {
         Hello {
             version: WIRE.version(),
             node: self.config.node,
-            advertised: self.config.advertised,
+            advertise_addr: self.config.advertise_addr,
             codec_name: self.config.codec.name().to_string(),
             cluster_secret: self.config.cluster_secret.clone(),
         }
@@ -280,7 +280,7 @@ impl Shared {
         {
             return Err(invalid(format!("dialed {dialed}, reached {}", hello.node)));
         }
-        self.learn(hello.node, hello.advertised);
+        self.learn(hello.node, hello.advertise_addr);
         Ok(())
     }
 
@@ -346,7 +346,7 @@ impl Transport for TcpTransport {
         })
     }
 
-    fn shutdown(&self) {
+    fn stop(&self) {
         self.0.stopped.send_replace(true);
         self.0.inbound.close();
         self.0.dialed().clear();
@@ -489,7 +489,7 @@ mod tests {
     fn shared() -> Shared {
         let config = TcpConfig {
             node: ME,
-            advertised: addr(7401),
+            advertise_addr: addr(7401),
             peers: BTreeMap::from([(ME, addr(9999)), (B, addr(7402))]),
             codec: actor_serialization::Codec::Json,
             cluster_secret: "secret".to_string(),
@@ -503,7 +503,7 @@ mod tests {
         Hello {
             version,
             node: C,
-            advertised: addr(7403),
+            advertise_addr: addr(7403),
             codec_name: "json".to_string(),
             cluster_secret: "secret".to_string(),
         }

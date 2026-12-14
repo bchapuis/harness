@@ -23,6 +23,7 @@ use actor::CallError;
 use agent::AgentId;
 use agent::AgentRef;
 use agent::AgentSystem;
+use agent::ArchiveError;
 use agent::EntityError;
 use agent::Followed;
 use agent::KindId;
@@ -52,6 +53,7 @@ use axum::response::Response;
 use axum::response::Sse;
 use axum::response::sse::Event;
 use axum::response::sse::KeepAlive;
+use axum::routing::delete;
 use axum::routing::get;
 use axum::routing::post;
 use entity::EntitySystem;
@@ -65,17 +67,17 @@ use crate::auth::TokenVerifier;
 use crate::wire::StreamEvent;
 
 /// What one request may hold (agent-gateway §6).
-pub struct Limits {
-    /// The ceiling on a prompt's wait: a larger `within_secs` is clamped to it.
-    pub max_within_secs: u64,
+pub struct GatewayConfig {
+    /// The ceiling on a prompt's wait: a larger `timeout_secs` is clamped to it.
+    pub max_timeout_secs: u64,
     /// The largest request body accepted, in bytes.
     pub max_body_bytes: usize,
 }
 
-impl Default for Limits {
-    fn default() -> Limits {
-        Limits {
-            max_within_secs: 3600,
+impl Default for GatewayConfig {
+    fn default() -> GatewayConfig {
+        GatewayConfig {
+            max_timeout_secs: 3600,
             max_body_bytes: 1 << 20,
         }
     }
@@ -85,7 +87,7 @@ impl Default for Limits {
 pub struct Gateway<S: EntitySystem> {
     agent_system: AgentSystem<S>,
     tokens: RwLock<Arc<dyn TokenVerifier>>,
-    limits: Limits,
+    config: GatewayConfig,
     ready: AtomicBool,
 }
 
@@ -112,7 +114,7 @@ pub async fn connect<S: EntitySystem>(
     system: S,
     kinds: &[KindId],
     tokens: Arc<dyn TokenVerifier>,
-    limits: Limits,
+    config: GatewayConfig,
 ) -> Result<Arc<Gateway<S>>, String> {
     let deadline = system.now() + DISCOVERY_TIMEOUT;
     loop {
@@ -120,13 +122,13 @@ pub async fn connect<S: EntitySystem>(
             return Ok(Arc::new(Gateway {
                 agent_system,
                 tokens: RwLock::new(tokens),
-                limits,
+                config,
                 ready: AtomicBool::new(true),
             }));
         }
         if system.now() >= deadline {
             return Err(
-                "no host gateway gossiped into the client within the discovery timeout: is the \
+                "no host's activator gossiped into the client within the discovery timeout: is the \
                  cluster up, the --secret matching, and this client admitted with --client on the \
                  nodes?"
                     .to_string(),
@@ -143,9 +145,12 @@ pub fn router<S: EntitySystem>(gateway: Arc<Gateway<S>>) -> Router {
         .route(wire::RECORDS, get(records::<S>))
         .route(wire::STREAM, get(stream::<S>))
         .route(wire::CANCEL, post(cancel::<S>))
+        .route(wire::ARCHIVE, post(archive::<S>))
+        .route(wire::UNARCHIVE, post(unarchive::<S>))
+        .route(wire::AGENT, delete(delete_agent::<S>))
         .route(wire::HEALTHZ, get(|| async { "ok" }))
         .route(wire::READYZ, get(readyz::<S>))
-        .layer(DefaultBodyLimit::max(gateway.limits.max_body_bytes))
+        .layer(DefaultBodyLimit::max(gateway.config.max_body_bytes))
         .layer(axum::middleware::from_fn(log_request))
         .with_state(gateway)
 }
@@ -220,11 +225,23 @@ impl From<PromptError> for GatewayError {
             PromptError::Entity(e) => return e.into(),
             PromptError::Rejected(reject) => reject,
         };
-        let code = match reject {
-            SubmitError::ContentConflict { .. } => "turn_conflict",
-            SubmitError::KindMismatch { .. } => "kind_mismatch",
+        let (status, code) = match reject {
+            SubmitError::ContentConflict { .. } => (StatusCode::CONFLICT, "turn_conflict"),
+            SubmitError::KindMismatch { .. } => (StatusCode::CONFLICT, "kind_mismatch"),
+            SubmitError::Archived => (StatusCode::CONFLICT, "archived"),
+            SubmitError::Deleted => (StatusCode::GONE, "deleted"),
         };
-        GatewayError::new(StatusCode::CONFLICT, code, reject)
+        GatewayError::new(status, code, reject)
+    }
+}
+
+impl From<ArchiveError> for GatewayError {
+    fn from(e: ArchiveError) -> GatewayError {
+        let (status, code) = match e {
+            ArchiveError::Absent => (StatusCode::NOT_FOUND, "unknown_agent"),
+            ArchiveError::Deleted => (StatusCode::GONE, "deleted"),
+        };
+        GatewayError::new(status, code, e)
     }
 }
 
@@ -262,7 +279,7 @@ fn authenticate<S: EntitySystem>(
 /// The preamble of every agent route, in the order agent-gateway §5 fixes:
 /// the token, then the agent id, then the kind, all before any side effect.
 /// Yields the agent the scoped key names.
-fn open<S: EntitySystem>(
+fn resolve_agent<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
     kind: KindId,
@@ -326,10 +343,10 @@ async fn prompt<S: EntitySystem>(
     headers: HeaderMap,
     body: Result<Json<wire::Prompt>, JsonRejection>,
 ) -> Result<Response, GatewayError> {
-    let agent = open(&gw, &headers, kind, &id)?;
+    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     let Json(body) = body.map_err(|e| GatewayError::bad_request(e.body_text()))?;
     let turn = Turn::new(body.turn, body.content);
-    let wait = Duration::from_secs(body.within_secs.min(gw.limits.max_within_secs));
+    let wait = Duration::from_secs(body.timeout_secs.min(gw.config.max_timeout_secs));
     let wants_stream = headers
         .get(ACCEPT)
         .and_then(|v| v.to_str().ok())
@@ -357,7 +374,7 @@ async fn records<S: EntitySystem>(
     Query(q): Query<RecordsQuery>,
     headers: HeaderMap,
 ) -> Result<Response, GatewayError> {
-    let agent = open(&gw, &headers, kind, &id)?;
+    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     let page = agent.records(Seq::new(q.from), q.limit).await?;
     let page = wire::Records {
         base: page.base,
@@ -372,8 +389,38 @@ async fn cancel<S: EntitySystem>(
     Query(q): Query<CancelQuery>,
     headers: HeaderMap,
 ) -> Result<StatusCode, GatewayError> {
-    let agent = open(&gw, &headers, kind, &id)?;
+    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     agent.cancel(&q.turn).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn archive<S: EntitySystem>(
+    State(gw): State<Arc<Gateway<S>>>,
+    Path((kind, id)): Path<(KindId, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, GatewayError> {
+    let agent = resolve_agent(&gw, &headers, kind, &id)?;
+    agent.archive().await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn unarchive<S: EntitySystem>(
+    State(gw): State<Arc<Gateway<S>>>,
+    Path((kind, id)): Path<(KindId, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, GatewayError> {
+    let agent = resolve_agent(&gw, &headers, kind, &id)?;
+    agent.unarchive().await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_agent<S: EntitySystem>(
+    State(gw): State<Arc<Gateway<S>>>,
+    Path((kind, id)): Path<(KindId, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, GatewayError> {
+    let agent = resolve_agent(&gw, &headers, kind, &id)?;
+    agent.delete().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -383,7 +430,7 @@ async fn stream<S: EntitySystem>(
     Query(q): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, GatewayError> {
-    let agent = open(&gw, &headers, kind, &id)?;
+    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     let cursor = resume_from(&headers, q.from);
     Ok(sse(Live {
         records: agent.follow_turn(&q.turn, cursor),
@@ -520,5 +567,6 @@ mod tests {
             submitted: kind(),
         };
         assert_eq!(row(PromptError::Rejected(mismatch)), (409, "kind_mismatch"));
+        assert_eq!(row(ArchiveError::Deleted), (410, "deleted"));
     }
 }

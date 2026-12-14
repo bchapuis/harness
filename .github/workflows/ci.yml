@@ -112,12 +112,12 @@ jobs:
         id: machine-assets
         uses: actions/cache@v4
         with:
-          path: guest/machine-rootfs/out
-          key: machine-assets-${{ runner.os }}-${{ env.MACHINE_IMAGE_MIB }}-${{ hashFiles('guest/machine-rootfs/build.sh', 'guest/machine-guest/src/**', 'guest/machine-guest/Cargo.*', 'crates/machine/machine-proto/**') }}
+          path: guest/machine-image/out
+          key: machine-assets-${{ runner.os }}-${{ env.MACHINE_IMAGE_MIB }}-${{ hashFiles('guest/machine-image/build.sh', 'guest/machine-guest/src/**', 'guest/machine-guest/Cargo.*', 'crates/machine/machine-proto/**') }}
 
-      - name: Build the machine assets (agent, rootfs, kernel, VMM)
+      - name: Build the machine assets (guest, image, kernel, VMM)
         if: steps.machine-assets.outputs.cache-hit != 'true'
-        run: guest/machine-rootfs/build.sh
+        run: guest/machine-image/build.sh
 
       # Not cached: it is alpine and two packages. It chroots into the
       # machine.ext4 built above, so it follows that step.

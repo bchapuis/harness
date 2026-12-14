@@ -332,7 +332,7 @@ fn harvest(source: &str, names: &mut BTreeSet<String>) {
         let trimmed = line.trim_start();
 
         // `pub struct Foo`, `fn bar`, `type Seq`, `const MAX`, wherever they
-        // sit. The name is what the next word starts with: `shutdown(&self)`.
+        // sit. The name is what the next word starts with: `stop(&self)`.
         let mut words = trimmed.split_whitespace().peekable();
         while let Some(word) = words.next() {
             if matches!(

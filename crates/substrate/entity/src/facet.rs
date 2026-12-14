@@ -5,12 +5,12 @@
 //!
 //! How an activation drives a facet is private to the crate: that seam
 //! (entity-facets §3.1) is `seam`, the built-in facets, a module each, are its
-//! only implementations, and `checkpoint` and `chunking` hold what the
-//! checkpointing facets share.
+//! only implementations, and `blob_io` and `chunking` hold what the
+//! snapshotting facets share.
 
 pub(crate) mod alarm;
 pub(crate) mod alarm_index;
-pub(crate) mod checkpoint;
+pub(crate) mod blob_io;
 pub(crate) mod chunking;
 pub(crate) mod kv;
 pub(crate) mod seam;
@@ -23,9 +23,9 @@ pub use crate::blob::BlobId;
 pub use crate::blob::EntityBlobs;
 pub use alarm::Alarm;
 pub use alarm::AlarmHandle;
-pub use kv::INLINE_MAX;
 pub use kv::Kv;
 pub use kv::KvHandle;
+pub use kv::MAX_INLINE_BYTES;
 pub use seam::FacetSet;
 #[cfg(feature = "sql")]
 pub use sql::MAX_QUERY_ROWS;

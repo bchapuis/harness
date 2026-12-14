@@ -41,7 +41,7 @@ use entity::facet::WorkspaceError;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::net::Cidr;
+use crate::egress::Cidr;
 use crate::provider::BootSpec;
 use crate::provider::MachineProvider;
 use crate::provider::RunningMachine;
@@ -54,9 +54,9 @@ pub const MAX_WORKSPACE_FILE_BYTES: usize = 1024 * 1024;
 
 /// What a machine's captures skip: regenerable caches. A repository's history
 /// is kept, since a home holds commits nobody has pushed (machine §2).
-pub struct HomeCaches;
+pub struct WorkspaceCaches;
 
-impl Exclusions for HomeCaches {
+impl Exclusions for WorkspaceCaches {
     const NAMES: &'static [&'static str] = &[
         "node_modules",
         "target",
@@ -136,7 +136,7 @@ pub struct MachineState {
     /// Public keys by fingerprint.
     pub authorized_keys: BTreeMap<String, String>,
     /// The host-key seed: 32 bytes, an Ed25519 private key.
-    pub host_key: Vec<u8>,
+    pub host_key_seed: Vec<u8>,
     pub egress: EgressPolicy,
     pub vcpus: u8,
     pub memory_mib: u32,
@@ -165,7 +165,7 @@ pub enum MachineEvent {
         memory_mib: u32,
         checkpoint_nanos: u64,
         lease_nanos: u64,
-        host_key: Vec<u8>,
+        host_key_seed: Vec<u8>,
         authorized_keys: BTreeMap<String, String>,
     },
     KeyAdded {
@@ -260,7 +260,7 @@ impl<S: EntitySystem> Machine<S> {
         Ok(())
     }
 
-    async fn kill_running(&self) {
+    async fn stop_running(&self) {
         let running = self.lock().running.take();
         if let Some(running) = running {
             running.stop().await;
@@ -278,7 +278,7 @@ impl<S: EntitySystem> Machine<S> {
 
     /// Stage the workspace directory's delta into this command's batch. With
     /// no machine running, a staged directory holds nothing uncaptured.
-    fn capture_workspace(&self, ctx: &EntityCtx<Self>) -> Result<WorkspaceCapture, WorkspaceError> {
+    fn stage_delta(&self, ctx: &EntityCtx<Self>) -> Result<WorkspaceCapture, WorkspaceError> {
         let stats = ctx.workspace().capture()?;
         let mut act = self.lock();
         if act.running.is_none() {
@@ -300,9 +300,9 @@ impl<S: EntitySystem> Machine<S> {
             Some(running) => running.pull_workspace().await.map_err(|e| e.to_string()),
         };
         if stop {
-            self.kill_running().await;
+            self.stop_running().await;
         }
-        let staged = self.capture_workspace(ctx);
+        let staged = self.stage_delta(ctx);
         self.lock().last_capture = Some(now);
         let mut events = Vec::new();
         let failure = match staged {
@@ -346,11 +346,6 @@ impl<S: EntitySystem> Machine<S> {
         Dir::open_ambient_dir(&root, cap_std::ambient_authority())
             .map_err(|e| MachineError::Workspace(format!("open workspace: {e}")))
     }
-
-    /// Commit a file command's change in its own batch.
-    fn stage_workspace(&self, ctx: &EntityCtx<Self>) -> Result<(), MachineError> {
-        self.capture_workspace(ctx).map(drop).map_err(workspace_err)
-    }
 }
 
 /// A workspace-relative path: non-empty, with no root, `.`, or `..`.
@@ -365,7 +360,7 @@ fn workspace_path(path: &str) -> Result<&Path, MachineError> {
     Ok(relative)
 }
 
-fn workspace_cap(len: u64) -> Result<(), MachineError> {
+fn check_file_size(len: u64) -> Result<(), MachineError> {
     if len > MAX_WORKSPACE_FILE_BYTES as u64 {
         return Err(MachineError::Workspace(format!(
             "file is {len} bytes, over the {MAX_WORKSPACE_FILE_BYTES}-byte command cap"
@@ -389,7 +384,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
     type System = S;
     type State = MachineState;
     type Event = MachineEvent;
-    type Facets = (Alarm, Workspace<HomeCaches>);
+    type Facets = (Alarm, Workspace<WorkspaceCaches>);
     const ENTITY_TYPE: &'static str = MACHINE_TYPE;
 
     fn apply(state: &mut MachineState, event: &MachineEvent) {
@@ -401,7 +396,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
                 memory_mib,
                 checkpoint_nanos,
                 lease_nanos,
-                host_key,
+                host_key_seed,
                 authorized_keys,
             } => {
                 state.provisioned = true;
@@ -411,7 +406,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
                 state.memory_mib = memory_mib;
                 state.checkpoint_nanos = checkpoint_nanos;
                 state.lease_nanos = lease_nanos;
-                state.host_key = host_key;
+                state.host_key_seed = host_key_seed;
                 state.authorized_keys = authorized_keys;
             }
             MachineEvent::KeyAdded { fingerprint, key } => {
@@ -464,7 +459,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
     }
 
     async fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) {
-        self.kill_running().await;
+        self.stop_running().await;
     }
 
     async fn on_alarm(&self, state: &MachineState, ctx: &EntityCtx<Self>) -> Vec<MachineEvent> {
@@ -557,7 +552,7 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
         }
         // Drawn from the system's randomness: secret in production, and
         // reproduced by a replayed simulation seed.
-        let host_key = (0..4)
+        let host_key_seed = (0..4)
             .flat_map(|_| ctx.system().next_random().to_le_bytes())
             .collect();
         let provisioned = MachineEvent::Provisioned {
@@ -567,7 +562,7 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
             memory_mib: msg.memory_mib,
             checkpoint_nanos: msg.checkpoint.as_nanos() as u64,
             lease_nanos: msg.lease.as_nanos() as u64,
-            host_key,
+            host_key_seed,
             authorized_keys: msg.authorized_keys,
         };
         (vec![provisioned], Ok(()))
@@ -724,7 +719,7 @@ pub struct ReadGatewayPolicy;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayPolicyReply {
     /// The host-key seed.
-    pub host_key: Vec<u8>,
+    pub host_key_seed: Vec<u8>,
     /// Public keys by fingerprint.
     pub authorized_keys: BTreeMap<String, String>,
 }
@@ -745,7 +740,7 @@ impl<S: EntitySystem> EntityHandler<ReadGatewayPolicy> for Machine<S> {
             return (vec![], Err(MachineError::NotProvisioned));
         }
         let policy = GatewayPolicyReply {
-            host_key: state.host_key.clone(),
+            host_key_seed: state.host_key_seed.clone(),
             authorized_keys: state.authorized_keys.clone(),
         };
         (vec![], Ok(policy))
@@ -827,14 +822,15 @@ impl<S: EntitySystem> EntityHandler<WriteWorkspaceFile> for Machine<S> {
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
         let outcome = (|| {
             self.workspace_guard(state)?;
-            workspace_cap(msg.bytes.len() as u64)?;
+            check_file_size(msg.bytes.len() as u64)?;
             let path = workspace_path(&msg.path)?;
             let dir = self.workspace_dir(ctx)?;
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 dir.create_dir_all(parent).map_err(workspace_err)?;
             }
             dir.write(path, &msg.bytes).map_err(workspace_err)?;
-            self.stage_workspace(ctx)
+            // The change commits in this command's own batch.
+            self.stage_delta(ctx).map(drop).map_err(workspace_err)
         })();
         (vec![], outcome)
     }
@@ -861,7 +857,7 @@ impl<S: EntitySystem> EntityHandler<ReadWorkspaceFile> for Machine<S> {
             self.workspace_guard(state)?;
             let path = workspace_path(&msg.path)?;
             let dir = self.workspace_dir(ctx)?;
-            workspace_cap(dir.metadata(path).map_err(workspace_err)?.len())?;
+            check_file_size(dir.metadata(path).map_err(workspace_err)?.len())?;
             dir.read(path).map_err(workspace_err)
         })();
         (vec![], outcome)
@@ -949,7 +945,8 @@ impl<S: EntitySystem> EntityHandler<RemoveWorkspacePath> for Machine<S> {
             } else {
                 dir.remove_file(path).map_err(workspace_err)?;
             }
-            self.stage_workspace(ctx)
+            // The change commits in this command's own batch.
+            self.stage_delta(ctx).map(drop).map_err(workspace_err)
         })();
         (vec![], outcome)
     }

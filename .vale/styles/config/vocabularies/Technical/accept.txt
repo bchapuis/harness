@@ -34,7 +34,6 @@ pragmas?
 quiesc(e[ds]?|ing)
 reentran(t|cy)
 refcount(ed)?
-rootfs
 rustc
 rustdoc
 savepoints?

@@ -2,7 +2,7 @@
 //!
 //! The simulator decides the protocol, and it has no sockets, no bytes on a
 //! wire, and no disk. These tests cover what is left: dialing, the handshake,
-//! framing, shutdown, and a voter's restart. They run in real time, so they
+//! framing, stopping, and a voter's restart. They run in real time, so they
 //! wait for a state instead of assuming when it arrives.
 
 use std::collections::BTreeMap;
@@ -37,7 +37,7 @@ use actor_cluster::RaftConfig;
 use actor_cluster::Reachability;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::FileRaftWal;
+use actor_runtime::FileRaftStorage;
 use actor_runtime::OsEntropy;
 use actor_runtime::TcpCluster;
 use actor_runtime::TcpConfig;
@@ -76,7 +76,7 @@ async fn bind() -> (TcpListener, SocketAddr) {
 fn config(node: NodeId, peers: &BTreeMap<NodeId, SocketAddr>) -> TcpConfig {
     TcpConfig {
         node,
-        advertised: peers[&node],
+        advertise_addr: peers[&node],
         peers: peers.clone(),
         codec: Codec::Json,
         cluster_secret: SECRET.to_string(),
@@ -450,7 +450,7 @@ async fn handshake(addr: SocketAddr, node: u64) -> TcpStream {
     let hello = serde_json::json!({
         "version": actor_cluster::WIRE.version(),
         "node": node,
-        "advertised": "127.0.0.1:1",
+        "advertise_addr": "127.0.0.1:1",
         "codec_name": "json",
         "cluster_secret": SECRET,
     });
@@ -463,7 +463,7 @@ async fn handshake(addr: SocketAddr, node: u64) -> TcpStream {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_malformed_frame_ends_its_association_and_not_the_node() {
     let mut addr = None;
-    let (a, b) = pair_with(|a| addr = Some(a.advertised), |_| {}, fixed()).await;
+    let (a, b) = pair_with(|a| addr = Some(a.advertise_addr), |_| {}, fixed()).await;
     let addr = addr.expect("A's address");
     assert_eq!(greet(&b, &a, "before").await, hello("before"));
 
@@ -487,11 +487,11 @@ async fn a_stopped_node_frees_its_port_and_is_seen_unreachable_not_down() {
         downing: DowningPolicy::Conservative,
     });
     let mut addr_b = None;
-    let (a, b) = pair_with(|_| {}, |b| addr_b = Some(b.advertised), detecting).await;
+    let (a, b) = pair_with(|_| {}, |b| addr_b = Some(b.advertise_addr), detecting).await;
     let addr_b = addr_b.expect("B's address");
     assert_eq!(greet(&a, &b, "world").await, hello("world"));
 
-    b.shutdown();
+    b.stop();
     wait_until("A to see B unreachable", || {
         a.membership().reachability(B) == Some(Reachability::Unreachable)
     })
@@ -509,7 +509,7 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
     let mut raft = RaftConfig::new(vec![A, B, C]);
     raft.election_timeout = Duration::from_millis(500);
     raft.heartbeat_interval = Duration::from_millis(100);
-    raft.storage = FileRaftWal::factory(data.path().to_path_buf());
+    raft.storage = FileRaftStorage::factory(data.path().to_path_buf());
 
     let mut peers = BTreeMap::new();
     let mut listeners = Vec::new();
@@ -546,7 +546,7 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
         b.membership().status(C) == Some(MemberStatus::Draining)
     })
     .await;
-    b.shutdown();
+    b.stop();
     sleep(Duration::from_millis(500)).await;
 
     // The term and the committed entry are on B's disk.

@@ -45,7 +45,7 @@ pub trait MachineHost: Send + Sync + 'static {
     fn grade(&self) -> Grade;
     fn accepts_tap(&self) -> bool;
     async fn start(&self, spec: MachineSpec) -> Result<Arc<dyn LiveMachine>, HostError>;
-    async fn connect_by_key(&self, key: &MachineKey, port: u32) -> Result<Box<dyn Duplex>, HostError>;
+    async fn connect_by_name(&self, name: &MachineName, port: u32) -> Result<Box<dyn Duplex>, HostError>;
 }
 
 pub trait LiveMachine: Send + Sync + 'static {
@@ -57,14 +57,14 @@ pub trait LiveMachine: Send + Sync + 'static {
 }
 ```
 
-`MachineSpec` carries the machine's name on the node (`MachineKey`), the path of its image, the host directory mounted as its workspace (§3.3), its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
+`MachineSpec` carries the machine's name on the node (`MachineName`), the path of its image, the host directory mounted as its workspace (§3.3), its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
 
 The mechanism's side:
 
 - `grade` yields the mechanism's grade: `Hardware`, hardware-virtualized, or `SharedKernel`, shared-kernel.
 - `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its guest serves.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one `machine-guest` serves them all.
-- `connect_by_key` MUST answer `HostError::Gone` for a machine this node does not hold.
+- `connect_by_name` MUST answer `HostError::Gone` for a machine this node does not hold.
 - `HostError::Gone` means the machine is absent, `HostError::Mechanism` that the mechanism failed and the machine might be live.
 - `accepts_tap` MUST be true only where a machine can take a host network device.
 - `console_tail` yields the guest's diagnostic output.

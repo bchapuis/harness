@@ -10,18 +10,18 @@
 //! the set with its leader, and the leader's append to the rest of the set.
 //! A node a decision left out is faint.
 
-use crate::figures::INK;
-use crate::figures::MID;
-use crate::figures::PAPER;
-use crate::figures::Svg;
-use crate::figures::TINT;
-use crate::figures::Tables;
-use crate::ladder::Says;
-use crate::ladder::arrow;
-use crate::ladder::boxed;
-use crate::ladder::key;
-use crate::ladder::sheet;
-use crate::replica_set::NODES;
+use super::Tables;
+use super::draw::INK;
+use super::draw::MID;
+use super::draw::PAPER;
+use super::draw::Says;
+use super::draw::Svg;
+use super::draw::TINT;
+use super::draw::arrow;
+use super::draw::boxed;
+use super::draw::key;
+use super::draw::sheet;
+use super::replica_set::NODES;
 
 /// The nodes of the cluster the figure draws: enough for a replica set to
 /// leave some out.

@@ -101,7 +101,7 @@ A **plug point** is a trait a deployment or a consumer implements or chooses. A 
 | `Transport` | `actor-cluster` | TCP in `actor-runtime`, simulated in `actor-simulation` | `ClusterSystem` | plug point | actor-cluster §3.1 |
 | `Membership` | `actor-cluster` | `actor-cluster` | the utilities, entity storage | boundary | actor-cluster §3.2 |
 | `RegistryClient` | `actor-cluster` | a deployment's registry client; simulated in `actor-simulation` | registry-based membership | plug point | actor-cluster §3.3 |
-| `RaftWal` | `actor-cluster` | in memory in `actor-cluster`, file-backed in `actor-runtime` | consensus groups | plug point | actor-cluster §3.4 |
+| `RaftStorage` | `actor-cluster` | in memory in `actor-cluster`, file-backed in `actor-runtime` | consensus groups | plug point | actor-cluster §3.4 |
 | `RaftConsensus` | `actor-cluster` | `ClusterSystem` | entity storage | boundary | actor-cluster §3.5 |
 | `Authorizer` | `actor-cluster` | a deployment's policy | the receive path | plug point | actor-cluster §3.6 |
 | `Router`, `SingletonProxy` | `actor-cluster` | `actor-cluster` | layers needing placement or one instance | boundary | cluster-utilities §3.1, §3.2 |

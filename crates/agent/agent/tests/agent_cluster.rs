@@ -116,7 +116,7 @@ impl Cluster {
             loop {
                 let outcome = agent.prompt_timeout(turn(turn_id, "go"), settle).await;
                 if let Ok(Ok(completion)) = outcome {
-                    return completion.text().to_string();
+                    return completion.content().to_string();
                 }
             }
         })
@@ -136,7 +136,7 @@ impl Cluster {
         let clock = self.sim.clock();
         self.sim.run_for_output(settle, async move {
             loop {
-                if let Ok(page) = agent.records(Seq::ZERO, agent::RECORDS_PAGE).await {
+                if let Ok(page) = agent.records(Seq::ZERO, agent::MAX_RECORDS_PAGE).await {
                     let records: Vec<_> = page.events.into_iter().map(|(_, r)| r.body).collect();
                     if ready(&records) {
                         return records;
@@ -182,7 +182,7 @@ fn agents_run_once_across_a_converged_cluster() {
     let sim = Simulation::new(7);
     let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
 
-    let agents: Vec<String> = (0..4).map(|i| format!("s-{i}")).collect();
+    let agents: Vec<String> = (0..4).map(|i| format!("a-{i}")).collect();
     for (i, id) in agents.iter().enumerate() {
         assert_eq!(cluster.complete(i % 3, id, "t-1", secs(30)), "done");
     }
@@ -212,18 +212,18 @@ fn an_orphaned_call_resolves_by_its_policy_on_the_new_leader() {
     let sandboxes = ScriptedSandboxes::echo().open_delay(sim.clock(), secs(60));
     let cluster = Cluster::start(sim, &workers(), model, sandboxes);
 
-    cluster.submit(0, "worker", "s-orphan", "t-1", secs(1_000));
+    cluster.submit(0, "worker", "a-orphan", "t-1", secs(1_000));
     let responded = |records: &[RecordBody]| count(records, "model") == 1;
-    let before = cluster.journal(0, "worker", "s-orphan", secs(20), responded);
+    let before = cluster.journal(0, "worker", "a-orphan", secs(20), responded);
     assert_eq!(count(&before, "tool"), 0, "two calls and no outcome yet");
 
-    let survivor = cluster.crash_leader("s-orphan");
+    let survivor = cluster.crash_leader("a-orphan");
     assert_eq!(
-        cluster.complete(survivor, "s-orphan", "t-1", secs(300)),
+        cluster.complete(survivor, "a-orphan", "t-1", secs(300)),
         "done"
     );
 
-    let records = cluster.journal(survivor, "worker", "s-orphan", secs(10), |_| true);
+    let records = cluster.journal(survivor, "worker", "a-orphan", secs(10), |_| true);
     let outcomes = outcomes(&records);
     let unknown = ToolError::UnknownTool {
         name: "nope".to_string(),
@@ -309,26 +309,26 @@ fn an_acknowledged_queued_turn_survives_a_leader_crash() {
     let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
 
     for turn_id in ["t-1", "t-2"] {
-        cluster.submit(0, "worker", "s-queued", turn_id, secs(30_000));
+        cluster.submit(0, "worker", "a-queued", turn_id, secs(30_000));
         cluster.sim.run_for(secs(2));
     }
     let both_accepted = |records: &[RecordBody]| count(records, "turn") == 2;
-    let before = cluster.journal(0, "worker", "s-queued", secs(10), both_accepted);
+    let before = cluster.journal(0, "worker", "a-queued", secs(10), both_accepted);
     assert_eq!(count(&before, "started"), 1, "t-2 waits behind t-1's run");
 
-    let survivor = cluster.crash_leader("s-queued");
+    let survivor = cluster.crash_leader("a-queued");
     assert_eq!(
-        cluster.complete(survivor, "s-queued", "t-1", secs(700)),
+        cluster.complete(survivor, "a-queued", "t-1", secs(700)),
         "done"
     );
     let both_ended = |records: &[RecordBody]| count(records, "ended") == 2;
-    cluster.journal(survivor, "worker", "s-queued", secs(700), both_ended);
+    cluster.journal(survivor, "worker", "a-queued", secs(700), both_ended);
     assert_eq!(
-        cluster.complete(survivor, "s-queued", "t-2", secs(30)),
+        cluster.complete(survivor, "a-queued", "t-2", secs(30)),
         "done"
     );
 
-    let records = cluster.journal(survivor, "worker", "s-queued", secs(10), |_| true);
+    let records = cluster.journal(survivor, "worker", "a-queued", secs(10), |_| true);
     assert_eq!(started(&records), ["t-1", "t-2"]);
     let tally = ["turn", "ended"].map(|label| count(&records, label));
     assert_eq!(tally, [2, 2], "{records:#?}");

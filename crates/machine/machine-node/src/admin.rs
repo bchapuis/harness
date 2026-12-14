@@ -38,7 +38,7 @@ pub struct AdminRequest {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Command {
     Provision(Provision),
-    Status,
+    ReadStatus,
     AddKey(AddKey),
     RevokeKey(RevokeKey),
     SetEgress(SetEgress),
@@ -94,7 +94,7 @@ async fn dispatch(request: AdminRequest, machines: &Entities<NodeMachine>) -> Ad
         Command::AddKey(key) => entity.ask_timeout(key, TIMEOUT).await,
         Command::RevokeKey(key) => entity.ask_timeout(key, TIMEOUT).await,
         Command::SetEgress(egress) => entity.ask_timeout(egress, TIMEOUT).await,
-        Command::Status => {
+        Command::ReadStatus => {
             return match entity.ask_timeout(ReadStatus, TIMEOUT).await {
                 Ok(status) => AdminReply::Status(Box::new(status)),
                 Err(e) => AdminReply::Unavailable(e.to_string()),

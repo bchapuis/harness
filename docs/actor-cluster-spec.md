@@ -15,7 +15,7 @@ It builds on [actor](actor-spec.md) and on [compatibility](compatibility-spec.md
 - **Consensus on the message path.** Messaging, death watch, and discovery are eventually consistent in every mode; leader-based mode (§5.4.3) runs consensus for control-plane state only.
 - **Loss repair without a detector.** Static mode without a detector (§5.4.1) runs no anti-entropy: a lost registration, `Watch`, or `Terminated` frame is never repaired (§7).
 
-**Conformance.** A **clustered system** conforms by meeting the actor system's class (actor §1) and §3.2, §3.5, and §4 to §7; a **transport**, §3.1 and §4; a **registry client**, §3.3; a **Raft log store**, §3.4; an **authorizer**, by answering every query of §3.6.
+**Conformance.** A **clustered system** conforms by meeting the actor system's class (actor §1) and §3.2, §3.5, and §4 to §7; a **transport**, §3.1 and §4; a **registry client**, §3.3; a **Raft storage**, §3.4; an **authorizer**, by answering every query of §3.6.
 
 ## 2. Model
 
@@ -42,14 +42,14 @@ A transport carries frames between nodes. A plug point between a clustered syste
 ```rust
 pub trait Transport: Clone + Send + Sync + 'static {
     async fn send(&self, peer: NodeId, frame: Frame) -> Result<(), TransportError>;
-    fn shutdown(&self);
+    fn stop(&self);
 }
 ```
 
 - `send` MUST establish the association to `peer` when none exists (§4), and MUST NOT retransmit (actor §7).
 - `send` MUST answer `TransportError::Unreachable` for a peer it cannot reach, which a caller sees as `Unreachable`.
 - A transport MUST deliver each inbound frame to the system tagged with the node identity its association authenticated, in the order that peer sent it.
-- `shutdown` MUST release the transport's resources; a system calls it on a graceful stop (§5.3).
+- `stop` MUST release the transport's resources; a system calls it on a graceful stop (§5.3).
 - A transport MAY carry traffic of its own, such as address discovery, and MUST NOT deliver it to the system.
 - Under the deterministic profile (actor §10.2), the transport and the registry client (§3.3) MUST be the system's only sources of network nondeterminism.
 
@@ -84,23 +84,23 @@ pub trait RegistryClient: Send + Sync + 'static {
 - Each mutation MUST return the revision it produced. `register` MUST be idempotent and admits the node up; `set_state` sets the node up or draining; `deregister` removes the node's entry.
 - An unreachable registry MUST answer `RegistryError::Unavailable`, never a fabricated snapshot.
 
-### 3.4 Raft log store
+### 3.4 Raft storage
 
-A Raft log store persists one voter's state for one consensus group. A plug point: a deployment supplies one store per group and node.
+Raft storage persists one voter's state for one consensus group. A plug point: a deployment supplies one store per group and node.
 
 ```rust
-pub trait RaftWal: Send + Sync + 'static {
+pub trait RaftStorage: Send + Sync + 'static {
     fn load(&self) -> PersistedRaft;
-    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck;
-    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> WalAck;
-    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> WalAck;
-    fn poisoned(&self) -> Option<String>;
+    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck;
+    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck;
+    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck;
+    fn failure(&self) -> Option<String>;
 }
 ```
 
-- `WalAck::Persisted` MUST mean the write is on stable storage when the call returns: after any later crash, `load` returns a state that includes it.
+- `StorageAck::Persisted` MUST mean the write is on stable storage when the call returns: after any later crash, `load` returns a state that includes it.
 - A voter MUST announce what a write records (a vote, an append, a snapshot) only after `Persisted`.
-- A write that did not reach stable storage MUST answer `WalAck::Failed` and MUST NOT panic. After one `Failed` the store MUST refuse every later write, and `poisoned` MUST report the reason from then on.
+- A write that did not reach stable storage MUST answer `StorageAck::Failed` and MUST NOT panic. After one `Failed` the store MUST refuse every later write, and `failure` MUST report the reason from then on.
 - `load` MUST return the fold of every write acknowledged `Persisted`. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes.
 - A deployment MUST supply the same durable state for one group and node on every request, across restarts.
 - Its at-rest formats are `actor.raft.log`, `actor.raft.term`, and `actor.raft.snapshot` (compatibility §4).
@@ -168,7 +168,7 @@ reachability: reachable ⇄ unreachable             (orthogonal to every state a
 - **joining:** handshake complete, awaiting an in-cluster admission (leader-based and gossip-based modes).
 - **up:** a full member, hosting and addressing actors.
 - **draining:** a reversible cordon (registry-based and leader-based modes). The node stays a full member, out of rotation (actor §3.7), and resuming returns it to up. Its transitions are ordered by authority stamp, not rank (§5.2).
-- **leaving:** graceful shutdown has begun; the node drains its mailboxes.
+- **leaving:** a graceful stop has begun; the node drains its mailboxes.
 - **down:** declared dead by the mode's down authority, or reached by completing a leave. Terminal: a node that was down MUST NOT rejoin under the same incarnation; it MUST rejoin as a new member with a new node id, discarding any identity its mode persists across ordinary restarts.
 - **removed:** the tombstone of a down member, eventually pruned from the view.
 

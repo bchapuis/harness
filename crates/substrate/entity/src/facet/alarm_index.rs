@@ -6,7 +6,7 @@
 //! Registration is acknowledged only after commit, which is what lets a host
 //! hibernate an entity whose alarm is pending.
 //!
-//! Nothing here is exported: an [`EntityNode`](crate::cluster::EntityNode)
+//! Nothing here is exported: an [`EntityNode`](crate::EntityNode)
 //! hosts the index for the types that need it, and their hosts and drivers are
 //! its only callers.
 

@@ -24,18 +24,23 @@
 
 use std::collections::BTreeMap;
 
+use super::Tables;
+use super::draw::INK;
+use super::draw::Key;
+use super::draw::MID;
+use super::draw::PAPER;
+use super::draw::Says;
+use super::draw::Svg;
+use super::draw::TINT;
+use super::draw::arrow;
+use super::draw::boxed;
+use super::draw::code;
+use super::draw::key;
+use super::draw::label;
+use super::draw::round;
+use super::draw::sheet;
+use super::draw::stroke;
 use crate::architecture::Step;
-use crate::figures::FOOT;
-use crate::figures::INK;
-use crate::figures::LEGEND;
-use crate::figures::MID;
-use crate::figures::PAPER;
-use crate::figures::Svg;
-use crate::figures::TINT;
-use crate::figures::Tables;
-use crate::figures::WIDTH;
-use crate::figures::escape;
-use crate::figures::num;
 
 /// Where a mark stands in a row, in the order a message crosses it: who
 /// calls, what wakes the row with no caller, what waits, what decides, what
@@ -82,16 +87,6 @@ pub fn lane(mark: &str) -> Option<Lane> {
     known.map(|(_, lane)| *lane)
 }
 
-pub(crate) const MARGIN: f64 = 60.0;
-pub(crate) const TOP: f64 = 30.0;
-/// The height of a row whose text is no deeper than [`DEPTH`].
-pub(crate) const ROW: f64 = 124.0;
-/// How far apart the lines of a row's sentence stand, and those of its note.
-const LINE: f64 = 13.0;
-const SMALL: f64 = 12.0;
-/// The depth of the text a row of [`ROW`] has room for under its name: a
-/// sentence of two lines and a note of one.
-const DEPTH: f64 = 2.0 * LINE + SMALL;
 /// The middle of each lane. The edge of the cluster stands between the caller
 /// and the mailbox.
 pub(crate) const CALLER: f64 = 400.0;
@@ -115,10 +110,6 @@ pub(crate) const EFFECT: f64 = 11.0;
 const APART: f64 = 32.0;
 /// How far over a row's middle an outcome travels back to the mailbox.
 const LOOP: f64 = 46.0;
-/// The letters of a sentence's line.
-pub(crate) const MEASURE: usize = 44;
-/// The letters a line of a row's note may hold: its letters are smaller.
-const NOTE: usize = 60;
 
 /// What one row holds: for each lane filled so far, its marks and whether
 /// this row added them.
@@ -145,109 +136,6 @@ fn climb<'a>(adds: impl Iterator<Item = &'a [String]>) -> Vec<Held<'a>> {
     rows
 }
 
-/// A name as a figure writes it. One the page writes in backticks is a name
-/// of the code, and keeps its case; any other is in upper case.
-pub(crate) fn shown(name: &str) -> String {
-    let code = name
-        .strip_prefix('`')
-        .and_then(|name| name.strip_suffix('`'));
-    code.map_or_else(|| name.to_uppercase(), str::to_string)
-}
-
-/// A name of the code, as a page writes it: in backticks, which [`shown`]
-/// reads to keep its case.
-pub(crate) fn code(name: &str) -> String {
-    format!("`{name}`")
-}
-
-/// A name without the article a table's sentence gives it.
-pub(crate) fn plain(name: &str) -> &str {
-    let article = ["a ", "an ", "the "]
-        .into_iter()
-        .find(|article| name.starts_with(article));
-    article.map_or(name, |article| &name[article.len()..])
-}
-
-/// What a row says beside its drawing: its name, a sentence, and a note
-/// under the sentence, which may be empty. A note of two parts, as what a
-/// rung starts and why it is there, holds a line break between them, and
-/// each part starts a line.
-pub(crate) struct Says {
-    pub(crate) name: String,
-    pub(crate) sentence: String,
-    pub(crate) note: String,
-}
-
-/// A sheet of rows, the lowest at the foot, over the `entries` of its legend.
-/// `draw` draws a row's marks about a height, given the row's place from the
-/// foot.
-pub(crate) fn sheet(entries: &[Key], rows: &[Says], draw: &dyn Fn(&mut Svg, f64, usize)) -> String {
-    below(0.0, &|_| {}, entries, rows, draw)
-}
-
-/// A sheet whose rows start `head` under the top, below what `over` draws
-/// there. Every row of a sheet has one height, which follows the deepest
-/// text of the sheet: a row whose text is deeper than [`DEPTH`] makes every
-/// row that much higher, and the text stands half of it higher about the
-/// row's middle, so the last line of the deepest row is as clear of what is
-/// under it as that of a row of [`ROW`], and its name as clear of what is
-/// over it.
-pub(crate) fn below(
-    head: f64,
-    over: &dyn Fn(&mut Svg),
-    entries: &[Key],
-    rows: &[Says],
-    draw: &dyn Fn(&mut Svg, f64, usize),
-) -> String {
-    let text = |says: &Says| {
-        let lines = wrap(&says.sentence.to_uppercase(), MEASURE);
-        (lines, noted(&says.note))
-    };
-    let texts: Vec<(Vec<String>, Vec<String>)> = rows.iter().map(text).collect();
-    let depth = |(lines, notes): &(Vec<String>, Vec<String>)| {
-        lines.len() as f64 * LINE + notes.len() as f64 * SMALL
-    };
-    let more = (texts.iter().map(depth).fold(DEPTH, f64::max) - DEPTH).max(0.0);
-    let (row, lift) = (ROW + more, more / 2.0);
-    let bottom = TOP + head + rows.len() as f64 * row;
-    let mut svg = Svg::sheet(bottom + FOOT);
-    over(&mut svg);
-    for (i, (says, (lines, notes))) in rows.iter().zip(&texts).enumerate() {
-        let top = bottom - (i + 1) as f64 * row;
-        if i + 1 < rows.len() || head > 0.0 {
-            let across = [(MARGIN, top), (WIDTH - MARGIN, top)];
-            stroke(&mut svg, &across, false, true);
-        }
-        let middle = top + row / 2.0;
-        let name = escape(&shown(&says.name));
-        svg.text((MARGIN, middle - lift - 12.0), 12.0, INK, &name, "");
-        for (n, line) in lines.iter().enumerate() {
-            let at = (MARGIN, middle - lift + 8.0 + n as f64 * LINE);
-            svg.text(at, 9.5, INK, &escape(line), " letter-spacing=\"0.3\"");
-        }
-        let under = middle - lift + 11.0 + lines.len() as f64 * LINE;
-        for (n, line) in notes.iter().enumerate() {
-            let at = (MARGIN, under + n as f64 * SMALL);
-            let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-            svg.text(at, 8.5, INK, &escape(line), extra);
-        }
-        draw(&mut svg, middle, i);
-    }
-
-    legend(&mut svg, bottom, entries);
-    svg.0.push_str("</svg>\n");
-    svg.0
-}
-
-/// The lines of a row's note, in capitals: each part of it starts a line,
-/// and a part with nothing to say has none.
-pub(crate) fn noted(note: &str) -> Vec<String> {
-    let parts = note.lines().filter(|part| !part.trim().is_empty());
-    parts
-        .flat_map(|part| wrap(&part.to_uppercase(), NOTE))
-        .collect()
-}
-
 /// The legend of a ladder that calls a row a `kind`: what the row added, and
 /// what a row under it did.
 fn inherited(kind: &str) -> [Key; 2] {
@@ -255,54 +143,6 @@ fn inherited(kind: &str) -> [Key; 2] {
         key(TINT, INK, &format!("ADDED BY THE {kind}")),
         key(PAPER, MID, &format!("FROM A {kind} BELOW")),
     ]
-}
-
-/// One entry of a legend: a fill, a stroke, whether the stroke is dashed,
-/// and what they mean.
-pub(crate) struct Key {
-    ground: &'static str,
-    ink: &'static str,
-    dashed: bool,
-    means: String,
-}
-
-/// An entry of a legend with a whole stroke.
-pub(crate) fn key(ground: &'static str, ink: &'static str, means: &str) -> Key {
-    let (dashed, means) = (false, means.to_string());
-    Key {
-        ground,
-        ink,
-        dashed,
-        means,
-    }
-}
-
-/// The entry of a legend for what is no longer there: faint, and dashed as
-/// it is drawn.
-pub(crate) fn gone(means: &str) -> Key {
-    let dashed = true;
-    Key {
-        dashed,
-        ..key(PAPER, MID, means)
-    }
-}
-
-/// The legend under a drawing that ends at `bottom`, in one line.
-pub(crate) fn legend(svg: &mut Svg, bottom: f64, entries: &[Key]) {
-    let (mut kx, ky) = (MARGIN, bottom + LEGEND);
-    for entry in entries {
-        let [x, y] = [kx, ky].map(num);
-        let (ground, ink) = (entry.ground, entry.ink);
-        let dash = match entry.dashed {
-            true => " stroke-dasharray=\"3 3\"",
-            false => "",
-        };
-        svg.0.push_str(&format!(
-            "<rect x=\"{x}\" y=\"{y}\" width=\"44.0\" height=\"20.0\" fill=\"{ground}\" stroke=\"{ink}\"{dash}/>\n"
-        ));
-        svg.text((kx + 56.0, ky + 14.0), 10.0, INK, &entry.means, "");
-        kx += 250.0;
-    }
 }
 
 /// The build ladder of the product `title`. The same tables give the same
@@ -594,104 +434,6 @@ fn row(svg: &mut Svg, y: f64, held: &Held) {
     }
 }
 
-/// The stroke and the fill of a mark the step added, or of one it inherits.
-fn tones(own: bool) -> (&'static str, &'static str) {
-    if own { (INK, TINT) } else { (MID, PAPER) }
-}
-
-pub(crate) fn boxed(
-    svg: &mut Svg,
-    (x, y): (f64, f64),
-    (w, h): (f64, f64),
-    own: bool,
-    dashed: bool,
-) {
-    let (ink, ground) = tones(own);
-    let [x, y, w, h] = [x, y, w, h].map(num);
-    let dash = if dashed {
-        " stroke-dasharray=\"3 3\""
-    } else {
-        ""
-    };
-    svg.0.push_str(&format!(
-        "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"{ground}\" stroke=\"{ink}\"{dash}/>\n"
-    ));
-}
-
-pub(crate) fn round(svg: &mut Svg, (x, y): (f64, f64), r: f64, own: bool) {
-    let (ink, ground) = tones(own);
-    let [x, y, r] = [x, y, r].map(num);
-    svg.0.push_str(&format!(
-        "<circle cx=\"{x}\" cy=\"{y}\" r=\"{r}\" fill=\"{ground}\" stroke=\"{ink}\"/>\n"
-    ));
-}
-
-/// A line through `points`.
-pub(crate) fn stroke(svg: &mut Svg, points: &[(f64, f64)], own: bool, dashed: bool) {
-    let (ink, _) = tones(own);
-    let path: Vec<String> = points
-        .iter()
-        .map(|&(x, y)| format!("{} {}", num(x), num(y)))
-        .collect();
-    let dash = if dashed {
-        " stroke-dasharray=\"3 3\""
-    } else {
-        ""
-    };
-    svg.0.push_str(&format!(
-        "<path d=\"M{}\" fill=\"none\" stroke=\"{ink}\"{dash}/>\n",
-        path.join("L"),
-    ));
-}
-
-/// A line through `points` with a head at its last.
-pub(crate) fn arrow(svg: &mut Svg, points: &[(f64, f64)], own: bool) {
-    stroke(svg, points, own, false);
-    let [.., (fx, fy), (tx, ty)] = *points else {
-        return;
-    };
-    let length = (tx - fx).hypot(ty - fy).max(1.0);
-    let (ux, uy) = ((tx - fx) / length, (ty - fy) / length);
-    let (bx, by) = (tx - 6.0 * ux, ty - 6.0 * uy);
-    let barbs = [
-        (bx - 3.5 * uy, by + 3.5 * ux),
-        (tx, ty),
-        (bx + 3.5 * uy, by - 3.5 * ux),
-    ];
-    stroke(svg, &barbs, own, false);
-}
-
-/// The names of `marks` at a point, in capitals.
-pub(crate) fn label(svg: &mut Svg, at: (f64, f64), marks: &[&str], anchor: &str) {
-    let names: Vec<String> = marks.iter().map(|mark| shown(mark)).collect();
-    let names = escape(&names.join(", "));
-    let extra = format!(" text-anchor=\"{anchor}\" letter-spacing=\"0.3\"");
-    svg.text(at, 8.5, INK, &names, &extra);
-}
-
-/// `text` in the fewest lines of at most `measure` letters, broken at spaces
-/// and as even as that count allows, so no line is left a word long.
-pub(crate) fn wrap(text: &str, measure: usize) -> Vec<String> {
-    let fewest = fill(text, measure).len();
-    let even = (1..measure).find(|&narrow| fill(text, narrow).len() == fewest);
-    fill(text, even.unwrap_or(measure))
-}
-
-/// `text` in lines of at most `measure` letters where a word allows it.
-fn fill(text: &str, measure: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if line.len() + 1 + word.len() <= measure => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_string()),
-        }
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,50 +576,6 @@ mod tests {
         assert_eq!(svg.matches("<circle").count(), 4 + 2);
     }
 
-    /// How far the last line of a sheet's text stands over the legend, and
-    /// the sheet's height.
-    fn clear(svg: &str) -> (f64, f64) {
-        let number = |line: &str, name: &str| -> f64 {
-            let from = line.find(name).expect("the attribute is there") + name.len();
-            let upto = line[from..].find('"').expect("the attribute ends");
-            line[from..from + upto].parse().expect("a number")
-        };
-        let last = svg
-            .lines()
-            .filter(|line| line.contains("opacity=\"0.65\""))
-            .map(|line| number(line, " y=\""))
-            .fold(0.0, f64::max);
-        let legend = svg
-            .lines()
-            .find(|line| line.contains("height=\"20.0\""))
-            .map(|line| number(line, " y=\""))
-            .expect("the sheet has a legend");
-        let sheet = svg.lines().next().expect("the sheet has a first line");
-        (legend - last, number(sheet, " height=\""))
-    }
-
-    #[test]
-    fn a_deeper_text_makes_every_row_higher_and_stays_as_clear() {
-        let says = |sentence: &str, note: &str| Says {
-            name: "Row".to_string(),
-            sentence: sentence.to_string(),
-            note: note.to_string(),
-        };
-        let two = "A sentence that is long enough to take two lines of a row";
-        let draw = |_: &mut Svg, _: f64, _: usize| {};
-        let entries = inherited("ROW");
-        let sheet = |rows: &[Says]| clear(&sheet(&entries, rows, &draw));
-        // A sentence of two lines and a note of one is what a row holds.
-        let (usual, height) = sheet(&[says(two, "So"), says("Short", "So")]);
-        // A note of two lines at the foot: both rows grow by one line.
-        let (deep, higher) = sheet(&[says(two, "By\nSo"), says("Short", "So")]);
-        assert_eq!(deep, usual);
-        assert_eq!(higher, height + 2.0 * SMALL);
-        // A shallower text changes nothing.
-        let (_, same) = sheet(&[says("Short", "By\nSo"), says("Short", "")]);
-        assert_eq!(same, height);
-    }
-
     #[test]
     fn a_rung_that_adds_nothing_repeats_the_rung_under_it() {
         let svg = execution(&tables());
@@ -889,15 +587,5 @@ mod tests {
     fn the_same_tables_give_the_same_bytes() {
         assert_eq!(ladder(&tables(), "X"), ladder(&tables(), "X"));
         assert_eq!(execution(&tables()), execution(&tables()));
-    }
-
-    #[test]
-    fn a_sentence_breaks_at_spaces_within_the_measure() {
-        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
-        assert_eq!(
-            wrap("one two three four a", 18),
-            ["one two", "three four a"]
-        );
-        assert_eq!(wrap("", 7), Vec::<String>::new());
     }
 }

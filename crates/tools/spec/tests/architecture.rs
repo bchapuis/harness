@@ -28,8 +28,8 @@ use spec::architecture::steps;
 use spec::architecture::table;
 use spec::architecture::turns;
 use spec::figures::PRODUCTS;
-use spec::ladder::INBOX;
-use spec::ladder::lane;
+use spec::figures::ladder::INBOX;
+use spec::figures::ladder::lane;
 
 #[test]
 fn the_page_lists_every_crate_once() {
@@ -294,7 +294,7 @@ fn the_loop_names_the_messages_and_the_effects_of_the_agent() {
         if !agent.contains(&manifest) && !workflow.contains(&manifest) {
             wrong.push(format!("no message of the agent is {}", message.name));
         }
-        if !spec::run_loop::SENDERS.contains(&message.sent_by.as_str()) {
+        if !spec::figures::run_loop::SENDERS.contains(&message.sent_by.as_str()) {
             wrong.push(format!(
                 "{} is sent by {}, which the loop figure cannot draw",
                 message.name, message.sent_by
@@ -326,8 +326,8 @@ fn the_loop_names_the_messages_and_the_effects_of_the_agent() {
 /// by default.
 #[test]
 fn the_roles_of_a_replica_set_are_ones_the_figure_can_draw() {
-    use spec::replica_set::HELD;
-    use spec::replica_set::NODES;
+    use spec::figures::replica_set::HELD;
+    use spec::figures::replica_set::NODES;
     let roles = roles();
     assert!(roles.len() >= 2, "the role table was not found");
     let mut wrong = Vec::new();
@@ -366,8 +366,8 @@ fn the_roles_of_a_replica_set_are_ones_the_figure_can_draw() {
 /// is out of service.
 #[test]
 fn a_failover_turns_the_roles_the_replica_set_draws() {
-    use spec::replica_set::FENCED;
-    use spec::replica_set::placed;
+    use spec::figures::replica_set::FENCED;
+    use spec::figures::replica_set::placed;
     let (roles, turns) = (roles(), turns());
     let before: Vec<&str> = placed(&roles)
         .iter()
@@ -408,7 +408,7 @@ fn a_failover_turns_the_roles_the_replica_set_draws() {
 /// alone needs no consensus.
 #[test]
 fn the_decisions_are_the_ones_the_consensus_figure_draws() {
-    use spec::consensus::DECISIONS;
+    use spec::figures::consensus::DECISIONS;
     let decisions = decisions();
     let named: Vec<&str> = decisions.iter().map(|d| d.name.as_str()).collect();
     let drawn: Vec<&str> = DECISIONS.iter().map(|(name, _)| *name).collect();
@@ -446,9 +446,9 @@ fn the_decisions_are_the_ones_the_consensus_figure_draws() {
 /// where the last ended.
 #[test]
 fn a_request_s_hops_lead_from_a_caller_to_the_leader_and_back() {
-    use spec::gateway::ENDS;
-    use spec::gateway::drawable;
-    use spec::gateway::last;
+    use spec::figures::gateway::ENDS;
+    use spec::figures::gateway::drawable;
+    use spec::figures::gateway::last;
     let (roles, hops) = (roles(), hops());
     let leader = last(&roles);
     assert!(!hops.is_empty(), "the hop table was not found");
@@ -494,8 +494,8 @@ fn a_request_s_hops_lead_from_a_caller_to_the_leader_and_back() {
 /// an effect reaches.
 #[test]
 fn the_tiers_name_binaries_the_workspace_builds() {
-    use spec::gateway::BEYOND;
-    use spec::gateway::ENDS;
+    use spec::figures::gateway::BEYOND;
+    use spec::figures::gateway::ENDS;
     let (processes, crates) = (processes(), manifests());
     let binaries = spec::architecture::binaries();
     assert_eq!(
@@ -539,7 +539,7 @@ fn the_calls_of_the_log_are_the_ones_its_crate_declares() {
     use spec::architecture::bare;
     use spec::architecture::calls;
     use spec::figures::WAL;
-    use spec::wal::CALLS;
+    use spec::figures::wal::CALLS;
     let calls = calls(WAL);
     let named: Vec<&str> = calls.iter().map(|call| bare(&call.name)).collect();
     let known: Vec<&str> = CALLS.iter().map(|(name, _)| *name).collect();
@@ -587,10 +587,10 @@ fn the_parts_of_the_log_s_file_are_the_ones_its_spec_lays_out() {
 /// `tests/identifiers.rs` holds to the tree, with what it is and why.
 #[test]
 fn the_parts_of_a_message_s_way_are_names_of_the_code() {
-    use spec::actor::PARTS;
     use spec::architecture::bare;
     use spec::architecture::parts;
     use spec::figures::ACTOR;
+    use spec::figures::actor::PARTS;
     let parts = parts(ACTOR);
     let named: Vec<&str> = parts.iter().map(|part| bare(&part.name)).collect();
     assert_eq!(named, PARTS, "the part table of {ACTOR}");
@@ -616,7 +616,7 @@ fn the_steps_of_a_layer_are_the_ones_its_figure_draws() {
     use spec::architecture::changes;
     use spec::architecture::stages;
     use spec::figures;
-    use spec::steps;
+    use spec::figures::steps;
     let drawn = [
         (figures::ENTITY, stages(figures::ENTITY), &steps::ENTITY),
         (

@@ -23,7 +23,7 @@ use machine_host::Duplex;
 use machine_host::HostError;
 use machine_host::LiveMachine;
 use machine_host::MachineHost;
-use machine_host::MachineKey;
+use machine_host::MachineName;
 use machine_host::MachineSpec;
 use machine_host::Tap;
 use machine_host::container::ContainerHost;
@@ -37,9 +37,9 @@ use super::BootSpec;
 use super::MachineProvider;
 use super::ProviderError;
 use super::RunningMachine;
-use crate::net::Egress;
-use crate::net::EgressConfig;
-use crate::net::Wired;
+use crate::egress::Egress;
+use crate::egress::EgressConfig;
+use crate::egress::Wired;
 
 /// A microVM boots the image's own init from its first drive.
 const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw";
@@ -48,11 +48,11 @@ const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/
 const NAME_PREFIX: &str = "machine";
 
 /// How long a boot may take to answer: a full distribution's init is slow.
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The bound on one copy of the workspace, several times what a full one
 /// needs over a slow channel.
-const AGENT_TIMEOUT: Duration = Duration::from_secs(30);
+const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Firecracker microVMs, from the VMM binary and a guest kernel.
 pub fn microvm_host(
@@ -113,22 +113,22 @@ impl HostedProvider {
         }
     }
 
-    /// The machine's name on this node: a digest, because the entity's may
-    /// hold characters a path or a container name cannot.
-    fn name_on_node(machine: &EntityId) -> String {
+    /// A digest of the entity's id, which the machine's name on this node and its
+    /// root file use: the id may hold characters a path or a container name cannot.
+    fn entity_digest(machine: &EntityId) -> String {
         BlobId::of(machine.to_string().as_bytes()).to_string()
     }
 
-    fn key(&self, machine: &EntityId) -> MachineKey {
-        MachineKey::on_node(&self.node, &Self::name_on_node(machine))
+    fn machine_name(&self, machine: &EntityId) -> MachineName {
+        MachineName::on_node(&self.node, &Self::entity_digest(machine))
     }
 
     /// A stream to `machine`'s guest, from the name alone, on which the
     /// caller opens a channel. [`HostError::Gone`] when no machine of that
     /// entity runs on this node.
-    pub async fn guest(&self, machine: &EntityId) -> Result<Box<dyn Duplex>, HostError> {
-        let key = self.key(machine);
-        self.host.connect_by_key(&key, GUEST_PORT).await
+    pub async fn connect_guest(&self, machine: &EntityId) -> Result<Box<dyn Duplex>, HostError> {
+        let name = self.machine_name(machine);
+        self.host.connect_by_name(&name, GUEST_PORT).await
     }
 
     /// Open a channel of `kind` to `machine`'s guest.
@@ -137,7 +137,7 @@ impl HostedProvider {
         machine: &EntityId,
         kind: &ChannelRequest,
     ) -> Result<Box<dyn Duplex>, HostError> {
-        let mut channel = self.guest(machine).await?;
+        let mut channel = self.connect_guest(machine).await?;
         let opened = aio::open(&mut channel, kind).await;
         opened.map_err(|e| HostError::Mechanism(format!("{machine}: channel header: {e}")))?;
         Ok(channel)
@@ -179,10 +179,10 @@ impl MachineProvider for HostedProvider {
                 .inspect_err(|e| eprintln!("machine egress: {machine} boots without a NIC: {e}"))
                 .ok()
         });
-        let root = self.roots.join(Self::name_on_node(&machine) + ".img");
+        let root = self.roots.join(Self::entity_digest(&machine) + ".img");
         let machine_spec = MachineSpec {
-            key: self.key(&machine),
-            disk: root.clone(),
+            name: self.machine_name(&machine),
+            image: root.clone(),
             workspace: spec.workspace.clone(),
             vcpus: spec.vcpus,
             memory_mib: spec.memory_mib,
@@ -205,7 +205,8 @@ impl MachineProvider for HostedProvider {
             })?;
             let started = host.start(machine_spec).await;
             let live = started.map_err(|e| ProviderError(format!("{machine}: boot: {e}")))?;
-            if let Err(e) = machine_host::wait_ready(&*live, GUEST_PORT, READY_TIMEOUT).await {
+            if let Err(e) = machine_host::wait_ready(&*live, GUEST_PORT, GUEST_READY_TIMEOUT).await
+            {
                 // The console is the guest's own account of why: a kernel
                 // panic, a root that would not mount, an image with no `machine-guest`.
                 let console = live.console_tail().await;
@@ -219,7 +220,7 @@ impl MachineProvider for HostedProvider {
                 workspace: spec.workspace,
                 egress: Mutex::new(wired),
                 _root: root,
-                agent_timeout: AGENT_TIMEOUT,
+                guest_timeout: GUEST_TIMEOUT,
             };
             // A machine must not serve a stale workspace.
             if let Err(e) = running.copy("push", mount::push).await {
@@ -235,10 +236,10 @@ struct HostedMachine {
     live: Arc<dyn LiveMachine>,
     /// The directory the machine is mounted over.
     workspace: PathBuf,
-    /// Removed at kill, or with the running machine.
+    /// Removed at stop, or with the running machine.
     egress: Mutex<Option<Wired>>,
     _root: Root,
-    agent_timeout: Duration,
+    guest_timeout: Duration,
 }
 
 impl HostedMachine {
@@ -252,7 +253,7 @@ impl HostedMachine {
     where
         F: Future<Output = Result<(), HostError>>,
     {
-        let timeout = self.agent_timeout;
+        let timeout = self.guest_timeout;
         match tokio::time::timeout(timeout, copy(&*self.live, &self.workspace)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(ProviderError(format!("guest: {e}"))),
@@ -343,18 +344,18 @@ mod tests {
             &self,
             spec: MachineSpec,
         ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
-            let found = std::fs::read(&spec.disk).expect("a root");
+            let found = std::fs::read(&spec.image).expect("a root");
             self.found.lock().unwrap().push(found);
-            std::fs::write(&spec.disk, b"scribbled by the guest").expect("write the root");
+            std::fs::write(&spec.image, b"scribbled by the guest").expect("write the root");
             let (mount, held) = (Mount::Shared, Mutex::new(Vec::new()));
             let reply = None;
             let live = Arc::new(GuestStub { mount, reply, held });
             Box::pin(async move { Ok(live as Arc<dyn LiveMachine>) })
         }
 
-        fn connect_by_key<'a>(
+        fn connect_by_name<'a>(
             &'a self,
-            _key: &'a MachineKey,
+            _name: &'a MachineName,
             _port: u32,
         ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
             Box::pin(async { Err(HostError::Gone("no such machine".into())) })
@@ -442,8 +443,8 @@ mod tests {
             workspace: workspace.path().to_path_buf(),
             egress: Mutex::new(None),
             _root: Root(workspace.path().join("no-root.img")),
-            agent_timeout: match reply {
-                Some(_) => AGENT_TIMEOUT,
+            guest_timeout: match reply {
+                Some(_) => GUEST_TIMEOUT,
                 None => Duration::from_millis(50),
             },
         };

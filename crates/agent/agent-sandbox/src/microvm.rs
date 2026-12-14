@@ -56,10 +56,9 @@ use cap_std::fs::Dir;
 use machine_host::microvm;
 use machine_host::microvm::MicroVm;
 use machine_host::mount;
-use machine_host::vsock;
 use machine_proto::GUEST_PORT;
 use machine_proto::aio;
-use machine_proto::aio::CallError;
+use machine_proto::aio::ExchangeError;
 use machine_proto::workspace_tar;
 use serde_json::Value;
 use serde_json::json;
@@ -69,15 +68,15 @@ use crate::native::capped;
 /// Names this tier's control directories apart from the machine's.
 const NAME_PREFIX: &str = "agent-sandbox";
 
-/// How long a boot may take until the agent listens, and how often it is
-/// dialed. The image's own init starts the agent, and a distribution's init
-/// is slow.
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
-const READY_POLL: Duration = Duration::from_millis(100);
+/// How long a boot may take until `machine-guest` listens, and how often
+/// it is dialed. The image's own init starts `machine-guest`, and a
+/// distribution's init is slow.
+const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
+const GUEST_READY_POLL: Duration = Duration::from_millis(100);
 
 /// What the host keeps of each output stream, well past what a result
 /// reports ([`capped`]).
-const KEPT: usize = 256 * 1024;
+const KEPT_BYTES: usize = 256 * 1024;
 
 const VCPUS: u32 = 1;
 const MEMORY_MIB: u32 = 256;
@@ -89,7 +88,7 @@ const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/
 
 /// A node's Firecracker assets, for
 /// [`TieredSandboxes::microvm`](crate::TieredSandboxes::microvm).
-/// The base rootfs is not among them: it is the profile's `image`, a host path
+/// The base image is not among them: it is the sandbox config's `image`, a host path
 /// to an ext4 machine image (machine-host §3.2), so that the kind digest
 /// covers it (agent §6.2).
 pub struct MicroVmConfig {
@@ -108,17 +107,17 @@ impl MicroVmConfig {
     }
 
     /// One root drive, vsock, and no network device (agent-sandbox §1.1).
-    fn vm(&self, rootfs: &Path) -> microvm::BootConfig {
-        let mut vm = microvm::BootConfig::rooted(&self.binary, &self.kernel, BOOT_ARGS, rootfs);
+    fn boot_config(&self, root: &Path) -> microvm::BootConfig {
+        let mut vm = microvm::BootConfig::new(&self.binary, &self.kernel, BOOT_ARGS, root);
         vm.vcpus = VCPUS;
         vm.memory_mib = MEMORY_MIB;
         vm
     }
 }
 
-pub(crate) struct MicroVmTier {
+pub(crate) struct NativeMicroVm {
     config: Arc<MicroVmConfig>,
-    /// The profile's image: the path of the base rootfs.
+    /// The sandbox config's image: the path of the base image.
     image: String,
     /// Packs the workspace (S1).
     dir: Arc<Dir>,
@@ -126,7 +125,7 @@ pub(crate) struct MicroVmTier {
     workspace: PathBuf,
     /// Names the VM's control directory: a digest of the workspace path,
     /// which no two agents share.
-    control_key: String,
+    control_name: String,
     /// `tokio`'s mutex, held for the whole call: provisioning awaits under
     /// it, and two brackets on one VM must not interleave.
     vm: tokio::sync::Mutex<Option<Booted>>,
@@ -139,20 +138,20 @@ pub(crate) struct MicroVmTier {
     attempted: AtomicBool,
 }
 
-impl MicroVmTier {
+impl NativeMicroVm {
     pub(crate) fn new(
         config: Arc<MicroVmConfig>,
         image: String,
         dir: Arc<Dir>,
         workspace: &Path,
-    ) -> MicroVmTier {
+    ) -> NativeMicroVm {
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
-        MicroVmTier {
+        NativeMicroVm {
             config,
             image,
             dir,
             workspace: workspace.to_path_buf(),
-            control_key: format!("{digest:016x}"),
+            control_name: format!("{digest:016x}"),
             vm: tokio::sync::Mutex::new(None),
             copy: tokio::sync::RwLock::new(()),
             attempted: AtomicBool::new(false),
@@ -182,8 +181,8 @@ impl MicroVmTier {
         };
         match outcome {
             Ok(outcome) => Ok(outcome),
-            Err(e @ CallError::Refused(_)) => Err(ToolError::Sandbox(format!("native: {e}"))),
-            Err(e @ CallError::Transport(_)) => {
+            Err(e @ ExchangeError::Refused(_)) => Err(ToolError::Sandbox(format!("native: {e}"))),
+            Err(e @ ExchangeError::Transport(_)) => {
                 stop(&mut slot).await;
                 Err(ToolError::Sandbox(format!("native: {e}")))
             }
@@ -193,24 +192,24 @@ impl MicroVmTier {
     async fn provision(&self) -> Result<Booted, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
         let fail = |e: String| ToolError::Sandbox(format!("native: provision: {e}"));
-        let control = microvm::control_dir(NAME_PREFIX, &self.control_key)
+        let control = microvm::control_dir(NAME_PREFIX, &self.control_name)
             .await
             .map_err(|e| fail(e.to_string()))?;
         // A private copy: the guest writes to its root, and the base serves
         // every later activation.
         let base = PathBuf::from(&self.image);
-        let rootfs = control.join("rootfs.ext4");
-        tokio::fs::copy(&base, &rootfs)
+        let root = control.join("root.ext4");
+        tokio::fs::copy(&base, &root)
             .await
-            .map_err(|e| fail(format!("rootfs {}: {e}", base.display())))?;
-        let mut vm = MicroVm::start(&self.config.vm(&rootfs), &control)
+            .map_err(|e| fail(format!("root from base image {}: {e}", base.display())))?;
+        let mut vm = MicroVm::start(&self.config.boot_config(&root), &control)
             .await
             .map_err(|e| fail(e.to_string()))?;
         let vsock = vm.vsock_path();
-        vm.wait_ready(READY_TIMEOUT, READY_POLL, || {
+        vm.wait_ready(GUEST_READY_TIMEOUT, GUEST_READY_POLL, || {
             let vsock = vsock.clone();
-            // The muxer answers the dial only once the agent listens.
-            async move { vsock::connect(&vsock, GUEST_PORT).await.is_ok() }
+            // The muxer answers the dial only once `machine-guest` listens.
+            async move { microvm::connect(&vsock, GUEST_PORT).await.is_ok() }
         })
         .await
         .map_err(|e| fail(e.to_string()))?;
@@ -226,14 +225,14 @@ impl MicroVmTier {
             return;
         }
         stop(&mut *self.vm.lock().await).await;
-        let control = microvm::control_path(NAME_PREFIX, &self.control_key);
+        let control = microvm::control_path(NAME_PREFIX, &self.control_name);
         let _ = tokio::fs::remove_dir_all(control).await;
     }
 }
 
 /// A booted machine.
 struct Booted {
-    /// Where its agent answers.
+    /// Where its `machine-guest` answers.
     vsock: PathBuf,
     /// The VMM behind it. A test attaches a fake guest's socket with none.
     vmm: Option<MicroVm>,
@@ -253,21 +252,21 @@ async fn stop(slot: &mut Option<Booted>) {
 }
 
 /// One call's push, exec, and pull, a channel each. Only a
-/// [`CallError::Transport`] is single-tier loss.
+/// [`ExchangeError::Transport`] is single-tier loss.
 async fn bracket(
     dir: &Dir,
     workspace: &Path,
     vsock: &Path,
     command: &str,
-) -> Result<Value, CallError> {
+) -> Result<Value, ExchangeError> {
     let transport = |what: &str, e: std::io::Error| {
-        CallError::Transport(std::io::Error::other(format!("{what}: {e}")))
+        ExchangeError::Transport(std::io::Error::other(format!("{what}: {e}")))
     };
     let tar = workspace_tar::pack(dir).map_err(|e| transport("pack", e))?;
-    let channel = || vsock::connect(vsock, GUEST_PORT);
+    let channel = || microvm::connect(vsock, GUEST_PORT);
     aio::workspace_push(channel().await?, &tar).await?;
     let argv = ["/bin/sh", "-c", command].map(String::from).to_vec();
-    let output = aio::exec(channel().await?, argv, KEPT).await?;
+    let output = aio::exec(channel().await?, argv, KEPT_BYTES).await?;
     let tar = aio::workspace_pull(channel().await?).await?;
     // Staged: the workspace is captured after every call, so a truncated tar
     // must leave it untouched, never half replaced.

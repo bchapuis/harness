@@ -91,7 +91,7 @@ fn run_tree(
             .unwrap();
         // §7: whatever the child does, the parent's run completes.
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
-        assert_eq!(outcome.text(), "parent-answer");
+        assert_eq!(outcome.content(), "parent-answer");
         let parent = journal(&agent).await;
         let (kind, id, _) = child_run(&parent);
         let child = journal(&agent_system.agent(kind, id).unwrap()).await;
@@ -140,7 +140,7 @@ fn a_delegation_is_a_agent_of_its_own_under_a_carved_budget() {
 /// model to read.
 #[test]
 fn a_failing_child_is_a_tool_outcome_for_the_parent() {
-    let down = ModelError::Api("child model down".to_string());
+    let down = ModelError::Other("child model down".to_string());
     let (parent, _) = run_tree(37, Err(down));
     let outcome = &outcomes(&parent)["d1"];
     assert!(
@@ -178,7 +178,7 @@ fn delegate_to_a_slow_child(
             .unwrap();
         let run = agent.prompt_timeout(turn("t-1", "go"), LONG).await;
         // §7: a delegation that gives up does not fail the parent's run.
-        assert_eq!(run.unwrap().unwrap().text(), "parent-answer");
+        assert_eq!(run.unwrap().unwrap().content(), "parent-answer");
         let outcomes = outcomes(&journal(&agent).await);
         clock.sleep(SETTLE).await;
         let alive = live_actors(&stream.events()).len();

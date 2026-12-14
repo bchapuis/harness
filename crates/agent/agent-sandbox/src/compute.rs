@@ -291,15 +291,15 @@ fn build(runner: &[u8]) -> Result<Compiled, ToolError> {
     let engine =
         Engine::new(&config).map_err(|e| ToolError::Sandbox(format!("compute engine: {e}")))?;
     let mut linker = Linker::new(&engine);
-    harness(&mut linker)
+    sandbox_imports(&mut linker)
         .and_then(|()| wasi(&mut linker))
         .map_err(|e| ToolError::Sandbox(format!("compute host: {e}")))?;
     let module = Module::new(&engine, runner).map_err(failed("module"))?;
     Ok((linker, module))
 }
 
-/// The workspace and the seed, as host functions.
-fn harness(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+/// The workspace and the seed, as host functions of the `sandbox` module.
+fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     linker.func_wrap("sandbox", "seed", |caller: Caller<'_, HostState>| {
         caller.data().seed as i64
     })?;

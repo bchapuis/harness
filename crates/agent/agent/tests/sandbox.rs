@@ -14,7 +14,7 @@ use agent::KindId;
 use agent::Kinds;
 use agent::OnOrphan;
 use agent::RecordBody;
-use agent::SandboxProfile;
+use agent::SandboxConfig;
 use agent::Tier;
 use agent::ToolDecl;
 use agent::ToolError;
@@ -47,7 +47,7 @@ fn a_failed_open_fails_the_call_and_the_next_call_reopens() {
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
-        assert_eq!(outcome.text(), "done");
+        assert_eq!(outcome.content(), "done");
         journal(&agent).await
     });
 
@@ -81,7 +81,7 @@ fn a_declared_timeout_bounds_a_calls_outcome() {
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
-        assert_eq!(outcome.text(), "done");
+        assert_eq!(outcome.content(), "done");
         journal(&agent).await
     });
 
@@ -141,7 +141,7 @@ fn tiered() -> Kind {
     Kind::new("worker")
         .tool("read", "read a file", &object(), Tier::Workspace)
         .tool("run", "run guest code", &object(), Tier::Compute)
-        .sandbox(SandboxProfile::default().cap([Tier::Workspace, Tier::Compute]))
+        .sandbox(SandboxConfig::default().tier_cap([Tier::Workspace, Tier::Compute]))
         .entity(idle(BRISK))
 }
 
@@ -160,7 +160,7 @@ fn run_tiered(
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
-        assert_eq!(outcome.text(), "done");
+        assert_eq!(outcome.content(), "done");
         journal(&agent).await
     });
     audit_tiers(&records, &tiered());
@@ -227,7 +227,7 @@ fn a_lost_environment_is_journaled_and_its_tiers_reacquired() {
 #[should_panic(expected = "outside the tier cap")]
 fn a_tool_beyond_the_cap_is_refused_at_registration() {
     let capped = Kind::new("worker")
-        .sandbox(SandboxProfile::default().cap([Tier::Workspace]))
+        .sandbox(SandboxConfig::default().tier_cap([Tier::Workspace]))
         .tool("run", "run guest code", &object(), Tier::Compute);
     let _ = Kinds::new().register(KindId::new("worker"), capped);
 }

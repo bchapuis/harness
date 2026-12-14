@@ -9,23 +9,23 @@
 //! top. It says what the call does and why, and draws the file after it
 //! ([`CALLS`]): what the call kept, what it wrote, and what it dropped.
 
+use super::Tables;
+use super::draw::INK;
+use super::draw::MARGIN;
+use super::draw::Says;
+use super::draw::Svg;
+use super::draw::TINT;
+use super::draw::TOP;
+use super::draw::below;
+use super::draw::boxed;
+use super::draw::escape;
+use super::draw::gone;
+use super::draw::key;
+use super::draw::label;
+use super::draw::shown;
+use super::ladder::EDGE;
 use crate::architecture::Part;
 use crate::architecture::bare;
-use crate::figures::INK;
-use crate::figures::Svg;
-use crate::figures::TINT;
-use crate::figures::Tables;
-use crate::figures::escape;
-use crate::ladder::EDGE;
-use crate::ladder::MARGIN;
-use crate::ladder::Says;
-use crate::ladder::TOP;
-use crate::ladder::below;
-use crate::ladder::boxed;
-use crate::ladder::gone;
-use crate::ladder::key;
-use crate::ladder::label;
-use crate::ladder::shown;
 
 /// What a call does to the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,7 +207,7 @@ fn cell(svg: &mut Svg, (x, y): (f64, f64), w: f64, left: Left) {
 mod tests {
     use super::*;
     use crate::architecture::Call;
-    use crate::figures::PAPER;
+    use crate::figures::draw::PAPER;
 
     fn part(name: &str, holds: &[&str]) -> Part {
         Part {

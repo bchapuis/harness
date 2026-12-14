@@ -22,7 +22,7 @@ use serde::Serialize;
 use crate::blob::BlobId;
 use crate::blob::EntityBlobs;
 use crate::blob::PendingRoots;
-use crate::facet::checkpoint::RootSet;
+use crate::facet::blob_io::RootSet;
 
 /// The record tag of facet 0, the entity's own events.
 pub(crate) const EVENT_TAG: u8 = 0;
@@ -104,7 +104,7 @@ pub(crate) const SNAPSHOT: compatibility::Stamp =
     compatibility::Stamp::new(b"ENSNAP", compatibility::Format::new("entity.snapshot", 1));
 
 /// Facet 0's encoded state in a snapshot: inline, or past
-/// [`SNAPSHOT_INLINE_MAX`] as content-defined chunks in the blob area, so a
+/// [`MAX_SNAPSHOT_INLINE_BYTES`] as content-defined chunks in the blob area, so a
 /// snapshot of a state that grew a little puts only the chunks that changed.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum StatePayload {
@@ -120,7 +120,7 @@ pub(crate) struct StateManifest {
 }
 
 /// Below this, a chunk put's extra quorum round costs more than the bytes it saves.
-const SNAPSHOT_INLINE_MAX: usize = 64 * 1024;
+const MAX_SNAPSHOT_INLINE_BYTES: usize = 64 * 1024;
 
 impl StatePayload {
     /// Carry `state` inline or chunked, putting only the chunks not already in
@@ -131,7 +131,7 @@ impl StatePayload {
         blobs: &EntityBlobs,
         rooted: &BTreeSet<BlobId>,
     ) -> Result<StatePayload, FacetError> {
-        if state.len() <= SNAPSHOT_INLINE_MAX {
+        if state.len() <= MAX_SNAPSHOT_INLINE_BYTES {
             return Ok(StatePayload::Inline(state));
         }
         let bytes = state.len() as u64;
@@ -143,7 +143,7 @@ impl StatePayload {
             .filter(|(_, id)| !rooted.contains(*id))
             .map(|(part, _)| part.to_vec())
             .collect();
-        crate::facet::checkpoint::put_chunked(blobs, fresh, "snapshot state").await?;
+        crate::facet::blob_io::put_chunked(blobs, fresh, "snapshot state").await?;
         Ok(StatePayload::Chunked(StateManifest { bytes, chunks }))
     }
 
@@ -161,7 +161,7 @@ impl StatePayload {
             StatePayload::Inline(bytes) => Ok(bytes),
             StatePayload::Chunked(manifest) => {
                 let state =
-                    crate::facet::checkpoint::get_concat(blobs, &manifest.chunks, "snapshot state")
+                    crate::facet::blob_io::get_concat(blobs, &manifest.chunks, "snapshot state")
                         .await?;
                 if state.len() as u64 != manifest.bytes {
                     return Err(FacetError(format!(

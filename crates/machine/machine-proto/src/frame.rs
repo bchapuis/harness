@@ -12,7 +12,7 @@ use std::io::Read;
 use std::io::Write;
 
 /// The longest handshake line either side reads.
-pub(crate) const LINE_MAX: usize = 64;
+pub(crate) const MAX_LINE_BYTES: usize = 64;
 
 /// What a listener standing in for the muxer answers.
 pub(crate) const DIAL_ANSWER: &[u8] = b"OK 1024\n";
@@ -79,7 +79,7 @@ fn read_line(stream: &mut impl Read) -> io::Result<Vec<u8>> {
             return Ok(line);
         }
         line.push(byte[0]);
-        if line.len() > LINE_MAX {
+        if line.len() > MAX_LINE_BYTES {
             return Err(oversized_line());
         }
     }

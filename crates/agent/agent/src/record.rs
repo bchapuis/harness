@@ -176,7 +176,7 @@ impl Completion {
         }
     }
 
-    pub fn text(&self) -> &str {
+    pub fn content(&self) -> &str {
         &self.content
     }
 
@@ -192,6 +192,9 @@ pub enum RunError {
     BudgetExhausted,
     Canceled,
     Model(ModelError),
+    /// The agent was deleted (§4.5): what every turn of it reads as from then
+    /// on.
+    Deleted,
 }
 
 // Journaled inside a parent's `ToolError::Delegation`, so the text is a format.
@@ -201,13 +204,14 @@ impl std::fmt::Display for RunError {
             RunError::BudgetExhausted => f.write_str("budget exhausted"),
             RunError::Canceled => f.write_str("canceled"),
             RunError::Model(e) => write!(f, "model failure: {e}"),
+            RunError::Deleted => f.write_str("agent deleted"),
         }
     }
 }
 
 pub type RunOutcome = Result<Completion, RunError>;
 
-/// One journal entry (§2). `at_nanos` is the writing leader's clock reading,
+/// One journal record (§2). `at_nanos` is the writing leader's clock reading,
 /// which the fold never reads (§4.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -267,9 +271,17 @@ pub enum RecordBody {
         turn: TurnId,
         call: CallId,
     },
+    AgentArchived,
+    AgentUnarchived,
+    /// Always the last record but for the `DeleteDelivered` of each child
+    /// (§4.5).
+    AgentDeleted,
+    DeleteDelivered {
+        child: AgentId,
+    },
 }
 
-/// The workspace-reset notice a model renders for `Entry::WorkspaceReset`
+/// The workspace-reset notice a model renders for `TranscriptEntry::WorkspaceReset`
 /// (§9.3).
 pub const WORKSPACE_RESET_NOTICE: &str = "[agent] The workspace was reset: files, processes, \
                                           and servers from earlier in this conversation no \
@@ -278,13 +290,13 @@ pub const WORKSPACE_RESET_NOTICE: &str = "[agent] The workspace was reset: files
 
 /// One transcript item (§3.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Entry {
+pub enum TranscriptEntry {
     User(String),
     Assistant {
         content: String,
         calls: Vec<ToolCall>,
     },
-    ToolResult {
+    ToolOutcome {
         call: CallId,
         outcome: Result<Value, ToolError>,
     },
@@ -351,7 +363,7 @@ pub(crate) fn derive_child(parent: &AgentId, turn: &TurnId, call: &CallId) -> (A
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct TurnFacts {
     /// The [`turn_digest`] of the submitted turn.
-    pub content_digest: u64,
+    pub turn_digest: u64,
     /// `None` while the turn is queued or running.
     pub outcome: Option<RunOutcome>,
 }
@@ -365,16 +377,16 @@ pub(crate) struct QueuedTurn {
 
 /// A call journaled without its outcome.
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct PendingCall {
+pub(crate) struct UnansweredCall {
     pub name: String,
     pub input: Value,
     /// Set once the delegation's `ChildRun` commits.
-    pub child: Option<ChildRef>,
+    pub child: Option<DelegationTarget>,
 }
 
 /// A journaled delegation's target: enough to address and cancel it.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct ChildRef {
+pub struct DelegationTarget {
     pub kind: KindId,
     pub agent: AgentId,
     pub turn: TurnId,
@@ -387,7 +399,7 @@ pub(crate) struct LiveRun {
     pub budget: Budget,
     pub spend: Spend,
     /// Empty when the next effect is a model call.
-    pub pending: BTreeMap<CallId, PendingCall>,
+    pub unanswered: BTreeMap<CallId, UnansweredCall>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -404,23 +416,30 @@ pub struct AgentState {
     pub(crate) created: Option<Created>,
     /// Shared with each model request, so building one copies a pointer.
     #[serde(serialize_with = "ser_arc", deserialize_with = "de_arc")]
-    pub(crate) transcript: Arc<Vec<Entry>>,
+    pub(crate) transcript: Arc<Vec<TranscriptEntry>>,
     pub(crate) turns: BTreeMap<TurnId, TurnFacts>,
     /// Accepted turns not yet started, in acceptance order.
     pub(crate) queue: VecDeque<QueuedTurn>,
     pub(crate) live: Option<LiveRun>,
     /// The cancels canceled runs still owe their children (§8.2), by the
     /// delegating turn and call.
-    pub(crate) cancels_owed: BTreeMap<TurnId, BTreeMap<CallId, ChildRef>>,
+    pub(crate) cancels_owed: BTreeMap<TurnId, BTreeMap<CallId, DelegationTarget>>,
+    /// Accepts no new turn (§4.5).
+    pub(crate) archived: bool,
+    /// Deleted (§4.5): every other field but `children` is at its default.
+    pub(crate) deleted: bool,
+    /// Every child a delegation named, by its kind: the deletes a deleted
+    /// agent still owes (§4.5).
+    pub(crate) children: BTreeMap<AgentId, KindId>,
 }
 
 // serde's own `Arc` support is behind its `rc` feature, which the workspace
 // leaves off.
-fn ser_arc<S: Serializer>(v: &Arc<Vec<Entry>>, s: S) -> Result<S::Ok, S::Error> {
+fn ser_arc<S: Serializer>(v: &Arc<Vec<TranscriptEntry>>, s: S) -> Result<S::Ok, S::Error> {
     v.as_slice().serialize(s)
 }
 
-fn de_arc<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<Entry>>, D::Error> {
+fn de_arc<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<TranscriptEntry>>, D::Error> {
     Vec::deserialize(d).map(Arc::new)
 }
 
@@ -450,7 +469,7 @@ impl AgentState {
                 self.turns.insert(
                     turn.clone(),
                     TurnFacts {
-                        content_digest: turn_digest(content, explicit.then_some(*budget)),
+                        turn_digest: turn_digest(content, explicit.then_some(*budget)),
                         outcome: None,
                     },
                 );
@@ -469,9 +488,9 @@ impl AgentState {
                         turn: queued.turn,
                         budget: queued.budget,
                         spend: Spend::default(),
-                        pending: BTreeMap::new(),
+                        unanswered: BTreeMap::new(),
                     });
-                    self.push(Entry::User(queued.content));
+                    self.push(TranscriptEntry::User(queued.content));
                 }
             }
             RecordBody::ModelResponse {
@@ -486,16 +505,16 @@ impl AgentState {
                 live.spend.own_tokens += usage.total();
                 live.spend.own_steps += 1;
                 for call in calls {
-                    live.pending.insert(
+                    live.unanswered.insert(
                         call.id.clone(),
-                        PendingCall {
+                        UnansweredCall {
                             name: call.name.clone(),
                             input: call.input.clone(),
                             child: None,
                         },
                     );
                 }
-                self.push(Entry::Assistant {
+                self.push(TranscriptEntry::Assistant {
                     content: content.clone(),
                     calls: calls.clone(),
                 });
@@ -508,8 +527,8 @@ impl AgentState {
                 let Some(live) = self.live_run(turn) else {
                     return;
                 };
-                live.pending.remove(call);
-                self.push(Entry::ToolResult {
+                live.unanswered.remove(call);
+                self.push(TranscriptEntry::ToolOutcome {
                     call: call.clone(),
                     outcome: outcome.clone(),
                 });
@@ -527,16 +546,18 @@ impl AgentState {
                 };
                 live.spend.carved_tokens += budget.tokens;
                 live.spend.carved_steps += budget.steps;
-                if let Some(pending) = live.pending.get_mut(call) {
-                    pending.child = Some(ChildRef {
+                if let Some(unanswered) = live.unanswered.get_mut(call) {
+                    unanswered.child = Some(DelegationTarget {
                         kind: child_kind.clone(),
                         agent: child_agent.clone(),
                         turn: child_turn.clone(),
                         budget: *budget,
                     });
                 }
+                self.children
+                    .insert(child_agent.clone(), child_kind.clone());
             }
-            RecordBody::WorkspaceReset => self.push(Entry::WorkspaceReset),
+            RecordBody::WorkspaceReset => self.push(TranscriptEntry::WorkspaceReset),
             // Held tiers are the activation's, never the fold's (§5.4 item 3).
             RecordBody::TierAcquired { .. } => {}
             RecordBody::RunEnded { turn, outcome } => {
@@ -546,9 +567,9 @@ impl AgentState {
                 if let Some(live) = self.live.take_if(|l| &l.turn == turn)
                     && outcome == &Err(RunError::Canceled)
                 {
-                    self.interrupt_unanswered(&live.pending);
-                    let owed: BTreeMap<CallId, ChildRef> = live
-                        .pending
+                    self.interrupt_unanswered(&live.unanswered);
+                    let owed: BTreeMap<CallId, DelegationTarget> = live
+                        .unanswered
                         .into_iter()
                         .filter_map(|(call, p)| Some((call, p.child?)))
                         .collect();
@@ -570,27 +591,52 @@ impl AgentState {
                     }
                 }
             }
+            RecordBody::AgentArchived => self.archived = true,
+            RecordBody::AgentUnarchived => self.archived = false,
+            // All a deleted agent keeps is that it was deleted, and the
+            // children it has yet to delete (§4.5).
+            RecordBody::AgentDeleted => {
+                *self = AgentState {
+                    deleted: true,
+                    children: std::mem::take(&mut self.children),
+                    ..AgentState::default()
+                };
+            }
+            RecordBody::DeleteDelivered { child } => {
+                if self.deleted {
+                    self.children.remove(child);
+                }
+            }
         }
+    }
+
+    /// A turn's recorded outcome: `None` while it is queued or running, or was
+    /// never accepted. A deleted agent's every turn reads as deleted (§4.5).
+    pub(crate) fn outcome(&self, turn: &TurnId) -> Option<RunOutcome> {
+        if self.deleted {
+            return Some(Err(RunError::Deleted));
+        }
+        self.turns.get(turn)?.outcome.clone()
     }
 
     fn live_run(&mut self, turn: &TurnId) -> Option<&mut LiveRun> {
         self.live.as_mut().filter(|l| &l.turn == turn)
     }
 
-    fn push(&mut self, entry: Entry) {
+    fn push(&mut self, entry: TranscriptEntry) {
         Arc::make_mut(&mut self.transcript).push(entry);
     }
 
-    /// Answer the calls of the last response still in `pending` with
+    /// Answer the calls of the last response still in `unanswered` with
     /// `Interrupted`, in the order the model requested them.
-    fn interrupt_unanswered(&mut self, pending: &BTreeMap<CallId, PendingCall>) {
+    fn interrupt_unanswered(&mut self, unanswered: &BTreeMap<CallId, UnansweredCall>) {
         let requested = self.transcript.iter().rev().find_map(|entry| match entry {
-            Entry::Assistant { calls, .. } => Some(calls.clone()),
+            TranscriptEntry::Assistant { calls, .. } => Some(calls.clone()),
             _ => None,
         });
         for call in requested.unwrap_or_default() {
-            if pending.contains_key(&call.id) {
-                self.push(Entry::ToolResult {
+            if unanswered.contains_key(&call.id) {
+                self.push(TranscriptEntry::ToolOutcome {
                     call: call.id,
                     outcome: Err(ToolError::Interrupted),
                 });
@@ -664,11 +710,18 @@ mod tests {
         let mut state = requested(&[("c1", "shell")]);
         apply(&mut state, submitted("t2", true));
         let live = state.live.as_ref().expect("run live");
-        assert_eq!((live.spend.own_tokens, live.pending.len()), (15, 1));
+        assert_eq!((live.spend.own_tokens, live.unanswered.len()), (15, 1));
         assert_eq!((state.queue.len(), state.transcript.len()), (1, 2));
 
         apply(&mut state, outcome("c1", Ok("done".into())));
-        assert!(state.live.as_ref().expect("still live").pending.is_empty());
+        assert!(
+            state
+                .live
+                .as_ref()
+                .expect("still live")
+                .unanswered
+                .is_empty()
+        );
         apply(&mut state, ended(T1, Ok(Completion::new("answer", 15))));
         assert!(state.live.is_none(), "the fold starts no turn by itself");
         assert!(state.turns[&TurnId::new(T1)].outcome.is_some());
@@ -684,7 +737,10 @@ mod tests {
             state.live.as_ref().expect("t2 live").turn,
             TurnId::new("t2")
         );
-        assert_eq!(state.transcript.last(), Some(&Entry::User("t2".into())));
+        assert_eq!(
+            state.transcript.last(),
+            Some(&TranscriptEntry::User("t2".into()))
+        );
     }
 
     #[test]
@@ -703,7 +759,7 @@ mod tests {
 
         let mut canceled = base.clone();
         apply(&mut canceled, ended(T1, Err(RunError::Canceled)));
-        let interrupted = |id: &str| Entry::ToolResult {
+        let interrupted = |id: &str| TranscriptEntry::ToolOutcome {
             call: CallId::new(id),
             outcome: Err(ToolError::Interrupted),
         };
@@ -741,6 +797,46 @@ mod tests {
         let recorded = &state.turns[&TurnId::new("t2")].outcome;
         assert_eq!(recorded, &Some(Err(RunError::Canceled)));
         assert_eq!(state.transcript.len(), 2);
+    }
+
+    #[test]
+    fn an_archive_is_undone_and_a_deletion_keeps_only_the_children_it_owes() {
+        let mut state = requested(&[("a", "delegate")]);
+        let child = RecordBody::ChildRun {
+            turn: TurnId::new(T1),
+            call: CallId::new("a"),
+            child_kind: KindId::new("child"),
+            child_agent: AgentId::new("s/t1/a"),
+            child_turn: TurnId::new("t1/a"),
+            budget: Budget::new(100, 2),
+        };
+        apply(&mut state, child);
+        apply(&mut state, outcome("a", Ok("child-answer".into())));
+        apply(&mut state, ended(T1, Ok(Completion::new("answer", 15))));
+        apply(&mut state, RecordBody::AgentArchived);
+        assert!(state.archived);
+        apply(&mut state, RecordBody::AgentUnarchived);
+        assert!(!state.archived);
+        assert!(state.outcome(&TurnId::new(T1)).is_some_and(|o| o.is_ok()));
+        assert_eq!(state.outcome(&TurnId::new("t2")), None);
+
+        // A child's delete cannot be delivered before the agent is deleted.
+        let delivered = RecordBody::DeleteDelivered {
+            child: AgentId::new("s/t1/a"),
+        };
+        apply(&mut state, delivered.clone());
+        assert_eq!(state.children.len(), 1);
+
+        apply(&mut state, RecordBody::AgentDeleted);
+        assert!(state.deleted && state.created.is_none());
+        assert!(state.transcript.is_empty() && state.turns.is_empty());
+        assert_eq!(state.children[&AgentId::new("s/t1/a")], KindId::new("child"));
+        for turn in [T1, "t2"] {
+            let read = state.outcome(&TurnId::new(turn));
+            assert_eq!(read, Some(Err(RunError::Deleted)));
+        }
+        apply(&mut state, delivered);
+        assert!(state.children.is_empty() && state.deleted);
     }
 
     #[test]

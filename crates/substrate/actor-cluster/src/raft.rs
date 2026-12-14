@@ -72,7 +72,7 @@ pub struct PersistedRaft {
     pub snapshot: Option<Vec<u8>>,
 }
 
-/// How each [`RaftWal`] write folds into the state `load` returns, shared by
+/// How each [`RaftStorage`] write folds into the state `load` returns, shared by
 /// every store.
 impl PersistedRaft {
     pub fn apply_term_and_vote(&mut self, term: u64, voted_for: Option<NodeId>) {
@@ -100,18 +100,18 @@ impl PersistedRaft {
     }
 }
 
-/// Whether a [`RaftWal`] write reached stable storage.
+/// Whether a [`RaftStorage`] write reached stable storage.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[must_use = "a voter that cannot persist must stop voting (actor-cluster §5.4.3 item 2)"]
-pub enum WalAck {
+pub enum StorageAck {
     Persisted,
     /// Not on stable storage: the store refuses every later write.
     Failed,
 }
 
-impl WalAck {
+impl StorageAck {
     pub fn persisted(self) -> bool {
-        self == WalAck::Persisted
+        self == StorageAck::Persisted
     }
 }
 
@@ -119,56 +119,56 @@ impl WalAck {
 /// when it returns `Persisted`, and the engine announces it only then. A failed
 /// write answers `Failed` rather than panicking: an unwind could leave the node
 /// up and counted in quorums with its durability gone.
-pub trait RaftWal: Send + Sync + 'static {
+pub trait RaftStorage: Send + Sync + 'static {
     fn load(&self) -> PersistedRaft;
 
-    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck;
+    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck;
 
     /// Truncate at absolute `from_index` and append `entries` there.
-    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> WalAck;
+    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck;
 
     /// Record a snapshot at `index` and drop the prefix it subsumes.
-    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> WalAck;
+    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck;
 
     /// Why the store stopped accepting writes, if it did. One-way.
-    fn poisoned(&self) -> Option<String>;
+    fn failure(&self) -> Option<String>;
 }
 
-/// A [`RaftWal`] in memory, for simulation.
+/// A [`RaftStorage`] in memory, for simulation.
 #[derive(Default)]
-pub struct MemoryRaftWal {
+pub struct MemoryRaftStorage {
     state: Mutex<PersistedRaft>,
 }
 
-impl MemoryRaftWal {
-    pub fn new() -> MemoryRaftWal {
-        MemoryRaftWal::default()
+impl MemoryRaftStorage {
+    pub fn new() -> MemoryRaftStorage {
+        MemoryRaftStorage::default()
     }
 
-    fn write(&self, fold: impl FnOnce(&mut PersistedRaft)) -> WalAck {
+    fn write(&self, fold: impl FnOnce(&mut PersistedRaft)) -> StorageAck {
         fold(&mut self.state.lock().expect("raft storage poisoned"));
-        WalAck::Persisted
+        StorageAck::Persisted
     }
 }
 
-impl RaftWal for MemoryRaftWal {
+impl RaftStorage for MemoryRaftStorage {
     fn load(&self) -> PersistedRaft {
         self.state.lock().expect("raft storage poisoned").clone()
     }
 
-    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck {
+    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck {
         self.write(|state| state.apply_term_and_vote(term, voted_for))
     }
 
-    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> WalAck {
+    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck {
         self.write(|state| state.apply_append(from_index, entries))
     }
 
-    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> WalAck {
+    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck {
         self.write(|state| state.apply_snapshot(index, term, data))
     }
 
-    fn poisoned(&self) -> Option<String> {
+    fn failure(&self) -> Option<String> {
         None
     }
 }
@@ -185,14 +185,14 @@ pub struct RaftConfig {
     pub heartbeat_interval: Duration,
     /// Each `(group, node)`'s store. Calling it again MUST return the same durable
     /// state, or a restarted voter forgets the vote it cast.
-    pub storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWal> + Send + Sync>,
+    pub storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftStorage> + Send + Sync>,
 }
 
 impl RaftConfig {
     /// A 1 s election timeout, 250 ms heartbeats, and one in-memory store per
     /// `(group, node)`, kept as long as the config is.
     pub fn new(voters: Vec<NodeId>) -> RaftConfig {
-        let stores: Mutex<BTreeMap<(GroupId, NodeId), Arc<dyn RaftWal>>> = Mutex::default();
+        let stores: Mutex<BTreeMap<(GroupId, NodeId), Arc<dyn RaftStorage>>> = Mutex::default();
         RaftConfig {
             voters,
             election_timeout: Duration::from_secs(1),
@@ -202,7 +202,7 @@ impl RaftConfig {
                 Arc::clone(
                     stores
                         .entry((group, node))
-                        .or_insert_with(|| Arc::new(MemoryRaftWal::new())),
+                        .or_insert_with(|| Arc::new(MemoryRaftStorage::new())),
                 )
             }),
         }
@@ -214,7 +214,7 @@ pub(crate) struct MultiRaft {
     node: NodeId,
     election_timeout: Duration,
     heartbeat_interval: Duration,
-    storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWal> + Send + Sync>,
+    storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftStorage> + Send + Sync>,
     groups: Mutex<BTreeMap<GroupId, Arc<RaftGroup>>>,
 }
 
@@ -286,7 +286,7 @@ impl MultiRaft {
             next: BTreeMap::new(),
             matched: BTreeMap::new(),
             election_deadline: now + first_election,
-            wal_poisoned: storage.poisoned().is_some(),
+            storage_failed: storage.failure().is_some(),
         };
         let raft = Arc::new(RaftGroup {
             node: self.node,
@@ -451,7 +451,7 @@ struct RaftState {
     election_deadline: Instant,
     /// Set by the first failed write and never cleared: the node stays a member
     /// but never votes, leads, or acknowledges again (actor-cluster §5.4.3 item 2).
-    wal_poisoned: bool,
+    storage_failed: bool,
 }
 
 impl RaftState {
@@ -492,7 +492,7 @@ impl RaftState {
 pub(crate) struct RaftGroup {
     node: NodeId,
     election_timeout: Duration,
-    storage: Arc<dyn RaftWal>,
+    storage: Arc<dyn RaftStorage>,
     state: Mutex<RaftState>,
 }
 
@@ -529,9 +529,9 @@ impl RaftGroup {
     }
 
     /// Persist term and vote. The caller MUST NOT announce them on `Failed`.
-    fn persist_term(&self, state: &mut RaftState) -> WalAck {
+    fn persist_term(&self, state: &mut RaftState) -> StorageAck {
         let ack = self.storage.save_term_and_vote(state.term, state.voted_for);
-        if ack == WalAck::Failed {
+        if ack == StorageAck::Failed {
             self.wal_failed(state);
         }
         ack
@@ -540,7 +540,7 @@ impl RaftGroup {
     /// Stop for good, but stay visible: peers elect around a node that refuses,
     /// rather than waiting out its silence.
     fn wal_failed(&self, state: &mut RaftState) {
-        state.wal_poisoned = true;
+        state.storage_failed = true;
         state.role = Role::Follower;
         state.leader = None;
         state.votes.clear();
@@ -669,7 +669,7 @@ impl RaftGroup {
     pub(crate) fn tick<E: Entropy>(&self, now: Instant, entropy: &E) -> RaftOutput {
         let mut out = RaftOutput::default();
         let mut state = self.lock();
-        if !state.voters.contains(&self.node) || state.wal_poisoned {
+        if !state.voters.contains(&self.node) || state.storage_failed {
             return out;
         }
         match state.role {
@@ -697,7 +697,7 @@ impl RaftGroup {
         state.votes = BTreeSet::from([self.node]);
         let persisted = self.persist_term(state);
         self.rearm_election(state, now, entropy);
-        if persisted == WalAck::Failed {
+        if persisted == StorageAck::Failed {
             return;
         }
         if state.votes.len() >= state.quorum() {
@@ -733,7 +733,7 @@ impl RaftGroup {
         );
         // A store that refused the opening entry stepped the group down: take back
         // the election, or the caller announces a leader that cannot persist.
-        if state.wal_poisoned {
+        if state.storage_failed {
             out.elected = None;
             return;
         }
@@ -744,7 +744,7 @@ impl RaftGroup {
     fn append_entry(&self, state: &mut RaftState, entry: RaftEntry) {
         let from = state.last_index();
         state.log.push(entry);
-        if self.storage.append(from, &state.log[state.log.len() - 1..]) == WalAck::Failed {
+        if self.storage.append(from, &state.log[state.log.len() - 1..]) == StorageAck::Failed {
             state.log.pop();
             self.wal_failed(state);
         }
@@ -755,7 +755,7 @@ impl RaftGroup {
     /// log.
     pub(crate) fn propose(&self, payload: EntryPayload) -> bool {
         let mut state = self.lock();
-        if state.role != Role::Leader || state.wal_poisoned {
+        if state.role != Role::Leader || state.storage_failed {
             return false;
         }
         if !state
@@ -766,7 +766,7 @@ impl RaftGroup {
             let term = state.term;
             self.append_entry(&mut state, RaftEntry { term, payload });
         }
-        !state.wal_poisoned
+        !state.storage_failed
     }
 
     /// Compact the log through applied `index` against the caller's snapshot of
@@ -779,7 +779,7 @@ impl RaftGroup {
         }
         let term = state.term_at(index);
         // Persisted before the prefix leaves memory, so a refusal leaves it whole.
-        if self.storage.save_snapshot(index, term, &snapshot) == WalAck::Failed {
+        if self.storage.save_snapshot(index, term, &snapshot) == StorageAck::Failed {
             self.wal_failed(&mut state);
             return;
         }
@@ -909,13 +909,13 @@ impl RaftGroup {
             self.become_follower(state, term, now, entropy);
         }
         let ours = (state.term_at(state.last_index()), state.last_index());
-        let mut granted = !state.wal_poisoned
+        let mut granted = !state.storage_failed
             && term == state.term
             && state.voted_for.is_none_or(|v| v == from)
             && (last_term, last_index) >= ours;
         if granted {
             state.voted_for = Some(from);
-            granted = self.persist_term(state) == WalAck::Persisted;
+            granted = self.persist_term(state) == StorageAck::Persisted;
             if granted {
                 self.rearm_election(state, now, entropy);
             }
@@ -971,7 +971,7 @@ impl RaftGroup {
         now: Instant,
         entropy: &E,
     ) -> RaftOutput {
-        if term < state.term || state.wal_poisoned {
+        if term < state.term || state.storage_failed {
             return append_reply(state, from, false, 0);
         }
         self.become_follower(state, term, now, entropy);
@@ -1007,7 +1007,7 @@ impl RaftGroup {
             state.log.extend_from_slice(&entries[new_from..]);
             // Durable before acknowledged, or the leader could commit an entry a
             // quorum cannot replay.
-            if self.storage.append(base, &entries[new_from..]) == WalAck::Failed {
+            if self.storage.append(base, &entries[new_from..]) == StorageAck::Failed {
                 state.log.truncate(held);
                 self.wal_failed(state);
                 return append_reply(state, from, false, 0);
@@ -1034,7 +1034,7 @@ impl RaftGroup {
         now: Instant,
         entropy: &E,
     ) -> RaftOutput {
-        if term < state.term || state.wal_poisoned {
+        if term < state.term || state.storage_failed {
             return append_reply(state, from, false, 0);
         }
         self.become_follower(state, term, now, entropy);
@@ -1151,38 +1151,38 @@ mod tests {
     /// A store that works until it is broken: a volume going read-only.
     #[derive(Default)]
     struct BreakingWal {
-        inner: MemoryRaftWal,
+        inner: MemoryRaftStorage,
         broken: AtomicBool,
     }
 
     impl BreakingWal {
-        fn write(&self, write: impl FnOnce(&MemoryRaftWal) -> WalAck) -> WalAck {
+        fn write(&self, write: impl FnOnce(&MemoryRaftStorage) -> StorageAck) -> StorageAck {
             if self.broken.load(Ordering::Relaxed) {
-                WalAck::Failed
+                StorageAck::Failed
             } else {
                 write(&self.inner)
             }
         }
     }
 
-    impl RaftWal for BreakingWal {
+    impl RaftStorage for BreakingWal {
         fn load(&self) -> PersistedRaft {
             self.inner.load()
         }
 
-        fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck {
+        fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck {
             self.write(|wal| wal.save_term_and_vote(term, voted_for))
         }
 
-        fn append(&self, from_index: u64, entries: &[RaftEntry]) -> WalAck {
+        fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck {
             self.write(|wal| wal.append(from_index, entries))
         }
 
-        fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> WalAck {
+        fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck {
             self.write(|wal| wal.save_snapshot(index, term, data))
         }
 
-        fn poisoned(&self) -> Option<String> {
+        fn failure(&self) -> Option<String> {
             self.broken.load(Ordering::Relaxed).then(|| "broken".into())
         }
     }
@@ -1194,7 +1194,7 @@ mod tests {
         voters: &[NodeId],
         learners: &[NodeId],
         timeout: Duration,
-        wal: Arc<dyn RaftWal>,
+        wal: Arc<dyn RaftStorage>,
     ) -> Arc<RaftGroup> {
         let mut config = RaftConfig::new(Vec::new());
         config.election_timeout = timeout;
@@ -1213,7 +1213,7 @@ mod tests {
             voters,
             &[],
             TIMEOUT,
-            Arc::clone(&wal) as Arc<dyn RaftWal>,
+            Arc::clone(&wal) as Arc<dyn RaftStorage>,
         );
         (group, wal)
     }
@@ -1239,7 +1239,7 @@ mod tests {
             let mut groups = BTreeMap::new();
             for &group in ids {
                 for &node in &nodes {
-                    let wal = Arc::new(MemoryRaftWal::new());
+                    let wal = Arc::new(MemoryRaftStorage::new());
                     groups.insert(
                         (group, node),
                         group_on(node, group, voters, learners, TIMEOUT, wal),
@@ -1457,10 +1457,10 @@ mod tests {
     /// commits resume past it, so a new follower of them needs the prefix.
     #[test]
     fn a_group_created_over_a_snapshot_returns_it() {
-        let wal = Arc::new(MemoryRaftWal::new());
+        let wal = Arc::new(MemoryRaftStorage::new());
         let mut config = RaftConfig::new(Vec::new());
         let store = Arc::clone(&wal);
-        config.storage = Arc::new(move |_, _| Arc::clone(&store) as Arc<dyn RaftWal>);
+        config.storage = Arc::new(move |_, _| Arc::clone(&store) as Arc<dyn RaftStorage>);
         let engine = MultiRaft::new(N1, &config);
 
         let (_, pristine) = engine.create_group(G, vec![N1], Vec::new(), Instant::ZERO);
@@ -1500,7 +1500,7 @@ mod tests {
             &[N1, N2, N3],
             &[],
             TIMEOUT,
-            Arc::new(MemoryRaftWal::new()),
+            Arc::new(MemoryRaftStorage::new()),
         );
         let mut state = raft.lock();
         state.role = Role::Leader;
@@ -1527,7 +1527,7 @@ mod tests {
             &[N1, N2],
             &[],
             TIMEOUT,
-            Arc::new(MemoryRaftWal::new()),
+            Arc::new(MemoryRaftStorage::new()),
         );
         let mut state = raft.lock();
         state.role = Role::Leader;
@@ -1582,7 +1582,14 @@ mod tests {
     #[test]
     fn a_pristine_group_campaigns_before_the_election_timeout() {
         let timeout = Duration::from_secs(20);
-        let raft = group_on(N1, G, &[N1], &[], timeout, Arc::new(MemoryRaftWal::new()));
+        let raft = group_on(
+            N1,
+            G,
+            &[N1],
+            &[],
+            timeout,
+            Arc::new(MemoryRaftStorage::new()),
+        );
         let heartbeat = timeout / 4;
         assert!(
             raft.tick(Instant::ZERO + heartbeat, &entropy(3))
@@ -1600,7 +1607,7 @@ mod tests {
     #[test]
     fn a_group_with_persisted_state_waits_the_full_timeout() {
         let timeout = Duration::from_secs(20);
-        let wal = Arc::new(MemoryRaftWal::new());
+        let wal = Arc::new(MemoryRaftStorage::new());
         assert!(wal.save_term_and_vote(7, Some(N2)).persisted());
         let raft = group_on(N1, G, &[N1], &[], timeout, wal);
         let early = Instant::ZERO + (timeout - Duration::from_millis(1));

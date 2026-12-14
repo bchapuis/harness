@@ -1,6 +1,6 @@
 //! The KV facet (entity-facets §5.2): an ordered map of small values on the entity.
 //!
-//! A value above [`INLINE_MAX`] spills to the blob area before the map names it,
+//! A value above [`MAX_INLINE_BYTES`] spills to the blob area before the map names it,
 //! and the spilled ids are the facet's roots (F3).
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use crate::blob::EntityBlobs;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::error::EntityError;
-use crate::facet::checkpoint::join_all_results;
+use crate::facet::blob_io::join_all_results;
 use crate::facet::seam::Facet;
 use crate::facet::seam::FacetCell;
 use crate::facet::seam::FacetEnv;
@@ -26,7 +26,7 @@ use crate::facet::seam::encode_payload;
 
 /// The largest value stored inline. The map is re-encoded whole at every
 /// snapshot, so larger values spill to the blob area.
-pub const INLINE_MAX: usize = 64 << 10;
+pub const MAX_INLINE_BYTES: usize = 64 << 10;
 
 /// The KV facet marker: declare `type Facets = (Kv, …)` and use
 /// [`EntityCtx::kv`](crate::EntityCtx::kv).
@@ -155,7 +155,7 @@ where
     /// Stage `key = value`. A large value is put in the blob area first, so the
     /// map never names bytes that are not durable.
     pub async fn put(&self, key: impl Into<String>, value: Vec<u8>) -> Result<(), EntityError> {
-        let stored = if value.len() > INLINE_MAX {
+        let stored = if value.len() > MAX_INLINE_BYTES {
             let len = value.len() as u64;
             let id = self.blobs.put(value).await?;
             KvValue::Spilled { id, len }

@@ -22,13 +22,12 @@ use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::FileRaftWal;
-use actor_runtime::JoinConfig;
+use actor_runtime::FileRaftStorage;
 use actor_runtime::TcpCluster;
 use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityId;
-use entity::cluster::EntityNode;
+use entity::EntityNode;
 use machine::EgressConfig;
 use machine::MACHINE_TYPE;
 use machine::Machine;
@@ -44,9 +43,9 @@ pub type NodeMachine = Machine<TcpCluster>;
 /// What a node holds its machines with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mechanism {
-    /// No machine at all: a task that writes the workspace, for durability
-    /// alone.
-    None,
+    /// No machine at all: the fake provider, a task that writes the workspace,
+    /// to exercise durability alone.
+    Fake,
     MicroVm,
     Container,
 }
@@ -67,7 +66,7 @@ pub struct NodeConfig {
     pub admin: Option<String>,
     /// Node `i`'s transport port is `port_base + i - 1`.
     pub port_base: u16,
-    pub secret: String,
+    pub cluster_secret: String,
     /// The same on every node: a name must hash to the same shard.
     pub shards: usize,
     /// Required: nobody gets the fake machine by not saying.
@@ -95,7 +94,7 @@ impl Default for NodeConfig {
             port_base: 7601,
             // A fixed wire default, older than this crate's rename: nodes
             // and the scripts that rely on it must keep agreeing.
-            secret: "machine-standalone".to_string(),
+            cluster_secret: "machine-standalone".to_string(),
             shards: EntityConfig::default().shards,
             mechanism: None,
             firecracker: "firecracker".to_string(),
@@ -111,7 +110,7 @@ impl Default for NodeConfig {
 
 /// How long the node waits for the cluster before serving anyway: several
 /// probe intervals and elections.
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
+const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How often the fake machine writes: enough for captures to hold something.
 const FAKE_WRITE_INTERVAL: Duration = Duration::from_millis(50);
@@ -128,14 +127,14 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     // Before any port is bound: a bad configuration is not a half-started node.
     let mechanism = opts.mechanism.ok_or(
         "--mechanism is required: `microvm` (a microVM per machine; Linux with /dev/kvm), \
-         `container` (the image in a privileged container; anywhere docker runs), or `none` (no \
-         machine: durability only)",
+         `container` (the image in a privileged container; anywhere docker runs), or `fake` (no \
+         machine: a task that writes the workspace, for durability only)",
     )?;
     let host: Option<Arc<dyn MachineHost>> = match mechanism {
-        Mechanism::None => None,
+        Mechanism::Fake => None,
         Mechanism::MicroVm if opts.kernel.is_empty() => {
             return Err("--mechanism microvm requires --kernel \
-                        (guest/machine-rootfs/build.sh builds one)"
+                        (guest/machine-image/build.sh builds one)"
                 .to_string());
         }
         Mechanism::MicroVm => Some(hosted::microvm_host(&opts.firecracker, &opts.kernel)),
@@ -146,7 +145,7 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     };
     let node = NodeId::new(opts.id);
     let raft_dir = opts.data.join("raft");
-    let system: TcpCluster = actor_runtime::join(JoinConfig {
+    let system: TcpCluster = actor_runtime::start(actor_runtime::NodeConfig {
         node,
         voters: opts.nodes,
         peer_hosts: opts.peer_hosts.clone(),
@@ -154,7 +153,7 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
         bind_host: opts.bind_host.clone(),
         advertise_host: None,
         port_base: opts.port_base,
-        secret: opts.secret.clone(),
+        cluster_secret: opts.cluster_secret.clone(),
         // Binary, not the JSON default: a workspace file moves whole in one
         // record, which JSON encodes too slowly to replicate within the quorum
         // timeout.
@@ -165,7 +164,7 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
         encryption: Encryption::PlaintextTrusted,
         membership: Box::new(move |roster| {
             let mut raft = RaftConfig::new(roster.to_vec());
-            raft.storage = FileRaftWal::factory(raft_dir);
+            raft.storage = FileRaftStorage::factory(raft_dir);
             // An election deposes the activation that owns a machine and ends
             // its sessions, so both detectors are patient enough for three
             // debug builds sharing one laptop.
@@ -230,7 +229,7 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
         };
         eprintln!("[{node}] egress {egress}{unused}");
     }
-    actor_runtime::wait_for_cluster(&system, READY_TIMEOUT).await;
+    actor_runtime::wait_for_cluster(&system, CLUSTER_READY_TIMEOUT).await;
 
     if let Some(addr) = &opts.admin {
         let listener = tokio::net::TcpListener::bind(addr).await;
@@ -246,26 +245,30 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(addr).await;
     let listener = listener.map_err(|e| format!("bind relay {addr}: {e}"))?;
     eprintln!("[{node}] relay for gateways on {addr}");
-    let dial = move |machine: EntityId| {
+    let connect_guest = move |machine: EntityId| {
         let hosted_provider = hosted_provider.clone();
         async move {
             match hosted_provider {
-                Some(hosted) => hosted.guest(&machine).await,
+                Some(hosted) => hosted.connect_guest(&machine).await,
                 None => Err(HostError::Mechanism(format!(
-                    "{machine}: its node runs --mechanism none, which has no machine to reach. Run \
+                    "{machine}: its node runs --mechanism fake, which has no machine to reach. Run \
                      --mechanism container or --mechanism microvm for a real one."
                 ))),
             }
         }
     };
-    tokio::spawn(relay::serve(listener, opts.secret.clone(), dial));
+    tokio::spawn(relay::serve(
+        listener,
+        opts.cluster_secret.clone(),
+        connect_guest,
+    ));
     if opts.clients.is_empty() {
         eprintln!("[{node}] no --client given: no gateway can join, so machines have no ingress");
     }
-    actor_runtime::shutdown_signal().await;
+    actor_runtime::stop_signal().await;
     // Without the handoff a restart costs one failover per shard this node
     // leads, and each failover ends a machine.
-    actor_runtime::depart(&system, entity_node.transfer_all_leadership()).await;
+    actor_runtime::stop(&system, entity_node.transfer_all_leadership()).await;
     Ok(())
 }
 

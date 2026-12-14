@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use agent::AgentId;
 use agent::Sandbox;
-use agent::SandboxProfile;
+use agent::SandboxConfig;
 use agent::SandboxProvider;
 use agent::Tier;
 use agent::ToolError;
@@ -55,9 +55,9 @@ fn scratch() -> tempfile::TempDir {
 }
 
 async fn open(agent: &str, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
-    let provider = TieredSandboxes::new().container_cli("docker");
-    let profile = SandboxProfile::image(image);
-    let opened = provider.open(&AgentId::new(agent), &profile, workspace);
+    let provider = TieredSandboxes::new().container("docker");
+    let config = SandboxConfig::image(image);
+    let opened = provider.open(&AgentId::new(agent), &config, workspace);
     opened.await.expect("open")
 }
 

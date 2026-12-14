@@ -2,7 +2,7 @@
 //! single-tier loss of agent-sandbox §6.
 //!
 //! A test that boots a VM needs Linux, `/dev/kvm`, and the assets
-//! `guest/machine-rootfs/build.sh` produces, under `guest/machine-rootfs/out`
+//! `guest/machine-image/build.sh` produces, under `guest/machine-image/out`
 //! or `MACHINE_ASSETS`: the sandbox boots the image a persistent machine
 //! boots. Where one is missing the test skips itself, or panics
 //! if `E2E_REQUIRE` is set, so that the CI job that exists to run this suite
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use agent::AgentId;
 use agent::Sandbox;
-use agent::SandboxProfile;
+use agent::SandboxConfig;
 use agent::SandboxProvider;
 use agent::Tier;
 use agent::ToolError;
@@ -45,7 +45,7 @@ fn assets() -> Option<(MicroVmConfig, String)> {
     let dir = std::env::var("MACHINE_ASSETS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../guest/machine-rootfs/out")
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../guest/machine-image/out")
         });
     let (binary, kernel, image) = (
         dir.join("firecracker"),
@@ -54,7 +54,7 @@ fn assets() -> Option<(MicroVmConfig, String)> {
     );
     if !(binary.exists() && kernel.exists() && image.exists()) {
         return missing(format!(
-            "assets missing under {} (run guest/machine-rootfs/build.sh)",
+            "assets missing under {} (run guest/machine-image/build.sh)",
             dir.display()
         ));
     }
@@ -75,8 +75,8 @@ macro_rules! require_assets {
 
 async fn open(config: MicroVmConfig, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
     let provider = TieredSandboxes::new().microvm(config);
-    let profile = SandboxProfile::image(image);
-    let opened = provider.open(&AgentId::new("s"), &profile, workspace);
+    let config = SandboxConfig::image(image);
+    let opened = provider.open(&AgentId::new("s"), &config, workspace);
     opened.await.expect("open")
 }
 
@@ -218,7 +218,7 @@ async fn a_killed_vm_is_single_tier_loss() {
 async fn a_vm_that_cannot_boot_fails_the_call_and_nothing_else() {
     let root = tempfile::tempdir().expect("tempdir");
     let config = MicroVmConfig::new("/no/such/firecracker", "/no/vmlinux");
-    let sandbox = open(config, "/no/rootfs.ext4", &root.path().join("nobin")).await;
+    let sandbox = open(config, "/no/base.ext4", &root.path().join("nobin")).await;
 
     // The open succeeded and the file tools work: provisioning is the first
     // `Native` call's, and its failure is that call's.

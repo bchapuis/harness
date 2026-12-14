@@ -17,7 +17,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 3. Actor model
 
 - **Observability:** envelopes carry no trace context, no metrics are exported, and nothing logs at a filterable level (actor §3.6). The event stream is the only source, and its events carry neither a time nor a correlation, so a sink stamps and pairs them itself.
-- **Default deadline:** the default ask deadline is a fixed five seconds (actor §3.2); a caller that needs another bound asks within an explicit deadline.
+- **Default timeout:** the default ask timeout is a fixed five seconds (actor §3.2); a caller that needs another bound asks with an explicit timeout.
 - **Termination reasons:** a node remembers how its last 1024 actors ended; a watch on an actor that ended before those yields the reason stopped, whatever the cause (actor §9).
 - **Not built:** generated manifests and listings of accepted messages; actors write both by hand (actor §3.1, §6).
 
@@ -30,7 +30,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 5. Cluster utilities
 
-- **Singleton events at shutdown:** a node that shuts down ends its singleton managers without stopping their activations, and emits no `SingletonStopped` for them (cluster-utilities §6).
+- **Singleton events at stop:** a node that stops ends its singleton managers without stopping their activations, and emits no `SingletonStopped` for them (cluster-utilities §6).
 - **Not built:** a singleton whose activation commits through the leader-based log, so two activations can run while views diverge in every mode (cluster-utilities §5); distributed publish and subscribe.
 
 ## 6. Entity
@@ -100,6 +100,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Defect:** a call refused before it runs still captures the workspace. With the workspace over the durable cap or its root gone, a call naming an unknown tool, or a declared tool given a non-object input, resolves as `ToolError::Sandbox` or `EnvironmentLost` instead of the `UnknownTool` or `InvalidArguments` that agent §5.1 requires. No test.
 - **Resumption without a caller:** nothing reactivates an agent on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (entity-facets §5.4).
 - **Stale tail page:** a deposed leader can serve a stale records page (agent §3.4) until entities offer linearizable reads (§6).
+- **A deleted agent's remainder:** a deletion leaves the tombstone's snapshot, and the agent's journal segment and store manifest entry on every replica, for good: the entity layer drops no entity (agent §4.5). A replica out of reach when the deletion compacts the journal or destroys the blob area keeps its copy of the records and blobs, and nothing is scheduled to bring it down. An owed delete at rest waits for the next message to its agent, like every other resumption.
+- **An archive keeps everything:** an archived agent's journal, workspace, and blobs stay at full size (agent §4.5); only its sandbox is released. No tier moves an archived agent to colder storage.
 - **Context compaction:** an over-long transcript fails the run (agent §3.1); a checkpoint record that replaces earlier transcript would have to preserve A1.
 - **Token streaming:** a model call is one request and one response, so a client sees a step only once it commits.
 - **Permission gating:** the tier cap is the only gate, and it is static; no hook authorizes a single call.
@@ -111,7 +113,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **File tools behind a command:** on the microVM grade a `Workspace` or `Compute` call waits for a `shell` call in flight, whose end replaces the workspace with the guest's copy (machine-host §3.3, agent-sandbox §5.4), and the runtime's timeout counts the wait. The container grade shares the directory, and its calls overlap.
 - **Defect:** on the microVM grade a capture can read the workspace while a pull replaces it. The agent captures after every call (agent §5.2), outside the provider's ordering, so a capture that lands inside another call's pull stages a partial tree, against machine-host §3.3. The next capture corrects it, and a crash between the two leaves the partial tree durable. No test.
 - **Cold provisioning:** every activation provisions each tier cold on first use, though agent-sandbox §4.2 permits pooling. On the microVM grade that is a copy of the whole machine image and a boot through the image's own init, where the guest it replaced ran its agent as init. Neither boot is measured.
-- **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any profile that names egress or whose cap holds `Network` (agent-sandbox §3.1).
+- **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any sandbox config that names egress or whose cap holds `Network` (agent-sandbox §3.1).
 - **Compute timeouts:** a compute guest runs to completion under its CPU bound; interrupting it needs a clock source the actor system owns (actor §10).
 - **Not built:** ingress to a sandboxed server (agent-sandbox §1.1); tiers that grant a device such as a browser (agent-sandbox §4.1); provider cost joined to the journal's `TierAcquired` records.
 
@@ -121,7 +123,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Unregistered stream error:** a streamed prompt whose submit task panics ends with an `error` event whose code, `internal`, agent-gateway §7.3 does not register.
 - **Signed tokens:** the only verifiers are a static token file and a development one, so every replica needs the whole token map; a stateless signed-token verifier behind the seam of agent-gateway §3.2 would remove that.
 - **Mutual TLS from configuration:** the gateway and both node binaries fix the cluster transport to plaintext, so a deployment that needs mutual TLS (agent-gateway §8) rebuilds.
-- **Not built:** per-tenant quotas, listing a principal's agents, deleting an agent, a WebSocket transport, and token introspection (agent-gateway §1.1).
+- **Not built:** per-tenant quotas, listing a principal's agents (so nothing shows which of them are archived), a WebSocket transport, and token introspection (agent-gateway §1.1).
 
 ## 15. Machine gateway
 

@@ -12,7 +12,8 @@ use std::sync::Barrier;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
@@ -90,7 +91,12 @@ fn host_cache_lookup(bencher: Bencher, threads: usize) {
         .build()
         .expect("runtime");
     let _guard = runtime.enter();
-    let system = LocalSystemBuilder::new(TokioClock, OsEntropy, TokioSpawner::current()).build();
+    let system = LocalSystem::start(
+        TokioClock,
+        OsEntropy,
+        TokioSpawner::current(),
+        LocalConfig::default(),
+    );
     let entities: Entities<Cached> = system.entities(EntityConfig {
         shards: 1,
         replication_factor: 1,

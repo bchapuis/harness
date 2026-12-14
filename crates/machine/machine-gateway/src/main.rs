@@ -18,7 +18,6 @@ use actor::EventSink;
 use actor::NodeId;
 use actor_cluster::MembershipMode;
 use actor_runtime::Encryption;
-use actor_runtime::JoinConfig;
 use actor_runtime::TcpCluster;
 use entity::EntityExt;
 use entity::EntityId;
@@ -133,7 +132,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     let relays: Vec<String> = relays.collect();
 
     let node = NodeId::new(node_id);
-    let system: TcpCluster = actor_runtime::join(JoinConfig {
+    let system: TcpCluster = actor_runtime::start(actor_runtime::NodeConfig {
         node,
         voters: nodes,
         peer_hosts,
@@ -141,7 +140,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         bind_host,
         advertise_host,
         port_base,
-        secret: secret.clone(),
+        cluster_secret: secret.clone(),
         // The nodes' codec: one codec for the whole transport.
         codec: Codec::Postcard,
         events: Arc::new(MembershipLog(node)),
@@ -175,7 +174,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         machines,
         member: system.spawn(GatewayMember).id().clone(),
         relays: Relays::new(relays, secret),
-        live: Mutex::default(),
+        attachments: Mutex::default(),
     });
     for (port, name) in &ports {
         let addr: SocketAddr = format!("{ssh_host}:{port}")
@@ -188,15 +187,15 @@ async fn run(args: &[String]) -> Result<(), String> {
         tokio::spawn(serve_ssh(listener, machine, Arc::clone(&gateway), node));
     }
 
-    actor_runtime::shutdown_signal().await;
+    actor_runtime::stop_signal().await;
     // A machine watches a gateway's member, and a member of a stopped client
     // never terminates in the nodes' view, so the gateway ends its attachments
     // itself. One that is killed leaves them until it runs again under the
     // same node id, when its old member is seen dead.
     eprintln!("[gateway {node}] stop signal received; ending this gateway's attachments");
-    gateway.release().await;
+    gateway.detach_all().await;
     system.leave().await;
-    system.shutdown();
+    system.stop();
     Ok(())
 }
 

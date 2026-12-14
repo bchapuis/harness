@@ -11,7 +11,6 @@ use agent::AgentId;
 use agent::AgentSystem;
 use agent::Budget;
 use agent::Completion;
-use agent::Entry;
 use agent::Followed;
 use agent::KindId;
 use agent::Kinds;
@@ -22,6 +21,7 @@ use agent::Seq;
 use agent::SubmitError;
 use agent::Tier;
 use agent::ToolError;
+use agent::TranscriptEntry;
 use agent::TurnId;
 use serde_json::json;
 
@@ -47,7 +47,7 @@ fn a_run_journals_each_step_before_its_effect() {
 
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap();
         let completion = outcome.clone().unwrap();
-        assert_eq!(completion.text(), "the answer");
+        assert_eq!(completion.content(), "the answer");
         assert_eq!(completion.tokens(), 130 + 120, "the journaled spend");
         let read = agent.outcome(&TurnId::new("t-1")).await;
         assert_eq!(read.unwrap(), Some(outcome));
@@ -160,7 +160,7 @@ fn following_a_turn_ends_with_its_run() {
 fn turns_queue_in_acceptance_order_and_run_one_at_a_time() {
     let records = scenario(17, |system| async move {
         let model = ScriptedModel::new(|req| {
-            let user = |e: &&Entry| matches!(e, Entry::User(_));
+            let user = |e: &&TranscriptEntry| matches!(e, TranscriptEntry::User(_));
             let turns = req.transcript.iter().filter(user).count();
             Ok(final_message(if turns == 1 { "first" } else { "second" }))
         });
@@ -172,8 +172,8 @@ fn turns_queue_in_acceptance_order_and_run_one_at_a_time() {
             agent.prompt(turn("t-1", "one")),
             agent.prompt(turn("t-2", "two"))
         );
-        assert_eq!(a.unwrap().unwrap().text(), "first");
-        assert_eq!(b.unwrap().unwrap().text(), "second");
+        assert_eq!(a.unwrap().unwrap().content(), "first");
+        assert_eq!(b.unwrap().unwrap().content(), "second");
         journal(&agent).await
     });
 
@@ -212,7 +212,7 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
             .agent(KindId::new("parent"), AgentId::new("s"))
             .unwrap();
         let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
-        assert_eq!(outcome.text(), "recovered");
+        assert_eq!(outcome.content(), "recovered");
         journal(&agent).await
     });
 

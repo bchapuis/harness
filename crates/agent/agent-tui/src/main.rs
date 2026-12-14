@@ -1,8 +1,8 @@
 //! `agent-tui`: a terminal client of an `agent-gateway`.
 //!
 //! It opens one agent, the one its argument names or a new one, sends it a
-//! turn, shows the records the run commits as they stream in, and cancels the
-//! run. It speaks the gateway's HTTP/SSE surface (`docs/agent-gateway-spec.md`) and holds
+//! turn, shows the records the run commits as they stream in, cancels the
+//! run, and archives or deletes the agent. It speaks the gateway's HTTP/SSE surface (`docs/agent-gateway-spec.md`) and holds
 //! no durable state: [`client`] makes the calls, [`app`] holds what they
 //! return, and [`ui`] draws it.
 
@@ -24,7 +24,7 @@ use ratatui::DefaultTerminal;
 
 use crate::app::App;
 use crate::app::Update;
-use crate::client::Gateway;
+use crate::client::GatewayClient;
 
 const USAGE: &str = "\
 usage:
@@ -34,11 +34,15 @@ The agent to open; without one, a new agent with a random id.
 
 options (defaults in parentheses):
   --url <base>       gateway base url, http(s)://host[:port]  (http://127.0.0.1:8080)
-  --token <t>        tenant bearer token; $AGENT_TOKEN, else (anonymous)
+  --token <t>        bearer token; $AGENT_TOKEN, else          (anonymous)
   --kind <k>         agent kind to address                    (assistant)
 
 Keys: type a prompt and press Enter · Esc cancels the run · PgUp/PgDn scroll
-the transcript · Ctrl-C quits.";
+the transcript · Ctrl-C quits.
+
+Commands, entered as the prompt: /archive ends the agent's runs and closes it
+to new turns · /unarchive reopens it · /delete removes it for good, after a
+confirmation.";
 
 /// How long a gateway update can wait for the next redraw.
 const TICK: Duration = Duration::from_millis(50);
@@ -75,7 +79,7 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let agent = agent.unwrap_or_else(new_agent);
     let (updates, calls) = std::sync::mpsc::channel();
-    let mut app = App::new(Gateway::new(&url, &token, &kind)?, updates, agent);
+    let mut app = App::new(GatewayClient::new(&url, &token, &kind)?, updates, agent);
 
     let mut terminal = ratatui::init();
     let result = drive(&mut terminal, &mut app, &calls);
@@ -88,7 +92,7 @@ fn run(args: &[String]) -> Result<(), String> {
 /// tree's lints keep the wall clock out of reach.
 fn new_agent() -> String {
     let id = RandomState::new().hash_one(std::process::id());
-    format!("s-{id:016x}")
+    format!("a-{id:016x}")
 }
 
 /// Draw the app and feed it updates and keys until Ctrl-C.

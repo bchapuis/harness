@@ -26,8 +26,8 @@ use actor::Ctx;
 use actor::Entropy;
 use actor::Handler;
 use actor::HandlerRegistry;
+use actor::LocalConfig;
 use actor::LocalSystem;
-use actor::LocalSystemBuilder;
 use actor::Manifest;
 use actor::Message;
 use actor::Terminated;
@@ -279,7 +279,12 @@ impl Handler<Terminated> for Watcher {
 /// A single-node system on the simulator.
 pub fn local(seed: u64) -> (Simulation, SimSystem) {
     let sim = Simulation::new(seed);
-    let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig::default(),
+    );
     (sim, system)
 }
 
@@ -287,9 +292,15 @@ pub fn local(seed: u64) -> (Simulation, SimSystem) {
 pub fn local_recorded(seed: u64) -> (Simulation, SimSystem, Recorder) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     (sim, system, recorder)
 }
 

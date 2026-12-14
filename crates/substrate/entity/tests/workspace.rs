@@ -7,7 +7,8 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor_simulation::Recorder;
@@ -126,9 +127,15 @@ fn scenario_skipping<X: Exclusions>(
     let dir = tempfile::tempdir().expect("tempdir");
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(std::sync::Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: std::sync::Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     let studios = system
         .entity_node()
         .facets_dir(dir.path())
@@ -229,4 +236,82 @@ fn an_entity_type_chooses_what_its_captures_skip() {
             ("scratch/tmp", None),
         ],
     );
+}
+
+/// Empty the workspace and ask for a compaction of the journal (entity §3.1).
+#[derive(Clone, Serialize, Deserialize)]
+struct Clear;
+impl Message for Clear {
+    type Reply = Result<(), WorkspaceError>;
+    const MANIFEST: Manifest = Manifest::new("test.WorkspaceClear");
+}
+impl<X: Exclusions> EntityHandler<Clear> for Studio<X> {
+    async fn handle(
+        &self,
+        _state: &(),
+        _: Clear,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<NoEvent>, Result<(), WorkspaceError>) {
+        let cleared = ctx.workspace().clear();
+        drop(ctx.compact());
+        (vec![], cleared)
+    }
+}
+
+/// Entity-facets §5.1, entity §3.1: a clear removes the captured tree and the
+/// excluded one from the directory, its commit removes every durable path,
+/// and the compaction the decision asked for snapshots at the head well
+/// before `snapshot_every` would.
+#[test]
+fn a_clear_empties_the_directory_and_a_requested_compaction_snapshots_at_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sim = Simulation::new(19);
+    let recorder = Recorder::new();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: std::sync::Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
+    let studios = system
+        .entity_node()
+        .facets_dir(dir.path())
+        .entities::<Studio>(EntityConfig {
+            idle_after: Duration::from_millis(10),
+            snapshot_every: 4096,
+            ..EntityConfig::default()
+        });
+    let snapshots = || {
+        let events = recorder.events();
+        let snapshotted = |e: &EntityEvent| matches!(e, EntityEvent::Snapshotted { .. });
+        let events = events.iter().filter_map(|e| e.as_app::<EntityEvent>());
+        events.filter(|e| snapshotted(e)).count()
+    };
+
+    let entity = studios.entity("studio/0");
+    sim.block_on(async move {
+        for path in ["src/main.rs", "notes/todo.md", "target/debug/app"] {
+            let write = Write(path.into(), Some(b"bytes".to_vec()));
+            entity.ask(write).await.expect("write").expect("capture");
+        }
+        assert_eq!(entity.ask(Clear).await.expect("clear"), Ok(()));
+        // The same activation: nothing has rebuilt the directory.
+        for path in ["src/main.rs", "notes/todo.md", "target/debug/app"] {
+            let got = entity.ask(Get(path.into())).await.expect("get");
+            assert_eq!(got, None, "{path}");
+        }
+    });
+    assert_eq!(snapshots(), 1, "the clear's decision asked for one");
+
+    sim.run();
+    let reread = studios.entity("studio/0");
+    sim.block_on(async move {
+        for path in ["src/main.rs", "notes/todo.md"] {
+            let got = reread.ask(Get(path.into())).await.expect("get");
+            assert_eq!(got, None, "{path} is durably gone");
+        }
+    });
 }

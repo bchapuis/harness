@@ -206,10 +206,10 @@ pub trait BlockingIo: Send + Sync + 'static {
 Before serving an entity under its term, a leader MUST recover its head (§3.1):
 
 - A head recovered under a confirmed quorum MUST contain every record any earlier term reported committed, at its original sequence number and bytes (**E14**), and MUST be durable on a write quorum under the recovering term before the first append (the **write-back**). Where replicas disagree, the higher term wins.
-- Short of a confirmed quorum within the recovery deadline (§10), the leader adopts the merged view of the replies it has, without write-back. That view MUST NOT be able to commit a write.
+- Short of a confirmed quorum within the recovery timeout (§10), the leader adopts the merged view of the replies it has, without write-back. That view MUST NOT be able to commit a write.
 - Recovery MUST fail as unavailable while the shard is electing, when a higher term has fenced the node, when the local store has failed, or when a confirmed recovery's write-back reaches no quorum.
 - A split or merge transfer (§7) and a migration catch-up (§6) MUST use a confirmed quorum.
-- A node shut down deliberately SHOULD first hand each shard it leads to a caught-up replica (actor-cluster §3.5), and MUST NOT block its shutdown on the handoff.
+- A node stopped deliberately SHOULD first hand each shard it leads to a caught-up replica (actor-cluster §3.5), and MUST NOT block its stop on the handoff.
 - No acknowledged write is lost (**E14**).
 
 ## 6. The shard map and replica-set migration
@@ -245,7 +245,7 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 
 ## 8. Snapshots and compaction
 
-- After a commit the host saves a snapshot at the head when the deployment's snapshot trigger calls for one (entity §8).
+- After a commit the host saves a snapshot at the head when the deployment's snapshot trigger calls for one (entity §8), or when the decision that committed asked for a compaction (entity §3.1).
 - Only the leader saves snapshots, to every replica on the quorum level.
 - **Rehydration** replays the records above the snapshot, up to the recovered head (§5.2), through the entity's and facets' folds (entity §4, entity-facets §4.1).
 - The head comes only from journal and snapshot returns (**E3**). An evicted entity re-activates with identical state (**E12**).
@@ -272,8 +272,8 @@ Before a migration's flip (§6) the leader MUST copy each entity's blob area, ve
 - A replica whose storage fails MUST report the refusal (§3.2) rather than terminate, and that refusal MUST be distinguishable from a fenced or stale one.
 - A failed answer MUST NOT count toward any quorum.
 - A shard without a quorum commits nothing and affects only its own entities (**E11**).
-- A deployment chooses a **quorum deadline** for each replica-protocol message outside recovery, and a **recovery deadline** for a recovery's fenced reads and write-back.
-- A quorum-deadline expiry on a write is ambiguous (§5.1); a recovery-deadline expiry is not (§5.2).
+- A deployment chooses a **quorum timeout** for each replica-protocol message outside recovery, and a **recovery timeout** for a recovery's fenced reads and write-back.
+- A quorum-timeout expiry on a write is ambiguous (§5.1); a recovery-timeout expiry is not (§5.2).
 
 ## 11. Registries
 

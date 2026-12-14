@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor::BoxFuture;
+use actor::LocalConfig;
 use actor::LocalSystem;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
@@ -23,14 +24,14 @@ use agent::ModelError;
 use agent::ModelRequest;
 use agent::ModelResponse;
 use agent::Sandbox;
+use agent::SandboxConfig;
 use agent::SandboxError;
-use agent::SandboxProfile;
 use agent::SandboxProvider;
 use agent::Seq;
 use agent::TurnId;
 use agent::Usage;
 use agent_gateway::Gateway;
-use agent_gateway::Limits;
+use agent_gateway::GatewayConfig;
 use agent_gateway::auth::InsecureTokens;
 use agent_gateway::wire;
 use axum::body::Body;
@@ -66,7 +67,7 @@ impl SandboxProvider for NoSandbox {
     fn open(
         &self,
         _: &AgentId,
-        _: &SandboxProfile,
+        _: &SandboxConfig,
         _: &std::path::Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
         Box::pin(async { unreachable!("the model calls no tool") })
@@ -75,11 +76,11 @@ impl SandboxProvider for NoSandbox {
 
 /// A gateway over a system hosting two kinds. `worker`
 /// snapshots every six records, so four turns compact its journal.
-async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
+async fn gateway(config: GatewayConfig) -> Arc<Gateway<Sys>> {
     let kind = |entity: EntityConfig| {
         Kind::new("a prompt")
             .model(ModelConfig {
-                model: "test-model".to_string(),
+                id: "test-model".to_string(),
                 max_tokens: 64,
             })
             .entity(entity)
@@ -94,7 +95,12 @@ async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
                 ..EntityConfig::default()
             }),
         );
-    let system = LocalSystem::new(TokioClock, OsEntropy, TokioSpawner::current());
+    let system = LocalSystem::start(
+        TokioClock,
+        OsEntropy,
+        TokioSpawner::current(),
+        LocalConfig::default(),
+    );
     let _hosted = AgentSystem::cluster(
         system.clone(),
         &kinds,
@@ -102,7 +108,7 @@ async fn gateway(limits: Limits) -> Arc<Gateway<Sys>> {
         Arc::new(NoSandbox),
     );
     let kinds = [KindId::new("assistant"), KindId::new("worker")];
-    agent_gateway::connect(system, &kinds, Arc::new(InsecureTokens), limits)
+    agent_gateway::connect(system, &kinds, Arc::new(InsecureTokens), config)
         .await
         .expect("discovery on one system is immediate")
 }
@@ -153,7 +159,7 @@ async fn prompt(
     content: &str,
 ) -> (u16, String) {
     let uri = format!("/v1/assistant/{agent}/prompt");
-    let body = json!({ "turn": "t-1", "content": content, "within_secs": 30 }).to_string();
+    let body = json!({ "turn": "t-1", "content": content, "timeout_secs": 30 }).to_string();
     let (status, _, body) = send(gw, "POST", &uri, headers, &body).await;
     (status, body)
 }
@@ -172,7 +178,7 @@ fn code(body: &str) -> Value {
 /// does not reach it.
 #[tokio::test]
 async fn a_prompt_runs_its_agent_under_its_principal() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     let (status, body) = prompt(&gw, "demo", &[ALICE], "hi").await;
     assert_eq!(status, 200, "{body}");
     let outcome: Value = serde_json::from_str(&body).unwrap();
@@ -191,14 +197,14 @@ async fn a_prompt_runs_its_agent_under_its_principal() {
 /// reply reads back as the body the gateway declares.
 #[tokio::test]
 async fn a_client_target_reaches_its_route() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     let (kind, turn) = (KindId::new("assistant"), TurnId::new("t-1"));
     let body = serde_json::to_string(&wire::Prompt::new(turn.clone(), "hi")).unwrap();
     let target = wire::target::prompt(&kind, "de mo", Seq::ZERO);
     let (status, _, reply) = send(&gw, "POST", &target, &[ALICE], &body).await;
     assert_eq!(status, 200, "{reply}");
     let reply: wire::Outcome = serde_json::from_str(&reply).unwrap();
-    assert_eq!(reply.outcome.unwrap().text(), "done");
+    assert_eq!(reply.outcome.unwrap().content(), "done");
 
     let target = wire::target::records(&kind, "de mo", Seq::ZERO);
     let (_, _, page) = send(&gw, "GET", &target, &[ALICE], "").await;
@@ -210,15 +216,81 @@ async fn a_client_target_reaches_its_route() {
     assert_eq!(send(&gw, "POST", &target, &[ALICE], "").await.0, 204);
 }
 
+/// Agent-gateway §5, agent §4.5: an archived agent refuses a new turn with
+/// `409 archived` and still answers its ended one, and an archive of an agent
+/// no turn created is `404 unknown_agent`.
+#[tokio::test]
+async fn an_archived_agent_refuses_new_turns_until_it_is_unarchived() {
+    let gw = gateway(GatewayConfig::default()).await;
+    let kind = KindId::new("assistant");
+    let archive = wire::target::archive(&kind, "demo");
+    let unarchive = wire::target::unarchive(&kind, "demo");
+
+    let (status, _, body) = send(&gw, "POST", &archive, &[ALICE], "").await;
+    assert_eq!((status, code(&body)), (404, json!("unknown_agent")));
+
+    assert_eq!(prompt(&gw, "demo", &[ALICE], "hi").await.0, 200);
+    assert_eq!(send(&gw, "POST", &archive, &[ALICE], "").await.0, 204);
+    // Another principal's `demo` is another agent, which no turn created.
+    assert_eq!(send(&gw, "POST", &archive, &[BOB], "").await.0, 404);
+
+    let next = json!({ "turn": "t-2", "content": "more" }).to_string();
+    let uri = "/v1/assistant/demo/prompt";
+    let (status, _, body) = send(&gw, "POST", uri, &[ALICE], &next).await;
+    assert_eq!((status, code(&body)), (409, json!("archived")));
+    let (status, body) = prompt(&gw, "demo", &[ALICE], "hi").await;
+    assert_eq!(status, 200, "an ended turn still answers: {body}");
+
+    assert_eq!(send(&gw, "POST", &unarchive, &[ALICE], "").await.0, 204);
+    let (status, _, body) = send(&gw, "POST", uri, &[ALICE], &next).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// Agent-gateway §5, agent §4.5: a deleted agent is gone for good. Its journal
+/// reads as one tombstone, and a prompt, an archive, and an unarchive each
+/// answer `410 deleted`, while a repeated delete succeeds.
+#[tokio::test]
+async fn a_deleted_agent_is_gone_and_its_id_is_retired() {
+    let gw = gateway(GatewayConfig::default()).await;
+    let kind = KindId::new("assistant");
+    let agent = wire::target::agent(&kind, "demo");
+    assert_eq!(prompt(&gw, "demo", &[ALICE], "hi").await.0, 200);
+    assert_eq!(prompt(&gw, "demo", &[BOB], "hi").await.0, 200);
+
+    assert_eq!(send(&gw, "DELETE", &agent, &[ALICE], "").await.0, 204);
+    assert_eq!(send(&gw, "DELETE", &agent, &[ALICE], "").await.0, 204);
+
+    let (status, body) = prompt(&gw, "demo", &[ALICE], "hi").await;
+    assert_eq!((status, code(&body)), (410, json!("deleted")));
+    for target in [
+        wire::target::archive(&kind, "demo"),
+        wire::target::unarchive(&kind, "demo"),
+    ] {
+        let (status, _, body) = send(&gw, "POST", &target, &[ALICE], "").await;
+        assert_eq!((status, code(&body)), (410, json!("deleted")), "{target}");
+    }
+    // The delete compacted the journal: nothing of the run is left to read.
+    let page = get(&gw, "/v1/assistant/demo/records", &[ALICE]).await;
+    assert_eq!(page["records"], json!([]), "{page}");
+    assert_ne!(page["base"], json!(0), "{page}");
+
+    // Another principal's agent of the same name is untouched.
+    let (status, body) = prompt(&gw, "demo", &[BOB], "hi").await;
+    assert_eq!(status, 200, "{body}");
+}
+
 /// Agent-gateway §3.1, §5: no route under `/v1` answers without a verified token.
 #[tokio::test]
 async fn every_v1_route_requires_a_token() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     let routes = [
         ("POST", "/v1/assistant/demo/prompt"),
         ("GET", "/v1/assistant/demo/records"),
         ("GET", "/v1/assistant/demo/stream?turn=t-1"),
         ("POST", "/v1/assistant/demo/cancel?turn=t-1"),
+        ("POST", "/v1/assistant/demo/archive"),
+        ("POST", "/v1/assistant/demo/unarchive"),
+        ("DELETE", "/v1/assistant/demo"),
     ];
     let rejected = ("authorization", "Bearer not/a/principal");
     for (method, uri) in routes {
@@ -242,7 +314,7 @@ async fn every_v1_route_requires_a_token() {
 /// body each fail in the envelope before anything is recorded.
 #[tokio::test]
 async fn a_malformed_or_unknown_request_records_nothing() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     let prompt = r#"{"turn":"t-1","content":"hi"}"#;
     for (uri, body, status, expected) in [
         ("/v1/nope/demo/prompt", prompt, 404, "unknown_kind"),
@@ -265,8 +337,8 @@ async fn a_malformed_or_unknown_request_records_nothing() {
 /// bounded.
 #[tokio::test]
 async fn the_limits_bound_the_wait_and_the_body() {
-    let gw = gateway(Limits {
-        max_within_secs: 0,
+    let gw = gateway(GatewayConfig {
+        max_timeout_secs: 0,
         max_body_bytes: 64,
     })
     .await;
@@ -278,7 +350,7 @@ async fn the_limits_bound_the_wait_and_the_body() {
 
 #[tokio::test]
 async fn readiness_fails_once_draining_and_liveness_does_not() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     assert_eq!(send(&gw, "GET", "/readyz", &[], "").await.0, 200);
     gw.drain();
     assert_eq!(send(&gw, "GET", "/readyz", &[], "").await.0, 503);
@@ -290,7 +362,7 @@ async fn readiness_fails_once_draining_and_liveness_does_not() {
 /// `error` when its submit is refused.
 #[tokio::test]
 async fn a_streamed_prompt_ends_with_its_outcome_or_its_error() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     let (status, stream) = prompt(&gw, "demo", &[ALICE, SSE], "hi").await;
     assert_eq!(status, 200);
     let records = stream.find("event: records").expect("the run's records");
@@ -316,7 +388,7 @@ async fn a_streamed_prompt_ends_with_its_outcome_or_its_error() {
 /// `RunEnded`, or at once when the turn ended behind the cursor.
 #[tokio::test]
 async fn a_follow_stream_ends_once_its_turn_has() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     let (status, _) = prompt(&gw, "demo", &[ALICE], "hi").await;
     assert_eq!(status, 200);
 
@@ -342,7 +414,7 @@ async fn a_follow_stream_ends_once_its_turn_has() {
 /// that survive; neither passes the gap off as the whole history.
 #[tokio::test]
 async fn compaction_is_reported_never_skipped_silently() {
-    let gw = gateway(Limits::default()).await;
+    let gw = gateway(GatewayConfig::default()).await;
     for turn in ["t-1", "t-2", "t-3", "t-4"] {
         let body = json!({ "turn": turn, "content": "hi" }).to_string();
         let (status, _, body) = send(&gw, "POST", "/v1/worker/demo/prompt", &[ALICE], &body).await;

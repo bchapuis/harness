@@ -126,11 +126,17 @@ impl Handler<Read> for BuggyRegister {
 
 #[test]
 fn the_checker_catches_a_non_linearizable_register() {
+    use actor::LocalConfig;
     use actor::LocalSystem;
     use actor_simulation::Simulation;
 
     let sim = Simulation::new(0);
-    let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig::default(),
+    );
     let history: History<Register> = History::new();
     let h = history.clone();
     sim.block_on(async move {

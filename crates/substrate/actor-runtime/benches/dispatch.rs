@@ -14,8 +14,8 @@ use actor::ActorRef;
 use actor::ActorSystem;
 use actor::Ctx;
 use actor::Handler;
+use actor::LocalConfig;
 use actor::LocalSystem;
-use actor::LocalSystemBuilder;
 use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
@@ -77,9 +77,15 @@ type Sys = LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
 /// tasks would be most of the variance.
 fn system(runtime: &tokio::runtime::Runtime) -> Sys {
     let _guard = runtime.enter();
-    LocalSystemBuilder::new(TokioClock, OsEntropy, TokioSpawner::current())
-        .node(NodeId::new(0))
-        .build()
+    LocalSystem::start(
+        TokioClock,
+        OsEntropy,
+        TokioSpawner::current(),
+        LocalConfig {
+            node: NodeId::new(0),
+            ..LocalConfig::default()
+        },
+    )
 }
 
 fn runtime() -> tokio::runtime::Runtime {

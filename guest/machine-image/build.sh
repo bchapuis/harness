@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the base image and VM assets of a machine (machine-host §3.2) into
-# guest/machine-rootfs/out/:
+# guest/machine-image/out/:
 #
 #   machine-guest   the guest daemon (static musl), built and tested on Linux
 #   machine.ext4    alpine, openrc, `machine-guest` as a boot service, and an SFTP
@@ -14,7 +14,7 @@
 # for Firecracker; MICROVM_ASSETS=0 skips them for a host that only runs
 # `--mechanism container`.
 #
-# The image is an ordinary rootfs: openrc starts `machine-guest` as a service. It
+# The image is an ordinary root filesystem: openrc starts `machine-guest` as a service. It
 # holds no account. Every command runs as root, at home in /workspace.
 #
 # Needs only docker, so it builds on macOS too. Running a microVM needs Linux
@@ -67,20 +67,20 @@ docker run --rm --platform "$PLATFORM" \
   -e MACHINE_IMAGE_MIB="$MACHINE_IMAGE_MIB" \
   alpine:"$ALPINE" sh -ec '
     apk add -q e2fsprogs openrc openssh-server-common openssh-sftp-server
-    mkdir /rootfs
-    for d in bin etc lib sbin usr root var home; do cp -a /$d /rootfs/ 2>/dev/null || true; done
-    mkdir -p /rootfs/dev /rootfs/proc /rootfs/sys /rootfs/tmp /rootfs/run
-    install -m 0755 /out/machine-guest /rootfs/usr/sbin/machine-guest
+    mkdir /image
+    for d in bin etc lib sbin usr root var home; do cp -a /$d /image/ 2>/dev/null || true; done
+    mkdir -p /image/dev /image/proc /image/sys /image/tmp /image/run
+    install -m 0755 /out/machine-guest /image/usr/sbin/machine-guest
 
     # /workspace ships empty (machine-host §3.2, §3.3). Under Firecracker it
     # is a directory of the root, which the host copies in and out and which
     # goes with the machine. Under the container runner a directory of the
     # host is bound over it. It takes no memory, and the root has room past
     # the 64 MiB a copy may hold.
-    mkdir -p /rootfs/workspace
+    mkdir -p /image/workspace
 
     # `machine-guest` as an openrc service.
-    cat > /rootfs/etc/init.d/machine-guest <<EOF
+    cat > /image/etc/init.d/machine-guest <<EOF
 #!/sbin/openrc-run
 description="Machine guest"
 command=/usr/sbin/machine-guest
@@ -88,15 +88,15 @@ command_background=true
 pidfile=/run/machine-guest.pid
 depend() { need localmount; after bootmisc; }
 EOF
-    chmod +x /rootfs/etc/init.d/machine-guest
-    chroot /rootfs rc-update add machine-guest default || true
-    chroot /rootfs rc-update add devfs sysinit || true
-    chroot /rootfs rc-update add procfs boot || true
+    chmod +x /image/etc/init.d/machine-guest
+    chroot /image rc-update add machine-guest default || true
+    chroot /image rc-update add devfs sysinit || true
+    chroot /image rc-update add procfs boot || true
     # The `machine-guest` service needs localmount.
-    chroot /rootfs rc-update add localmount boot || true
+    chroot /image rc-update add localmount boot || true
 
     truncate -s "${MACHINE_IMAGE_MIB}M" /out/machine.ext4.tmp
-    mkfs.ext4 -q -d /rootfs /out/machine.ext4.tmp
+    mkfs.ext4 -q -d /image /out/machine.ext4.tmp
     mv /out/machine.ext4.tmp /out/machine.ext4
   '
 

@@ -108,7 +108,7 @@ impl Host {
         Host { root, dir }
     }
 
-    async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, CallError> {
+    async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, ExchangeError> {
         bracket(&self.dir, self.root.path(), &guest.sock, command).await
     }
 }
@@ -165,8 +165,8 @@ async fn the_bracket_carries_the_workspace_in_and_back() {
 fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
     let dir = Arc::new(host.dir.try_clone().expect("clone the handle"));
     let config = Arc::new(MicroVmConfig::new("/no/firecracker", "/no/kernel"));
-    let image = "/no/rootfs.ext4".to_string();
-    let tier = MicroVmTier::new(config, image, Arc::clone(&dir), host.root.path());
+    let image = "/no/base.ext4".to_string();
+    let tier = NativeMicroVm::new(config, image, Arc::clone(&dir), host.root.path());
     *tier.vm.try_lock().expect("unshared") = Some(Booted {
         vsock: guest.sock.clone(),
         vmm: None,
@@ -248,19 +248,19 @@ async fn only_a_transport_failure_is_loss() {
         .run(&guest, &format!("touch {REFUSE}; rm kept.txt"))
         .await;
     assert!(
-        matches!(&refused, Err(CallError::Refused(e)) if e.contains("refused")),
+        matches!(&refused, Err(ExchangeError::Refused(e)) if e.contains("refused")),
         "{refused:?}"
     );
     assert_eq!(host.dir.read_to_string("kept.txt").expect("kept"), "kept");
     // Refused by the cap, before anything is allocated.
     let huge = host.run(&guest, "@hugeframe").await;
     assert!(
-        matches!(&huge, Err(CallError::Transport(e)) if e.to_string().contains("cap")),
+        matches!(&huge, Err(ExchangeError::Transport(e)) if e.to_string().contains("cap")),
         "{huge:?}"
     );
     let no_socket = host.root.path().join("no-such.sock");
     let dead = bracket(&host.dir, host.root.path(), &no_socket, "true").await;
-    assert!(matches!(dead, Err(CallError::Transport(_))), "{dead:?}");
+    assert!(matches!(dead, Err(ExchangeError::Transport(_))), "{dead:?}");
 }
 
 /// A command that cannot start, or that a signal ends, is an outcome with the
@@ -274,17 +274,19 @@ async fn a_command_a_signal_ends_is_an_outcome() {
 }
 
 #[test]
-fn the_boot_document_names_the_rootfs_and_no_network() {
+fn the_boot_document_names_the_root_and_no_network() {
     let config = MicroVmConfig::new("/usr/bin/firecracker", "/k/vmlinux");
-    let document =
-        microvm::config_json(&config.vm(Path::new("/ctl/rootfs.ext4")), Path::new("/ctl"));
+    let document = microvm::config_json(
+        &config.boot_config(Path::new("/ctl/root.ext4")),
+        Path::new("/ctl"),
+    );
     assert_eq!(document["boot-source"]["kernel_image_path"], "/k/vmlinux");
     assert_eq!(document["boot-source"]["boot_args"], BOOT_ARGS);
     assert!(
         !BOOT_ARGS.contains("init="),
         "the image's own init starts `machine-guest`"
     );
-    assert_eq!(document["drives"][0]["path_on_host"], "/ctl/rootfs.ext4");
+    assert_eq!(document["drives"][0]["path_on_host"], "/ctl/root.ext4");
     assert_eq!(document["drives"][0]["is_root_device"], true);
     assert_eq!(document["machine-config"]["vcpu_count"], 1);
     assert_eq!(document["machine-config"]["mem_size_mib"], 256);

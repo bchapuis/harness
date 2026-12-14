@@ -4,7 +4,7 @@
 //!
 //! It runs in every guest: a persistent machine's, and the microVM an
 //! agent's sandbox runs commands in. It ships in the
-//! image's own rootfs and that rootfs's init starts it. It listens on vsock
+//! image's own root filesystem, whose init starts it. It listens on vsock
 //! port 62, which only the host can reach, so it authenticates nothing.
 //! `--uds <path>` listens on a Unix socket instead and
 //! answers the handshake Firecracker performs host-side
@@ -147,7 +147,7 @@ fn report(stream: &mut impl Write, outcome: io::Result<()>) -> io::Result<()> {
     machine_proto::send(stream, &Frame::ExitStatus(i32::from(outcome.is_err())))
 }
 
-/// Where OpenSSH ships `sftp-server`, by distribution. A rootfs without it
+/// Where OpenSSH ships `sftp-server`, by distribution. An image without it
 /// fails the spawn, which the host sees as exit status 127.
 fn sftp_server() -> String {
     ["/usr/lib/ssh/sftp-server", "/usr/libexec/sftp-server"]
@@ -464,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn a_channels_own_environment_comes_after_the_agents() {
+    fn a_channels_own_environment_comes_after_the_guests() {
         let workspace = tempfile::tempdir().expect("workspace");
         let mut stream = guest(workspace.path())(&ChannelRequest::Exec {
             argv: vec!["/bin/sh".into(), "-c".into(), "echo $XDG_CACHE_HOME".into()],

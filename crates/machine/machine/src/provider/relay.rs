@@ -4,7 +4,7 @@
 //! A guest answers only on the node that runs its machine. A node
 //! [`serve`]s a relay so that a gateway on another host reaches it: the
 //! gateway opens a connection through its [`Relays`], names the machine, and
-//! from the node's answer on the connection is a channel of the guest-agent
+//! from the node's answer on the connection is a channel of the host-guest
 //! wire (machine-host §3.2), which the node copies in both directions without
 //! reading it. Only a node knows whether a machine runs on it, so a gateway asks
 //! the nodes in turn.
@@ -42,23 +42,23 @@ const RELAY: compatibility::Stamp =
     compatibility::Stamp::new(b"MCRLAY", compatibility::Format::new("machine.relay", 1));
 
 /// A stamp on the wire: the magic, then the version.
-const STAMP_LEN: usize = 8;
+const STAMP_BYTES: usize = 8;
 
 /// The longest field either end reads: a secret, a key, or a reason.
-const FIELD_MAX: usize = 4096;
+const MAX_FIELD_BYTES: usize = 4096;
 
 /// How long the exchange before the channel may take, at either end.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 const OPEN: u8 = 0;
-const ABSENT: u8 = 1;
+const GONE: u8 = 1;
 const REFUSED: u8 = 2;
 
 /// Why a relay gave no channel, split by what the opener does next.
 #[derive(Debug)]
 enum RelayError {
     /// The node does not run the machine: another node may.
-    Absent,
+    Gone,
     /// The node refused the opener, or cannot reach a guest it runs.
     Refused(String),
     /// The node did not answer.
@@ -110,7 +110,7 @@ impl Relays {
                     found.insert(machine.key().to_string(), node);
                     return Ok(channel);
                 }
-                Err(RelayError::Absent) => {}
+                Err(RelayError::Gone) => {}
                 Err(RelayError::Refused(e)) => failures.push(format!("{address} refused: {e}")),
                 Err(RelayError::Lost(e)) => failures.push(format!("{address} did not answer: {e}")),
             }
@@ -164,20 +164,20 @@ async fn ask(
     let reason = String::from_utf8_lossy(&read_field(stream).await?).into_owned();
     match verdict {
         OPEN => Ok(()),
-        ABSENT => Err(RelayError::Absent),
+        GONE => Err(RelayError::Gone),
         _ => Err(RelayError::Refused(reason)),
     }
 }
 
-/// Serve relayed channels on `listener` until dropped. `dial` gives a
+/// Serve relayed channels on `listener` until dropped. `connect_guest` gives a
 /// stream to the guest of a machine this node runs, [`HostError::Gone`] for
 /// one it does not.
-pub async fn serve<F, Fut>(listener: TcpListener, secret: String, dial: F)
+pub async fn serve<F, Fut>(listener: TcpListener, secret: String, connect_guest: F)
 where
     F: Fn(EntityId) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Box<dyn Duplex>, HostError>> + Send,
 {
-    let shared = Arc::new((secret, dial));
+    let shared = Arc::new((secret, connect_guest));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             // Out of descriptors, most likely: let some close.
@@ -197,7 +197,7 @@ where
 async fn answer<F, Fut>(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     secret: &str,
-    dial: &F,
+    connect_guest: &F,
 ) -> io::Result<()>
 where
     F: Fn(EntityId) -> Fut,
@@ -221,9 +221,9 @@ where
         )),
         Ok((_, key)) => {
             let key = String::from_utf8_lossy(&key).into_owned();
-            match dial(EntityId::new(MACHINE_TYPE, key)).await {
+            match connect_guest(EntityId::new(MACHINE_TYPE, key)).await {
                 Ok(guest) => Ok(guest),
-                Err(HostError::Gone(e)) => Err((ABSENT, e)),
+                Err(HostError::Gone(e)) => Err((GONE, e)),
                 Err(HostError::Mechanism(e)) => Err((REFUSED, e)),
             }
         }
@@ -235,7 +235,7 @@ where
     stream.write_all(&RELAY.stamp(&[verdict])).await?;
     // A reason is cut to what the opener reads.
     let reason = reason.as_bytes();
-    write_field(&mut stream, &reason[..reason.len().min(FIELD_MAX)]).await?;
+    write_field(&mut stream, &reason[..reason.len().min(MAX_FIELD_BYTES)]).await?;
     stream.flush().await?;
     if let Ok(guest) = guest {
         // The channel ends when either end closes: the wire carries its own
@@ -253,7 +253,7 @@ where
 /// The other end's stamp: `Ok` when this build admits it, and the refusal's
 /// wording, intact, when it does not (compatibility §3.3).
 async fn read_stamp(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Result<(), String>> {
-    let mut stamp = [0u8; STAMP_LEN];
+    let mut stamp = [0u8; STAMP_BYTES];
     stream.read_exact(&mut stamp).await?;
     Ok(RELAY.unstamp(&stamp).map(drop).map_err(|e| e.to_string()))
 }
@@ -263,12 +263,12 @@ async fn write_field(stream: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> io:
     stream.write_all(body).await
 }
 
-/// One field, refused over [`FIELD_MAX`] before it is allocated.
+/// One field, refused over [`MAX_FIELD_BYTES`] before it is allocated.
 async fn read_field(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let len = stream.read_u32_le().await? as usize;
-    if len > FIELD_MAX {
+    if len > MAX_FIELD_BYTES {
         return Err(io::Error::other(format!(
-            "relay field of {len} bytes exceeds the {FIELD_MAX}-byte cap"
+            "relay field of {len} bytes exceeds the {MAX_FIELD_BYTES}-byte cap"
         )));
     }
     let mut body = vec![0u8; len];
@@ -294,7 +294,7 @@ mod tests {
 
     const SECRET: &str = "s3cret";
 
-    /// A node that runs `dev-box` alone, whose guest's end is `agent`.
+    /// A node that runs `dev-box` alone, whose guest end is `guest`.
     fn node(guest: DuplexStream) -> impl Fn(EntityId) -> Dialed {
         let guest = std::sync::Mutex::new(Some(guest));
         move |machine| {
@@ -355,8 +355,8 @@ mod tests {
                 tokio::join!(answer(served, SECRET, &node), ask(&mut opener, secret, key));
             answered.expect_err("no channel")
         };
-        let absent = ask_for(SECRET, "elsewhere").await;
-        assert!(matches!(&absent, RelayError::Absent), "{absent:?}");
+        let gone = ask_for(SECRET, "elsewhere").await;
+        assert!(matches!(&gone, RelayError::Gone), "{gone:?}");
         let broken = ask_for(SECRET, "broken").await;
         assert!(
             matches!(&broken, RelayError::Refused(e) if e.contains("socket")),
@@ -406,7 +406,7 @@ mod tests {
     async fn relay(runs_the_machine: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address").to_string();
-        let dial = move |machine: EntityId| async move {
+        let connect_guest = move |machine: EntityId| async move {
             if !runs_the_machine {
                 return Err(HostError::Gone(format!("no machine {machine}")));
             }
@@ -417,7 +417,7 @@ mod tests {
             });
             Ok(Box::new(host) as Box<dyn Duplex>)
         };
-        tokio::spawn(serve(listener, SECRET.to_string(), dial));
+        tokio::spawn(serve(listener, SECRET.to_string(), connect_guest));
         address
     }
 

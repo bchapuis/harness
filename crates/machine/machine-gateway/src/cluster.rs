@@ -44,14 +44,14 @@ pub struct ClusterGateway {
     pub relays: Relays,
     /// The attachments this gateway holds, to end them when it stops: a machine
     /// learns of a stopped gateway from nothing else (machine §5.1).
-    pub live: Mutex<BTreeSet<(EntityId, u64)>>,
+    pub attachments: Mutex<BTreeSet<(EntityId, u64)>>,
 }
 
 impl ClusterGateway {
     /// Journal the end of every attachment this gateway holds.
-    pub async fn release(&self) {
-        let live = std::mem::take(&mut *self.live.lock().unwrap());
-        for (machine, attachment) in live {
+    pub async fn detach_all(&self) {
+        let attachments = std::mem::take(&mut *self.attachments.lock().unwrap());
+        for (machine, attachment) in attachments {
             self.detach(&machine, attachment).await;
         }
     }
@@ -66,8 +66,8 @@ impl MachineAuthority for ClusterGateway {
             .map_err(|e| refused(e.to_string()))?
             .map_err(|e| refused(e.to_string()))?;
         Ok(GatewayKeys {
-            host_key_seed: policy.host_key,
-            authorized: policy.authorized_keys.into_values().collect(),
+            host_key_seed: policy.host_key_seed,
+            authorized_keys: policy.authorized_keys.into_values().collect(),
         })
     }
 
@@ -82,14 +82,16 @@ impl MachineAuthority for ClusterGateway {
         let attachment = asked
             .map_err(|e| refused(e.to_string()))?
             .map_err(|e| refused(e.to_string()))?;
-        let mut live = self.live.lock().unwrap();
-        live.insert((machine.clone(), attachment));
+        self.attachments
+            .lock()
+            .unwrap()
+            .insert((machine.clone(), attachment));
         Ok(attachment)
     }
 
     async fn detach(&self, machine: &EntityId, attachment: u64) {
         let held = (machine.clone(), attachment);
-        self.live.lock().unwrap().remove(&held);
+        self.attachments.lock().unwrap().remove(&held);
         let entity = self.machines.entity(machine.key());
         let _ = entity.ask_timeout(Detach { attachment }, TIMEOUT).await;
     }

@@ -40,6 +40,7 @@ use crate::entity::EntityId;
 use crate::journal::RecordPage;
 use crate::journal::Seq;
 use crate::journal::Term;
+use crate::shard::ShardId;
 use crate::store::BlobAck;
 use crate::store::BumpRefusal;
 use crate::store::EntityRecords;
@@ -52,7 +53,6 @@ use crate::store::StoreAck;
 use crate::store::StoreError;
 use crate::store::WriteGuard;
 use crate::store::WriteKind;
-use crate::system::ShardId;
 
 /// A frame length above this is corruption, not an allocation.
 const MAX_RECORD_BYTES: u32 = 1 << 30;

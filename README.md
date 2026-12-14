@@ -123,11 +123,11 @@ files where you left them, rewound at most to the last capture, never forked.
 The node's `--mechanism` flag picks what runs the machine, and the script fills it
 in (set `MACHINE_MECHANISM` to choose yourself). `microvm` is a Firecracker microVM per
 machine, and needs Linux with `/dev/kvm` and the assets
-`guest/machine-rootfs/build.sh` builds. `container` runs the machine's own rootfs
+`guest/machine-image/build.sh` builds. `container` runs the machine's own image
 in a privileged container, on macOS too: the shell and the persistence are
 real, but the kernel is shared, no init runs, and there is no network, so it is
 for development and not for untrusted guests. With neither, the script picks
-`none` and says so: everything durable still runs, and only the shell is
+`fake` and says so: everything durable still runs, and only the shell is
 missing.
 
 ## Going deeper

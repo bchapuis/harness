@@ -3,7 +3,7 @@
 //! The **host** is the node side, the **machine** is the box (a microVM or a
 //! container), its **guest** is what runs inside it, and **`machine-guest`**
 //! is the process inside the guest that answers the host. A [`LiveMachine`] is one
-//! live machine, a [`MachineKey`] its name on the host, a [`MachineSpec`] what
+//! live machine, a [`MachineName`] its name on the host, a [`MachineSpec`] what
 //! it starts from, and a [`HostError`] the mechanism's failure.
 //!
 //! Two consumers hold machines: persistent machines (`machine`), through
@@ -13,7 +13,7 @@
 //!
 //! [`MachineHost`] is a node's mechanism, chosen by the operator and never
 //! probed: [`microvm`] boots Firecracker, [`container`] drives the `docker`
-//! CLI. [`vsock`] dials a microVM's listener.
+//! CLI. [`microvm::connect`] dials a microVM's listener.
 //!
 //! A machine runs over one host directory, its workspace, which its guest
 //! sees at [`WORKSPACE`] (the mount, machine-host §3.3). A container shares
@@ -31,7 +31,6 @@ pub mod container;
 pub mod microvm;
 #[cfg(feature = "workspace")]
 pub mod mount;
-pub mod vsock;
 
 /// Where a guest sees its workspace: the home directory of every process
 /// `machine-guest` starts (machine-host §2).
@@ -90,21 +89,21 @@ impl std::fmt::Display for HostError {
 
 /// A machine's name on its host, fit for a path and a container name: any
 /// character but an ASCII letter, a digit, `.`, `_`, or `-` is written `_`.
-/// Two names that differ only there are one key, so a caller whose names can
+/// Two names that differ only there are one name, so a caller whose names can
 /// hold such characters makes them unique with a digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineKey(String);
+pub struct MachineName(String);
 
-impl MachineKey {
+impl MachineName {
     /// The machine `machine` of `node`. Several nodes can share a host, where
     /// one node's cleanup must not take another's machine.
-    pub fn on_node(node: &str, machine: &str) -> MachineKey {
-        MachineKey(Self::fit(&format!("{node}-{machine}")))
+    pub fn on_node(node: &str, machine: &str) -> MachineName {
+        MachineName(Self::fit(&format!("{node}-{machine}")))
     }
 
     /// A machine no node scopes: `machine` is already unique on its host.
-    pub fn unscoped(machine: &str) -> MachineKey {
-        MachineKey(Self::fit(machine))
+    pub fn unscoped(machine: &str) -> MachineName {
+        MachineName(Self::fit(machine))
     }
 
     fn fit(name: &str) -> String {
@@ -114,7 +113,7 @@ impl MachineKey {
             .collect()
     }
 
-    pub(crate) fn slug(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -133,9 +132,9 @@ pub struct Tap {
 /// What varies per machine. The mechanism's own assets are the host's.
 #[derive(Clone, Debug)]
 pub struct MachineSpec {
-    pub key: MachineKey,
+    pub name: MachineName,
     /// The root block image. The guest reads and writes this very file.
-    pub disk: PathBuf,
+    pub image: PathBuf,
     /// The host directory the guest sees at [`WORKSPACE`].
     pub workspace: PathBuf,
     pub vcpus: u8,
@@ -152,7 +151,7 @@ pub trait MachineHost: Send + Sync + 'static {
         false
     }
 
-    /// Start a machine on `spec.disk`, over `spec.workspace`. It resolves once
+    /// Start a machine on `spec.image`, over `spec.workspace`. It resolves once
     /// the machine is up, not once its guest serves: [`wait_ready`] waits for
     /// that.
     fn start(
@@ -160,16 +159,17 @@ pub trait MachineHost: Send + Sync + 'static {
         spec: MachineSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>>;
 
-    /// A stream to listener `port` of the machine named `key`, or
+    /// A stream to listener `port` of the machine named `name`, or
     /// [`HostError::Gone`] when this node holds no such machine.
-    fn connect_by_key<'a>(
+    fn connect_by_name<'a>(
         &'a self,
-        key: &'a MachineKey,
+        name: &'a MachineName,
         port: u32,
     ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>>;
 }
 
-/// One live machine (machine-host §3.1). Dropping it stops the machine.
+/// A machine this host started (machine-host §3.1), as the mechanism holds it.
+/// Dropping it stops the machine.
 pub trait LiveMachine: Send + Sync + 'static {
     fn alive(&self) -> BoxFuture<'_, bool>;
 

@@ -15,9 +15,9 @@ use agent_http::Origin;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// One origin to POST to: `https://`, or plain `http://` for a local fake.
-pub struct HttpsPost(pub Origin);
+pub struct OriginPost(pub Origin);
 
-impl HttpPost for HttpsPost {
+impl HttpPost for OriginPost {
     fn post(
         &self,
         path: &str,
@@ -68,7 +68,7 @@ mod tests {
                 .expect("write");
             String::from_utf8_lossy(&request[..n]).into_owned()
         });
-        let response = HttpsPost(Origin::parse(&url).expect("origin"))
+        let response = OriginPost(Origin::parse(&url).expect("origin"))
             .post(
                 "/v1/messages",
                 &[("x-api-key".to_string(), "sk-test".to_string())],

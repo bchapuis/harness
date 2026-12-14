@@ -14,7 +14,7 @@
 //! - `Native` (feature `native`): `shell`, in an OCI container or a
 //!   Firecracker microVM, whichever the deployment configures. Neither has a
 //!   network path.
-//! - `Network`: not offered. A call at it fails, and a profile that grants
+//! - `Network`: not offered. A call at it fails, and a sandbox config that grants
 //!   egress is refused at [`open`](SandboxProvider::open).
 //!
 //! [`TieredSandboxes::tools`] publishes exactly the tools the provider can
@@ -33,8 +33,8 @@ use std::sync::Arc;
 use agent::AgentId;
 use agent::BoxFuture;
 use agent::Sandbox;
+use agent::SandboxConfig;
 use agent::SandboxError;
-use agent::SandboxProfile;
 use agent::SandboxProvider;
 use agent::Tier;
 use agent::ToolDecl;
@@ -56,7 +56,7 @@ mod workspace;
 pub use microvm::MicroVmConfig;
 
 /// The provider (agent-sandbox §3.1). As built by [`new`](TieredSandboxes::new) it
-/// offers `Workspace` alone; each `with_` method configures one more tier.
+/// offers `Workspace` alone; each builder method configures one more tier.
 #[derive(Default)]
 pub struct TieredSandboxes {
     #[cfg(feature = "compute")]
@@ -79,16 +79,16 @@ impl TieredSandboxes {
     }
 
     /// Offer `shell` in a container run through `cli`: `docker`, or any CLI
-    /// that takes the same commands. The profile's `image` names the
+    /// that takes the same commands. The config's `image` names the
     /// container image.
     #[cfg(feature = "native")]
-    pub fn container_cli(mut self, cli: impl Into<String>) -> TieredSandboxes {
+    pub fn container(mut self, cli: impl Into<String>) -> TieredSandboxes {
         self.native = Some(native::Mechanism::Container(cli.into()));
         self
     }
 
-    /// Offer `shell` in a Firecracker microVM. The profile's `image` names the
-    /// base rootfs. A provider has one native mechanism: the last one
+    /// Offer `shell` in a Firecracker microVM. The config's `image` names the
+    /// base image. A provider has one native mechanism: the last one
     /// configured.
     #[cfg(feature = "native")]
     pub fn microvm(mut self, config: MicroVmConfig) -> TieredSandboxes {
@@ -121,7 +121,7 @@ impl TieredSandboxes {
 }
 
 impl SandboxProvider for TieredSandboxes {
-    /// Refuses a profile that grants egress or whose cap holds `Network`:
+    /// Refuses a sandbox config that grants egress or whose cap holds `Network`:
     /// `Native` carries `Network`'s grants (agent-sandbox §4.1), neither native
     /// mechanism has a network path, and a grant is honored or refused,
     /// never withheld (agent-sandbox §3.1). The refusal does not depend on which
@@ -130,11 +130,11 @@ impl SandboxProvider for TieredSandboxes {
         &self,
         #[allow(unused_variables)] // Unused in a build with `Workspace` alone.
         agent: &AgentId,
-        profile: &SandboxProfile,
+        config: &SandboxConfig,
         workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
-        let refused = !profile.egress.is_empty()
-            || profile
+        let refused = !config.egress.is_empty()
+            || config
                 .tier_cap
                 .as_ref()
                 .is_some_and(|cap| cap.contains(&Tier::Network));
@@ -145,19 +145,19 @@ impl SandboxProvider for TieredSandboxes {
         #[cfg(feature = "compute")]
         let compute = compute::ComputeTier::new(
             fnv64(format!("0000000000000000|{}", agent.as_str()).as_bytes()),
-            profile.compute,
+            config.compute,
             self.runner.clone(),
         );
         #[cfg(feature = "native")]
         let (mechanism, image, agent) = (
             self.native.clone(),
-            profile.image.clone(),
+            config.image.clone(),
             agent.as_str().to_string(),
         );
         Box::pin(async move {
             if refused {
                 return Err(SandboxError(
-                    "this provider offers Native without a network dataplane: the profile's \
+                    "this provider offers Native without a network dataplane: the sandbox config's \
                      egress allowlist must be empty and the cap must not include Network"
                         .to_string(),
                 ));

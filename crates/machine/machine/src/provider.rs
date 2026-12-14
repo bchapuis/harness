@@ -17,7 +17,7 @@ pub mod hosted;
 pub mod relay;
 
 /// A provider or running-machine operation failed. One message and no kinds: whatever failed, the
-/// entity kills the machine or skips the capture.
+/// entity stops the machine or skips the capture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderError(pub String);
 
@@ -47,7 +47,8 @@ pub struct BootSpec {
     pub egress: EgressPolicy,
 }
 
-/// One live machine (machine §3.1). Dropping it stops the machine.
+/// A machine a provider runs for a persistent machine (machine §3.1), on its
+/// own root. Dropping it stops the machine.
 pub trait RunningMachine: Send + Sync + 'static {
     /// Idempotent.
     fn stop(&self) -> BoxFuture<'_, ()>;

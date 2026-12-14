@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor::EventSink;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor_serialization::Codec;
 use actor_simulation::Recorder;
 use actor_simulation::Simulation;
@@ -36,9 +37,15 @@ fn a_failed_store_is_unavailable_not_empty() {
     let sim = Simulation::new(29);
     let recorder = Recorder::new();
     let sink: Arc<dyn EventSink> = Arc::new(recorder.clone());
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(sink)
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: sink,
+            ..LocalConfig::default()
+        },
+    );
     // Opened by hand, so the test keeps a handle to poison it with.
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FileEntityStore::open(dir.path(), Codec::Json).expect("open"));

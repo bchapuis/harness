@@ -175,7 +175,7 @@ fn a_long_dead_member_is_tombstoned_then_pruned() {
         Duration::from_secs(2),
         async move { leaver.leave().await },
     );
-    b.shutdown();
+    b.stop();
     assert_eq!(
         a.membership().status(NodeId::new(2)),
         Some(MemberStatus::Down),

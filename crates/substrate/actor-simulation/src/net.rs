@@ -279,7 +279,7 @@ impl SimNetwork {
         };
         // In order: stop the system, drop its inbox, end its tasks, and only
         // then announce the boundary, so nothing of the old process follows it.
-        old.system.shutdown();
+        old.system.stop();
         self.wire()
             .blocked
             .retain(|(a, b)| *a != node && *b != node);

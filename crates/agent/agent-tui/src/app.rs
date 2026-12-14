@@ -9,11 +9,17 @@ use agent_gateway::wire::RunOutcome;
 use agent_gateway::wire::Seq;
 use crossterm::event::KeyCode;
 
-use crate::client::Event;
-use crate::client::Gateway;
+use crate::client::GatewayClient;
+use crate::client::StreamUpdate;
 
 /// Rows one `PgUp` or `PgDn` scrolls.
 const PAGE: usize = 10;
+
+/// A prompt that is one of these words alone is a command on the agent, not
+/// a turn.
+const ARCHIVE: &str = "/archive";
+const UNARCHIVE: &str = "/unarchive";
+const DELETE: &str = "/delete";
 
 /// What a gateway call reports back.
 pub enum Update {
@@ -21,14 +27,14 @@ pub enum Update {
         base: Seq,
         records: Vec<(Seq, Record)>,
     },
-    Stream(Event),
+    Stream(StreamUpdate),
     /// The run in flight is over, as far as this client can tell.
     Ended(Result<RunOutcome, String>),
     Status(String),
 }
 
 pub struct App {
-    gateway: Gateway,
+    gateway: GatewayClient,
     updates: Sender<Update>,
     /// The agent this client opened. Its first prompt creates it.
     pub agent: String,
@@ -43,11 +49,13 @@ pub struct App {
     pub status: String,
     /// Rows the transcript is scrolled back from its tail.
     pub scroll_back: usize,
+    /// `/delete` was entered and waits for the Enter that confirms it.
+    pub confirming_delete: bool,
 }
 
 impl App {
     /// Open `agent`.
-    pub fn new(gateway: Gateway, updates: Sender<Update>, agent: String) -> App {
+    pub fn new(gateway: GatewayClient, updates: Sender<Update>, agent: String) -> App {
         let app = App {
             status: format!("loading {agent}…"),
             gateway,
@@ -59,12 +67,22 @@ impl App {
             running: None,
             turns: 0,
             scroll_back: 0,
+            confirming_delete: false,
         };
         app.load();
         app
     }
 
     pub fn key(&mut self, key: KeyCode) {
+        if self.confirming_delete {
+            // A delete cannot be undone, so only Enter goes through with it.
+            self.confirming_delete = false;
+            match key {
+                KeyCode::Enter => self.delete(),
+                _ => self.status = format!("kept {}", self.agent),
+            }
+            return;
+        }
         match key {
             KeyCode::Char(c) => self.input.push(c),
             KeyCode::Backspace => drop(self.input.pop()),
@@ -87,9 +105,9 @@ impl App {
                     self.status.clear();
                 }
             }
-            Update::Stream(Event::Records(records)) => self.records.extend(records),
+            Update::Stream(StreamUpdate::Records(records)) => self.records.extend(records),
             // What the transcript held is at or below the new base too.
-            Update::Stream(Event::Truncated(base)) => {
+            Update::Stream(StreamUpdate::Truncated(base)) => {
                 self.base = base;
                 self.records.clear();
             }
@@ -119,6 +137,21 @@ impl App {
 
     fn submit(&mut self) {
         let content = self.input.trim().to_string();
+        // A command is taken during a run too: an archive and a delete end it.
+        match content.as_str() {
+            ARCHIVE => return self.archive(true),
+            UNARCHIVE => return self.archive(false),
+            DELETE => {
+                self.input.clear();
+                self.confirming_delete = true;
+                self.status = format!(
+                    "delete {} for good? Enter deletes · any other key keeps",
+                    self.agent
+                );
+                return;
+            }
+            _ => {}
+        }
         if content.is_empty() || self.running.is_some() {
             return;
         }
@@ -139,6 +172,46 @@ impl App {
             let stream = |event| drop(updates.send(Update::Stream(event)));
             let outcome = gateway.prompt(&agent, &turn, &content, from, stream).await;
             let _ = updates.send(Update::Ended(outcome));
+        });
+    }
+
+    /// Archive the agent, or undo it.
+    fn archive(&mut self, archive: bool) {
+        self.input.clear();
+        let (doing, done) = match archive {
+            true => ("archiving", "archived"),
+            false => ("unarchiving", "unarchived"),
+        };
+        self.status = format!("{doing} {}…", self.agent);
+        let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
+        let agent = self.agent.clone();
+        tokio::spawn(async move {
+            let called = match archive {
+                true => gateway.archive(&agent).await,
+                false => gateway.unarchive(&agent).await,
+            };
+            let _ = updates.send(Update::Status(match called {
+                Ok(()) => format!("{done} {agent}"),
+                Err(e) => format!("{doing} {agent}: {e}"),
+            }));
+        });
+    }
+
+    /// Delete the agent, then read what is left of it: nothing, behind a
+    /// compaction base.
+    fn delete(&mut self) {
+        self.status = format!("deleting {}…", self.agent);
+        let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
+        let agent = self.agent.clone();
+        tokio::spawn(async move {
+            if let Err(e) = gateway.delete(&agent).await {
+                let _ = updates.send(Update::Status(format!("delete {agent}: {e}")));
+                return;
+            }
+            if let Ok((base, records)) = gateway.records(&agent).await {
+                let _ = updates.send(Update::Loaded { base, records });
+            }
+            let _ = updates.send(Update::Status(format!("deleted {agent}")));
         });
     }
 
@@ -168,7 +241,7 @@ pub mod tests {
     /// An app whose gateway refuses every connection.
     pub fn offline() -> (App, Receiver<Update>) {
         let (updates, calls) = std::sync::mpsc::channel();
-        let gateway = Gateway::new("http://127.0.0.1:1", "alice", "assistant").unwrap();
+        let gateway = GatewayClient::new("http://127.0.0.1:1", "alice", "assistant").unwrap();
         (App::new(gateway, updates, "demo".to_string()), calls)
     }
 
@@ -216,12 +289,12 @@ pub mod tests {
             app.records.is_empty(),
             "the stream replays what a load holds"
         );
-        app.apply(Update::Stream(Event::Records(vec![
+        app.apply(Update::Stream(StreamUpdate::Records(vec![
             record(1, "WorkspaceReset".into()),
             record(2, "WorkspaceReset".into()),
         ])));
-        app.apply(Update::Stream(Event::Truncated(Seq::new(5))));
-        app.apply(Update::Stream(Event::Records(vec![record(
+        app.apply(Update::Stream(StreamUpdate::Truncated(Seq::new(5))));
+        app.apply(Update::Stream(StreamUpdate::Records(vec![record(
             6,
             "WorkspaceReset".into(),
         )])));
@@ -242,5 +315,58 @@ pub mod tests {
         assert_ne!(app.running, Some(first), "a new turn takes a new id");
         app.apply(Update::Ended(Err("the stream closed".to_string())));
         assert_eq!(app.status, "error: the stream closed");
+    }
+
+    fn enter(app: &mut App, line: &str) {
+        line.chars().for_each(|c| app.key(KeyCode::Char(c)));
+        app.key(KeyCode::Enter);
+    }
+
+    // The reports are awaited on a blocking channel, so the calls need a
+    // thread of their own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_is_not_a_turn_and_a_delete_waits_for_its_confirmation() {
+        let (mut app, calls) = offline();
+        enter(&mut app, "/archive");
+        assert_eq!((app.running.as_ref(), app.input.as_str()), (None, ""));
+        assert_eq!(app.status, "archiving demo…");
+        enter(&mut app, " /unarchive ");
+        assert_eq!((app.running.as_ref(), app.input.as_str()), (None, ""));
+        assert_eq!(app.status, "unarchiving demo…");
+
+        enter(&mut app, "/delete");
+        assert!(app.confirming_delete);
+        assert!(app.status.starts_with("delete demo for good?"));
+        app.key(KeyCode::Char('n'));
+        assert_eq!(
+            (app.confirming_delete, app.status.as_str(), app.input.as_str()),
+            (false, "kept demo", "")
+        );
+
+        enter(&mut app, "/delete");
+        app.key(KeyCode::Enter);
+        assert_eq!(
+            (app.confirming_delete, app.status.as_str()),
+            (false, "deleting demo…")
+        );
+        // The gateway is offline, so each call reports its failure.
+        let failed = |update: Update| match update {
+            Update::Status(status) => status,
+            _ => panic!("a failed call reports a status"),
+        };
+        let wait = std::time::Duration::from_secs(10);
+        let mut reports: Vec<String> = (0..4)
+            .map(|_| calls.recv_timeout(wait).expect("a report"))
+            .map(failed)
+            .collect();
+        reports.sort();
+        assert!(reports[0].starts_with("archiving demo: "), "{reports:?}");
+        assert!(reports[1].starts_with("delete demo: "), "{reports:?}");
+        assert!(reports[2].starts_with("load demo: "), "{reports:?}");
+        assert!(reports[3].starts_with("unarchiving demo: "), "{reports:?}");
+
+        // A line that only starts like a command is a prompt.
+        enter(&mut app, "/delete the file");
+        assert!(app.running.is_some() && !app.confirming_delete);
     }
 }

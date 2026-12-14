@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor::CallError;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor_simulation::Recorder;
@@ -236,9 +237,15 @@ fn rig<G: Entity<System = SimSystem> + Default>(
 ) -> (Simulation, Recorder, Entities<G>) {
     let sim = Simulation::new(seed);
     let recorder = Recorder::new();
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .events(Arc::new(recorder.clone()))
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            events: Arc::new(recorder.clone()),
+            ..LocalConfig::default()
+        },
+    );
     let entities = system.entity_node().facets_dir(dir).entities::<G>(cfg);
     (sim, recorder, entities)
 }

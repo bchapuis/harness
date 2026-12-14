@@ -7,6 +7,7 @@
 
 pub(crate) mod blocking;
 pub(crate) mod file;
+pub(crate) mod node;
 
 pub use crate::journal::RecordPage;
 pub use crate::journal::Term;
@@ -29,7 +30,7 @@ use serde::Serialize;
 use crate::blob::BlobId;
 use crate::entity::EntityId;
 use crate::journal::Seq;
-use crate::system::ShardId;
+use crate::shard::ShardId;
 
 /// One stored record and the shard term that committed it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,7 +156,7 @@ impl KeyBound {
 
     /// Whether `entity` lies at or above this bound.
     pub fn covers(&self, entity: &EntityId) -> bool {
-        crate::system::name_at_or_above(entity, self.0)
+        crate::shard::name_at_or_above(entity, self.0)
     }
 }
 
@@ -819,7 +820,7 @@ mod tests {
     fn a_sealed_range_refuses_appends_at_any_term_but_not_repairs_or_transfers() {
         let store = MemoryEntityStore::new();
         let n = entity_id("a");
-        let hash = crate::system::name_hash(n.entity_type(), n.key());
+        let hash = crate::shard::name_hash(n.entity_type(), n.key());
         // A bound above the entity's hash leaves its appends unaffected.
         store.seal_range(shard(0), KeyBound::at(hash.saturating_add(1)));
         assert!(matches!(

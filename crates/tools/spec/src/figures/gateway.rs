@@ -1,6 +1,6 @@
 //! The gateway figure of `docs/`: what a request crosses between a caller
 //! and an agent, drawn from the hop table of the architecture page over the
-//! replica set of [`crate::replica_set`]. `tests/figures.rs` holds the
+//! replica set of [`super::replica_set`]. `tests/figures.rs` holds the
 //! committed file equal to what [`gateway`] returns.
 //!
 //! Three things stand in a line: a caller, outside the cluster and drawn as
@@ -15,32 +15,32 @@
 //! journal. Under the drawing each hop has its lines: what it carries, the
 //! two ends it joins, and what follows from it.
 
+use super::Tables;
+use super::draw::INK;
+use super::draw::MARGIN;
+use super::draw::PAPER;
+use super::draw::Svg;
+use super::draw::TOP;
+use super::draw::arrow;
+use super::draw::escape;
+use super::draw::label;
+use super::draw::num;
+use super::draw::plain;
+use super::ladder::EDGE;
+use super::ladder::INBOX;
+use super::ladder::KEPT;
+use super::ladder::MAILBOX;
+use super::ladder::QUEUE;
+use super::ladder::STRIP;
+use super::replica_set;
+use super::replica_set::HALF;
+use super::replica_set::NODES;
+use super::replica_set::height;
+use super::replica_set::set;
+use super::replica_set::standing;
+use super::replica_set::writer;
 use crate::architecture::Hop;
 use crate::architecture::Role;
-use crate::figures::INK;
-use crate::figures::PAPER;
-use crate::figures::Svg;
-use crate::figures::Tables;
-use crate::figures::escape;
-use crate::figures::num;
-use crate::ladder::EDGE;
-use crate::ladder::INBOX;
-use crate::ladder::KEPT;
-use crate::ladder::MAILBOX;
-use crate::ladder::MARGIN;
-use crate::ladder::QUEUE;
-use crate::ladder::STRIP;
-use crate::ladder::TOP;
-use crate::ladder::arrow;
-use crate::ladder::label;
-use crate::ladder::plain;
-use crate::replica_set;
-use crate::replica_set::HALF;
-use crate::replica_set::NODES;
-use crate::replica_set::height;
-use crate::replica_set::set;
-use crate::replica_set::standing;
-use crate::replica_set::writer;
 
 /// What stands before the replica set, from the left, as the hop table
 /// names them. The role that has the mailbox follows.

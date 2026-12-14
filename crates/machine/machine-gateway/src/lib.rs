@@ -42,7 +42,7 @@ pub struct GatewayKeys {
     pub host_key_seed: Vec<u8>,
     /// The authorized key set: each key as an OpenSSH public key line, its
     /// comment included or not. A line that does not parse authorizes nobody.
-    pub authorized: Vec<String>,
+    pub authorized_keys: Vec<String>,
 }
 
 /// The cluster half of a gateway (machine-gateway §3.1).

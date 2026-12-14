@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 /// An entity type's runtime configuration
-/// ([`EntityNode::entities`](crate::cluster::EntityNode::entities)). Where the
+/// ([`EntityNode::entities`](crate::EntityNode::entities)). Where the
 /// type's records and facets are kept is the node's choice, not the type's.
 #[derive(Clone)]
 pub struct EntityConfig {
@@ -25,14 +25,14 @@ pub struct EntityConfig {
     pub snapshot_every: u64,
     /// The failure domains replicas spread across (entity-storage §4). `None` makes
     /// every node its own domain. It MUST agree on every node.
-    pub failure_domains: Option<crate::system::FailureDomains>,
+    pub failure_domains: Option<crate::shard::FailureDomains>,
     /// How long a quorum append, snapshot, or blob put waits before answering
     /// `Unavailable` (entity-storage §10). Set it well above the observed p99.9: a timeout
     /// is ambiguous, so it ends the activation.
     pub quorum_timeout: Duration,
     /// How long a recovery read waits for a quorum (entity-storage §5). Separate because
     /// after a failover every entity on the shard pays it at once.
-    pub recover_timeout: Duration,
+    pub recovery_timeout: Duration,
     /// Host handles cached per type (§5.2). The cache holds up to twice this.
     pub host_cache_capacity: usize,
 }
@@ -47,7 +47,7 @@ impl Default for EntityConfig {
             snapshot_every: 4096,
             failure_domains: None,
             quorum_timeout: Duration::from_secs(2),
-            recover_timeout: Duration::from_secs(2),
+            recovery_timeout: Duration::from_secs(2),
             host_cache_capacity: 65536,
         }
     }
@@ -66,7 +66,7 @@ impl std::fmt::Debug for EntityConfig {
                 &self.failure_domains.as_ref().map(|_| "<map>"),
             )
             .field("quorum_timeout", &self.quorum_timeout)
-            .field("recover_timeout", &self.recover_timeout)
+            .field("recovery_timeout", &self.recovery_timeout)
             .field("host_cache_capacity", &self.host_cache_capacity)
             .finish()
     }

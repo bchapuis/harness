@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use agent::AgentId;
 use agent::Sandbox;
-use agent::SandboxProfile;
+use agent::SandboxConfig;
 use agent::SandboxProvider;
 use agent::Tier;
 use agent::ToolError;
@@ -16,8 +16,8 @@ use serde_json::Value;
 use serde_json::json;
 
 fn open(workspace: &Path) -> Arc<dyn Sandbox> {
-    let profile = SandboxProfile::default();
-    block_on(TieredSandboxes::new().open(&AgentId::new("s"), &profile, workspace)).expect("open")
+    let config = SandboxConfig::default();
+    block_on(TieredSandboxes::new().open(&AgentId::new("s"), &config, workspace)).expect("open")
 }
 
 fn call(sandbox: &Arc<dyn Sandbox>, name: &str, input: Value) -> Result<Value, ToolError> {
@@ -161,14 +161,14 @@ fn what_the_provider_cannot_run_or_grant_it_refuses() {
     sandbox_error(network, "a tier not offered");
 
     // `Native` carries `Network`'s grants, and no mechanism has a network
-    // path: a profile that grants egress is refused at open (agent-sandbox §3.1).
-    let mut egress = SandboxProfile::image("alpine:3.20");
+    // path: a sandbox config that grants egress is refused at open (agent-sandbox §3.1).
+    let mut egress = SandboxConfig::image("alpine:3.20");
     egress.egress = vec!["api.example.com".to_string()];
-    let capped = SandboxProfile::default().cap([Tier::Workspace, Tier::Network]);
-    for profile in [egress, capped] {
+    let capped = SandboxConfig::default().tier_cap([Tier::Workspace, Tier::Network]);
+    for config in [egress, capped] {
         let refused = root.path().join("refused");
-        let opened = block_on(TieredSandboxes::new().open(&AgentId::new("s"), &profile, &refused));
-        assert!(opened.is_err(), "{profile:?} must be refused");
+        let opened = block_on(TieredSandboxes::new().open(&AgentId::new("s"), &config, &refused));
+        assert!(opened.is_err(), "{config:?} must be refused");
         assert!(!refused.exists(), "a refused open creates nothing");
     }
 }
@@ -239,7 +239,7 @@ fn a_provider_declares_the_tools_it_can_execute() {
     #[cfg(feature = "native")]
     {
         let config = agent_sandbox::MicroVmConfig::new("firecracker", "vmlinux");
-        let container = TieredSandboxes::new().container_cli("docker");
+        let container = TieredSandboxes::new().container("docker");
         let vm = TieredSandboxes::new().microvm(config);
         assert_eq!(names(&container), [&files[..], &["shell"]].concat());
         assert_eq!(names(&vm), names(&container));

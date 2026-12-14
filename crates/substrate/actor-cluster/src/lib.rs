@@ -4,7 +4,7 @@
 //! Specified by `docs/actor-cluster-spec.md` and `docs/cluster-utilities-spec.md`.
 //!
 //! A deployment supplies the seams: a [`Transport`] for [`Frame`]s, a
-//! [`MembershipMode`], a [`RaftWal`] in leader mode, a [`RegistryClient`] in
+//! [`MembershipMode`], a [`RaftStorage`] in leader mode, a [`RegistryClient`] in
 //! registry mode, and optionally an [`Authorizer`]. The layers above use
 //! [`RaftConsensus`] for consensus groups of their own.
 //!
@@ -41,12 +41,12 @@ pub use protocol::WIRE;
 pub use raft::Committed;
 pub use raft::EntryPayload;
 pub use raft::GroupId;
-pub use raft::MemoryRaftWal;
+pub use raft::MemoryRaftStorage;
 pub use raft::PersistedRaft;
 pub use raft::RaftConfig;
 pub use raft::RaftEntry;
-pub use raft::RaftWal;
-pub use raft::WalAck;
+pub use raft::RaftStorage;
+pub use raft::StorageAck;
 pub use registry::RegistryClient;
 pub use registry::RegistryEntry;
 pub use registry::RegistryError;

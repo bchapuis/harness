@@ -5,7 +5,7 @@
 use machine_host::HostError;
 use machine_host::LiveMachine;
 use machine_host::MachineHost;
-use machine_host::MachineKey;
+use machine_host::MachineName;
 use machine_host::MachineSpec;
 use machine_host::Tap;
 use machine_host::container::ContainerHost;
@@ -45,7 +45,7 @@ async fn docker() -> Option<ContainerHost> {
 
 /// A container that stays up until removed.
 fn idle(name: &str) -> ContainerSpec {
-    ContainerSpec::image(MachineKey::unscoped(name), IMAGE)
+    ContainerSpec::image(MachineName::unscoped(name), IMAGE)
         .entrypoint("sleep", ["2147483647".to_string()])
 }
 
@@ -79,12 +79,12 @@ async fn an_absent_agent_or_container_is_gone() {
     // A bare image ships no `machine-guest`, so nothing binds the port's socket.
     assert!(gone(container.connect(62).await.map(drop)));
     assert!(gone(
-        host.connect_by_key(&MachineKey::on_node("n9", "never-started"), 62)
+        host.connect_by_name(&MachineName::on_node("n9", "never-started"), 62)
             .await
             .map(drop)
     ));
     // Removed from under the guest, as an operator's `docker rm -f` would.
-    host.stop_container(&MachineKey::unscoped("gone")).await;
+    host.stop_container(&MachineName::unscoped("gone")).await;
     assert!(gone(container.exec(&["true"]).await.map(drop)));
 }
 
@@ -93,8 +93,8 @@ async fn a_tap_is_refused_not_ignored() {
     let host = ContainerHost::new("docker", "machine-host-test").runner_image("unused:1");
     let started = host
         .start(MachineSpec {
-            key: MachineKey::on_node("n1", "tap"),
-            disk: "/nonexistent.img".into(),
+            name: MachineName::on_node("n1", "tap"),
+            image: "/nonexistent.img".into(),
             workspace: "/nonexistent".into(),
             vcpus: 1,
             memory_mib: 64,

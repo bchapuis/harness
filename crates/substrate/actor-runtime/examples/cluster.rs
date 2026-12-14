@@ -1,5 +1,5 @@
 //! Three voters on loopback over mutual TLS: they join, one calls an actor on
-//! another, and all three depart.
+//! another, and all three stop.
 //!
 //! ```text
 //! cargo run -p actor-runtime --example cluster
@@ -23,7 +23,6 @@ use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
-use actor_runtime::JoinConfig;
 use actor_runtime::TcpCluster;
 use actor_runtime::TlsConfig;
 use actor_serialization::Codec;
@@ -77,7 +76,7 @@ fn tls() -> TlsConfig {
 
 /// Voter `id` of three, listening on `127.0.0.1:7000 + id - 1`.
 async fn node(id: u64, tls: TlsConfig) -> Result<TcpCluster, String> {
-    actor_runtime::join(JoinConfig {
+    actor_runtime::start(actor_runtime::NodeConfig {
         node: NodeId::new(id),
         voters: 3,
         peer_hosts: BTreeMap::new(),
@@ -85,12 +84,12 @@ async fn node(id: u64, tls: TlsConfig) -> Result<TcpCluster, String> {
         bind_host: "127.0.0.1".to_string(),
         advertise_host: None,
         port_base: 7000,
-        secret: "example".to_string(),
+        cluster_secret: "example".to_string(),
         codec: Codec::Json,
         events: Arc::new(()),
         encryption: Encryption::MutualTls(tls),
         // The Raft state stays in memory here. A deployment sets
-        // `raft.storage` to `FileRaftWal::factory(dir)`.
+        // `raft.storage` to `FileRaftStorage::factory(dir)`.
         membership: Box::new(|roster| {
             MembershipMode::Leader(LeaderMode {
                 swim: SwimConfig::default(),
@@ -119,7 +118,7 @@ async fn main() -> Result<(), String> {
 
     // These nodes lead no shards, so there is nothing to hand off.
     for node in &nodes {
-        actor_runtime::depart(node, async { 0 }).await;
+        actor_runtime::stop(node, async { 0 }).await;
     }
     Ok(())
 }

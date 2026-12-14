@@ -57,8 +57,8 @@ use crate::record::AgentId;
 use crate::record::AgentState;
 use crate::record::Budget;
 use crate::record::CallId;
-use crate::record::ChildRef;
 use crate::record::Completion;
+use crate::record::DelegationTarget;
 use crate::record::KindId;
 use crate::record::Lineage;
 use crate::record::LiveRun;
@@ -122,6 +122,10 @@ pub enum SubmitError {
     },
     /// The turn id was already used for other content or another budget.
     ContentConflict { turn: TurnId },
+    /// The agent accepts no new turn until it is unarchived (§4.5).
+    Archived,
+    /// The agent was deleted (§4.5).
+    Deleted,
 }
 
 // Journaled inside a parent's `ToolError::Delegation`, so the text is a format.
@@ -141,6 +145,8 @@ impl std::fmt::Display for SubmitError {
                     "turn {turn} re-submitted with different content or budget"
                 )
             }
+            SubmitError::Archived => f.write_str("agent archived"),
+            SubmitError::Deleted => f.write_str("agent deleted"),
         }
     }
 }
@@ -154,6 +160,52 @@ pub struct Cancel {
 impl Message for Cancel {
     type Reply = ();
     const MANIFEST: Manifest = Manifest::new("agent.Cancel");
+}
+
+/// `agent.Archive` (§4.5): end every turn that has not ended, and accept no
+/// new one. Idempotent.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Archive;
+
+impl Message for Archive {
+    type Reply = Result<(), ArchiveError>;
+    const MANIFEST: Manifest = Manifest::new("agent.Archive");
+}
+
+/// `agent.Unarchive` (§4.5): accept turns again. Idempotent.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Unarchive;
+
+impl Message for Unarchive {
+    type Reply = Result<(), ArchiveError>;
+    const MANIFEST: Manifest = Manifest::new("agent.Unarchive");
+}
+
+/// Why an agent was neither archived nor unarchived (§4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArchiveError {
+    /// No turn ever created the agent.
+    Absent,
+    Deleted,
+}
+
+impl std::fmt::Display for ArchiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ArchiveError::Absent => f.write_str("agent does not exist"),
+            ArchiveError::Deleted => f.write_str("agent deleted"),
+        }
+    }
+}
+
+/// `agent.Delete` (§4.5): delete the agent, whether or not a turn ever
+/// created it, and every child it delegated to. Idempotent, and never undone.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Delete;
+
+impl Message for Delete {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("agent.Delete");
 }
 
 /// `agent.ReadRunOutcome` (§3.4): the recorded outcome, `None` while the turn is
@@ -209,7 +261,7 @@ pub enum AgentEvent {
         turn: TurnId,
         outcome: Result<(), RunError>,
     },
-    SandboxBound {
+    SandboxOpened {
         agent: AgentId,
         node: NodeId,
     },
@@ -226,10 +278,13 @@ pub enum AgentEvent {
 pub enum StepKey {
     /// The model call of the step, counted from zero.
     Model(TurnId, u32),
-    Call(TurnId, CallId),
-    /// The cancel owed to the child of this delegation. Not `Call` again: that
+    /// A tool call of the step: a sandboxed call or a delegation.
+    Tool(TurnId, CallId),
+    /// The cancel owed to the child of this delegation. Not `Tool` again: that
     /// key left the set when the run ended, and a key never comes back.
     Cancel(TurnId, CallId),
+    /// The delete a deleted agent owes this child (§4.5).
+    Delete(AgentId),
 }
 
 /// One effect, complete as it stands: `perform` is handed no state.
@@ -247,8 +302,8 @@ pub enum Effect {
     /// A delegation whose `ChildRun` is journaled.
     Delegate {
         turn: TurnId,
-        prompt: String,
-        child: ChildRef,
+        content: String,
+        child: DelegationTarget,
         root: AgentId,
     },
     /// A call the fold answers by itself: nothing executes (§5.1).
@@ -256,7 +311,11 @@ pub enum Effect {
         error: ToolError,
     },
     Cancel {
-        child: ChildRef,
+        child: DelegationTarget,
+    },
+    Delete {
+        kind: KindId,
+        child: AgentId,
     },
 }
 
@@ -266,6 +325,8 @@ pub enum StepOutcome {
     Tool(Result<Value, ToolError>),
     /// The child acknowledged the cancel.
     Canceled,
+    /// The child acknowledged the delete.
+    Deleted,
 }
 
 /// The `delegate` tool's input (§7).
@@ -299,7 +360,7 @@ pub struct Agent<S: EntitySystem> {
     shared: Arc<Shared<S>>,
     kind: Arc<Kind>,
     model: Arc<dyn Model>,
-    provider: Arc<dyn SandboxProvider>,
+    sandboxes: Arc<dyn SandboxProvider>,
     engine: WorkflowEngine<Agent<S>>,
     act: Arc<Mutex<Activation<S>>>,
 }
@@ -317,13 +378,13 @@ impl<S: EntitySystem> Agent<S> {
         shared: Arc<Shared<S>>,
         kind: Arc<Kind>,
         model: Arc<dyn Model>,
-        provider: Arc<dyn SandboxProvider>,
+        sandboxes: Arc<dyn SandboxProvider>,
     ) -> Agent<S> {
         Agent {
             shared,
             kind,
             model,
-            provider,
+            sandboxes,
             engine: WorkflowEngine::default(),
             act: Arc::new(Mutex::new(Activation {
                 sandbox: Binding::default(),
@@ -410,6 +471,73 @@ impl<S: EntitySystem> Agent<S> {
         ctx.system().emit(Event::app(released));
     }
 
+    /// Release the open sandbox, off the command path. An open in flight is
+    /// left alone: its own tick finds it once it is bound.
+    fn release_sandbox(act: &mut Activation<S>, ctx: &HookCtx<Self>) {
+        if act.sandbox.get().is_some()
+            && let Some(sandbox) = act.sandbox.take()
+        {
+            ctx.system()
+                .launch(Box::pin(async move { sandbox.release().await }));
+            Self::emit_released(ctx);
+        }
+    }
+
+    /// End every turn that has not ended with `error`, the live run first and
+    /// then the queue in order (§4.5). A queued turn never started, so it owes
+    /// no event.
+    fn end_turns(
+        act: &mut Activation<S>,
+        state: &AgentState,
+        ctx: &EntityCtx<Self>,
+        error: RunError,
+    ) -> Vec<Record> {
+        let mut records = Vec::new();
+        if let Some(live) = &state.live {
+            let outcome = Err(error.clone());
+            records.push(Self::end_run(act, ctx, live.turn.clone(), outcome));
+        }
+        for queued in &state.queue {
+            let (turn, outcome) = (queued.turn.clone(), Err(error.clone()));
+            records.push(record(ctx, RecordBody::RunEnded { turn, outcome }));
+        }
+        records
+    }
+
+    /// Whether the agent can be archived or unarchived (§4.5).
+    fn archivable(state: &AgentState) -> Result<(), ArchiveError> {
+        if state.deleted {
+            Err(ArchiveError::Deleted)
+        } else if state.created.is_none() {
+            Err(ArchiveError::Absent)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Give back what a deleted agent holds, with the batch this decision
+    /// commits (§4.5): the durable workspace now, the journal by the
+    /// compaction that follows the commit, and the blob area once that
+    /// compaction is durable, since only then does no snapshot name a blob.
+    /// `last` says that this batch leaves no child to delete. The blobs wait
+    /// for that: a deletion's state is small enough to be saved without them
+    /// only once it lists no child. Whatever fails here is asked again by the
+    /// next delete to reach the agent.
+    fn reclaim(ctx: &EntityCtx<Self>, last: bool) {
+        if ctx.workspace().clear().is_err() {
+            return;
+        }
+        let compacted = ctx.compact();
+        if last {
+            let blobs = ctx.blobs();
+            ctx.system().launch(Box::pin(async move {
+                if compacted.await {
+                    blobs.destroy().await;
+                }
+            }));
+        }
+    }
+
     /// What must commit before the live run's desired set launches: `None`
     /// when every member is launchable as it stands, and no records while the
     /// sandbox open is in flight (§4.2). It reads the activation so that
@@ -432,7 +560,7 @@ impl<S: EntitySystem> Agent<S> {
 
         // `pending` folds the budget: a run with no call outstanding and no
         // model call desired cannot afford one (§4.2 step 1).
-        if !wants_model && live.pending.is_empty() {
+        if !wants_model && live.unanswered.is_empty() {
             let exhausted = Err(RunError::BudgetExhausted);
             return Some(vec![Self::end_run(act, ctx, turn.clone(), exhausted)]);
         }
@@ -459,9 +587,9 @@ impl<S: EntitySystem> Agent<S> {
         // tick journals it again; a failed commit steps the activation down,
         // and its held tiers go with it.
         let mut records = Vec::new();
-        for (call, pending) in &live.pending {
-            if pending.name == DELEGATE && pending.child.is_none() {
-                let child_run = self.child_run(ctx, live, call, &pending.input);
+        for (call, unanswered) in &live.unanswered {
+            if unanswered.name == DELEGATE && unanswered.child.is_none() {
+                let child_run = self.child_run(ctx, live, call, &unanswered.input);
                 records.push(child_run.unwrap_or_else(|e| Self::fail_call(ctx, turn, call, e)));
             }
         }
@@ -535,11 +663,11 @@ impl<S: EntitySystem> Agent<S> {
     /// Open the sandbox off the command path, then re-enter the cycle.
     fn open_sandbox(&self, ctx: &EntityCtx<Self>, workspace: PathBuf) {
         let (this, system, node) = (ctx.this(), ctx.system().clone(), ctx.system().node());
-        let (provider, profile) = (Arc::clone(&self.provider), self.kind.sandbox.clone());
+        let (sandboxes, sandbox_config) = (Arc::clone(&self.sandboxes), self.kind.sandbox.clone());
         let act = Arc::clone(&self.act);
         let agent = Self::id(ctx);
         ctx.system().launch(Box::pin(async move {
-            let opened = provider.open(&agent, &profile, &workspace).await;
+            let opened = sandboxes.open(&agent, &sandbox_config, &workspace).await;
             let bound = opened.is_ok();
             {
                 let mut act = act.lock().expect("agent activation mutex poisoned");
@@ -549,7 +677,7 @@ impl<S: EntitySystem> Agent<S> {
                 }
             }
             if bound {
-                system.emit(Event::app(AgentEvent::SandboxBound { agent, node }));
+                system.emit(Event::app(AgentEvent::SandboxOpened { agent, node }));
             }
             let _ = this.tell(Tick).await;
         }));
@@ -595,8 +723,8 @@ impl<S: EntitySystem> Agent<S> {
         let remaining = live.spend.remaining_tokens(&live.budget);
         ModelRequest {
             system_prompt: kind.system_prompt.clone(),
-            params: ModelConfig {
-                model: kind.model.model.clone(),
+            config: ModelConfig {
+                id: kind.model.id.clone(),
                 max_tokens: kind.model.max_tokens.min(remaining),
             },
             tools,
@@ -621,8 +749,8 @@ impl<S: EntitySystem> Agent<S> {
         // panicked has no response either.
         let response = match outcome {
             Ok(StepOutcome::Model(response)) => response,
-            Err(why) => Err(ModelError::Api(why.to_string())),
-            Ok(_) => Err(ModelError::Api(
+            Err(why) => Err(ModelError::Other(why.to_string())),
+            Ok(_) => Err(ModelError::Other(
                 "a tool outcome was settled under a model call's key".into(),
             )),
         };
@@ -675,7 +803,7 @@ impl<S: EntitySystem> Agent<S> {
         ctx: &EntityCtx<Self>,
     ) -> Vec<Record> {
         let live = state.live.as_ref().filter(|l| &l.turn == turn);
-        let Some(pending) = live.and_then(|l| l.pending.get(call)) else {
+        let Some(unanswered) = live.and_then(|l| l.unanswered.get(call)) else {
             return Vec::new();
         };
         let mut outcome = match outcome {
@@ -699,7 +827,7 @@ impl<S: EntitySystem> Agent<S> {
         let lost = |outcome: &Result<Value, ToolError>| {
             matches!(outcome, Err(ToolError::EnvironmentLost(_)))
         };
-        if pending.name != DELEGATE && !lost(&outcome) {
+        if unanswered.name != DELEGATE && !lost(&outcome) {
             outcome = match ctx.workspace().capture() {
                 Ok(_) => outcome,
                 Err(WorkspaceError::TooLarge { bytes, cap }) => Err(ToolError::Sandbox(format!(
@@ -714,11 +842,7 @@ impl<S: EntitySystem> Agent<S> {
         }
         let mut act = self.lock();
         if lost(&outcome) {
-            if let Some(sandbox) = act.sandbox.take() {
-                ctx.system()
-                    .launch(Box::pin(async move { sandbox.release().await }));
-                Self::emit_released(ctx);
-            }
+            Self::release_sandbox(&mut act, ctx);
             act.reset_owed = true;
         }
         act.events.push(AgentEvent::ToolCompleted {
@@ -756,6 +880,9 @@ impl<S: EntitySystem> Entity for Agent<S> {
         registry.accept::<Submit<S>>();
         registry.accept::<Cancel>();
         registry.accept::<ReadRunOutcome>();
+        registry.accept::<Archive>();
+        registry.accept::<Unarchive>();
+        registry.accept::<Delete>();
     }
 
     async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
@@ -804,6 +931,9 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
             };
             return (Vec::new(), Err(mismatch));
         }
+        if state.deleted {
+            return (Vec::new(), Err(SubmitError::Deleted));
+        }
         let Turn {
             id: turn,
             content,
@@ -818,7 +948,7 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         // a queued, a live, and an ended turn alike (A6).
         let known = state.turns.get(&turn);
         if let Some(facts) = known {
-            if facts.content_digest != turn_digest(&content, budget) {
+            if facts.turn_digest != turn_digest(&content, budget) {
                 return (Vec::new(), Err(SubmitError::ContentConflict { turn }));
             }
             if let Some(outcome) = &facts.outcome {
@@ -827,6 +957,11 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
                 }
                 return (Vec::new(), accepted(SubmitStatus::Ended));
             }
+        }
+        // An archived agent has no turn that has not ended, so only a new
+        // turn gets here (§4.5).
+        if state.archived {
+            return (Vec::new(), Err(SubmitError::Archived));
         }
         if let Some(reply_to) = msg.reply_to {
             self.lock().subscribers.register(turn.clone(), reply_to);
@@ -885,10 +1020,82 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         } else {
             Vec::new()
         };
-        // A repeated cancel also resumes the cancels still owed (§4.4).
-        if !records.is_empty() || !state.cancels_owed.is_empty() {
+        // A repeated cancel also resumes the cancels, and the deletes, still
+        // owed (§4.4).
+        let owed = !state.cancels_owed.is_empty() || state.deleted && !state.children.is_empty();
+        if !records.is_empty() || owed {
             self.engine.tick(self, state, ctx);
         }
+        (records, ())
+    }
+}
+
+impl<S: EntitySystem> EntityHandler<Archive> for Agent<S> {
+    async fn handle(
+        &self,
+        state: &AgentState,
+        _msg: Archive,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<Record>, Result<(), ArchiveError>) {
+        if let Err(refused) = Self::archivable(state) {
+            return (Vec::new(), Err(refused));
+        }
+        if state.archived {
+            return (Vec::new(), Ok(()));
+        }
+        // Each turn ends as a cancel ends it, so the fold owes the live
+        // run's children their cancels (§8.2 item 2).
+        let mut records = Self::end_turns(&mut self.lock(), state, ctx, RunError::Canceled);
+        records.push(record(ctx, RecordBody::AgentArchived));
+        self.engine.tick(self, state, ctx);
+        (records, Ok(()))
+    }
+}
+
+impl<S: EntitySystem> EntityHandler<Unarchive> for Agent<S> {
+    async fn handle(
+        &self,
+        state: &AgentState,
+        _msg: Unarchive,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<Record>, Result<(), ArchiveError>) {
+        if let Err(refused) = Self::archivable(state) {
+            return (Vec::new(), Err(refused));
+        }
+        if !state.archived {
+            return (Vec::new(), Ok(()));
+        }
+        (vec![record(ctx, RecordBody::AgentUnarchived)], Ok(()))
+    }
+}
+
+impl<S: EntitySystem> EntityHandler<Delete> for Agent<S> {
+    async fn handle(
+        &self,
+        state: &AgentState,
+        _msg: Delete,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<Record>, ()) {
+        // The tools stop before their directory is emptied. An open in
+        // flight is released by the tick that finds it bound.
+        let sandbox = {
+            let mut act = self.lock();
+            let open = act.sandbox.get().is_some();
+            open.then(|| act.sandbox.take()).flatten()
+        };
+        if let Some(sandbox) = sandbox {
+            sandbox.release().await;
+            Self::emit_released(ctx);
+        }
+        // A delete of a deleted agent journals nothing, and asks again for
+        // whatever the first one could not give back.
+        let mut records = Vec::new();
+        if !state.deleted {
+            records = Self::end_turns(&mut self.lock(), state, ctx, RunError::Deleted);
+            records.push(record(ctx, RecordBody::AgentDeleted));
+        }
+        Self::reclaim(ctx, state.children.is_empty());
+        self.engine.tick(self, state, ctx);
         (records, ())
     }
 }
@@ -900,8 +1107,7 @@ impl<S: EntitySystem> EntityHandler<ReadRunOutcome> for Agent<S> {
         msg: ReadRunOutcome,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, Option<RunOutcome>) {
-        let facts = state.turns.get(&msg.turn);
-        (Vec::new(), facts.and_then(|f| f.outcome.clone()))
+        (Vec::new(), state.outcome(&msg.turn))
     }
 }
 
@@ -922,12 +1128,17 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
         let finished: Vec<(TurnId, RunOutcome)> = act
             .subscribers
             .keys()
-            .filter_map(|turn| Some((turn.clone(), state.turns.get(turn)?.outcome.clone()?)))
+            .filter_map(|turn| Some((turn.clone(), state.outcome(turn)?)))
             .collect();
         for (turn, outcome) in finished {
             for reply_to in act.subscribers.take(&turn) {
                 Self::notify(ctx, reply_to, &turn, outcome.clone());
             }
+        }
+        // An agent that runs nothing holds no environment (§4.5). Also where
+        // a sandbox whose open outlived the archive or the delete is released.
+        if state.archived || state.deleted {
+            Self::release_sandbox(&mut act, ctx);
         }
 
         let records = match &state.live {
@@ -985,6 +1196,16 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     /// did (workflow §4.1). A queued turn is no member: starting it is a
     /// record, not an effect.
     fn pending(&self, state: &AgentState) -> Vec<Pending<StepKey, Effect>> {
+        // All a deleted agent still wants is its children deleted (§4.5). A
+        // child ignores a repeat, so an orphaned delete executes again.
+        if state.deleted {
+            let owed = state.children.iter().map(|(child, kind)| {
+                let (kind, child) = (kind.clone(), child.clone());
+                let key = StepKey::Delete(child.clone());
+                Pending::reexecute(key, Effect::Delete { kind, child })
+            });
+            return owed.collect();
+        }
         // Owed cancels outlive their run (§8.2 item 2). The child ignores a
         // repeat, so an orphaned one executes again.
         let mut set = Vec::new();
@@ -998,7 +1219,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         let Some(live) = &state.live else {
             return set;
         };
-        if live.pending.is_empty() {
+        if live.unanswered.is_empty() {
             // The budget is fold state: a run that cannot afford a model call
             // desires none, and the gate ends it (§8.1 item 2).
             let floor = self.shared.config.budget_floor;
@@ -1009,21 +1230,21 @@ impl<S: EntitySystem> Workflow for Agent<S> {
             }
             return set;
         }
-        for (call, pending) in &live.pending {
+        for (call, unanswered) in &live.unanswered {
             // Nothing executes for a refused call, so its orphan is derived
             // again (§5.1). A delegation dedups on its derived ids (§7).
             let fail = |error| (Effect::Fail { error }, OnOrphan::Reexecute);
-            let (effect, on_orphan) = if pending.name == DELEGATE {
+            let (effect, on_orphan) = if unanswered.name == DELEGATE {
                 // Omitted until its `ChildRun` commits (§7 step 1): the set
                 // never holds a member that cannot launch.
-                let (Some(child), Some(created)) = (&pending.child, &state.created) else {
+                let (Some(child), Some(created)) = (&unanswered.child, &state.created) else {
                     continue;
                 };
-                match serde_json::from_value::<DelegateInput>(pending.input.clone()) {
+                match serde_json::from_value::<DelegateInput>(unanswered.input.clone()) {
                     Ok(input) => (
                         Effect::Delegate {
                             turn: live.turn.clone(),
-                            prompt: input.prompt,
+                            content: input.prompt,
                             child: child.clone(),
                             root: created.root.clone(),
                         },
@@ -1032,19 +1253,19 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     Err(e) => fail(ToolError::InvalidArguments(e.to_string())),
                 }
             } else {
-                match self.kind.tools.get(&pending.name) {
+                match self.kind.tools.get(&unanswered.name) {
                     None => fail(ToolError::UnknownTool {
-                        name: pending.name.clone(),
+                        name: unanswered.name.clone(),
                     }),
-                    Some(_) if !pending.input.is_object() => fail(ToolError::InvalidArguments(
+                    Some(_) if !unanswered.input.is_object() => fail(ToolError::InvalidArguments(
                         "tool input must be a JSON object".into(),
                     )),
                     Some(decl) => (
                         Effect::Tool {
                             call: call.clone(),
                             tier: decl.tier,
-                            name: pending.name.clone(),
-                            input: pending.input.clone(),
+                            name: unanswered.name.clone(),
+                            input: unanswered.input.clone(),
                             timeout: decl.timeout.unwrap_or(self.shared.config.tool_timeout),
                         },
                         decl.on_orphan,
@@ -1052,7 +1273,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                 }
             };
             set.push(Pending {
-                key: StepKey::Call(live.turn.clone(), call.clone()),
+                key: StepKey::Tool(live.turn.clone(), call.clone()),
                 effect,
                 on_orphan,
             });
@@ -1085,7 +1306,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                 } => StepOutcome::Tool(match sandbox {
                     // A sibling call lost the environment after the gate.
                     None => Err(ToolError::Sandbox(format!(
-                        "no sandbox bound when '{name}' was dispatched"
+                        "no sandbox open when '{name}' was dispatched"
                     ))),
                     Some(sandbox) => {
                         let call = Box::pin(sandbox.call(tier, &name, input));
@@ -1099,23 +1320,33 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                 // call's (§7).
                 Effect::Delegate {
                     turn,
-                    prompt,
+                    content,
                     child,
                     root,
-                } => StepOutcome::Tool(match shared.child(&child) {
+                } => StepOutcome::Tool(match shared.child(&child.kind, &child.agent) {
                     Err(why) => Err(ToolError::Delegation(why)),
                     Ok(entity) => {
                         let parent = Lineage { agent, turn, root };
-                        run_child(&system, entity, child, prompt, parent, &shared.config).await
+                        run_child(&system, entity, child, content, parent, &shared.config).await
                     }
                 }),
                 // A failed send is a failed effect: the engine backs off and
                 // retries, and the child's budget bounds the meantime (§8.2).
                 Effect::Cancel { child } => {
-                    let entity = shared.child(&child).map_err(EffectError::Failed)?;
-                    let sent = entity.ask(Cancel { turn: child.turn }).await;
+                    let entity = shared.child(&child.kind, &child.agent);
+                    let sent = entity
+                        .map_err(EffectError::Failed)?
+                        .ask(Cancel { turn: child.turn })
+                        .await;
                     sent.map_err(|e| EffectError::Failed(e.to_string()))?;
                     StepOutcome::Canceled
+                }
+                // As a cancel: the engine retries a failed send.
+                Effect::Delete { kind, child } => {
+                    let entity = shared.child(&kind, &child);
+                    let sent = entity.map_err(EffectError::Failed)?.ask(Delete).await;
+                    sent.map_err(|e| EffectError::Failed(e.to_string()))?;
+                    StepOutcome::Deleted
                 }
             })
         }
@@ -1132,13 +1363,23 @@ impl<S: EntitySystem> Workflow for Agent<S> {
     ) -> Vec<Record> {
         match key {
             StepKey::Model(turn, step) => self.settle_model(state, turn, *step, outcome, ctx),
-            StepKey::Call(turn, call) => self.settle_call(state, turn, call, outcome, ctx),
+            StepKey::Tool(turn, call) => self.settle_call(state, turn, call, outcome, ctx),
             // Only the child's acknowledgment clears the debt. A failed send
             // commits nothing, which is what makes the engine retry it.
             StepKey::Cancel(turn, call) => match outcome {
                 Ok(StepOutcome::Canceled) => {
                     let (turn, call) = (turn.clone(), call.clone());
                     vec![record(ctx, RecordBody::CancelDelivered { turn, call })]
+                }
+                _ => Vec::new(),
+            },
+            // As a cancel. The last child's acknowledgment is also when the
+            // agent can give back its blobs (§4.5).
+            StepKey::Delete(child) => match outcome {
+                Ok(StepOutcome::Deleted) => {
+                    Self::reclaim(ctx, state.children.keys().all(|c| c == child));
+                    let child = child.clone();
+                    vec![record(ctx, RecordBody::DeleteDelivered { child })]
                 }
                 _ => Vec::new(),
             },

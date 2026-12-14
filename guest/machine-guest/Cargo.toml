@@ -1,5 +1,5 @@
 # The machine's guest (machine-host §3.2). Its own workspace: it targets
-# static musl Linux and guest/machine-rootfs/build.sh builds it.
+# static musl Linux and guest/machine-image/build.sh builds it.
 [package]
 name = "machine-guest"
 description = "The process inside every machine that serves the host's channels over the `machine-proto` wire (machine-host §3.2)"

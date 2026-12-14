@@ -96,6 +96,16 @@ Without the `Accept: text/event-stream` header the request blocks and returns th
 
 Re-issuing the same `turn` id is the resume primitive: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6). Prompt `demo` again days later, through any gateway replica and node, and it resumes the same transcript.
 
+An agent stays until it is deleted. Archive one to close it to new turns and keep its records, and delete one to give its storage back (agent §4.5):
+
+```sh
+curl -X POST http://127.0.0.1:8080/v1/assistant/demo/archive -H 'Authorization: Bearer alice'
+curl -X POST http://127.0.0.1:8080/v1/assistant/demo/unarchive -H 'Authorization: Bearer alice'
+curl -X DELETE http://127.0.0.1:8080/v1/assistant/demo -H 'Authorization: Bearer alice'
+```
+
+Each answers `204`. A delete cannot be undone, and `demo` then answers every prompt `410 deleted`: a new conversation needs a new id.
+
 ## The failure drill
 
 1. Submit a long turn, such as `Write a fibonacci script, run it for n=1..20, and summarize the timing.`
@@ -128,7 +138,7 @@ LimitNOFILE=131072
 
 ### Timeouts by topology
 
-`EntityConfig::quorum_timeout` and `EntityConfig::recover_timeout` default to 2 s. No flag reaches them: tuning them is an edit to the `EntityConfig` that `agent-node` builds. Set them from the p99.9 commit latency you measure, never from a median. Starting points, against the round trips in hardware-envelope §2:
+`EntityConfig::quorum_timeout` and `EntityConfig::recovery_timeout` default to 2 s. No flag reaches them: tuning them is an edit to the `EntityConfig` that `agent-node` builds. Set them from the p99.9 commit latency you measure, never from a median. Starting points, against the round trips in hardware-envelope §2:
 
 | topology | round trip | commit p99.9 (expect) | timeouts |
 |---|---|---|---|
@@ -167,5 +177,5 @@ let config = EntityConfig {
 ## Limitations
 
 - **The transport is plaintext.** The transport supports mutual TLS (`Encryption::MutualTls`), but this deployment names `Encryption::PlaintextTrusted`, exposes no flag for the other, and provisions no certificates. Do not point the roster across untrusted networks.
-- **There is no unconfined mechanism.** `--mechanism container --container-image <ref>` runs `shell` in a per-agent OCI container: the workspace bind-mounted, no network, shared-kernel confinement (agent-sandbox §5.4). On Linux with `/dev/kvm`, `--mechanism microvm --kernel <vmlinux> --base-image <ext4>` (both built by `guest/machine-rootfs/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
+- **There is no unconfined mechanism.** `--mechanism container --container-image <ref>` runs `shell` in a per-agent OCI container: the workspace bind-mounted, no network, shared-kernel confinement (agent-sandbox §5.4). On Linux with `/dev/kvm`, `--mechanism microvm --kernel <vmlinux> --base-image <ext4>` (both built by `guest/machine-image/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
 - **One model request is bounded** by a 300 s timeout, under the model client's retry policy.

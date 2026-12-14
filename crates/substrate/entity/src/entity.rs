@@ -224,6 +224,22 @@ impl<G: Entity> EntityCtx<G> {
             .push(target);
     }
 
+    /// Ask the host for a snapshot at the head this decision leaves, whatever
+    /// the snapshot trigger says, so that storage drops the records the
+    /// snapshot subsumes (entity-storage §8). The future resolves `true` once
+    /// that snapshot is durable, and `false` when the decision did not commit
+    /// or the snapshot failed: a later decision can ask again.
+    pub fn compact(&self) -> impl Future<Output = bool> + Send + 'static + use<G> {
+        let (done, compacted) = futures::channel::oneshot::channel();
+        self.hook
+            .activation
+            .compactions
+            .lock()
+            .expect("compaction lock")
+            .push(done);
+        async move { compacted.await.unwrap_or(false) }
+    }
+
     pub(crate) fn facet_cell(&self) -> &Arc<FacetCell<G::Facets>> {
         &self.hook.activation.facets
     }

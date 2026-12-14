@@ -1,4 +1,4 @@
-//! A voter's Raft state on the local filesystem: the [`RaftWal`] of spec
+//! A voter's Raft state on the local filesystem: the [`RaftStorage`] of spec
 //! actor-cluster §3.4.
 //!
 //! One directory holds one group's state on one node, in three files:
@@ -21,7 +21,7 @@
 //! decode as some `postcard` snapshot.
 //!
 //! The first failed write poisons the store: every later write answers
-//! [`WalAck::Failed`] without touching the disk, because a log that resumed
+//! [`StorageAck::Failed`] without touching the disk, because a log that resumed
 //! after a gap would look whole. A write never panics. A panic is caught as an
 //! actor fault or ends one task, and either leaves the node voting with
 //! nothing durable behind it.
@@ -41,8 +41,8 @@ use actor::NodeId;
 use actor_cluster::GroupId;
 use actor_cluster::PersistedRaft;
 use actor_cluster::RaftEntry;
-use actor_cluster::RaftWal;
-use actor_cluster::WalAck;
+use actor_cluster::RaftStorage;
+use actor_cluster::StorageAck;
 use serde::Deserialize;
 use serde::Serialize;
 use wal::Wal;
@@ -73,8 +73,8 @@ struct SnapshotRecord {
     data: Vec<u8>,
 }
 
-/// The file-backed [`RaftWal`].
-pub struct FileRaftWal {
+/// The file-backed [`RaftStorage`].
+pub struct FileRaftStorage {
     dir: PathBuf,
     inner: Mutex<Inner>,
 }
@@ -87,23 +87,23 @@ struct Inner {
     poison: Option<String>,
 }
 
-impl FileRaftWal {
+impl FileRaftStorage {
     /// A `RaftConfig::storage` factory that keeps each group's state for each
     /// node in `data_dir/<group>/<node>/`. It panics when a directory does not
     /// open, because a voter must not start without its state (actor-cluster §5.4.3).
     pub fn factory(
         data_dir: PathBuf,
-    ) -> Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftWal> + Send + Sync> {
+    ) -> Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftStorage> + Send + Sync> {
         Arc::new(move |group, node| {
             let dir = data_dir.join(group.to_string()).join(node.to_string());
-            match FileRaftWal::open(&dir) {
-                Ok(wal) => Arc::new(wal),
+            match FileRaftStorage::open(&dir) {
+                Ok(storage) => Arc::new(storage),
                 Err(err) => panic!("cannot open raft storage in {}: {err}", dir.display()),
             }
         })
     }
 
-    fn open(dir: &Path) -> io::Result<FileRaftWal> {
+    fn open(dir: &Path) -> io::Result<FileRaftStorage> {
         fs::create_dir_all(dir)?;
         let term: TermRecord = read_stamped(&dir.join("term"), &TERM, |body| {
             serde_json::from_slice(body)
@@ -137,7 +137,7 @@ impl FileRaftWal {
             log.rewrite(&records)?;
         }
 
-        Ok(FileRaftWal {
+        Ok(FileRaftStorage {
             dir: dir.to_path_buf(),
             inner: Mutex::new(Inner {
                 log,
@@ -160,13 +160,13 @@ impl FileRaftWal {
 
     /// Run one write. Its failure poisons the store, and a poisoned store runs
     /// none.
-    fn write(&self, what: &str, write: impl FnOnce(&mut Inner) -> io::Result<()>) -> WalAck {
+    fn write(&self, what: &str, write: impl FnOnce(&mut Inner) -> io::Result<()>) -> StorageAck {
         let mut inner = self.lock();
         if inner.poison.is_some() {
-            return WalAck::Failed;
+            return StorageAck::Failed;
         }
         let Err(err) = write(&mut inner) else {
-            return WalAck::Persisted;
+            return StorageAck::Persisted;
         };
         let why = format!(
             "raft {what} write failed in {}: {err}; this voter has stopped voting",
@@ -176,16 +176,16 @@ impl FileRaftWal {
         // slow one.
         eprintln!("[raft] {why}");
         inner.poison = Some(why);
-        WalAck::Failed
+        StorageAck::Failed
     }
 }
 
-impl RaftWal for FileRaftWal {
+impl RaftStorage for FileRaftStorage {
     fn load(&self) -> PersistedRaft {
         self.lock().state.clone()
     }
 
-    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> WalAck {
+    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck {
         self.write("term", |inner| {
             let body = serde_json::to_vec(&TermRecord { term, voted_for }).map_err(invalid)?;
             wal::atomic_replace(&self.dir.join("term"), &TERM.stamp(&body))?;
@@ -194,7 +194,7 @@ impl RaftWal for FileRaftWal {
         })
     }
 
-    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> WalAck {
+    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck {
         self.write("log", |inner| {
             // Entry `i` is record `i - snapshot_index - 1` of the file, so
             // `from_index` entries is this many records to keep.
@@ -212,7 +212,7 @@ impl RaftWal for FileRaftWal {
         })
     }
 
-    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> WalAck {
+    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck {
         self.write("snapshot", |inner| {
             let record = SnapshotRecord {
                 index,
@@ -229,7 +229,7 @@ impl RaftWal for FileRaftWal {
         })
     }
 
-    fn poisoned(&self) -> Option<String> {
+    fn failure(&self) -> Option<String> {
         self.lock().poison.clone()
     }
 }
@@ -269,7 +269,7 @@ fn invalid(why: impl Display) -> io::Error {
 mod tests {
     use super::*;
     use actor_cluster::EntryPayload;
-    use actor_cluster::MemoryRaftWal;
+    use actor_cluster::MemoryRaftStorage;
 
     fn entry(term: u64, tag: u8) -> RaftEntry {
         RaftEntry {
@@ -278,19 +278,21 @@ mod tests {
         }
     }
 
-    fn open(dir: &Path) -> FileRaftWal {
-        FileRaftWal::open(dir).expect("the store opens")
+    fn open(dir: &Path) -> FileRaftStorage {
+        FileRaftStorage::open(dir).expect("the store opens")
     }
 
     /// The contract in one run: whatever is written, and with a reopen before
     /// every write, the file store loads what the in-memory store loads.
     #[test]
     fn the_file_store_loads_what_the_in_memory_store_loads_across_reopens() {
-        let vote = |term, node| move |wal: &dyn RaftWal| wal.save_term_and_vote(term, node);
-        let append =
-            |from, entries: Vec<RaftEntry>| move |wal: &dyn RaftWal| wal.append(from, &entries);
+        let vote =
+            |term, node| move |storage: &dyn RaftStorage| storage.save_term_and_vote(term, node);
+        let append = |from, entries: Vec<RaftEntry>| {
+            move |storage: &dyn RaftStorage| storage.append(from, &entries)
+        };
         let snapshot = |index, term, data: &'static [u8]| {
-            move |wal: &dyn RaftWal| wal.save_snapshot(index, term, data)
+            move |storage: &dyn RaftStorage| storage.save_snapshot(index, term, data)
         };
         let noop = RaftEntry {
             term: 1,
@@ -300,7 +302,7 @@ mod tests {
             term: 4,
             payload: EntryPayload::AddVoter(NodeId::new(5)),
         };
-        type Write = Box<dyn Fn(&dyn RaftWal) -> WalAck>;
+        type Write = Box<dyn Fn(&dyn RaftStorage) -> StorageAck>;
         let writes: Vec<Write> = vec![
             Box::new(vote(1, Some(NodeId::new(1)))),
             Box::new(append(0, vec![noop])),
@@ -320,7 +322,7 @@ mod tests {
         ];
 
         let dir = tempfile::tempdir().unwrap();
-        let memory = MemoryRaftWal::new();
+        let memory = MemoryRaftStorage::new();
         for (step, write) in writes.iter().enumerate() {
             let file = open(dir.path());
             assert_eq!(file.load(), memory.load(), "before write {step}");
@@ -333,10 +335,10 @@ mod tests {
     #[test]
     fn a_log_left_reaching_below_its_snapshot_is_cut_on_open() {
         let dir = tempfile::tempdir().unwrap();
-        let wal = open(dir.path());
+        let storage = open(dir.path());
         let entries = [entry(1, 1), entry(1, 2), entry(2, 3)];
-        assert!(wal.append(0, &entries).persisted());
-        drop(wal);
+        assert!(storage.append(0, &entries).persisted());
+        drop(storage);
         // The crash: a snapshot at entry 2 landed, and the log was never cut.
         let record = SnapshotRecord {
             index: 2,
@@ -346,12 +348,12 @@ mod tests {
         let body = postcard::to_allocvec(&record).unwrap();
         fs::write(dir.path().join("snapshot"), SNAPSHOT.stamp(&body)).unwrap();
 
-        let wal = open(dir.path());
-        let state = wal.load();
+        let storage = open(dir.path());
+        let state = storage.load();
         assert_eq!((state.snapshot_index, state.snapshot_term), (2, 1));
         assert_eq!(state.log, vec![entry(2, 3)]);
-        assert!(wal.append(3, &[entry(2, 4)]).persisted());
-        drop(wal);
+        assert!(storage.append(3, &[entry(2, 4)]).persisted());
+        drop(storage);
         assert_eq!(open(dir.path()).load().log, vec![entry(2, 3), entry(2, 4)]);
     }
 
@@ -359,28 +361,28 @@ mod tests {
     fn a_failed_write_poisons_the_store_for_good() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
-        let wal = open(&state);
-        assert!(wal.save_term_and_vote(1, None).persisted());
-        assert_eq!(wal.poisoned(), None);
+        let storage = open(&state);
+        assert!(storage.save_term_and_vote(1, None).persisted());
+        assert_eq!(storage.failure(), None);
 
         // The volume goes away under the store.
         fs::remove_dir_all(&state).unwrap();
-        assert_eq!(wal.save_term_and_vote(2, None), WalAck::Failed);
-        assert!(wal.poisoned().is_some());
-        assert_eq!(wal.load().term, 1);
+        assert_eq!(storage.save_term_and_vote(2, None), StorageAck::Failed);
+        assert!(storage.failure().is_some());
+        assert_eq!(storage.load().term, 1);
 
         // It comes back, too late.
         fs::create_dir_all(&state).unwrap();
-        assert_eq!(wal.save_term_and_vote(2, None), WalAck::Failed);
-        assert_eq!(wal.append(0, &[entry(1, 1)]), WalAck::Failed);
+        assert_eq!(storage.save_term_and_vote(2, None), StorageAck::Failed);
+        assert_eq!(storage.append(0, &[entry(1, 1)]), StorageAck::Failed);
     }
 
     #[test]
     fn an_append_the_log_does_not_reach_fails_without_a_panic() {
         let dir = tempfile::tempdir().unwrap();
-        let wal = open(dir.path());
-        assert_eq!(wal.append(3, &[entry(1, 1)]), WalAck::Failed);
-        assert!(wal.poisoned().is_some());
+        let storage = open(dir.path());
+        assert_eq!(storage.append(3, &[entry(1, 1)]), StorageAck::Failed);
+        assert!(storage.failure().is_some());
     }
 
     /// The two refusals must not read alike: following the corruption remedy
@@ -390,7 +392,7 @@ mod tests {
         let refusal = |file: &str, bytes: Vec<u8>| {
             let dir = tempfile::tempdir().unwrap();
             fs::write(dir.path().join(file), bytes).unwrap();
-            let err = FileRaftWal::open(dir.path()).err().expect("refused");
+            let err = FileRaftStorage::open(dir.path()).err().expect("refused");
             err.to_string()
         };
         let is_skew = |refusal: &str, format: &str| {

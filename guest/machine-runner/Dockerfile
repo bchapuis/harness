@@ -1,5 +1,5 @@
 # The container mechanism's runner image (`machine_host::container`, machine
-# §3.2): scaffolding only. The user's rootfs is the disk image `init.sh`
+# §3.2): scaffolding only. The user's image is the file `init.sh`
 # loop-mounts and chroots into, so this image must match its architecture.
 #
 # util-linux for losetup and mount; socat because the host reaches the guest's

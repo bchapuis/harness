@@ -12,8 +12,8 @@ use actor::Clock;
 use actor::Entropy;
 use actor::Event;
 use actor::EventSink;
+use actor::LocalConfig;
 use actor::LocalSystem;
-use actor::LocalSystemBuilder;
 use actor::NodeId;
 use actor::Spawner;
 use actor_cluster::DowningPolicy;
@@ -283,10 +283,16 @@ fn verdict(violations: Vec<String>) -> Result<(), String> {
 fn drive_local<W: Workload>(workload: &W, seed: u64, events: Arc<dyn EventSink>) {
     let sim = Simulation::new(seed);
     let capacity = 1 + (sim.entropy().next_u64() % 64) as usize;
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .mailbox_capacity(capacity)
-        .events(events)
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            mailbox_capacity: capacity,
+            events,
+            ..LocalConfig::default()
+        },
+    );
     sim.block_on(workload.run(system));
     sim.run();
 }

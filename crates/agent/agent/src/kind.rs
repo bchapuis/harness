@@ -15,7 +15,7 @@ use crate::record::Budget;
 use crate::record::KindId;
 use crate::record::content_digest;
 use crate::record::frame_field;
-use crate::sandbox::SandboxProfile;
+use crate::sandbox::SandboxConfig;
 use crate::sandbox::Tier;
 
 /// The built-in delegation tool (§9.3): the one tool that runs in the loop,
@@ -70,7 +70,7 @@ pub struct Kind {
     pub system_prompt: String,
     pub model: ModelConfig,
     pub tools: ToolRegistry,
-    pub sandbox: SandboxProfile,
+    pub sandbox: SandboxConfig,
     /// The budget of a turn that states none (§8.1).
     pub budget: Budget,
     /// The delegation allowlist (§7). The model is offered `delegate` only
@@ -85,15 +85,15 @@ impl Kind {
             system_prompt: system_prompt.into(),
             model: ModelConfig::default(),
             tools: ToolRegistry::default(),
-            sandbox: SandboxProfile::default(),
+            sandbox: SandboxConfig::default(),
             budget: Budget::new(100_000, 25),
             delegates: Vec::new(),
             entity: EntityConfig::default(),
         }
     }
 
-    pub fn model(mut self, params: ModelConfig) -> Kind {
-        self.model = params;
+    pub fn model(mut self, config: ModelConfig) -> Kind {
+        self.model = config;
         self
     }
 
@@ -126,8 +126,8 @@ impl Kind {
         self
     }
 
-    pub fn sandbox(mut self, profile: SandboxProfile) -> Kind {
-        self.sandbox = profile;
+    pub fn sandbox(mut self, sandbox_config: SandboxConfig) -> Kind {
+        self.sandbox = sandbox_config;
         self
     }
 
@@ -141,7 +141,7 @@ impl Kind {
         self
     }
 
-    /// The effective tier cap (§6.1): the profile's, else exactly the tiers
+    /// The effective tier cap (§6.1): the sandbox config's, else exactly the tiers
     /// the tools declare.
     pub fn tier_cap(&self) -> BTreeSet<Tier> {
         self.sandbox
@@ -157,7 +157,7 @@ impl Kind {
         let mut canon = String::new();
         let mut frame = |field: &str| frame_field(&mut canon, field);
         frame(&self.system_prompt);
-        frame(&self.model.model);
+        frame(&self.model.id);
         frame(&self.model.max_tokens.to_string());
         frame(&format!("tools={}", self.tools.iter().count()));
         for decl in self.tools.iter() {

@@ -42,7 +42,7 @@ const S_CATALOG: &[CatalogEntry] = &[
         spec: "agent-sandbox §5.3, §4.2",
         property: "Granted egress only: a Network environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; per-agent attributable",
         verify: &[Verify::Deferred(
-            "this provider offers no Network tier and refuses at open a profile that grants \
+            "this provider offers no Network tier and refuses at open a sandbox config that grants \
              egress (workspace.rs)",
         )],
     },

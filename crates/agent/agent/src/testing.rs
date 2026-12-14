@@ -15,11 +15,11 @@ use crate::AgentId;
 use crate::TurnId;
 
 /// A5 and A7: per agent and node, activations alternate, a sandbox is
-/// bound and released inside one, and a model call completes inside one.
+/// opened and released inside one, and a model call completes inside one.
 #[derive(Default)]
 struct AgentEventGrammar {
     /// Whether the agent is active on the node, and whether its sandbox is
-    /// bound.
+    /// open.
     windows: BTreeMap<(AgentId, NodeId), (bool, bool)>,
 }
 
@@ -50,7 +50,7 @@ impl Invariant for AgentEventGrammar {
                 let w = self.window(AgentId::new(entity.key()), *node);
                 if w.1 {
                     return Err(format!(
-                        "deactivation of {entity} on {node} with the sandbox still bound (A7)"
+                        "deactivation of {entity} on {node} with the sandbox still open (A7)"
                     ));
                 }
                 *w = (false, false);
@@ -58,15 +58,15 @@ impl Invariant for AgentEventGrammar {
             _ => {}
         }
         match event.as_app::<AgentEvent>() {
-            Some(AgentEvent::SandboxBound { agent, node }) => {
+            Some(AgentEvent::SandboxOpened { agent, node }) => {
                 let w = self.window(agent.clone(), *node);
                 if !w.0 {
                     return Err(format!(
-                        "sandbox bound for {agent} on {node} outside an activation (A7)"
+                        "sandbox opened for {agent} on {node} outside an activation (A7)"
                     ));
                 }
                 if w.1 {
-                    return Err(format!("second sandbox bound for {agent} on {node} (A7)"));
+                    return Err(format!("second sandbox opened for {agent} on {node} (A7)"));
                 }
                 w.1 = true;
             }
@@ -74,7 +74,7 @@ impl Invariant for AgentEventGrammar {
                 let w = self.window(agent.clone(), *node);
                 if !w.1 {
                     return Err(format!(
-                        "sandbox released for {agent} on {node} without a bind (A7)"
+                        "sandbox released for {agent} on {node} without an open (A7)"
                     ));
                 }
                 w.1 = false;

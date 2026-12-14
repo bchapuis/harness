@@ -282,8 +282,8 @@ mod local_lifecycle {
     use actor::Ctx;
     use actor::Event;
     use actor::Handler;
+    use actor::LocalConfig;
     use actor::LocalSystem;
-    use actor::LocalSystemBuilder;
     use actor::Manifest;
     use actor::Message;
     use actor_simulation::Recorder;
@@ -323,9 +323,15 @@ mod local_lifecycle {
     fn lifecycle_runs_in_order_exactly_once() {
         let recorder = Recorder::new();
         let sim = Simulation::new(0);
-        let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-            .events(Arc::new(recorder.clone()))
-            .build();
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig {
+                events: Arc::new(recorder.clone()),
+                ..LocalConfig::default()
+            },
+        );
 
         sim.block_on(async move {
             let actor = system.spawn(Stoppable);

@@ -38,7 +38,7 @@ pub use linearizability::OpId;
 pub use linearizability::Register;
 pub use linearizability::RegisterOp;
 pub use linearizability::RegisterRet;
-pub use linearizability::check as check_linearizable;
+pub use linearizability::check_linearizable;
 pub use net::FaultPolicy;
 pub use net::FaultStats;
 pub use net::NodeRestarted;

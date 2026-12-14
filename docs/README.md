@@ -30,7 +30,7 @@ The specs are grouped by the layer they specify ([architecture](architecture.md)
 | Gateway | [agent-gateway-spec](agent-gateway-spec.md) | the agent's HTTP/SSE gateway, bearer-token identity, principal-scoped agents | stated as obligations, no catalog |
 | | [machine-gateway-spec](machine-gateway-spec.md) | the persistent machine's SSH gateway: its plug points, its ingress, and its place in the cluster | defines M4 in part |
 
-The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftWal`, and nothing else reads its files. Its format is registered in compatibility §4.
+The write-ahead log's only callers are the file-backed implementations of `EntityStore` and `RaftStorage`, and nothing else reads its files. Its format is registered in compatibility §4.
 
 ### How a spec is written
 

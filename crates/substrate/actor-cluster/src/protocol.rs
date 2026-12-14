@@ -36,7 +36,7 @@ pub trait Transport: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
     /// Release listeners, connections, and tasks on a graceful stop.
-    fn shutdown(&self) {}
+    fn stop(&self) {}
 }
 
 /// Pairs an ask with its reply.

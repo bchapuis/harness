@@ -13,7 +13,7 @@ use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::StoreAck;
 use crate::store::WriteKind;
-use crate::store::blocking::NodeStore;
+use crate::store::node::NodeStore;
 
 /// The single-node journal. Clones share one store.
 #[derive(Clone)]
@@ -24,7 +24,7 @@ pub struct LocalEntityJournal {
 
 impl LocalEntityJournal {
     /// A journal over `store`, keying its records under shard `shard`.
-    pub(crate) fn over(store: NodeStore, shard: u32) -> LocalEntityJournal {
+    pub(crate) fn new(store: NodeStore, shard: u32) -> LocalEntityJournal {
         LocalEntityJournal { store, shard }
     }
 }
@@ -148,7 +148,7 @@ mod tests {
 
     fn journal() -> LocalEntityJournal {
         let store = Arc::new(crate::store::MemoryEntityStore::new());
-        LocalEntityJournal::over(NodeStore::new("test.Entity", store, Arc::new(InlineIo)), 0)
+        LocalEntityJournal::new(NodeStore::new("test.Entity", store, Arc::new(InlineIo)), 0)
     }
 
     fn entity_id(key: &str) -> EntityId {
@@ -244,7 +244,7 @@ mod tests {
         let store = Arc::new(
             FileEntityStore::open(dir.path(), actor_serialization::Codec::Json).expect("open"),
         );
-        let j = LocalEntityJournal::over(
+        let j = LocalEntityJournal::new(
             NodeStore::new("test.Entity", store.clone(), Arc::new(InlineIo)),
             0,
         );

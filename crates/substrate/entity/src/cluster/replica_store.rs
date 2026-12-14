@@ -33,7 +33,7 @@ use crate::store::BlobAck;
 use crate::store::ReadOutcome;
 use crate::store::StoreAck;
 use crate::store::WriteKind;
-use crate::store::blocking::NodeStore;
+use crate::store::node::NodeStore;
 
 /// The receptionist key of an entity type's replica store, `entity.replica/<type>`:
 /// distinct from the activator's bare type name, which it would otherwise collide
@@ -341,76 +341,76 @@ impl<S: ActorSystem> Handler<ListBlobs> for ReplicaStore<S> {
 
 /// How a shard leader reaches its replicas (entity-storage §3.3): one method per
 /// message, each named for the [`EntityStore`](crate::store::EntityStore) call it
-/// runs, failing with a [`CallError`] past `within`.
+/// runs, failing with a [`CallError`] past `timeout`.
 pub trait ReplicaTransport: Send + Sync + 'static {
     fn append_records(
         &self,
         node: NodeId,
         msg: AppendRecords,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>>;
 
     fn prepare(
         &self,
         node: NodeId,
         msg: Prepare,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<ReadOutcome, CallError>>;
 
     fn save_snapshot(
         &self,
         node: NodeId,
         msg: SaveSnapshot,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>>;
 
     fn seal_range(
         &self,
         node: NodeId,
         msg: SealRange,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<(), CallError>>;
 
     fn put_blob(
         &self,
         node: NodeId,
         msg: PutBlob,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<BlobAck, CallError>>;
 
     fn get_blob(
         &self,
         node: NodeId,
         msg: GetBlob,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, CallError>>;
 
     fn has_blob(
         &self,
         node: NodeId,
         msg: HasBlob,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<bool, CallError>>;
 
     fn collect_blobs(
         &self,
         node: NodeId,
         msg: CollectBlobs,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<(), CallError>>;
 
     fn entities(
         &self,
         node: NodeId,
         msg: ListEntities,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>>;
 
     fn blob_ids(
         &self,
         node: NodeId,
         msg: ListBlobs,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<Vec<BlobId>, CallError>>;
 
     /// Run a detached task: the replicator drains a committed quorum's stragglers
@@ -446,7 +446,7 @@ impl<S: ActorSystem> ActorReplicaTransport<S> {
         &self,
         node: NodeId,
         msg: M,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<M::Reply, CallError>>
     where
         M: Message,
@@ -456,7 +456,7 @@ impl<S: ActorSystem> ActorReplicaTransport<S> {
         Box::pin(async move {
             store
                 .ok_or(CallError::Unreachable)?
-                .ask_timeout(msg, within)
+                .ask_timeout(msg, timeout)
                 .await
         })
     }
@@ -467,54 +467,54 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         &self,
         node: NodeId,
         msg: AppendRecords,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn prepare(
         &self,
         node: NodeId,
         msg: Prepare,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<ReadOutcome, CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn save_snapshot(
         &self,
         node: NodeId,
         msg: SaveSnapshot,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<StoreAck, CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn seal_range(
         &self,
         node: NodeId,
         msg: SealRange,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<(), CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn put_blob(
         &self,
         node: NodeId,
         msg: PutBlob,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<BlobAck, CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn get_blob(
         &self,
         node: NodeId,
         msg: GetBlob,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, CallError>> {
-        let reply = self.ask(node, msg, within);
+        let reply = self.ask(node, msg, timeout);
         Box::pin(async move { reply.await.map(|found| found.map(ByteBuf::into_vec)) })
     }
 
@@ -522,36 +522,36 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         &self,
         node: NodeId,
         msg: HasBlob,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<bool, CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn collect_blobs(
         &self,
         node: NodeId,
         msg: CollectBlobs,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<(), CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn entities(
         &self,
         node: NodeId,
         msg: ListEntities,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn blob_ids(
         &self,
         node: NodeId,
         msg: ListBlobs,
-        within: Duration,
+        timeout: Duration,
     ) -> BoxFuture<'static, Result<Vec<BlobId>, CallError>> {
-        self.ask(node, msg, within)
+        self.ask(node, msg, timeout)
     }
 
     fn launch(&self, task: BoxFuture<'static, ()>) {

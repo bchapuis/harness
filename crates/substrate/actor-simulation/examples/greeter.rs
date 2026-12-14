@@ -8,6 +8,7 @@ use actor::ActorSystem;
 use actor::Ctx;
 use actor::Handler;
 use actor::HandlerRegistry;
+use actor::LocalConfig;
 use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
@@ -48,7 +49,12 @@ impl Handler<Greet> for Greeter {
 fn main() {
     // One seed drives the whole run.
     let sim = Simulation::new(42);
-    let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig::default(),
+    );
     let reply = sim.block_on(async move {
         let greeting = "Hello".into();
         let greeter = system.spawn(Greeter { greeting });

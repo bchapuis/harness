@@ -1,13 +1,13 @@
 #!/bin/sh
 # The container mechanism's init (`machine_host::container`, machine-host §3.1):
-# loop-mount the machine's own disk image, bind-mounted from the host, and
+# loop-mount the machine's own image, bind-mounted from the host, and
 # chroot `machine-guest` into it, so the guest's writes land in that image, as
 # they do under Firecracker. The host's workspace directory, bind-mounted
 # beside it, is bound on at /workspace of the guest's root (machine-host §3.3).
 #
 # - `losetup --direct-io` keeps the guest's blocks out of this kernel's page
 #   cache, so a sync leaves nothing between the guest and the file.
-# - No init runs: the guest is the container's main process, so the rootfs's
+# - No init runs: the guest is the container's main process, so the image's
 #   services do not start. Shells, the filesystem, and persistence are
 #   unaffected.
 # - losetup and mount need `--privileged`: this is shared-kernel isolation for
@@ -17,15 +17,15 @@ set -eu
 # `machine_host::container` passes all three in; the defaults are for
 # running this image by hand. It dials <sock dir>/<port>.sock through `docker
 # exec`, and the bind mount below makes that path the same inside the chroot.
-IMAGE=${MACHINE_DISK:-/machine/disk.img}
+IMAGE=${MACHINE_IMAGE:-/machine/image.img}
 SOCK_DIR=${MACHINE_SOCK_DIR:-/run/guest}
 WORKSPACE=${MACHINE_WORKSPACE:-/machine/workspace}
 # machine_proto::GUEST_PORT.
 GUEST_PORT=62
-ROOT=/rootfs
+ROOT=/machine/root
 SOCK=$SOCK_DIR/$GUEST_PORT.sock
 
-test -f "$IMAGE" || { echo "machine runner: no disk image at $IMAGE" >&2; exit 1; }
+test -f "$IMAGE" || { echo "machine runner: no image at $IMAGE" >&2; exit 1; }
 
 # `--privileged` shares the host's /dev as it stood when the container started,
 # so a loop index allocated since has no node here ("device node /dev/loopN is
@@ -63,7 +63,7 @@ mount -t ext4 "$DEV" "$ROOT"
 
 test -x "$ROOT/usr/sbin/machine-guest" || {
   echo "machine runner: $IMAGE has no /usr/sbin/machine-guest: `machine-guest` is \
-part of the rootfs (machine-host §3.2); build it with guest/machine-rootfs/build.sh" >&2
+part of the image (machine-host §3.2); build it with guest/machine-image/build.sh" >&2
   exit 1
 }
 

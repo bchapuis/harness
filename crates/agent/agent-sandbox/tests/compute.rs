@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use agent::AgentId;
 use agent::Sandbox;
-use agent::SandboxProfile;
+use agent::SandboxConfig;
 use agent::SandboxProvider;
 use agent::Tier;
 use agent_sandbox::TieredSandboxes;
@@ -26,8 +26,8 @@ fn bench(agent: &str) -> Bench {
     let root = tempfile::tempdir().expect("tempdir");
     let provider = TieredSandboxes::new().quickjs();
     let workspace = root.path().join("s");
-    let profile = SandboxProfile::default();
-    let sandbox = block_on(provider.open(&AgentId::new(agent), &profile, &workspace));
+    let config = SandboxConfig::default();
+    let sandbox = block_on(provider.open(&AgentId::new(agent), &config, &workspace));
     Bench {
         sandbox: sandbox.expect("open"),
         workspace,

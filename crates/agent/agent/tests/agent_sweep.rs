@@ -109,7 +109,7 @@ impl Workload for Faulted {
         Box::pin(async move {
             let clock = system.clock().clone();
             let runs = (0..agents).map(|i| {
-                let id = AgentId::new(format!("s-{i}"));
+                let id = AgentId::new(format!("a-{i}"));
                 let agent = agent_system.agent(KindId::new("worker"), id).unwrap();
                 let clock = clock.clone();
                 async move {
@@ -174,8 +174,8 @@ fn a_submit_racing_the_end_of_a_run_starts_clean() {
                 agent.prompt(turn("t-b", "go")).await
             };
             let (a, b) = futures::join!(agent.prompt(turn("t-a", "go")), late);
-            assert_eq!(a.unwrap().unwrap().text(), "done");
-            assert_eq!(b.unwrap().unwrap().text(), "done");
+            assert_eq!(a.unwrap().unwrap().content(), "done");
+            assert_eq!(b.unwrap().unwrap().content(), "done");
             clock.sleep(Duration::from_secs(60)).await;
         });
     });

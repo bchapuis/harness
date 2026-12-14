@@ -27,7 +27,7 @@ use crate::MAX_TAR_BYTES;
 
 /// What an entry costs beyond its contents: header, name extensions, and
 /// padding. Without it a million empty files would pack unmetered.
-const ENTRY_OVERHEAD: usize = 1024;
+const ENTRY_OVERHEAD_BYTES: usize = 1024;
 
 /// Pack the workspace `dir`.
 pub fn pack(dir: &Dir) -> io::Result<Vec<u8>> {
@@ -112,7 +112,7 @@ fn append_dir(
     for name in names(dir)? {
         let path = prefix.join(&name);
         let meta = dir.symlink_metadata(&name)?;
-        let cost = ENTRY_OVERHEAD
+        let cost = ENTRY_OVERHEAD_BYTES
             + if meta.is_file() {
                 meta.len() as usize
             } else {
@@ -205,7 +205,7 @@ mod tests {
         dir.write("b.bin", [0u8; 512]).expect("write");
         let mut builder = tar::Builder::new(Vec::new());
         // Enough for the first entry and the second's overhead only.
-        let mut budget = 2 * ENTRY_OVERHEAD + 512;
+        let mut budget = 2 * ENTRY_OVERHEAD_BYTES + 512;
         assert!(append_dir(&mut builder, &dir, Path::new(""), &mut budget).is_err());
     }
 

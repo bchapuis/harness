@@ -101,12 +101,12 @@ impl<A: Actor> Mailbox<A> {
         (Mailbox { id, sender, events }, inbox)
     }
 
-    /// Enqueues `msg` and awaits its reply, for at most `within` on `clock`.
+    /// Enqueues `msg` and awaits its reply, for at most `timeout` on `clock`.
     pub(crate) async fn ask<M: Message>(
         &self,
         msg: M,
         clock: &impl Clock,
-        within: Duration,
+        timeout: Duration,
     ) -> Result<M::Reply, CallError>
     where
         A: Handler<M>,
@@ -122,7 +122,7 @@ impl<A: Actor> Mailbox<A> {
             rx.await.map_err(|_| CallError::DeadLetter)
         };
         clock
-            .timeout(within, call)
+            .timeout(timeout, call)
             .await
             .unwrap_or(Err(CallError::Timeout))
     }

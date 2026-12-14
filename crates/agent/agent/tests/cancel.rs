@@ -13,7 +13,6 @@ use actor::Clock;
 use agent::AgentId;
 use agent::CallId;
 use agent::EntityError;
-use agent::Entry;
 use agent::KindId;
 use agent::Kinds;
 use agent::ModelError;
@@ -22,6 +21,7 @@ use agent::PromptError;
 use agent::RecordBody;
 use agent::RunError;
 use agent::ToolError;
+use agent::TranscriptEntry;
 use agent::TurnId;
 use serde_json::json;
 
@@ -42,19 +42,21 @@ fn kinds() -> Kinds {
 /// Answers by step, and refuses a request as a provider does when its
 /// transcript leaves a requested call unanswered before a later user turn.
 /// `last` keeps the latest transcript.
-fn strict(responses: Vec<ModelResponse>, last: Arc<Mutex<Vec<Entry>>>) -> ScriptedModel {
+fn strict(responses: Vec<ModelResponse>, last: Arc<Mutex<Vec<TranscriptEntry>>>) -> ScriptedModel {
     ScriptedModel::new(move |req| {
         *last.lock().unwrap() = req.transcript.to_vec();
         let mut open: Vec<&CallId> = Vec::new();
         for entry in req.transcript.iter() {
             match entry {
-                Entry::Assistant { calls, .. } => open.extend(calls.iter().map(|c| &c.id)),
-                Entry::ToolResult { call, .. } => open.retain(|id| *id != call),
-                Entry::User(_) if !open.is_empty() => {
+                TranscriptEntry::Assistant { calls, .. } => {
+                    open.extend(calls.iter().map(|c| &c.id))
+                }
+                TranscriptEntry::ToolOutcome { call, .. } => open.retain(|id| *id != call),
+                TranscriptEntry::User(_) if !open.is_empty() => {
                     let unanswered = format!("tool calls without results: {open:?}");
                     return Err(ModelError::InvalidRequest(unanswered));
                 }
-                Entry::User(_) | Entry::WorkspaceReset => {}
+                TranscriptEntry::User(_) | TranscriptEntry::WorkspaceReset => {}
             }
         }
         let response = responses.get(step(req)).cloned();
@@ -67,7 +69,7 @@ fn strict(responses: Vec<ModelResponse>, last: Arc<Mutex<Vec<Entry>>>) -> Script
 /// sort the other way), so the next turn's request leaves no call unanswered.
 #[test]
 fn a_canceled_run_answers_its_open_calls_before_the_next_turn() {
-    let last: Arc<Mutex<Vec<Entry>>> = Arc::default();
+    let last: Arc<Mutex<Vec<TranscriptEntry>>> = Arc::default();
     let transcript = Arc::clone(&last);
     scenario(47, |system| async move {
         let clock = system.clock().clone();
@@ -91,11 +93,11 @@ fn a_canceled_run_answers_its_open_calls_before_the_next_turn() {
         let (first, ()) = futures::join!(agent.prompt(turn("t-1", "go")), cancel);
         assert_eq!(first.unwrap(), Err(RunError::Canceled));
         let second = agent.prompt(turn("t-2", "again")).await.unwrap().unwrap();
-        assert_eq!(second.text(), "second turn done");
+        assert_eq!(second.content(), "second turn done");
     });
 
     let last = last.lock().unwrap();
-    let interrupted = |id| Entry::ToolResult {
+    let interrupted = |id| TranscriptEntry::ToolOutcome {
         call: CallId::new(id),
         outcome: Err(ToolError::Interrupted),
     };
@@ -104,7 +106,7 @@ fn a_canceled_run_answers_its_open_calls_before_the_next_turn() {
         [
             interrupted("call-b"),
             interrupted("call-a"),
-            Entry::User("again".to_string()),
+            TranscriptEntry::User("again".to_string()),
         ],
     );
 }
@@ -137,14 +139,14 @@ fn canceling_a_queued_turn_ends_it_without_a_run() {
             agent.cancel(&TurnId::new("t-b")).await.unwrap();
         };
         let (a, b, ()) = futures::join!(agent.prompt(turn("t-a", "a")), queued, driver);
-        assert_eq!(a.unwrap().unwrap().text(), "done");
+        assert_eq!(a.unwrap().unwrap().content(), "done");
         assert_eq!(b.unwrap(), Err(RunError::Canceled));
 
         for id in ["t-a", "t-b", "t-x"] {
             agent.cancel(&TurnId::new(id)).await.unwrap();
         }
         let a = agent.prompt(turn("t-a", "a")).await.unwrap();
-        assert_eq!(a.unwrap().text(), "done");
+        assert_eq!(a.unwrap().content(), "done");
         let b = agent.prompt(turn("t-b", "b")).await.unwrap();
         assert_eq!(b, Err(RunError::Canceled));
         journal(&agent).await
@@ -232,7 +234,7 @@ fn a_canceled_runs_straggler_leaves_the_next_run_alone() {
             assert_eq!(lapsed, Err(PromptError::Entity(timeout)));
             clock.sleep(secs(2)).await;
             let b = agent.prompt_timeout(turn("t-b", "go-b"), secs(3_600)).await;
-            assert_eq!(b.unwrap().unwrap().text(), "done");
+            assert_eq!(b.unwrap().unwrap().content(), "done");
         };
         let (a, ()) = futures::join!(agent.prompt(turn("t-a", "go-a")), driver);
         assert_eq!(a.unwrap(), Err(RunError::Canceled));

@@ -34,7 +34,8 @@ use crate::facet::alarm_index::AlarmWiring;
 use crate::host::Host;
 use crate::host::RunTyped;
 use crate::journal::Seq;
-use crate::store::blocking::NodeStore;
+use crate::shard::ShardId;
+use crate::store::node::NodeStore;
 use crate::subscription::CloseSink;
 use crate::subscription::Follower;
 use crate::subscription::RecordSink;
@@ -43,7 +44,6 @@ use crate::subscription::Subscribe;
 use crate::subscription::Subscription;
 use crate::system::Durability;
 use crate::system::EntitySystem;
-use crate::system::ShardId;
 
 const DEFAULT_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -288,12 +288,12 @@ impl<G: Entity> EntityRef<G> {
     }
 
     /// [`ask`](Self::ask) with an explicit deadline, which bounds both attempts.
-    pub async fn ask_timeout<M>(&self, msg: M, within: Duration) -> Result<M::Reply, EntityError>
+    pub async fn ask_timeout<M>(&self, msg: M, timeout: Duration) -> Result<M::Reply, EntityError>
     where
         G: EntityHandler<M>,
         M: Message + Clone,
     {
-        let deadline = self.system.now() + within;
+        let deadline = self.system.now() + timeout;
         self.on_host(deadline, true, move |host| {
             let (msg, remaining) = (msg.clone(), deadline.duration_since(self.system.now()));
             async move {
@@ -621,8 +621,8 @@ impl<G: Entity> Entities<G> {
 pub trait EntityExt: EntitySystem {
     /// This node's hosting, where the node-scoped store, blocking pool, and
     /// metrics sink are set once for every type.
-    fn entity_node(&self) -> crate::cluster::node::EntityNode<Self> {
-        crate::cluster::node::EntityNode::new(self.clone())
+    fn entity_node(&self) -> crate::node::EntityNode<Self> {
+        crate::node::EntityNode::new(self.clone())
     }
 
     /// Host `G` under `G::ENTITY_TYPE` with the node's capabilities defaulted.
@@ -699,7 +699,7 @@ pub(crate) fn build_entities<S, G>(
     system: &S,
     entity_type: &'static str,
     config: EntityConfig,
-    capabilities: &crate::cluster::node::NodeCapabilities,
+    capabilities: &crate::node::NodeCapabilities,
     factory: Arc<dyn Fn() -> G + Send + Sync>,
     alarm_index: Option<Entities<AlarmIndex<S>>>,
 ) -> (Entities<G>, Arc<dyn ShardMapSource>)

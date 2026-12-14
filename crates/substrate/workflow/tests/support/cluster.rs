@@ -18,7 +18,7 @@ use entity::Entities;
 use entity::EntityConfig;
 use entity::EntityExt;
 use entity::EntityHandler;
-use entity::cluster::EntityNode;
+use entity::EntityNode;
 
 use super::FANOUT_TYPE;
 use super::Fanout;

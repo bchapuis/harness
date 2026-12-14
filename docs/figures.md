@@ -56,7 +56,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 
 1. State the question, what the figure leaves out, and what it simplifies, and agree on them.
 2. Read the sections the figure draws, and write the table on the page it belongs to, with the sentence that says why the layer is there.
-3. Write the generator as one module of the spec tool: the constant of what it can draw, the drawing from the shared marks of `crates/tools/spec/src/ladder.rs`, and unit tests on what a row draws.
+3. Write the generator as one module under `crates/tools/spec/src/figures/`: the constant of what it can draw, the drawing from the shared kit of `draw.rs` and the marks of `ladder.rs`, and unit tests on what a row draws.
 4. Write the gate test that holds the table to the tree and to the constant.
 5. Generate, look at the figure, and fix what the eye finds.
 6. Run the spec gate and the prose gate, and list the figure in [README](README.md), Testing.

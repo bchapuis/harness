@@ -54,7 +54,7 @@
 <text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">MACHINE</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AN ENTITY WHOSE WORKSPACE IS THE HOME OF</text>
 <text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">A MACHINE AND WHOSE ALARM CAPTURES IT</text>
-<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A MACHINE'S HOME OUTLIVES THE MACHINE AND ITS NODE</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A MACHINE'S WORKSPACE OUTLIVES THE MACHINE AND ITS NODE</text>
 <path d="M487.0 189.0L487.0 205.0" fill="none" stroke="#4a43e0"/>
 <path d="M483.5 199.0L487.0 205.0L490.5 199.0" fill="none" stroke="#4a43e0"/>
 <path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#b9b6f3"/>

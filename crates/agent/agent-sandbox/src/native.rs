@@ -17,12 +17,12 @@ use cap_std::fs::Dir;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::container::ContainerTier;
+use crate::container::NativeContainer;
 use crate::microvm::MicroVmConfig;
-use crate::microvm::MicroVmTier;
+use crate::microvm::NativeMicroVm;
 
 /// Cap on a captured output stream: the journal carries it.
-const OUTPUT_CAP: usize = 16 * 1024;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
 /// The mechanism a deployment chose to run `shell` in.
 #[derive(Clone)]
@@ -71,8 +71,8 @@ pub(crate) fn shell_tool(mechanism: &Mechanism) -> ToolDecl {
 pub(crate) enum Native {
     /// Every call fails with this reason, and nothing is ever provisioned.
     Unconfigured(&'static str),
-    Container(ContainerTier),
-    MicroVm(MicroVmTier),
+    Container(NativeContainer),
+    MicroVm(NativeMicroVm),
 }
 
 impl Native {
@@ -86,19 +86,19 @@ impl Native {
     ) -> Native {
         if image.is_empty() {
             return Native::Unconfigured(
-                "native: the kind's SandboxProfile.image is empty; the Native tier needs an \
-                 image (a container image, or the microVM's base rootfs) and pulls no default",
+                "native: the kind's SandboxConfig.image is empty; the Native tier needs an \
+                 image (a container image, or the microVM's base image) and pulls no default",
             );
         }
         match mechanism {
             None => Native::Unconfigured(
-                "native: this provider names neither a container CLI nor a Firecracker \
-                 profile, so it has no native mechanism to run the image under",
+                "native: this provider names neither a container CLI nor a microVM \
+                 config, so it has no native mechanism to run the image under",
             ),
             Some(Mechanism::Container(cli)) => {
-                Native::Container(ContainerTier::new(cli, image, host_workspace, agent))
+                Native::Container(NativeContainer::new(cli, image, host_workspace, agent))
             }
-            Some(Mechanism::MicroVm(config)) => Native::MicroVm(MicroVmTier::new(
+            Some(Mechanism::MicroVm(config)) => Native::MicroVm(NativeMicroVm::new(
                 config,
                 image,
                 Arc::clone(dir),
@@ -145,10 +145,10 @@ impl Native {
 /// A captured stream as text, cut at a character boundary under the cap.
 pub(crate) fn capped(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
-    if text.len() <= OUTPUT_CAP {
+    if text.len() <= MAX_OUTPUT_BYTES {
         return text.into_owned();
     }
-    let mut end = OUTPUT_CAP;
+    let mut end = MAX_OUTPUT_BYTES;
     while !text.is_char_boundary(end) {
         end -= 1;
     }

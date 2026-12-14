@@ -1,4 +1,4 @@
-//! The three calls the client makes on the gateway's HTTP/SSE surface
+//! The calls the client makes on the gateway's HTTP/SSE surface
 //! (agent-gateway §7.1), as one principal and for one agent kind. The requests and
 //! the replies are the gateway's own declarations, [`agent_gateway::wire`].
 
@@ -14,7 +14,7 @@ use agent_gateway::wire::TurnId;
 use agent_http::Origin;
 
 /// What a streamed run yields before its outcome (agent-gateway §7.2).
-pub enum Event {
+pub enum StreamUpdate {
     /// Records committed after the stream's cursor, in order.
     Records(Vec<(Seq, Record)>),
     /// Compaction outran the cursor: the records up to here cannot be served.
@@ -26,17 +26,17 @@ pub enum Event {
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
-pub struct Gateway {
+pub struct GatewayClient {
     origin: Origin,
     authorization: String,
     kind: KindId,
 }
 
-impl Gateway {
+impl GatewayClient {
     /// A client of the gateway at `base` (`http(s)://host[:port]`), acting as
     /// the principal `token` proves and addressing agents of `kind`.
-    pub fn new(base: &str, token: &str, kind: &str) -> Result<Gateway, String> {
-        Ok(Gateway {
+    pub fn new(base: &str, token: &str, kind: &str) -> Result<GatewayClient, String> {
+        Ok(GatewayClient {
             origin: Origin::parse(base)?,
             authorization: format!("Bearer {token}"),
             kind: KindId::new(kind),
@@ -58,6 +58,25 @@ impl Gateway {
         self.call("POST", &target).await.map(drop)
     }
 
+    /// Archive the agent: its runs end as canceled and it takes no new turn
+    /// until it is unarchived (agent §4.5).
+    pub async fn archive(&self, agent: &str) -> Result<(), String> {
+        let target = wire::target::archive(&self.kind, agent);
+        self.call("POST", &target).await.map(drop)
+    }
+
+    pub async fn unarchive(&self, agent: &str) -> Result<(), String> {
+        let target = wire::target::unarchive(&self.kind, agent);
+        self.call("POST", &target).await.map(drop)
+    }
+
+    /// Delete the agent for good. Deleting one already deleted is not an
+    /// error.
+    pub async fn delete(&self, agent: &str) -> Result<(), String> {
+        let target = wire::target::agent(&self.kind, agent);
+        self.call("DELETE", &target).await.map(drop)
+    }
+
     /// Submit a turn and follow its run to the outcome, passing `on` what the
     /// agent commits after `from` on the way.
     pub async fn prompt(
@@ -66,7 +85,7 @@ impl Gateway {
         turn: &str,
         content: &str,
         from: Seq,
-        mut on: impl FnMut(Event),
+        mut on: impl FnMut(StreamUpdate),
     ) -> Result<RunOutcome, String> {
         let path = wire::target::prompt(&self.kind, agent, from);
         let body = wire::Prompt::new(TurnId::new(turn), content);
@@ -94,8 +113,8 @@ impl Gateway {
                 let data = field("data:").unwrap_or_default().trim();
                 let name = field("event:").unwrap_or_default().trim();
                 match StreamEvent::parse(name, data).map_err(undecodable)? {
-                    Some(StreamEvent::Records(records)) => on(Event::Records(records)),
-                    Some(StreamEvent::Truncated { base }) => on(Event::Truncated(base)),
+                    Some(StreamEvent::Records(records)) => on(StreamUpdate::Records(records)),
+                    Some(StreamEvent::Truncated { base }) => on(StreamUpdate::Truncated(base)),
                     Some(StreamEvent::Outcome(outcome)) => return Ok(outcome),
                     Some(StreamEvent::Error(_)) => return Err(data.to_string()),
                     Some(StreamEvent::End) | None => {}
@@ -181,13 +200,13 @@ mod tests {
     const AUTH: &str = "authorization: Bearer alice\r\ncontent-type: application/json\r\n";
 
     #[tokio::test]
-    async fn reads_and_cancels_with_the_edges_requests() {
+    async fn reads_and_cancels_with_the_gateways_requests() {
         let (url, served) = serve(&[&json_reply(
             "200 OK",
             r#"{"base":3,"records":[[4,{"at_nanos":7,"body":"WorkspaceReset"}]]}"#,
         )])
         .await;
-        let gateway = Gateway::new(&url, "alice", "assist ant").unwrap();
+        let gateway = GatewayClient::new(&url, "alice", "assist ant").unwrap();
         let (base, records) = gateway.records("de mo/é").await.unwrap();
         assert_eq!(
             (base, records.len(), records[0].0),
@@ -201,7 +220,7 @@ mod tests {
         );
 
         let (url, served) = serve(&["HTTP/1.1 204 No Content\r\n\r\n"]).await;
-        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        let gateway = GatewayClient::new(&url, "alice", "assistant").unwrap();
         gateway.cancel("demo", "t-12-3?&").await.unwrap();
         assert_eq!(
             served.await.unwrap(),
@@ -210,12 +229,31 @@ mod tests {
             )
         );
 
+        for (call, request) in [
+            ("archive", "POST /v1/assistant/de%20mo/archive"),
+            ("unarchive", "POST /v1/assistant/de%20mo/unarchive"),
+            ("delete", "DELETE /v1/assistant/de%20mo"),
+        ] {
+            let (url, served) = serve(&["HTTP/1.1 204 No Content\r\n\r\n"]).await;
+            let gateway = GatewayClient::new(&url, "alice", "assistant").unwrap();
+            match call {
+                "archive" => gateway.archive("de mo").await,
+                "unarchive" => gateway.unarchive("de mo").await,
+                _ => gateway.delete("de mo").await,
+            }
+            .unwrap();
+            assert_eq!(
+                served.await.unwrap(),
+                format!("{request} HTTP/1.1\r\n{HEAD}content-length: 0\r\n{AUTH}\r\n")
+            );
+        }
+
         let (url, _) = serve(&[&json_reply(
             "401 Unauthorized",
             r#"{"error":{"code":"unauthorized","message":"no"}}"#,
         )])
         .await;
-        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        let gateway = GatewayClient::new(&url, "alice", "assistant").unwrap();
         let refused = gateway.records("demo").await.unwrap_err();
         assert!(refused.starts_with("gateway returned 401: "), "{refused}");
     }
@@ -239,7 +277,7 @@ mod tests {
             "0\r\n\r\n",
         ])
         .await;
-        let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+        let gateway = GatewayClient::new(&url, "alice", "assistant").unwrap();
         let mut events = Vec::new();
         let outcome = gateway
             .prompt(
@@ -251,9 +289,9 @@ mod tests {
             )
             .await;
         assert_eq!(outcome, Ok(Ok(Completion::new("smoke-ok", 15))));
-        assert!(matches!(&events[0], Event::Truncated(base) if *base == Seq::new(5)));
+        assert!(matches!(&events[0], StreamUpdate::Truncated(base) if *base == Seq::new(5)));
         assert!(
-            matches!(&events[1], Event::Records(records) if records.len() == 2 && records[1].0 == Seq::new(7))
+            matches!(&events[1], StreamUpdate::Records(records) if records.len() == 2 && records[1].0 == Seq::new(7))
         );
         assert_eq!(events.len(), 2);
         assert_eq!(
@@ -277,7 +315,7 @@ mod tests {
         ])
         .await;
         let prompt = |url: String| async move {
-            let gateway = Gateway::new(&url, "alice", "assistant").unwrap();
+            let gateway = GatewayClient::new(&url, "alice", "assistant").unwrap();
             gateway.prompt("demo", "t-9", "hi", Seq::ZERO, |_| {}).await
         };
         assert_eq!(prompt(url).await, Err(conflict.to_string()));

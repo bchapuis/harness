@@ -11,21 +11,21 @@
 //! Under the drawing each row of the table has its lines: the part's name,
 //! what it is, and why it is there.
 
+use super::Tables;
+use super::draw::INK;
+use super::draw::MARGIN;
+use super::draw::PAPER;
+use super::draw::Svg;
+use super::draw::TOP;
+use super::draw::arrow;
+use super::draw::boxed;
+use super::draw::escape;
+use super::draw::label;
+use super::draw::num;
+use super::draw::shown;
+use super::ladder::BOX;
+use super::ladder::QUEUE;
 use crate::architecture::bare;
-use crate::figures::INK;
-use crate::figures::PAPER;
-use crate::figures::Svg;
-use crate::figures::Tables;
-use crate::figures::escape;
-use crate::figures::num;
-use crate::ladder::BOX;
-use crate::ladder::MARGIN;
-use crate::ladder::QUEUE;
-use crate::ladder::TOP;
-use crate::ladder::arrow;
-use crate::ladder::boxed;
-use crate::ladder::label;
-use crate::ladder::shown;
 
 /// The parts the figure can name, in the order a message meets them.
 pub const PARTS: &[&str] = &["ActorRef", "Envelope", "Mailbox", "Actor", "Reply"];

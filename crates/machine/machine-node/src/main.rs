@@ -33,7 +33,7 @@ use crate::node::NodeConfig;
 const USAGE: &str = "\
 machine-node: persistent lightweight VMs as entities (machine spec)
 
-  node    --id <n> --mechanism <microvm|container|none> [--nodes 3] [--data DIR]
+  node    --id <n> --mechanism <microvm|container|fake> [--nodes 3] [--data DIR]
           [--firecracker PATH] [--kernel PATH]
           [--container-cli docker] [--runner-image machine-runner:1]
           [--client <id>=<host>]… [--relay-base 7651]
@@ -41,7 +41,7 @@ machine-node: persistent lightweight VMs as entities (machine spec)
           [--admin ADDR] [--peer <id>=<host>]… [--bind-host H]
           [--port-base 7601] [--secret S] [--shards N]
 
-  create  <machine> --base-image PATH [--key PUBKEY]… [--owner WHO]
+  provision <machine> --base-image PATH [--key PUBKEY]… [--owner WHO]
           [--vcpus 1] [--memory-mib 512] [--checkpoint-secs 30] [--lease-secs 10]
   status  <machine>
   key     <machine> [--add PUBKEY]… [--revoke FINGERPRINT]…
@@ -66,7 +66,7 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("node") => run_node(&args[1..]).await,
-        Some("create") => run_create(&args[1..]).await,
+        Some("provision") => run_provision(&args[1..]).await,
         Some("status") => run_status(&args[1..]).await,
         Some("key") => run_key(&args[1..]).await,
         Some("egress") => run_egress(&args[1..]).await,
@@ -95,7 +95,7 @@ async fn run_node(args: &[String]) -> Result<(), String> {
             "--data" => opts.data = next(&mut rest, flag)?.into(),
             "--bind-host" => opts.bind_host = next(&mut rest, flag)?,
             "--port-base" => opts.port_base = parse(flag, &next(&mut rest, flag)?)?,
-            "--secret" => opts.secret = next(&mut rest, flag)?,
+            "--secret" => opts.cluster_secret = next(&mut rest, flag)?,
             "--shards" => opts.shards = parse(flag, &next(&mut rest, flag)?)?,
             "--firecracker" => opts.firecracker = next(&mut rest, flag)?,
             "--kernel" => opts.kernel = next(&mut rest, flag)?,
@@ -110,10 +110,10 @@ async fn run_node(args: &[String]) -> Result<(), String> {
                 opts.mechanism = Some(match value.as_str() {
                     "microvm" => Mechanism::MicroVm,
                     "container" => Mechanism::Container,
-                    "none" => Mechanism::None,
+                    "fake" => Mechanism::Fake,
                     other => {
                         return Err(format!(
-                            "--mechanism {other}: expected microvm|container|none"
+                            "--mechanism {other}: expected microvm|container|fake"
                         ));
                     }
                 });
@@ -242,7 +242,7 @@ fn common(args: &[String]) -> Result<Common, String> {
     })
 }
 
-async fn run_create(args: &[String]) -> Result<(), String> {
+async fn run_provision(args: &[String]) -> Result<(), String> {
     let common = common(args)?;
     let mut base_image = String::new();
     let mut owner = std::env::var("USER").unwrap_or_else(|_| "operator".to_string());
@@ -263,13 +263,13 @@ async fn run_create(args: &[String]) -> Result<(), String> {
                 let (fingerprint, line) = read_public_key(value)?;
                 authorized_keys.insert(fingerprint, line);
             }
-            other => return Err(format!("create: unknown flag: {other}")),
+            other => return Err(format!("provision: unknown flag: {other}")),
         }
     }
     if base_image.is_empty() {
         return Err(
-            "--base-image is required: the rootfs every boot of the machine starts from \
-                    (guest/machine-rootfs/build.sh produces machine.ext4)"
+            "--base-image is required: the image every boot of the machine starts from \
+                    (guest/machine-image/build.sh produces machine.ext4)"
                 .to_string(),
         );
     }
@@ -312,28 +312,28 @@ async fn run_status(args: &[String]) -> Result<(), String> {
     if let Some((flag, _)) = common.rest.first() {
         return Err(format!("status: unknown flag: {flag}"));
     }
-    let status = match common.call("status", Command::Status).await? {
+    let status = match common.call("status", Command::ReadStatus).await? {
         AdminReply::Status(status) => status,
         other => return Err(common.failed("status", other)),
     };
-    println!("machine        {}", common.machine);
-    println!("provisioned    {}", status.provisioned);
-    println!("owner          {}", status.owner);
-    println!("egress         {:?}", status.egress);
-    println!("running        {}", status.running);
-    println!("base image     {}", status.base_image);
-    println!("home bytes     {}", status.workspace_bytes);
+    println!("machine          {}", common.machine);
+    println!("provisioned      {}", status.provisioned);
+    println!("owner            {}", status.owner);
+    println!("egress           {:?}", status.egress);
+    println!("running          {}", status.running);
+    println!("base image       {}", status.base_image);
+    println!("workspace bytes  {}", status.workspace_bytes);
     let digest = status.workspace_digest.map(|digest| digest.to_string());
-    println!("home digest    {}", digest.as_deref().unwrap_or("-"));
+    println!("workspace digest {}", digest.as_deref().unwrap_or("-"));
     println!(
-        "captures       {} ({} skipped)",
+        "captures         {} ({} skipped)",
         status.workspace_captures, status.workspace_capture_skips
     );
     if status.attachments.is_empty() {
-        println!("attachments    none");
+        println!("attachments      none");
     } else {
         for (id, principal) in &status.attachments {
-            println!("attachment {id:<3} {principal}");
+            println!("attachment       {id:<3} {principal}");
         }
     }
     Ok(())

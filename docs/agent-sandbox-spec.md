@@ -30,7 +30,7 @@ A sandbox provider supplies the isolated environments in which the agent runtime
 - **Ambient capability**: one a tool or program reaches without the provider handing it in: the wall clock, entropy, the network, operating-system identity, a file named by path.
 - **Capability handle**: a handle on the workspace directory, opened in advance of a call, that resolves each path inside that directory.
 - **Host function**: an operation a provider exposes to a program.
-- **Sandbox profile**: the kind's sandbox configuration, passed at open (agent §3.3): an image the provider interprets, the **tier cap** (§4.1), the **egress allowlist** of hosts the network tier can reach, and compute resource bounds.
+- **Sandbox config**: the kind's sandbox configuration, passed at open (agent §3.3): an image the provider interprets, the **tier cap** (§4.1), the **egress allowlist** of hosts the network tier can reach, and compute resource bounds.
 - **Held set**: the tiers the current activation has acquired, each through a journaled `TierAcquired` (agent §5.4), which grants the egress allowlist by reference.
 - **Environment loss**: the sandbox itself is gone: its workspace directory or its state has vanished.
 - **Single-tier loss**: one tier environment is gone while the sandbox survives.
@@ -45,7 +45,7 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 | Operation | A provider |
 |---|---|
 | `open` | MAY create the workspace when absent. |
-| `open` | MUST refuse, with a `SandboxError`, a profile whose grants it cannot honor at every tier it offers. It MUST NOT open and silently withhold a grant. |
+| `open` | MUST refuse, with a `SandboxError`, a sandbox config whose grants it cannot honor at every tier it offers. It MUST NOT open and silently withhold a grant. |
 | `open` | MUST refuse a non-empty egress allowlist when its native environments have no network path (§4.1). |
 | `call` | MUST execute the call at exactly the tier the runtime passes (S4). |
 | `call` | MUST execute the calls the runtime overlaps on one sandbox (agent §3.3) without one corrupting another. Each capture (agent §5.2) records the workspace as it stands, concurrent writes included. |
@@ -63,7 +63,7 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 |---|---|---|
 | `Workspace` | the agent's confined filesystem, through typed tools the provider implements | programs; network; ambient clock and entropy |
 | `Compute` | arbitrary programs over the workspace | network; ambient clock, entropy, operating-system identity |
-| `Network` | compute, plus egress to the profile's allowlist | egress beyond the allowlist; all ingress |
+| `Network` | compute, plus egress to the sandbox config's allowlist | egress beyond the allowlist; all ingress |
 | `Native` | operating-system processes and native binaries inside the confined environment | everything outside the environment |
 
 - The four form an inclusion chain, `Workspace ⊂ Compute ⊂ Network ⊂ Native`.
@@ -94,13 +94,13 @@ The runtime journals `TierAcquired` before the first call at a tier the activati
 - A compute environment MUST run programs with no ambient capability: every capability the program holds enters through a host function, and the only filesystem the program sees is the workspace, confined as in §5.1.
 - A call's outputs MUST be a function of the call, the workspace, and a seed the provider injects.
 - A compute environment MUST satisfy the deterministic profile (actor §10).
-- A provider MUST bound each call's memory and CPU at the profile's values.
+- A provider MUST bound each call's memory and CPU at the sandbox config's values.
 - The bounds MUST cover what a program can make the host spend: bytes handed to a compiler, allocations instantiation performs on the host, and any buffer a host function or the call's output materializes outside the guest.
 - A size the program controls (a length passed to a host function, the size of an output) MUST be bounded, or resolved as a view into the program's bounded memory, before it sizes anything on the host.
 
 ### 5.3 `Network`: granted egress only
 
-- Egress MUST be default-deny: a network environment reaches only the hosts on the profile's egress allowlist that the agent's `TierAcquired` record granted.
+- Egress MUST be default-deny: a network environment reaches only the hosts on the sandbox config's egress allowlist that the agent's `TierAcquired` record granted.
 - A provider MUST NOT widen that set per call or per agent.
 - Every egress flow MUST be attributable to its agent: the provider's records, joined with the journal, name the agent that reached a host.
 
@@ -127,7 +127,7 @@ The faults a sandbox can show at this seam are closed:
 |---|---|---|
 | Environment loss | `ToolError::EnvironmentLost`. A provider that can observe the loss MUST report it (§3.1) even when the call itself succeeded. Removal of the workspace directory is environment loss even while the provider holds it open. | The runtime journals `WorkspaceReset`, and the held set restarts at `Workspace` (S4). A provider MUST NOT carry tier grants across that reset (agent §5.3, §5.4): a pooled or pre-warmed environment handed to a fresh sandbox starts at `Workspace`, whatever its previous tenant held. |
 | Single-tier loss | The calls that needed the tier MUST fail as ordinary `ToolError` outcomes, never as a run failure. | The run continues. The provider MAY provision the tier again on first use, under the acquisition the activation already journaled (S4). |
-| Slow call | Nothing before the runtime's deadline. | The runtime's timeout path (agent §5.2), not a provider re-entry. A release still tears down what was provisioned (S5). |
+| Slow call | Nothing before the runtime's timeout. | The runtime's timeout path (agent §5.2), not a provider re-entry. A release still tears down what was provisioned (S5). |
 
 ## 7. Invariants
 

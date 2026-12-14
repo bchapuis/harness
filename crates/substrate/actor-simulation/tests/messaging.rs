@@ -17,7 +17,8 @@ use actor::Ctx;
 use actor::Event;
 use actor::Handler;
 use actor::HandlerRegistry;
-use actor::LocalSystemBuilder;
+use actor::LocalConfig;
+use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
@@ -44,9 +45,15 @@ use support::Work;
 #[test]
 fn tell_awaits_on_a_full_mailbox_then_delivers_everything() {
     let sim = Simulation::new(1);
-    let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-        .mailbox_capacity(2)
-        .build();
+    let system = LocalSystem::start(
+        sim.clock(),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig {
+            mailbox_capacity: 2,
+            ..LocalConfig::default()
+        },
+    );
 
     let served = sim.block_on(async move {
         let slow = system.spawn(Slow::new(system.clock().clone()));
@@ -499,8 +506,8 @@ mod local_model {
     use actor::Ctx;
     use actor::Handler;
     use actor::HandlerRegistry;
+    use actor::LocalConfig;
     use actor::LocalSystem;
-    use actor::LocalSystemBuilder;
     use actor::Manifest;
     use actor::Message;
     use actor_simulation::SimClock;
@@ -549,7 +556,12 @@ mod local_model {
     #[test]
     fn local_ask_round_trip() {
         let sim = Simulation::new(1);
-        let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig::default(),
+        );
         let reply = sim.block_on(async move {
             let greeter = system.spawn(Greeter {
                 greeting: "Hello".into(),
@@ -591,7 +603,12 @@ mod local_model {
     #[test]
     fn messages_from_one_sender_keep_fifo_order() {
         let sim = Simulation::new(5);
-        let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig::default(),
+        );
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&seen);
 
@@ -641,7 +658,12 @@ mod local_model {
     #[test]
     fn executor_is_serial_and_non_reentrant() {
         let sim = Simulation::new(0);
-        let system = LocalSystem::new(sim.clock(), sim.entropy(), sim.spawner());
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig::default(),
+        );
         let clock = system.clock().clone();
 
         let (a, b) = sim.block_on(async move {
@@ -671,9 +693,15 @@ mod local_model {
     #[test]
     fn full_mailbox_reports_mailboxfull_not_drop() {
         let sim = Simulation::new(0);
-        let system = LocalSystemBuilder::new(sim.clock(), sim.entropy(), sim.spawner())
-            .mailbox_capacity(2)
-            .build();
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig {
+                mailbox_capacity: 2,
+                ..LocalConfig::default()
+            },
+        );
 
         // No `await` between sends, so the executor never runs and the bounded
         // mailbox fills: the third send is rejected rather than dropped.

@@ -25,7 +25,6 @@ use actor::Terminated;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::cluster::node::NodeCapabilities;
 use crate::cluster::shard_map::ShardMapSource;
 use crate::cluster::shard_map::resolve_shard;
 use crate::config::EntityConfig;
@@ -43,8 +42,9 @@ use crate::host::Host;
 use crate::journal::DynEntityJournal;
 use crate::journal::Seq;
 use crate::journal::Term;
+use crate::node::NodeCapabilities;
+use crate::shard::ShardId;
 use crate::system::Durability;
-use crate::system::ShardId;
 
 /// The receptionist key of a type's activators (entity §5.1). Keyed by the runtime
 /// type name, so one Rust entity hosted under two names gets two keys.
@@ -239,6 +239,7 @@ impl<G: Entity> Activator<G> {
                 journal: journal.clone(),
                 facets: Arc::new(FacetCell::new()),
                 watches: std::sync::Mutex::new(Vec::new()),
+                compactions: std::sync::Mutex::new(Vec::new()),
             });
             Host::new(
                 (factory)(),

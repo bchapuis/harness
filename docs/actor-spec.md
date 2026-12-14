@@ -99,8 +99,8 @@ A reference offers four sends:
 
 | Send | Takes | Yields |
 |---|---|---|
-| ask | a message | the reply or a call error, under the system's default deadline |
-| ask within | a message and a deadline | the reply or a call error, under that deadline |
+| ask | a message | the reply or a call error, under the system's default timeout |
+| ask with a timeout | a message and a timeout | the reply or a call error, under that timeout |
 | tell | a message | a call error only when the message cannot be enqueued or transmitted |
 | try-tell | a message | never awaits: `MailboxFull` for a full local mailbox, `Unreachable` for any remote target |
 
@@ -280,7 +280,7 @@ For each actor, the system MUST observe exactly this order:
 
 - **At most once** per call attempt: a system MUST NOT retry or retransmit a message on its own; retries and idempotency are the caller's.
 - **No silent loss.** Every ask MUST end in a reply or a call error. A pending ask whose target's node is declared down MUST complete with `Unreachable`; otherwise its deadline bounds it.
-- Every ask MUST carry an effective deadline, explicit or the system's default (§3.2).
+- Every ask MUST carry a timeout, explicit or the system's default (§3.2).
 - When a reply is itself a result, the outcome of an ask MUST keep apart whether the call completed and what the handler decided.
 - A handler's panic never crosses to another actor or over the wire: callers waiting on that actor see `Unreachable` or `DeadLetter`.
 

@@ -5,7 +5,7 @@
 //! [`ContainerHost::start_container`] runs whatever image the caller
 //! describes, for the agent sandbox's `Native` tier. [`MachineHost::start`]
 //! holds a block image: a privileged runner image (`guest/machine-runner`)
-//! loop-mounts the disk and chroots into it, so the guest's writes land in
+//! loop-mounts the image and chroots into it, so the guest's writes land in
 //! that file.
 //!
 //! Either way the workspace is shared (machine-host §3.3): the daemon binds
@@ -43,18 +43,18 @@ use crate::Grade;
 use crate::HostError;
 use crate::LiveMachine;
 use crate::MachineHost;
-use crate::MachineKey;
+use crate::MachineName;
 use crate::MachineSpec;
 use crate::Mount;
 use crate::WORKSPACE;
 
 /// Where the runner binds the guest's sockets, one per port. The runner reads
-/// this, [`GUEST_DISK`], and [`GUEST_WORKSPACE`] from its environment
-/// (`MACHINE_SOCK_DIR`, `MACHINE_DISK`, `MACHINE_WORKSPACE`).
+/// this, [`GUEST_IMAGE`], and [`GUEST_WORKSPACE`] from its environment
+/// (`MACHINE_SOCK_DIR`, `MACHINE_IMAGE`, `MACHINE_WORKSPACE`).
 const SOCKET_DIR: &str = "/run/guest";
 
 /// Where the runner finds the guest's block image.
-const GUEST_DISK: &str = "/machine/disk.img";
+const GUEST_IMAGE: &str = "/machine/image.img";
 
 /// Where the runner finds the host's workspace directory, which it binds at
 /// [`WORKSPACE`] of the guest's root.
@@ -81,25 +81,25 @@ impl ContainerHost {
 
     /// The image [`MachineHost::start`] holds block images with, built by
     /// `guest/machine-runner/build.sh` for the architecture of the guests'
-    /// rootfs.
+    /// images.
     pub fn runner_image(mut self, image: impl Into<String>) -> ContainerHost {
         self.runner_image = image.into();
         self
     }
 
-    fn name(&self, key: &MachineKey) -> String {
-        format!("{}-{}", self.prefix, key.slug())
+    fn container_name(&self, name: &MachineName) -> String {
+        format!("{}-{}", self.prefix, name.as_str())
     }
 
-    /// Remove `key`'s container if there is one.
-    pub async fn stop_container(&self, key: &MachineKey) {
-        let _ = run(&self.cli, &["rm", "-f", &self.name(key)]).await;
+    /// Remove `name`'s container if there is one.
+    pub async fn stop_container(&self, name: &MachineName) {
+        let _ = run(&self.cli, &["rm", "-f", &self.container_name(name)]).await;
     }
 
-    /// Run a container, replacing any earlier one of the same key.
+    /// Run a container, replacing any earlier one of the same name.
     pub async fn start_container(&self, spec: ContainerSpec) -> Result<LiveContainer, HostError> {
-        let name = self.name(&spec.key);
-        self.stop_container(&spec.key).await;
+        let name = self.container_name(&spec.name);
+        self.stop_container(&spec.name).await;
         let output = run(&self.cli, &spec.run_args(&name)).await?;
         if !output.status.success() {
             return Err(classify(&output, &format!("run {}", spec.image)));
@@ -148,33 +148,33 @@ impl MachineHost for ContainerHost {
                 ));
             }
             // Absolute: docker reads a relative bind source as a volume name.
-            let disk = spec.disk.canonicalize().map_err(|e| {
-                HostError::Mechanism(format!("machine disk {}: {e}", spec.disk.display()))
+            let image = spec.image.canonicalize().map_err(|e| {
+                HostError::Mechanism(format!("machine image {}: {e}", spec.image.display()))
             })?;
             let workspace = spec.workspace.canonicalize().map_err(|e| {
                 HostError::Mechanism(format!("workspace {}: {e}", spec.workspace.display()))
             })?;
             // `--privileged` is what the runner's `losetup` and `mount` cost.
-            let container = ContainerSpec::image(spec.key, &host.runner_image)
+            let container = ContainerSpec::image(spec.name, &host.runner_image)
                 .option(&["--privileged"])
                 .option(&["--cpus", &spec.vcpus.max(1).to_string()])
                 .option(&["--memory", &format!("{}m", spec.memory_mib.max(64))])
-                .option(&["-e", &format!("MACHINE_DISK={GUEST_DISK}")])
+                .option(&["-e", &format!("MACHINE_IMAGE={GUEST_IMAGE}")])
                 .option(&["-e", &format!("MACHINE_SOCK_DIR={SOCKET_DIR}")])
                 .option(&["-e", &format!("MACHINE_WORKSPACE={GUEST_WORKSPACE}")])
-                .mount(disk, GUEST_DISK, false)
+                .mount(image, GUEST_IMAGE, false)
                 .mount(workspace, GUEST_WORKSPACE, false);
             Ok(Arc::new(host.start_container(container).await?) as Arc<dyn LiveMachine>)
         })
     }
 
-    fn connect_by_key<'a>(
+    fn connect_by_name<'a>(
         &'a self,
-        key: &'a MachineKey,
+        name: &'a MachineName,
         port: u32,
     ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
         Box::pin(async move {
-            let name = self.name(key);
+            let name = self.container_name(name);
             if !running(&self.cli, &name).await {
                 return Err(HostError::Gone(format!("no container {name} on this node")));
             }
@@ -186,7 +186,7 @@ impl MachineHost for ContainerHost {
 /// One `docker run`: an image, with no network.
 #[derive(Clone, Debug)]
 pub struct ContainerSpec {
-    key: MachineKey,
+    name: MachineName,
     image: String,
     options: Vec<String>,
     /// What follows the image on the command line.
@@ -194,9 +194,9 @@ pub struct ContainerSpec {
 }
 
 impl ContainerSpec {
-    pub fn image(key: MachineKey, image: impl Into<String>) -> ContainerSpec {
+    pub fn image(name: MachineName, image: impl Into<String>) -> ContainerSpec {
         ContainerSpec {
-            key,
+            name,
             image: image.into(),
             options: Vec::new(),
             args: Vec::new(),
@@ -480,19 +480,19 @@ mod tests {
     #[test]
     fn a_spec_becomes_one_docker_run_named_for_its_node_and_machine() {
         let host = ContainerHost::new("docker", "machine");
-        let key = MachineKey::on_node("n1", "abc");
-        assert_eq!(host.name(&key), "machine-n1-abc");
+        let name = MachineName::on_node("n1", "abc");
+        assert_eq!(host.container_name(&name), "machine-n1-abc");
         assert_ne!(
-            host.name(&key),
-            host.name(&MachineKey::on_node("n2", "abc"))
+            host.container_name(&name),
+            host.container_name(&MachineName::on_node("n2", "abc"))
         );
         assert_eq!(
-            host.name(&MachineKey::unscoped("a b/c:d.e_f-g")),
+            host.container_name(&MachineName::unscoped("a b/c:d.e_f-g")),
             "machine-a_b_c_d.e_f-g",
             "a name fits a path and a container name"
         );
 
-        let spec = ContainerSpec::image(key, "img")
+        let spec = ContainerSpec::image(name, "img")
             .user("1000:1000")
             .pids_limit(512)
             .mount("/h", "/g", true)

@@ -1,4 +1,4 @@
-//! The `Quorum` level's journal (entity-storage §5.1, §5): one [`QuorumReplicator`] per
+//! The `Quorum` level's journal (entity-storage §5.1, §5): one [`QuorumEntityJournal`] per
 //! shard appends each entity's records to a quorum of the shard's replicas, fenced
 //! by the shard term, and a new leader recovers each entity's head by read-repair
 //! before it serves the entity (**E14**). The `Local` level needs none of this.
@@ -43,7 +43,7 @@ use crate::store::ReadReply;
 use crate::store::StoreAck;
 use crate::store::StoreError;
 use crate::store::WriteKind;
-use crate::store::blocking::NodeStore;
+use crate::store::node::NodeStore;
 
 type StoreAckFuture = BoxFuture<'static, (NodeId, Result<StoreAck, CallError>)>;
 
@@ -78,14 +78,14 @@ enum OnUnreachable {
     Skip,
 }
 
-/// A replicator's deadlines, from [`EntityConfig`](crate::EntityConfig). No
+/// A replicator's timeouts, from [`EntityConfig`](crate::EntityConfig). No
 /// `Default`: the defaults live once, in the config.
 #[derive(Clone, Copy, Debug)]
-pub struct Deadlines {
+pub struct Timeouts {
     /// An append, a snapshot, a blob put, or any other message outside recovery.
-    pub quorum: Duration,
+    pub quorum_timeout: Duration,
     /// A recovery's fenced reads and write-back.
-    pub recover: Duration,
+    pub recovery_timeout: Duration,
 }
 
 /// The quorum domain of one operation: a majority of `current`, and of `target`
@@ -112,7 +112,7 @@ impl ReplicaSets {
 /// committed change reaches every in-flight journal with no second copy.
 #[derive(Clone)]
 pub(crate) struct Allocation {
-    pub(crate) range: crate::system::KeyRange,
+    pub(crate) range: crate::shard::KeyRange,
     pub(crate) current: Vec<NodeId>,
     pub(crate) in_flight: InFlight,
 }
@@ -145,7 +145,7 @@ pub(crate) enum MergeRole {
 }
 
 impl Allocation {
-    pub(crate) fn founding(range: crate::system::KeyRange, current: Vec<NodeId>) -> Allocation {
+    pub(crate) fn founding(range: crate::shard::KeyRange, current: Vec<NodeId>) -> Allocation {
         Allocation {
             range,
             current,
@@ -259,7 +259,7 @@ enum QuorumOutcome {
 /// One shard's `Quorum` journal (entity-storage §5.1, §5). The leader is itself a
 /// replica, so it writes its own [`NodeStore`] and asks the others over the
 /// [`ReplicaTransport`].
-pub(crate) struct QuorumReplicator<R: RaftConsensus> {
+pub(crate) struct QuorumEntityJournal<R: RaftConsensus> {
     /// The shard's leader-election group: who may write, and the term that
     /// fences every append (entity-storage §5). `shard_map` reconfigures it; this
     /// only reads it.
@@ -270,12 +270,12 @@ pub(crate) struct QuorumReplicator<R: RaftConsensus> {
     allocation: Arc<Mutex<Allocation>>,
     shard: u32,
     self_node: NodeId,
-    deadlines: Deadlines,
+    timeouts: Timeouts,
 }
 
-impl<R: RaftConsensus> QuorumReplicator<R> {
+impl<R: RaftConsensus> QuorumEntityJournal<R> {
     #[allow(clippy::too_many_arguments)] // one call site, `ShardApply::build`
-    pub(crate) fn for_shard(
+    pub(crate) fn new(
         consensus: R,
         self_node: NodeId,
         group: GroupId,
@@ -283,9 +283,9 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         allocation: Arc<Mutex<Allocation>>,
         local: NodeStore,
         transport: Arc<dyn ReplicaTransport>,
-        deadlines: Deadlines,
-    ) -> Arc<QuorumReplicator<R>> {
-        Arc::new(QuorumReplicator {
+        timeouts: Timeouts,
+    ) -> Arc<QuorumEntityJournal<R>> {
+        Arc::new(QuorumEntityJournal {
             consensus,
             group,
             local,
@@ -293,7 +293,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             allocation,
             shard,
             self_node,
-            deadlines,
+            timeouts,
         })
     }
 
@@ -343,7 +343,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
         // any store attempt, so the command provably never ran (entity-storage §7).
         let sets = {
             let allocation = self.allocation.lock().expect("shard allocation poisoned");
-            let hash = crate::system::name_hash(entity.entity_type(), entity.key());
+            let hash = crate::shard::name_hash(entity.entity_type(), entity.key());
             if !allocation.accepts(hash) {
                 return self.not_leader();
             }
@@ -362,7 +362,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     records: events.clone(),
                     kind: WriteKind::Append,
                 },
-                self.deadlines.quorum,
+                self.timeouts.quorum_timeout,
             )
         });
         let (local, local_write) = local_store_ack(
@@ -469,7 +469,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     records: records.clone(),
                     kind: WriteKind::Repair,
                 },
-                self.deadlines.recover,
+                self.timeouts.recovery_timeout,
             )
         });
         replicas.push(Box::pin(std::future::ready((self.self_node, Ok(local)))));
@@ -520,7 +520,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     entity: entity.clone(),
                     term,
                 },
-                self.deadlines.recover,
+                self.timeouts.recovery_timeout,
             )
         });
         let mut count = JointCount::new(sets);
@@ -573,7 +573,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             };
             match self
                 .transport
-                .get_blob(node, fetch, self.deadlines.quorum)
+                .get_blob(node, fetch, self.timeouts.quorum_timeout)
                 .await
             {
                 Ok(Some(bytes)) if id.verifies(&bytes) => {
@@ -606,7 +606,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     entity: entity.clone(),
                     retain: retain.clone(),
                 },
-                self.deadlines.quorum,
+                self.timeouts.quorum_timeout,
             )
         });
         let _ = join_all(collections).await;
@@ -634,7 +634,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     state: state.clone(),
                     kind: WriteKind::Append,
                 },
-                self.deadlines.quorum,
+                self.timeouts.quorum_timeout,
             )
         });
         let (local, local_write) = local_store_ack(
@@ -669,7 +669,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
             self.transport.entities(
                 node,
                 ListEntities { shard: self.shard },
-                self.deadlines.quorum,
+                self.timeouts.quorum_timeout,
             )
         });
         for (node, result) in peers.iter().copied().zip(join_all(lists).await) {
@@ -735,7 +735,8 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                     shard: self.shard,
                     from,
                 };
-                self.transport.seal_range(node, seal, self.deadlines.quorum)
+                self.transport
+                    .seal_range(node, seal, self.timeouts.quorum_timeout)
             })
             .into_iter()
             .collect();
@@ -799,7 +800,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                         state: state.clone(),
                         kind: WriteKind::Transfer,
                     },
-                    self.deadlines.quorum,
+                    self.timeouts.quorum_timeout,
                 )
             });
             if !self
@@ -837,7 +838,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                         records: records.clone(),
                         kind: WriteKind::Transfer,
                     },
-                    self.deadlines.quorum,
+                    self.timeouts.quorum_timeout,
                 )
             });
             if !self
@@ -922,7 +923,8 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 shard: self.shard,
                 entity: entity.clone(),
             };
-            self.transport.blob_ids(node, list, self.deadlines.quorum)
+            self.transport
+                .blob_ids(node, list, self.timeouts.quorum_timeout)
         });
         for list in join_all(lists).await.into_iter().flatten() {
             ids.extend(list);
@@ -937,7 +939,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                 };
                 match self
                     .transport
-                    .blob_ids(node, list, self.deadlines.quorum)
+                    .blob_ids(node, list, self.timeouts.quorum_timeout)
                     .await
                 {
                     Ok(list) => list.into_iter().collect(),
@@ -966,7 +968,7 @@ impl<R: RaftConsensus> QuorumReplicator<R> {
                             id,
                             bytes,
                         },
-                        self.deadlines.quorum,
+                        self.timeouts.quorum_timeout,
                     )
                     .await
                     .is_err()
@@ -1134,7 +1136,7 @@ fn merge(replies: Vec<ReadReply>, our_term: Term) -> (Vec<Vec<u8>>, Seq, Option<
 
 /// On `Arc` because a journal clones per activation. On this level `head` is the
 /// rehydration barrier: it recovers the entity (entity-storage §5.2).
-impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
+impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
     async fn append(&self, entity: &EntityId, after: Seq, events: Vec<Vec<u8>>) -> AppendOutcome {
         (**self).append(entity, after, events).await
     }
@@ -1191,7 +1193,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
                         id,
                         bytes: bytes.clone(),
                     },
-                    self.deadlines.quorum,
+                    self.timeouts.quorum_timeout,
                 )
             })
             .into_iter()
@@ -1238,7 +1240,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumReplicator<R>> {
             };
             if let Ok(true) = self
                 .transport
-                .has_blob(node, probe, self.deadlines.quorum)
+                .has_blob(node, probe, self.timeouts.quorum_timeout)
                 .await
             {
                 return Ok(true);
@@ -1492,17 +1494,17 @@ mod tests {
     }
 
     /// A migrating shard led by `a`: `current` {a, b, c}, `target` {a, d, e}.
-    fn migrating_replicator(unreadable: Vec<NodeId>) -> Arc<QuorumReplicator<AlwaysLeading>> {
+    fn migrating_replicator(unreadable: Vec<NodeId>) -> Arc<QuorumEntityJournal<AlwaysLeading>> {
         let [a, b, c, d, e] = [1, 2, 3, 4, 5].map(NodeId::new);
         let allocation = Arc::new(Mutex::new(Allocation {
-            range: crate::system::KeyRange {
+            range: crate::shard::KeyRange {
                 start: 0,
                 end: u64::MAX,
             },
             current: vec![a, b, c],
             in_flight: InFlight::Migrating(vec![a, d, e]),
         }));
-        QuorumReplicator::for_shard(
+        QuorumEntityJournal::new(
             AlwaysLeading(a),
             a,
             GroupId::application(7),
@@ -1513,9 +1515,9 @@ mod tests {
                 unreadable,
                 record_replies: Vec::new(),
             }),
-            Deadlines {
-                quorum: Duration::from_secs(1),
-                recover: Duration::from_secs(1),
+            Timeouts {
+                quorum_timeout: Duration::from_secs(1),
+                recovery_timeout: Duration::from_secs(1),
             },
         )
     }
@@ -1555,17 +1557,17 @@ mod tests {
     /// leader reached it), and whose peers answer a record store as listed.
     fn deposed_replicator(
         record_replies: Vec<(NodeId, Result<StoreAck, actor::CallError>)>,
-    ) -> Arc<QuorumReplicator<AlwaysLeading>> {
+    ) -> Arc<QuorumEntityJournal<AlwaysLeading>> {
         let [a, b, c] = [1, 2, 3].map(NodeId::new);
         let allocation = Arc::new(Mutex::new(Allocation {
-            range: crate::system::KeyRange {
+            range: crate::shard::KeyRange {
                 start: 0,
                 end: u64::MAX,
             },
             current: vec![a, b, c],
             in_flight: InFlight::Idle,
         }));
-        QuorumReplicator::for_shard(
+        QuorumEntityJournal::new(
             AlwaysLeading(a),
             a,
             GroupId::application(7),
@@ -1580,14 +1582,14 @@ mod tests {
                 unreadable: Vec::new(),
                 record_replies,
             }),
-            Deadlines {
-                quorum: Duration::from_secs(1),
-                recover: Duration::from_secs(1),
+            Timeouts {
+                quorum_timeout: Duration::from_secs(1),
+                recovery_timeout: Duration::from_secs(1),
             },
         )
     }
 
-    fn append_one(replicator: &QuorumReplicator<AlwaysLeading>) -> AppendOutcome {
+    fn append_one(replicator: &QuorumEntityJournal<AlwaysLeading>) -> AppendOutcome {
         replicator
             .append(&EntityId::new("t", "k"), Seq::ZERO, vec![vec![7]])
             .now_or_never()
