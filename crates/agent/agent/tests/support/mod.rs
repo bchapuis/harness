@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -395,6 +396,7 @@ pub struct ScriptedSandboxes {
     call_delay: Option<(SimClock, Duration)>,
     open_delay: Option<(SimClock, Duration)>,
     seen: Arc<Mutex<Seen>>,
+    workspace: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl ScriptedSandboxes {
@@ -407,6 +409,7 @@ impl ScriptedSandboxes {
             call_delay: None,
             open_delay: None,
             seen: Arc::default(),
+            workspace: Arc::default(),
         }
     }
 
@@ -436,6 +439,11 @@ impl ScriptedSandboxes {
     pub fn seen(&self) -> Seen {
         self.seen.lock().unwrap().clone()
     }
+
+    /// The workspace directory of the last sandbox opened.
+    pub fn workspace(&self) -> Option<PathBuf> {
+        self.workspace.lock().unwrap().clone()
+    }
 }
 
 impl SandboxProvider for ScriptedSandboxes {
@@ -443,13 +451,14 @@ impl SandboxProvider for ScriptedSandboxes {
         &self,
         _agent: &AgentId,
         _config: &SandboxConfig,
-        _workspace: &Path,
+        workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
         let result: Result<Arc<dyn Sandbox>, SandboxError> =
             if self.fail_open.load(Ordering::SeqCst) {
                 Err(SandboxError("scripted open failure".to_string()))
             } else {
                 self.seen.lock().unwrap().opened += 1;
+                *self.workspace.lock().unwrap() = Some(workspace.to_path_buf());
                 Ok(Arc::new(self.clone()))
             };
         let delay = self.open_delay.clone();

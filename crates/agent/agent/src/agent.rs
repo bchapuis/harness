@@ -47,6 +47,7 @@ use workflow::WorkflowEngine;
 
 use crate::kind::DELEGATE;
 use crate::kind::Kind;
+use crate::kind::ToolDecl;
 use crate::model::Model;
 use crate::model::ModelConfig;
 use crate::model::ModelError;
@@ -68,6 +69,7 @@ use crate::record::RunError;
 use crate::record::RunOutcome;
 use crate::record::Turn;
 use crate::record::TurnId;
+use crate::record::UnansweredCall;
 use crate::record::derive_child;
 use crate::record::turn_digest;
 use crate::sandbox::Sandbox;
@@ -623,6 +625,22 @@ impl<S: EntitySystem> Agent<S> {
         None
     }
 
+    /// The declaration a sandboxed call is dispatched under, or why the call
+    /// is refused before anything runs (§5.1). Not for a delegation.
+    fn dispatch(&self, unanswered: &UnansweredCall) -> Result<&ToolDecl, ToolError> {
+        let Some(decl) = self.kind.tools.get(&unanswered.name) else {
+            return Err(ToolError::UnknownTool {
+                name: unanswered.name.clone(),
+            });
+        };
+        if !unanswered.input.is_object() {
+            return Err(ToolError::InvalidArguments(
+                "tool input must be a JSON object".into(),
+            ));
+        }
+        Ok(decl)
+    }
+
     /// A new delegation's `ChildRun` (§7 step 1), or why its input is
     /// refused (§5.1).
     fn child_run(
@@ -822,12 +840,15 @@ impl<S: EntitySystem> Agent<S> {
         // Capture what the call left in the workspace, so the files commit
         // with the outcome (entity-facets §5.1). A failed call captures too: it can
         // have written, and what a timed-out one writes later the next capture
-        // picks up (§5.2). A delegation never touched the directory, and a
-        // lost environment must not be read: a vanished root is no deletion.
+        // picks up (§5.2). A delegation never touched the directory, nor did
+        // a call refused before it ran, whose outcome a capture's failure must
+        // not replace (§5.1). A lost environment must not be read: a vanished
+        // root is no deletion.
         let lost = |outcome: &Result<Value, ToolError>| {
             matches!(outcome, Err(ToolError::EnvironmentLost(_)))
         };
-        if unanswered.name != DELEGATE && !lost(&outcome) {
+        let sandboxed = unanswered.name != DELEGATE && self.dispatch(unanswered).is_ok();
+        if sandboxed && !lost(&outcome) {
             outcome = match ctx.workspace().capture() {
                 Ok(_) => outcome,
                 Err(WorkspaceError::TooLarge { bytes, cap }) => Err(ToolError::Sandbox(format!(
@@ -1253,14 +1274,9 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     Err(e) => fail(ToolError::InvalidArguments(e.to_string())),
                 }
             } else {
-                match self.kind.tools.get(&unanswered.name) {
-                    None => fail(ToolError::UnknownTool {
-                        name: unanswered.name.clone(),
-                    }),
-                    Some(_) if !unanswered.input.is_object() => fail(ToolError::InvalidArguments(
-                        "tool input must be a JSON object".into(),
-                    )),
-                    Some(decl) => (
+                match self.dispatch(unanswered) {
+                    Err(refusal) => fail(refusal),
+                    Ok(decl) => (
                         Effect::Tool {
                             call: call.clone(),
                             tier: decl.tier,

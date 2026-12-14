@@ -244,7 +244,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 ### 5.2 The workspace and its capture
 
 - After every sandboxed call, success or failure, the runtime MUST capture the workspace, and the call's file delta MUST commit atomically with its `ToolOutcome` (entity E19).
-- A delegation captures nothing, nor does a call that reported `ToolError::EnvironmentLost`.
+- A delegation captures nothing, nor does a call refused before it runs (§5.1), nor a call that reported `ToolError::EnvironmentLost`.
 - A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted. A later capture persists every change since the last committed one.
 - A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.3).
 - A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and a later capture what the call wrote afterwards.

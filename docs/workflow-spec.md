@@ -152,7 +152,7 @@ The engine MUST resolve every member of the orphan set exactly once, by its decl
 
 ## 6. Quiescence and hibernation
 
-The engine's Quiescence operation (§3.2) MUST answer yes exactly when the activation is quiescent. At every deactivation the engine abandons its in-flight launches; a later activation handles their outcomes like any other (§5).
+The engine's Quiescence operation (§3.2) MUST answer yes only when the activation is quiescent. It answers from its ticks: yes once a tick has found the activation quiescent and no tick has been requested since, and no otherwise. A request for a tick withdraws the answer until that tick runs, because the commit behind the request can add work that no tick has seen. At every deactivation the engine abandons its in-flight launches; a later activation handles their outcomes like any other (§5).
 
 ## 7. Activation-scoped resources
 
@@ -204,7 +204,7 @@ In every kind, `entity` is the entity id, `node` the node hosting the activation
 | W4 | **Intent before effect.** An effect is launched only after the records that placed it in the desired set have committed. | §4.2 | E5 (output gate) |
 | W5 | **Straggler rejection.** An outcome whose key is absent from the desired set is discarded, never settled, and writes no record. | §5, §4.1 | E1 |
 | W6 | **Orphan resolution.** After rehydration, every orphan is relaunched or settled `Interrupted` per its policy, exactly once. | §5 | E14 |
-| W7 | **Quiescence.** An activation permits hibernation exactly when it is quiescent; its entity re-derives the same set on activation and drives it. | §6, §4.3 | E6, entity §8 |
+| W7 | **Quiescence.** An activation permits hibernation only when it is quiescent, and a quiescent one once the ticks requested of it have run; its entity re-derives the same set on activation and drives it. | §6, §4.3 | E6, entity §8 |
 
 ## 11. Security considerations
 

@@ -189,6 +189,7 @@ impl<S: EntitySystem> Entity for Fanout<S> {
 
     fn register(r: &mut EntityRegistry<Self>) {
         r.accept::<Request>();
+        r.accept::<RequestAndCheck>();
         r.accept::<Retract>();
         r.accept::<Status>();
     }
@@ -313,6 +314,30 @@ impl<S: EntitySystem> EntityHandler<Request> for Fanout<S> {
         self.engine.tick(self, state, ctx);
         let Request { tasks, silent } = msg;
         (vec![FanoutRecord::Requested { tasks, silent }], ())
+    }
+}
+
+/// Journal tasks as [`Request`] does, and answer what the hibernation check
+/// is told from then until the tick runs (§6).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RequestAndCheck(pub Vec<Task>);
+
+impl Message for RequestAndCheck {
+    type Reply = bool;
+    const MANIFEST: Manifest = Manifest::new("test.FanoutRequestAndCheck");
+}
+
+impl<S: EntitySystem> EntityHandler<RequestAndCheck> for Fanout<S> {
+    async fn handle(
+        &self,
+        state: &FanoutState,
+        msg: RequestAndCheck,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<FanoutRecord>, bool) {
+        self.engine.tick(self, state, ctx);
+        let (tasks, silent) = (msg.0, Vec::new());
+        let record = FanoutRecord::Requested { tasks, silent };
+        (vec![record], self.can_hibernate(state))
     }
 }
 

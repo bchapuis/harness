@@ -297,7 +297,7 @@ Each format follows the compatibility convention and registry (compatibility §3
 | `entity.store.seal` | `ENSEAL`, per shard | a shard's append bound |
 | `entity.shard_map` | `ENSMAP`, per committed command | one shard-map command |
 
-- **The record envelope** is `[tag][payload]`, with a permanent tag in `0x00..=0x7F`: `0x00..=0x3F` for the built-in facets (entity-facets §5), `0x40..=0x7F` for others. A reader MUST refuse a first byte at or above `0x80` as another envelope version, not as an unknown tag (entity-facets §4.1).
+- **The record envelope** is `[tag][payload]`, with a permanent tag in `0x00..=0x7F`: `0x00..=0x3F` for the built-in facets (entity-facets §5), `0x40..=0x7F` for others. A reader MUST refuse a first byte at or above `0x80` as another envelope version, in the unstamped wording (compatibility §3.3), not as an unknown tag (entity-facets §4.1).
 - **The composite snapshot**'s body records the codec of facet 0's state, inline or as chunks in the blob area named in order. A codec mismatch MUST name both codecs and abort the activation. The chunk puts MUST complete before the snapshot naming them is saved.
 
 ## 12. Security considerations

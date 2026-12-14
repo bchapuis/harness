@@ -406,7 +406,7 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
         let cursor = committed.last().map_or(msg.from, |(seq, _)| *seq);
         let mut events = Vec::new();
         for (seq, mut bytes) in committed {
-            // A record that will not split is corruption, never skipped.
+            // A record that will not split is refused or corrupt, never skipped.
             let (tag, _) = split_record(&bytes)
                 .map_err(|e| EntityError::Unavailable(format!("journal read failed: {e}")))?;
             if tag == EVENT_TAG {

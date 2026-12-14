@@ -61,6 +61,9 @@ struct Scope<K> {
     phase: Phase<K>,
     /// The last tick's conclusion, because `can_hibernate` has no clock.
     quiescent: bool,
+    /// A tick is queued behind a commit that can have added work, so the
+    /// last conclusion is stale until that tick runs (§6).
+    tick_owed: bool,
     /// `Settled` events for records not yet committed, released by the tick
     /// that follows the commit: an append that fails steps the activation
     /// down and takes them with it (§9.2).
@@ -74,6 +77,7 @@ impl<K: Ord + Clone> Scope<K> {
             backoff: BTreeMap::new(),
             phase: Phase::Fresh,
             quiescent: false,
+            tick_owed: false,
             staged: Vec::new(),
         }
     }
@@ -118,10 +122,12 @@ impl<D: Workflow> WorkflowEngine<D> {
         tell(ctx, Tick);
     }
 
-    /// Whether the activation may hibernate (§6). A consumer may conjoin its
-    /// own condition, never widen it.
+    /// Whether the activation may hibernate (§6): the last tick concluded
+    /// quiescence and no tick has been queued since. A consumer may conjoin
+    /// its own condition, never widen it.
     pub fn quiescent(&self) -> bool {
-        self.lock().quiescent
+        let scope = self.lock();
+        scope.quiescent && !scope.tick_owed
     }
 
     /// Queue a tick after this handler's records commit (§4.2), with the state
@@ -133,6 +139,7 @@ impl<D: Workflow> WorkflowEngine<D> {
             scope.classify(&workflow.pending(state));
         }
         scope.backoff.retain(|_, (_, until)| until.is_some());
+        scope.tick_owed = true;
         drop(scope);
         tell(ctx, Tick);
     }
@@ -174,6 +181,9 @@ impl<D: Workflow> WorkflowEngine<D> {
         let quiescent = scope.claims.is_empty() && live.iter().all(at_rest);
         let announce = quiescent && !scope.quiescent;
         scope.quiescent = quiescent;
+        // Every tick runs after the commits of the handlers that queued one,
+        // so this conclusion covers them all.
+        scope.tick_owed = false;
         let staged = std::mem::take(&mut scope.staged);
         drop(scope);
 
@@ -280,7 +290,10 @@ impl<D: Workflow> WorkflowEngine<D> {
             }
             // The commit needs a tick to release the staged event; a key that
             // just came to rest needs one to conclude quiescence.
-            None => tell(ctx, Tick),
+            None => {
+                self.lock().tick_owed = true;
+                tell(ctx, Tick);
+            }
         }
         records
     }

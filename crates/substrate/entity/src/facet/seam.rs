@@ -75,12 +75,14 @@ pub(crate) fn split_record(bytes: &[u8]) -> Result<(u8, &[u8]), FacetError> {
         .split_first()
         .ok_or_else(|| FacetError("empty record (missing facet tag)".into()))?;
     if lead > MAX_TAG {
-        // Named as a version skew, so nobody goes looking for a missing facet.
-        return Err(FacetError(format!(
-            "{}: leading byte {lead:#04x} is not a v{} envelope (tags are 0..={MAX_TAG:#04x})",
-            RECORD.name(),
-            RECORD.version(),
-        )));
+        // Refused as a version skew, so nobody goes looking for a missing
+        // facet. The bit says another version without naming it, which is the
+        // unstamped wording (compatibility §3.3); the byte follows it.
+        let refusal = compatibility::CompatibilityError::Unstamped {
+            format: RECORD.name(),
+            expected: RECORD.version(),
+        };
+        return Err(FacetError(format!("{refusal}; leading byte {lead:#04x}")));
     }
     Ok((lead, payload))
 }
@@ -764,9 +766,11 @@ mod tests {
     #[test]
     fn another_envelope_version_is_refused_as_a_version_skew() {
         let err = split_record(&[0x80 | 2, 9, 9]).expect_err("the high bit is unreadable here");
-        assert!(
-            err.0.contains("entity.record") && err.0.contains("0x82") && err.0.contains("v1"),
-            "the refusal must name the format, the byte, and this build's version: {err}"
+        assert_eq!(
+            err.0,
+            "entity.record: not a stamped entity.record record (this build reads v1); \
+             leading byte 0x82",
+            "the refusal carries the convention's wording intact, then the byte"
         );
     }
 

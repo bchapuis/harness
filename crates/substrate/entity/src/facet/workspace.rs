@@ -87,6 +87,7 @@ pub enum WorkspaceError {
         bytes: u64,
         cap: u64,
     },
+    /// A capture that fails on a read staged nothing either.
     Io(String),
 }
 
@@ -515,7 +516,9 @@ fn capture_into(
         });
     }
     let mut index = dir.index.lock().expect("workspace index lock");
-    let mut written = 0;
+    // Collected here and staged after the last read: a scan that fails
+    // part-way stages nothing (entity-facets §3.2).
+    let mut writes = Vec::new();
     for (path, (disk, len, mtime)) in &found {
         if let (Some(entry), Some(mtime)) = (index.get(path), mtime) {
             let trusted = scan_start
@@ -536,14 +539,15 @@ fn capture_into(
             entry.stat = stat;
             continue;
         }
-        stage.writes.push(StagedWrite {
+        writes.push(StagedWrite {
             path: path.clone(),
             bytes,
             hash,
             stat,
         });
-        written += 1;
     }
+    let written = writes.len();
+    stage.writes.extend(writes);
     let removes: Vec<String> = index
         .keys()
         .filter(|path| !found.contains_key(*path))
@@ -671,6 +675,42 @@ mod tests {
         <Workspace>::fold(&mut form, &remove).unwrap();
         assert!(!scratch.path().join("src/main.rs").exists());
         assert!(form.dir().unwrap().index.lock().unwrap().is_empty());
+    }
+
+    /// entity-facets §3.2: a capture stages only after its fallible work
+    /// succeeds, so a read that fails behind a changed file leaves no write
+    /// to commit with the decision.
+    #[cfg(unix)]
+    #[test]
+    fn a_capture_that_fails_on_a_later_file_stages_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let dir = WorkspaceDir {
+            root: scratch.path().to_path_buf(),
+            index: Mutex::new(BTreeMap::new()),
+            roots: Mutex::new(RootSet::default()),
+        };
+        // Path order puts the readable file first.
+        fs::write(scratch.path().join("a.txt"), b"changed").unwrap();
+        let locked = scratch.path().join("b.txt");
+        fs::write(&locked, b"unreadable").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&locked).is_ok() {
+            // Root reads through the mode, so nothing here can fail a read.
+            return;
+        }
+
+        let mut stage = WorkspaceStage::default();
+        let err = capture_into(&dir, &[], &mut stage).expect_err("the second read fails");
+        assert!(matches!(err, WorkspaceError::Io(_)), "{err}");
+        assert!(stage.writes.is_empty(), "the first file's write was staged");
+        assert!(stage.removes.is_empty());
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        let capture = capture_into(&dir, &[], &mut stage).expect("both files read");
+        assert_eq!(capture.written, 2);
+        assert_eq!(stage.writes.len(), 2, "the retry stages both");
     }
 
     #[test]

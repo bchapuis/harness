@@ -310,6 +310,100 @@ async fn every_v1_route_requires_a_token() {
     );
 }
 
+/// Agent-gateway §5, §3.1: the token is checked before anything is parsed or
+/// routed, so a request that is also malformed, or names no route or a method
+/// its route does not take, is answered `401` without one.
+#[tokio::test]
+async fn a_request_without_a_token_is_refused_before_it_is_parsed_or_routed() {
+    let gw = gateway(GatewayConfig::default()).await;
+    for (method, uri) in [
+        ("GET", "/v1/assistant/demo/records?from=minus-one"),
+        ("GET", "/v1/assistant/demo/stream"),
+        ("POST", "/v1/assistant/demo/cancel"),
+        ("GET", "/v1/assistant/%FF/records"),
+        ("GET", "/v1/assistant/demo/nope"),
+        ("GET", "/v1"),
+        ("PUT", "/v1/assistant/demo/records"),
+    ] {
+        let (status, challenge, body) = send(&gw, method, uri, &[], "").await;
+        assert_eq!(status, 401, "{method} {uri}: {body}");
+        assert_eq!(challenge.as_deref(), Some("Bearer"), "{method} {uri}");
+        assert_eq!(code(&body), "unauthorized", "{method} {uri}");
+    }
+}
+
+/// Agent-gateway §3.1, §7.3: a query or path that does not parse, a path that
+/// names no route, and a method a route does not take each fail in the
+/// envelope under a registered code.
+#[tokio::test]
+async fn an_unparsed_or_unrouted_request_fails_in_the_envelope() {
+    let gw = gateway(GatewayConfig::default()).await;
+    for (method, uri, headers, status, expected) in [
+        (
+            "GET",
+            "/v1/assistant/demo/records?from=minus-one",
+            &[ALICE][..],
+            400,
+            "bad_request",
+        ),
+        (
+            "GET",
+            "/v1/assistant/demo/stream",
+            &[ALICE],
+            400,
+            "bad_request",
+        ),
+        (
+            "POST",
+            "/v1/assistant/demo/cancel",
+            &[ALICE],
+            400,
+            "bad_request",
+        ),
+        (
+            "GET",
+            "/v1/assistant/%FF/records",
+            &[ALICE],
+            400,
+            "bad_request",
+        ),
+        ("GET", "/v1/assistant/demo/nope", &[ALICE], 404, "not_found"),
+        ("GET", "/v1", &[ALICE], 404, "not_found"),
+        (
+            "PUT",
+            "/v1/assistant/demo/records",
+            &[ALICE],
+            405,
+            "method_not_allowed",
+        ),
+        ("GET", "/nope", &[], 404, "not_found"),
+        ("GET", "/v10", &[], 404, "not_found"),
+        ("POST", "/healthz", &[], 405, "method_not_allowed"),
+    ] {
+        let (got, _, body) = send(&gw, method, uri, headers, "").await;
+        assert_eq!(
+            (got, code(&body)),
+            (status, json!(expected)),
+            "{method} {uri}"
+        );
+    }
+
+    // A `405` names the methods the route does take.
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/v1/assistant/demo/records")
+        .header(ALICE.0, ALICE.1)
+        .body(Body::empty())
+        .unwrap();
+    let response = agent_gateway::router(gw.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 405);
+    let allow = response.headers().get("allow").expect("an Allow header");
+    assert_eq!(allow, "GET,HEAD");
+}
+
 /// Agent-gateway §4, §5: an unknown kind, a malformed agent id, and a malformed
 /// body each fail in the envelope before anything is recorded.
 #[tokio::test]

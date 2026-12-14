@@ -39,7 +39,7 @@ Principals exist only at the gateway; the entity layer carries none. A gateway h
 
 ### 3.1 The HTTP/SSE surface
 
-A boundary: the gateway implements it, and clients consume it. Its routes, bodies, headers, events, and codes are registered in §8.
+A boundary: the gateway implements it, and clients consume it. Its routes, bodies, headers, events, and codes are registered in §7.
 
 - Every route under `/v1` MUST authenticate (§5).
 - The gateway MUST answer every failure with the error envelope (§7.1) carrying a stable code (§7.3), and on a stream with the `error` event (§7.2).
@@ -75,6 +75,7 @@ pub trait TokenVerifier: Send + Sync {
 ## 5. Identity and agent keys
 
 - A request names its principal by a bearer token (§7.1): one without a token, or with one the verifier rejects, MUST fail with `401` and the bearer challenge (§7.1), before any other effect.
+- The gateway MUST verify the token of a request under `/v1` before it matches the request's route or parses its path, query, or body: a request without a verified token draws `401` whatever else is wrong with it.
 - For a request authenticated as principal `P` naming client agent id `s`, the gateway MUST address the agent `(kind, P/s)`.
 - The gateway MUST take the prefix from the verified principal alone, never from the client.
 - A principal id MUST be non-empty and consist of ASCII letters and digits, `_`, `-`, and `.` only.
@@ -162,14 +163,17 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 
 | Status | `code` | Cause |
 |---|---|---|
-| `400` | `bad_request` | malformed agent id or body, or a body over the bound (§6) |
+| `400` | `bad_request` | malformed path, query, agent id, or body, or a body over the bound (§6) |
 | `401` | `unauthorized` | missing or rejected token |
 | `404` | `unknown_kind` | a kind the gateway does not route |
 | `404` | `unknown_agent` | an archive or unarchive of an agent no turn created |
+| `404` | `not_found` | a path that names no route (§7.1) |
+| `405` | `method_not_allowed` | a route asked with a method it does not take; the answer's allow header names those it does |
 | `409` | `turn_conflict` | the turn id is held with different content or budget |
 | `409` | `kind_mismatch` | the agent is not of the named kind |
 | `409` | `archived` | a new turn for an archived agent: refused until it is unarchived |
 | `410` | `deleted` | a prompt, archive, or unarchive of a deleted agent |
+| `500` | `internal` | a fault inside the gateway, such as a streamed prompt whose submit did not return |
 | `502` | `upstream` | any other failure reaching the cluster |
 | `503` | `unavailable` | unreachable, backpressure, no quorum, or a leadership move: retryable |
 | `504` | `timeout` | the wait lapsed: re-submitting the same turn id re-attaches |

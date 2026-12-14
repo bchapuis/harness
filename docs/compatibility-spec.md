@@ -50,6 +50,8 @@ A version refusal MUST differ from a corruption report in wording (V3) and MUST 
 - version: `<format>: found v<found>, this build reads v<own>`
 - unstamped: `<format>: not a stamped <format> record (this build reads v<own>)`
 
+A stamp that marks another version without naming it, as the high bit of `entity.record` does, leaves no found version to report. Its reader refuses in the unstamped wording.
+
 ### 3.4 Granularity and exemptions
 
 An owner stamps at the coarsest grain that still identifies everything it writes. V1 exempts:

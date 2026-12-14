@@ -191,6 +191,31 @@ fn a_retracted_key_that_never_returns_does_not_hold_the_activation() {
 }
 
 #[test]
+fn a_tick_owed_behind_new_work_vetoes_hibernation() {
+    // §6, W7. Idle far out, so the activation that concluded quiescence is
+    // the one asked. Its last tick's yes is stale from the request for a tick
+    // until that tick runs, and the hibernation check must not be told it.
+    let (sim, recorder, script, fanouts) = setup(53, Duration::from_secs(30));
+    ask(&sim, &fanouts, "job/3", request(vec![task(0)]));
+    sim.run_for(Duration::from_secs(5));
+    let events = recorder.events();
+    assert!(
+        announced_quiescence(&events) && !hibernated(&events),
+        "the activation is quiescent and resident"
+    );
+
+    let permitted = ask(&sim, &fanouts, "job/3", RequestAndCheck(vec![task(1)]));
+    assert!(!permitted, "new work is journaled and its tick has not run");
+
+    sim.run_for(SETTLE);
+    assert_eq!(read_script(&script, |s| s.runs(1)), 1, "the work ran");
+    assert!(
+        hibernated(&recorder.events()),
+        "and the entity rested again"
+    );
+}
+
+#[test]
 fn a_reused_key_settles_one_occurrences_outcome_as_the_others() {
     // Why keys must be unique over the journal (§4.1): the straggler test
     // decides presence, not identity.

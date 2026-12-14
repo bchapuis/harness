@@ -18,6 +18,7 @@ use agent::SandboxConfig;
 use agent::Tier;
 use agent::ToolDecl;
 use agent::ToolError;
+use entity::facet::MAX_TREE_BYTES;
 use serde_json::json;
 
 use support::*;
@@ -219,6 +220,68 @@ fn a_lost_environment_is_journaled_and_its_tiers_reacquired() {
     assert!(matches!(outcomes["c1"], Err(ToolError::EnvironmentLost(_))));
     assert_eq!(outcomes["c2"], Ok(json!("ok")));
     assert_eq!((seen.opened, seen.released), (2, 2));
+}
+
+/// §5.1, §5.2: a call refused before it runs captures nothing, so a workspace
+/// no capture can stage leaves its `UnknownTool` or `InvalidArguments`
+/// standing. The first call opens the sandbox, which tells the test where the
+/// workspace is; the model then puts a sparse file over the durable cap there.
+/// A call that does run meets the cap, which shows the capture would have
+/// failed.
+#[test]
+fn a_refused_call_keeps_its_outcome_over_a_workspace_no_capture_can_stage() {
+    let sandboxes = ScriptedSandboxes::echo();
+    let provider = sandboxes.clone();
+    let records = scenario(83, |system| async move {
+        let opened = sandboxes.clone();
+        let model = ScriptedModel::new(move |req| {
+            let oversized = || {
+                let root = opened.workspace().expect("the first call opened a sandbox");
+                root.join("oversized.bin")
+            };
+            Ok(match step(req) {
+                0 => tool_call("ran", "shell", json!({})),
+                1 => {
+                    let file = std::fs::File::create(oversized()).expect("create");
+                    file.set_len(MAX_TREE_BYTES + 1).expect("a sparse file");
+                    tool_call("unknown", "no_such_tool", json!({}))
+                }
+                2 => tool_call("malformed", "shell", json!("not an object")),
+                3 => tool_call("capped", "shell", json!({})),
+                _ => {
+                    std::fs::remove_file(oversized()).expect("remove");
+                    final_message("done")
+                }
+            })
+        });
+        let agent_system = agent_system(&system, &solo(worker()), model, sandboxes);
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        assert_eq!(outcome.content(), "done");
+        journal(&agent).await
+    });
+
+    let outcomes = outcomes(&records);
+    assert_eq!(outcomes["ran"], Ok(json!("shell: ok")));
+    let unknown = ToolError::UnknownTool {
+        name: "no_such_tool".to_string(),
+    };
+    assert_eq!(outcomes["unknown"], Err(unknown));
+    assert!(
+        matches!(outcomes["malformed"], Err(ToolError::InvalidArguments(_))),
+        "{outcomes:?}"
+    );
+    assert!(
+        matches!(&outcomes["capped"], Err(ToolError::Sandbox(why)) if why.contains("cap")),
+        "a call that ran meets the cap: {outcomes:?}"
+    );
+    assert_eq!(
+        provider.seen().calls.len(),
+        2,
+        "the refused calls never ran"
+    );
 }
 
 /// §6.1: a kind declaring a tool whose tier its cap excludes is refused at

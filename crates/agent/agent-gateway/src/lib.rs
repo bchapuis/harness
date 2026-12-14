@@ -2,12 +2,12 @@
 //!
 //! On a system that has joined the cluster transport as a client, [`connect`]
 //! resolves the kinds through discovery, and [`router`] serves the routes of
-//! agent-gateway §7.1 over them. Every agent route verifies the bearer token, scopes
-//! the agent id under its principal ([`auth`]), and calls the agent's
-//! entity directly through an agent system (agent §3.4); a stream
-//! follows one turn there. The gateway
-//! hosts no entity and holds no durable state. What it puts on the wire is
-//! declared in [`wire`], for it and for its clients.
+//! agent-gateway §7.1 over them. A request under `/v1` has its bearer token
+//! verified before it is routed. An agent route then scopes the agent id under
+//! the token's principal ([`auth`]) and calls the agent's entity directly
+//! through an agent system (agent §3.4); a stream follows one turn there. The
+//! gateway hosts no entity and holds no durable state. What it puts on the
+//! wire is declared in [`wire`], for it and for its clients.
 
 pub mod auth;
 pub mod wire;
@@ -37,6 +37,7 @@ use agent::TurnId;
 use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::extract::FromRequestParts;
 use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::Request;
@@ -47,6 +48,7 @@ use axum::http::StatusCode;
 use axum::http::header::ACCEPT;
 use axum::http::header::AUTHORIZATION;
 use axum::http::header::WWW_AUTHENTICATE;
+use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -59,6 +61,7 @@ use axum::routing::post;
 use entity::EntitySystem;
 use futures::future::Either;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tokio::task::JoinError;
 use tokio::task::JoinHandle;
 
@@ -150,9 +153,30 @@ pub fn router<S: EntitySystem>(gateway: Arc<Gateway<S>>) -> Router {
         .route(wire::AGENT, delete(delete_agent::<S>))
         .route(wire::HEALTHZ, get(|| async { "ok" }))
         .route(wire::READYZ, get(readyz::<S>))
+        .fallback(no_route)
+        .method_not_allowed_fallback(wrong_method)
         .layer(DefaultBodyLimit::max(gateway.config.max_body_bytes))
+        .layer(axum::middleware::from_fn_with_state(
+            gateway.clone(),
+            authenticate::<S>,
+        ))
         .layer(axum::middleware::from_fn(log_request))
         .with_state(gateway)
+}
+
+/// A path no route matches. Under `/v1` its token was verified first.
+async fn no_route() -> GatewayError {
+    GatewayError::new(StatusCode::NOT_FOUND, "not_found", "no such route")
+}
+
+/// A route asked with a method it does not take.
+async fn wrong_method() -> GatewayError {
+    let message = "the route does not take this method";
+    GatewayError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        message,
+    )
 }
 
 async fn readyz<S: EntitySystem>(State(gw): State<Arc<Gateway<S>>>) -> (StatusCode, &'static str) {
@@ -258,13 +282,41 @@ impl IntoResponse for GatewayError {
     }
 }
 
+/// The prefix every authenticated route sits under (agent-gateway §3.1).
+const V1: &str = "/v1";
+
+/// Verify the bearer token of every request under `/v1` before the request is
+/// routed or any of it parsed, so no other answer precedes the `401` of
+/// agent-gateway §5. The principal the token proves rides the request to its
+/// route.
+async fn authenticate<S: EntitySystem>(
+    State(gw): State<Arc<Gateway<S>>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let under_v1 = req
+        .uri()
+        .path()
+        .strip_prefix(V1)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    if under_v1 {
+        match principal(&gw, req.headers()) {
+            Ok(principal) => req.extensions_mut().insert(principal),
+            Err(refusal) => return refusal.into_response(),
+        };
+    }
+    next.run(req).await
+}
+
+fn unauthorized(message: &str) -> GatewayError {
+    GatewayError::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
+}
+
 /// The principal the request's bearer token proves (agent-gateway §5).
-fn authenticate<S: EntitySystem>(
+fn principal<S: EntitySystem>(
     gw: &Gateway<S>,
     headers: &HeaderMap,
 ) -> Result<PrincipalId, GatewayError> {
-    let unauthorized =
-        |message: &str| GatewayError::new(StatusCode::UNAUTHORIZED, "unauthorized", message);
     let token = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -276,24 +328,48 @@ fn authenticate<S: EntitySystem>(
         .ok_or_else(|| unauthorized("invalid token"))
 }
 
+/// A route without a query.
+#[derive(Deserialize)]
+struct NoQuery {}
+
 /// The preamble of every agent route, in the order agent-gateway §5 fixes:
-/// the token, then the agent id, then the kind, all before any side effect.
-/// Yields the agent the scoped key names.
-fn resolve_agent<S: EntitySystem>(
-    gw: &Gateway<S>,
-    headers: &HeaderMap,
-    kind: KindId,
-    id: &str,
-) -> Result<AgentRef<S>, GatewayError> {
-    let principal = authenticate(gw, headers)?;
-    let key = principal.scope(id).ok_or_else(|| {
-        GatewayError::bad_request("agent id must be non-empty and must not contain '/'")
-    })?;
-    let agent = gw
-        .agent_system
-        .agent(kind, AgentId::new(key))
-        .map_err(|e| GatewayError::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
-    Ok(agent)
+/// the principal [`authenticate`] verified, then the agent id, then the kind,
+/// then the query, all before any side effect. Yields the agent the scoped
+/// key names. Each refusal is the envelope (agent-gateway §3.1).
+struct Addressed<S: EntitySystem, Q = NoQuery> {
+    agent: AgentRef<S>,
+    query: Q,
+}
+
+impl<S, Q> FromRequestParts<Arc<Gateway<S>>> for Addressed<S, Q>
+where
+    S: EntitySystem,
+    Q: DeserializeOwned + Send,
+{
+    type Rejection = GatewayError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        gw: &Arc<Gateway<S>>,
+    ) -> Result<Self, GatewayError> {
+        // Absent only on a route mounted outside `/v1`, which then refuses.
+        let principal = parts.extensions.get::<PrincipalId>().cloned();
+        let principal = principal.ok_or_else(|| unauthorized("missing bearer token"))?;
+        let Path((kind, id)) = Path::<(KindId, String)>::from_request_parts(parts, gw)
+            .await
+            .map_err(|e| GatewayError::bad_request(e.body_text()))?;
+        let key = principal.scope(&id).ok_or_else(|| {
+            GatewayError::bad_request("agent id must be non-empty and must not contain '/'")
+        })?;
+        let agent = gw
+            .agent_system
+            .agent(kind, AgentId::new(key))
+            .map_err(|e| GatewayError::new(StatusCode::NOT_FOUND, "unknown_kind", e))?;
+        let Query(query) = Query::<Q>::from_request_parts(parts, gw)
+            .await
+            .map_err(|e| GatewayError::bad_request(e.body_text()))?;
+        Ok(Addressed { agent, query })
+    }
 }
 
 /// The cursor a stream resumes after: `Last-Event-ID` when it is a number,
@@ -338,12 +414,10 @@ struct CancelQuery {
 
 async fn prompt<S: EntitySystem>(
     State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(KindId, String)>,
-    Query(q): Query<PromptQuery>,
+    Addressed { agent, query: q }: Addressed<S, PromptQuery>,
     headers: HeaderMap,
     body: Result<Json<wire::Prompt>, JsonRejection>,
 ) -> Result<Response, GatewayError> {
-    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     let Json(body) = body.map_err(|e| GatewayError::bad_request(e.body_text()))?;
     let turn = Turn::new(body.turn, body.content);
     let wait = Duration::from_secs(body.timeout_secs.min(gw.config.max_timeout_secs));
@@ -369,12 +443,8 @@ async fn prompt<S: EntitySystem>(
 }
 
 async fn records<S: EntitySystem>(
-    State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(KindId, String)>,
-    Query(q): Query<RecordsQuery>,
-    headers: HeaderMap,
+    Addressed { agent, query: q }: Addressed<S, RecordsQuery>,
 ) -> Result<Response, GatewayError> {
-    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     let page = agent.records(Seq::new(q.from), q.limit).await?;
     let page = wire::Records {
         base: page.base,
@@ -384,53 +454,37 @@ async fn records<S: EntitySystem>(
 }
 
 async fn cancel<S: EntitySystem>(
-    State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(KindId, String)>,
-    Query(q): Query<CancelQuery>,
-    headers: HeaderMap,
+    Addressed { agent, query: q }: Addressed<S, CancelQuery>,
 ) -> Result<StatusCode, GatewayError> {
-    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     agent.cancel(&q.turn).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn archive<S: EntitySystem>(
-    State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(KindId, String)>,
-    headers: HeaderMap,
+    Addressed { agent, .. }: Addressed<S>,
 ) -> Result<StatusCode, GatewayError> {
-    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     agent.archive().await??;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn unarchive<S: EntitySystem>(
-    State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(KindId, String)>,
-    headers: HeaderMap,
+    Addressed { agent, .. }: Addressed<S>,
 ) -> Result<StatusCode, GatewayError> {
-    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     agent.unarchive().await??;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_agent<S: EntitySystem>(
-    State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(KindId, String)>,
-    headers: HeaderMap,
+    Addressed { agent, .. }: Addressed<S>,
 ) -> Result<StatusCode, GatewayError> {
-    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     agent.delete().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn stream<S: EntitySystem>(
-    State(gw): State<Arc<Gateway<S>>>,
-    Path((kind, id)): Path<(KindId, String)>,
-    Query(q): Query<StreamQuery>,
+    Addressed { agent, query: q }: Addressed<S, StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, GatewayError> {
-    let agent = resolve_agent(&gw, &headers, kind, &id)?;
     let cursor = resume_from(&headers, q.from);
     Ok(sse(Live {
         records: agent.follow_turn(&q.turn, cursor),
