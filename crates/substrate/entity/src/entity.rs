@@ -170,6 +170,8 @@ impl<G: Entity> HookCtx<G> {
             Arc::clone(&self.activation.journal),
             self.activation.id.clone(),
             Arc::clone(cell.pending_roots()),
+            Arc::clone(&self.activation.committed),
+            Arc::clone(&self.activation.ended),
         )
         .facet_roots(Arc::new(move || cell.roots()))
     }

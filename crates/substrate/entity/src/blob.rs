@@ -9,13 +9,18 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::entity::EntityId;
 use crate::error::EntityError;
+use crate::host::CommittedCell;
 use crate::journal::DynEntityJournal;
+use crate::journal::Seq;
+use crate::journal::Term;
 
 /// The BLAKE3 digest of a blob's bytes, displayed as lowercase hex.
 ///
@@ -108,6 +113,10 @@ pub struct EntityBlobs {
     /// Unioned into every collection, so an application cannot drop a facet's bytes (F3).
     facet_roots: Arc<dyn Fn() -> BTreeSet<BlobId> + Send + Sync>,
     pending: Arc<PendingRoots>,
+    /// The committed head of the activation this handle came from, and
+    /// whether that activation has ended: what says it may still drop a blob.
+    head: CommittedCell,
+    ended: Arc<AtomicBool>,
 }
 
 impl EntityBlobs {
@@ -115,13 +124,35 @@ impl EntityBlobs {
         journal: Arc<dyn DynEntityJournal>,
         entity: EntityId,
         pending: Arc<PendingRoots>,
+        head: CommittedCell,
+        ended: Arc<AtomicBool>,
     ) -> EntityBlobs {
         EntityBlobs {
             journal,
             entity,
             facet_roots: Arc::new(BTreeSet::new),
             pending,
+            head,
+            ended,
         }
+    }
+
+    fn head(&self) -> Seq {
+        Seq::new(self.head.load(Ordering::Acquire))
+    }
+
+    /// The term this handle may drop blobs under (entity-storage §9), if its
+    /// activation is the one whose roots count: still running, and at the head
+    /// a quorum confirms. The roots of any other name too little. One rebuilt
+    /// from an unconfirmed view is behind the snapshot that holds the blobs,
+    /// and one that ended cannot see what its successor has put since.
+    async fn standing(&self) -> Option<Term> {
+        let before = self.head();
+        let (confirmed, term) = self.journal.confirm_head(&self.entity).await?;
+        // The activation may commit while the quorum answers, so its head is
+        // read on both sides; a stale one cannot commit, and stays below.
+        let current = before <= confirmed && confirmed <= self.head();
+        (current && !self.ended.load(Ordering::Acquire)).then_some(term)
     }
 
     pub(crate) fn entity(&self) -> &EntityId {
@@ -201,11 +232,15 @@ impl EntityBlobs {
                 .iter()
                 .copied(),
         );
-        self.journal.retain_blobs(&self.entity, retain).await;
+        if let Some(term) = self.standing().await {
+            self.journal.retain_blobs(&self.entity, term, retain).await;
+        }
     }
 
     pub async fn destroy(&self) {
-        self.journal.delete_blobs(&self.entity).await;
+        if let Some(term) = self.standing().await {
+            self.journal.delete_blobs(&self.entity, term).await;
+        }
     }
 }
 
@@ -229,6 +264,8 @@ mod tests {
         store: Arc<MemoryEntityStore>,
         pending: Arc<PendingRoots>,
         facet_roots: Arc<Mutex<BTreeSet<BlobId>>>,
+        head: CommittedCell,
+        ended: Arc<AtomicBool>,
         blobs: EntityBlobs,
     }
 
@@ -239,26 +276,41 @@ mod tests {
             let pending = Arc::new(PendingRoots::default());
             let facet_roots = Arc::new(Mutex::new(BTreeSet::new()));
             let roots = Arc::clone(&facet_roots);
+            let (head, ended) = (CommittedCell::default(), Arc::<AtomicBool>::default());
             let blobs = EntityBlobs::new(
                 Arc::new(journal),
                 EntityId::new("t", "k"),
                 Arc::clone(&pending),
+                Arc::clone(&head),
+                Arc::clone(&ended),
             )
             .facet_roots(Arc::new(move || roots.lock().unwrap().clone()));
             Activation {
                 store,
                 pending,
                 facet_roots,
+                head,
+                ended,
                 blobs,
             }
         }
 
-        fn holds(&self, id: BlobId) -> bool {
-            let shard = crate::shard::ShardId {
+        fn shard() -> crate::shard::ShardId {
+            crate::shard::ShardId {
                 entity_type: "t",
                 index: 0,
-            };
-            self.store.has_blob(shard, self.blobs.entity(), id)
+            }
+        }
+
+        fn holds(&self, id: BlobId) -> bool {
+            self.store.has_blob(Self::shard(), self.blobs.entity(), id)
+        }
+
+        /// A collection and a destroy, each of which would drop every blob.
+        fn drop_everything(&self) {
+            self.pending.start_turn();
+            futures::executor::block_on(self.blobs.collect(&BTreeSet::new()));
+            futures::executor::block_on(self.blobs.destroy());
         }
     }
 
@@ -286,6 +338,43 @@ mod tests {
         assert!(
             !act.holds(orphan),
             "an orphan of an earlier turn is reclaimed"
+        );
+    }
+
+    /// entity-storage §9: only the running activation, at the head the journal
+    /// confirms, says what to keep. One behind the head has not folded the
+    /// records that name the newer blobs, and one that ended cannot see what
+    /// its successor put.
+    #[test]
+    fn a_handle_behind_the_head_or_past_its_activation_drops_nothing() {
+        let act = Activation::over(Arc::new(InlineIo));
+        let blob = futures::executor::block_on(act.blobs.put(b"blob".to_vec())).unwrap();
+
+        // Another activation appended: this one's head is behind the journal's.
+        let _ = act.store.append_records(
+            Activation::shard(),
+            act.blobs.entity(),
+            Seq::ZERO,
+            Term::ZERO,
+            vec![b"e1".to_vec()],
+            crate::store::WriteKind::Append,
+        );
+        act.drop_everything();
+        assert!(
+            act.holds(blob),
+            "an activation behind the head dropped a blob"
+        );
+
+        act.head.store(1, Ordering::Release);
+        act.ended.store(true, Ordering::Release);
+        act.drop_everything();
+        assert!(act.holds(blob), "an ended activation dropped a blob");
+
+        act.ended.store(false, Ordering::Release);
+        act.drop_everything();
+        assert!(
+            !act.holds(blob),
+            "the running activation at the head collects"
         );
     }
 

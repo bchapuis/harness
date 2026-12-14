@@ -6,6 +6,9 @@
 //! Clients reach it through `agent-gateway`, a cluster client the node admits
 //! with `--client` (agent-gateway §4). `docs/standalone-deployment.md` is the
 //! walkthrough.
+//!
+//! `audit` reads a stopped node's `--data` and prints what it holds and what
+//! in it nothing points to. It deletes nothing.
 
 mod http;
 
@@ -50,6 +53,9 @@ const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const USAGE: &str = "\
 usage:
   agent-node node --id <n> [options]   run one cluster node
+  agent-node audit [--data <dir>]      list what a stopped node's data
+                                       directory holds, and what in it nothing
+                                       points to; deletes nothing
 
 node options (defaults in parentheses; every node must agree on all of them):
   --id <n>             this node's id, 1..=--nodes        (required)
@@ -85,6 +91,7 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("node") => node(&args[1..]).await,
+        Some("audit") => audit(&args[1..]),
         Some("--help") | Some("-h") | None => {
             println!("{USAGE}");
             return;
@@ -95,6 +102,48 @@ async fn main() {
         eprintln!("error: {message}\n\n{USAGE}");
         std::process::exit(1);
     }
+}
+
+/// Print what the data directory holds (entity-storage §5.1). The stores are
+/// opened as a node opens them, so a running node's directory is refused by
+/// its lock.
+fn audit(args: &[String]) -> Result<(), String> {
+    let data = match args {
+        [] => PathBuf::from("./agent-data"),
+        [flag, dir] if flag == "--data" => PathBuf::from(dir),
+        _ => return Err("audit takes only --data <dir>".to_string()),
+    };
+    // The node's codec, which the stores are stamped with.
+    let found = entity::store::audit_data(&data, Codec::Json)
+        .map_err(|err| format!("cannot audit {}: {err}", data.display()))?;
+    for (dir, store) in &found.stores {
+        println!("{}", dir.display());
+        println!(
+            "  {} entities in {} bytes of segments, {} blobs in {} bytes",
+            store.entities, store.segment_bytes, store.blobs, store.blob_bytes
+        );
+        println!(
+            "  {} ids of removed entities, {} bytes of manifest, fences, and seals",
+            store.retired, store.overhead_bytes
+        );
+    }
+    println!(
+        "{}: {} files in {} bytes, caches a start rebuilds",
+        data.join("facets").display(),
+        found.cache_files,
+        found.cache_bytes
+    );
+    let orphans: Vec<_> = found.orphans().collect();
+    println!("{} orphans", orphans.len());
+    for orphan in orphans {
+        println!(
+            "  {:?} {} ({} bytes)",
+            orphan.kind,
+            orphan.path.display(),
+            orphan.bytes
+        );
+    }
+    Ok(())
 }
 
 /// Run one node until SIGTERM or SIGINT, then stop gracefully.

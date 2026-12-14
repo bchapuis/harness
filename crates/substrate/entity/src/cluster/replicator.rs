@@ -597,13 +597,21 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         }
     }
 
-    async fn collect_on_peers(&self, entity: &EntityId, retain: Option<Vec<BlobId>>) {
+    /// Whether this node's own store still follows `term`, asked as each
+    /// replica is (entity-storage §9): by a fenced read whose reply goes unread.
+    async fn follows(&self, entity: &EntityId, term: Term) -> bool {
+        let fenced = self.local.prepare(self.shard, entity, term).await;
+        matches!(fenced, ReadOutcome::Prepared(_))
+    }
+
+    async fn collect_on_peers(&self, entity: &EntityId, term: Term, retain: Option<Vec<BlobId>>) {
         let collections = self.peers_of(&self.sets()).into_iter().map(|node| {
             self.transport.collect_blobs(
                 node,
                 CollectBlobs {
                     shard: self.shard,
                     entity: entity.clone(),
+                    term,
                     retain: retain.clone(),
                 },
                 self.timeouts.quorum_timeout,
@@ -1249,16 +1257,30 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
         Ok(false)
     }
 
-    async fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) {
+    /// A recovery a quorum confirmed, so an activation rebuilt from an
+    /// unconfirmed view (entity-storage §5.2) learns it is behind.
+    async fn confirm_head(&self, entity: &EntityId) -> Option<(Seq, Term)> {
+        let term = self.leadership_term()?;
+        let head = self.recover(entity, true).await.ok()?;
+        (self.leadership_term() == Some(term)).then_some((head, term))
+    }
+
+    async fn retain_blobs(&self, entity: &EntityId, term: Term, retain: Vec<BlobId>) {
+        if !self.follows(entity, term).await {
+            return;
+        }
         self.local
             .retain_blobs(self.shard, entity, retain.iter().copied().collect())
             .await;
-        self.collect_on_peers(entity, Some(retain)).await;
+        self.collect_on_peers(entity, term, Some(retain)).await;
     }
 
-    async fn delete_blobs(&self, entity: &EntityId) {
+    async fn delete_blobs(&self, entity: &EntityId, term: Term) {
+        if !self.follows(entity, term).await {
+            return;
+        }
         self.local.delete_blobs(self.shard, entity).await;
-        self.collect_on_peers(entity, None).await;
+        self.collect_on_peers(entity, term, None).await;
     }
 }
 

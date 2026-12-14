@@ -23,6 +23,9 @@ spec.workspace = true
 agent = { path = ".", features = ["testing"] }
 actor-simulation.workspace = true
 actor-cluster.workspace = true
+# The per-node stores a cluster sweep reads back.
+entity = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 
 [features]
 # The stream checkers of `agent::testing`: test support.

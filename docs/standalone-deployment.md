@@ -118,6 +118,16 @@ Each answers `204`. A delete cannot be undone, and `demo` then answers every pro
 
 A node that is not dead (a partition, a pause) cannot fork the transcript: its next append loses the fence.
 
+## What a node keeps on disk
+
+Everything a node holds is under its `--data` directory: the agents' journals and blobs under `entities/`, the workspaces of the agents it is running under `facets/`, and the cluster's election logs under `raft/`. To see what a stopped node's directory holds, without changing it:
+
+```sh
+agent-node audit --data ./agent-data/node1
+```
+
+It prints, for each store, how many agents it holds and in how many bytes, then every **orphan**: a file nothing in the store points to, such as the scratch file of a write a crash cut short. A healthy directory has none. The command opens the stores as a node does, so it refuses the directory of a running node.
+
 ## Sizing the host
 
 The tree's defaults target the machine in [hardware-envelope](hardware-envelope.md): a dedicated server with local NVMe, tens of cores, 128–256 GB, and a **1 Gbps uplink**, shared by replication and public serving, that is the binding constraint.

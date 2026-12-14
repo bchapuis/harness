@@ -35,8 +35,11 @@ use agent::ToolError;
 use agent::TurnId;
 use entity::EntityExt;
 use entity::cluster::ShardId;
+use entity::store::DataAudit;
 use entity::store::EntityStore;
+use entity::store::FileEntityStore;
 use entity::store::MemoryEntityStore;
+use entity::store::audit_data;
 use serde_json::Value;
 use serde_json::json;
 
@@ -103,11 +106,9 @@ fn a_deleted_agent_refuses_every_turn_and_gives_back_its_storage() {
     let (system, recorder) = node(&sim);
     let store = Arc::new(MemoryEntityStore::new());
     let shared = Arc::clone(&store);
-    let entity_node = system
-        .entity_node()
-        .store(Arc::new(move |_, _| {
-            Arc::clone(&shared) as Arc<dyn EntityStore>
-        }));
+    let entity_node = system.entity_node().store(Arc::new(move |_, _| {
+        Arc::clone(&shared) as Arc<dyn EntityStore>
+    }));
     // One shard, so the store's shard is known; a snapshot every two
     // records, so the workspace's file is in the blob area before the delete.
     let entity = EntityConfig {
@@ -157,10 +158,78 @@ fn a_deleted_agent_refuses_every_turn_and_gives_back_its_storage() {
     assert!(store.blob_ids(shard, &id).is_empty(), "no blob is kept");
 
     let dir = writer.dir.lock().unwrap().clone().expect("opened");
-    let left: Vec<_> = std::fs::read_dir(&dir).expect("the directory stays").collect();
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .expect("the directory stays")
+        .collect();
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(*writer.released.lock().unwrap(), 1);
     check(recorder.events());
+}
+
+/// What a node leaves under its data directory once it has run a turn on
+/// `kept` and on `gone`, deleted `gone` if `delete`, and let both hibernate.
+fn left_on_disk(data: &Path, delete: bool) -> DataAudit {
+    let sim = Simulation::new(109);
+    let (system, recorder) = node(&sim);
+    let codec = system.codec();
+    let entity_node = system
+        .entity_node()
+        .store(FileEntityStore::factory(data.join("entities"), codec))
+        .facets_dir(data.join("facets"));
+    // A snapshot every two records, so each workspace's file is a blob.
+    let entity = EntityConfig {
+        shards: 1,
+        snapshot_every: 2,
+        ..idle(BRISK)
+    };
+    let agent_system = AgentSystem::builder(system.clone(), &solo(worker().entity(entity)))
+        .entity_node(entity_node)
+        .host_all(Arc::new(one_call_per_turn()), Arc::new(Writer::default()))
+        .build();
+    let clock = sim.clock();
+    sim.block_on(async move {
+        let agent = |id| agent_system.agent(KindId::new("worker"), AgentId::new(id));
+        let (kept, gone) = (agent("kept").unwrap(), agent("gone").unwrap());
+        kept.prompt(turn("t-1", "one")).await.unwrap().unwrap();
+        if delete {
+            gone.prompt(turn("t-1", "one")).await.unwrap().unwrap();
+            gone.delete().await.unwrap();
+        }
+        clock.sleep(secs(30)).await;
+    });
+    check(recorder.events());
+    // The audit opens the store as a node does, so the node lets go first.
+    drop((system, sim));
+    audit_data(data, codec).unwrap()
+}
+
+/// §4.5 on a node's own disk: a deleted agent leaves its tombstone and
+/// nothing else. The audit sorts every file under the data directory, so one
+/// the deletion forgot, in the store or beside it, is named here.
+#[test]
+fn a_deleted_agent_leaves_one_small_segment_on_disk_and_no_orphan() {
+    let (with, without) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let audit = left_on_disk(with.path(), true);
+    let baseline = left_on_disk(without.path(), false);
+
+    let orphans: Vec<_> = audit.orphans().collect();
+    assert!(orphans.is_empty(), "{orphans:?}");
+    assert_eq!(
+        audit.cache_files, 0,
+        "a hibernated agent keeps no directory"
+    );
+    let ([(_, store)], [(_, alone)]) = (audit.stores.as_slice(), baseline.stores.as_slice()) else {
+        panic!("one store each: {:?}, {:?}", audit.stores, baseline.stores);
+    };
+    // The deleted agent costs one segment, and its file's blob is gone.
+    assert_eq!((store.entities, alone.entities), (2, 1));
+    assert_eq!(
+        (store.blobs, store.blob_bytes),
+        (alone.blobs, alone.blob_bytes)
+    );
+    assert_eq!(alone.blobs, 1, "the kept agent's file");
+    let tombstone = store.segment_bytes - alone.segment_bytes;
+    assert!(tombstone < 1024, "{tombstone} bytes of deleted agent");
 }
 
 /// §4.5, on a timeline of 10 s model calls. t=0: turn A starts. t=1: B is

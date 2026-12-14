@@ -156,17 +156,37 @@ impl Message for HasBlob {
 
 /// [`EntityStore::retain_blobs`](crate::store::EntityStore::retain_blobs) on a
 /// replica, or [`delete_blobs`](crate::store::EntityStore::delete_blobs) when
-/// `retain` is `None`.
+/// `retain` is `None`. A replica fenced above `term` drops nothing: the sender
+/// was deposed, and the blobs may be a later leader's (entity-storage §9).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CollectBlobs {
     pub shard: u32,
     pub entity: EntityId,
+    pub term: Term,
     pub retain: Option<Vec<BlobId>>,
 }
 
 impl Message for CollectBlobs {
     type Reply = ();
     const MANIFEST: Manifest = Manifest::new("entity.CollectBlobs");
+}
+
+impl CollectBlobs {
+    async fn apply(self, store: &NodeStore) {
+        // The fenced read is the store's one test of a term, and its reply is
+        // not needed: only whether this replica still follows the sender.
+        let fenced = store.prepare(self.shard, &self.entity, self.term).await;
+        if !matches!(fenced, ReadOutcome::Prepared(_)) {
+            return;
+        }
+        match self.retain {
+            None => store.delete_blobs(self.shard, &self.entity).await,
+            Some(ids) => {
+                let retain = ids.into_iter().collect();
+                store.retain_blobs(self.shard, &self.entity, retain).await
+            }
+        }
+    }
 }
 
 /// [`EntityStore::entities`](crate::store::EntityStore::entities) on a replica.
@@ -316,14 +336,7 @@ impl<S: ActorSystem> Handler<HasBlob> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<CollectBlobs> for ReplicaStore<S> {
     async fn handle(&mut self, msg: CollectBlobs, _ctx: &Ctx<ReplicaStore<S>>) {
-        match msg.retain {
-            None => self.store.delete_blobs(msg.shard, &msg.entity).await,
-            Some(ids) => {
-                self.store
-                    .retain_blobs(msg.shard, &msg.entity, ids.into_iter().collect())
-                    .await
-            }
-        }
+        msg.apply(&self.store).await
     }
 }
 
@@ -574,6 +587,45 @@ mod tests {
         term: Term,
         records: Vec<ByteBuf>,
         kind: WriteKind,
+    }
+
+    /// entity-storage §9: a deposed leader's collection reaches a replica that
+    /// already follows its successor, whose blobs it must not drop.
+    #[test]
+    fn a_replica_fenced_above_a_collection_drops_nothing() {
+        use crate::blob::BlobId;
+        use crate::store::EntityStore;
+        use crate::store::MemoryEntityStore;
+        use crate::store::blocking::InlineIo;
+        use futures::executor::block_on;
+        use std::sync::Arc;
+
+        let memory = Arc::new(MemoryEntityStore::new());
+        let store = NodeStore::new("t", memory.clone(), Arc::new(InlineIo));
+        let shard = crate::shard::ShardId {
+            entity_type: "t",
+            index: 0,
+        };
+        let entity = EntityId::new("t", "k");
+        let (kept, dropped) = (BlobId::of(b"kept"), BlobId::of(b"dropped"));
+        let _ = memory.put_blob(shard, &entity, kept, b"kept".to_vec());
+        let _ = memory.put_blob(shard, &entity, dropped, b"dropped".to_vec());
+        let _ = memory.prepare(shard, &entity, Term::new(5));
+        let collect = |term, retain| CollectBlobs {
+            shard: 0,
+            entity: entity.clone(),
+            term: Term::new(term),
+            retain,
+        };
+
+        block_on(collect(4, Some(vec![kept])).apply(&store));
+        block_on(collect(4, None).apply(&store));
+        assert_eq!(memory.blob_ids(shard, &entity).len(), 2);
+
+        block_on(collect(5, Some(vec![kept])).apply(&store));
+        assert_eq!(memory.blob_ids(shard, &entity), [kept]);
+        block_on(collect(6, None).apply(&store));
+        assert!(memory.blob_ids(shard, &entity).is_empty());
     }
 
     #[test]

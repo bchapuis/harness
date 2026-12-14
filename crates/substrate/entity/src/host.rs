@@ -132,6 +132,12 @@ pub(crate) struct Activation<G: Entity> {
     /// The compactions a decision requested (entity-storage §8), each answered
     /// after it: dropping one answers that nothing was compacted.
     pub(crate) compactions: std::sync::Mutex<Vec<futures::channel::oneshot::Sender<bool>>>,
+    /// The committed head, which the host publishes: what a blob collection
+    /// reads the activation's roots at (entity-storage §9).
+    pub(crate) committed: CommittedCell,
+    /// Set when the activation ends, after which a blob handle it gave out
+    /// drops nothing: its roots are no longer the entity's.
+    pub(crate) ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// An entity's live activation (entity §8): state folded from the journal and
@@ -143,6 +149,9 @@ pub struct Host<G: Entity> {
     head: Seq,
     committed: CommittedCell,
     last_snapshot: Seq,
+    /// The term the shard was led under when this activation rebuilt its state.
+    /// Under any other, or under none, another leader may have appended (§8).
+    term: Option<crate::journal::Term>,
     activation: Arc<Activation<G>>,
     /// The shard the activator resolved at activation; it keys the alarm index.
     shard: u32,
@@ -177,6 +186,7 @@ impl<G: Entity> Host<G> {
             head: Seq::ZERO,
             committed,
             last_snapshot: Seq::ZERO,
+            term: None,
             activation,
             shard,
             metrics: Arc::clone(capabilities.metrics()),
@@ -212,6 +222,8 @@ impl<G: Entity> Host<G> {
                 Arc::clone(&self.activation.journal),
                 self.activation.id.clone(),
                 Arc::clone(self.activation.facets.pending_roots()),
+                Arc::clone(&self.committed),
+                Arc::clone(&self.activation.ended),
             ),
             self.facets_dir.join(ctx.system().node().to_string()),
         )
@@ -221,6 +233,9 @@ impl<G: Entity> Host<G> {
     async fn rehydrate(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), BoxError> {
         let rehydrate_started = ctx.system().now();
         let codec = ctx.system().codec();
+        // Read before the head: a term that changes during the recovery then
+        // shows as a deposition, not as the term this state was built under.
+        self.term = self.activation.journal.term();
         // The barrier: on the quorum level this recovers the head from a quorum, so
         // a new leader never rebuilds from a stale one (entity-storage §5, **E14**).
         let head = self.activation.journal.head(&self.activation.id).await?;
@@ -355,7 +370,10 @@ impl<G: Entity> Host<G> {
             std::mem::take(&mut *self.activation.compactions.lock().expect("compaction lock"));
         self.commit(events, ctx).await?;
         if !compactions.is_empty() {
-            let compacted = self.snapshot(ctx).await;
+            // Saved even when a snapshot at the head exists: a replica out of
+            // reach for that one still holds the records it subsumed, and
+            // this is how it receives it (entity-storage §8).
+            let compacted = self.snapshot(ctx, true).await;
             for waiter in compactions {
                 let _ = waiter.send(compacted);
             }
@@ -477,6 +495,9 @@ impl<G: Entity> Host<G> {
 
     /// The one deactivation path: every `Activated` gets its `Deactivated` (entity §8).
     fn step_down(&self, ctx: &Ctx<Host<G>>) {
+        self.activation
+            .ended
+            .store(true, std::sync::atomic::Ordering::Release);
         self.metrics
             .activation_delta(self.activation.entity_type, -1);
         ctx.system().emit_entity_event(EntityEvent::Deactivated {
@@ -504,16 +525,18 @@ impl<G: Entity> Host<G> {
         {
             return;
         }
-        self.snapshot(ctx).await;
+        self.snapshot(ctx, false).await;
     }
 
     /// Save a snapshot at the head, and say whether one at the head is durable
     /// now: storage then holds no record of the entity (entity-storage §8).
+    /// With one there already, only `again` saves it once more, for the
+    /// replicas the first save did not reach.
     ///
     /// Facet 0's chunks are rooted before the snapshot naming them is written, so
     /// no order leaves a live manifest over bytes a collection may take (**F3**).
-    async fn snapshot(&mut self, ctx: &Ctx<Host<G>>) -> bool {
-        if self.last_snapshot == self.head {
+    async fn snapshot(&mut self, ctx: &Ctx<Host<G>>, again: bool) -> bool {
+        if self.last_snapshot == self.head && !again {
             return true;
         }
         let codec = ctx.system().codec();
@@ -563,6 +586,11 @@ impl<G: Entity> Host<G> {
         let ectx = self.entity_ctx(ctx);
         self.entity.on_deactivate(&ectx).await;
         self.maybe_snapshot(ctx).await;
+        // After the snapshot, which reads them. A physical facet's form is a
+        // cache the next activation rebuilds without trusting what it finds,
+        // and that activation may be another node's: left here, the form
+        // would outlive the entity's own deletion of what it holds.
+        self.activation.facets.discard();
         self.step_down(ctx);
     }
 
@@ -735,6 +763,15 @@ impl<G: Entity> Handler<Terminated> for Host<G> {
 
 impl<G: Entity> Handler<CheckIdle> for Host<G> {
     async fn handle(&mut self, _msg: CheckIdle, ctx: &Ctx<Host<G>>) {
+        // A deposed activation (§8) ends here whatever the veto says. No
+        // message reaches it again, its own included, since the activator
+        // routes by leadership: an effect it waits on would hold it, and what
+        // its entity holds outside the journal, for as long as the node lives.
+        let leading = self.activation.journal.term();
+        if leading.is_none() || leading != self.term {
+            self.forced_step_down(ctx).await;
+            return;
+        }
         let now = ctx.system().now();
         // A pending alarm keeps the entity resident, where its timer fires,
         // until the index has acked the current deadline (entity-facets §5.4).

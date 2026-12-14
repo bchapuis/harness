@@ -5,6 +5,7 @@
 //! segment behind its own lock; the per-shard fence and append bound are leaf locks
 //! taken inside it, so an entity's write and its recovery `prepare` serialize.
 
+pub(crate) mod audit;
 pub(crate) mod blocking;
 pub(crate) mod file;
 pub(crate) mod node;
@@ -14,6 +15,11 @@ pub use crate::journal::Term;
 pub use crate::metrics::AtomicEntityMetrics;
 pub use crate::metrics::CommitOutcome;
 pub use crate::metrics::EntityMetrics;
+pub use audit::DataAudit;
+pub use audit::Orphan;
+pub use audit::OrphanKind;
+pub use audit::StoreAudit;
+pub use audit::audit_data;
 pub use blocking::BlockingIo;
 pub use file::FileEntityStore;
 

@@ -240,6 +240,8 @@ impl<G: Entity> Activator<G> {
                 facets: Arc::new(FacetCell::new()),
                 watches: std::sync::Mutex::new(Vec::new()),
                 compactions: std::sync::Mutex::new(Vec::new()),
+                committed: Arc::clone(&cell),
+                ended: Arc::default(),
             });
             Host::new(
                 (factory)(),

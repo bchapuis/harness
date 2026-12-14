@@ -339,7 +339,11 @@ pub mod tests {
         assert!(app.status.starts_with("delete demo for good?"));
         app.key(KeyCode::Char('n'));
         assert_eq!(
-            (app.confirming_delete, app.status.as_str(), app.input.as_str()),
+            (
+                app.confirming_delete,
+                app.status.as_str(),
+                app.input.as_str()
+            ),
             (false, "kept demo", "")
         );
 

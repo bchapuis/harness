@@ -830,7 +830,10 @@ mod tests {
         apply(&mut state, RecordBody::AgentDeleted);
         assert!(state.deleted && state.created.is_none());
         assert!(state.transcript.is_empty() && state.turns.is_empty());
-        assert_eq!(state.children[&AgentId::new("s/t1/a")], KindId::new("child"));
+        assert_eq!(
+            state.children[&AgentId::new("s/t1/a")],
+            KindId::new("child")
+        );
         for turn in [T1, "t2"] {
             let read = state.outcome(&TurnId::new(turn));
             assert_eq!(read, Some(Err(RunError::Deleted)));

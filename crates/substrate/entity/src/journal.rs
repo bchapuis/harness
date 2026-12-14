@@ -162,15 +162,24 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
         id: BlobId,
     ) -> impl Future<Output = Result<bool, EntityJournalError>> + Send;
 
-    /// Keep only `retain` of the entity's blobs. Best-effort.
+    /// The entity's head as a quorum confirms it, and the term it was
+    /// confirmed under; `None` short of one. What an activation checks itself
+    /// against before it drops a blob (entity-storage §9).
+    fn confirm_head(&self, entity: &EntityId) -> impl Future<Output = Option<(Seq, Term)>> + Send;
+
+    /// Keep only `retain` of the entity's blobs, under a term
+    /// [`confirm_head`](EntityJournal::confirm_head) gave. Best-effort, and a
+    /// replica that has left `term` drops nothing.
     fn retain_blobs(
         &self,
         entity: &EntityId,
+        term: Term,
         retain: Vec<BlobId>,
     ) -> impl Future<Output = ()> + Send;
 
-    /// Drop all of the entity's blobs. Best-effort.
-    fn delete_blobs(&self, entity: &EntityId) -> impl Future<Output = ()> + Send;
+    /// Drop all of the entity's blobs, as
+    /// [`retain_blobs`](EntityJournal::retain_blobs) drops some.
+    fn delete_blobs(&self, entity: &EntityId, term: Term) -> impl Future<Output = ()> + Send;
 }
 
 pub type LoadSnapshotFuture =
@@ -226,9 +235,16 @@ pub trait DynEntityJournal: Send + Sync + 'static {
         id: BlobId,
     ) -> BoxFuture<'static, Result<bool, EntityJournalError>>;
 
-    fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) -> BoxFuture<'static, ()>;
+    fn confirm_head(&self, entity: &EntityId) -> BoxFuture<'static, Option<(Seq, Term)>>;
 
-    fn delete_blobs(&self, entity: &EntityId) -> BoxFuture<'static, ()>;
+    fn retain_blobs(
+        &self,
+        entity: &EntityId,
+        term: Term,
+        retain: Vec<BlobId>,
+    ) -> BoxFuture<'static, ()>;
+
+    fn delete_blobs(&self, entity: &EntityId, term: Term) -> BoxFuture<'static, ()>;
 }
 
 impl<J: EntityJournal> DynEntityJournal for J {
@@ -304,13 +320,23 @@ impl<J: EntityJournal> DynEntityJournal for J {
         Box::pin(async move { journal.has_blob(&entity, id).await })
     }
 
-    fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) -> BoxFuture<'static, ()> {
+    fn confirm_head(&self, entity: &EntityId) -> BoxFuture<'static, Option<(Seq, Term)>> {
         let (journal, entity) = (self.clone(), entity.clone());
-        Box::pin(async move { journal.retain_blobs(&entity, retain).await })
+        Box::pin(async move { journal.confirm_head(&entity).await })
     }
 
-    fn delete_blobs(&self, entity: &EntityId) -> BoxFuture<'static, ()> {
+    fn retain_blobs(
+        &self,
+        entity: &EntityId,
+        term: Term,
+        retain: Vec<BlobId>,
+    ) -> BoxFuture<'static, ()> {
         let (journal, entity) = (self.clone(), entity.clone());
-        Box::pin(async move { journal.delete_blobs(&entity).await })
+        Box::pin(async move { journal.retain_blobs(&entity, term, retain).await })
+    }
+
+    fn delete_blobs(&self, entity: &EntityId, term: Term) -> BoxFuture<'static, ()> {
+        let (journal, entity) = (self.clone(), entity.clone());
+        Box::pin(async move { journal.delete_blobs(&entity, term).await })
     }
 }

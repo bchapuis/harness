@@ -94,6 +94,7 @@ A boundary between a consumer and the host.
 - A logical facet MUST fold a record only after its batch commits (**E1**).
 - A physical facet's form can run ahead of committed state only until the decision's outcome (the workspace's, until the next capture, §5.1).
 - On any outcome but a commit or an empty batch (entity §6), the host MUST discard a physical facet's form before the entity serves again (**E20**).
+- At hibernation the host MUST discard a physical facet's form once the snapshot is taken (entity §8). The form is a cache: the next activation rebuilds it, on whichever node leads then, and a form left behind would outlive what the entity later deletes from it.
 
 ### 4.3 The composite snapshot and capture
 

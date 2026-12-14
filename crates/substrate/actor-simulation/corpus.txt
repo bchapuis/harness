@@ -55,3 +55,10 @@ machine-sweep 6
 machine-sweep 457678000005
 machine-sweep 457678000044
 machine-sweep 457678000068
+
+# An agent closed under the nemesis left something behind, or was lost.
+agent-closing-sweep 15    # a replica out of reach kept the records a deletion compacted
+agent-closing-sweep 29    # a deposed activation kept its sandbox for good
+agent-closing-sweep 525   # a hibernated agent's workspace directory outlived its deletion
+agent-closing-sweep 1637  # a stale activation's collection dropped a live snapshot's blobs
+agent-closing-sweep 8     # an ended activation's collection dropped its successor's blobs

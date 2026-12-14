@@ -109,7 +109,11 @@ impl<S: EntitySystem> Shared<S> {
     /// A delegation's child agent. The build checks that the directory
     /// covers every delegate, so a miss is a defect, reported and not thrown:
     /// this runs in a launched task.
-    pub(crate) fn child(&self, kind: &KindId, agent: &AgentId) -> Result<EntityRef<Agent<S>>, String> {
+    pub(crate) fn child(
+        &self,
+        kind: &KindId,
+        agent: &AgentId,
+    ) -> Result<EntityRef<Agent<S>>, String> {
         self.entity(kind, agent)
             .ok_or_else(|| format!("child kind '{kind}' is not hosted on this node"))
     }

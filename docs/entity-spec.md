@@ -121,7 +121,7 @@ The runtime's side:
 - `on_deactivate`, the deactivation hook, runs once on every deactivation path (§8).
 - `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
 - A hook's `HookCtx` offers the entity id, a self-reference, the system, and the blob area (entity-storage §9).
-- A decision's `EntityCtx` offers those and also death watch (§4), the facet accessors (entity-facets §3.2), and a **compaction request**: the host snapshots at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8), and tells the requester whether a snapshot at the head is durable. A request whose batch fails to commit is answered that none is.
+- A decision's `EntityCtx` offers those and also death watch (§4), the facet accessors (entity-facets §3.2), and a **compaction request**: the host snapshots at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8), and tells the requester whether a snapshot at the head is durable. A request whose batch fails to commit is answered that none is. The host saves that snapshot even when one at the head exists, so a replica that missed the first receives it.
 - Neither context can persist or mutate state.
 
 ### 3.2 References
@@ -269,8 +269,9 @@ A command whose batch is empty is answered from the activation without a leaders
 ## 8. Lifecycle
 
 - **Activation:** the first message reaching the shard leader's activator starts rehydration (entity-storage §8), then the activation hook (**E8**).
-- **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (entity-facets §5.4), the host runs the deactivation hook, snapshots, and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
+- **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (entity-facets §5.4), the host runs the deactivation hook, snapshots, discards its physical facets' local forms (entity-facets §4.2), and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
 - **Forced step-down** (§6): the host discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
+- An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in. At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.
 
 ---

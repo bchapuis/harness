@@ -150,7 +150,7 @@ A boundary between a shard's leader and each replica's store over actor messagin
 | `entity.PutBlob` | `put_blob` | its `BlobAck` |
 | `entity.GetBlob` | `get_blob` | the bytes, or none |
 | `entity.HasBlob` | `has_blob` | presence |
-| `entity.CollectBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given | empty |
+| `entity.CollectBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given, unless the replica is fenced above the message's term (§9) | empty |
 | `entity.ListEntities` | `entities` | the entity ids |
 | `entity.ListBlobs` | `blob_ids` | the blob ids |
 
@@ -247,6 +247,7 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 
 - After a commit the host saves a snapshot at the head when the deployment's snapshot trigger calls for one (entity §8), or when the decision that committed asked for a compaction (entity §3.1).
 - Only the leader saves snapshots, to every replica on the quorum level.
+- A compaction request saves a snapshot at the head even when one exists there: a replica that was out of reach for the first still holds the records it subsumed.
 - **Rehydration** replays the records above the snapshot, up to the recovered head (§5.2), through the entity's and facets' folds (entity §4, entity-facets §4.1).
 - The head comes only from journal and snapshot returns (**E3**). An evicted entity re-activates with identical state (**E12**).
 - A snapshot MUST NOT shorten the effective log (**E4**): the host MUST refuse a snapshot beyond the recovered head and replay from the journal. A replay that would start below the base MUST fail the activation.
@@ -256,7 +257,7 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 
 ## 9. Blobs
 
-Blob operations carry no sequence number or term, and recovery does not repair blobs. A blob is write-once, stored once per entity, and unstamped (compatibility §3.4). An entity's context (entity §3.1) offers six operations:
+A put, a get, and a has carry no sequence number or term, and recovery does not repair blobs. A blob is write-once, stored once per entity, and unstamped (compatibility §3.4). An entity's context (entity §3.1) offers six operations:
 
 - **Put** is acknowledged once a write quorum including the leader's copy has stored the bytes, with no consensus round (**E18**). Short of one it is unavailable, and a retry is idempotent.
 - **Get**, of a whole blob or a byte range, MUST verify the bytes against the blob id and MUST NOT return them on a mismatch. On the quorum level it falls through to the next replica and is unavailable only if none verifies (**E17**). A local miss or corrupt copy is replaced by a verified copy from a peer.
@@ -264,6 +265,12 @@ Blob operations carry no sequence number or term, and recovery does not repair b
 - **Collect** keeps only the given ids and the facets' roots (entity-facets §4.4).
 - **Repair facet roots** puts each facet-root blob again to the current replica set, best-effort.
 - **Destroy** drops the whole area.
+
+A collect and a destroy drop blobs for good, on the word of one activation, and only one activation's roots count:
+
+- The host MUST drop nothing unless the activation that asked is still running and its head is the head a quorum confirms under the leader's term (§5.2). An activation rebuilt from an unconfirmed view is behind the snapshot that holds the blobs, and one that ended cannot see what its successor has put.
+- The drop carries that term, and a replica fenced above it (§5) MUST drop nothing.
+- Otherwise a drop is best-effort: a replica out of reach keeps its copy until the next one.
 
 Before a migration's flip (§6) the leader MUST copy each entity's blob area, verified (**E17**), to every target replica lacking any of it. An unreachable target fails the pass.
 

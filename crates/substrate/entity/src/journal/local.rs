@@ -127,13 +127,19 @@ impl EntityJournal for LocalEntityJournal {
         Ok(self.store.has_blob(self.shard, entity, id))
     }
 
-    async fn retain_blobs(&self, entity: &EntityId, retain: Vec<BlobId>) {
+    /// One store is its own quorum.
+    async fn confirm_head(&self, entity: &EntityId) -> Option<(Seq, Term)> {
+        let head = self.store.head(self.shard, entity).ok()?;
+        Some((head, Term::ZERO))
+    }
+
+    async fn retain_blobs(&self, entity: &EntityId, _term: Term, retain: Vec<BlobId>) {
         self.store
             .retain_blobs(self.shard, entity, retain.into_iter().collect())
             .await;
     }
 
-    async fn delete_blobs(&self, entity: &EntityId) {
+    async fn delete_blobs(&self, entity: &EntityId, _term: Term) {
         self.store.delete_blobs(self.shard, entity).await;
     }
 }

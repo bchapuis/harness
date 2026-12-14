@@ -53,6 +53,9 @@ use crate::store::StoreAck;
 use crate::store::StoreError;
 use crate::store::WriteGuard;
 use crate::store::WriteKind;
+use crate::store::audit;
+use crate::store::audit::OrphanKind;
+use crate::store::audit::StoreAudit;
 
 /// A frame length above this is corruption, not an allocation.
 const MAX_RECORD_BYTES: u32 = 1 << 30;
@@ -130,6 +133,9 @@ pub struct FileEntityStore {
 }
 
 impl FileEntityStore {
+    /// The file that marks a directory as a store, and names its codec.
+    pub(crate) const STAMP_FILE: &'static str = "store";
+
     /// Open (creating if needed) a node's store directory, refusing with
     /// [`io::ErrorKind::InvalidData`] one written by another codec or revision.
     pub fn open(dir: impl Into<PathBuf>, codec: Codec) -> io::Result<FileEntityStore> {
@@ -341,6 +347,71 @@ impl FileEntityStore {
         self.blob_dir(seg_id).join(id.to_string())
     }
 
+    /// The directory sorted into what the manifest accounts for and what
+    /// nothing points to. It reads names and sizes, never a record, and writes
+    /// nothing. Exact only at rest: a write in flight has a scratch file, which
+    /// reads as an orphan until its rename.
+    pub fn audit(&self) -> io::Result<StoreAudit> {
+        let listed: BTreeSet<u64> = {
+            let manifest = self
+                .manifest
+                .lock()
+                .expect("entity store manifest poisoned");
+            manifest.ids.values().copied().collect()
+        };
+        let listed_id = |path: &Path| name(path).parse().ok().filter(|id| listed.contains(id));
+        let mut found = StoreAudit::default();
+        let mut held = BTreeSet::new();
+        for path in audit::entries(&self.dir)? {
+            match name(&path) {
+                "LOCK" | Self::STAMP_FILE | "manifest" => found.overhead_bytes += len(&path),
+                "segments" => {
+                    for segment in audit::entries(&path)? {
+                        match listed_id(&segment) {
+                            Some(id) => {
+                                held.insert(id);
+                                found.entities += 1;
+                                found.segment_bytes += len(&segment);
+                            }
+                            None => found.orphans.push(stray(segment)),
+                        }
+                    }
+                }
+                "blobs" => {
+                    for area in audit::entries(&path)? {
+                        let Some(id) = listed_id(&area) else {
+                            found.orphans.push(stray(area));
+                            continue;
+                        };
+                        held.insert(id);
+                        for blob in audit::entries(&area)? {
+                            // As a collection reads the area: a name that is
+                            // no blob id is a put's scratch file.
+                            if BlobId::from_hex(name(&blob)).is_some() {
+                                found.blobs += 1;
+                                found.blob_bytes += len(&blob);
+                            } else {
+                                found.orphans.push(audit::orphan(blob, OrphanKind::Scratch));
+                            }
+                        }
+                    }
+                }
+                "fences" | "seals" => {
+                    for sidecar in audit::entries(&path)? {
+                        if name(&sidecar).parse::<u32>().is_ok() {
+                            found.overhead_bytes += len(&sidecar);
+                        } else {
+                            found.orphans.push(stray(sidecar));
+                        }
+                    }
+                }
+                _ => found.orphans.push(stray(path)),
+            }
+        }
+        found.retired = listed.difference(&held).count() as u64;
+        Ok(found)
+    }
+
     /// Drop an entity's segment and blobs. The manifest keeps its id.
     fn remove_entity(&self, shard: u32, entity: &EntityId) {
         let Some(seg_id) = self.segment_id(shard, entity, false) else {
@@ -354,6 +425,31 @@ impl FileEntityStore {
         let _ = fs::remove_file(self.segment_path(seg_id));
         let _ = fs::remove_dir_all(self.blob_dir(seg_id));
     }
+}
+
+/// A path's last component; empty when it is not UTF-8, which no name of the
+/// store's is.
+fn name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+}
+
+fn len(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+/// An orphan among the store's own names: an id nothing was assigned, an
+/// atomic replace's scratch file (`wal::atomic_replace`), or neither.
+fn stray(path: PathBuf) -> audit::Orphan {
+    let kind = if name(&path).ends_with(".tmp") {
+        OrphanKind::Scratch
+    } else if name(&path).parse::<u64>().is_ok() {
+        OrphanKind::Unlisted
+    } else {
+        OrphanKind::Unknown
+    };
+    audit::orphan(path, kind)
 }
 
 /// A `flock` rather than a PID file: the kernel drops it when its holder dies, so a
@@ -391,7 +487,7 @@ fn acquire_lock(_dir: &Path) -> io::Result<Option<fs::File>> {
 const STORE: compatibility::Stamp =
     compatibility::Stamp::new(b"ENSTOR", compatibility::Format::new("entity.store", 1));
 
-const STORE_FILE: &str = "store";
+const STORE_FILE: &str = FileEntityStore::STAMP_FILE;
 
 #[derive(Serialize, Deserialize)]
 struct StoreBody {
@@ -1422,6 +1518,85 @@ mod tests {
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert!(reopened.read(shard(0), &n).unwrap().slots.is_empty());
         assert!(reopened.blob_ids(shard(0), &n).is_empty());
+    }
+
+    #[test]
+    fn an_audit_accounts_for_every_file_of_a_store_at_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let (kept, moved) = (entity_id("kept"), entity_id("moved"));
+        for entity in [&kept, &moved] {
+            let _ = store.append_records(
+                shard(0),
+                entity,
+                Seq::ZERO,
+                Term::new(1),
+                vec![b"e1".to_vec(), b"e2".to_vec()],
+                WriteKind::Append,
+            );
+            let _ = store.put_blob(shard(0), entity, BlobId::of(b"blob"), b"blob".to_vec());
+        }
+        // Everything a store writes: a fence, a seal, a compacting snapshot,
+        // a collection, and an entity's removal.
+        let _ = store.prepare(shard(0), &kept, Term::new(2));
+        store.seal_range(shard(1), KeyBound::at(7));
+        let _ = store.save_snapshot(
+            shard(0),
+            &kept,
+            Seq::new(2),
+            Term::new(2),
+            b"state".to_vec(),
+            WriteKind::Append,
+        );
+        store.retain_blobs(shard(0), &kept, &BTreeSet::from([BlobId::of(b"blob")]));
+        store.remove_entity(0, &moved);
+
+        let audit = store.audit().unwrap();
+        assert!(audit.orphans.is_empty(), "{:?}", audit.orphans);
+        assert_eq!((audit.entities, audit.retired), (1, 1));
+        assert_eq!((audit.blobs, audit.blob_bytes), (1, 4));
+        assert!(audit.segment_bytes > 0 && audit.overhead_bytes > 0);
+    }
+
+    #[test]
+    fn an_audit_names_what_nothing_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let n = entity_id("a");
+        let _ = store.put_blob(shard(0), &n, BlobId::of(b"blob"), b"blob".to_vec());
+        let seg_id = store.segment_id(0, &n, false).unwrap();
+
+        // A segment and a blob area no entity was given, a put and a sidecar
+        // write that a crash cut short, and a file that is not the store's.
+        let planted = [
+            (&*format!("blobs/{seg_id}/put.scratch"), OrphanKind::Scratch),
+            ("blobs/41", OrphanKind::Unlisted),
+            ("fences/0.812.3.tmp", OrphanKind::Scratch),
+            ("notes.txt", OrphanKind::Unknown),
+            ("segments/41", OrphanKind::Unlisted),
+        ]
+        .map(|(path, kind)| (dir.path().join(path), kind));
+        for (path, _) in &planted {
+            if path.ends_with("blobs/41") {
+                fs::create_dir_all(path).unwrap();
+                fs::write(path.join("leftover"), b"123").unwrap();
+            } else {
+                fs::write(path, b"12345").unwrap();
+            }
+        }
+
+        let audit = store.audit().unwrap();
+        let found: Vec<_> = audit
+            .orphans
+            .iter()
+            .map(|o| (o.path.clone(), o.kind))
+            .collect();
+        assert_eq!(found, planted);
+        assert_eq!(
+            audit.orphans[1].bytes, 3,
+            "a directory counts what it holds"
+        );
+        assert_eq!((audit.blobs, audit.entities), (1, 0));
     }
 
     #[test]
