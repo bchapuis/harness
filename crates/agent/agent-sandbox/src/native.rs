@@ -132,6 +132,15 @@ impl Native {
         }
     }
 
+    /// Run `read`, the runtime's capture, while nothing replaces the
+    /// directory. Only a microVM's pull does.
+    pub(crate) fn capture(&self, read: &mut dyn FnMut()) {
+        match self {
+            Native::MicroVm(tier) => tier.capture(read),
+            Native::Unconfigured(_) | Native::Container(_) => read(),
+        }
+    }
+
     /// Idempotent, and awaited: when it returns the environment is gone.
     pub(crate) async fn release(&self) {
         match self {

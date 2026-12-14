@@ -280,6 +280,79 @@ fn downing_is_a_quorum_committed_entry_and_runs_the_cascade() {
 }
 
 #[test]
+fn a_voter_declared_down_leaves_the_voter_set() {
+    // actor-cluster §5.4.3 item 2: a voter declared down is removed from the voter
+    // set by a committed change, with no operator in the loop. The survivors
+    // agree on the reduced set and keep committing over it.
+    let sim = Simulation::new(7);
+    let net = leader_net(&sim, DowningPolicy::Timeout(Duration::from_millis(400)));
+    let a = net.join(A);
+    let b = net.join(B);
+    let _c = net.join(C);
+    sim.run_for(Duration::from_secs(2));
+    assert_eq!(a.cluster_voters(), vec![A, B, C]);
+
+    net.crash(C);
+    sim.run_for(Duration::from_secs(10)); // unreachable → committed down → removal
+
+    assert!(a.membership().is_down(C), "the policy downed the voter");
+    for node in [&a, &b] {
+        assert_eq!(
+            node.cluster_voters(),
+            vec![A, B],
+            "the down voter left the voter set on {:?}",
+            node.node(),
+        );
+    }
+
+    let _d = net.join(D);
+    sim.run_for(Duration::from_secs(3));
+    assert_eq!(
+        a.membership().status(D),
+        Some(MemberStatus::Up),
+        "an admission commits over the reduced voter set",
+    );
+}
+
+#[test]
+fn a_leader_declared_down_removes_itself_and_another_leads() {
+    // The leader is a voter like any other: downed by an operator, it commits
+    // its own removal (actor-cluster §5.4.3 item 2) and steps down, and the
+    // voters that remain elect one of themselves.
+    let sim = Simulation::new(8);
+    let net = leader_net(&sim, DowningPolicy::Conservative);
+    let a = net.join(A);
+    let b = net.join(B);
+    let c = net.join(C);
+    sim.run_for(Duration::from_secs(2));
+    let nodes = [&a, &b, &c];
+    let old = elected_leader(&nodes).clone();
+
+    let asked = old.clone();
+    let downed = drive(&sim, Duration::from_secs(12), async move {
+        asked.decommission(asked.node()).await
+    });
+    assert_eq!(downed, Ok(()));
+    sim.run_for(Duration::from_secs(5));
+
+    let rest: Vec<&SimNode> = nodes
+        .into_iter()
+        .filter(|n| n.node() != old.node())
+        .collect();
+    let expected: Vec<NodeId> = rest.iter().map(|n| n.node()).collect();
+    for node in &rest {
+        assert_eq!(
+            node.cluster_voters(),
+            expected,
+            "the down leader left the voter set on {:?}",
+            node.node(),
+        );
+    }
+    let leader = elected_leader(&rest).node();
+    assert_ne!(leader, old.node(), "a remaining voter leads");
+}
+
+#[test]
 fn a_minority_partition_can_never_evict_the_majority() {
     // Invariant #22: downing is quorum-gated. Partition the leader away alone:
     // even under an aggressive downing policy it sees the majority unreachable

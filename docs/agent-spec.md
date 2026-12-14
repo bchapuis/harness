@@ -105,6 +105,7 @@ pub trait SandboxProvider: Send + Sync + 'static {
 
 pub trait Sandbox: Send + Sync + 'static {
     async fn call(&self, tier: Tier, name: &str, input: Value) -> Result<Value, ToolError>;
+    fn capture(&self, read: &mut dyn FnMut());
     async fn release(&self);
 }
 ```
@@ -129,6 +130,7 @@ The runtime:
 - MUST pass each call's declared tier, and only declared, cap-checked tiers (§6.1).
 - Can issue a step's calls concurrently on one sandbox (agent-sandbox §3.1).
 - MUST bound each call's outcome by its declared timeout, else by a runtime default (§5.2).
+- MUST read the workspace for a capture (§5.2) inside `capture`, as its `read`, while the activation holds a sandbox: only the provider knows when one of its calls replaces the directory (agent-sandbox §3.1). `capture` is synchronous, as the capture is.
 - MUST, when an open fails, resolve every call needing the sandbox as `ToolError::Sandbox` and retry the open at the next sandboxed call. An open failure MUST NOT fail the run.
 
 ### 3.4 The agent system (`AgentSystem`, `AgentRef`)

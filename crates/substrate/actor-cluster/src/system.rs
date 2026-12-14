@@ -1179,7 +1179,8 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
 
     /// Every heartbeat: tick every group, and on the control group's leader do the
     /// membership duties, each a log entry so each is quorum-gated (invariant #22):
-    /// admit reachable joiners, finalize leaves, and down whom the policy condemns.
+    /// admit reachable joiners, finalize leaves, down whom the policy condemns, and
+    /// remove a down voter from the voter set.
     async fn raft_driver(self, mode: LeaderMode) {
         let raft = Arc::clone(self.inner.raft.as_ref().expect("leader mode has raft"));
         let membership = &self.inner.membership;
@@ -1237,6 +1238,15 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             }
             for node in membership.downing_candidates(mode.downing, now) {
                 propose(MembershipCommand::Down(node));
+            }
+            // A down voter leaves the voter set by a committed change
+            // (actor-cluster §5.4.3 item 2). Read from the applied view, so the
+            // removal follows the down in the log, and re-proposed until it
+            // applies; this leader removes itself the same way and steps down.
+            for node in control.voters() {
+                if self.is_terminal(node) {
+                    control.propose(EntryPayload::RemoveVoter(node));
+                }
             }
         }
     }

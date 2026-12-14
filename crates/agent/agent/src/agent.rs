@@ -849,7 +849,22 @@ impl<S: EntitySystem> Agent<S> {
         };
         let sandboxed = unanswered.name != DELEGATE && self.dispatch(unanswered).is_ok();
         if sandboxed && !lost(&outcome) {
-            outcome = match ctx.workspace().capture() {
+            // Through the sandbox, which keeps a call that replaces the
+            // directory out of the read (§3.3). A call that failed for want
+            // of a sandbox has none to ask, and nothing replacing anything.
+            let sandbox = self.lock().sandbox.get().cloned();
+            let mut captured = None;
+            let mut read = || captured = Some(ctx.workspace().capture());
+            match &sandbox {
+                Some(sandbox) => sandbox.capture(&mut read),
+                None => read(),
+            }
+            let captured = captured.unwrap_or_else(|| {
+                Err(WorkspaceError::Io(
+                    "the sandbox did not run the capture".into(),
+                ))
+            });
+            outcome = match captured {
                 Ok(_) => outcome,
                 Err(WorkspaceError::TooLarge { bytes, cap }) => Err(ToolError::Sandbox(format!(
                     "durable workspace is {bytes} bytes, over the {cap}-byte cap; \

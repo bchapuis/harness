@@ -123,6 +123,15 @@ pub trait Sandbox: Send + Sync + 'static {
         input: Value,
     ) -> BoxFuture<'static, Result<Value, ToolError>>;
 
+    /// Run `read`, the runtime's capture of the workspace (§5.2), once, while
+    /// nothing of this sandbox replaces the directory's contents. Synchronous,
+    /// as the capture is, so an implementation waits out only a replacement
+    /// already under way, never a whole call. The default runs it at once,
+    /// which is right wherever every tier writes the directory in place.
+    fn capture(&self, read: &mut dyn FnMut()) {
+        read()
+    }
+
     /// Tear the environment down. Idempotent.
     fn release(&self) -> BoxFuture<'static, ()>;
 }

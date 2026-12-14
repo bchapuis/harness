@@ -282,6 +282,43 @@ fn a_refused_call_keeps_its_outcome_over_a_workspace_no_capture_can_stage() {
         2,
         "the refused calls never ran"
     );
+    assert_eq!(
+        provider.seen().captures,
+        2,
+        "each call that ran was captured through its sandbox, and no other"
+    );
+}
+
+/// §3.3, §5.2: the runtime reads the workspace through its sandbox, which
+/// alone knows when a call replaces the directory. A call that timed out is
+/// captured that way too, while its effect is still in flight.
+#[test]
+fn every_capture_runs_through_the_sandbox() {
+    let sandboxes = ScriptedSandboxes::echo();
+    let provider = sandboxes.clone();
+    scenario(89, |system| async move {
+        let slow = ToolDecl {
+            name: "slow".to_string(),
+            description: "a slow tool".to_string(),
+            input_schema: object(),
+            tier: Tier::Workspace,
+            on_orphan: OnOrphan::Interrupt,
+            timeout: Some(Duration::from_secs(1)),
+        };
+        let clock = system.clock().clone();
+        let delayed = sandboxes.clone().delay(clock, Duration::from_secs(3));
+        let model = ScriptedModel::steps(vec![
+            tool_calls(&[("c1", "slow", json!({})), ("c2", "shell", json!({}))]),
+            final_message("done"),
+        ]);
+        let agent_system = agent_system(&system, &solo(worker().declare(slow)), model, delayed);
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        assert_eq!(outcome.content(), "done");
+    });
+    assert_eq!(provider.seen().captures, 2, "{:?}", provider.seen());
 }
 
 /// §6.1: a kind declaring a tool whose tier its cap excludes is refused at

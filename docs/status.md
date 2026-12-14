@@ -23,7 +23,6 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 4. Actor cluster
 
-- **Defect:** a voter declared down stays in the control group's voter set until an operator removes it; actor-cluster §5.4.3 item 2 requires its removal.
 - **Certificate-bound node identity:** mutual TLS authenticates the cluster, not the node, so a holder of any certificate the cluster's authority issued can claim any node id the allowlist admits (actor-cluster §10).
 - **Downing default:** the leader-based and gossip-based modes require a deployment to name a downing policy and offer no default (actor-cluster §5.4).
 - **Control-group snapshots:** no build installs a snapshot of the control group; a member that met one on the committed stream would stop applying transitions for good (actor-cluster §5.4.3 item 1).
@@ -109,7 +108,6 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 13. Sandbox
 
 - **File tools behind a command:** on the microVM grade a `Workspace` or `Compute` call waits for a `shell` call in flight, whose end replaces the workspace with the guest's copy (machine-host §3.3, agent-sandbox §5.4), and the runtime's timeout counts the wait. The container grade shares the directory, and its calls overlap.
-- **Defect:** on the microVM grade a capture can read the workspace while a pull replaces it. The agent captures after every call (agent §5.2), outside the provider's ordering, so a capture that lands inside another call's pull stages a partial tree, against machine-host §3.3. The next capture corrects it, and a crash between the two leaves the partial tree durable. No test.
 - **Cold provisioning:** every activation provisions each tier cold on first use, though agent-sandbox §4.2 permits pooling. On the microVM grade that is a copy of the whole machine image and a boot through the image's own init, where the guest it replaced ran its agent as init. Neither boot is measured.
 - **A network dataplane:** no provider offers `Network`, so S3 is unexercised, and the reference provider refuses at open any sandbox config that names egress or whose cap holds `Network` (agent-sandbox §3.1).
 - **Compute timeouts:** a compute guest runs to completion under its CPU bound; interrupting it needs a clock source the actor system owns (actor §10).

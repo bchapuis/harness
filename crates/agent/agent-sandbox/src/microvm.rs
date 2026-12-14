@@ -43,6 +43,15 @@
 //! and a `Workspace` or `Compute` call holds it shared: a file tool waits
 //! behind a running command, and the runtime's timeout counts the wait. A
 //! container shares the directory and takes no lock.
+//!
+//! # A capture waits out a pull
+//!
+//! The runtime captures the directory after every call, and one call's
+//! capture can come due while another's bracket runs. Reading between the
+//! push and the pull is sound; reading while the pull moves the old entries
+//! out and the new ones in is not (machine-host §3.3). So the pull's restore
+//! and the capture ([`Sandbox::capture`](agent::Sandbox::capture)) take one
+//! mutex, both synchronously: a capture waits for one restore at most.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -133,6 +142,8 @@ pub(crate) struct NativeMicroVm {
     /// other tiers' calls (module docs). Taken after `vm`, never before, so
     /// a boot delays no file tool.
     copy: tokio::sync::RwLock<()>,
+    /// Held by a pull's restore and by the runtime's capture (module docs).
+    restoring: std::sync::Mutex<()>,
     /// Set before the first boot. While unset, release touches no `tokio`
     /// runtime.
     attempted: AtomicBool,
@@ -154,6 +165,7 @@ impl NativeMicroVm {
             control_name: format!("{digest:016x}"),
             vm: tokio::sync::Mutex::new(None),
             copy: tokio::sync::RwLock::new(()),
+            restoring: std::sync::Mutex::new(()),
             attempted: AtomicBool::new(false),
         }
     }
@@ -162,6 +174,12 @@ impl NativeMicroVm {
     /// the directory: no pull replaces it meanwhile.
     pub(crate) async fn hold_workspace(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
         self.copy.read().await
+    }
+
+    /// Run `read`, a capture of the directory, while no pull replaces it.
+    pub(crate) fn capture(&self, read: &mut dyn FnMut()) {
+        let _whole = hold(&self.restoring);
+        read()
     }
 
     pub(crate) async fn run(&self, command: &str) -> Result<Value, ToolError> {
@@ -177,7 +195,7 @@ impl NativeMicroVm {
         };
         let outcome = {
             let _copied = self.copy.write().await;
-            bracket(&self.dir, &self.workspace, &vsock, command).await
+            bracket(&self.dir, &self.workspace, &self.restoring, &vsock, command).await
         };
         match outcome {
             Ok(outcome) => Ok(outcome),
@@ -256,6 +274,7 @@ async fn stop(slot: &mut Option<Booted>) {
 async fn bracket(
     dir: &Dir,
     workspace: &Path,
+    restoring: &std::sync::Mutex<()>,
     vsock: &Path,
     command: &str,
 ) -> Result<Value, ExchangeError> {
@@ -269,14 +288,25 @@ async fn bracket(
     let output = aio::exec(channel().await?, argv, KEPT_BYTES).await?;
     let tar = aio::workspace_pull(channel().await?).await?;
     // Staged: the workspace is captured after every call, so a truncated tar
-    // must leave it untouched, never half replaced.
-    mount::restore(workspace, &tar).map_err(|e| transport("unpack", e))?;
+    // must leave it untouched, never half replaced. And no capture reads it
+    // while the staged tree moves in.
+    {
+        let _alone = hold(restoring);
+        mount::restore(workspace, &tar).map_err(|e| transport("unpack", e))?;
+    }
     // A nonzero exit is an outcome for the model, not an error.
     Ok(json!({
         "exit_code": output.status,
         "stdout": capped(&output.stdout),
         "stderr": capped(&output.stderr),
     }))
+}
+
+/// The lock guards no data, so a holder that panicked left nothing broken.
+fn hold(restoring: &std::sync::Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    restoring
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

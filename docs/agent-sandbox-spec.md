@@ -49,6 +49,7 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 | `open` | MUST refuse a non-empty egress allowlist when its native environments have no network path (§4.1). |
 | `call` | MUST execute the call at exactly the tier the runtime passes (S4). |
 | `call` | MUST execute the calls the runtime overlaps on one sandbox (agent §3.3) without one corrupting another. Each capture (agent §5.2) records the workspace as it stands, concurrent writes included. |
+| `capture` | MUST run `read` exactly once before it returns. MUST NOT let a call replace the workspace's contents while `read` runs, nor start `read` while one does (machine-host §3.3). It MUST wait for such a replacement only, never for a whole call. |
 | `call` | MUST resolve the call as `ToolError::EnvironmentLost` when the environment itself is gone (§6), and any other failure as another `ToolError`. |
 | `call` | MUST answer a call naming a tool it does not implement at the call's tier with a `ToolError`, executing nothing. |
 | `release` | MUST tear down every provisioned tier environment. MUST be idempotent (S5). |

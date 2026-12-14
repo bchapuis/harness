@@ -109,7 +109,14 @@ impl Host {
     }
 
     async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, ExchangeError> {
-        bracket(&self.dir, self.root.path(), &guest.sock, command).await
+        bracket(
+            &self.dir,
+            self.root.path(),
+            &std::sync::Mutex::new(()),
+            &guest.sock,
+            command,
+        )
+        .await
     }
 }
 
@@ -225,6 +232,56 @@ async fn a_file_written_during_a_command_survives_its_pull() {
     assert_eq!(seen["stdout"], "kept", "{seen}");
 }
 
+/// The recorded defect of the capture (machine-host §3.3): the runtime
+/// captures after every call, and a capture that came due inside another
+/// call's bracket read the directory while the pull replaced it. A pull now
+/// waits for a capture under way, as a capture waits for a pull.
+#[tokio::test]
+async fn a_pull_waits_for_a_capture_under_way() {
+    let guest = FakeGuest::spawn();
+    let host = Host::new();
+    host.dir.write("old.txt", "old").expect("seed");
+    let sandbox = Arc::new(sandbox(&host, &guest));
+
+    // A capture that has started its read and stays in it until released.
+    let (entered, mut reading) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let capturing = tokio::task::spawn_blocking({
+        let sandbox = Arc::clone(&sandbox);
+        move || {
+            sandbox.capture(&mut || {
+                entered.send(()).expect("the test listens");
+                released.recv().expect("the test releases");
+            })
+        }
+    });
+    reading.recv().await.expect("the capture reads");
+
+    // A whole bracket fits in the wait, but for its pull. On a thread of its
+    // own: the pull blocks its thread on the capture, briefly in production
+    // and here until the test releases it, and this runtime's thread has the
+    // timer to run.
+    let command = json!({ "command": "rm old.txt; echo new > new.txt" });
+    let call = sandbox.call(Tier::Native, "shell", command);
+    let runtime = tokio::runtime::Handle::current();
+    let mut shell = tokio::task::spawn_blocking(move || runtime.block_on(call));
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut shell).await;
+    assert!(
+        early.is_err(),
+        "a pull replaced the workspace under a capture"
+    );
+    let read = |name: &str| host.dir.read_to_string(name);
+    assert_eq!(read("old.txt").expect("as the capture found it"), "old");
+    assert!(read("new.txt").is_err(), "nothing of the pull has moved in");
+
+    release.send(()).expect("release the capture");
+    capturing.await.expect("capture");
+    let outcome = shell.await.expect("join").expect("shell");
+    assert_eq!(outcome["exit_code"], 0, "{outcome}");
+    assert_eq!(read("new.txt").expect("pulled"), "new\n");
+    assert!(read("old.txt").is_err(), "the pull replaced the workspace");
+}
+
 #[tokio::test]
 async fn suid_bits_do_not_survive_the_pull() {
     let guest = FakeGuest::spawn();
@@ -259,7 +316,8 @@ async fn only_a_transport_failure_is_loss() {
         "{huge:?}"
     );
     let no_socket = host.root.path().join("no-such.sock");
-    let dead = bracket(&host.dir, host.root.path(), &no_socket, "true").await;
+    let alone = std::sync::Mutex::new(());
+    let dead = bracket(&host.dir, host.root.path(), &alone, &no_socket, "true").await;
     assert!(matches!(dead, Err(ExchangeError::Transport(_))), "{dead:?}");
 }
 

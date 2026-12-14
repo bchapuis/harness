@@ -385,6 +385,8 @@ pub struct Seen {
     pub opened: usize,
     pub released: usize,
     pub calls: Vec<(Tier, String)>,
+    /// Captures the runtime ran through the sandbox (§3.3).
+    pub captures: usize,
 }
 
 /// A provider whose every sandbox answers a call from one closure. Clones
@@ -488,6 +490,11 @@ impl Sandbox for ScriptedSandboxes {
             }
             result
         })
+    }
+
+    fn capture(&self, read: &mut dyn FnMut()) {
+        self.seen.lock().unwrap().captures += 1;
+        read()
     }
 
     fn release(&self) -> BoxFuture<'static, ()> {

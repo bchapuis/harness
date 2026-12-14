@@ -244,6 +244,13 @@ impl Sandbox for TieredSandbox {
         })
     }
 
+    fn capture(&self, read: &mut dyn FnMut()) {
+        #[cfg(feature = "native")]
+        self.0.native.capture(read);
+        #[cfg(not(feature = "native"))]
+        read()
+    }
+
     /// The workspace directory stays: it is the caller's (agent-sandbox §3.1).
     fn release(&self) -> BoxFuture<'static, ()> {
         #[cfg(feature = "compute")]
