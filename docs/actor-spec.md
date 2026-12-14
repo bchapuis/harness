@@ -282,7 +282,8 @@ For each actor, the system MUST observe exactly this order:
 - **No silent loss.** Every ask MUST end in a reply or a call error. A pending ask whose target's node is declared down MUST complete with `Unreachable`; otherwise its deadline bounds it.
 - Every ask MUST carry a timeout, explicit or the system's default (§3.2).
 - When a reply is itself a result, the outcome of an ask MUST keep apart whether the call completed and what the handler decided.
-- A handler's panic never crosses to another actor or over the wire: callers waiting on that actor see `Unreachable` or `DeadLetter`.
+- A handler's panic never crosses to another actor or over the wire. The ask whose message the handler was running MUST end in `System`: the message ran in part, and its effects can stand. An ask whose message was still queued ends in `DeadLetter`.
+- `DeadLetter` MUST mean that the message was never handled, so a caller can send it again without running it twice.
 
 A call error is one of a closed set, which callers handle exhaustively:
 
@@ -290,11 +291,11 @@ A call error is one of a closed set, which callers handle exhaustively:
 |---|---|
 | `Timeout` | The call exceeded its deadline. |
 | `Unreachable` | The target's node is down, or the association to it was lost. |
-| `DeadLetter` | No live actor holds the id. |
+| `DeadLetter` | No live actor holds the id; the message was never handled. |
 | `Unhandled` | The target's actor type does not accept the manifest. |
 | `MailboxFull` | The target's mailbox is full (§5). |
 | `Serialization` | Encoding or decoding failed. |
-| `System` | Any other failure of the system, including a refusal by authorization. |
+| `System` | Any other failure of the system, including a refusal by authorization and a handler that panicked on the message. |
 
 ## 8. Supervision
 

@@ -4,12 +4,14 @@
 //! that runs the matching handler. A local send moves its message into the
 //! closure with no serialization (actor §3.2); a remote one is decoded first.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_channel::Receiver;
 use async_channel::Sender;
 use async_channel::TrySendError;
+use futures::FutureExt;
 use futures::channel::oneshot;
 
 use crate::actor::Actor;
@@ -31,6 +33,10 @@ use crate::reply::ReplyHandle;
 type Run<A> =
     Box<dyn for<'a> FnOnce(&'a mut A, &'a Ctx<A>, Option<ReplyHandle>) -> BoxFuture<'a, ()> + Send>;
 
+/// What an ask is told when the handler running its message panicked. The
+/// panic's own message stays on its node (actor §7).
+const HANDLER_PANICKED: &str = "the handler panicked";
+
 /// One queued message.
 pub(crate) struct Envelope<A: Actor> {
     /// For the event stream.
@@ -44,10 +50,14 @@ pub(crate) struct Envelope<A: Actor> {
 impl<A: Actor> Envelope<A> {
     /// An envelope that handles `msg`, then gives the handler's reply and the
     /// envelope's reply handle to `then`.
+    ///
+    /// A handler that panics gives `then` [`HANDLER_PANICKED`] before the
+    /// panic goes on to the executor. Its message ran in part, so its ask must
+    /// not end as one whose message was never handled does (actor §7).
     fn new<M: Message>(
         msg: M,
         reply: Option<ReplyHandle>,
-        then: impl FnOnce(M::Reply, Option<ReplyHandle>) + Send + 'static,
+        then: impl FnOnce(Result<M::Reply, CallError>, Option<ReplyHandle>) + Send + 'static,
     ) -> Envelope<A>
     where
         A: Handler<M>,
@@ -55,7 +65,18 @@ impl<A: Actor> Envelope<A> {
         Envelope {
             manifest: M::MANIFEST,
             run: Box::new(move |actor, ctx, reply| {
-                Box::pin(async move { then(actor.handle(msg, ctx).await, reply) })
+                Box::pin(async move {
+                    match AssertUnwindSafe(actor.handle(msg, ctx))
+                        .catch_unwind()
+                        .await
+                    {
+                        Ok(outcome) => then(Ok(outcome), reply),
+                        Err(panic) => {
+                            then(Err(CallError::System(HANDLER_PANICKED.into())), reply);
+                            std::panic::resume_unwind(panic);
+                        }
+                    }
+                })
             }),
             reply,
         }
@@ -112,14 +133,14 @@ impl<A: Actor> Mailbox<A> {
         A: Handler<M>,
     {
         let (tx, rx) = oneshot::channel();
-        let envelope = Envelope::new(msg, None, move |reply, _| {
-            let _ = tx.send(reply);
+        let envelope = Envelope::new(msg, None, move |outcome, _| {
+            let _ = tx.send(outcome);
         });
         // The deadline covers the wait for mailbox space as well as the reply.
         let call = async {
             self.enqueue(envelope).await?;
-            // A dropped sender means the actor ended before it replied.
-            rx.await.map_err(|_| CallError::DeadLetter)
+            // A dropped sender: the actor ended with the message still queued.
+            rx.await.unwrap_or(Err(CallError::DeadLetter))
         };
         clock
             .timeout(timeout, call)
@@ -155,8 +176,10 @@ impl<A: Actor> Mailbox<A> {
         A: Handler<M>,
     {
         self.try_enqueue(Envelope::new(msg, Some(reply), |outcome, reply| {
-            if let Some(reply) = reply {
-                reply.send(outcome);
+            match (reply, outcome) {
+                (Some(reply), Ok(outcome)) => reply.send(outcome),
+                (Some(reply), Err(failure)) => reply.fail(failure),
+                (None, _) => {}
             }
         }))
     }

@@ -98,7 +98,8 @@ pub trait Entity: Sized + Send + 'static {
         async { Ok(()) }
     }
 
-    /// Runs on every deactivation path, even when the journal cannot be written.
+    /// Runs once on every deactivation path, even when the journal cannot be
+    /// written, and when a panic stopped the host (§8).
     fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) -> impl Future<Output = ()> + Send {
         async {}
     }

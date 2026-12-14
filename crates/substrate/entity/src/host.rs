@@ -16,6 +16,7 @@ use actor::Handler;
 use actor::HandlerRegistry;
 use actor::Manifest;
 use actor::Message;
+use actor::StopReason;
 use actor::Terminated;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -41,6 +42,7 @@ use crate::facet::seam::StatePayload;
 use crate::facet::seam::split_record;
 use crate::facet::seam::tag_record;
 use crate::metrics::CommitOutcome;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use crate::facet::alarm_index::AlarmWiring;
@@ -168,6 +170,11 @@ pub struct Host<G: Entity> {
     alarm_index: Option<AlarmWiring<G::System>>,
     index_sync: IndexSync,
     sync_epoch: u64,
+    /// The system, held from `Activated` to `Deactivated`. A host that stops
+    /// while it holds one ended without stepping down (§8).
+    live: Option<G::System>,
+    /// Set once the deactivation hook is entered: it runs once (§3.1).
+    hook_entered: bool,
 }
 
 impl<G: Entity> Host<G> {
@@ -198,6 +205,8 @@ impl<G: Entity> Host<G> {
             alarm_index,
             index_sync: IndexSync::Unsynced,
             sync_epoch: 0,
+            live: None,
+            hook_entered: false,
         }
     }
 
@@ -329,6 +338,7 @@ impl<G: Entity> Host<G> {
             node,
             entity: self.activation.id.clone(),
         });
+        self.live = Some(ctx.system().clone());
         self.metrics.rehydrated(
             self.activation.entity_type,
             ctx.system().now().duration_since(rehydrate_started),
@@ -493,26 +503,43 @@ impl<G: Entity> Host<G> {
         }
     }
 
-    /// The one deactivation path: every `Activated` gets its `Deactivated` (entity §8).
-    fn step_down(&self, ctx: &Ctx<Host<G>>) {
+    /// The one end of an activation: every `Activated` gets its `Deactivated`,
+    /// once (entity §8).
+    fn end(&mut self) {
+        let Some(system) = self.live.take() else {
+            return;
+        };
         self.activation
             .ended
             .store(true, std::sync::atomic::Ordering::Release);
         self.metrics
             .activation_delta(self.activation.entity_type, -1);
-        ctx.system().emit_entity_event(EntityEvent::Deactivated {
-            node: ctx.system().node(),
+        system.emit_entity_event(EntityEvent::Deactivated {
+            node: system.node(),
             entity: self.activation.id.clone(),
         });
+    }
+
+    fn step_down(&mut self, ctx: &Ctx<Host<G>>) {
+        self.end();
         ctx.stop();
+    }
+
+    /// Run `on_deactivate`, unless this activation entered it already: the hook
+    /// runs once (§3.1), also when it is what panicked.
+    async fn deactivate_entity(&mut self, system: G::System) {
+        if std::mem::replace(&mut self.hook_entered, true) {
+            return;
+        }
+        let ectx = EntityCtx::new(Arc::clone(&self.activation), system);
+        self.entity.on_deactivate(&ectx).await;
     }
 
     /// Stop on an involuntary end (§8): discard physical facets' forms (**E20**),
     /// run `on_deactivate`, and take no snapshot.
     async fn forced_step_down(&mut self, ctx: &Ctx<Host<G>>) {
         self.activation.facets.discard();
-        let ectx = self.entity_ctx(ctx);
-        self.entity.on_deactivate(&ectx).await;
+        self.deactivate_entity(ctx.system().clone()).await;
         self.step_down(ctx);
     }
 
@@ -583,8 +610,7 @@ impl<G: Entity> Host<G> {
     /// on the quorum level a snapshot goes to every replica, and an unconditional
     /// one would cost every idle entity a round of puts.
     async fn hibernate(&mut self, ctx: &Ctx<Host<G>>) {
-        let ectx = self.entity_ctx(ctx);
-        self.entity.on_deactivate(&ectx).await;
+        self.deactivate_entity(ctx.system().clone()).await;
         self.maybe_snapshot(ctx).await;
         // After the snapshot, which reads them. A physical facet's form is a
         // cache the next activation rebuilds without trusting what it finds,
@@ -666,6 +692,22 @@ impl<G: Entity> Actor for Host<G> {
 
     async fn started(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), BoxError> {
         self.rehydrate(ctx).await
+    }
+
+    /// A host that stepped down is no longer live. One that still is was
+    /// stopped by a fault after it activated, a panic in a decision, the fold,
+    /// the veto, or a hook (actor §8), and ends here as a forced step-down
+    /// does (§8). Each step is caught, so a second panic costs only that step:
+    /// the activation still ends and its `Deactivated` is emitted.
+    async fn stopped(mut self, _reason: StopReason) {
+        let Some(system) = self.live.clone() else {
+            return;
+        };
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.activation.facets.discard()));
+        let _ = AssertUnwindSafe(self.deactivate_entity(system))
+            .catch_unwind()
+            .await;
+        self.end();
     }
 }
 

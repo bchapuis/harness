@@ -27,20 +27,62 @@ use actor::HandlerRegistry;
 use actor::Instant;
 use actor::Manifest;
 use actor::Message;
+use actor::NodeId;
 use actor::SupervisionDecision;
 use actor::SupervisionDirective;
 use actor_simulation::SimClock;
+use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
 use serde::Deserialize;
 use serde::Serialize;
 
 use support::Boom;
+use support::Greet;
+use support::Greeter;
 
 #[derive(Serialize, Deserialize)]
 struct Ping;
 impl Message for Ping {
     type Reply = u64;
     const MANIFEST: Manifest = Manifest::new("conf.SupPing");
+}
+
+// --- What a panic answers (actor §7) ---------------------------------------
+
+fn handler_panicked() -> CallError {
+    CallError::System("the handler panicked".into())
+}
+
+/// §7: the ask whose message the handler was running ends in `System`, since
+/// the message ran in part, and one still queued behind it in `DeadLetter`,
+/// since it never ran.
+#[test]
+fn a_panic_answers_its_own_ask_apart_from_the_queued_ones() {
+    let (sim, system) = support::local(5);
+    let (running, queued) = sim.block_on(async move {
+        let actor = system.spawn(Greeter::new("Hello"));
+        let greet = Greet {
+            name: "world".into(),
+        };
+        // Both are enqueued before the actor handles the first.
+        futures::join!(actor.ask(Boom), actor.ask(greet))
+    });
+    assert_eq!(running, Err(handler_panicked()));
+    assert_eq!(queued, Err(CallError::DeadLetter));
+}
+
+/// §7: a remote caller is told the same, and the panic's own message stays on
+/// its node.
+#[test]
+fn a_panic_answers_a_remote_ask_with_a_system_error() {
+    let (sim, net) = support::cluster(6, None);
+    let (node_a, node_b) = (net.join(NodeId::new(1)), net.join(NodeId::new(2)));
+    let outcome = sim.block_on(async move {
+        let actor = node_a.spawn(Greeter::new("Hello"));
+        let remote = node_b.resolve::<Greeter<SimNode>>(actor.id().clone());
+        remote.ask(Boom).await
+    });
+    assert_eq!(outcome, Err(handler_panicked()));
 }
 
 // --- Backoff delays the restart (actor §8) ---------------------------------
@@ -1117,8 +1159,8 @@ mod local_containment {
 
         let (boom, hello) = sim.block_on(async move {
             let bomb = system.spawn(Panicky);
-            // The panic unwinds the reply path, so the caller observes DeadLetter,
-            // never a hang, and the node keeps running.
+            // The caller of the message that panicked observes a system
+            // error, never a hang, and the node keeps running.
             let boom = bomb.ask(Boom).await;
 
             let greeter = system.spawn(Greeter {
@@ -1133,7 +1175,7 @@ mod local_containment {
             (boom, hello)
         });
 
-        assert_eq!(boom, Err(CallError::DeadLetter));
+        assert_eq!(boom, Err(CallError::System("the handler panicked".into())));
         assert_eq!(hello, Ok("Hello, world!".to_string()));
         // The faulted actor resigned (default supervision directive: Stop).
         assert!(

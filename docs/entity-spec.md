@@ -141,7 +141,7 @@ The runtime's side:
 
 - Asking or telling a command the type does not accept does not compile (**E10**).
 - The runtime MUST re-issue a command once, under its original deadline, when the first attempt provably did not run (a dead letter, actor §7, or not-leader).
-- The runtime MUST NOT re-issue after an ambiguous outcome (unreachable, timed out, or unavailable).
+- The runtime MUST NOT re-issue after an ambiguous outcome (unreachable, timed out, unavailable, or the call error of a host that panicked).
 - The re-issue's outcome is final.
 - A command whose deadline has lapsed by then is not re-issued and answers unavailable.
 
@@ -271,6 +271,7 @@ A command whose batch is empty is answered from the activation without a leaders
 - **Activation:** the first message reaching the shard leader's activator starts rehydration (entity-storage §8), then the activation hook (**E8**).
 - **Hibernation:** after the type's idle window, unless the hibernation veto refuses or a pending alarm holds the entity resident (entity-facets §5.4), the host runs the deactivation hook, snapshots, discards its physical facets' local forms (entity-facets §4.2), and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8). A host SHOULD NOT evict and reload an entity on every touch when its touches arrive just slower than the idle window.
 - **Forced step-down** (§6): the host discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
+- **Fault:** a host that a fault stops after its activation (actor §8), such as a panic in a decision, the fold, the hibernation veto, or a hook, MUST end as a forced step-down does. The deactivation hook runs unless the activation already entered it, and a panic in one step of that end MUST NOT keep the activation from ending. The command the host was running answers a call error (actor §7) and is not re-issued (§3.2), whether or not its batch committed.
 - An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in. At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.
 

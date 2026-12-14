@@ -509,7 +509,8 @@ impl<G: Entity> EntityRef<G> {
         let host = self.resolve(true, deadline).await?;
         let first = call(host);
         match first.await {
-            // A dead letter is a stopped host; a host's not-leader never commits.
+            // A dead letter is a host that stopped before it ran the command
+            // (actor §7); a host's not-leader never commits.
             Err(EntityError::Call(CallError::DeadLetter) | EntityError::NotLeader(_)) => {}
             result => return result,
         }

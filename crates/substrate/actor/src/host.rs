@@ -257,7 +257,8 @@ impl LocalHost {
     /// actor holds the id, `Unhandled` when its type does not accept the
     /// manifest, which is settled before any byte is decoded, `Serialization`
     /// when the payload does not decode, `MailboxFull` when the mailbox is
-    /// full. An actor that ends before it answers resolves to `DeadLetter`.
+    /// full. An actor that ends with the message still queued resolves to
+    /// `DeadLetter`, and one whose handler panics on it to `System`.
     ///
     /// The message decodes under `system`, with its codec, so a reference
     /// inside it binds there.

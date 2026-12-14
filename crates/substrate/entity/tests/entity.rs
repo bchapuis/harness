@@ -4,11 +4,14 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::ActorId;
 use actor::BoxError;
+use actor::CallError;
 use actor::LocalConfig;
 use actor::LocalSystem;
 use actor::Manifest;
@@ -412,6 +415,191 @@ fn a_failed_on_activate_fails_the_triggering_command() {
     assert!(outcome.is_err(), "{outcome:?}");
     sim.run();
     assert_eq!(count(&recorder, activated), 0);
+}
+
+// --- A counter that panics at one site per test ------------------------------
+
+const IN_DECISION: usize = 0;
+const IN_FOLD: usize = 1;
+const IN_VETO: usize = 2;
+const IN_HOOK: usize = 3;
+
+/// The add that the decision and the fold panic on.
+const FATAL: i64 = 13;
+
+/// How often each entity entered `on_deactivate`. Keyed by id, which each test
+/// picks for itself: the system builds the entity by `Default`, and tests share
+/// the process.
+static DEACTIVATIONS: Mutex<BTreeMap<EntityId, usize>> = Mutex::new(BTreeMap::new());
+
+#[derive(Default)]
+struct Faulty<const SITE: usize>;
+
+impl<const SITE: usize> Entity for Faulty<SITE> {
+    type System = SimSystem;
+    type State = CounterState;
+    type Event = CounterEvent;
+    type Facets = ();
+    const ENTITY_TYPE: &'static str = "test.Faulty";
+
+    fn apply(state: &mut CounterState, event: &CounterEvent) {
+        let CounterEvent::Added(d) = event;
+        assert!(SITE != IN_FOLD || *d != FATAL, "the fold panics");
+        state.value += *d;
+    }
+
+    fn can_hibernate(&self, _state: &CounterState) -> bool {
+        assert!(SITE != IN_VETO, "the veto panics");
+        true
+    }
+
+    async fn on_deactivate(&mut self, ctx: &HookCtx<Self>) {
+        *DEACTIVATIONS
+            .lock()
+            .expect("counter lock")
+            .entry(ctx.id().clone())
+            .or_default() += 1;
+        assert!(SITE != IN_HOOK, "the hook panics");
+    }
+}
+
+impl<const SITE: usize> EntityHandler<Add> for Faulty<SITE> {
+    async fn handle(
+        &self,
+        state: &CounterState,
+        msg: Add,
+        _ctx: &EntityCtx<Self>,
+    ) -> (Vec<CounterEvent>, i64) {
+        assert!(SITE != IN_DECISION || msg.0 != FATAL, "the decision panics");
+        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+    }
+}
+
+/// Sends one `add` to a `Faulty<SITE>` that idles after 10 ms, runs the
+/// simulation dry, and returns the add's outcome with the number of
+/// `Activated` events, `Deactivated` events, and `on_deactivate` calls.
+fn drive_faulty<const SITE: usize>(add: i64) -> (Result<i64, EntityError>, [usize; 3]) {
+    let (sim, recorder, system) = local(31);
+    let faulty = system.entities::<Faulty<SITE>>(EntityConfig {
+        idle_after: Duration::from_millis(10),
+        ..EntityConfig::default()
+    });
+    let entity = faulty.entity(format!("site/{SITE}"));
+    let id = entity.id().clone();
+    let outcome = sim.block_on(async move { entity.ask(Add(add)).await });
+    sim.run();
+    let counts = [
+        count(&recorder, activated),
+        count(&recorder, deactivated),
+        DEACTIVATIONS.lock().expect("counter lock")[&id],
+    ];
+    (outcome, counts)
+}
+
+/// Whether a command ended in the call error of a handler that panicked (actor
+/// §7), which its reference does not send again (§3.2).
+fn panicked<T>(outcome: &Result<T, EntityError>) -> bool {
+    matches!(outcome, Err(EntityError::Call(CallError::System(_))))
+}
+
+/// §8: a host that panics after it activated ends by a forced step-down, so
+/// each `Activated` is matched and each activation's deactivation hook has run
+/// once, wherever the panic was.
+#[test]
+fn a_panic_after_activation_deactivates_the_entity() {
+    let (outcome, counts) = drive_faulty::<IN_DECISION>(FATAL);
+    assert!(panicked(&outcome), "{outcome:?}");
+    assert_eq!(counts, [1, 1, 1], "a panic in the decision");
+
+    let (outcome, counts) = drive_faulty::<IN_FOLD>(FATAL);
+    assert!(panicked(&outcome), "{outcome:?}");
+    assert_eq!(counts, [1, 1, 1], "a panic in the fold after the commit");
+
+    let (outcome, counts) = drive_faulty::<IN_VETO>(1);
+    assert_eq!(outcome.expect("add commits"), 1);
+    assert_eq!(counts, [1, 1, 1], "a panic in the hibernation veto");
+
+    // The hook that panicked did run, so the stop does not run it again (§3.1).
+    let (outcome, counts) = drive_faulty::<IN_HOOK>(1);
+    assert_eq!(outcome.expect("add commits"), 1);
+    assert_eq!(counts, [1, 1, 1], "a panic in the deactivation hook");
+}
+
+/// §8, E6: the command after a panic finds a fresh activation, the second
+/// one: the command that panicked was not sent again (§3.2).
+#[test]
+fn the_command_after_a_panic_activates_the_entity_again() {
+    let (sim, recorder, system) = local(37);
+    let faulty = system.entities::<Faulty<IN_DECISION>>(EntityConfig::default());
+    let entity = faulty.entity("again/0");
+    let (failed, value) = sim.block_on(async move {
+        entity.ask(Add(1)).await.expect("add commits");
+        let failed = entity.ask(Add(FATAL)).await;
+        (failed, entity.ask(Add(1)).await)
+    });
+    assert!(panicked(&failed), "{failed:?}");
+    assert_eq!(value.expect("the entity answers again"), 2);
+    assert_eq!(count(&recorder, activated), 2);
+    assert_eq!(count(&recorder, deactivated), 1);
+}
+
+// --- A counter whose state panics when a snapshot encodes it -----------------
+
+#[derive(Default, Deserialize)]
+struct Unsaveable {
+    value: i64,
+}
+
+impl Serialize for Unsaveable {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        panic!("the state panics when a snapshot encodes it")
+    }
+}
+
+#[derive(Default)]
+struct PanicsAfterCommit;
+
+impl Entity for PanicsAfterCommit {
+    type System = SimSystem;
+    type State = Unsaveable;
+    type Event = CounterEvent;
+    type Facets = ();
+    const ENTITY_TYPE: &'static str = "test.PanicsAfterCommit";
+
+    fn apply(state: &mut Unsaveable, event: &CounterEvent) {
+        let CounterEvent::Added(d) = event;
+        state.value += *d;
+    }
+}
+
+impl EntityHandler<Add> for PanicsAfterCommit {
+    async fn handle(
+        &self,
+        state: &Unsaveable,
+        msg: Add,
+        _ctx: &EntityCtx<Self>,
+    ) -> (Vec<CounterEvent>, i64) {
+        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+    }
+}
+
+/// §3.2: a host that panics after its commit has run the command, so the
+/// reference does not send it again and one ask commits once. Its outcome is
+/// a call error although the event is durable.
+#[test]
+fn a_command_whose_host_panics_after_the_commit_commits_once() {
+    let (sim, _, system) = local(41);
+    let entity = system
+        .entities::<PanicsAfterCommit>(EntityConfig {
+            snapshot_every: 1,
+            ..EntityConfig::default()
+        })
+        .entity("p/0");
+    let asked = entity.clone();
+    let outcome = sim.block_on(async move { asked.ask(Add(1)).await });
+    assert!(panicked(&outcome), "{outcome:?}");
+    let page = sim.block_on(async move { entity.events(Seq::ZERO, 100).await.expect("read") });
+    assert_eq!(page.events.len(), 1, "one ask, one committed event");
 }
 
 /// §3.2: a watch on a peer that is already dead runs `on_peer_terminated`, whose
