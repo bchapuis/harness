@@ -170,21 +170,315 @@ async fn the_bracket_carries_the_workspace_in_and_back() {
 
 /// An agent's sandbox over `host`'s workspace, whose microVM is `guest`.
 fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
-    let dir = Arc::new(host.dir.try_clone().expect("clone the handle"));
-    let config = Arc::new(MicroVmConfig::new("/no/firecracker", "/no/kernel"));
-    let image = "/no/base.ext4".to_string();
-    let tier = NativeMicroVm::new(config, image, Arc::clone(&dir), host.root.path());
-    *tier.vm.try_lock().expect("unshared") = Some(Booted {
+    bounded(host, guest, None)
+}
+
+/// As [`sandbox`], a tenant of `admission` if given.
+fn bounded(
+    host: &Host,
+    guest: &FakeGuest,
+    admission: Option<agent::Admission>,
+) -> crate::TieredSandbox {
+    let config = MicroVmConfig::new("/no/firecracker", "/no/kernel");
+    let sandbox = unbooted(host, config, "/no/base.ext4", admission);
+    microvm(&sandbox).attempted.store(true, Ordering::SeqCst);
+    *microvm(&sandbox).vm.try_lock().expect("unshared") = Some(Booted {
         vsock: guest.sock.clone(),
         vmm: None,
     });
-    crate::TieredSandbox(Arc::new(crate::Tiers {
-        path: host.root.path().to_path_buf(),
-        dir,
-        #[cfg(feature = "compute")]
-        compute: crate::compute::ComputeTier::new(0, Default::default(), None),
-        native: crate::native::Native::MicroVm(tier),
+    sandbox
+}
+
+/// The microVM tier of `sandbox`.
+fn microvm(sandbox: &crate::TieredSandbox) -> &NativeMicroVm {
+    match &sandbox.0.native {
+        crate::native::Native::MicroVm(tier) => tier,
+        _ => unreachable!(),
+    }
+}
+
+/// An agent's sandbox over `host`'s workspace, with no VM yet.
+fn unbooted(
+    host: &Host,
+    config: MicroVmConfig,
+    image: &str,
+    admission: Option<agent::Admission>,
+) -> crate::TieredSandbox {
+    let dir = Arc::new(host.dir.try_clone().expect("clone the handle"));
+    let evicted = Arc::new(crate::Evicted::default());
+    let workspace = host.root.path();
+    let tier = NativeMicroVm::new(
+        Arc::new(config),
+        image.to_string(),
+        Arc::clone(&dir),
+        workspace,
+        Arc::clone(&evicted),
+    );
+    let agent = agent::AgentId::new(host.root.path().display().to_string());
+    let marks = Arc::clone(&evicted);
+    crate::TieredSandbox(crate::bind(admission, agent, marks, |tenant| {
+        crate::Tiers {
+            tenant,
+            evicted,
+            path: host.root.path().to_path_buf(),
+            dir,
+            #[cfg(feature = "compute")]
+            compute: crate::compute::ComputeTier::new(0, Default::default(), None),
+            native: crate::native::Native::MicroVm(Box::new(tier)),
+        }
     }))
+}
+
+/// agent-sandbox §4.3: a node with room for one VM. The second agent's
+/// command evicts the first's idle VM, which is torn down before the second
+/// runs. The first agent's next command reports the loss (§6), running
+/// nothing; the one after does not reuse the VM, and provisions again (here
+/// it cannot: there is no Firecracker), after evicting the second's, now idle.
+#[tokio::test]
+async fn an_evicted_vm_is_reported_torn_down_and_never_reused() {
+    let admission = agent::Admission::new(u64::from(MEMORY_MIB));
+    let (first_guest, second_guest) = (FakeGuest::spawn(), FakeGuest::spawn());
+    let (first_host, second_host) = (Host::new(), Host::new());
+    let first = bounded(&first_host, &first_guest, Some(admission.clone()));
+    let second = bounded(&second_host, &second_guest, Some(admission.clone()));
+    let echo = || json!({ "command": "echo ran" });
+    let ran = first
+        .call(Tier::Native, "shell", echo())
+        .await
+        .expect("shell");
+    assert_eq!(ran["stdout"], "ran\n");
+    assert_eq!(admission.used(), u64::from(MEMORY_MIB));
+
+    let ran = second
+        .call(Tier::Native, "shell", echo())
+        .await
+        .expect("shell");
+    assert_eq!(ran["stdout"], "ran\n");
+    assert_eq!(admission.used(), u64::from(MEMORY_MIB), "one VM at a time");
+    assert!(
+        microvm(&first).vm.lock().await.is_none(),
+        "torn down before the second ran"
+    );
+
+    first
+        .admit(Tier::Native)
+        .await
+        .expect("no wait for a call that reports");
+    let reported = first.call(Tier::Native, "shell", echo()).await;
+    let Err(ToolError::Sandbox(why)) = reported else {
+        panic!("the eviction went unreported: {reported:?}");
+    };
+    assert!(why.contains("evicted"), "{why}");
+    assert_eq!(admission.used(), u64::from(MEMORY_MIB), "and took no room");
+
+    let again = first.call(Tier::Native, "shell", echo()).await;
+    let Err(ToolError::Sandbox(why)) = again else {
+        panic!("reused an evicted VM: {again:?}");
+    };
+    assert!(why.contains("provision"), "{why}");
+    assert!(
+        microvm(&second).vm.lock().await.is_none(),
+        "the second's was evicted in turn"
+    );
+
+    // Release gives the room back.
+    first.release().await;
+    second.release().await;
+    assert_eq!(admission.used(), 0);
+}
+
+/// agent-sandbox §4.2: the pool holds `depth` copies of the base image's
+/// current version, a claim moves one out under the VM's name, a fill
+/// replaces it, and a rebuilt image is never served from an older copy.
+#[test]
+fn the_root_pool_serves_only_the_current_image() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let base = scratch.path().join("base.ext4");
+    std::fs::write(&base, b"image v1").expect("base");
+    let pool = roots::RootPool::new(scratch.path().join("roots"), 2);
+    let ready = |pool_dir: &Path| {
+        let shelves = std::fs::read_dir(pool_dir.join("ready")).expect("ready");
+        let mut copies = 0;
+        for shelf in shelves {
+            copies += std::fs::read_dir(shelf.expect("shelf").path())
+                .expect("shelf")
+                .count();
+        }
+        copies
+    };
+    let pool_dir = scratch.path().join("roots");
+
+    assert_eq!(pool.take(&base, "vm-a").expect("take"), None, "empty");
+    pool.fill(&base).expect("fill");
+    assert_eq!(ready(&pool_dir), 2);
+    let claimed = pool.take(&base, "vm-a").expect("take").expect("a copy");
+    assert_eq!(claimed, pool_dir.join("live").join("vm-a.ext4"));
+    assert_eq!(std::fs::read(&claimed).expect("claimed"), b"image v1");
+    assert_eq!(ready(&pool_dir), 1);
+    pool.fill(&base).expect("refill");
+    assert_eq!(ready(&pool_dir), 2);
+
+    // A rebuilt image: another length, so another version.
+    std::fs::write(&base, b"image v2, rebuilt").expect("rebuild");
+    assert_eq!(
+        pool.take(&base, "vm-b").expect("take"),
+        None,
+        "no stale copy"
+    );
+    pool.fill(&base).expect("fill");
+    assert_eq!(ready(&pool_dir), 2, "the old version's copies are gone");
+    let claimed = pool.take(&base, "vm-b").expect("take").expect("a copy");
+    assert_eq!(
+        std::fs::read(&claimed).expect("claimed"),
+        b"image v2, rebuilt"
+    );
+
+    // A start drops claimed roots and partial copies an earlier process left.
+    let shelf = std::fs::read_dir(pool_dir.join("ready"))
+        .expect("ready")
+        .next()
+        .expect("a shelf")
+        .expect("shelf")
+        .path();
+    std::fs::write(shelf.join("9.part"), b"half").expect("a partial copy");
+    pool.reset().expect("reset");
+    assert!(!pool_dir.join("live").exists());
+    assert_eq!(ready(&pool_dir), 1);
+}
+
+/// agent-sandbox §4.2: boots that start together each get a root of their own
+/// while the pool has one, and none fails for what another took first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_claims_share_out_the_pool() {
+    const CLAIMS: usize = 8;
+    let scratch = tempfile::tempdir().expect("scratch");
+    let base = scratch.path().join("base.ext4");
+    std::fs::write(&base, b"image").expect("base");
+    let pool = Arc::new(roots::RootPool::new(
+        scratch.path().join("roots"),
+        CLAIMS - 1,
+    ));
+    for round in 0..50 {
+        pool.fill(&base).expect("fill");
+        let start = Arc::new(std::sync::Barrier::new(CLAIMS));
+        let claims: Vec<_> = (0..CLAIMS)
+            .map(|n| {
+                let (pool, base, start) = (Arc::clone(&pool), base.clone(), Arc::clone(&start));
+                tokio::task::spawn_blocking(move || {
+                    start.wait();
+                    pool.take(&base, &format!("vm-{n}"))
+                })
+            })
+            .collect();
+        let mut got = 0;
+        for claim in claims {
+            let claimed = claim.await.expect("join").expect("no claim fails");
+            if let Some(root) = claimed {
+                std::fs::remove_file(root).expect("a root of its own");
+                got += 1;
+            }
+        }
+        assert_eq!(got, CLAIMS - 1, "round {round}");
+    }
+}
+
+/// agent-sandbox §4.2: a boot dropped part-way leaves no root behind once the
+/// sandbox is released, though no call recorded the VM.
+#[tokio::test]
+async fn a_boot_dropped_part_way_leaves_no_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().expect("scratch");
+    // A VMM that starts and never answers.
+    let vmm = scratch.path().join("firecracker");
+    std::fs::write(&vmm, "#!/bin/sh\nexec sleep 60\n").expect("vmm");
+    std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let base = scratch.path().join("base.ext4");
+    std::fs::write(&base, b"image").expect("base");
+    let pool_dir = scratch.path().join("roots");
+    let config = MicroVmConfig::new(vmm, "/no/kernel").warm_roots(&pool_dir, 1);
+    config.warm(base.clone()).await.expect("warm");
+    let host = Host::new();
+    let sandbox = unbooted(&host, config, base.to_str().expect("utf-8"), None);
+
+    let claimed = pool_dir
+        .join("live")
+        .join(format!("{}.ext4", microvm(&sandbox).control_name));
+    let call = sandbox.call(Tier::Native, "shell", json!({ "command": "true" }));
+    let booting = tokio::time::timeout(Duration::from_millis(500), call).await;
+    assert!(booting.is_err(), "the guest never answers: {booting:?}");
+    assert!(claimed.exists(), "the boot claimed a root from the pool");
+    sandbox.release().await;
+    assert!(!claimed.exists(), "the release deleted it");
+}
+
+/// agent-sandbox §4.3: two calls admitted together after an eviction. One
+/// reports it, taking no room, and the other waits for room in its `admit`,
+/// which the runtime bounds, and not in its `call`.
+#[tokio::test]
+async fn only_the_call_that_reports_an_eviction_is_admitted_without_room() {
+    let admission = agent::Admission::new(u64::from(MEMORY_MIB));
+    let (first_guest, second_guest) = (FakeGuest::spawn(), FakeGuest::spawn());
+    let (first_host, second_host) = (Host::new(), Host::new());
+    let first = bounded(&first_host, &first_guest, Some(admission.clone()));
+    let second = bounded(&second_host, &second_guest, Some(admission.clone()));
+    let echo = || json!({ "command": "echo ran" });
+    let ran = first.call(Tier::Native, "shell", echo()).await;
+    ran.expect("shell");
+    // Admitted and not started, so the second's environment stays.
+    second.admit(Tier::Native).await.expect("evicts the first");
+
+    first.admit(Tier::Native).await.expect("reports");
+    let mut beside = first.admit(Tier::Native);
+    assert!(
+        futures::poll!(&mut beside).is_pending(),
+        "no room, and nothing left to report"
+    );
+    let reported = first.call(Tier::Native, "shell", echo()).await;
+    let Err(ToolError::Sandbox(why)) = reported else {
+        panic!("the eviction went unreported: {reported:?}");
+    };
+    assert!(why.contains("evicted"), "{why}");
+    second.release().await;
+    beside.await.expect("room once the second released");
+    assert_eq!(admission.used(), u64::from(MEMORY_MIB));
+}
+
+/// agent-sandbox §4.3: a release while a command runs waits the command out,
+/// and the VM's room stays taken until then.
+#[tokio::test]
+async fn a_release_keeps_the_room_until_the_vm_is_gone() {
+    let admission = agent::Admission::new(u64::from(MEMORY_MIB));
+    let (first_guest, second_guest) = (FakeGuest::spawn(), FakeGuest::spawn());
+    let (first_host, second_host) = (Host::new(), Host::new());
+    let first = bounded(&first_host, &first_guest, Some(admission.clone()));
+    let second = bounded(&second_host, &second_guest, Some(admission.clone()));
+    let (started, finish) = (
+        first_guest.workspace.path().join("started"),
+        first_host.root.path().join("finish"),
+    );
+    let command = format!(
+        "touch started; while [ ! -e '{}' ]; do sleep 0.02; done",
+        finish.display()
+    );
+    let running = tokio::spawn(first.call(Tier::Native, "shell", json!({ "command": command })));
+    while !started.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let release = tokio::spawn(first.release());
+    let mut waiting = second.admit(Tier::Native);
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut waiting).await;
+    assert!(early.is_err(), "admitted beside a VM that still runs");
+    assert!(
+        first.admit(Tier::Native).await.is_err(),
+        "a released sandbox takes no call"
+    );
+
+    std::fs::write(&finish, "").expect("finish");
+    running.await.expect("join").expect("shell");
+    release.await.expect("join");
+    waiting.await.expect("room once the VM is gone");
+    assert_eq!(admission.used(), u64::from(MEMORY_MIB));
 }
 
 /// The recorded defect of the copied mount (machine-host §3.3): a file tool

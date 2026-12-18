@@ -26,8 +26,8 @@ tokio = { workspace = true, optional = true, features = ["fs"] }
 machine-host = { workspace = true, optional = true, features = ["workspace"] }
 # The guest wire, to the microVM.
 machine-proto = { workspace = true, optional = true, features = ["tokio", "workspace"] }
-# uid/gid for the container's `--user`.
-rustix = { workspace = true, optional = true }
+# uid/gid for the container's `--user`, and a reflinked root for the microVM.
+rustix = { workspace = true, optional = true, features = ["fs"] }
 
 [dev-dependencies]
 spec.workspace = true

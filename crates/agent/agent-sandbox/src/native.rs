@@ -66,23 +66,44 @@ pub(crate) fn shell_tool(mechanism: &Mechanism) -> ToolDecl {
     }
 }
 
+/// Warm `mechanism` for `image` (agent-sandbox §4.2). A container's mount is
+/// the agent's own directory, fixed when the container starts, so no
+/// container can be started ahead of its agent: the warm state is the image.
+/// A microVM's mount is a copy pushed at each call, but a booted VM holds
+/// memory, so the warm state is its root (`crate::microvm`).
+pub(crate) fn warm(
+    mechanism: Option<Mechanism>,
+    image: String,
+) -> agent::BoxFuture<'static, Result<(), String>> {
+    Box::pin(async move {
+        match mechanism {
+            _ if image.is_empty() => Ok(()),
+            None => Ok(()),
+            Some(Mechanism::Container(cli)) => crate::container::warm(cli, &image).await,
+            Some(Mechanism::MicroVm(config)) => config.warm(image.into()).await,
+        }
+    })
+}
+
 /// One agent's native tier. The container or microVM is provisioned on the
 /// first call (agent-sandbox §4.2) and removed on release (S5).
 pub(crate) enum Native {
     /// Every call fails with this reason, and nothing is ever provisioned.
     Unconfigured(&'static str),
     Container(NativeContainer),
-    MicroVm(NativeMicroVm),
+    MicroVm(Box<NativeMicroVm>),
 }
 
 impl Native {
-    /// `host_workspace` is the canonical path of the directory `dir` holds.
+    /// `host_workspace` is the canonical path of the directory `dir` holds;
+    /// `evicted` is what an eviction marks (`crate::Evicted`).
     pub(crate) fn new(
         mechanism: Option<Mechanism>,
         image: String,
         agent: &str,
         dir: &Arc<Dir>,
         host_workspace: &Path,
+        evicted: Arc<crate::Evicted>,
     ) -> Native {
         if image.is_empty() {
             return Native::Unconfigured(
@@ -95,15 +116,20 @@ impl Native {
                 "native: this provider names neither a container CLI nor a microVM \
                  config, so it has no native mechanism to run the image under",
             ),
-            Some(Mechanism::Container(cli)) => {
-                Native::Container(NativeContainer::new(cli, image, host_workspace, agent))
-            }
-            Some(Mechanism::MicroVm(config)) => Native::MicroVm(NativeMicroVm::new(
+            Some(Mechanism::Container(cli)) => Native::Container(NativeContainer::new(
+                cli,
+                image,
+                host_workspace,
+                agent,
+                evicted,
+            )),
+            Some(Mechanism::MicroVm(config)) => Native::MicroVm(Box::new(NativeMicroVm::new(
                 config,
                 image,
                 Arc::clone(dir),
                 host_workspace,
-            )),
+                evicted,
+            ))),
         }
     }
 
@@ -138,6 +164,26 @@ impl Native {
         match self {
             Native::MicroVm(tier) => tier.capture(read),
             Native::Unconfigured(_) | Native::Container(_) => read(),
+        }
+    }
+
+    /// The environment's weight against the node's admission bound
+    /// (agent-sandbox §4.3): its memory bound, in MiB.
+    pub(crate) fn weight(&self) -> u64 {
+        match self {
+            Native::Unconfigured(_) => 0,
+            Native::Container(_) => u64::from(crate::container::MEMORY_MIB),
+            Native::MicroVm(_) => u64::from(crate::microvm::MEMORY_MIB),
+        }
+    }
+
+    /// Remove the environment if an eviction marked it and nothing has
+    /// removed it since.
+    pub(crate) async fn teardown_evicted(&self) {
+        match self {
+            Native::Unconfigured(_) => {}
+            Native::Container(tier) => tier.teardown_evicted().await,
+            Native::MicroVm(tier) => tier.teardown_evicted().await,
         }
     }
 

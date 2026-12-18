@@ -96,6 +96,23 @@ impl ContainerHost {
         let _ = run(&self.cli, &["rm", "-f", &self.container_name(name)]).await;
     }
 
+    /// Pull `image` unless the daemon already holds it, so that no start
+    /// waits on a pull.
+    pub async fn ensure_image(&self, image: &str) -> Result<(), HostError> {
+        if run(&self.cli, &["image", "inspect", image])
+            .await?
+            .status
+            .success()
+        {
+            return Ok(());
+        }
+        let output = run(&self.cli, &["pull", image]).await?;
+        if !output.status.success() {
+            return Err(classify(&output, &format!("pull {image}")));
+        }
+        Ok(())
+    }
+
     /// Run a container, replacing any earlier one of the same name.
     pub async fn start_container(&self, spec: ContainerSpec) -> Result<LiveContainer, HostError> {
         let name = self.container_name(&spec.name);
@@ -238,6 +255,14 @@ impl ContainerSpec {
 
     pub fn pids_limit(self, limit: u32) -> ContainerSpec {
         self.option(&["--pids-limit", &limit.to_string()])
+    }
+
+    /// Bound the container's memory at `mib`, swap included: a bound a
+    /// node can count on (agent-sandbox §4.3).
+    pub fn memory_mib(self, mib: u32) -> ContainerSpec {
+        let bound = format!("{mib}m");
+        self.option(&["--memory", &bound])
+            .option(&["--memory-swap", &bound])
     }
 
     /// Replace the image's entrypoint, with `args` after it.
@@ -495,6 +520,7 @@ mod tests {
         let spec = ContainerSpec::image(name, "img")
             .user("1000:1000")
             .pids_limit(512)
+            .memory_mib(512)
             .mount("/h", "/g", true)
             .workspace("/workspace")
             .env("K", "v")
@@ -502,7 +528,7 @@ mod tests {
         assert_eq!(
             spec.run_args("c").join(" "),
             "run -d --name c --network none --user 1000:1000 --pids-limit 512 \
-             -v /h:/g:ro -v /workspace:/workspace -w /workspace -e HOME=/workspace -e K=v \
+             --memory 512m --memory-swap 512m -v /h:/g:ro -v /workspace:/workspace -w /workspace -e HOME=/workspace -e K=v \
              --entrypoint sleep img 9"
         );
     }

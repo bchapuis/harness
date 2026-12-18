@@ -172,6 +172,16 @@ impl ComputeTier {
         self.run(dir, &compiled, &request)
     }
 
+    /// The environment's weight against the node's admission bound
+    /// (agent-sandbox §4.3): the memory bound of a call's store, in MiB, or
+    /// nothing where no runner is configured and no call can run.
+    pub(crate) fn weight(&self) -> u64 {
+        match self.runner {
+            Some(_) => self.limits.memory_bytes.div_ceil(1024 * 1024),
+            None => 0,
+        }
+    }
+
     pub(crate) fn release(&self) {
         *self.compiled.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }

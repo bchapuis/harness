@@ -323,6 +323,14 @@ An entity has one writer at a time, so a mount lasts no longer than the activati
 
 A machine is on no step of the build ladder. The machine host starts it ([machine-host](machine-host-spec.md)) and depends on no actor and no entity, so a machine is a rung of this ladder only.
 
+### 4.3 Room on a node
+
+A node runs the tools of every agent it leads, and a machine holds memory for as long as it lives. Fifty agents that start a shell command at once would ask one node for fifty machines. So each node has an **admission bound**: the memory its machines and wasm modules may hold together. Each counts for the memory it is allowed, 512 MiB for a container, 256 MiB for a microVM, and 64 MiB for a wasm module; the file tools count for nothing ([agent-sandbox](agent-sandbox-spec.md) §4.3).
+
+A call that finds no room waits in one queue, first come, first served. A machine whose agent is between calls is idle, and the call at the head of the queue stops the machine idle longest to make room. Its agent learns this at its next command, which fails without running, and the command after starts a fresh machine. A call that waits past the admission timeout, 30 seconds by default, fails as `Overloaded`: it ran nothing, so the model can make it again ([agent](agent-spec.md) §3.3).
+
+Starting a machine is the slow part of the first call that needs one. A container mounts its agent's workspace when it starts, so no container starts before its agent; the node pulls the container's image ahead instead. A microVM boots from a private copy of its base image, so the node keeps copies ready ([agent-sandbox](agent-sandbox-spec.md) §4.2).
+
 ## 5. Crates
 
 This section is for a reader of the code. Figure 13 draws the product's crates from the layer, dependency, and seam tables of the architecture page ([architecture](architecture.md) §1.2, §2, §3):
@@ -337,7 +345,7 @@ This section is for a reader of the code. Figure 13 draws the product's crates f
 
 ## 6. Deployment
 
-This section is for an operator. Three or more `agent-node` nodes form the cluster. Each is a voting member that hosts agents as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each agent's tools in a sandbox on the node that hosts the agent.
+This section is for an operator. Three or more `agent-node` nodes form the cluster. Each is a voting member that hosts agents as entities, keeps its replicas in a file-backed store under its own data directory, reaches the model provider over HTTPS, and runs each agent's tools in a sandbox on the node that hosts the agent, within the node's admission bound (§4.3): by default half the machine's memory, set with `--sandbox-memory`.
 
 One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses agent entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 

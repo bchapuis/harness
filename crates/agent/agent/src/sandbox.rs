@@ -92,6 +92,12 @@ pub enum ToolError {
     Sandbox(String),
     EnvironmentLost(String),
     Delegation(String),
+    /// The node had no room for an environment at `tier` within the
+    /// runtime's admission timeout (§3.3). Nothing executed, so the call can
+    /// be made again.
+    Overloaded {
+        tier: Tier,
+    },
 }
 
 // A model adapter sends this text as the tool result.
@@ -107,6 +113,11 @@ impl std::fmt::Display for ToolError {
             ToolError::Sandbox(e) => write!(f, "sandbox failure: {e}"),
             ToolError::EnvironmentLost(e) => write!(f, "environment lost: {e}"),
             ToolError::Delegation(e) => write!(f, "delegated run failed: {e}"),
+            ToolError::Overloaded { tier } => write!(
+                f,
+                "no room for a {tier:?} environment on this node: the call did not run, \
+                 and can be made again"
+            ),
         }
     }
 }
@@ -114,6 +125,17 @@ impl std::fmt::Display for ToolError {
 /// One activation's environment (§3.3). Boxed futures, so the runtime can
 /// hold an `Arc<dyn Sandbox>`.
 pub trait Sandbox: Send + Sync + 'static {
+    /// Resolve once a call at `tier` would start without waiting for room on
+    /// the node, and keep that room for the next call at `tier`
+    /// (agent-sandbox §4.3). The runtime awaits it before each call, under
+    /// its admission timeout, and a call whose wait runs out executes nothing
+    /// (§3.3). The default resolves at once: a provider with no bound has
+    /// nothing to wait for.
+    fn admit(&self, tier: Tier) -> BoxFuture<'static, Result<(), ToolError>> {
+        let _ = tier;
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// Run one declared tool at its declared tier. The tier travels with the
     /// call because the sandbox is handed no registry.
     fn call(

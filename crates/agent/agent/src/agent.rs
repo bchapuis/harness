@@ -842,13 +842,14 @@ impl<S: EntitySystem> Agent<S> {
         // have written, and what a timed-out one writes later the next capture
         // picks up (§5.2). A delegation never touched the directory, nor did
         // a call refused before it ran, whose outcome a capture's failure must
-        // not replace (§5.1). A lost environment must not be read: a vanished
-        // root is no deletion.
+        // not replace (§5.1), nor one that never got room (§3.3). A lost
+        // environment must not be read: a vanished root is no deletion.
         let lost = |outcome: &Result<Value, ToolError>| {
             matches!(outcome, Err(ToolError::EnvironmentLost(_)))
         };
+        let ran = !matches!(outcome, Err(ToolError::Overloaded { .. }));
         let sandboxed = unanswered.name != DELEGATE && self.dispatch(unanswered).is_ok();
-        if sandboxed && !lost(&outcome) {
+        if sandboxed && ran && !lost(&outcome) {
             // Through the sandbox, which keeps a call that replaces the
             // directory out of the read (§3.3). A call that failed for want
             // of a sandbox has none to ask, and nothing replacing anything.
@@ -1322,6 +1323,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         let model = Arc::clone(&self.model);
         let sandbox = self.lock().sandbox.get().cloned();
         let shared = Arc::clone(&self.shared);
+        let admission_timeout = shared.config.admission_timeout;
         let agent = AgentId::new(cx.id().key());
         let system = cx.system().clone();
         async move {
@@ -1339,11 +1341,21 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     None => Err(ToolError::Sandbox(format!(
                         "no sandbox open when '{name}' was dispatched"
                     ))),
+                    // Room on the node first, under its own bound, so that a
+                    // call that never got room says so and ran nothing (§3.3).
+                    // The call's timeout starts once it has room.
                     Some(sandbox) => {
-                        let call = Box::pin(sandbox.call(tier, &name, input));
-                        match select(call, system.sleep(timeout)).await {
-                            Either::Left((outcome, _)) => outcome,
-                            Either::Right(((), _)) => Err(ToolError::Timeout),
+                        let admitted = Box::pin(sandbox.admit(tier));
+                        match select(admitted, system.sleep(admission_timeout)).await {
+                            Either::Left((Ok(()), _)) => {
+                                let call = Box::pin(sandbox.call(tier, &name, input));
+                                match select(call, system.sleep(timeout)).await {
+                                    Either::Left((outcome, _)) => outcome,
+                                    Either::Right(((), _)) => Err(ToolError::Timeout),
+                                }
+                            }
+                            Either::Left((Err(refused), _)) => Err(refused),
+                            Either::Right(((), _)) => Err(ToolError::Overloaded { tier }),
                         }
                     }
                 }),

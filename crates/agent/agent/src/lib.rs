@@ -8,6 +8,7 @@
 //! opens an [`AgentRef`], the reference a caller holds (§3.4), and [`Record`] is
 //! the journal every reader depends on.
 
+mod admission;
 mod agent;
 mod json;
 mod kind;
@@ -18,6 +19,15 @@ mod system;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+pub use admission::Admission;
+pub use admission::AdmissionChange;
+pub use admission::AdmissionEvent;
+pub use admission::Closed;
+pub use admission::Evict;
+pub use admission::Granted;
+pub use admission::InUse;
+pub use admission::Tenant;
+pub use admission::Wait;
 pub use agent::AgentEvent;
 pub use agent::ArchiveError;
 pub use agent::SubmitError;

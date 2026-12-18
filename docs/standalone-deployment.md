@@ -177,7 +177,9 @@ let config = EntityConfig {
 
 `agent-node node --help` and `agent-gateway --help` list every flag with its default. Beyond the flags the walkthrough uses:
 
-- `--model`, `--mechanism`, `--container-image`, and `--base-image` shape the kind digest every agent pins. Every node flag but `--id` and `--data` is deployment configuration (agent §6.2): start all nodes with the same values.
+- `--model`, `--mechanism`, `--container-image`, and `--base-image` shape the kind digest every agent pins. Every node flag but `--id`, `--data`, and `--sandbox-memory` is deployment configuration (agent §6.2): start all nodes with the same values.
+- `--sandbox-memory <MiB>` is the node's admission bound (agent-sandbox §4.3): the memory its live sandbox environments may reserve together, each its own bound, 64 MiB for a `run_js` store, 512 MiB for a container (`--memory` and `--memory-swap`), and 256 MiB for a microVM. It defaults to half the machine's memory, read from `/proc/meminfo` or `sysctl hw.memsize`; under Docker Desktop the containers' memory is the Docker VM's, so set it to what that VM has. A call that finds no room waits up to 30 s and then answers `Overloaded`, having run nothing. The node prints every change to the bound as an `AdmissionEvent` on stderr: the leases per tier, the MiB they hold, and the queue's length.
+- At its start a node warms its sandbox image (agent-sandbox §4.2): `--mechanism container` pulls the image unless the daemon holds it, and `--mechanism microvm` copies two roots of `--base-image` into `--data/roots/`, a reflink where the filesystem has one, so that a boot claims a copy instead of making one.
 - `--secret` is the cluster association secret; the gateway's must match the nodes'.
 - `--api-url` points the nodes at a fake Messages API for offline testing.
 - `--tokens` gives the gateway a token file (`<principal> <token>` per line, reloaded on SIGHUP), required unless `--http` is loopback.
