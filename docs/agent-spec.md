@@ -104,6 +104,7 @@ pub trait SandboxProvider: Send + Sync + 'static {
 }
 
 pub trait Sandbox: Send + Sync + 'static {
+    async fn admit(&self, tier: Tier) -> Result<(), ToolError>;
     async fn call(&self, tier: Tier, name: &str, input: Value) -> Result<Value, ToolError>;
     fn capture(&self, read: &mut dyn FnMut());
     async fn release(&self);
@@ -121,6 +122,7 @@ A `SandboxConfig` is a provider-interpreted image, the tier cap, the `Network` t
 | `Sandbox` | The sandbox failed the call or was not open for it, its open failed, or its capture failed or exceeded the durable cap (§5.2). |
 | `EnvironmentLost` | The environment itself is gone (§5.3; agent-sandbox §6). |
 | `Delegation` | A delegation failed (§7). |
+| `Overloaded` | The node had no room for an environment at the call's tier within the admission timeout; nothing executed, and the same call can be made again (agent-sandbox §4.3). It carries the tier. |
 
 The runtime:
 
@@ -129,7 +131,8 @@ The runtime:
 - MUST run every sandboxed call's effect in the agent's sandbox, opened on the node hosting the activation (entity §5.1). What the effect can reach is the provider's obligation (agent-sandbox §5).
 - MUST pass each call's declared tier, and only declared, cap-checked tiers (§6.1).
 - Can issue a step's calls concurrently on one sandbox (agent-sandbox §3.1).
-- MUST bound each call's outcome by its declared timeout, else by a runtime default (§5.2).
+- MUST await `admit` at the call's tier before each sandboxed call, and MUST bound that wait by an admission timeout of its own. A wait that runs out MUST resolve the call as `ToolError::Overloaded`, executing nothing. The wait is an effect's, after the call's `TierAcquired` commits (§5.4), so it holds up no other message to the agent; and since `Overloaded` says the call never ran, the model can make it again.
+- MUST bound each call's outcome by its declared timeout, else by a runtime default (§5.2). The timeout starts when `admit` resolves.
 - MUST read the workspace for a capture (§5.2) inside `capture`, as its `read`, while the activation holds a sandbox: only the provider knows when one of its calls replaces the directory (agent-sandbox §3.1). `capture` is synchronous, as the capture is.
 - MUST, when an open fails, resolve every call needing the sandbox as `ToolError::Sandbox` and retry the open at the next sandboxed call. An open failure MUST NOT fail the run.
 
@@ -246,7 +249,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 ### 5.2 The workspace and its capture
 
 - After every sandboxed call, success or failure, the runtime MUST capture the workspace, and the call's file delta MUST commit atomically with its `ToolOutcome` (entity E19).
-- A delegation captures nothing, nor does a call refused before it runs (§5.1), nor a call that reported `ToolError::EnvironmentLost`.
+- A delegation captures nothing, nor does a call refused before it runs (§5.1), nor a call that resolved as `ToolError::Overloaded` (§3.3), nor a call that reported `ToolError::EnvironmentLost`.
 - A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted. A later capture persists every change since the last committed one.
 - A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.3).
 - A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and a later capture what the call wrote afterwards.

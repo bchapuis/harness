@@ -62,12 +62,22 @@ const S_CATALOG: &[CatalogEntry] = &[
             "workspace.rs, agent/agent-sandbox/src/compute/tests.rs, container.rs, microvm.rs",
         )],
     },
+    // The queue is the seam crate's, so every provider keeps the bound alike;
+    // its suite runs under the simulator, with the runtime around it.
+    CatalogEntry {
+        invariant: 6,
+        spec: "agent-sandbox §4.3",
+        property: "Bounded admission: the leases live on a node never hold more than its admission bound, but for one environment heavier than the bound alone; a waiting call is granted in arrival order once room frees up, and is never passed over; only idle environments are evicted, and none is reused after its eviction",
+        verify: &[Verify::SimTest(
+            "agent/agent/tests/admission.rs, admission.rs, agent/agent-sandbox/src/microvm/tests.rs",
+        )],
+    },
 ];
 
 #[test]
 fn every_invariant_is_listed_once_and_points_at_real_suites() {
     let numbers: Vec<u8> = S_CATALOG.iter().map(|e| e.invariant).collect();
-    assert_eq!(numbers, [1, 2, 3, 4, 5]);
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6]);
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for e in S_CATALOG {

@@ -1,17 +1,18 @@
 # Agent Sandbox: Specification
 
-The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** carry the meanings defined in RFC 2119. Invariants defined here are **S1–S5** (§7).
+The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** carry the meanings defined in RFC 2119. Invariants defined here are **S1–S6** (§7).
 
 ## 1. Scope
 
 **Layer:** Agent ([architecture](architecture.md) §1.2).
 
-A sandbox provider supplies the isolated environments in which the agent runtime's tools run, behind the runtime's sandbox seam (agent §3.3). The runtime is its only caller. This document is the provider's side: the execution tiers, what a provider guarantees at each, and how it reports loss. The seam's signature, the runtime's side, and the records `TierAcquired` and `WorkspaceReset` are the agent's (agent §3.3, §5.2–§5.4).
+A sandbox provider supplies the isolated environments in which the agent runtime's tools run, behind the runtime's sandbox seam (agent §3.3). The runtime is its only caller. This document is the provider's side: the execution tiers, what a provider guarantees at each, how it bounds what a node runs, and how it reports loss. The seam's signature, the runtime's side, and the records `TierAcquired` and `WorkspaceReset` are the agent's (agent §3.3, §5.2–§5.4).
 
 ### 1.1 Non-goals
 
 - A mandated isolation technology: every obligation is a property.
 - A per-call permission system: the only gate on a tier is the kind's tier cap (agent §6.1).
+- Quotas and fair share across tenants: the admission bound (§4.3) is a node's, and its queue is fair across calls, not across tenants.
 - Ingress: no tier accepts inbound connections, and a server a tool starts is reachable only from inside its environment.
 
 ### 1.2 Conformance classes
@@ -35,6 +36,10 @@ A sandbox provider supplies the isolated environments in which the agent runtime
 - **Environment loss**: the sandbox itself is gone: its workspace directory or its state has vanished.
 - **Single-tier loss**: one tier environment is gone while the sandbox survives.
 - **Shared-kernel confinement** and **hardware isolation**: the two grades of a machine host's mechanism (machine-host §2).
+- **Weight**: what one tier environment reserves of its node, in a unit the provider states (§4.3).
+- **Admission bound**: the weight a node's live tier environments may hold together, shared by every sandbox one provider opens on the node.
+- **Lease**: a tier environment's hold on its weight, from the call that provisions it until its sandbox is released or the environment is evicted. A lease is **busy** while a call runs in its environment, **pinned** from an admission (§3.1) until the call it admitted starts, and **idle** otherwise.
+- **Eviction**: the provider takes an idle lease back to make room for another environment, and tears that environment down.
 
 ## 3. Seams
 
@@ -47,6 +52,8 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 | `open` | MAY create the workspace when absent. |
 | `open` | MUST refuse, with a `SandboxError`, a sandbox config whose grants it cannot honor at every tier it offers. It MUST NOT open and silently withhold a grant. |
 | `open` | MUST refuse a non-empty egress allowlist when its native environments have no network path (§4.1). |
+| `admit` | MUST resolve once a call at the tier would start without waiting for room (§4.3), and MUST keep that room until the next call at the tier starts. A provider with no bound MAY resolve it at once. MUST NOT fail for want of room: the runtime bounds the wait (agent §3.3). |
+| `admit`, `call` | MUST NOT hold anything a call or a capture of the same sandbox needs while it waits for room. |
 | `call` | MUST execute the call at exactly the tier the runtime passes (S4). |
 | `call` | MUST execute the calls the runtime overlaps on one sandbox (agent §3.3) without one corrupting another. Each capture (agent §5.2) records the workspace as it stands, concurrent writes included. |
 | `capture` | MUST run `read` exactly once before it returns. MUST NOT let a call replace the workspace's contents while `read` runs, nor start `read` while one does (machine-host §3.3). It MUST wait for such a replacement only, never for a whole call. |
@@ -79,8 +86,25 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 The runtime journals `TierAcquired` before the first call at a tier the activation does not hold (agent §5.4). The provider's half:
 
 - **Provisioned on first use:** a provider provisions a tier environment on the first call at the tier.
-- **Pooled without shared state:** a provider MAY pool or pre-warm environments across agents, provided no working state passes between them (agent A7).
+- **Pooled without shared state:** a provider MAY pool or pre-warm environments across agents, provided no working state passes between them (agent A7): a pooled environment MUST be one that no tenant has used.
+- **Warm only what precedes the mount:** what a provider can prepare ahead depends on how the environment holds the workspace (machine-host §3.3). One whose mount is fixed when it starts, as a container's bind mount is, cannot start before its agent opens, so its warm state is what precedes the start, such as its image. One whose mount is a copy pushed at each call can be prepared up to the push, as a machine's root copied ahead of its boot.
+- **Warmth that holds memory holds a lease:** a pooled environment that holds memory while it waits, such as a booted machine, MUST hold a lease (§4.3), and is idle. One held on disk, such as a copied root, need not.
 - **Additive and activation-scoped:** the held set only grows within an activation and ends with it at release (§3.1). A fresh activation starts from `Workspace`.
+
+### 4.3 Admission
+
+A node runs the tier environments of every agent it leads, so a burst of activations can claim more memory than the node has. A provider bounds them on each node:
+
+- **Bounded:** the weight the live leases hold together MUST NOT exceed the admission bound. One environment heavier than the whole bound MAY run alone.
+- **Weighed by what it bounds:** a provider MUST state each tier environment's weight, and the weight MUST be a bound the environment cannot outgrow: a weight it can outgrow bounds nothing. A tier whose calls run in the runtime's own process, through a handle, MAY weigh nothing.
+- **Queued in arrival order:** a call at a tier for which its sandbox holds no lease MUST wait for room in one queue for the node. Only the queue's head is granted, so no waiter is passed over by a later one, however light. A call at a tier whose lease exists needs no room and MUST NOT queue.
+- **Idle environments make room:** when the head does not fit, the provider MUST evict idle leases, the least recently used first and no more than make room. It MUST evict none when every idle lease together would not make room, and MUST NOT evict a busy or pinned lease.
+- **Evicted before reused:** a provider MUST tear an evicted environment down before the environment that took its room is provisioned, and MUST NOT serve a call from it.
+- **An eviction that loses state is reported:** an evicted environment that held state between calls outside the workspace, such as processes, is single-tier loss (§6). The next call that needs it MUST fail as a `ToolError`, executing nothing and taking no room; the call after it provisions a fresh environment, under the acquisition already journaled (S4). An environment that starts every call afresh, as a compute environment does (§5.2), MAY be provisioned again silently.
+- **A wait given up takes nothing:** when the runtime stops waiting (agent §3.3), the call MUST leave the queue and hold no room. A release MUST give back its sandbox's leases and fail its waiting calls.
+- **Observable:** a provider SHOULD report each change to the leases and the queue on the node's event stream (actor §3.6), with the leases per tier, the weight they hold, the bound, and the queue's length: an operator has no other view of it.
+
+The reference provider weighs an environment by its memory bound in MiB: the `Compute` store's memory limit, a container's memory with swap, a microVM's guest memory. `Workspace` weighs nothing. Its events are `AdmissionEvent`s, one per change: `Queued`, `Admitted`, `Evicted`, `Released`, or `Abandoned` (a wait given up).
 
 ## 5. Provider obligations per tier
 
@@ -127,7 +151,7 @@ The faults a sandbox can show at this seam are closed:
 | Fault | What the seam answers | What then holds |
 |---|---|---|
 | Environment loss | `ToolError::EnvironmentLost`. A provider that can observe the loss MUST report it (§3.1) even when the call itself succeeded. Removal of the workspace directory is environment loss even while the provider holds it open. | The runtime journals `WorkspaceReset`, and the held set restarts at `Workspace` (S4). A provider MUST NOT carry tier grants across that reset (agent §5.3, §5.4): a pooled or pre-warmed environment handed to a fresh sandbox starts at `Workspace`, whatever its previous tenant held. |
-| Single-tier loss | The calls that needed the tier MUST fail as ordinary `ToolError` outcomes, never as a run failure. | The run continues. The provider MAY provision the tier again on first use, under the acquisition the activation already journaled (S4). |
+| Single-tier loss | The calls that needed the tier MUST fail as ordinary `ToolError` outcomes, never as a run failure. An eviction that loses state is one (§4.3). | The run continues. The provider MAY provision the tier again on first use, under the acquisition the activation already journaled (S4). |
 | Slow call | Nothing before the runtime's timeout. | The runtime's timeout path (agent §5.2), not a provider re-entry. A release still tears down what was provisioned (S5). |
 
 ## 7. Invariants
@@ -139,6 +163,7 @@ The faults a sandbox can show at this seam are closed:
 | S3 | **Granted egress only.** A `Network` environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; attributable per agent. | §5.3, §4.2 |
 | S4 | **Journaled, monotone, capped acquisition.** A `TierAcquired` record precedes the first effect at its tier within the activation; the held set only grows within an activation, never crosses an activation boundary, and never leaves the kind's cap. | §4.2, §6; agent §5.4, §4.2 |
 | S5 | **Per-tier release.** A release tears down every provisioned tier's environment and is idempotent; deactivation releases all held tiers (the per-tier face of agent A7). | §4.2; agent §3.3 |
+| S6 | **Bounded admission.** The leases live on a node never hold more than its admission bound, but for one environment heavier than the bound alone; a waiting call is granted in arrival order once room frees up, and is never passed over; only idle environments are evicted, and none is reused after its eviction. | §4.3 |
 
 ## 8. Security considerations
 
@@ -151,6 +176,7 @@ Programs and the paths a workspace tool receives are hostile input: a model writ
 | Egress that is not granted or not attributable | S3 |
 | The host kernel beneath a native environment | §5.4 |
 | Working state passing between agents through pooled environments | §4.2 |
+| A burst of activations, or one agent's calls, exhausting a node's memory | S6 |
 | A loss absorbed, leaving the journal asserting a workspace or a grant that is gone | §6 |
 | A tier above `Workspace` running for an undeclared tool, outside the kind's cap, or before its journaled acquisition | S4 |
 | Who can cause sandboxed calls, by addressing an agent | the [agent gateway](agent-gateway-spec.md) |

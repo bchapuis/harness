@@ -72,7 +72,10 @@ use machine_proto::workspace_tar;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::microvm::roots::RootPool;
 use crate::native::capped;
+
+mod roots;
 
 /// Names this tier's control directories apart from the machine's.
 const NAME_PREFIX: &str = "agent-sandbox";
@@ -88,7 +91,9 @@ const GUEST_READY_POLL: Duration = Duration::from_millis(100);
 const KEPT_BYTES: usize = 256 * 1024;
 
 const VCPUS: u32 = 1;
-const MEMORY_MIB: u32 = 256;
+/// The guest's memory, and so its weight against the node's admission bound
+/// (agent-sandbox §4.3). The VMM's own few MiB ride inside the rounding.
+pub(crate) const MEMORY_MIB: u32 = 256;
 
 /// The image's own init, over the root drive, as a persistent machine boots.
 /// `quiet`, because the serial console is emulated and kernel messages slow
@@ -103,6 +108,7 @@ const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/
 pub struct MicroVmConfig {
     binary: PathBuf,
     kernel: PathBuf,
+    roots: Option<Arc<RootPool>>,
 }
 
 impl MicroVmConfig {
@@ -112,6 +118,33 @@ impl MicroVmConfig {
         MicroVmConfig {
             binary: binary.into(),
             kernel: kernel.into(),
+            roots: None,
+        }
+    }
+
+    /// Keep `depth` copies of each base image ready in `dir`, a directory
+    /// this provider alone uses (`roots`), so that a provision claims one
+    /// instead of copying. [`TieredSandboxes::warm`](crate::TieredSandboxes::warm)
+    /// fills it at a node's start, and each claim refills it. The copies cost
+    /// `depth` images of disk, nothing where the filesystem reflinks.
+    pub fn warm_roots(mut self, dir: impl Into<PathBuf>, depth: usize) -> MicroVmConfig {
+        self.roots = (depth > 0).then(|| Arc::new(RootPool::new(dir.into(), depth)));
+        self
+    }
+
+    /// Fill the pool of roots for `base`, after dropping what an earlier
+    /// process left in it.
+    pub(crate) async fn warm(&self, base: PathBuf) -> Result<(), String> {
+        let Some(pool) = self.roots.clone() else {
+            return Ok(());
+        };
+        let filled = tokio::task::spawn_blocking(move || {
+            pool.reset()?;
+            pool.fill(&base)
+        });
+        match filled.await {
+            Ok(filled) => filled.map_err(|e| format!("microVM roots: {e}")),
+            Err(e) => Err(format!("microVM roots: {e}")),
         }
     }
 
@@ -147,6 +180,9 @@ pub(crate) struct NativeMicroVm {
     /// Set before the first boot. While unset, release touches no `tokio`
     /// runtime.
     attempted: AtomicBool,
+    /// As the container's (`crate::container`): its `teardown` is set by an
+    /// eviction, and cleared under `vm` by whoever then kills the VM.
+    evicted: Arc<crate::Evicted>,
 }
 
 impl NativeMicroVm {
@@ -155,6 +191,7 @@ impl NativeMicroVm {
         image: String,
         dir: Arc<Dir>,
         workspace: &Path,
+        evicted: Arc<crate::Evicted>,
     ) -> NativeMicroVm {
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
         NativeMicroVm {
@@ -167,6 +204,7 @@ impl NativeMicroVm {
             copy: tokio::sync::RwLock::new(()),
             restoring: std::sync::Mutex::new(()),
             attempted: AtomicBool::new(false),
+            evicted,
         }
     }
 
@@ -184,6 +222,7 @@ impl NativeMicroVm {
 
     pub(crate) async fn run(&self, command: &str) -> Result<Value, ToolError> {
         let mut slot = self.vm.lock().await;
+        self.remove_evicted(&mut slot).await;
         // A VM that exited is single-tier loss now, not a connect timeout
         // later.
         if slot.as_mut().is_some_and(Booted::exited) {
@@ -214,27 +253,79 @@ impl NativeMicroVm {
             .await
             .map_err(|e| fail(e.to_string()))?;
         // A private copy: the guest writes to its root, and the base serves
-        // every later activation.
+        // every later activation. A ready one from the pool if it has one,
+        // which a refill then replaces (`roots`).
+        let mut booted = Booted {
+            vsock: PathBuf::new(),
+            vmm: None,
+            claimed: self
+                .claim()
+                .map_err(|e| fail(format!("root from the pool: {e}")))?,
+        };
+        let root = match &booted.claimed {
+            Some(root) => root.clone(),
+            None => {
+                let (base, root) = (PathBuf::from(&self.image), control.join("root.ext4"));
+                let (from, to) = (base.clone(), root.clone());
+                let copied = tokio::task::spawn_blocking(move || roots::clone_or_copy(&from, &to))
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                copied
+                    .map_err(|e| fail(format!("root from base image {}: {e}", base.display())))?;
+                root
+            }
+        };
+        // From here the VM's `stop` also removes a claimed root.
+        let vm = match MicroVm::start(&self.config.boot_config(&root), &control).await {
+            Ok(vm) => vm,
+            Err(e) => {
+                stop(&mut Some(booted)).await;
+                return Err(fail(e.to_string()));
+            }
+        };
+        booted.vsock = vm.vsock_path();
+        let vsock = booted.vsock.clone();
+        let vm = booted.vmm.insert(vm);
+        let ready = vm
+            .wait_ready(GUEST_READY_TIMEOUT, GUEST_READY_POLL, || {
+                let vsock = vsock.clone();
+                // The muxer answers the dial only once `machine-guest` listens.
+                async move { microvm::connect(&vsock, GUEST_PORT).await.is_ok() }
+            })
+            .await;
+        if let Err(e) = ready {
+            stop(&mut Some(booted)).await;
+            return Err(fail(e.to_string()));
+        }
+        Ok(booted)
+    }
+
+    /// A ready root from the pool, if one is configured and holds one, and a
+    /// refill behind it either way.
+    fn claim(&self) -> std::io::Result<Option<PathBuf>> {
+        let Some(pool) = &self.config.roots else {
+            return Ok(None);
+        };
         let base = PathBuf::from(&self.image);
-        let root = control.join("root.ext4");
-        tokio::fs::copy(&base, &root)
-            .await
-            .map_err(|e| fail(format!("root from base image {}: {e}", base.display())))?;
-        let mut vm = MicroVm::start(&self.config.boot_config(&root), &control)
-            .await
-            .map_err(|e| fail(e.to_string()))?;
-        let vsock = vm.vsock_path();
-        vm.wait_ready(GUEST_READY_TIMEOUT, GUEST_READY_POLL, || {
-            let vsock = vsock.clone();
-            // The muxer answers the dial only once `machine-guest` listens.
-            async move { microvm::connect(&vsock, GUEST_PORT).await.is_ok() }
-        })
-        .await
-        .map_err(|e| fail(e.to_string()))?;
-        Ok(Booted {
-            vsock,
-            vmm: Some(vm),
-        })
+        let claimed = pool.take(&base, &self.control_name);
+        let pool = Arc::clone(pool);
+        tokio::task::spawn_blocking(move || pool.fill(&base));
+        claimed
+    }
+
+    /// Kill the VM if it is still marked evicted.
+    pub(crate) async fn teardown_evicted(&self) {
+        let mut slot = self.vm.lock().await;
+        self.remove_evicted(&mut slot).await;
+    }
+
+    /// The control directory goes too: its root is a whole image's copy.
+    async fn remove_evicted(&self, slot: &mut Option<Booted>) {
+        if self.evicted.teardown.swap(false, Ordering::SeqCst) {
+            stop(slot).await;
+            let control = microvm::control_path(NAME_PREFIX, &self.control_name);
+            let _ = tokio::fs::remove_dir_all(control).await;
+        }
     }
 
     /// Kills the VM and removes its control directory (S5). Idempotent.
@@ -254,6 +345,9 @@ struct Booted {
     vsock: PathBuf,
     /// The VMM behind it. A test attaches a fake guest's socket with none.
     vmm: Option<MicroVm>,
+    /// Its root, when the pool provided it: outside the control directory,
+    /// so removed with the VM.
+    claimed: Option<PathBuf>,
 }
 
 impl Booted {
@@ -264,8 +358,14 @@ impl Booted {
 }
 
 async fn stop(slot: &mut Option<Booted>) {
-    if let Some(mut vm) = slot.take().and_then(|booted| booted.vmm) {
+    let Some(booted) = slot.take() else {
+        return;
+    };
+    if let Some(mut vm) = booted.vmm {
         vm.stop().await;
+    }
+    if let Some(root) = booted.claimed {
+        let _ = tokio::fs::remove_file(root).await;
     }
 }
 

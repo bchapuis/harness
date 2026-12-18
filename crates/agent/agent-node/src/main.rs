@@ -31,6 +31,8 @@ use actor_runtime::FileRaftStorage;
 use actor_runtime::OsEntropy;
 use actor_runtime::TcpCluster;
 use actor_runtime::TokioClock;
+use agent::Admission;
+use agent::AdmissionEvent;
 use agent::AgentEvent;
 use agent::AgentSystem;
 use agent::AgentSystemConfig;
@@ -57,7 +59,8 @@ usage:
                                        directory holds, and what in it nothing
                                        points to; deletes nothing
 
-node options (defaults in parentheses; every node must agree on all of them):
+node options (defaults in parentheses; every node must agree on all of them
+but --id, --data, and --sandbox-memory):
   --id <n>             this node's id, 1..=--nodes        (required)
   --nodes <n>          roster size                        (3)
   --data <dir>         this node's data directory         (./agent-data)
@@ -82,6 +85,9 @@ node options (defaults in parentheses; every node must agree on all of them):
   --kernel <path>      vmlinux for --mechanism microvm    (required there)
   --base-image <path>  base machine image, ext4           (required there;
                        guest/machine-image/build.sh produces both assets)
+  --sandbox-memory <MiB>  memory the node's live sandbox environments may
+                       reserve, each its own bound: run_js 64, a container
+                       512, a microVM 256         (half the machine's memory)
 
 environment:
   ANTHROPIC_API_KEY    required by `node`";
@@ -166,6 +172,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     let mut firecracker = "firecracker".to_string();
     let mut kernel = None;
     let mut base_image = None;
+    let mut sandbox_memory = None;
     for pair in args.chunks(2) {
         let flag = pair[0].as_str();
         let value = pair
@@ -203,6 +210,7 @@ async fn node(args: &[String]) -> Result<(), String> {
             "--firecracker" => firecracker = value.clone(),
             "--kernel" => kernel = Some(value),
             "--base-image" => base_image = Some(value),
+            "--sandbox-memory" => sandbox_memory = Some(parse::<u64>(flag, value)?),
             other => return Err(format!("unknown flag: {other}")),
         }
     }
@@ -232,7 +240,10 @@ async fn node(args: &[String]) -> Result<(), String> {
             }
             // The base image is the sandbox config's image, so the kind digest covers it.
             // The kernel is a node-local asset, and it does not.
-            let config = MicroVmConfig::new(firecracker, kernel.ok_or(microvm_assets)?);
+            // Two roots ready per image, on the data directory's disk: a pair
+            // of activations that arrive together boots without a copy.
+            let config = MicroVmConfig::new(firecracker, kernel.ok_or(microvm_assets)?)
+                .warm_roots(data.join("roots"), 2);
             let base_image = base_image.ok_or(microvm_assets)?;
             let sandboxes = TieredSandboxes::new().microvm(config);
             Some((sandboxes.quickjs(), Some(SandboxConfig::image(base_image))))
@@ -259,6 +270,15 @@ async fn node(args: &[String]) -> Result<(), String> {
     )?;
 
     let node = NodeId::new(id);
+    let events: Arc<dyn EventSink> = Arc::new(StderrEvents(node));
+    // The node's bound on live environments (agent-sandbox §4.3).
+    let sandbox_memory = match sandbox_memory {
+        Some(mib) => mib,
+        None => default_sandbox_memory()?,
+    };
+    let admission = Admission::reporting(sandbox_memory, node, Arc::clone(&events));
+    let sandboxes = sandboxes.admission(admission);
+    let warming = sandbox_config.as_ref().map(|config| sandboxes.warm(config));
     let raft_dir = data.join("raft");
     let system: TcpCluster = actor_runtime::start(actor_runtime::NodeConfig {
         node,
@@ -272,7 +292,7 @@ async fn node(args: &[String]) -> Result<(), String> {
         // The entity store stamps its codec and refuses to open under another
         // (entity-storage §3.2): changing this strands every data directory.
         codec: Codec::Json,
-        events: Arc::new(StderrEvents(node)),
+        events,
         // Plaintext: the cluster secret crosses the wire in the handshake, so
         // whoever can watch this traffic can join. A deployment on untrusted
         // links provisions certificates and names `Encryption::MutualTls`.
@@ -314,15 +334,53 @@ async fn node(args: &[String]) -> Result<(), String> {
         .build();
 
     eprintln!(
-        "[{node}] joined (voter {id}/{nodes}), data {}, model {model_id}",
+        "[{node}] joined (voter {id}/{nodes}), data {}, model {model_id}, \
+         {sandbox_memory} MiB for sandboxes",
         data.display()
     );
+    // The image pulled, or the microVM's roots copied, ahead of the first
+    // activation (agent-sandbox §4.2). A failure costs only that warmth.
+    if let Some(warming) = warming {
+        tokio::spawn(async move {
+            match warming.await {
+                Ok(()) => eprintln!("[{node}] sandbox image warm"),
+                Err(e) => eprintln!("[{node}] sandbox image not warmed: {e}"),
+            }
+        });
+    }
     actor_runtime::wait_for_cluster(&system, CLUSTER_READY_TIMEOUT).await;
     eprintln!("[{node}] hosting entities; the public entry is agent-gateway (a cluster client).");
     actor_runtime::stop_signal().await;
     // Hand off every shard this node leads before leaving (entity-storage §5.2).
     actor_runtime::stop(&system, entity_node.transfer_all_leadership()).await;
     Ok(())
+}
+
+/// Half the machine's memory, in MiB: the sandboxes are a node's dominant
+/// use of memory, and the other half holds the runtime, the entities, and the
+/// page cache of the journal and the workspaces (hardware-envelope §1, §3.2).
+/// On the envelope's 128 GiB that is 256 microVMs or 128 containers, against
+/// tens to a hundred cores: an agent's environment idles through its model
+/// calls (hardware-envelope I4), so that much oversubscription of the cores
+/// is what holding them costs.
+fn default_sandbox_memory() -> Result<u64, String> {
+    let fail = || "cannot read this machine's memory; give --sandbox-memory <MiB>".to_string();
+    let bytes = if cfg!(target_os = "linux") {
+        let meminfo = std::fs::read_to_string("/proc/meminfo").map_err(|_| fail())?;
+        let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"));
+        let kib = line.and_then(|line| line.split_whitespace().nth(1));
+        kib.and_then(|kib| kib.parse::<u64>().ok())
+            .ok_or_else(fail)?
+            * 1024
+    } else {
+        let output = std::process::Command::new("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .map_err(|_| fail())?;
+        let said = String::from_utf8_lossy(&output.stdout);
+        said.trim().parse::<u64>().map_err(|_| fail())?
+    };
+    Ok(bytes / 2 / (1024 * 1024))
 }
 
 fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String>
@@ -384,13 +442,16 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, sandbox_config: Option<Sandbo
         .register(KindId::new("worker"), worker)
 }
 
-/// The node's events on stderr: every agent event (agent §9.4) and every
-/// membership transition. The rest of the event stream is dispatch noise.
+/// The node's events on stderr: every agent event (agent §9.4), every change
+/// to its sandbox bound (agent-sandbox §4.3), and every membership
+/// transition. The rest of the event stream is dispatch noise.
 struct StderrEvents(NodeId);
 
 impl EventSink for StderrEvents {
     fn emit(&self, event: Event) {
         if let Some(event) = event.as_app::<AgentEvent>() {
+            eprintln!("[{}] {event:?}", self.0);
+        } else if let Some(event) = event.as_app::<AdmissionEvent>() {
             eprintln!("[{}] {event:?}", self.0);
         } else if event.is_membership() {
             eprintln!("[{}] {event:?}", self.0);

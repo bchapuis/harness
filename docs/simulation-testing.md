@@ -52,7 +52,7 @@ A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `cov
 
 ## Invariants
 
-An invariant lives with the contract it states: the framework's in `actor-simulation`, a crate's in its `testing` feature, a suite's in its file; fixtures live in a crate's `tests/support/`. Assert the catalogs rather than re-deriving them: actor (#1–#22), cluster utilities (U1–U2), write-ahead log (L1–L4), entity (E1–E21, facets F1–F4), workflow (W1–W7), agent (A1–A7), sandbox (S1–S5), and machine (M1–M6). Mind near-identical names across layers: U2 and E6 are different claims. #5 and #11 stay targeted tests, since the stream carries neither the mailbox bound nor a watch's identity.
+An invariant lives with the contract it states: the framework's in `actor-simulation`, a crate's in its `testing` feature, a suite's in its file; fixtures live in a crate's `tests/support/`. Assert the catalogs rather than re-deriving them: actor (#1–#22), cluster utilities (U1–U2), write-ahead log (L1–L4), entity (E1–E21, facets F1–F4), workflow (W1–W7), agent (A1–A7), sandbox (S1–S6), and machine (M1–M6). Mind near-identical names across layers: U2 and E6 are different claims. #5 and #11 stay targeted tests, since the stream carries neither the mailbox bound nor a watch's identity.
 
 ## Gaps
 

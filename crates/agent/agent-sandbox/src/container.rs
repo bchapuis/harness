@@ -39,11 +39,24 @@ use crate::native::capped;
 /// Fork-bomb guard on the container.
 const PIDS_LIMIT: u32 = 512;
 
+/// The container's memory bound, swap included, and so its weight against
+/// the node's admission bound (agent-sandbox §4.3). Room for an interpreter,
+/// a compiler, or a test run over a workspace capped at 64 MiB (entity-facets
+/// §5.1), at twice the microVM's guest memory, since a container's page cache
+/// counts against it too.
+pub(crate) const MEMORY_MIB: u32 = 512;
+
 /// Names this tier's containers apart from any other consumer's on the host.
 const NAME_PREFIX: &str = "agent-sandbox";
 
 /// How much of the agent id a container's name keeps.
 const AGENT_ID_CHARS: usize = 80;
+
+/// Pull `image` through `cli` unless the daemon holds it.
+pub(crate) async fn warm(cli: String, image: &str) -> Result<(), String> {
+    let host = ContainerHost::new(cli, NAME_PREFIX);
+    host.ensure_image(image).await.map_err(|e| e.to_string())
+}
 
 pub(crate) struct NativeContainer {
     host: ContainerHost,
@@ -63,6 +76,11 @@ pub(crate) struct NativeContainer {
     /// process, so an agent that made no `Native` call can be released
     /// outside a `tokio` runtime.
     attempted: AtomicBool,
+    /// Its `teardown` is set when the node evicts the container
+    /// (agent-sandbox §4.3), and cleared by whoever, under the slot's lock,
+    /// then removes it: the eviction's teardown, or this agent's next call,
+    /// which must not reuse it.
+    evicted: Arc<crate::Evicted>,
 }
 
 impl NativeContainer {
@@ -71,6 +89,7 @@ impl NativeContainer {
         image: String,
         workspace: &Path,
         agent: &str,
+        evicted: Arc<crate::Evicted>,
     ) -> NativeContainer {
         let readable: String = agent.chars().take(AGENT_ID_CHARS).collect();
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
@@ -82,12 +101,14 @@ impl NativeContainer {
             name: MachineName::unscoped(&format!("{readable}-{digest:016x}")),
             container: tokio::sync::Mutex::new(None),
             attempted: AtomicBool::new(false),
+            evicted,
         }
     }
 
     pub(crate) async fn run(&self, command: &str) -> Result<Value, ToolError> {
         let container = {
             let mut slot = self.container.lock().await;
+            self.remove_evicted(&mut slot).await;
             match &*slot {
                 Some(held) => Arc::clone(held),
                 None => Arc::clone(slot.insert(Arc::new(self.provision().await?))),
@@ -126,6 +147,7 @@ impl NativeContainer {
             .workspace(&self.workspace)
             .env("XDG_CACHE_HOME", "/tmp/.cache")
             .pids_limit(PIDS_LIMIT)
+            .memory_mib(MEMORY_MIB)
             // Not the image's own command. 2147483647 seconds, because
             // `busybox` rejects `infinity`.
             .entrypoint("sleep", ["2147483647".to_string()])
@@ -141,6 +163,20 @@ impl NativeContainer {
             .start_container(spec)
             .await
             .map_err(|e| ToolError::Sandbox(format!("native: provision: {e}")))
+    }
+
+    /// Remove the container if it is still marked evicted.
+    pub(crate) async fn teardown_evicted(&self) {
+        let mut slot = self.container.lock().await;
+        self.remove_evicted(&mut slot).await;
+    }
+
+    async fn remove_evicted(&self, slot: &mut Option<Arc<LiveContainer>>) {
+        if self.evicted.teardown.swap(false, Ordering::SeqCst)
+            && let Some(container) = slot.take()
+        {
+            container.stop().await;
+        }
     }
 
     /// Stops the machine it holds, which latches the handle so that its `Drop`

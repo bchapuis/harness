@@ -68,6 +68,10 @@ pub struct AgentSystemConfig {
     pub prompt_timeout: Duration,
     /// A tool call's bound when its declaration states none (§5.2).
     pub tool_timeout: Duration,
+    /// How long a sandboxed call waits for room on the node before it
+    /// resolves as `ToolError::Overloaded`, executing nothing (§3.3). Apart
+    /// from the call's timeout, which starts when the wait ends.
+    pub admission_timeout: Duration,
     /// No model call is issued with this many tokens or fewer left (§8.1
     /// item 2): a call that can fit no answer still pays its full input.
     pub budget_floor: u64,
@@ -75,7 +79,7 @@ pub struct AgentSystemConfig {
     /// times the child's carved steps (§7).
     pub child_wait_floor: Duration,
     /// Covers one model call and its tool round, so no less than
-    /// `tool_timeout`.
+    /// `admission_timeout` plus `tool_timeout`.
     pub child_wait_per_step: Duration,
 }
 
@@ -84,9 +88,14 @@ impl Default for AgentSystemConfig {
         AgentSystemConfig {
             prompt_timeout: Duration::from_secs(30),
             tool_timeout: Duration::from_secs(300),
+            // One reasoning response (hardware-envelope §2's last row): a step's
+            // wait the agent already lives with. A node that frees no room in
+            // that long is saturated, and the model is better told so than
+            // kept waiting, since it can do something else meanwhile.
+            admission_timeout: Duration::from_secs(30),
             budget_floor: ModelConfig::default().max_tokens,
             child_wait_floor: Duration::from_secs(600),
-            child_wait_per_step: Duration::from_secs(300),
+            child_wait_per_step: Duration::from_secs(330),
         }
     }
 }
