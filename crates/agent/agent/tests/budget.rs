@@ -184,6 +184,9 @@ fn delegate_to_a_slow_child(
         let alive = live_actors(&stream.events()).len();
         (outcomes.into_values().collect(), alive)
     });
+    // The child is still at work, so its alarm is pending and a scan for due
+    // ones can have begun in this very instant.
+    sim.run_for(Duration::from_millis(1));
     check(recorder.events());
     out
 }

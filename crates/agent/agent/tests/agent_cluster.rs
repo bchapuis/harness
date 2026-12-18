@@ -1,8 +1,8 @@
 //! Agents on a three-node cluster (agent §4.2, §5.3, §4.4, §8.2; A2, A4,
 //! A5, A6). Placement, the fence, and failover are the entity's (§4.4), so the
 //! runtime's part is what a new leader does with the journal it finds: each
-//! crash test kills a shard leader inside one window and re-contacts the
-//! agent from a survivor (§4.4). Consensus under a continuous nemesis is the
+//! crash test cuts a shard leader off inside one window, and the agent either
+//! is contacted from a survivor or comes back by its alarm (§4.4). Consensus under a continuous nemesis is the
 //! entity's own sweeps'.
 
 mod support;
@@ -60,6 +60,7 @@ struct Cluster {
     sim: Simulation,
     net: SimNetwork,
     recorder: Recorder,
+    ids: Vec<NodeId>,
     nodes: Vec<AgentSystem<SimNode>>,
 }
 
@@ -72,17 +73,24 @@ impl Cluster {
         model: ScriptedModel,
         sandboxes: ScriptedSandboxes,
     ) -> Cluster {
+        Cluster::start_on(&NODES, sim, kinds, model, sandboxes)
+    }
+
+    /// [`Cluster::start`] over the founding voters `ids`.
+    fn start_on(
+        ids: &[NodeId],
+        sim: Simulation,
+        kinds: &Kinds,
+        model: ScriptedModel,
+        sandboxes: ScriptedSandboxes,
+    ) -> Cluster {
         let recorder = Recorder::new();
         let swim = SwimConfig::default();
         let net = SimNetwork::new(&sim)
             .codec(CODEC)
-            .leader(
-                swim,
-                raft_config(NODES.to_vec()),
-                DowningPolicy::Conservative,
-            )
+            .leader(swim, raft_config(ids.to_vec()), DowningPolicy::Conservative)
             .events(Arc::new(recorder.clone()));
-        let systems = NODES.map(|id| net.join(id));
+        let systems: Vec<SimNode> = ids.iter().map(|&id| net.join(id)).collect();
         sim.run_for(secs(2));
         let host = |system: &SimNode| agent_system(system, kinds, model.clone(), sandboxes.clone());
         let nodes = systems.iter().map(host).collect();
@@ -91,6 +99,7 @@ impl Cluster {
             sim,
             net,
             recorder,
+            ids: ids.to_vec(),
             nodes,
         }
     }
@@ -109,8 +118,8 @@ impl Cluster {
         }));
     }
 
-    /// Re-submit a turn from `node` until it completes: resumption is
-    /// caller-driven (§4.4). Panics unless it completes within `settle`.
+    /// Re-submit a turn from `node` until it completes, for a caller that comes
+    /// back after a fault and waits for the outcome. Panics unless it completes within `settle`.
     fn complete(&self, node: usize, id: &str, turn_id: &'static str, settle: Duration) -> String {
         let agent = self.agent(node, "worker", id);
         self.sim.run_for_output(settle, async move {
@@ -164,13 +173,21 @@ impl Cluster {
             .expect("activated")
     }
 
+    /// Hold the run to the checkers once every node is back in reach: a node
+    /// left cut off has an ask of its peers in flight at any instant.
+    fn check(&self) {
+        self.net.heal();
+        self.sim.run_for(secs(30));
+        check(self.recorder.events());
+    }
+
     /// Crash the agent's leader, wait out the re-election, and return a
     /// surviving node.
     fn crash_leader(&self, id: &str) -> usize {
         let leader = self.leader(id);
         self.net.crash(leader);
         self.sim.run_for(secs(3));
-        NODES.iter().position(|n| *n != leader).unwrap()
+        self.ids.iter().position(|n| *n != leader).unwrap()
     }
 }
 
@@ -192,7 +209,43 @@ fn agents_run_once_across_a_converged_cluster() {
         let ran = (count(&records, "turn"), count(&records, "ended"));
         assert_eq!(ran, (1, 1), "{id}");
     }
-    check(cluster.recorder.events());
+    cluster.check();
+}
+
+/// Agents, and so their sandboxes, run on every node of a cluster larger than
+/// three, not only the first few: a shard's leader hosts its agents, there are
+/// more shards than nodes, and leadership is balanced (entity-storage §4, §6).
+#[test]
+fn agents_spread_over_every_node_of_a_six_node_cluster() {
+    let ids: Vec<NodeId> = (1..=6).map(NodeId::new).collect();
+    let spread = EntityConfig {
+        shards: 24,
+        replication_factor: 3,
+        idle_after: secs(600),
+        balance_interval: secs(2),
+        ..EntityConfig::default()
+    };
+    let kinds = solo(worker().entity(spread));
+    let model = ScriptedModel::steps(vec![tool_call("c1", "shell", json!({}))]);
+    let sim = Simulation::new(41);
+    let cluster = Cluster::start_on(&ids, sim, &kinds, model, ScriptedSandboxes::echo());
+    // The balancer's settling and its handoffs, before any agent activates.
+    cluster.sim.run_for(secs(60));
+
+    let agents: Vec<String> = (0..48).map(|i| format!("spread-{i}")).collect();
+    for (i, id) in agents.iter().enumerate() {
+        assert_eq!(cluster.complete(i % ids.len(), id, "t-1", secs(30)), "done");
+    }
+    let mut hosted: std::collections::BTreeMap<NodeId, usize> =
+        ids.iter().map(|&n| (n, 0)).collect();
+    for id in &agents {
+        *hosted.get_mut(&cluster.leader(id)).unwrap() += 1;
+    }
+    assert!(
+        hosted.values().all(|&n| n > 0),
+        "every node hosts some agent: {hosted:?}"
+    );
+    cluster.check();
 }
 
 /// §5.3, §5.1: the leader crashes after a `ModelResponse` commits and before
@@ -231,27 +284,28 @@ fn an_orphaned_call_resolves_by_its_policy_on_the_new_leader() {
     };
     assert_eq!(outcomes["c-unknown"], Err(unknown));
     assert_eq!(outcomes["c-shell"], Err(ToolError::Interrupted));
-    check(cluster.recorder.events());
+    cluster.check();
 }
 
 /// A4, §8.2 item 2: the parent's `RunEnded` commits `Canceled`, and its
 /// leader crashes before the cancel it owes the child is sent. The owed cancel
-/// derives from the journal, so the next contact, here a cancel sent again,
-/// drives it from the new leader; the child ends `Canceled` and the parent
+/// derives from the journal, and the agent's alarm has the new leader send it with
+/// nobody asking (§4.4); the child ends `Canceled` and the parent
 /// journals `CancelDelivered`.
 ///
 /// Every model call takes an hour, so only a cancel can end the child inside
 /// the test.
 #[test]
 fn an_owed_cancel_survives_a_leader_crash() {
-    let sim = Simulation::new(23);
+    let sim = Simulation::new(24);
     let delegation = json!({ "kind": "child", "prompt": "sub-task" });
     let answer = Ok(final_message("child-answer"));
     let model = tree_model(vec![delegation], answer).slow(sim.clock(), secs(3_600));
     let kinds = tree_kinds(|| replicated(secs(600)));
     let cluster = Cluster::start(sim, &kinds, model, ScriptedSandboxes::echo());
 
-    cluster.submit(0, "parent", "root-p", "t-1", secs(50_000));
+    // A caller that gives up at once, so that nothing re-submits the turn.
+    cluster.submit(0, "parent", "root-p", "t-1", secs(1));
     cluster.sim.run_for(secs(3_700));
     let delegated = |records: &[RecordBody]| count(records, "child") == 1;
     let parent = cluster.journal(0, "parent", "root-p", secs(10), delegated);
@@ -271,35 +325,32 @@ fn an_owed_cancel_survives_a_leader_crash() {
     cluster
         .net
         .partition(&[leader, NODES[survivor]], &[child_leader]);
-    let cancel = || {
-        let agent = cluster.agent(survivor, "parent", "root-p");
-        cluster.sim.block_on(async move {
-            for _ in 0..10 {
-                if agent.cancel(&TurnId::new("t-1")).await.is_ok() {
-                    return;
-                }
+    let agent = cluster.agent(survivor, "parent", "root-p");
+    cluster.sim.block_on(async move {
+        for _ in 0..10 {
+            if agent.cancel(&TurnId::new("t-1")).await.is_ok() {
+                return;
             }
-            panic!("the cancel was never acknowledged");
-        });
-    };
-    cancel();
-    cluster.net.crash(leader);
+        }
+        panic!("the cancel was never acknowledged");
+    });
+    // In this order: a heal brings a crashed node back too.
     cluster.net.heal();
+    cluster.net.crash(leader);
     cluster.sim.run_for(secs(3));
     let child_before = cluster.journal(survivor, child_kind, child, secs(10), |_| true);
     assert_eq!(count(&child_before, "ended"), 0, "the send was lost");
 
-    cancel();
     let canceled = |records: &[RecordBody]| ended(records) == Some(&Err(RunError::Canceled));
     cluster.journal(survivor, child_kind, child, secs(120), canceled);
     let delivered = |records: &[RecordBody]| count(records, "delivered") == 1;
     cluster.journal(survivor, "parent", "root-p", secs(60), delivered);
-    check(cluster.recorder.events());
+    cluster.check();
 }
 
 /// §4.2, §4.4: an acknowledged turn survives a crash while it is still queued.
 /// After the crash only the first turn's caller comes back, and the second
-/// still runs, since any contact starts the queue's head once no run is live.
+/// still runs, since the queue's head starts once no run is live.
 /// A6: the re-submissions journal no second turn, and a turn that ended under
 /// the new leader answers from its record.
 #[test]
@@ -333,5 +384,66 @@ fn an_acknowledged_queued_turn_survives_a_leader_crash() {
     assert_eq!(started(&records), ["t-1", "t-2"]);
     let tally = ["turn", "ended"].map(|label| count(&records, label));
     assert_eq!(tally, [2, 2], "{records:#?}");
-    check(cluster.recorder.events());
+    cluster.check();
+}
+
+/// §4.4, A2: nobody asks after either turn. The leader crashes while the first
+/// one's model call is out and the second waits behind it, and the new leader
+/// finishes both without another message. Reading the journal activates nothing
+/// (entity §7.1), so the reads here are no contact.
+#[test]
+fn an_interrupted_run_resumes_with_no_one_asking() {
+    let sim = Simulation::new(37);
+    let model = ScriptedModel::new(|_| Ok(final_message("done"))).slow(sim.clock(), secs(20));
+    let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
+    for turn_id in ["t-1", "t-2"] {
+        // A caller that gives up at once: no retry of its own reaches the agent.
+        cluster.submit(0, "worker", "a-alone", turn_id, secs(1));
+        cluster.sim.run_for(secs(2));
+    }
+    let running = |records: &[RecordBody]| count(records, "started") == 1;
+    cluster.journal(0, "worker", "a-alone", secs(10), running);
+
+    let survivor = cluster.crash_leader("a-alone");
+    let both_ended = |records: &[RecordBody]| count(records, "ended") == 2;
+    let records = cluster.journal(survivor, "worker", "a-alone", secs(90), both_ended);
+    assert_eq!(started(&records), ["t-1", "t-2"]);
+    cluster.check();
+}
+
+/// §4.4: a run longer than the alarm's interval keeps its alarm, so a crash late
+/// in it is found as one at its start is.
+#[test]
+fn a_long_run_is_resumed_after_a_late_crash() {
+    let sim = Simulation::new(43);
+    let model = ScriptedModel::new(|_| Ok(final_message("done"))).slow(sim.clock(), secs(200));
+    let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
+    cluster.submit(0, "worker", "a-long", "t-1", secs(1));
+    cluster.sim.run_for(secs(150));
+
+    let survivor = cluster.crash_leader("a-long");
+    let ended = |records: &[RecordBody]| count(records, "ended") == 1;
+    cluster.journal(survivor, "worker", "a-long", secs(250), ended);
+    cluster.check();
+}
+
+/// §4.4: an agent with no work left is not woken for it again, so it hibernates
+/// and stays down.
+#[test]
+fn an_agent_with_no_work_left_is_let_go() {
+    let sim = Simulation::new(47);
+    let model = ScriptedModel::new(|_| Ok(final_message("done")));
+    let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
+    assert_eq!(cluster.complete(0, "a-done", "t-1", secs(30)), "done");
+    cluster.sim.run_for(secs(1_000));
+    let lives = |up: bool| {
+        let events = cluster.recorder.events();
+        let counted = events.iter().filter(|e| match e.as_app::<EntityEvent>() {
+            Some(EntityEvent::Activated { entity, .. }) => up && entity.key() == "a-done",
+            Some(EntityEvent::Deactivated { entity, .. }) => !up && entity.key() == "a-done",
+            _ => false,
+        });
+        counted.count()
+    };
+    assert_eq!((lives(true), lives(false)), (1, 1));
 }

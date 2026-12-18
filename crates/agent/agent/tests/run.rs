@@ -4,6 +4,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use actor::Clock;
 use actor_simulation::Simulation;
@@ -286,5 +287,7 @@ fn a_rejected_resubmission_leaves_no_reply_mailbox() {
         clock.sleep(SETTLE).await;
         assert_eq!(live_actors(&stream.events()), before);
     });
+    // A scan for due alarms can have begun in this very instant.
+    sim.run_for(Duration::from_millis(1));
     check(recorder.events());
 }

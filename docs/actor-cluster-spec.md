@@ -121,6 +121,7 @@ A boundary between a clustered system and the layers above, which run consensus 
 | transfer leadership | a group id, a voter | whether the transfer started |
 | configured voters | nothing | the founding voter set |
 | current voters | nothing | the control group's current voter set |
+| serving members | nothing | the serving set (§3.2) |
 
 - Each group MUST provide election safety (at most one leader per term), log matching, and leader completeness. A group's term MUST NOT decrease on a node.
 - The clustered system opens the control group itself.

@@ -162,6 +162,8 @@ A cluster keeps each journal on three nodes by default. It arranges this by grou
 
 Every activation of the shard lives on the leader, and every command goes there. A persistent machine's machine runs on the leader too. The leader sends each record it appends to the two replicas.
 
+So the leaders decide where machines run. Elections alone do not keep them spread: after a node restarts, the shards it led stay with the nodes that took them over. Agents are handed back to a restarted node, but machines are not, because moving a shard cuts every SSH session on its machines (§3.2). A type spreads over at most as many nodes as it has shards, and `machine-node` founds 4 unless `--shards` says otherwise ([entity-storage](entity-storage-spec.md) §4, §6).
+
 In a cluster a record is committed once a majority of the set, the leader counted, has stored it: two nodes of three. So the cluster can lose any one node, disk and all, and no committed record with it ([entity-storage](entity-storage-spec.md) §3.1, §4).
 
 A caller need not know which node leads. It holds a **reference**, a handle made from the machine's name. The name alone places the machine: its hash lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). So a reference finds the leader from any node and sends to it.

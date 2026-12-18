@@ -94,7 +94,7 @@ curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
 
 Without the `Accept: text/event-stream` header the request blocks and returns the final outcome as JSON. The routes are registered in agent-gateway §7.1, and [`agent-tui`](../crates/agent/agent-tui/README.md) is a terminal client over them.
 
-Re-issuing the same `turn` id is the resume primitive: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6). Prompt `demo` again days later, through any gateway replica and node, and it resumes the same transcript.
+Re-issuing the same `turn` id is how a caller that lost its answer gets it: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6). Prompt `demo` again days later, through any gateway replica and node, and it resumes the same transcript.
 
 An agent stays until it is deleted. Archive one to close it to new turns and keep its records, and delete one to give its storage back (agent §4.5):
 
@@ -112,9 +112,9 @@ Each answers `204`. A delete cannot be undone, and `demo` then answers every pro
 2. Find the owner: the node whose stderr shows `RunStarted { agent: AgentId("alice/demo"), … }`.
 3. Kill that process.
 4. Within a few seconds the survivors log `Suspected { … }` then `Unreachable { … }`.
-5. Re-issue the same prompt, with the same `turn` id, through the gateway.
+5. Re-issue the same prompt, with the same `turn` id, through the gateway. Without it the turn resumes all the same, within about half a minute, and its outcome waits in the records.
 6. The new owner recovers the agent from a quorum, folds the journal, resumes the run from its last committed record, and returns the outcome. A tool call in flight when the node died resolves by its declared policy (`shell` interrupts: the model is told and decides whether to re-run it).
-7. Restart the node with the same command and flags: survivors log `Reachable`, and new agents place onto it again.
+7. Restart the node with the same command and flags: survivors log `Reachable`. About half a minute later its peers start handing it back its share of the shards, each at most one per ten seconds, and the agents of those shards run on it from their next message. A turn in flight on a shard that moves resumes there, as in step 5.
 
 A node that is not dead (a partition, a pause) cannot fork the transcript: its next append loses the fence.
 
@@ -181,6 +181,7 @@ let config = EntityConfig {
 - `--sandbox-memory <MiB>` is the node's admission bound (agent-sandbox §4.3): the memory its live sandbox environments may reserve together, each its own bound, 64 MiB for a `run_js` store, 512 MiB for a container (`--memory` and `--memory-swap`), and 256 MiB for a microVM. It defaults to half the machine's memory, read from `/proc/meminfo` or `sysctl hw.memsize`; under Docker Desktop the containers' memory is the Docker VM's, so set it to what that VM has. A call that finds no room waits up to 30 s and then answers `Overloaded`, having run nothing. The node prints every change to the bound as an `AdmissionEvent` on stderr: the leases per tier, the MiB they hold, and the queue's length.
 - At its start a node warms its sandbox image (agent-sandbox §4.2): `--mechanism container` pulls the image unless the daemon holds it, and `--mechanism microvm` copies two roots of `--base-image` into `--data/roots/`, a reflink where the filesystem has one, so that a boot claims a copy instead of making one.
 - `--secret` is the cluster association secret; the gateway's must match the nodes'.
+- `--shards` is each agent kind's founding shard count, 64 by default. A shard's leader runs its agents and their sandboxes, so a kind spreads over at most that many nodes, and each node leads about `shards / nodes` of them; found several per node. Every node must pass the same value, and it cannot change once agents exist: a different count hashes names to other shards. Each shard costs one Raft group directory and one open file per replica under `--data/raft`, so on a three-node cluster each node holds 128 groups for the two kinds.
 - `--api-url` points the nodes at a fake Messages API for offline testing.
 - `--tokens` gives the gateway a token file (`<principal> <token>` per line, reloaded on SIGHUP), required unless `--http` is loopback.
 

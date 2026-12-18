@@ -52,6 +52,14 @@ pub struct EntityConfig {
     pub recovery_timeout: Duration,
     /// Host handles cached per type (§5.2). The cache holds up to twice this.
     pub host_cache_capacity: usize,
+    /// How often a node checks whether it leads more of the type's shards than
+    /// the balance gives it, and if so hands one of them to the shard's
+    /// preferred leader (entity-storage §6). A handoff ends every activation on
+    /// that shard, whatever it is doing, so this is the rate limit too: one
+    /// shard per node per interval. `Duration::ZERO`, the default, disables
+    /// balancing, since only the type knows whether its entities can be cut
+    /// off at any time. Ignored on the local level.
+    pub balance_interval: Duration,
 }
 
 impl Default for EntityConfig {
@@ -68,6 +76,7 @@ impl Default for EntityConfig {
             quorum_timeout: Duration::from_secs(2),
             recovery_timeout: Duration::from_secs(2),
             host_cache_capacity: 65536,
+            balance_interval: Duration::ZERO,
         }
     }
 }
@@ -89,6 +98,7 @@ impl std::fmt::Debug for EntityConfig {
             .field("quorum_timeout", &self.quorum_timeout)
             .field("recovery_timeout", &self.recovery_timeout)
             .field("host_cache_capacity", &self.host_cache_capacity)
+            .field("balance_interval", &self.balance_interval)
             .finish()
     }
 }

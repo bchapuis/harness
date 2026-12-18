@@ -92,7 +92,7 @@ async fn gateway(config: GatewayConfig) -> Arc<Gateway<Sys>> {
         .register(
             KindId::new("worker"),
             kind(EntityConfig {
-                snapshot_every: 6,
+                snapshot_every: 10,
                 ..EntityConfig::default()
             }),
         );

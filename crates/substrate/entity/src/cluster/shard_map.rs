@@ -41,6 +41,7 @@ use crate::shard::MAP_SHARD_INDEX;
 use crate::shard::ShardId;
 use crate::shard::group_id_for;
 use crate::shard::initial_ranges;
+use crate::shard::preferred_leaders;
 use crate::shard::select_replicas;
 use crate::store::node::NodeStore;
 
@@ -304,6 +305,7 @@ impl RaftShardMap {
         shards: usize,
         replicas: usize,
         split_threshold_bytes: u64,
+        balance_interval: Duration,
         local: NodeStore,
         transport: Arc<dyn ReplicaTransport>,
         timeouts: Timeouts,
@@ -388,6 +390,14 @@ impl RaftShardMap {
             Arc::downgrade(&inner),
             emit,
         )));
+        if !balance_interval.is_zero() {
+            consensus.launch(Box::pin(balance_loop(
+                consensus.clone(),
+                entity_type,
+                balance_interval,
+                Arc::downgrade(&inner),
+            )));
+        }
         if split_threshold_bytes > 0 {
             consensus.launch(Box::pin(split_trigger_loop(
                 consensus.clone(),
@@ -1261,6 +1271,117 @@ async fn split_trigger_loop<R: RaftConsensus + ActorSystem>(
     .await;
 }
 
+/// Balancer ticks with an unchanged view (voters and applied map) before the
+/// balancer acts: a join, a departure, or a migration settles first, so no
+/// node hands leadership on a view its peers have not reached.
+const BALANCE_SETTLE_TICKS: u32 = 3;
+
+/// The shards this node should hand off, in the order to try, each with the
+/// node to hand it to (entity-storage §6). Empty unless this node leads more
+/// shards than [`preferred_leaders`] gives it; then every idle shard it leads
+/// whose preferred leader is another node.
+///
+/// Each handoff puts a shard on its preferred leader, and a shard on its
+/// preferred leader is never handed off, so under a steady view the handoffs
+/// end. Where they end, no node leads more than its preference count, and since
+/// those counts sum to the shards, every node leads exactly its count.
+fn balance_moves(
+    entity_type: &'static str,
+    self_node: NodeId,
+    allocs: &[(u32, Allocation)],
+    voters: &[NodeId],
+    leads: impl Fn(u32) -> bool,
+) -> Vec<(u32, NodeId)> {
+    let replicas: Vec<(u32, Vec<NodeId>)> = allocs
+        .iter()
+        .map(|(shard, alloc)| (*shard, alloc.current.clone()))
+        .collect();
+    let preferred = preferred_leaders(entity_type, &replicas, voters);
+    let share = preferred.values().filter(|&&n| n == self_node).count();
+    let led: Vec<&(u32, Allocation)> = allocs.iter().filter(|(shard, _)| leads(*shard)).collect();
+    if led.len() <= share {
+        return Vec::new();
+    }
+    led.into_iter()
+        .filter(|(_, alloc)| alloc.idle())
+        .filter_map(|(shard, _)| {
+            let to = *preferred.get(shard)?;
+            (to != self_node).then_some((*shard, to))
+        })
+        .collect()
+}
+
+/// The voters and map generation the balancer last saw, and for how many of
+/// its ticks they have held.
+#[derive(Default)]
+struct BalanceView {
+    seen: Option<(Vec<NodeId>, u64)>,
+    ticks: u32,
+}
+
+/// Balance shard leadership (entity-storage §6): a shard's leader hosts its
+/// entities, so leadership left where elections put it piles onto the nodes
+/// that outlived the others. Every node runs this for itself and hands at most
+/// one shard per tick, to that shard's preferred leader, and only once its view
+/// has held still for [`BALANCE_SETTLE_TICKS`]. A target not caught up refuses,
+/// and the next candidate is tried.
+async fn balance_loop<R: RaftConsensus + ActorSystem>(
+    consensus: R,
+    entity_type: &'static str,
+    interval: Duration,
+    inner: Weak<Mutex<Inner>>,
+) {
+    let consensus = &consensus;
+    let self_node = consensus.node();
+    // A `Mutex`, so the tick future stays `Send`.
+    let view: Mutex<BalanceView> = Mutex::new(BalanceView::default());
+    let view = &view;
+    driver_loop(
+        consensus,
+        interval,
+        &inner,
+        || inner.upgrade(),
+        move |inner| async move {
+            let voters = consensus.cluster_voters();
+            let serving = consensus.serving_members();
+            let (generation, allocs) = {
+                let guard = lock(&inner);
+                (guard.allocation_generation, guard.allocs())
+            };
+            {
+                let mut view = lock(view);
+                // A voter out of reach holds the balance where failover put it:
+                // a handoff then moves entities that already moved once, and
+                // one to the missing voter would go nowhere.
+                if !voters.iter().all(|v| serving.contains(v)) {
+                    *view = BalanceView::default();
+                    return;
+                }
+                let seen = Some((voters.clone(), generation));
+                if view.seen != seen {
+                    *view = BalanceView { seen, ticks: 0 };
+                }
+                view.ticks = view.ticks.saturating_add(1);
+                if view.ticks <= BALANCE_SETTLE_TICKS {
+                    return;
+                }
+            }
+            let moves = balance_moves(entity_type, self_node, &allocs, &voters, |shard| {
+                consensus.group_is_leader(shard_group_id(entity_type, shard))
+            });
+            for (shard, target) in moves {
+                if consensus
+                    .transfer_leadership(shard_group_id(entity_type, shard), target)
+                    .await
+                {
+                    return;
+                }
+            }
+        },
+    )
+    .await;
+}
+
 /// Emit `LeaderChanged` once per shard and term this node wins (entity §9).
 async fn leader_watch_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
@@ -1424,6 +1545,66 @@ mod tests {
                 .is_none(),
             "a snapshot install was mistaken for a command",
         );
+    }
+
+    fn three_shards_on(nodes: &[u64]) -> Vec<(u32, Allocation)> {
+        let replicas: Vec<NodeId> = nodes.iter().map(|&n| NodeId::new(n)).collect();
+        initial_ranges(3)
+            .into_iter()
+            .enumerate()
+            .map(|(i, range)| (i as u32, Allocation::founding(range, replicas.clone())))
+            .collect()
+    }
+
+    /// entity-storage §6: a node over its share offers every idle shard it leads
+    /// whose preferred leader is another node, each to that node; a node at its
+    /// share offers none; and a busy shard is never offered.
+    #[test]
+    fn a_node_over_its_share_offers_its_shards_to_their_preferred_leaders() {
+        let voters: Vec<NodeId> = [1, 2, 3].map(NodeId::new).to_vec();
+        let mut allocs = three_shards_on(&[1, 2, 3]);
+        let one = NodeId::new(1);
+        let replicas: Vec<(u32, Vec<NodeId>)> = allocs
+            .iter()
+            .map(|(s, a)| (*s, a.current.clone()))
+            .collect();
+        let preferred = preferred_leaders("acct", &replicas, &voters);
+        assert_eq!(
+            preferred.values().collect::<BTreeSet<_>>().len(),
+            3,
+            "three shards over three nodes: one each"
+        );
+
+        let moves = balance_moves("acct", one, &allocs, &voters, |_| true);
+        let expected: Vec<(u32, NodeId)> = preferred
+            .iter()
+            .filter(|(_, n)| **n != one)
+            .map(|(s, n)| (*s, *n))
+            .collect();
+        assert_eq!(
+            moves, expected,
+            "leading all three, it offers the two not its own"
+        );
+
+        let mine = preferred.iter().find(|(_, n)| **n == one).map(|(s, _)| *s);
+        let at_share = balance_moves("acct", one, &allocs, &voters, |s| Some(s) == mine);
+        assert!(at_share.is_empty(), "at its share it offers nothing");
+
+        let busy = expected[0].0;
+        alloc_mut(&mut allocs, busy).in_flight = InFlight::Migrating(voters.clone());
+        let moves = balance_moves("acct", one, &allocs, &voters, |_| true);
+        assert!(
+            moves.iter().all(|(s, _)| *s != busy),
+            "a migrating shard is not handed off: {moves:?}"
+        );
+    }
+
+    fn alloc_mut(allocs: &mut [(u32, Allocation)], shard: u32) -> &mut Allocation {
+        &mut allocs
+            .iter_mut()
+            .find(|(s, _)| *s == shard)
+            .expect("the shard")
+            .1
     }
 
     #[test]

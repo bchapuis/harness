@@ -531,7 +531,10 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
         };
         let floor = match self.table.get(&msg.id) {
             Some(resident) if resident.shard == shard.index => {
-                match (resident.committed.head(), resident.committed.confirmed_term()) {
+                match (
+                    resident.committed.head(),
+                    resident.committed.confirmed_term(),
+                ) {
                     (Some(head), Some(confirmed)) if confirmed == term => head,
                     // Still rehydrating.
                     (None, _) => return Ok(ReadReply::Warming),

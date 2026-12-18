@@ -160,7 +160,7 @@ A consumer holding an activation-scoped resource:
 
 - MUST veto hibernation while the resource is opening (§6);
 - MUST settle, not relaunch, the effects that needed a resource whose open failed, with the failure's reason, in the same pass that closes the failed resource;
-- MUST release the resource on every deactivation path, from its deactivation hook (entity §3.1).
+- MUST release the resource on every deactivation path, from its deactivation hook (entity §3.1), and one whose open completes after its activation ended as soon as it has opened.
 
 ## 8. Awaiting a durable outcome
 

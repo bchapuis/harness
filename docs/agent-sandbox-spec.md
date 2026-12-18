@@ -37,7 +37,7 @@ A sandbox provider supplies the isolated environments in which the agent runtime
 - **Single-tier loss**: one tier environment is gone while the sandbox survives.
 - **Shared-kernel confinement** and **hardware isolation**: the two grades of a machine host's mechanism (machine-host §2).
 - **Weight**: what one tier environment reserves of its node, in a unit the provider states (§4.3).
-- **Admission bound**: the weight a node's live tier environments may hold together, shared by every sandbox one provider opens on the node.
+- **Admission bound**: the weight a node's live tier environments can hold together, shared by every sandbox one provider opens on the node.
 - **Lease**: a tier environment's hold on its weight, from the call that provisions it until its sandbox's release has torn the environment down, or the environment is evicted. A lease is **busy** while a call runs in its environment, **pinned** from an admission (§3.1) until the call it admitted starts, and **idle** otherwise.
 - **Eviction**: the provider takes an idle lease back to make room for another environment, and tears that environment down.
 

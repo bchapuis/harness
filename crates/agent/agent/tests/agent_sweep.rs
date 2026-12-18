@@ -297,9 +297,8 @@ struct Closed {
 
 /// `agents` agents take one turn each under the cluster nemesis, and each is
 /// then kept, archived, or deleted, as the seed draws. Once the nemesis is
-/// over the workload heals the network and contacts every agent again:
-/// resumption is caller-driven (§4.4), and so is a reclamation a fault cut
-/// short (§4.5). What is left then is [`NothingLeftBehind`]'s to judge.
+/// over the workload heals the network and contacts every agent again, since a
+/// reclamation a fault cut short waits for another delete (§4.5). What is left then is [`NothingLeftBehind`]'s to judge.
 struct Closing {
     agents: usize,
     closed: Closed,

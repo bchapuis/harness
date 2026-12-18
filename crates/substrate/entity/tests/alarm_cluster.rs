@@ -124,6 +124,31 @@ fn alarm_fires_callerlessly_after_a_leader_crash() {
     });
 }
 
+/// entity-facets §5.4: a leader cut off from its replicas still believes it
+/// leads, and its index still holds the deadline. It wakes nobody for it: each
+/// wake would start work that can never commit.
+#[test]
+fn a_leader_without_a_quorum_wakes_no_entity() {
+    let sim = Simulation::new(11);
+    let (net, timers, recorder) = cluster(&sim, 1);
+    let key = "t/cut";
+    arm(&sim, &timers[0], key);
+    let leader = timers[0].leader(key).expect("the shard elected a leader");
+    let wakes = || {
+        let events = recorder.events();
+        let woken = events.iter().filter(|e| {
+            matches!(e.as_app(), Some(EntityEvent::Activated { node, entity })
+                if *node == leader && entity.key() == key)
+        });
+        woken.count()
+    };
+    let before = wakes();
+    net.crash(leader);
+    // The resident entity's own timer fires first, and its commit fails.
+    sim.run_for(Duration::from_secs(90));
+    assert_eq!(wakes(), before, "the cut-off leader woke it");
+}
+
 /// entity-storage §7: after a split moves about half the entities to a child, the
 /// child's driver fires them from its index, and the parent's clears the stale
 /// entries it inherited.

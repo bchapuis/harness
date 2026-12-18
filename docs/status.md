@@ -52,6 +52,10 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **A range heals nothing:** a leader that misses a blob, or drops a corrupt copy of it, serves every ranged get of that blob from a peer until a whole get replaces its copy (entity-storage §9). Nothing sends the whole get on its own, except a facet-root repair for the blobs it covers.
 - **A cold blob store:** an entity's blobs live only on its shard's replicas (entity-storage §9); no external object store holds them. The journal's blob operations (entity-storage §3.1) are where one would plug in.
 - **A fence or bound write under the store's lock:** the file store keeps every shard's fence and append bound under one lock, which every append and `prepare` takes and a raise holds across its file's flushes (entity-storage §3.2). After a failover each shard's first fence raise on a node stalls the appends of every shard there for those flushes, one per term per shard.
+- **Balance by count:** leadership is balanced by how many shards each node leads, not by how many entities are active on them or what they cost (entity-storage §6), and a handoff takes no account of activity: it can end an agent's activation mid-turn, and the turn waits up to about 30 s for the agent's alarm to resume it (agent §4.4).
+- **Machines are not balanced:** `machine-node` leaves leadership balancing off (entity-storage §6), because a handoff captures nothing and severs every connection (machine §7). After a node restarts, the machine shards it led stay where failover put them until their leaders fail or stop.
+- **Balance while a voter is out of reach:** the balancer stops while any voter is unreachable (entity-storage §6), so a dead voter that the downing policy never removes holds leadership where failover put it until the voter returns.
+- **A handoff handed back:** a peer's balancer can hand a shard back to a node in the moment between that node's stop handoff (entity-storage §5.2) and its exit, and that shard then waits out an election.
 - **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (entity-storage §6); an operator sees only its shards handed off.
 
 ## 8. Entity facets
@@ -78,6 +82,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 11. Machine
 
+- **Founding shards:** `machine-node` founds 4 shards unless `--shards` says otherwise, so a cluster runs its machines on at most four nodes, short of the SHOULD of entity-storage §4 on any larger cluster. `agent-node` derives its 64 from the cost of a shard; the machine node has not had that derivation.
 - **Capture before a planned handoff:** a cooperative handoff captures nothing, so a rolling restart costs an attached machine with uncaptured writes M3's window (machine §7).
 - **Connections across a move:** a leadership change severs established connections (machine §7), so a client reconnects, through any gateway.
 - **Ending live connections:** no command ends an attached connection; a revocation acts at the next authentication (machine §4).
@@ -96,8 +101,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 12. Agent
 
-- **Resumption without a caller:** nothing reactivates an agent on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (entity-facets §5.4).
-- **A deleted agent's remainder:** a deletion leaves the tombstone's snapshot, and the agent's journal segment and store manifest entry on every replica, for good: the entity layer drops no entity (agent §4.5), and a store compacts out of its manifest only the ids of entities it removed when a split or merge moved them away (entity-storage §11). A replica out of reach when the deletion compacts the journal or destroys the blob area keeps its copy of the records and blobs until the delete is sent again, which saves the tombstone and drops the blob area once more; nothing sends one on its own. An owed delete at rest waits for the next message to its agent, like every other resumption.
+- **Deferred and recurring runs:** an agent's alarm only brings back work that is unfinished (agent §4.4). No run can be scheduled for later, and none recurs.
+- **A deleted agent's remainder:** a deletion leaves the tombstone's snapshot, and the agent's journal segment and store manifest entry on every replica, for good: the entity layer drops no entity (agent §4.5), and a store compacts out of its manifest only the ids of entities it removed when a split or merge moved them away (entity-storage §11). A replica out of reach when the deletion compacts the journal or destroys the blob area keeps its copy of the records and blobs until the delete is sent again, which saves the tombstone and drops the blob area once more; nothing sends one on its own.
 - **Events under an ambiguous commit:** an append whose outcome the journal cannot tell can have landed (entity-storage §5.1). The activation steps down without emitting the events of those records, so the event stream can show a run's end with no start while the journal holds both. The cluster sweep that closes agents leaves the run-discipline checker out for that reason.
 - **An archive keeps everything:** an archived agent's journal, workspace, and blobs stay at full size (agent §4.5); only its sandbox is released. No tier moves an archived agent to colder storage.
 - **Context compaction:** an over-long transcript fails the run (agent §3.1); a checkpoint record that replaces earlier transcript would have to preserve A1.

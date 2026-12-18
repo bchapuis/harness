@@ -60,12 +60,15 @@ fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
 
 /// How often the agent activated and deactivated.
 fn lifecycle(events: &[Event]) -> (usize, usize) {
-    let entity = |e: &Event| e.as_app::<EntityEvent>().cloned();
-    let count = |is: fn(&EntityEvent) -> bool| events.iter().filter_map(entity).filter(is).count();
-    (
-        count(|e| matches!(e, EntityEvent::Activated { .. })),
-        count(|e| matches!(e, EntityEvent::Deactivated { .. })),
-    )
+    let count = |up: bool| {
+        let counted = events.iter().filter(|e| match e.as_app::<EntityEvent>() {
+            Some(EntityEvent::Activated { entity, .. }) => up && entity.key() == "s",
+            Some(EntityEvent::Deactivated { entity, .. }) => !up && entity.key() == "s",
+            _ => false,
+        });
+        counted.count()
+    };
+    (count(true), count(false))
 }
 
 /// A1, §4.4: an agent that hibernated between two turns has the journal of
@@ -100,9 +103,10 @@ fn a_hibernated_agent_resumes_to_the_journal_of_one_that_never_stopped() {
 fn a_read_below_the_compaction_base_reports_the_truncation() {
     let sim = Simulation::new(7);
     let (system, _) = node(&sim);
-    // Four records a turn: four turns cross the trigger with records to spare.
+    // Four records a turn, and its alarm's two: four turns cross the trigger
+    // with records to spare.
     let compacting = EntityConfig {
-        snapshot_every: 6,
+        snapshot_every: 10,
         ..idle(AWAKE)
     };
     let kinds = solo(worker().entity(compacting));

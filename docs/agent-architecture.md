@@ -209,6 +209,8 @@ A cluster keeps each journal on three nodes by default. It arranges this by grou
 
 Every activation of the shard lives on the leader, and every command goes there. The leader sends each record it appends to the two replicas.
 
+So the leaders decide where agents run, and their sandboxes with them. A cluster has many more shards than nodes, 64 for each agent kind as `agent-node` starts by default, so every node leads some. Elections alone would not keep that spread: after a node restarts, the shards it led stay with the nodes that took them over. So each node that leads more shards than its share hands one back to the node that should lead it, one at a time, and that shard's agents move as they do when a leader is lost (§3.2) ([entity-storage](entity-storage-spec.md) §4, §6).
+
 In a cluster a record is committed once a majority of the set, the leader counted, has stored it: two nodes of three. So the cluster can lose any one node, disk and all, and no committed record with it ([entity-storage](entity-storage-spec.md) §3.1, §4).
 
 A caller need not know which node leads. It holds a **reference**, a handle made from the agent's name. The name alone places the agent: its hash lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). So a reference finds the leader from any node and sends to it.

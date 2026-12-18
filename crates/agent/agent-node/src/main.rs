@@ -37,6 +37,7 @@ use agent::AgentEvent;
 use agent::AgentSystem;
 use agent::AgentSystemConfig;
 use agent::Budget;
+use agent::EntityConfig;
 use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
@@ -51,6 +52,39 @@ use entity::EntityNode;
 /// How long the node waits for the cluster before serving anyway: several
 /// probe intervals and elections.
 const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Each agent kind's founding shard count (entity-storage §4), unless `--shards`
+/// says otherwise. A shard's leader hosts its agents and so runs their
+/// sandboxes, so a kind spreads over at most this many nodes, and with
+/// leadership balanced (entity-storage §6) each node leads `shards / nodes` of
+/// a kind's shards.
+///
+/// Derived here (hardware-envelope §3.6), not inherited. A shard costs one
+/// leader-election group on each of its three replicas, and nothing is written
+/// to that group's log. So a group costs a directory, a `term` file, and one
+/// open log descriptor per replica; one fsync per replica per election; and
+/// one heartbeat of about 100 bytes as JSON per follower every 250 ms, batched
+/// with every other group's into one frame per peer, and a reply of about 70.
+/// At 64 shards and two kinds that is 128 groups, about 170 KB/s of beats and
+/// replies for the whole cluster, near 0.05% of one node's 125 MB/s port (I1).
+/// On a cluster of three every node replicates every shard and holds all 128
+/// groups: 128 descriptors, under the 256 a macOS shell allows by default.
+/// The benefit is spread: at 64, each node of six leads 10 or 11 shards of a
+/// kind, within 6% of an even share, and a node of 32 still leads two on
+/// average. More shards buy little evenness at these sizes and cost
+/// descriptors on small clusters; a larger cluster founds more, or splits
+/// (entity-storage §7). The count is fixed at founding: every node passes the
+/// same value, and changing it later moves names to other shards.
+const DEFAULT_SHARDS: usize = 64;
+
+/// How often a node that leads more than its share of a kind's shards hands one
+/// back (entity-storage §6). A handoff can cut a turn off, which the
+/// agent's alarm resumes (agent §4.4), so a kind can be balanced where a machine,
+/// whose session it would end, cannot. Ten seconds: a node that rejoins a
+/// cluster of six gets its share of 64 shards, about 11, from five peers
+/// handing off in parallel, under a minute after the view settles, which
+/// itself takes three intervals.
+const BALANCE_INTERVAL: Duration = Duration::from_secs(10);
 
 const USAGE: &str = "\
 usage:
@@ -71,6 +105,9 @@ but --id, --data, and --sandbox-memory):
   --client <id>=<host> admit a non-voting cluster client (the gateway): an id
                        OUTSIDE 1..=--nodes, reachable at <host>. Repeatable.
   --port-base <p>      node/client i's transport port = p+i-1 (7401)
+  --shards <n>         founding shards per agent kind; agents spread over at
+                       most this many nodes. Fixed once the cluster has data.
+                                                          (64)
   --model <id>         Anthropic model id                 (claude-sonnet-4-6)
   --secret <s>         cluster secret                     (agent-standalone)
   --api-url <url>      Messages API base                  (https://api.anthropic.com)
@@ -161,6 +198,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     let mut peer_hosts = BTreeMap::new();
     let mut clients = BTreeMap::new();
     let mut port_base = 7401u16;
+    let mut shards = DEFAULT_SHARDS;
     let mut model_id = "claude-sonnet-4-6".to_string();
     // A fixed wire default, older than the node crate's rename: nodes and
     // gateways that rely on it must keep agreeing.
@@ -194,6 +232,7 @@ async fn node(args: &[String]) -> Result<(), String> {
             "--peer" => place(&mut peer_hosts)?,
             "--client" => place(&mut clients)?,
             "--port-base" => port_base = parse(flag, value)?,
+            "--shards" => shards = parse(flag, value)?,
             "--model" => model_id = value.clone(),
             "--secret" => secret = value.clone(),
             "--api-url" => api_url = value.clone(),
@@ -216,6 +255,9 @@ async fn node(args: &[String]) -> Result<(), String> {
     }
     if id == 0 {
         return Err("--id is required".to_string());
+    }
+    if shards == 0 {
+        return Err("--shards must be at least 1".to_string());
     }
     // The sandbox provider, and the image its kinds' sandbox config names. Every
     // mechanism keeps the workspace in the agent entity (entity-facets §5.1); the
@@ -323,7 +365,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     // Every entity type is hosted through `entity_node`, so the handoff at the
     // stop covers them all.
     let entity_node = EntityNode::durable(system.clone(), &data);
-    let kinds = kinds(&model_id, &sandboxes, sandbox_config);
+    let kinds = kinds(&model_id, &sandboxes, sandbox_config, shards);
     let _agent_system = AgentSystem::builder(system.clone(), &kinds)
         .entity_node(entity_node.clone())
         .config(AgentSystemConfig {
@@ -394,9 +436,15 @@ where
 
 /// The kinds every node registers. An agent pins its kind's digest, so every
 /// node must register the same definitions (agent §6.2): hence the same
-/// `--model` and sandbox flags cluster-wide. The tools are the provider's own
-/// declarations, so a kind cannot declare an environment the node lacks.
-fn kinds(model: &str, sandboxes: &TieredSandboxes, sandbox_config: Option<SandboxConfig>) -> Kinds {
+/// `--model` and sandbox flags cluster-wide, and the same `--shards`, since a
+/// name must hash to the same shard everywhere. The tools are the provider's
+/// own declarations, so a kind cannot declare an environment the node lacks.
+fn kinds(
+    model: &str,
+    sandboxes: &TieredSandboxes,
+    sandbox_config: Option<SandboxConfig>,
+    shards: usize,
+) -> Kinds {
     let guidance = if sandboxes.has_shell() {
         "Use the `shell` tool for anything you need to inspect, compute, or build; it runs in \
          your agent's private workspace directory, which persists across your turns. To \
@@ -420,7 +468,11 @@ fn kinds(model: &str, sandboxes: &TieredSandboxes, sandbox_config: Option<Sandbo
             Some(sandbox_config) => kind.sandbox(sandbox_config.clone()),
             None => kind,
         };
-        kind.budget(budget)
+        kind.budget(budget).entity(EntityConfig {
+            shards,
+            balance_interval: BALANCE_INTERVAL,
+            ..EntityConfig::default()
+        })
     };
     let assistant = kind(
         format!(

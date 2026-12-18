@@ -613,6 +613,15 @@ impl AgentState {
         }
     }
 
+    /// Whether the agent owes work: a run, a queued turn, or a cancel or a delete
+    /// its children have not acknowledged.
+    pub(crate) fn unfinished(&self) -> bool {
+        if self.deleted {
+            return !self.children.is_empty();
+        }
+        self.live.is_some() || !self.queue.is_empty() || !self.cancels_owed.is_empty()
+    }
+
     /// A turn's recorded outcome: `None` while it is queued or running, or was
     /// never accepted. A deleted agent's every turn reads as deleted (§4.5).
     pub(crate) fn outcome(&self, turn: &TurnId) -> Option<RunOutcome> {

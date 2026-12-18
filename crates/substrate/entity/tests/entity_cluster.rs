@@ -367,7 +367,13 @@ fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
     assert_eq!(removed, Ok(()), "the victim left the control quorum");
     sim.run_for(secs(10));
 
-    let after = hosts[0].replicas(key);
+    // Read through a survivor: the victim leaves the map group too, so its own
+    // view of the map stops where it left.
+    let survivor = founders
+        .iter()
+        .position(|s| s.node() != victim)
+        .expect("a survivor");
+    let after = hosts[survivor].replicas(key);
     assert!(
         !after.contains(&victim),
         "the victim left the shard: {after:?}"
@@ -377,7 +383,11 @@ fn shrinking_the_cluster_moves_shards_off_a_removed_node() {
         before.len(),
         "the shard kept its replication factor"
     );
-    let balance = drive(&sim, secs(12), ask(&hosts[0], key, ReadBalance, secs(11)));
+    let balance = drive(
+        &sim,
+        secs(12),
+        ask(&hosts[survivor], key, ReadBalance, secs(11)),
+    );
     assert_eq!(balance, Ok(700));
 }
 

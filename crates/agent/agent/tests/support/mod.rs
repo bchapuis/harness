@@ -617,7 +617,7 @@ pub const A_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 2,
         spec: "agent §4.2, §4.4, §8",
-        property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and a caller re-contacts the agent, no run remains pending past its budget's bound",
+        property: "Run termination: every RunStarted is followed by exactly one RunEnded; once faults cease and partitions heal, no run remains pending past its budget's bound",
         verify: &[
             Verify::Checker("agent-run-discipline"),
             Verify::SimTest("agent/agent/tests/run.rs, agent/agent/tests/agent_cluster.rs"),
