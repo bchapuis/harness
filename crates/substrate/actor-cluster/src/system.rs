@@ -57,6 +57,7 @@ use crate::protocol::RaftBeat;
 use crate::protocol::RaftBeatReply;
 use crate::protocol::Transport;
 use crate::raft::Committed;
+use crate::raft::Confirmation;
 use crate::raft::EntryPayload;
 use crate::raft::GroupId;
 use crate::raft::MultiRaft;
@@ -509,6 +510,11 @@ where
         self.inner.raft.as_ref()?.group(group)
     }
 
+    /// The election timeout, in leader-based mode.
+    fn election_timeout(&self) -> Option<Duration> {
+        Some(self.inner.raft.as_ref()?.election_timeout())
+    }
+
     fn commit_sinks(&self) -> MutexGuard<'_, BTreeMap<GroupId, Sender<Committed>>> {
         self.inner
             .commit_sinks
@@ -881,6 +887,39 @@ where
 
     fn group_leader(&self, group: GroupId) -> Option<NodeId> {
         self.group(group)?.leader_hint()
+    }
+
+    fn leased_term(&self, group: GroupId) -> Option<u64> {
+        self.group(group)?.leased_term(self.inner.clock.now())
+    }
+
+    /// The lease when it holds; else one heartbeat round to every member,
+    /// stamped now, and a wait until a quorum echoes that stamp or later. A voter
+    /// that echoes it had not moved to a higher term when the round reached it,
+    /// so no newer leader was elected before the round began.
+    async fn confirm_leadership(&self, group: GroupId) -> Option<u64> {
+        let raft = self.group(group)?;
+        let since = self.inner.clock.now();
+        if let Some(term) = raft.leased_term(since) {
+            return Some(term);
+        }
+        let (term, out) = raft.begin_confirm(since)?;
+        self.apply_raft_output(group, out).await;
+        let deadline = since + self.election_timeout()?;
+        loop {
+            let wait = match raft.confirm_status(term, since) {
+                Confirmation::Confirmed => return Some(term),
+                Confirmation::Lost => return None,
+                Confirmation::Pending(wait) => wait,
+            };
+            let remaining = deadline.duration_since(self.inner.clock.now());
+            if remaining.is_zero() {
+                return None;
+            }
+            // A closed receiver is a change of role or term, which the next
+            // status reports.
+            let _ = self.inner.clock.timeout(remaining, wait.recv()).await;
+        }
     }
 }
 

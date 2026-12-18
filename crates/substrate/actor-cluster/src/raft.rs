@@ -1,8 +1,9 @@
 //! A deterministic multi-group Raft (actor-cluster §5.4.3, §3.5): elections,
 //! replication, quorum commit, single-server voter changes, learners,
-//! snapshots, and leadership transfer. A group's entries carry opaque
-//! application bytes; membership is the group `GroupId::CONTROL`. Time and
-//! jitter come from the caller, so a group replays under simulation.
+//! snapshots, leadership transfer, and the leader lease (actor-cluster §3.5.1).
+//! A group's entries carry opaque application bytes; membership is the group
+//! `GroupId::CONTROL`. Time and jitter come from the caller, so a group replays
+//! under simulation.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -183,20 +184,25 @@ pub struct RaftConfig {
     pub election_timeout: Duration,
     /// Well under the election timeout.
     pub heartbeat_interval: Duration,
+    /// The clock-drift bound (actor-cluster §3.5.1): over any span of one
+    /// election timeout, no node's clock runs ahead of another's by this much.
+    /// A leader's lease lasts the election timeout less this bound.
+    pub clock_drift: Duration,
     /// Each `(group, node)`'s store. Calling it again MUST return the same durable
     /// state, or a restarted voter forgets the vote it cast.
     pub storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftStorage> + Send + Sync>,
 }
 
 impl RaftConfig {
-    /// A 1 s election timeout, 250 ms heartbeats, and one in-memory store per
-    /// `(group, node)`, kept as long as the config is.
+    /// A 1 s election timeout, 250 ms heartbeats, a 100 ms clock-drift bound,
+    /// and one in-memory store per `(group, node)`, kept as long as the config is.
     pub fn new(voters: Vec<NodeId>) -> RaftConfig {
         let stores: Mutex<BTreeMap<(GroupId, NodeId), Arc<dyn RaftStorage>>> = Mutex::default();
         RaftConfig {
             voters,
             election_timeout: Duration::from_secs(1),
             heartbeat_interval: Duration::from_millis(250),
+            clock_drift: Duration::from_millis(100),
             storage: Arc::new(move |group, node| {
                 let mut stores = stores.lock().expect("raft stores poisoned");
                 Arc::clone(
@@ -214,6 +220,7 @@ pub(crate) struct MultiRaft {
     node: NodeId,
     election_timeout: Duration,
     heartbeat_interval: Duration,
+    clock_drift: Duration,
     storage: Arc<dyn Fn(GroupId, NodeId) -> Arc<dyn RaftStorage> + Send + Sync>,
     groups: Mutex<BTreeMap<GroupId, Arc<RaftGroup>>>,
 }
@@ -224,6 +231,7 @@ impl MultiRaft {
             node,
             election_timeout: config.election_timeout,
             heartbeat_interval: config.heartbeat_interval,
+            clock_drift: config.clock_drift,
             storage: Arc::clone(&config.storage),
             groups: Mutex::default(),
         }
@@ -287,10 +295,20 @@ impl MultiRaft {
             matched: BTreeMap::new(),
             election_deadline: now + first_election,
             storage_failed: storage.failure().is_some(),
+            // A voter that restarts has forgotten when it last heard a leader,
+            // so it grants no ordinary vote for one timeout, as if it just had:
+            // a lease it granted before the restart may still run. A pristine
+            // group has had no leader, so no lease to protect.
+            heard: (!pristine).then_some(now),
+            acked: BTreeMap::new(),
+            lease_revoked: false,
+            wakers: Vec::new(),
+            removed: false,
         };
         let raft = Arc::new(RaftGroup {
             node: self.node,
             election_timeout: self.election_timeout,
+            clock_drift: self.clock_drift,
             storage,
             state: Mutex::new(state),
         });
@@ -300,6 +318,10 @@ impl MultiRaft {
 
     pub(crate) fn group(&self, group: GroupId) -> Option<Arc<RaftGroup>> {
         self.groups().get(&group).cloned()
+    }
+
+    pub(crate) fn election_timeout(&self) -> Duration {
+        self.election_timeout
     }
 
     /// Stop running `group`. Its store stays on disk.
@@ -382,12 +404,16 @@ pub enum RaftMessage {
         candidate: NodeId,
         last_index: u64,
         last_term: u64,
+        /// Stood on the leader's invitation (`TimeoutNow`), whose lease the
+        /// invitation ended, so a voter grants it inside the lease it gave.
+        transfer: bool,
     },
     VoteReply {
         term: u64,
         granted: bool,
     },
-    /// The entries after `prev_index`; none for a heartbeat.
+    /// The entries after `prev_index`; none for a heartbeat. `sent` is the
+    /// leader's clock when it sent this, opaque to every other node.
     Append {
         term: u64,
         leader: NodeId,
@@ -395,13 +421,17 @@ pub enum RaftMessage {
         prev_term: u64,
         entries: Vec<RaftEntry>,
         commit: u64,
+        sent: u64,
     },
     /// Answers an `Append` or an `InstallSnapshot`. On a mismatch `match_index` is
-    /// a back-off hint.
+    /// a back-off hint. `sent` echoes the message's when this node accepted its
+    /// sender as its term's leader, which promises no ordinary vote for one
+    /// election timeout (actor-cluster §3.5.1); `0` when it did not.
     AppendReply {
         term: u64,
         ok: bool,
         match_index: u64,
+        sent: u64,
     },
     /// The leader's snapshot, for a follower behind its compacted prefix.
     InstallSnapshot {
@@ -413,6 +443,7 @@ pub enum RaftMessage {
         learners: Vec<NodeId>,
         #[serde(with = "serde_bytes")]
         data: Vec<u8>,
+        sent: u64,
     },
     /// Stand for election now (leadership transfer).
     TimeoutNow {
@@ -452,6 +483,23 @@ struct RaftState {
     /// Set by the first failed write and never cleared: the node stays a member
     /// but never votes, leads, or acknowledges again (actor-cluster §5.4.3 item 2).
     storage_failed: bool,
+    /// When this node last accepted a leader of its term, or led: it grants no
+    /// ordinary vote until one election timeout has passed since (actor-cluster
+    /// §3.5.1). In memory only; a restart sets it to the restart.
+    heard: Option<Instant>,
+    /// On the leader, the latest send stamp each member echoed in this term.
+    acked: BTreeMap<NodeId, u64>,
+    /// Set once this leader invited a successor: no lease for the rest of its
+    /// term, since the invitation lets voters grant inside the lease.
+    lease_revoked: bool,
+    /// Confirmations waiting on the next acknowledgment; each re-checks and
+    /// re-registers. Dropped when the role or term changes.
+    wakers: Vec<async_channel::Sender<()>>,
+    /// Set when this node applies its own removal, cleared when it applies its
+    /// own addition: a removed voter grants no vote. Its log can be ahead of a
+    /// voter that holds the removal uncommitted and so still counts the old
+    /// set, and its grant would elect that voter beside the new set's leader.
+    removed: bool,
 }
 
 impl RaftState {
@@ -492,6 +540,7 @@ impl RaftState {
 pub(crate) struct RaftGroup {
     node: NodeId,
     election_timeout: Duration,
+    clock_drift: Duration,
     storage: Arc<dyn RaftStorage>,
     state: Mutex<RaftState>,
 }
@@ -528,6 +577,80 @@ impl RaftGroup {
         self.lock().leader
     }
 
+    /// The term this node leads in while its lease holds (actor-cluster §3.5.1):
+    /// a quorum of voters, this node counted at `now`, acknowledged heartbeats
+    /// sent less than the lease period ago. Every such voter grants no ordinary
+    /// vote until one election timeout after it heard them, so no other leader
+    /// can be elected before the lease ends, whatever the drift within its bound.
+    pub(crate) fn leased_term(&self, now: Instant) -> Option<u64> {
+        let mut state = self.lock();
+        if state.role != Role::Leader || state.lease_revoked || state.storage_failed {
+            return None;
+        }
+        // Leading is hearing from itself: it votes for no one while it serves.
+        state.heard = Some(now);
+        let oldest = self.quorum_stamp(&state, now)?;
+        let period = self.election_timeout.saturating_sub(self.clock_drift);
+        (now < Instant::from_nanos(oldest) + period).then_some(state.term)
+    }
+
+    /// The oldest send stamp among the quorum of voters that acknowledged most
+    /// recently, this node standing for `now`; `None` while this node is no voter
+    /// or no quorum has acknowledged in this term.
+    fn quorum_stamp(&self, state: &RaftState, now: Instant) -> Option<u64> {
+        if !state.voters.contains(&self.node) {
+            return None;
+        }
+        let mut stamps: Vec<u64> = state
+            .voters
+            .iter()
+            .map(|&voter| {
+                if voter == self.node {
+                    now.as_nanos()
+                } else {
+                    state.acked.get(&voter).copied().unwrap_or(0)
+                }
+            })
+            .collect();
+        stamps.sort_unstable_by(|a, b| b.cmp(a));
+        let stamp = stamps[state.quorum() - 1];
+        (stamp > 0).then_some(stamp)
+    }
+
+    /// Start a confirmation round (actor-cluster §3.5.1): a heartbeat to every
+    /// member, stamped `now`. Returns the term it confirms and the messages to
+    /// send, or `None` while this node does not lead.
+    pub(crate) fn begin_confirm(&self, now: Instant) -> Option<(u64, RaftOutput)> {
+        let mut state = self.lock();
+        if state.role != Role::Leader || state.storage_failed {
+            return None;
+        }
+        state.heard = Some(now);
+        let mut out = RaftOutput::default();
+        self.replicate(&mut state, &mut out, now);
+        Some((state.term, out))
+    }
+
+    /// Where a confirmation of `term` begun at `since` stands. While pending it
+    /// returns a receiver that wakes at the next acknowledgment or when this
+    /// node's role or term changes.
+    pub(crate) fn confirm_status(&self, term: u64, since: Instant) -> Confirmation {
+        let mut state = self.lock();
+        if state.role != Role::Leader || state.term != term || state.storage_failed {
+            return Confirmation::Lost;
+        }
+        // This node stands for `since`, so only the peers' stamps decide.
+        if self
+            .quorum_stamp(&state, since)
+            .is_some_and(|stamp| stamp >= since.as_nanos().max(1))
+        {
+            return Confirmation::Confirmed;
+        }
+        let (wake, wait) = async_channel::bounded(1);
+        state.wakers.push(wake);
+        Confirmation::Pending(wait)
+    }
+
     /// Persist term and vote. The caller MUST NOT announce them on `Failed`.
     fn persist_term(&self, state: &mut RaftState) -> StorageAck {
         let ack = self.storage.save_term_and_vote(state.term, state.voted_for);
@@ -546,6 +669,8 @@ impl RaftGroup {
         state.votes.clear();
         state.next.clear();
         state.matched.clear();
+        state.acked.clear();
+        state.wakers.clear();
     }
 
     fn become_follower<E: Entropy>(
@@ -563,6 +688,8 @@ impl RaftGroup {
         }
         state.role = Role::Follower;
         state.votes.clear();
+        state.acked.clear();
+        state.wakers.clear();
         self.rearm_election(state, now, entropy);
     }
 
@@ -575,15 +702,18 @@ impl RaftGroup {
     /// Invite `target` to stand now, returning whether the invitation went out.
     /// Only to a voter that has matched this leader's last entry: any other would
     /// lose the election it was invited to. This leader does not step down;
-    /// `target` winning a higher term is what ends its term.
+    /// `target` winning a higher term is what ends its term. It does give up its
+    /// lease for the rest of the term: the invitation lets voters grant `target`
+    /// their vote inside the lease they gave this node (actor-cluster §3.5.1).
     pub(crate) fn transfer_leadership(&self, target: NodeId) -> (bool, RaftOutput) {
         let mut out = RaftOutput::default();
-        let state = self.lock();
+        let mut state = self.lock();
         let ready = state.role == Role::Leader
             && target != self.node
             && state.voters.contains(&target)
             && state.matched.get(&target).copied().unwrap_or(0) >= state.last_index();
         if ready {
+            state.lease_revoked = true;
             out.messages.push((
                 target,
                 RaftMessage::TimeoutNow {
@@ -611,7 +741,15 @@ impl RaftGroup {
                 candidate,
                 last_index,
                 last_term,
-            } => self.handle_vote(state, candidate, term, last_index, last_term, now, entropy),
+                transfer,
+            } => self.handle_vote(
+                state,
+                candidate,
+                (term, last_index, last_term),
+                transfer,
+                now,
+                entropy,
+            ),
             RaftMessage::VoteReply { term, granted } => {
                 self.handle_vote_reply(state, from, term, granted, now, entropy)
             }
@@ -622,14 +760,23 @@ impl RaftGroup {
                 prev_term,
                 entries,
                 commit,
+                sent,
             } => self.handle_append(
-                state, leader, term, prev_index, prev_term, entries, commit, now, entropy,
+                state,
+                leader,
+                term,
+                (prev_index, prev_term),
+                entries,
+                (commit, sent),
+                now,
+                entropy,
             ),
             RaftMessage::AppendReply {
                 term,
                 ok,
                 match_index,
-            } => self.handle_append_reply(state, from, term, ok, match_index, now, entropy),
+                sent,
+            } => self.handle_append_reply(state, from, term, (ok, match_index, sent), now, entropy),
             RaftMessage::InstallSnapshot {
                 term,
                 leader,
@@ -638,13 +785,14 @@ impl RaftGroup {
                 voters,
                 learners,
                 data,
+                sent,
             } => self.handle_install_snapshot(
                 state,
                 leader,
                 term,
                 (snapshot_index, snapshot_term),
                 (voters, learners),
-                data,
+                (data, sent),
                 now,
                 entropy,
             ),
@@ -656,7 +804,7 @@ impl RaftGroup {
                     && state.voters.contains(&self.node)
                     && state.role != Role::Leader
                 {
-                    self.start_election(state, now, entropy, &mut out);
+                    self.start_election(state, now, entropy, &mut out, true);
                     self.drain_committed(state, &mut out, now, entropy);
                 }
                 out
@@ -674,21 +822,26 @@ impl RaftGroup {
         }
         match state.role {
             Role::Follower | Role::Candidate if now >= state.election_deadline => {
-                self.start_election(&mut state, now, entropy, &mut out)
+                self.start_election(&mut state, now, entropy, &mut out, false)
             }
-            Role::Leader => self.replicate(&mut state, &mut out),
+            Role::Leader => {
+                state.heard = Some(now);
+                self.replicate(&mut state, &mut out, now)
+            }
             _ => {}
         }
         self.drain_committed(&mut state, &mut out, now, entropy);
         out
     }
 
+    /// Campaign for the next term; `transfer` when invited by the leader.
     fn start_election<E: Entropy>(
         &self,
         state: &mut RaftState,
         now: Instant,
         entropy: &E,
         out: &mut RaftOutput,
+        transfer: bool,
     ) {
         state.role = Role::Candidate;
         state.term += 1;
@@ -701,7 +854,7 @@ impl RaftGroup {
             return;
         }
         if state.votes.len() >= state.quorum() {
-            self.become_leader(state, out);
+            self.become_leader(state, out, now);
             return;
         }
         let request = RaftMessage::Vote {
@@ -709,15 +862,19 @@ impl RaftGroup {
             candidate: self.node,
             last_index: state.last_index(),
             last_term: state.term_at(state.last_index()),
+            transfer,
         };
         for &voter in state.voters.iter().filter(|&&v| v != self.node) {
             out.messages.push((voter, request.clone()));
         }
     }
 
-    fn become_leader(&self, state: &mut RaftState, out: &mut RaftOutput) {
+    fn become_leader(&self, state: &mut RaftState, out: &mut RaftOutput, now: Instant) {
         state.role = Role::Leader;
         state.leader = Some(self.node);
+        state.heard = Some(now);
+        state.acked.clear();
+        state.lease_revoked = false;
         out.elected = Some(state.term);
         let next = state.last_index() + 1;
         let members: Vec<NodeId> = state.members().collect();
@@ -737,7 +894,7 @@ impl RaftGroup {
             out.elected = None;
             return;
         }
-        self.replicate(state, out);
+        self.replicate(state, out, now);
     }
 
     /// Append one entry durably; a refusal takes it back out and stops the group.
@@ -792,7 +949,8 @@ impl RaftGroup {
 
     /// Send each member what it misses (the snapshot, if that is behind the
     /// compacted prefix), then advance the commit index.
-    fn replicate(&self, state: &mut RaftState, out: &mut RaftOutput) {
+    fn replicate(&self, state: &mut RaftState, out: &mut RaftOutput, now: Instant) {
+        let sent = now.as_nanos();
         let peers: Vec<NodeId> = state.members().filter(|&n| n != self.node).collect();
         for peer in peers {
             let next = state
@@ -810,6 +968,7 @@ impl RaftGroup {
                     voters: state.voters.clone(),
                     learners: state.learners.clone(),
                     data: state.snapshot.clone().unwrap_or_default(),
+                    sent,
                 }
             } else {
                 RaftMessage::Append {
@@ -819,6 +978,7 @@ impl RaftGroup {
                     prev_term: state.term_at(prev_index),
                     entries: state.suffix_from(next).to_vec(),
                     commit: state.commit,
+                    sent,
                 }
             };
             out.messages.push((peer, message));
@@ -863,6 +1023,9 @@ impl RaftGroup {
             let index = state.applied;
             match state.log[state.slot(index)].payload.clone() {
                 EntryPayload::AddVoter(node) if !state.voters.contains(&node) => {
+                    if node == self.node {
+                        state.removed = false;
+                    }
                     state.voters.push(node);
                     state.voters.sort();
                     if state.role == Role::Leader {
@@ -872,6 +1035,9 @@ impl RaftGroup {
                     }
                 }
                 EntryPayload::RemoveVoter(node) => {
+                    if node == self.node {
+                        state.removed = true;
+                    }
                     state.voters.retain(|&v| v != node);
                     state.next.remove(&node);
                     state.matched.remove(&node);
@@ -894,22 +1060,39 @@ impl RaftGroup {
     /// node is a voter: configurations apply on commit, so views lag, and refusing
     /// on a stale view can leave a group unable to elect. A candidate counts only
     /// the voters it asked, so this inflates no quorum.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// Within one election timeout of hearing a leader, an ordinary request is
+    /// refused without adopting its term: that is the lease this node granted
+    /// (actor-cluster §3.5.1). Only a candidate the leader invited is heard.
     fn handle_vote<E: Entropy>(
         &self,
         state: &mut RaftState,
         from: NodeId,
-        term: u64,
-        last_index: u64,
-        last_term: u64,
+        (term, last_index, last_term): (u64, u64, u64),
+        transfer: bool,
         now: Instant,
         entropy: &E,
     ) -> RaftOutput {
+        let leased = state
+            .heard
+            .is_some_and(|heard| now < heard + self.election_timeout);
+        if leased && !transfer {
+            let mut out = RaftOutput::default();
+            out.messages.push((
+                from,
+                RaftMessage::VoteReply {
+                    term: state.term,
+                    granted: false,
+                },
+            ));
+            return out;
+        }
         if term > state.term {
             self.become_follower(state, term, now, entropy);
         }
         let ours = (state.term_at(state.last_index()), state.last_index());
         let mut granted = !state.storage_failed
+            && !state.removed
             && term == state.term
             && state.voted_for.is_none_or(|v| v == from)
             && (last_term, last_index) >= ours;
@@ -948,7 +1131,7 @@ impl RaftGroup {
         if state.role == Role::Candidate && term == state.term && granted {
             state.votes.insert(from);
             if state.votes.len() >= state.quorum() {
-                self.become_leader(state, &mut out);
+                self.become_leader(state, &mut out, now);
             }
         }
         self.drain_committed(state, &mut out, now, entropy);
@@ -964,24 +1147,24 @@ impl RaftGroup {
         state: &mut RaftState,
         from: NodeId,
         term: u64,
-        prev_index: u64,
-        prev_term: u64,
+        (prev_index, prev_term): (u64, u64),
         entries: Vec<RaftEntry>,
-        commit: u64,
+        (commit, sent): (u64, u64),
         now: Instant,
         entropy: &E,
     ) -> RaftOutput {
         if term < state.term || state.storage_failed {
-            return append_reply(state, from, false, 0);
+            return append_reply(state, from, false, 0, 0);
         }
         self.become_follower(state, term, now, entropy);
         state.leader = Some(from);
+        state.heard = Some(now);
         // The prefix through the snapshot is committed, so it always matches.
         if prev_index >= state.snapshot_index
             && (prev_index > state.last_index() || state.term_at(prev_index) != prev_term)
         {
             let hint = state.last_index().min(prev_index.saturating_sub(1));
-            return append_reply(state, from, false, hint);
+            return append_reply(state, from, false, hint, sent);
         }
         // `entries[i]` is index `prev_index + 1 + i`; find the first one new here.
         let mut new_from = entries.len();
@@ -1010,12 +1193,12 @@ impl RaftGroup {
             if self.storage.append(base, &entries[new_from..]) == StorageAck::Failed {
                 state.log.truncate(held);
                 self.wal_failed(state);
-                return append_reply(state, from, false, 0);
+                return append_reply(state, from, false, 0, 0);
             }
         }
         let match_index = (prev_index + entries.len() as u64).max(state.snapshot_index);
         state.commit = state.commit.max(commit.min(state.last_index()));
-        let mut out = append_reply(state, from, true, match_index);
+        let mut out = append_reply(state, from, true, match_index, sent);
         self.drain_committed(state, &mut out, now, entropy);
         out
     }
@@ -1030,15 +1213,16 @@ impl RaftGroup {
         term: u64,
         (index, index_term): (u64, u64),
         (voters, learners): (Vec<NodeId>, Vec<NodeId>),
-        data: Vec<u8>,
+        (data, sent): (Vec<u8>, u64),
         now: Instant,
         entropy: &E,
     ) -> RaftOutput {
         if term < state.term || state.storage_failed {
-            return append_reply(state, from, false, 0);
+            return append_reply(state, from, false, 0, 0);
         }
         self.become_follower(state, term, now, entropy);
         state.leader = Some(from);
+        state.heard = Some(now);
         let mut out = RaftOutput::default();
         if index > state.commit {
             let stored = self
@@ -1048,7 +1232,7 @@ impl RaftGroup {
                 && self.storage.append(index, &[]).persisted();
             if !stored {
                 self.wal_failed(state);
-                return append_reply(state, from, false, 0);
+                return append_reply(state, from, false, 0, 0);
             }
             state.log.clear();
             state.snapshot_index = index;
@@ -1064,18 +1248,16 @@ impl RaftGroup {
         }
         let last = state.last_index();
         out.messages
-            .extend(append_reply(state, from, true, last).messages);
+            .extend(append_reply(state, from, true, last, sent).messages);
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn handle_append_reply<E: Entropy>(
         &self,
         state: &mut RaftState,
         from: NodeId,
         term: u64,
-        ok: bool,
-        match_index: u64,
+        (ok, match_index, sent): (bool, u64, u64),
         now: Instant,
         entropy: &E,
     ) -> RaftOutput {
@@ -1086,6 +1268,14 @@ impl RaftGroup {
         }
         if state.role != Role::Leader || term != state.term {
             return out;
+        }
+        // Accepted as this term's leader, a mismatch included: a lease grant.
+        if sent > 0 {
+            let acked = state.acked.entry(from).or_insert(0);
+            *acked = (*acked).max(sent);
+            for waker in state.wakers.drain(..) {
+                let _ = waker.try_send(());
+            }
         }
         if ok {
             state.matched.insert(from, match_index);
@@ -1100,7 +1290,22 @@ impl RaftGroup {
     }
 }
 
-fn append_reply(state: &RaftState, to: NodeId, ok: bool, match_index: u64) -> RaftOutput {
+/// Where a confirmation (actor-cluster §3.5.1) stands.
+pub(crate) enum Confirmation {
+    Confirmed,
+    /// Wakes at the next acknowledgment, or closes on a change of role or term.
+    Pending(async_channel::Receiver<()>),
+    /// This node no longer leads in the term being confirmed.
+    Lost,
+}
+
+fn append_reply(
+    state: &RaftState,
+    to: NodeId,
+    ok: bool,
+    match_index: u64,
+    sent: u64,
+) -> RaftOutput {
     RaftOutput {
         messages: vec![(
             to,
@@ -1108,6 +1313,7 @@ fn append_reply(state: &RaftState, to: NodeId, ok: bool, match_index: u64) -> Ra
                 term: state.term,
                 ok,
                 match_index,
+                sent,
             },
         )],
         ..RaftOutput::default()
@@ -1199,6 +1405,7 @@ mod tests {
         let mut config = RaftConfig::new(Vec::new());
         config.election_timeout = timeout;
         config.heartbeat_interval = timeout / 4;
+        config.clock_drift = timeout / 10;
         config.storage = Arc::new(move |_, _| Arc::clone(&wal));
         MultiRaft::new(node, &config)
             .create_group(group, voters.to_vec(), learners.to_vec(), Instant::ZERO)
@@ -1277,6 +1484,15 @@ mod tests {
             if let Some(term) = out.elected {
                 let winner = *self.winners.entry((group, term)).or_insert(src);
                 assert_eq!(winner, src, "two leaders for {group:?} term {term}");
+                // Lease safety (actor-cluster §3.5.1): no other node holds a
+                // lease when a leader is elected. One clock, so no drift here.
+                for &other in self.nodes.iter().filter(|&&n| n != src) {
+                    let held = self.groups[&(group, other)].leased_term(self.now);
+                    assert_eq!(
+                        held, None,
+                        "{other:?} leased {group:?} as {src:?} won {term}"
+                    );
+                }
             }
             for observation in out.committed {
                 match observation {
@@ -1647,6 +1863,247 @@ mod tests {
         assert_eq!(firsts.len(), 3, "every voter leads some group first");
     }
 
+    // The leader lease (actor-cluster §3.5.1).
+
+    /// The node leading `G`, after a few rounds so every follower has answered.
+    fn settled_leader(net: &mut Net) -> NodeId {
+        net.elect(&[G]);
+        for _ in 0..3 {
+            net.round();
+        }
+        net.leader(G).expect("a leader")
+    }
+
+    #[test]
+    fn a_leader_holds_its_lease_while_a_quorum_answers() {
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let leader = settled_leader(&mut net);
+        let term = net.group(G, leader).term();
+        assert_eq!(net.group(G, leader).leased_term(net.now), Some(term));
+        for &follower in [N1, N2, N3].iter().filter(|&&n| n != leader) {
+            assert_eq!(net.group(G, follower).leased_term(net.now), None);
+        }
+    }
+
+    #[test]
+    fn an_isolated_leader_loses_its_lease_before_a_successor_wins() {
+        // `record` asserts the safety half at the election; this pins that the
+        // lease ends on its own, within the lease period of the last answer.
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let leader = settled_leader(&mut net);
+        let old = net.group(G, leader);
+        let answered = net.now;
+        net.isolated = Some(leader);
+        let period = TIMEOUT - TIMEOUT / 10;
+        assert!(old.leased_term(net.now).is_some());
+        while net.now < answered + period {
+            net.round();
+        }
+        assert_eq!(
+            old.leased_term(net.now),
+            None,
+            "the lease outlived its period"
+        );
+        for _ in 0..30 {
+            net.round();
+            if net.leader(G).is_some_and(|n| n != leader) {
+                break;
+            }
+        }
+        let successor = net.leader(G).filter(|&n| n != leader);
+        assert!(successor.is_some(), "the majority elected no one");
+        assert!(
+            old.is_leader(),
+            "isolated, the old leader has heard of no newer term"
+        );
+        assert_eq!(old.leased_term(net.now), None);
+    }
+
+    #[test]
+    fn a_voter_inside_a_lease_refuses_an_ordinary_vote_without_adopting_its_term() {
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let leader = settled_leader(&mut net);
+        let [voter, candidate] = <[NodeId; 2]>::try_from(
+            [N1, N2, N3]
+                .into_iter()
+                .filter(|&n| n != leader)
+                .collect::<Vec<_>>(),
+        )
+        .expect("two followers");
+        let group = net.group(G, voter);
+        let term = group.term();
+        let ask = |transfer: bool, now: Instant| {
+            group.handle(
+                candidate,
+                RaftMessage::Vote {
+                    term: term + 1,
+                    candidate,
+                    last_index: 100,
+                    last_term: term + 1,
+                    transfer,
+                },
+                now,
+                &entropy(3),
+            )
+        };
+        let granted = |out: RaftOutput| {
+            matches!(
+                out.messages[0].1,
+                RaftMessage::VoteReply { granted: true, .. }
+            )
+        };
+        assert!(!granted(ask(false, net.now)));
+        assert_eq!(group.term(), term, "a refused vote adopts no term");
+        assert!(granted(ask(false, net.now + TIMEOUT)), "the grant expires");
+    }
+
+    #[test]
+    fn a_handoff_ends_the_old_leaders_lease_and_the_invited_voter_wins_inside_it() {
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let leader = settled_leader(&mut net);
+        let old = net.group(G, leader);
+        assert!(old.leased_term(net.now).is_some());
+        let target = [N1, N2, N3]
+            .into_iter()
+            .find(|&n| n != leader)
+            .expect("a peer");
+        let (started, out) = old.transfer_leadership(target);
+        assert!(started);
+        assert_eq!(
+            old.leased_term(net.now),
+            None,
+            "the invitation ends the lease"
+        );
+        // Every voter heard the old leader this instant, so only the
+        // invitation's flag can carry the election.
+        net.settle(G, leader, out);
+        assert!(net.group(G, target).is_leader());
+    }
+
+    #[test]
+    fn a_failed_handoff_leaves_the_leader_without_a_lease_for_its_term() {
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let leader = settled_leader(&mut net);
+        let old = net.group(G, leader);
+        let target = [N1, N2, N3]
+            .into_iter()
+            .find(|&n| n != leader)
+            .expect("a peer");
+        // The invitation is lost.
+        let (started, _lost) = old.transfer_leadership(target);
+        assert!(started);
+        for _ in 0..3 {
+            net.round();
+        }
+        assert!(old.is_leader());
+        assert_eq!(old.leased_term(net.now), None);
+    }
+
+    #[test]
+    fn a_confirmation_needs_a_quorum_to_answer_after_it_began() {
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let leader = settled_leader(&mut net);
+        let group = net.group(G, leader);
+        net.now = net.now + Duration::from_millis(5);
+        let since = net.now;
+        let (term, out) = group.begin_confirm(since).expect("leading");
+        assert!(matches!(
+            group.confirm_status(term, since),
+            Confirmation::Pending(_)
+        ));
+        net.settle(G, leader, out);
+        assert!(matches!(
+            group.confirm_status(term, since),
+            Confirmation::Confirmed
+        ));
+        // A round no one answers stays pending, and a lost term reports so.
+        net.now = net.now + Duration::from_millis(5);
+        let later = net.now;
+        let (_, unanswered) = group.begin_confirm(later).expect("leading");
+        drop(unanswered);
+        let Confirmation::Pending(wait) = group.confirm_status(term, later) else {
+            panic!("confirmed without an answer");
+        };
+        let mut state = group.lock();
+        group.become_follower(&mut state, term + 1, later, &entropy(5));
+        drop(state);
+        assert!(wait.try_recv().is_err() && wait.is_closed());
+        assert!(matches!(
+            group.confirm_status(term, later),
+            Confirmation::Lost
+        ));
+    }
+
+    #[test]
+    fn a_voter_that_applied_its_own_removal_grants_no_vote() {
+        // A leader that removes itself applies the removal; a voter that holds
+        // it uncommitted still counts the old set, with a log no longer than
+        // the removed node's, so a grant would elect it beside the new set's
+        // leader.
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let removed = settled_leader(&mut net);
+        assert!(
+            net.group(G, removed)
+                .propose(EntryPayload::RemoveVoter(removed))
+        );
+        for _ in 0..3 {
+            net.round();
+        }
+        let group = net.group(G, removed);
+        assert!(!group.has_voter(removed), "the removal applied");
+        assert!(!group.is_leader());
+        let other = [N1, N2, N3]
+            .into_iter()
+            .find(|&n| n != removed)
+            .expect("a peer");
+        let later = net.now + TIMEOUT * 2;
+        let out = group.handle(
+            other,
+            RaftMessage::Vote {
+                term: group.term() + 1,
+                candidate: other,
+                last_index: 1000,
+                last_term: group.term() + 1,
+                transfer: false,
+            },
+            later,
+            &entropy(13),
+        );
+        assert!(matches!(
+            out.messages[0].1,
+            RaftMessage::VoteReply { granted: false, .. }
+        ));
+    }
+
+    #[test]
+    fn a_restarted_voter_grants_no_ordinary_vote_for_one_timeout() {
+        let wal: Arc<dyn RaftStorage> = Arc::new(MemoryRaftStorage::new());
+        assert!(wal.save_term_and_vote(3, None).persisted());
+        let group = group_on(N1, G, &[N1, N2, N3], &[], TIMEOUT, Arc::clone(&wal));
+        let ask = |now: Instant| {
+            group.handle(
+                N2,
+                RaftMessage::Vote {
+                    term: 4,
+                    candidate: N2,
+                    last_index: 0,
+                    last_term: 0,
+                    transfer: false,
+                },
+                now,
+                &entropy(9),
+            )
+        };
+        let granted = |out: RaftOutput| {
+            matches!(
+                out.messages[0].1,
+                RaftMessage::VoteReply { granted: true, .. }
+            )
+        };
+        assert!(!granted(ask(Instant::ZERO)));
+        assert!(granted(ask(Instant::ZERO + TIMEOUT)));
+    }
+
     // The failed-persistence policy (actor-cluster §5.4.3 item 2).
 
     #[test]
@@ -1662,9 +2119,8 @@ mod tests {
         assert!(granted(voter.handle_vote(
             &mut state,
             N2,
-            1,
-            0,
-            0,
+            (1, 0, 0),
+            false,
             Instant::ZERO,
             &entropy(7)
         )));
@@ -1672,9 +2128,8 @@ mod tests {
         assert!(!granted(voter.handle_vote(
             &mut state,
             N3,
-            2,
-            0,
-            0,
+            (2, 0, 0),
+            false,
             Instant::ZERO,
             &entropy(7)
         )));
@@ -1697,6 +2152,7 @@ mod tests {
             prev_term: prev,
             entries: entries.clone(),
             commit: 0,
+            sent: 1,
         };
         assert!(ok(follower.handle(
             N2,

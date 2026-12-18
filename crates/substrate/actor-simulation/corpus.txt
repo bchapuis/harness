@@ -62,3 +62,7 @@ agent-closing-sweep 29    # a deposed activation kept its sandbox for good
 agent-closing-sweep 525   # a hibernated agent's workspace directory outlived its deletion
 agent-closing-sweep 1637  # a stale activation's collection dropped a live snapshot's blobs
 agent-closing-sweep 8     # an ended activation's collection dropped its successor's blobs
+
+# Two control-group leaders in one term: a voter that had applied its own
+# removal granted its vote to a voter that held the removal uncommitted.
+discover-and-call/leader 5

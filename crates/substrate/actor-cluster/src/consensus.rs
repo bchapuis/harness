@@ -53,4 +53,15 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
     fn leading_term(&self, group: GroupId) -> Option<u64>;
 
     fn group_leader(&self, group: GroupId) -> Option<NodeId>;
+
+    /// The term this node leads `group` in while its lease holds
+    /// (actor-cluster §3.5.1): no other node can lead the group before the
+    /// lease ends. `None` without one. A local read, no traffic.
+    fn leased_term(&self, group: GroupId) -> Option<u64>;
+
+    /// The term this node leads `group` in, confirmed as of a moment after the
+    /// call began (actor-cluster §3.5.1): at once while the lease holds, else
+    /// after one quorum round of heartbeats. `None` when this node does not
+    /// lead, or no quorum answers within one election timeout.
+    fn confirm_leadership(&self, group: GroupId) -> impl Future<Output = Option<u64>> + Send;
 }

@@ -1,5 +1,5 @@
 //! The E-catalog drift gate (entity §10): the Rust table matches the
-//! spec's, lists E1–E21 once each, and names only files that exist.
+//! spec's, lists E1–E22 once each, and names only files that exist.
 
 mod support;
 
@@ -25,8 +25,8 @@ fn every_entry_is_well_formed() {
     numbers.sort_unstable();
     assert_eq!(
         numbers,
-        (1..=21).collect::<Vec<u8>>(),
-        "E1..=E21, once each"
+        (1..=22).collect::<Vec<u8>>(),
+        "E1..=E22, once each"
     );
     for e in e_catalog() {
         let n = e.invariant;

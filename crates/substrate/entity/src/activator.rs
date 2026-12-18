@@ -6,10 +6,9 @@
 //! caller's `EntityRef` follows the hint under its own deadline.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor::Actor;
@@ -38,8 +37,9 @@ use crate::facet::seam::FacetCell;
 use crate::facet::seam::split_record;
 use crate::host::Activation;
 use crate::host::CommittedCell;
-use crate::host::HEAD_UNPUBLISHED;
+use crate::host::ConfirmHead;
 use crate::host::Host;
+use crate::host::Published;
 use crate::journal::DynEntityJournal;
 use crate::journal::Seq;
 use crate::journal::Term;
@@ -90,16 +90,19 @@ pub(crate) struct ReadEvents<G: Entity> {
     pub(crate) id: EntityId,
     pub(crate) from: Seq,
     pub(crate) limit: u32,
+    /// The round an earlier ask of this same read was told to await.
+    pub(crate) round: Option<Round>,
     #[serde(skip)]
     _marker: PhantomData<fn() -> G>,
 }
 
 impl<G: Entity> ReadEvents<G> {
-    pub(crate) fn new(id: EntityId, from: Seq, limit: u32) -> ReadEvents<G> {
+    pub(crate) fn new(id: EntityId, from: Seq, limit: u32, round: Option<Round>) -> ReadEvents<G> {
         ReadEvents {
             id,
             from,
             limit,
+            round,
             _marker: PhantomData,
         }
     }
@@ -116,6 +119,19 @@ pub(crate) enum ReadReply {
     Page(EventPage),
     /// The committed-head floor is still being recovered; retry shortly.
     Warming,
+    /// The node's lease has lapsed, so a quorum round is confirming that it
+    /// still leads; retry shortly, with this round.
+    Confirming(Round),
+}
+
+/// A confirmation round of a shard's leadership (entity §7.1), awaited by a read
+/// that arrived before it began. A term has one leader, so shard and term name
+/// the one activator whose count `number` is, and no other mistakes it for its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Round {
+    shard: u32,
+    term: Term,
+    number: u64,
 }
 
 /// One [`ReadEvents`] page. `cursor` is the last record scanned, event or not,
@@ -188,6 +204,18 @@ pub(crate) fn jittered(window: Duration, fraction: f64, draw: u64) -> Duration {
     window + window.mul_f64(fraction.clamp(0.0, 1.0) * unit)
 }
 
+/// The end of a round [`Activator::confirm`] launched. Local only, as [`Recovered`].
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RoundEnded {
+    round: Round,
+    confirmed: bool,
+}
+
+impl Message for RoundEnded {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("entity.ActivatorRoundEnded");
+}
+
 /// The node-local activator for entity type `G` (entity §5.1).
 pub(crate) struct Activator<G: Entity> {
     table: HashMap<EntityId, Resident<G>>,
@@ -204,6 +232,12 @@ pub(crate) struct Activator<G: Entity> {
     /// so activating one name never discards another name's recovery.
     warming: HashMap<EntityId, u64>,
     warm_epoch: u64,
+    /// The last round a quorum confirmed, by shard.
+    confirmed: HashMap<u32, Round>,
+    /// Shards with a round in flight: one each, however many reads await it.
+    confirming: HashSet<u32>,
+    /// The number of the last round launched, over every shard.
+    rounds: u64,
     entity_type: &'static str,
     shard_map: Arc<dyn ShardMapSource>,
     shards: usize,
@@ -230,6 +264,9 @@ impl<G: Entity> Activator<G> {
             floors: HashMap::new(),
             warming: HashMap::new(),
             warm_epoch: 0,
+            confirmed: HashMap::new(),
+            confirming: HashSet::new(),
+            rounds: 0,
             entity_type,
             shard_map,
             shards,
@@ -286,7 +323,7 @@ impl<G: Entity> Activator<G> {
         let entity_type = self.entity_type;
         let alarm_index = self.alarm_index.clone();
         let shard_index = shard.index;
-        let committed: CommittedCell = Arc::new(AtomicU64::new(HEAD_UNPUBLISHED));
+        let committed = Published::new();
         let cell = Arc::clone(&committed);
         let host = ctx.spawn_with(move || {
             let activation = Arc::new(Activation {
@@ -358,10 +395,15 @@ impl<G: Entity> Activator<G> {
         self.warming.insert(id.clone(), epoch);
         let activator = ctx.this();
         ctx.system().launch(Box::pin(async move {
-            let head = journal.head(&id).await.ok();
-            // An unchanged term proves no other leader appended meanwhile
-            // (entity-storage §5).
-            let head = head.filter(|_| journal.term() == Some(term));
+            // Only a confirmed head holds every record an earlier term committed
+            // (entity-storage §5.2), and an unchanged term proves no other leader
+            // appended meanwhile (entity-storage §5).
+            let head = journal
+                .head(&id)
+                .await
+                .ok()
+                .filter(|recovered| recovered.confirmed && journal.term() == Some(term))
+                .map(|recovered| recovered.head);
             let _ = activator
                 .tell(Recovered {
                     id,
@@ -372,6 +414,54 @@ impl<G: Entity> Activator<G> {
                 })
                 .await;
         }));
+    }
+
+    /// Whether this node is known to lead `shard` under `term` as of a moment
+    /// after the read began (§7.1): by the lease now, or by a round launched
+    /// since. If neither, the round the read is to await, launched unless one
+    /// is in flight: on a task, as in [`warm`](Activator::warm), because
+    /// without a quorum a round takes an election timeout, and this actor
+    /// serves every other shard of the type meanwhile.
+    fn confirm(
+        &mut self,
+        shard: u32,
+        term: Term,
+        awaited: Option<Round>,
+        journal: &Arc<dyn DynEntityJournal>,
+        ctx: &Ctx<Activator<G>>,
+    ) -> Result<(), Round> {
+        if journal.leased(term) {
+            return Ok(());
+        }
+        let awaited = awaited
+            .filter(|round| round.shard == shard && round.term == term)
+            // The next round: one in flight began before this read did.
+            .unwrap_or(Round {
+                shard,
+                term,
+                number: self.rounds + 1,
+            });
+        if self
+            .confirmed
+            .get(&shard)
+            .is_some_and(|last| last.term == term && last.number >= awaited.number)
+        {
+            return Ok(());
+        }
+        if self.confirming.insert(shard) {
+            self.rounds += 1;
+            let round = Round {
+                shard,
+                term,
+                number: self.rounds,
+            };
+            let (journal, activator) = (Arc::clone(journal), ctx.this());
+            ctx.system().launch(Box::pin(async move {
+                let confirmed = journal.confirm_term(term).await.is_ok();
+                let _ = activator.tell(RoundEnded { round, confirmed }).await;
+            }));
+        }
+        Err(awaited)
     }
 
     /// The node to redirect a caller to (§5.2): the believed leader if the
@@ -421,6 +511,14 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
     /// (entity-storage §5.1, §5), so a page stops at the entity's committed-head floor:
     /// the resident host's published head, or a recovered floor. No observer
     /// sees an unacknowledged write (**E5**).
+    ///
+    /// The read is linearizable (§7): the floor holds every record committed
+    /// under an earlier term, since only a confirmed rebuild or recovery sets
+    /// one, and every record this term committed, since only the term's one
+    /// activation appends and it publishes each commit before its reply. And
+    /// this node is confirmed to lead under that term as of a moment after the
+    /// read began, so no later term had committed anything by then: the floor
+    /// holds every write acknowledged before the read.
     async fn handle(
         &mut self,
         msg: ReadEvents<G>,
@@ -428,31 +526,39 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
     ) -> Result<ReadReply, EntityError> {
         let shard = self.shard_of(msg.id.key());
         let journal = self.leading_journal(shard, ctx)?;
+        let Some(term) = journal.term() else {
+            return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
+        };
         let floor = match self.table.get(&msg.id) {
             Some(resident) if resident.shard == shard.index => {
-                let published = resident.committed.load(Ordering::Acquire);
-                if published == HEAD_UNPUBLISHED {
-                    return Ok(ReadReply::Warming);
-                }
-                Seq::new(published)
-            }
-            _ => {
-                let Some(term) = journal.term() else {
-                    return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
-                };
-                match self.floors.get(&msg.id) {
-                    Some((under_shard, under_term, head))
-                        if *under_shard == shard.index && *under_term == term =>
-                    {
-                        *head
-                    }
+                match (resident.committed.head(), resident.committed.confirmed_term()) {
+                    (Some(head), Some(confirmed)) if confirmed == term => head,
+                    // Still rehydrating.
+                    (None, _) => return Ok(ReadReply::Warming),
+                    // Rebuilt from an unconfirmed view, or deposed: the host
+                    // confirms itself or ends, and either way a retry gets a
+                    // floor it can trust.
                     _ => {
-                        self.warm(msg.id.clone(), shard.index, term, journal, ctx);
+                        let _ = resident.host.tell(ConfirmHead).await;
                         return Ok(ReadReply::Warming);
                     }
                 }
             }
+            _ => match self.floors.get(&msg.id) {
+                Some((under_shard, under_term, head))
+                    if *under_shard == shard.index && *under_term == term =>
+                {
+                    *head
+                }
+                _ => {
+                    self.warm(msg.id.clone(), shard.index, term, journal, ctx);
+                    return Ok(ReadReply::Warming);
+                }
+            },
         };
+        if let Err(round) = self.confirm(shard.index, term, msg.round, &journal, ctx) {
+            return Ok(ReadReply::Confirming(round));
+        }
         // At least one record, or an empty non-head page would stall the pager.
         let limit = (msg.limit as usize).clamp(1, READ_PAGE);
         // A read of this node's own store (entity-storage §3.1), so the activator waits on no peer.
@@ -517,6 +623,17 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
             self.floors.remove(&evict);
         }
         self.floors.insert(msg.id, (msg.shard, msg.term, head));
+    }
+}
+
+impl<G: Entity> Handler<RoundEnded> for Activator<G> {
+    /// A round that fails is not kept: the reads awaiting it ask again, and the
+    /// next one launches another, until their deadline or a change of leader.
+    async fn handle(&mut self, msg: RoundEnded, _ctx: &Ctx<Activator<G>>) {
+        self.confirming.remove(&msg.round.shard);
+        if msg.confirmed {
+            self.confirmed.insert(msg.round.shard, msg.round);
+        }
     }
 }
 

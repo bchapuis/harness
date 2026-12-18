@@ -38,8 +38,10 @@ A boundary between the host and storage, one per shard a node replicates. Each o
 |---|---|---|
 | append | the head it follows, a batch | committed with the new head, not leader, or unavailable |
 | load | a sequence number, a limit | up to the limit records above it, ascending, with the base; or a read error |
-| head | | the committed head, or a read error |
+| head | | the committed head and whether a quorum confirmed it, or a read error |
 | term | | the term this node writes the shard under, or none |
+| leased | a term | whether this node holds the shard's leader lease under that term now |
+| confirm term | a term | done while this node still leads the shard under that term, or not leader with a hint |
 | save snapshot | a committed sequence number, the state | committed, not leader, or unavailable |
 | load snapshot | | the latest snapshot and its sequence number, or none; or a read error |
 | put blob | a blob id, the bytes | done, or unavailable |
@@ -51,10 +53,12 @@ A boundary between the host and storage, one per shard a node replicates. Each o
 
 - A journal MUST return not leader only when the batch provably did not commit; unavailable is ambiguous (§5.1).
 - Load and term are local, unfenced reads. Two term reads returning the same term bracket no other node's append to the shard.
-- Head performs recovery (§5.2).
+- Head performs recovery (§5.2). It reports the head confirmed only after a confirmed quorum's recovery; a head adopted without one is unconfirmed.
+- Leased is a local read, for a caller that cannot wait for a round (entity §7.1).
+- Confirm term asks the shard's leader-election group whether this node leads it under the term, through the lease or a quorum round (actor-cluster §3.5.1). It MUST answer done only after a confirmation that began after the call did; that is what makes an answer read before the call linearizable (entity §7, **E22**).
 - Retain blobs and delete blobs are best-effort.
 - A quorum-level append survives the loss of any minority of the replica set.
-- On the local level the term is 0, not leader never arises, and unavailable arises only from a failed store.
+- On the local level the term is 0, not leader never arises, every head is confirmed, leased holds, confirm term answers done at once, and unavailable arises only from a failed store.
 - The journal MAY assume its caller appends only on the shard's leader, one append at a time per entity, after the entity's known head (entity §6).
 
 ### 3.2 The store
@@ -207,7 +211,7 @@ pub trait BlockingIo: Send + Sync + 'static {
 Before serving an entity under its term, a leader MUST recover its head (§3.1):
 
 - A head recovered under a confirmed quorum MUST contain every record any earlier term reported committed, at its original sequence number and bytes (**E14**), and MUST be durable on a write quorum under the recovering term before the first append (the **write-back**). Where replicas disagree, the higher term wins.
-- Short of a confirmed quorum within the recovery timeout (§10), the leader adopts the merged view of the replies it has, without write-back. That view MUST NOT be able to commit a write.
+- Short of a confirmed quorum within the recovery timeout (§10), the leader adopts the merged view of the replies it has, without write-back. That view MUST NOT be able to commit a write, and the head MUST be reported unconfirmed: an activation built on it answers no read until a quorum confirms its head (entity §7).
 - Recovery MUST fail as unavailable while the shard is electing, when a higher term has fenced the node, when the local store has failed, or when a confirmed recovery's write-back reaches no quorum.
 - A split or merge transfer (§7) and a migration catch-up (§6) MUST use a confirmed quorum.
 - A node stopped deliberately SHOULD first hand each shard it leads to a caught-up replica (actor-cluster §3.5), and MUST NOT block its stop on the handoff.

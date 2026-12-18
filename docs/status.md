@@ -26,6 +26,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Certificate-bound node identity:** mutual TLS authenticates the cluster, not the node, so a holder of any certificate the cluster's authority issued can claim any node id the allowlist admits (actor-cluster §10).
 - **Downing default:** the leader-based and gossip-based modes require a deployment to name a downing policy and offer no default (actor-cluster §5.4).
 - **Control-group snapshots:** no build installs a snapshot of the control group; a member that met one on the committed stream would stop applying transitions for good (actor-cluster §5.4.3 item 1).
+- **Clock drift under test:** the simulator gives every node the same clock, so the lease's drift assumption (actor-cluster §3.5.1) holds in every sweep, and no test shows what a node whose clock runs fast beyond the bound does to a read.
+- **A lease after a failed handoff:** a leader whose handoff invitation was lost holds no lease for the rest of its term (actor-cluster §3.5.1), so every read it serves takes a quorum round until the next election.
 
 ## 5. Cluster utilities
 
@@ -35,8 +37,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 6. Entity
 
 - **A deposed activation's delay:** a deposed activation ends at its next idle check (entity §8), not when the leader moves, so what its entity holds outside the journal stays held for up to `idle_after` longer, however long its idle window has grown.
-- **Linearizable reads:** not offered. The read path does not reconfirm leadership (entity §7), so a caller that needs a linearizable read issues a writing command. The planned route is a check-quorum lease on the shard's leader-election group.
-- **Follower reads:** only a shard's leader serves reads, so read capacity per shard is one node's.
+- **Follower reads:** entity §7.3 permits replicas to answer reads at bounded staleness or read-your-writes, and the runtime does not offer them: only a shard's leader serves reads, so read capacity per shard is one node's. The agent gateway's records page and turn follow (agent-gateway §7.1) take no consistency parameter and read from the leader. Building them needs the activation identifier and committed head on `entity.AppendRecords`, a commit point per entity on each replica, a read-index message to the leader, and a replica-side event read.
+- **Event reads without a lease:** while a shard's lease has lapsed, an event read waits for a quorum round that began after it did (entity §7.1), and asks again every 50 ms until the round ends, so it costs up to one such interval more than the round.
 - **Subscriptions across hibernation:** a subscription does not survive hibernation (entity §7.2). A follower re-subscribes and backfills after every idle eviction, which activates the entity it follows again.
 - **A waiting event read:** no event read answers once the head passes a given sequence number, so a follower combines a subscription with event reads.
 - **The decision's context:** a decision can watch an actor and reach its facets; it cannot spawn a child or use the rest of an actor handler's context.
@@ -95,7 +97,6 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 12. Agent
 
 - **Resumption without a caller:** nothing reactivates an agent on its own, so resumption is caller-driven (agent §4.4) and no run is deferred or recurs. The entity half exists (entity-facets §5.4).
-- **Stale tail page:** a deposed leader can serve a stale records page (agent §3.4) until entities offer linearizable reads (§6).
 - **A deleted agent's remainder:** a deletion leaves the tombstone's snapshot, and the agent's journal segment and store manifest entry on every replica, for good: the entity layer drops no entity (agent §4.5), and a store compacts out of its manifest only the ids of entities it removed when a split or merge moved them away (entity-storage §11). A replica out of reach when the deletion compacts the journal or destroys the blob area keeps its copy of the records and blobs until the delete is sent again, which saves the tombstone and drops the blob area once more; nothing sends one on its own. An owed delete at rest waits for the next message to its agent, like every other resumption.
 - **Events under an ambiguous commit:** an append whose outcome the journal cannot tell can have landed (entity-storage §5.1). The activation steps down without emitting the events of those records, so the event stream can show a run's end with no start while the journal holds both. The cluster sweep that closes agents leaves the run-discipline checker out for that reason.
 - **An archive keeps everything:** an archived agent's journal, workspace, and blobs stay at full size (agent §4.5); only its sandbox is released. No tier moves an archived agent to colder storage.

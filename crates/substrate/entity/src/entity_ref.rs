@@ -295,9 +295,13 @@ impl<G: Entity> EntityRef<G> {
     {
         let deadline = self.system.now() + timeout;
         self.on_host(deadline, true, move |host| {
-            let (msg, remaining) = (msg.clone(), deadline.duration_since(self.system.now()));
+            let msg = RunTyped {
+                msg: msg.clone(),
+                asked: true,
+            };
+            let remaining = deadline.duration_since(self.system.now());
             async move {
-                host.ask_timeout(RunTyped(msg), remaining)
+                host.ask_timeout(msg, remaining)
                     .await
                     .unwrap_or_else(|call| Err(call.into()))
             }
@@ -314,8 +318,11 @@ impl<G: Entity> EntityRef<G> {
     {
         let deadline = self.system.now() + DEFAULT_ASK_TIMEOUT;
         self.on_host(deadline, false, move |host| {
-            let msg = msg.clone();
-            async move { Ok(host.tell(RunTyped(msg)).await?) }
+            let msg = RunTyped {
+                msg: msg.clone(),
+                asked: false,
+            };
+            async move { Ok(host.tell(msg).await?) }
         })
         .await
     }
@@ -364,6 +371,9 @@ impl<G: Entity> EntityRef<G> {
         let mut events = Vec::new();
         let mut cursor = from;
         let mut target = self.activator.clone();
+        // Kept across the pages: a round that began after this read did
+        // confirms each of them.
+        let mut round = None;
         while events.len() < limit {
             let want = (limit - events.len())
                 .max(EVENT_SCAN_FLOOR)
@@ -371,18 +381,21 @@ impl<G: Entity> EntityRef<G> {
             let reply = self
                 .activator_ask(
                     &mut target,
-                    || ReadEvents::new(self.id.clone(), cursor, want),
+                    || ReadEvents::new(self.id.clone(), cursor, want, round),
                     deadline,
                 )
                 .await?;
             let page = match reply {
                 ReadReply::Page(page) => page,
-                // The activator is still recovering the committed head.
-                ReadReply::Warming => {
+                // The activator is still recovering the committed head, or
+                // confirming that its node leads.
+                pending @ (ReadReply::Warming | ReadReply::Confirming(_)) => {
+                    if let ReadReply::Confirming(awaited) = pending {
+                        round = Some(awaited);
+                    }
                     if deadline.duration_since(self.system.now()).is_zero() {
                         return Err(EntityError::Unavailable(
-                            "read deadline exhausted while the activator recovered the floor"
-                                .into(),
+                            "read deadline exhausted before a quorum confirmed the leader".into(),
                         ));
                     }
                     self.system.sleep(RESOLVE_BACKOFF).await;

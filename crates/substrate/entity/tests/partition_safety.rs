@@ -1,10 +1,10 @@
 //! Split-brain safety under a partition that heals (entity-storage §5, §10, entity §7).
 //!
 //! A crash silences the old leader's followers for good. A partition instead
-//! leaves the isolated leader alive and believing it leads (there is no
-//! check-quorum lease), while the majority elects a second leader that commits.
-//! After the heal the log must neither have forked (E1, E11) nor lost an
-//! acknowledged write (E14).
+//! leaves the isolated leader alive and believing it leads, while the majority
+//! elects a second leader that commits once the lease it granted the first has
+//! run out. After the heal the log must neither have forked (E1, E11) nor lost
+//! an acknowledged write (E14), and no read in between was stale (E22).
 
 mod support;
 
@@ -12,11 +12,8 @@ use std::time::Duration;
 
 use actor::ActorSystem;
 use actor::Clock;
-use actor::Entropy;
 use actor::NodeId;
 use actor::Spawner;
-use actor_simulation::CounterOp;
-use actor_simulation::CounterRet;
 use actor_simulation::History;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
@@ -26,7 +23,6 @@ use actor_simulation::scenario_sweep;
 use actor_simulation::sweep_seeds;
 use entity::EntityConfig;
 use entity::EntityError;
-use support::Add;
 use support::NodeCounter;
 use support::account::Account;
 use support::account::Deposit;
@@ -106,11 +102,10 @@ fn split_brain_partition_neither_forks_nor_loses() {
 }
 
 #[test]
-fn minority_leader_serves_stale_reads_but_never_commits() {
-    // §7 reads are relaxed, not linearizable: the isolated leader may serve the
-    // stale balance from memory, but never the majority's newer value, and it
-    // commits nothing. A leader lease would turn the read into an error, and
-    // this test is the one that must change then.
+fn an_isolated_leader_neither_commits_nor_serves_a_read() {
+    // §7: a read is released only once leadership is confirmed. The isolated
+    // leader's lease has run out and no quorum answers its round, so its read
+    // of the stale balance fails rather than answer, and it commits nothing.
     let sim = Simulation::new(5);
     let (net, systems, hosts) = cluster::<Account>(&sim, config());
     let key = "account/asym";
@@ -137,8 +132,8 @@ fn minority_leader_serves_stale_reads_but_never_commits() {
         ask(&hosts[leader], key, ReadBalance, secs(3)),
     );
     assert!(
-        matches!(read, Ok(100) | Err(_)),
-        "the isolated read is the stale 100 or an error, never 150: {read:?}",
+        read.is_err(),
+        "the isolated leader read without confirming it leads: {read:?}",
     );
 
     net.heal();
@@ -191,9 +186,10 @@ fn tell_under_quorum_loss_never_surfaces_unavailable() {
 #[test]
 fn counter_entity_is_linearizable_across_a_partition_and_heal() {
     // Clients on both sides of a partition that heals, checked against the
-    // `Counter` model. The minority client only adds: a minority write that
-    // committed would fork the log and have no serial placement, whereas a
-    // minority read may be stale, the §7 gap the test above pins.
+    // `Counter` model, both reading and adding. A minority write that committed
+    // would fork the log, and a minority read of the stale value would be
+    // placed before a write already acknowledged: neither has a serial
+    // placement (E1, E22).
     scenario_sweep(
         "partition-safety/counter-heal",
         sweep_seeds(0..16),
@@ -210,17 +206,9 @@ fn counter_entity_is_linearizable_across_a_partition_and_heal() {
             sim.spawner().launch(Box::pin(client));
 
             let minority = hosts[leader].entity(key);
-            let (entropy, adds) = (systems[0].entropy().clone(), history.clone());
-            sim.spawner().launch(Box::pin(async move {
-                for _ in 0..8 {
-                    let delta = 1 + (entropy.next_u64() % 3) as i64;
-                    let id = adds.invoke(CounterOp::Add(delta));
-                    match minority.ask_timeout(Add(delta), secs(11)).await {
-                        Ok(_) => adds.ok(id, CounterRet::AddOk),
-                        Err(_) => adds.info(id),
-                    }
-                }
-            }));
+            let entropy = systems[leader].entropy().clone();
+            let client = counter_client(minority, history.clone(), entropy, secs(11));
+            sim.spawner().launch(Box::pin(client));
 
             let clock = systems[0].clock().clone();
             sim.spawner().launch(Box::pin(async move {

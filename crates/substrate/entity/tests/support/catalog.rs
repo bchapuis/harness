@@ -1,4 +1,4 @@
-//! The E-catalog, E1–E21 (entity §10), held to the spec and to the files
+//! The E-catalog, E1–E22 (entity §10), held to the spec and to the files
 //! it names by `catalog.rs`. `SimTest` names files under this
 //! crate's `tests/`; `CompileFail` names a path relative to `crates/`.
 
@@ -152,6 +152,14 @@ const E_CATALOG: &[CatalogEntry] = &[
         property: "An alarm fires at most once per arm: the fired deadline's Clear joins the same atomic batch as on_alarm's records and the epoch guard voids a superseded timer, so one armed deadline commits at most one callerless effect; the bound is on effects that commit, not on handler invocations",
         verify: &[Verify::SimTest(
             "alarm.rs, alarm_cluster.rs, alarm_sweep.rs",
+        )],
+    },
+    CatalogEntry {
+        invariant: 22,
+        spec: "entity §7, §7.1, actor-cluster §3.5.1",
+        property: "Linearizable reads: a read command or an event read on the leader confirms its term through the leader lease or a quorum round after it fixes what it answers, so it returns nothing older than a write acknowledged before it began, and a leader that cannot confirm answers no read",
+        verify: &[Verify::SimTest(
+            "linearizable_reads.rs, partition_safety.rs",
         )],
     },
 ];

@@ -144,6 +144,8 @@ pub struct RaftBeat {
     pub prev_index: u64,
     pub prev_term: u64,
     pub commit: u64,
+    /// The leader's clock at the send, echoed for its lease (actor-cluster §3.5.1).
+    pub sent: u64,
 }
 
 impl RaftBeat {
@@ -157,6 +159,7 @@ impl RaftBeat {
                 prev_term,
                 ref entries,
                 commit,
+                sent,
             } if entries.is_empty() => Some(RaftBeat {
                 group,
                 term,
@@ -164,6 +167,7 @@ impl RaftBeat {
                 prev_index,
                 prev_term,
                 commit,
+                sent,
             }),
             _ => None,
         }
@@ -177,6 +181,7 @@ impl RaftBeat {
             prev_term: self.prev_term,
             entries: Vec::new(),
             commit: self.commit,
+            sent: self.sent,
         }
     }
 }
@@ -188,6 +193,7 @@ pub struct RaftBeatReply {
     pub term: u64,
     pub ok: bool,
     pub match_index: u64,
+    pub sent: u64,
 }
 
 impl RaftBeatReply {
@@ -197,11 +203,13 @@ impl RaftBeatReply {
                 term,
                 ok,
                 match_index,
+                sent,
             } => Some(RaftBeatReply {
                 group,
                 term,
                 ok,
                 match_index,
+                sent,
             }),
             _ => None,
         }
@@ -212,6 +220,7 @@ impl RaftBeatReply {
             term: self.term,
             ok: self.ok,
             match_index: self.match_index,
+            sent: self.sent,
         }
     }
 }

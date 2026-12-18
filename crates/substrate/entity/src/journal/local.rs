@@ -11,6 +11,7 @@ use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
 use crate::journal::EntityJournalError;
 use crate::journal::RecordPage;
+use crate::journal::RecoveredHead;
 use crate::journal::Seq;
 use crate::journal::Term;
 use crate::store::BlobAck;
@@ -69,12 +70,26 @@ impl EntityJournal for LocalEntityJournal {
         page.map_err(unusable)
     }
 
-    async fn head(&self, entity: &EntityId) -> Result<Seq, EntityJournalError> {
-        self.store.head(self.shard, entity).map_err(unusable)
+    /// One store is its own quorum, so its head is always confirmed.
+    async fn head(&self, entity: &EntityId) -> Result<RecoveredHead, EntityJournalError> {
+        let head = self.store.head(self.shard, entity).map_err(unusable)?;
+        Ok(RecoveredHead {
+            head,
+            confirmed: true,
+        })
     }
 
     fn term(&self) -> Option<Term> {
         Some(Term::ZERO)
+    }
+
+    /// One node leads every shard for good.
+    fn leased(&self, _term: Term) -> bool {
+        true
+    }
+
+    async fn confirm_term(&self, _term: Term) -> Result<(), actor::NodeId> {
+        Ok(())
     }
 
     async fn save_snapshot(&self, entity: &EntityId, at: Seq, state: Vec<u8>) -> AppendOutcome {
@@ -184,7 +199,7 @@ mod tests {
     fn append_commits_at_sequential_heads() {
         let j = journal();
         let n = entity_id("a");
-        assert_eq!(run(j.head(&n)), Ok(Seq::ZERO));
+        assert_eq!(run(j.head(&n)).map(|h| h.head), Ok(Seq::ZERO));
         assert_eq!(
             run(j.append(&n, Seq::ZERO, vec![b"e1".to_vec()])),
             AppendOutcome::Committed(Seq::new(1))
@@ -193,7 +208,7 @@ mod tests {
             run(j.append(&n, Seq::new(1), vec![b"e2".to_vec(), b"e3".to_vec()])),
             AppendOutcome::Committed(Seq::new(3))
         );
-        assert_eq!(run(j.head(&n)), Ok(Seq::new(3)));
+        assert_eq!(run(j.head(&n)).map(|h| h.head), Ok(Seq::new(3)));
     }
 
     #[test]
@@ -243,7 +258,7 @@ mod tests {
             run(j.load_snapshot(&a)),
             Ok(Some((Seq::new(2), b"state-a".to_vec())))
         );
-        assert_eq!(run(j.head(&b)), Ok(Seq::ZERO));
+        assert_eq!(run(j.head(&b)).map(|h| h.head), Ok(Seq::ZERO));
         assert_eq!(run(j.load_snapshot(&b)), Ok(None));
     }
 
@@ -265,7 +280,7 @@ mod tests {
             run(j.append(&entity, Seq::ZERO, vec![b"a".to_vec()])),
             AppendOutcome::Committed(Seq::new(1))
         );
-        assert_eq!(run(j.head(&entity)), Ok(Seq::new(1)));
+        assert_eq!(run(j.head(&entity)).map(|h| h.head), Ok(Seq::new(1)));
 
         // A new entity's segment file cannot be created, which poisons the store.
         std::fs::remove_dir_all(dir.path().join("segments")).unwrap();

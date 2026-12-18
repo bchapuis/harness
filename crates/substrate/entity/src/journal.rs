@@ -86,6 +86,16 @@ pub struct RecordPage {
     pub records: Vec<(Seq, Vec<u8>)>,
 }
 
+/// A recovered head (entity-storage §5.2), and whether a quorum confirmed it.
+/// An unconfirmed head is the merged view of fewer replies: it can be behind
+/// what an earlier term committed, so no linearizable read is served from it
+/// (entity §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveredHead {
+    pub head: Seq,
+    pub confirmed: bool,
+}
+
 /// A local journal read that failed: I/O or corruption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntityJournalError(pub String);
@@ -123,11 +133,22 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     fn head(
         &self,
         entity: &EntityId,
-    ) -> impl Future<Output = Result<Seq, EntityJournalError>> + Send;
+    ) -> impl Future<Output = Result<RecoveredHead, EntityJournalError>> + Send;
 
     /// The term this node writes under now, if it leads the shard. An unchanged
     /// term proves no other node appended since a `head` taken under it (§7.1).
     fn term(&self) -> Option<Term>;
+
+    /// Whether the shard group's lease holds under `term` now, so that no other
+    /// node leads the shard: a local read, for a caller that cannot wait on
+    /// [`confirm_term`](EntityJournal::confirm_term).
+    fn leased(&self, term: Term) -> bool;
+
+    /// Whether this node still leads the shard under `term`, as of a moment after
+    /// the call began (entity-storage §3.1): at once while the shard group's
+    /// lease holds, else after one quorum round. `Err` carries the believed
+    /// leader. What makes a read linearizable (entity §7).
+    fn confirm_term(&self, term: Term) -> impl Future<Output = Result<(), actor::NodeId>> + Send;
 
     fn save_snapshot(
         &self,
@@ -207,9 +228,16 @@ pub trait DynEntityJournal: Send + Sync + 'static {
         limit: usize,
     ) -> BoxFuture<'static, Result<RecordPage, EntityJournalError>>;
 
-    fn head(&self, entity: &EntityId) -> BoxFuture<'static, Result<Seq, EntityJournalError>>;
+    fn head(
+        &self,
+        entity: &EntityId,
+    ) -> BoxFuture<'static, Result<RecoveredHead, EntityJournalError>>;
 
     fn term(&self) -> Option<Term>;
+
+    fn leased(&self, term: Term) -> bool;
+
+    fn confirm_term(&self, term: Term) -> BoxFuture<'static, Result<(), actor::NodeId>>;
 
     fn save_snapshot(
         &self,
@@ -273,13 +301,25 @@ impl<J: EntityJournal> DynEntityJournal for J {
         Box::pin(async move { journal.load(&entity, from, limit).await })
     }
 
-    fn head(&self, entity: &EntityId) -> BoxFuture<'static, Result<Seq, EntityJournalError>> {
+    fn head(
+        &self,
+        entity: &EntityId,
+    ) -> BoxFuture<'static, Result<RecoveredHead, EntityJournalError>> {
         let (journal, entity) = (self.clone(), entity.clone());
         Box::pin(async move { journal.head(&entity).await })
     }
 
     fn term(&self) -> Option<Term> {
         EntityJournal::term(self)
+    }
+
+    fn leased(&self, term: Term) -> bool {
+        EntityJournal::leased(self, term)
+    }
+
+    fn confirm_term(&self, term: Term) -> BoxFuture<'static, Result<(), actor::NodeId>> {
+        let journal = self.clone();
+        Box::pin(async move { journal.confirm_term(term).await })
     }
 
     fn save_snapshot(

@@ -15,7 +15,7 @@ It builds on [actor](actor-spec.md) and on [compatibility](compatibility-spec.md
 - **Consensus on the message path.** Messaging, death watch, and discovery are eventually consistent in every mode; leader-based mode (§5.4.3) runs consensus for control-plane state only.
 - **Loss repair without a detector.** Static mode without a detector (§5.4.1) runs no anti-entropy: a lost registration, `Watch`, or `Terminated` frame is never repaired (§7).
 
-**Conformance.** A **clustered system** conforms by meeting the actor system's class (actor §1) and §3.2, §3.5, and §4 to §7; a **transport**, §3.1 and §4; a **registry client**, §3.3; a **Raft storage**, §3.4; an **authorizer**, by answering every query of §3.6.
+**Conformance.** A **clustered system** conforms by meeting the actor system's class (actor §1) and §3.2, §3.5, and §4 to §7; a **transport**, §3.1 and §4; a **registry client**, §3.3; a **Raft storage**, §3.4; an **authorizer**, by answering every query of §3.6; a **deployment** that runs consensus, by choosing its clock-drift bound as §3.5.1 requires.
 
 ## 2. Model
 
@@ -116,6 +116,8 @@ A boundary between a clustered system and the layers above, which run consensus 
 | remove group | a group id | nothing |
 | propose | a group id, a command | nothing; the commit is observed on the committed stream |
 | leadership | a group id | whether this node leads it, its leader, and the term it leads it in, or none while it does not lead |
+| leased term | a group id | the term this node leads it in while its lease holds (§3.5.1), or none |
+| confirm leadership | a group id | the term this node leads it in, confirmed as of a moment after the call began (§3.5.1), or none |
 | transfer leadership | a group id, a voter | whether the transfer started |
 | configured voters | nothing | the founding voter set |
 | current voters | nothing | the control group's current voter set |
@@ -128,7 +130,31 @@ A boundary between a clustered system and the layers above, which run consensus 
 - A proposal goes to the group's leader: a non-leader forwards it and MUST NOT apply it. A proposer learns of the commit from the committed stream and bounds its own wait.
 - The founding voter set (§5.4.3 item 2) seeds every new group.
 - A group leader SHOULD be able to hand leadership to a named voter without waiting out an election timeout. It MUST offer the transfer only to a voter that has replicated its last entry. A voter MUST accept the invitation only from the leader of its current term. The transfer starts an ordinary election: it moves leadership and never splits it.
+- A voter that has applied its own removal from the voter set MUST grant no vote until it applies its own addition. Voters apply a voter change on commit, so a voter that holds the removal uncommitted still counts the old set, and the removed voter's log is no shorter than its own: the grant would elect it beside the new set's leader.
 - Consensus traffic MUST travel over the ordinary associations, in the consensus frames of §8.
+
+#### 3.5.1 The leader lease
+
+A group's leader can answer a read from its own state only while no other node can lead the group. The lease is how it knows, without a round trip; a confirmation round is how it learns when the lease has lapsed. Layers above build linearizable reads on both.
+
+**The grant.** A voter grants a lease each time it accepts a leader of its term, by an append or a snapshot:
+
+- A voter MUST record when it last accepted a leader of its current term, and a leader when it last acted as one. Until one **election timeout** has passed since, on its own clock, it MUST refuse every vote request but a transfer's (below), and MUST NOT adopt the request's term. The election timeout here is the configured minimum, before any jitter.
+- A voter that restarts has forgotten that time. It MUST treat its restart as that time, unless it holds no persisted state, in which case no leader can have counted on it.
+- A reply to an append or a snapshot MUST echo the send stamp the message carried when the voter accepted its sender as leader, and carries none otherwise. The stamp is the leader's clock at the send, opaque to every other node.
+
+**The lease.** A leader holds a lease in its term while a quorum of voters, itself counted at the present instant, has echoed stamps less than one election timeout less the **clock-drift bound** old, on the leader's clock. Each of those voters refuses an ordinary vote until one election timeout after it accepted the message, which is no earlier than the stamp; so no other node can be elected before the lease ends.
+
+- A leader MUST count only replies of its own term, and only voters of its current voter set.
+- A leader that offers a transfer MUST give up its lease for the rest of its term, before the invitation leaves. A vote request carries whether the leader's invitation started it, and a voter grants such a request inside the lease it gave, by the rules of §3.5: the invitation is the leader's consent.
+- A leader that ceases to lead, or to be a voter, holds no lease.
+
+**Confirmation.** Without a lease, a leader confirms its leadership with one round: it sends every member an append stamped at the round's start, and the round confirms once a quorum of voters, itself included, has echoed a stamp at or after that start. A voter that echoes it had adopted no higher term when the round reached it, so no newer leader had been elected when the round began. A round that no quorum answers within one election timeout confirms nothing.
+
+- Leased term MUST be a local read that generates no traffic.
+- Confirm leadership MUST answer at once while the lease holds, else after one confirmation round, and none when this node does not lead the group in the term it began in.
+
+**The drift assumption.** The lease is safe only while clocks keep pace: a deployment MUST choose a clock-drift bound such that, over any span of one election timeout, no node's clock advances by more than the bound beyond another's. A clock that is stepped, paused (a suspended virtual machine, a stalled process), or skewed past the bound can let two nodes believe they lead at once, for reads; it never lets two nodes commit, since writes take a quorum. All time is read through the `Clock` seam (actor §3.5). The bound SHOULD be well below the election timeout: the lease lasts the difference.
 
 ### 3.6 Authorization
 
