@@ -199,11 +199,12 @@ type SegmentKey = (u32, EntityId);
 /// What the segment map holds for one entity.
 enum Slot {
     Open(Arc<Segment>),
-    /// One caller is opening the segment, outside the map's lock, and holds the
-    /// gate locked until the result is in the map. Another caller for the entity
-    /// waits on the gate and then looks again, rather than open the file too: two
-    /// `Wal`s appending to one file corrupt it.
-    Opening(Arc<Mutex<()>>),
+    /// One caller is opening the segment or removing the entity, outside the
+    /// map's lock, and holds the gate locked until the outcome is in the map.
+    /// Another caller for the entity waits on the gate and then looks again,
+    /// rather than open the file too: two `Wal`s appending to one file corrupt
+    /// it, and one opened during a removal would append to an unlinked file.
+    Claimed(Arc<Mutex<()>>),
 }
 
 /// The loaded segments, cut into stripes by key hash, each bounded on its own.
@@ -231,8 +232,40 @@ impl SegmentMap {
         &self.stripes[index]
     }
 
-    /// Forget the entity's segment. An open in flight finds its slot gone and
-    /// does not publish what it opened.
+    /// Claim every key's slot for a removal, closing what is open and waiting out
+    /// the opens in flight. The caller holds `gate` locked until the returned
+    /// guard, whose drop leaves the slots empty, is gone.
+    fn claim(&self, mut keys: Vec<SegmentKey>, gate: &Arc<Mutex<()>>) -> Removing<'_> {
+        // One order for every removal, or two that overlap could each wait on a
+        // key the other holds. An open holds one key and waits on none.
+        keys.sort_unstable();
+        keys.dedup();
+        let mut claimed = Removing {
+            map: self,
+            keys: Vec::with_capacity(keys.len()),
+        };
+        for key in keys {
+            loop {
+                let mut slots = self
+                    .stripe(&key)
+                    .lock()
+                    .expect("entity store segments poisoned");
+                if let Some(Slot::Claimed(other)) = slots.get(&key) {
+                    let other = Arc::clone(other);
+                    drop(slots);
+                    drop(other.lock());
+                    continue;
+                }
+                slots.insert(key.clone(), Slot::Claimed(Arc::clone(gate)));
+                break;
+            }
+            claimed.keys.push(key);
+        }
+        claimed
+    }
+
+    /// Close the entity's segment, as an eviction does.
+    #[cfg(test)]
     fn remove(&self, key: &SegmentKey) {
         self.stripe(key)
             .lock()
@@ -260,7 +293,6 @@ impl SegmentMap {
 struct Opening<'a> {
     map: &'a SegmentMap,
     key: &'a SegmentKey,
-    gate: &'a Arc<Mutex<()>>,
     opened: Option<Arc<Segment>>,
 }
 
@@ -271,12 +303,6 @@ impl Drop for Opening<'_> {
             .stripe(self.key)
             .lock()
             .expect("entity store segments poisoned");
-        // Removed meanwhile: the entity's files are gone, and publishing would
-        // bring it back.
-        let ours = matches!(stripe.get(self.key), Some(Slot::Opening(gate)) if Arc::ptr_eq(gate, self.gate));
-        if !ours {
-            return;
-        }
         let Some(segment) = &self.opened else {
             stripe.remove(self.key);
             return;
@@ -297,6 +323,25 @@ impl Drop for Opening<'_> {
             for key in idle {
                 stripe.remove(&key);
             }
+        }
+    }
+}
+
+/// A removal in flight: the slots [`SegmentMap::claim`] took, emptied on drop, so
+/// that the next caller finds the entity absent, or creates it under a new id.
+struct Removing<'a> {
+    map: &'a SegmentMap,
+    keys: Vec<SegmentKey>,
+}
+
+impl Drop for Removing<'_> {
+    fn drop(&mut self) {
+        for key in &self.keys {
+            self.map
+                .stripe(key)
+                .lock()
+                .expect("entity store segments poisoned")
+                .remove(key);
         }
     }
 }
@@ -408,10 +453,10 @@ impl FileEntityStore {
             let mut slots = stripe.lock().expect("entity store segments poisoned");
             match slots.get(&key) {
                 Some(Slot::Open(segment)) => return Some(Arc::clone(segment)),
-                Some(Slot::Opening(gate)) => {
+                Some(Slot::Claimed(gate)) => {
                     let gate = Arc::clone(gate);
                     drop(slots);
-                    // Poisoned only by a panic in the open, which cleared the slot.
+                    // Poisoned only by a panic in its holder, which cleared the slot.
                     drop(gate.lock());
                     // It may have failed, or found no entity where this call creates.
                     continue;
@@ -420,14 +465,13 @@ impl FileEntityStore {
             }
             let gate = Arc::new(Mutex::new(()));
             let _held = gate.lock().expect("a gate no one else has seen");
-            slots.insert(key.clone(), Slot::Opening(Arc::clone(&gate)));
+            slots.insert(key.clone(), Slot::Claimed(Arc::clone(&gate)));
             drop(slots);
             // Declared after `_held`, so dropped before it: the result is in the map
             // before a waiter wakes.
             let mut opening = Opening {
                 map: &self.segments,
                 key: &key,
-                gate: &gate,
                 opened: None,
             };
             opening.opened = self.load_segment(shard, entity, create);
@@ -639,16 +683,31 @@ impl FileEntityStore {
     /// The files go first: a crash before the retirement is durable leaves an id
     /// that names no files, which reads as an absent entity. The other order would
     /// leave files under an id the manifest no longer lists.
+    ///
+    /// The entities' slots are claimed throughout. An open between the steps would
+    /// find the id and perhaps the file, and leave a segment in the map whose file
+    /// is gone: what it acknowledges later would not survive a restart.
     fn remove_entities(&self, shard: u32, entities: Vec<EntityId>) {
+        let gate = Arc::new(Mutex::new(()));
+        let _held = gate.lock().expect("a gate no one else has seen");
+        // Declared after `_held`, so dropped before it: the slots are empty before
+        // a waiter wakes.
+        let claimed = self.segments.claim(
+            entities.into_iter().map(|entity| (shard, entity)).collect(),
+            &gate,
+        );
         let mut retired = Vec::new();
-        for entity in entities {
-            let Some(id) = self.segment_id(shard, &entity, false) else {
+        for (shard, entity) in &claimed.keys {
+            let Some(id) = self.segment_id(*shard, entity, false) else {
                 continue;
             };
-            self.segments.remove(&(shard, entity.clone()));
             let _ = fs::remove_file(self.segment_path(id));
             let _ = fs::remove_dir_all(self.blob_dir(id));
-            retired.push(ManifestRecord::Retire { shard, entity, id });
+            retired.push(ManifestRecord::Retire {
+                shard: *shard,
+                entity: entity.clone(),
+                id,
+            });
         }
         if retired.is_empty() || self.poisoned() {
             return;
@@ -1766,6 +1825,66 @@ mod tests {
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert!(reopened.read(shard(0), &n).unwrap().slots.is_empty());
         assert!(reopened.blob_ids(shard(0), &n).is_empty());
+    }
+
+    /// Reads that race a removal leave no segment behind: one opened before the
+    /// file was unlinked, and kept in the map, would take the writes of the
+    /// entity's return and lose them at the next open.
+    #[test]
+    fn an_entity_that_returns_after_a_removal_raced_by_reads_is_durable() {
+        let dir = tempfile::tempdir().unwrap();
+        let entity = entity_id("returns");
+        for round in 0..50 {
+            {
+                let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+                let removing = std::sync::atomic::AtomicUsize::new(0);
+                together(8, || {
+                    if removing.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                        store.remove_entities(0, vec![entity.clone()]);
+                    } else {
+                        for _ in 0..20 {
+                            let _ = store.read(shard(0), &entity);
+                        }
+                    }
+                });
+                assert_eq!(id_of(&store, &entity), None, "round {round}");
+                assert_eq!(store.segments.loaded(), 0, "round {round}");
+                write_one(&store, &entity);
+                assert_eq!(store.failure(), None);
+            }
+            let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            assert_eq!(
+                reopened.head(shard(0), &entity),
+                Ok(Seq::new(1)),
+                "round {round}"
+            );
+        }
+    }
+
+    /// Removals that overlap, in opposite orders, beside creates of the same
+    /// entities: each waits for the others and none for good.
+    #[test]
+    fn overlapping_removals_and_creates_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let names: Vec<EntityId> = (0..8).map(|i| entity_id(&format!("e{i}"))).collect();
+        let turn = std::sync::atomic::AtomicUsize::new(0);
+        together(6, || {
+            let turn = turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            for _ in 0..20 {
+                match turn % 3 {
+                    0 => store.remove_entities(0, names.clone()),
+                    1 => store.remove_entities(0, names.iter().rev().cloned().collect()),
+                    _ => names.iter().for_each(|name| {
+                        let _ = store.prepare(shard(0), name, Term::new(1));
+                    }),
+                }
+            }
+        });
+        store.remove_entities(0, names);
+        assert_eq!(store.failure(), None);
+        let audit = store.audit().unwrap();
+        assert_eq!((audit.entities, audit.orphans.len()), (0, 0));
     }
 
     #[test]
