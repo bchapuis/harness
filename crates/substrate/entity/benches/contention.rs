@@ -1,6 +1,7 @@
 //! Whether the node's shared locks show under many-core concurrency: the host
-//! cache's handle map, taken on every call by every entity of a type, and the
-//! file store's manifest, which fsyncs under its lock when it creates a segment.
+//! cache's handle map, taken on every call by every entity of a type, the file
+//! store's manifest, which fsyncs under its lock when it creates a segment, and
+//! the file store's segment map, which a cold open must not hold while it reads.
 //!
 //! Read the item/s counters, not the wall times: a structure that scales shows
 //! throughput climbing with threads, a serialized one shows it flat, and a
@@ -8,8 +9,11 @@
 //!
 //! Run with `cargo bench -p entity --bench contention`.
 
+use std::path::Path;
 use std::sync::Barrier;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use actor::LocalConfig;
@@ -177,4 +181,101 @@ fn store_warm_read(bencher: Bencher, threads: usize) {
             },
         );
     });
+}
+
+/// Entities with a large segment each, opened cold beside the hot ones:
+/// enough that eight openers do not run out before the hot reads finish.
+const COLD: usize = 768;
+/// One cold segment: 128 records of 4 KiB, 512 KiB to read and checksum.
+const COLD_RECORDS: usize = 128;
+const COLD_RECORD_BYTES: usize = 4096;
+/// The hot entities, already loaded, and the threads that read them.
+const HOT: usize = 16;
+const HOT_THREADS: usize = 4;
+/// Reads per hot thread per iteration: long enough that the last cold open's
+/// tail, which the iteration also waits for, is noise.
+const HOT_OPS: usize = 25_000;
+
+fn cold_id(i: usize) -> EntityId {
+    EntityId::new("bench.Stored", format!("cold-{i}"))
+}
+
+/// A store directory holding [`HOT`] small entities and [`COLD`] large ones,
+/// written once for every argument: it is 384 MiB.
+fn hot_and_cold() -> &'static Path {
+    static DIR: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        write_hot_and_cold(dir.path());
+        dir
+    });
+    DIR.path()
+}
+
+fn write_hot_and_cold(dir: &Path) {
+    let store = FileEntityStore::open(dir, Codec::Json).expect("open");
+    for i in 0..HOT {
+        assert!(matches!(append(&store, i), StoreAck::Stored(_)));
+    }
+    for i in 0..COLD {
+        let ack = store.append_records(
+            SHARD,
+            &cold_id(i),
+            Seq::ZERO,
+            Term::new(1),
+            vec![vec![b'c'; COLD_RECORD_BYTES]; COLD_RECORDS],
+            WriteKind::Append,
+        );
+        assert!(matches!(ack, StoreAck::Stored(_)));
+    }
+}
+
+/// Reads of loaded entities while `cold` other threads open large segments
+/// for the first time, as after a failover, when the new leader activates
+/// many entities and every replica answers `prepare`. Counts the hot reads
+/// only: with `cold` at 0 it is the control, and a store whose cold opens do
+/// not stall its hits shows the same throughput at every `cold`.
+#[divan::bench(args = [0, 1, 2, 4, 8], sample_size = 1, sample_count = 20)]
+fn store_hot_beside_cold_opens(bencher: Bencher, cold: usize) {
+    let dir = hot_and_cold();
+    bencher
+        .counter(ItemsCount::new(HOT_THREADS * HOT_OPS))
+        .with_inputs(|| {
+            // A fresh open per sample, so every large segment is cold again.
+            let store = FileEntityStore::open(dir, Codec::Json).expect("reopen");
+            for i in 0..HOT {
+                let _ = store.head(SHARD, &entity_id(i));
+            }
+            store
+        })
+        .bench_local_refs(|store| {
+            let hot_done = AtomicUsize::new(0);
+            let next_cold = AtomicUsize::new(0);
+            let start = Barrier::new(HOT_THREADS + cold);
+            std::thread::scope(|scope| {
+                for t in 0..HOT_THREADS {
+                    let (store, hot_done, start) = (&*store, &hot_done, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        for k in 0..HOT_OPS {
+                            let _ = black_box(store.head(SHARD, &entity_id((t + k) % HOT)));
+                        }
+                        hot_done.fetch_add(1, Ordering::Relaxed);
+                    });
+                }
+                for _ in 0..cold {
+                    let (store, hot_done, next_cold, start) =
+                        (&*store, &hot_done, &next_cold, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        while hot_done.load(Ordering::Relaxed) < HOT_THREADS {
+                            let i = next_cold.fetch_add(1, Ordering::Relaxed);
+                            if i >= COLD {
+                                break;
+                            }
+                            let _ = black_box(store.head(SHARD, &cold_id(i)));
+                        }
+                    });
+                }
+            });
+        });
 }

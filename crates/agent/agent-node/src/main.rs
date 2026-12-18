@@ -123,7 +123,7 @@ fn audit(args: &[String]) -> Result<(), String> {
             store.entities, store.segment_bytes, store.blobs, store.blob_bytes
         );
         println!(
-            "  {} ids of removed entities, {} bytes of manifest, fences, and seals",
+            "  {} ids naming no files, {} bytes of manifest, fences, and seals",
             store.retired, store.overhead_bytes
         );
     }

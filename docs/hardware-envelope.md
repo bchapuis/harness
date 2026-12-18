@@ -80,7 +80,7 @@ Defaults, each overridable by a measurement.
 
 ## 4. Where this already decided something
 
-The decisions this envelope settled (no group commit, `sync_all` over `sync_data`, whole-log verification on open, XXH3 and BLAKE3, chunked content-addressed blobs, the manifest held whole, local replay reads, Postcard on the cluster wire) carry their reasoning in the code that implements them. So do two it has *not* settled: compression on the replication path (the codec writes a byte string as its length and its bytes, and nothing on the wire compresses), and the entity store's manifest flush at `FileEntityStore::segment_id`.
+The decisions this envelope settled (no group commit, `sync_all` over `sync_data`, whole-log verification on open, XXH3 and BLAKE3, chunked content-addressed blobs, the manifest held whole, local replay reads, Postcard on the cluster wire, the entity store's manifest flush at `FileEntityStore::segment_id`, which stays one per created entity) carry their reasoning in the code that implements them. So does one it has *not* settled: compression on the replication path (the codec writes a byte string as its length and its bytes, and nothing on the wire compresses).
 
 ## 5. What this does not license
 
