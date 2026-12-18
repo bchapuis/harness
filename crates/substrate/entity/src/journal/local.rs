@@ -2,7 +2,10 @@
 //! write is the commit. It never answers `NotLeader`, and answers `Unavailable`
 //! only once its store has failed (entity-storage §10).
 
+use std::ops::Range;
+
 use crate::blob::BlobId;
+use crate::blob::take_range;
 use crate::entity::EntityId;
 use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
@@ -114,10 +117,13 @@ impl EntityJournal for LocalEntityJournal {
         &self,
         entity: &EntityId,
         id: BlobId,
+        range: Option<Range<u64>>,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
-        // A single store still suffers bit-rot (**E17**).
+        // A single store still suffers bit-rot (**E17**). A range is read from a
+        // whole copy verified whole: nothing crosses a wire, and disk and hash
+        // are cheap beside the link (hardware-envelope §3.3).
         match self.store.get_blob(self.shard, entity, id) {
-            Some(bytes) if id.verifies(&bytes) => Ok(Some(bytes)),
+            Some(bytes) if id.verifies(&bytes) => Ok(Some(take_range(bytes, range.as_ref()))),
             Some(_) => Err(EntityJournalError(format!("blob {id} failed verification"))),
             None => Ok(None),
         }

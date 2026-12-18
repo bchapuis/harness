@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use futures::future::join_all;
 use futures::stream::FuturesUnordered;
 
 use crate::blob::BlobId;
+use crate::blob::take_range;
 use crate::cluster::replica_store::AppendRecords;
 use crate::cluster::replica_store::CollectBlobs;
 use crate::cluster::replica_store::GetBlob;
@@ -548,20 +550,25 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         EntityJournalError(format!("local store for shard {} is unusable", self.shard))
     }
 
-    /// A verified blob: the local copy, else the first peer's, kept locally for the
-    /// next read (entity-storage §9). `Unavailable` when copies exist but none verifies.
+    /// A verified blob, or a verified range of it: from the local copy, else
+    /// from the first peer whose answer hashes to `id` (entity-storage §9). A
+    /// peer sends only the chunks covering a range and their proof. A whole
+    /// blob fetched from a peer is kept locally for the next read; a range is
+    /// not a copy, so a range read heals nothing. `Unavailable` when copies
+    /// exist but none verifies.
     pub(crate) async fn get_blob(
         &self,
         entity: &EntityId,
         id: BlobId,
+        range: Option<Range<u64>>,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
         let mut corrupt = false;
         if let Some(bytes) = self.local.get_blob(self.shard, entity, id) {
             if id.verifies(&bytes) {
-                return Ok(Some(bytes));
+                return Ok(Some(take_range(bytes, range.as_ref())));
             }
-            // Evicted so the backfill below can replace it: a put of an id already
-            // on disk writes nothing.
+            // Evicted so a whole read's backfill can replace it: a put of an id
+            // already on disk writes nothing.
             corrupt = true;
             self.local.delete_blob(self.shard, entity, id).await;
         }
@@ -570,23 +577,30 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                 shard: self.shard,
                 entity: entity.clone(),
                 id,
+                range: range.clone(),
             };
-            match self
+            let Ok(Some(slice)) = self
                 .transport
                 .get_blob(node, fetch, self.timeouts.quorum_timeout)
                 .await
-            {
-                Ok(Some(bytes)) if id.verifies(&bytes) => {
-                    // Unread: a copy this replica failed to keep costs a fetch, no more.
-                    let _backfilled = self
-                        .local
-                        .put_blob(self.shard, entity, id, bytes.clone())
-                        .await;
-                    return Ok(Some(bytes));
-                }
-                Ok(Some(_)) => corrupt = true,
-                Ok(None) | Err(_) => {}
+            else {
+                continue;
+            };
+            let Some(at) = slice.verify(id, range.as_ref()) else {
+                corrupt = true;
+                continue;
+            };
+            if slice.is_whole() {
+                // Unread: a copy this replica failed to keep costs a fetch, no more.
+                let _backfilled = self
+                    .local
+                    .put_blob(self.shard, entity, id, slice.bytes.clone())
+                    .await;
             }
+            let mut bytes = slice.bytes;
+            bytes.truncate(at.end);
+            bytes.drain(..at.start);
+            return Ok(Some(bytes));
         }
         if corrupt {
             Err(EntityJournalError(format!(
@@ -960,7 +974,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                 }
             };
             for &id in ids.difference(&held) {
-                let Some(bytes) = self.get_blob(entity, id).await? else {
+                let Some(bytes) = self.get_blob(entity, id, None).await? else {
                     continue;
                 };
                 if node == self.self_node {
@@ -1231,8 +1245,9 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
         &self,
         entity: &EntityId,
         id: BlobId,
+        range: Option<Range<u64>>,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
-        (**self).get_blob(entity, id).await
+        (**self).get_blob(entity, id, range).await
     }
 
     /// Whether any reachable replica holds the blob: presence, not durability.
@@ -1291,6 +1306,7 @@ mod tests {
     use futures::FutureExt;
 
     use super::*;
+    use crate::blob::BlobSlice;
     use crate::store::blocking::DeferredIo;
     use crate::testing::StaticEntityStore;
 
@@ -1416,6 +1432,11 @@ mod tests {
         unreadable: Vec<NodeId>,
         /// Each listed peer's answer to a record store; an unlisted peer stores.
         record_replies: Vec<(NodeId, Result<StoreAck, actor::CallError>)>,
+        /// Each listed peer's own store, which answers its blob gets; an
+        /// unlisted peer holds no blob.
+        blob_stores: Vec<(NodeId, NodeStore)>,
+        /// Each blob get answered, and the bytes its reply took on the wire.
+        blob_replies: Mutex<Vec<(NodeId, usize)>>,
     }
 
     impl ReplicaTransport for PeersWithSlowReads {
@@ -1474,11 +1495,18 @@ mod tests {
         }
         fn get_blob(
             &self,
-            _: NodeId,
-            _: GetBlob,
+            node: NodeId,
+            msg: GetBlob,
             _: Duration,
-        ) -> actor::BoxFuture<'static, Result<Option<Vec<u8>>, actor::CallError>> {
-            Box::pin(async { Ok(None) })
+        ) -> actor::BoxFuture<'static, Result<Option<BlobSlice>, actor::CallError>> {
+            let reply = self
+                .blob_stores
+                .iter()
+                .find(|(peer, _)| *peer == node)
+                .and_then(|(_, store)| msg.serve(store));
+            let wire = actor_serialization::Codec::Postcard.encode(&reply).unwrap();
+            self.blob_replies.lock().unwrap().push((node, wire.len()));
+            Box::pin(async move { Ok(reply) })
         }
         fn has_blob(
             &self,
@@ -1536,6 +1564,8 @@ mod tests {
             Arc::new(PeersWithSlowReads {
                 unreadable,
                 record_replies: Vec::new(),
+                blob_stores: Vec::new(),
+                blob_replies: Mutex::default(),
             }),
             Timeouts {
                 quorum_timeout: Duration::from_secs(1),
@@ -1603,6 +1633,8 @@ mod tests {
             Arc::new(PeersWithSlowReads {
                 unreadable: Vec::new(),
                 record_replies,
+                blob_stores: Vec::new(),
+                blob_replies: Mutex::default(),
             }),
             Timeouts {
                 quorum_timeout: Duration::from_secs(1),
@@ -1649,5 +1681,199 @@ mod tests {
                 "a fenced append with peer {other:?} must be Unavailable: {outcome:?}",
             );
         }
+    }
+
+    // Ranged blob reads (entity-storage §9, E17).
+
+    /// A shard {a, b, c} led by `a`, each replica's store a memory store
+    /// holding the copy of a blob listed for it, if any.
+    struct BlobShard {
+        replicator: Arc<QuorumEntityJournal<AlwaysLeading>>,
+        transport: Arc<PeersWithSlowReads>,
+        local: Arc<crate::store::MemoryEntityStore>,
+    }
+
+    const BLOB_ENTITY: (&str, &str) = ("t", "blob");
+
+    fn blob_shard(id: BlobId, copies: [Option<Vec<u8>>; 3]) -> BlobShard {
+        use crate::store::EntityStore;
+        let nodes = [1, 2, 3].map(NodeId::new);
+        let entity = EntityId::new(BLOB_ENTITY.0, BLOB_ENTITY.1);
+        let shard = crate::shard::ShardId {
+            entity_type: "t",
+            index: 0,
+        };
+        let stores: Vec<_> = copies
+            .into_iter()
+            .map(|copy| {
+                let memory = Arc::new(crate::store::MemoryEntityStore::new());
+                if let Some(bytes) = copy {
+                    let _ = memory.put_blob(shard, &entity, id, bytes);
+                }
+                memory
+            })
+            .collect();
+        let node_store = |memory: &Arc<crate::store::MemoryEntityStore>| {
+            NodeStore::new(
+                "t",
+                memory.clone(),
+                Arc::new(crate::store::blocking::InlineIo),
+            )
+        };
+        let transport = Arc::new(PeersWithSlowReads {
+            unreadable: Vec::new(),
+            record_replies: Vec::new(),
+            blob_stores: vec![
+                (nodes[1], node_store(&stores[1])),
+                (nodes[2], node_store(&stores[2])),
+            ],
+            blob_replies: Mutex::default(),
+        });
+        let allocation = Arc::new(Mutex::new(Allocation {
+            range: crate::shard::KeyRange {
+                start: 0,
+                end: u64::MAX,
+            },
+            current: nodes.to_vec(),
+            in_flight: InFlight::Idle,
+        }));
+        let replicator = QuorumEntityJournal::new(
+            AlwaysLeading(nodes[0]),
+            nodes[0],
+            GroupId::application(7),
+            0,
+            allocation,
+            node_store(&stores[0]),
+            transport.clone(),
+            Timeouts {
+                quorum_timeout: Duration::from_secs(1),
+                recovery_timeout: Duration::from_secs(1),
+            },
+        );
+        BlobShard {
+            replicator,
+            transport,
+            local: stores[0].clone(),
+        }
+    }
+
+    impl BlobShard {
+        fn get(
+            &self,
+            id: BlobId,
+            range: Option<Range<u64>>,
+        ) -> Result<Option<Vec<u8>>, EntityJournalError> {
+            let entity = EntityId::new(BLOB_ENTITY.0, BLOB_ENTITY.1);
+            self.replicator
+                .get_blob(&entity, id, range)
+                .now_or_never()
+                .expect("every replica answers at once")
+        }
+
+        /// The peers asked, and what each answer cost on the wire, since the last call.
+        fn replies(&self) -> Vec<(NodeId, usize)> {
+            std::mem::take(&mut *self.transport.blob_replies.lock().unwrap())
+        }
+
+        fn holds_locally(&self, id: BlobId) -> bool {
+            use crate::store::EntityStore;
+            let shard = crate::shard::ShardId {
+                entity_type: "t",
+                index: 0,
+            };
+            self.local
+                .has_blob(shard, &EntityId::new(BLOB_ENTITY.0, BLOB_ENTITY.1), id)
+        }
+    }
+
+    fn big_blob() -> Vec<u8> {
+        (0..1usize << 20)
+            .map(|i| (i * 7 + i / 1024) as u8)
+            .collect()
+    }
+
+    /// A ranged get from a peer moves the range, rounded out to 1 KiB chunks,
+    /// and a proof of two chaining values per tree level at most; a whole get
+    /// moves the blob. Neither is returned unverified.
+    #[test]
+    fn a_remote_ranged_get_costs_the_range_and_its_proof() {
+        let bytes = big_blob();
+        let id = BlobId::of(&bytes);
+        let shard = blob_shard(id, [None, Some(bytes.clone()), None]);
+        let b = NodeId::new(2);
+        let levels = (bytes.len() / 1024).ilog2() as usize;
+        for range in [300_001..304_097u64, 4096..8192, 0..1, 1_048_575..1_048_576] {
+            let got = shard.get(id, Some(range.clone())).unwrap();
+            assert_eq!(
+                got.as_deref(),
+                Some(&bytes[range.start as usize..range.end as usize])
+            );
+            let [(node, wire)] = shard.replies()[..] else {
+                panic!("one peer answers")
+            };
+            assert_eq!(node, b);
+            let bound = (range.end - range.start) as usize + 2 * 1023 + 2 * levels * 32 + 16;
+            assert!(
+                wire <= bound,
+                "a {}-byte range cost {wire} bytes on the wire, above {bound}",
+                range.end - range.start
+            );
+        }
+        assert!(
+            !shard.holds_locally(id),
+            "a range is no copy: nothing was backfilled"
+        );
+
+        assert_eq!(shard.get(id, None).unwrap(), Some(bytes.clone()));
+        let [(_, wire)] = shard.replies()[..] else {
+            panic!("one peer answers")
+        };
+        assert!(wire >= bytes.len(), "a whole get moves the blob");
+        assert!(
+            shard.holds_locally(id),
+            "a whole get backfills the local copy"
+        );
+
+        // Now served locally, and nothing crosses the wire.
+        assert_eq!(
+            shard.get(id, Some(10..20)).unwrap().as_deref(),
+            Some(&bytes[10..20])
+        );
+        assert!(shard.replies().is_empty());
+    }
+
+    /// A peer whose copy is corrupt inside the range answers a slice that
+    /// fails, and the get falls through to the next peer. So does one corrupt
+    /// outside the range: its proof is recomputed from the corrupt copy.
+    #[test]
+    fn a_range_a_peer_corrupted_falls_through_to_the_next_peer() {
+        let bytes = big_blob();
+        let id = BlobId::of(&bytes);
+        let range = 500_000..500_100u64;
+        for flipped in [500_050, 10, 1_000_000] {
+            let mut corrupt = bytes.clone();
+            corrupt[flipped] ^= 0x40;
+            let shard = blob_shard(id, [None, Some(corrupt), Some(bytes.clone())]);
+            assert_eq!(
+                shard.get(id, Some(range.clone())).unwrap().as_deref(),
+                Some(&bytes[500_000..500_100]),
+                "flip at {flipped}"
+            );
+            let asked: Vec<NodeId> = shard.replies().into_iter().map(|(n, _)| n).collect();
+            assert_eq!(asked, [NodeId::new(2), NodeId::new(3)], "flip at {flipped}");
+        }
+
+        // With every copy corrupt the range is unavailable, never wrong bytes.
+        let mut corrupt = bytes.clone();
+        corrupt[500_050] ^= 0x40;
+        let shard = blob_shard(
+            id,
+            [Some(corrupt.clone()), Some(corrupt.clone()), Some(corrupt)],
+        );
+        assert!(shard.get(id, Some(range)).is_err());
+        assert!(
+            !shard.holds_locally(id),
+            "the corrupt local copy is evicted for a later whole get to replace"
+        );
     }
 }

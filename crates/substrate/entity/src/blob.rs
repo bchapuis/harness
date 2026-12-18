@@ -3,6 +3,10 @@
 //!
 //! [`put`](EntityBlobs::put) always sends the bytes to every replica; dedup saves
 //! bandwidth only because each writer skips content it knows it already stored.
+//! A ranged [`get`](EntityBlobs::get) moves only the range and its proof
+//! ([`BlobSlice`]).
+
+mod slice;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -21,6 +25,19 @@ use crate::host::CommittedCell;
 use crate::journal::DynEntityJournal;
 use crate::journal::Seq;
 use crate::journal::Term;
+
+pub use slice::BlobSlice;
+use slice::clamp;
+
+/// `range` of a whole blob, clamped as a get clamps it, or all of it for `None`.
+pub(crate) fn take_range(mut bytes: Vec<u8>, range: Option<&Range<u64>>) -> Vec<u8> {
+    if let Some(range) = range {
+        let range = clamp(bytes.len() as u64, range);
+        bytes.truncate(range.end as usize);
+        bytes.drain(..range.start as usize);
+    }
+    bytes
+}
 
 /// The BLAKE3 digest of a blob's bytes, displayed as lowercase hex.
 ///
@@ -190,23 +207,15 @@ impl EntityBlobs {
     }
 
     /// Fetch `id`, or a range of it, verified: a missing or corrupt blob is
-    /// `Unavailable`, never wrong bytes. A range still fetches the whole blob.
+    /// `Unavailable`, never wrong bytes. A range past the end is cut short, and
+    /// one that ends before it starts is empty. A range costs the range on the
+    /// wire, not the blob (entity-storage §9).
     pub async fn get(&self, id: BlobId, range: Option<Range<u64>>) -> Result<Vec<u8>, EntityError> {
-        let bytes = self
-            .journal
-            .get_blob(&self.entity, id)
+        self.journal
+            .get_blob(&self.entity, id, range)
             .await
             .map_err(|e| EntityError::Unavailable(e.0))?
-            .ok_or_else(|| EntityError::Unavailable(format!("blob {id} not found")))?;
-        Ok(match range {
-            None => bytes,
-            Some(range) => {
-                let len = bytes.len() as u64;
-                let start = range.start.min(len) as usize;
-                let end = range.end.min(len) as usize;
-                bytes[start..end.max(start)].to_vec()
-            }
-        })
+            .ok_or_else(|| EntityError::Unavailable(format!("blob {id} not found")))
     }
 
     /// Whether any reachable replica holds `id`: a `get` can source it, not a

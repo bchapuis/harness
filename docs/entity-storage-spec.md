@@ -43,7 +43,7 @@ A boundary between the host and storage, one per shard a node replicates. Each o
 | save snapshot | a committed sequence number, the state | committed, not leader, or unavailable |
 | load snapshot | | the latest snapshot and its sequence number, or none; or a read error |
 | put blob | a blob id, the bytes | done, or unavailable |
-| get blob | a blob id | the verified bytes, or none; or unavailable |
+| get blob | a blob id, optionally a byte range | the verified bytes of the blob or the range, or none; or unavailable |
 | has blob | a blob id | presence on any reachable replica, or unavailable |
 | retain blobs, delete blobs | the blob ids to keep, for retain | nothing |
 
@@ -120,7 +120,7 @@ Unfenced reads:
 The blob area:
 
 - `put_blob` is idempotent: an id already present is kept.
-- `get_blob` returns the bytes unverified; its caller verifies them (§9).
+- `get_blob` returns the whole blob's bytes unverified; its caller verifies them (§9). A ranged get reads the whole copy too: the store has no ranged form, and a replica cuts the range and its proof from the copy (§9).
 - `delete_blob` drops one blob, so that a copy that failed verification can be replaced.
 
 A shard's entities and its append bound:
@@ -148,7 +148,7 @@ A boundary between a shard's leader and each replica's store over actor messagin
 | `entity.SaveSnapshot` | `save_snapshot` | its `StoreAck` |
 | `entity.SealRange` | `seal_range` | empty, once the bound is durable |
 | `entity.PutBlob` | `put_blob` | its `BlobAck` |
-| `entity.GetBlob` | `get_blob` | the bytes, or none |
+| `entity.GetBlob` | `get_blob`, cut to the message's range if it has one (§9) | the slice covering the whole blob or the range, or none |
 | `entity.HasBlob` | `has_blob` | presence |
 | `entity.CollectBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given, unless the replica is fenced above the message's term (§9) | empty |
 | `entity.ListEntities` | `entities` | the entity ids |
@@ -260,7 +260,7 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 A put, a get, and a has carry no sequence number or term, and recovery does not repair blobs. A blob is write-once, stored once per entity, and unstamped (compatibility §3.4). An entity's context (entity §3.1) offers six operations:
 
 - **Put** is acknowledged once a write quorum including the leader's copy has stored the bytes, with no consensus round (**E18**). Short of one it is unavailable, and a retry is idempotent.
-- **Get**, of a whole blob or a byte range, MUST verify the bytes against the blob id and MUST NOT return them on a mismatch. On the quorum level it falls through to the next replica and is unavailable only if none verifies (**E17**). A local miss or corrupt copy is replaced by a verified copy from a peer.
+- **Get**, of a whole blob or a byte range, MUST verify the bytes against the blob id and MUST NOT return them on a mismatch. On the quorum level it falls through to the next replica and is unavailable only if none verifies (**E17**). A range is clamped to the blob's end, so a range past the end is empty, and so is one that ends before it starts. A ranged get from a peer moves the range's slice, not the blob. A corrupt local copy is dropped; a local miss or dropped copy is replaced by a verified whole blob from a peer, and never by a range.
 - **Has** reports presence, not durability.
 - **Collect** keeps only the given ids and the facets' roots (entity-facets §4.4).
 - **Repair facet roots** puts each facet-root blob again to the current replica set, best-effort.
@@ -271,6 +271,13 @@ A collect and a destroy drop blobs for good, on the word of one activation, and 
 - The host MUST drop nothing unless the activation that asked is still running and its head is the head a quorum confirms under the leader's term (§5.2). An activation rebuilt from an unconfirmed view is behind the snapshot that holds the blobs, and one that ended cannot see what its successor has put.
 - The drop carries that term, and a replica fenced above it (§5) MUST drop nothing.
 - Otherwise a drop is best-effort: a replica out of reach keeps its copy until the next one.
+
+A blob id is the root of the blob's BLAKE3 tree over 1 KiB chunks, so a range verifies against it without the rest of the blob. A replica answers a get with a **slice**: the blob's length, the bytes of the chunks that cover the range, and the **proof**, the chaining values of the maximal subtrees outside those chunks, left to right. The answer to a whole get is the slice that covers every chunk, with an empty proof.
+
+- The covering chunks are those that hold a byte of the clamped range. For an empty range they are the one chunk holding its start, or the last chunk when it starts at the end, so that every answer proves the blob is there. The chunk holding the blob's last byte is then among them wherever the blob's end cuts the range.
+- A reader MUST compute the covering chunks from the range it asked for and the length the slice names, hash them, merge them with the proof up to the root, and compare the root with the blob id. It MUST refuse a slice of the wrong size or with a chaining value left over.
+- A replica MAY recompute the proof from its copy on each get, and the reference replica does. A fault anywhere in that copy then fails the proof, and the get falls through.
+- A slice costs the range rounded out to whole chunks, at most 2 KiB more, plus at most two 32-byte chaining values per level of the tree.
 
 Before a migration's flip (§6) the leader MUST copy each entity's blob area, verified (**E17**), to every target replica lacking any of it. An unreachable target fails the pass.
 

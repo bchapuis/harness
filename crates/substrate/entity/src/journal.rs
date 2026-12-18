@@ -5,6 +5,7 @@
 pub(crate) mod local;
 
 use std::future::Future;
+use std::ops::Range;
 
 use actor::BoxFuture;
 use serde::Deserialize;
@@ -149,10 +150,13 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
         bytes: Vec<u8>,
     ) -> impl Future<Output = Result<(), EntityJournalError>> + Send;
 
+    /// The blob's bytes, or the bytes of `range` of it (clamped to its end),
+    /// verified against `id` (entity-storage §9, **E17**).
     fn get_blob(
         &self,
         entity: &EntityId,
         id: BlobId,
+        range: Option<Range<u64>>,
     ) -> impl Future<Output = Result<Option<Vec<u8>>, EntityJournalError>> + Send;
 
     /// Whether any reachable replica holds the blob; not a durability claim.
@@ -227,6 +231,7 @@ pub trait DynEntityJournal: Send + Sync + 'static {
         &self,
         entity: &EntityId,
         id: BlobId,
+        range: Option<Range<u64>>,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, EntityJournalError>>;
 
     fn has_blob(
@@ -306,9 +311,10 @@ impl<J: EntityJournal> DynEntityJournal for J {
         &self,
         entity: &EntityId,
         id: BlobId,
+        range: Option<Range<u64>>,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, EntityJournalError>> {
         let (journal, entity) = (self.clone(), entity.clone());
-        Box::pin(async move { journal.get_blob(&entity, id).await })
+        Box::pin(async move { journal.get_blob(&entity, id, range).await })
     }
 
     fn has_blob(

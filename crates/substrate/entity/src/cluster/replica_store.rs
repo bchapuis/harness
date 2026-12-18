@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -23,9 +24,9 @@ use actor::Message;
 use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
-use serde_bytes::ByteBuf;
 
 use crate::blob::BlobId;
+use crate::blob::BlobSlice;
 use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::journal::Term;
@@ -127,17 +128,28 @@ impl Message for PutBlob {
     const MANIFEST: Manifest = Manifest::new("entity.PutBlob");
 }
 
-/// [`EntityStore::get_blob`](crate::store::EntityStore::get_blob) on a replica. The
-/// caller verifies the bytes.
+/// [`EntityStore::get_blob`](crate::store::EntityStore::get_blob) on a replica,
+/// answered with the whole blob or, for a `range`, the chunks covering it and
+/// their proof ([`BlobSlice`]). The caller verifies the answer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetBlob {
     pub shard: u32,
     pub entity: EntityId,
     pub id: BlobId,
+    pub range: Option<Range<u64>>,
+}
+
+impl GetBlob {
+    /// The answer of a replica over `store`: the slice is cut from the stored
+    /// copy, its proof recomputed (entity-storage §9).
+    pub(crate) fn serve(&self, store: &NodeStore) -> Option<BlobSlice> {
+        let bytes = store.get_blob(self.shard, &self.entity, self.id)?;
+        Some(BlobSlice::cut(bytes, self.range.as_ref()))
+    }
 }
 
 impl Message for GetBlob {
-    type Reply = Option<ByteBuf>;
+    type Reply = Option<BlobSlice>;
     const MANIFEST: Manifest = Manifest::new("entity.GetBlob");
 }
 
@@ -321,10 +333,8 @@ impl<S: ActorSystem> Handler<PutBlob> for ReplicaStore<S> {
 }
 
 impl<S: ActorSystem> Handler<GetBlob> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: GetBlob, _ctx: &Ctx<ReplicaStore<S>>) -> Option<ByteBuf> {
-        self.store
-            .get_blob(msg.shard, &msg.entity, msg.id)
-            .map(ByteBuf::from)
+    async fn handle(&mut self, msg: GetBlob, _ctx: &Ctx<ReplicaStore<S>>) -> Option<BlobSlice> {
+        msg.serve(&self.store)
     }
 }
 
@@ -396,7 +406,7 @@ pub trait ReplicaTransport: Send + Sync + 'static {
         node: NodeId,
         msg: GetBlob,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, CallError>>;
+    ) -> BoxFuture<'static, Result<Option<BlobSlice>, CallError>>;
 
     fn has_blob(
         &self,
@@ -526,9 +536,8 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         node: NodeId,
         msg: GetBlob,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, CallError>> {
-        let reply = self.ask(node, msg, timeout);
-        Box::pin(async move { reply.await.map(|found| found.map(ByteBuf::into_vec)) })
+    ) -> BoxFuture<'static, Result<Option<BlobSlice>, CallError>> {
+        self.ask(node, msg, timeout)
     }
 
     fn has_blob(
@@ -576,6 +585,7 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
 mod tests {
     use super::*;
     use actor_serialization::Codec;
+    use serde_bytes::ByteBuf;
 
     /// `AppendRecords` with its records as a list of `ByteBuf`s: the encoding
     /// `byte_strings` must reproduce byte for byte.

@@ -155,6 +155,35 @@ async fn contract<S: EntitySystem>(g: EntityRef<BlobEntity<S>>) {
         Ok(bytes[2..8].to_vec())
     );
 
+    // A blob of several 1 KiB chunks, read at chunk boundaries, across them,
+    // empty, and past its end: a range is clamped to the blob, never refused.
+    let large: Vec<u8> = (0..5000u32).map(|i| (i * 13 + i / 1024) as u8).collect();
+    let large_id = g.ask(Put(large.clone())).await.unwrap().unwrap();
+    for (start, end) in [
+        (0, 1024),
+        (1024, 2048),
+        (1023, 1025),
+        (3, 4999),
+        (4096, 5000),
+        (2048, 2048),
+        (4999, 6000),
+        (5000, 5010),
+        (9000, 9100),
+        (30, 10),
+    ] {
+        let want = {
+            let s = start.min(5000);
+            large[s..end.min(5000).max(s)].to_vec()
+        };
+        assert_eq!(
+            g.ask(Fetch(large_id, Some((start as u64, end as u64))))
+                .await
+                .unwrap(),
+            Ok(want),
+            "range {start}..{end}"
+        );
+    }
+
     let absent = BlobId::of(b"never stored");
     assert!(
         g.ask(Fetch(absent, None)).await.unwrap().is_err(),
@@ -384,4 +413,50 @@ fn a_tampered_local_copy_falls_through_and_is_healed_in_place() {
         "the corrupt copy was repaired from a peer"
     );
     assert_eq!(fetch(id), Ok(bytes));
+}
+
+/// E17, entity-storage §9: a ranged read on the leader whose copy is tampered
+/// falls through to a peer for the range alone. A range is not a copy, so the
+/// local one stays missing until a whole read heals it.
+#[test]
+fn a_tampered_local_copy_serves_a_range_from_a_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sim, _net, hosts) = cluster(1, Some(dir.path()));
+    let entities = hosts[0].clone();
+    let key = "workspace/range";
+    let bytes: Vec<u8> = (0..20_000u32).map(|i| (i * 7 + i / 1024) as u8).collect();
+    let fetch = |id, range| {
+        let g = entities.entity(key);
+        drive(&sim, Duration::from_secs(8), async move {
+            g.ask(Fetch(id, range)).await.unwrap()
+        })
+    };
+
+    let g = entities.entity(key);
+    let id = drive(&sim, Duration::from_secs(8), {
+        let bytes = bytes.clone();
+        async move { g.ask(Put(bytes)).await.unwrap().unwrap() }
+    });
+    let leader = entities.leader(key).expect("the shard elected a leader");
+    let leader_dir = dir
+        .path()
+        .join(BlobEntity::<SimNode>::ENTITY_TYPE)
+        .join(leader.to_string());
+    assert!(
+        tamper(&leader_dir, id) >= 1,
+        "the leader holds a copy to corrupt"
+    );
+
+    assert_eq!(
+        fetch(id, Some((10_000, 10_100))),
+        Ok(bytes[10_000..10_100].to_vec())
+    );
+    assert!(
+        blob_files(&leader_dir, id).is_empty(),
+        "the corrupt copy is evicted, and a range does not replace it"
+    );
+    assert_eq!(fetch(id, None), Ok(bytes.clone()));
+    let healed = blob_files(&leader_dir, id);
+    assert_eq!(healed.len(), 1, "a whole read heals the local copy");
+    assert_eq!(BlobId::of(&std::fs::read(&healed[0]).unwrap()), id);
 }
