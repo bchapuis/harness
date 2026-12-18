@@ -74,7 +74,7 @@ Every durable or wire format MUST appear in this table.
 | `entity.record` | 1 | the envelope byte's high bit | entity-storage §11 |
 | `entity.snapshot` | 1 | `ENSNAP`, ahead of the composite | entity-storage §11 |
 | `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |
-| `entity.store.manifest` | 1 | log header's record schema | entity-storage §11 |
+| `entity.store.manifest` | 2 | log header's record schema | entity-storage §11 |
 | `entity.store.segment` | 1 | log header's record schema | entity-storage §11 |
 | `entity.store.fence` | 1 | `ENFNCE`, per shard | entity-storage §11 |
 | `entity.store.seal` | 1 | `ENSEAL`, per shard | entity-storage §11 |

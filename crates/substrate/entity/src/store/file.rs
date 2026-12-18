@@ -8,9 +8,12 @@
 //! - `segments/<id>`: one [`wal::Wal`] of [`SegOp`] per entity, fsynced before a
 //!   call returns and opened lazily. A snapshot that advances the base rewrites the
 //!   segment to one `Checkpoint`.
-//! - `manifest`: the append-only `(shard, entity) → id` map, held whole and never
-//!   compacted; revisit past about a million entities per node. Ids outlive their
-//!   entities, so presence is the files' to answer.
+//! - `manifest`: the `(shard, entity) → id` map, an append-only log replayed into
+//!   memory whole; revisit past about a million live entities per node. Removing
+//!   an entity deletes its files, then retires its id, and once retired ids
+//!   outnumber live ones the log is rewritten without them. The rewrite keeps the
+//!   next id, so no id is given twice. An id can name no files, so presence is
+//!   the files' to answer.
 //! - `fences/<shard>` and `seals/<shard>`: the shard's fence (entity-storage §5) and append
 //!   bound (entity-storage §7), loaded on open. An unreadable one fails `open`: read as
 //!   absent, it would silently withdraw **E1** or **E15**.
@@ -19,15 +22,22 @@
 //! An I/O error after open poisons the store, store-wide and for good: every later
 //! call refuses with `Failed`, so the node drops out of its quorums instead of
 //! acknowledging writes it does not hold, and stays up instead of panicking.
+//!
+//! No lock that a hit takes is held across disk I/O. A loaded segment is found
+//! under one stripe of the segment map; opening one reads its whole log, which
+//! happens outside the map, while callers for that entity alone wait.
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::BuildHasher;
+use std::hash::RandomState;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use actor::NodeId;
 use actor_serialization::Codec;
@@ -64,11 +74,18 @@ const MAX_RECORD_BYTES: u32 = 1 << 30;
 /// MUST raise `LimitNOFILE` to about 70000, or the kernel's limit is hit first.
 const DEFAULT_SEGMENT_CAPACITY: usize = 65536;
 
+/// How many stripes the segment map is cut into. Every call of every entity of
+/// the type finds its segment there, so one lock would serialize the node's
+/// cores on a hash lookup (`benches/contention.rs`, `store_warm_read`). A
+/// stripe's lock is held for a lookup, an insert, or an eviction scan, never
+/// for I/O. More stripes than a node has cores buy nothing.
+const SEGMENT_STRIPES: usize = 64;
+
 /// The two logs' record formats. `postcard` cannot skip an unknown field or variant,
 /// and recovery would truncate an undecodable frame as a torn tail, so any change to
 /// either type is a version bump (compatibility §3.2).
 const MANIFEST_RECORDS: compatibility::Format =
-    compatibility::Format::new("entity.store.manifest", 1);
+    compatibility::Format::new("entity.store.manifest", 2);
 const SEGMENT_RECORDS: compatibility::Format =
     compatibility::Format::new("entity.store.segment", 1);
 
@@ -94,11 +111,26 @@ enum SegOp {
     },
 }
 
+/// One change to the manifest. Replayed in order, the records give the live
+/// `(shard, entity) → id` map and the next id to give.
 #[derive(Serialize, Deserialize)]
-struct ManifestEntry {
-    shard: u32,
-    entity: EntityId,
-    id: u64,
+enum ManifestRecord {
+    /// An id given to an entity.
+    Assign {
+        shard: u32,
+        entity: EntityId,
+        id: u64,
+    },
+    /// The entity's segment and blobs are gone, and with them its id, if it still
+    /// names this one.
+    Retire {
+        shard: u32,
+        entity: EntityId,
+        id: u64,
+    },
+    /// No id below this is given again. A compacted manifest starts with one, since
+    /// the retired ids it drops may include the highest.
+    Next(u64),
 }
 
 struct Segment {
@@ -111,11 +143,162 @@ struct SegmentInner {
     log: Wal<SegOp>,
 }
 
+/// The manifest's log, and the next id to give. Its lock is held across every
+/// write to the log, and taken before the [`Index`]'s.
 struct Manifest {
     path: PathBuf,
-    log: Wal<ManifestEntry>,
-    ids: HashMap<(u32, EntityId), u64>,
+    log: Wal<ManifestRecord>,
     next: u64,
+}
+
+/// What the manifest's log replays to. Every call that names an entity looks it
+/// up here, so its lock is held for a lookup or an update and never for I/O; the
+/// map changes only under the [`Manifest`]'s lock, after the log has.
+#[derive(Default)]
+struct Index {
+    ids: HashMap<SegmentKey, u64>,
+    /// Ids retired since the log was last written whole. Each leaves two records
+    /// behind, its assignment and its retirement, that the next compaction drops.
+    retired: usize,
+}
+
+impl Index {
+    /// Whether the log is due a rewrite: once more ids are retired than live, so
+    /// it holds at most about three records per live id, and the rewrite, which
+    /// costs one record per live id, is paid for by as many retirements.
+    fn due(&self) -> bool {
+        self.retired > self.ids.len()
+    }
+
+    /// The log a compaction writes: `Next`, then one `Assign` per live id, by id,
+    /// so that one map is always written as one file.
+    fn compacted(&self, next: u64) -> Vec<ManifestRecord> {
+        let mut live: Vec<_> = self.ids.iter().collect();
+        live.sort_unstable_by_key(|(_, id)| **id);
+        let assign = |((shard, entity), &id): (&SegmentKey, &u64)| ManifestRecord::Assign {
+            shard: *shard,
+            entity: entity.clone(),
+            id,
+        };
+        std::iter::once(ManifestRecord::Next(next))
+            .chain(live.into_iter().map(assign))
+            .collect()
+    }
+
+    /// Apply a retirement, unless the entity has since been given another id.
+    fn retire(&mut self, key: SegmentKey, id: u64) {
+        if self.ids.get(&key) == Some(&id) {
+            self.ids.remove(&key);
+            self.retired += 1;
+        }
+    }
+}
+
+type SegmentKey = (u32, EntityId);
+
+/// What the segment map holds for one entity.
+enum Slot {
+    Open(Arc<Segment>),
+    /// One caller is opening the segment, outside the map's lock, and holds the
+    /// gate locked until the result is in the map. Another caller for the entity
+    /// waits on the gate and then looks again, rather than open the file too: two
+    /// `Wal`s appending to one file corrupt it.
+    Opening(Arc<Mutex<()>>),
+}
+
+/// The loaded segments, cut into stripes by key hash, each bounded on its own.
+struct SegmentMap {
+    stripes: Box<[Mutex<HashMap<SegmentKey, Slot>>]>,
+    hasher: RandomState,
+    /// The bound on one stripe's open segments.
+    capacity: usize,
+}
+
+impl SegmentMap {
+    /// A map that keeps at most about `capacity` segments open: as many stripes as
+    /// [`SEGMENT_STRIPES`] allows, each holding an equal share.
+    fn new(capacity: usize) -> SegmentMap {
+        let stripes = SEGMENT_STRIPES.min(capacity).max(1);
+        SegmentMap {
+            stripes: (0..stripes).map(|_| Mutex::default()).collect(),
+            hasher: RandomState::new(),
+            capacity: (capacity / stripes).max(1),
+        }
+    }
+
+    fn stripe(&self, key: &SegmentKey) -> &Mutex<HashMap<SegmentKey, Slot>> {
+        let index = self.hasher.hash_one(key) as usize % self.stripes.len();
+        &self.stripes[index]
+    }
+
+    /// Forget the entity's segment. An open in flight finds its slot gone and
+    /// does not publish what it opened.
+    fn remove(&self, key: &SegmentKey) {
+        self.stripe(key)
+            .lock()
+            .expect("entity store segments poisoned")
+            .remove(key);
+    }
+
+    #[cfg(test)]
+    fn loaded(&self) -> usize {
+        self.stripes
+            .iter()
+            .map(|stripe| {
+                let stripe = stripe.lock().expect("entity store segments poisoned");
+                stripe
+                    .values()
+                    .filter(|slot| matches!(slot, Slot::Open(_)))
+                    .count()
+            })
+            .sum()
+    }
+}
+
+/// An open in flight. Dropped, on return or in a panic's unwind, it publishes
+/// what was opened, or clears its slot so that the next caller tries again.
+struct Opening<'a> {
+    map: &'a SegmentMap,
+    key: &'a SegmentKey,
+    gate: &'a Arc<Mutex<()>>,
+    opened: Option<Arc<Segment>>,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let mut stripe = self
+            .map
+            .stripe(self.key)
+            .lock()
+            .expect("entity store segments poisoned");
+        // Removed meanwhile: the entity's files are gone, and publishing would
+        // bring it back.
+        let ours = matches!(stripe.get(self.key), Some(Slot::Opening(gate)) if Arc::ptr_eq(gate, self.gate));
+        if !ours {
+            return;
+        }
+        let Some(segment) = &self.opened else {
+            stripe.remove(self.key);
+            return;
+        };
+        stripe.insert(self.key.clone(), Slot::Open(Arc::clone(segment)));
+        if stripe.len() > self.map.capacity {
+            // Only a segment the map alone holds may close: dropping one a caller
+            // holds would let the next access open a second `Wal` on the same file,
+            // and two writers corrupt it. A segment is cloned only under its
+            // stripe's lock, which this holds. The one just opened is held here.
+            let excess = stripe.len() - self.map.capacity;
+            let idle: Vec<SegmentKey> = stripe
+                .iter()
+                .filter(|(_, slot)| matches!(slot, Slot::Open(segment) if Arc::strong_count(segment) == 1))
+                .map(|(key, _)| key.clone())
+                .take(excess)
+                .collect();
+            for key in idle {
+                stripe.remove(&key);
+            }
+        }
+    }
 }
 
 /// The production file-backed [`EntityStore`], segmented per entity.
@@ -125,11 +308,12 @@ pub struct FileEntityStore {
     _lock: Option<fs::File>,
     fences: Mutex<HashMap<u32, Term>>,
     seals: Mutex<HashMap<u32, u64>>,
-    segments: Mutex<HashMap<(u32, EntityId), Arc<Segment>>>,
+    segments: SegmentMap,
     manifest: Mutex<Manifest>,
-    segment_capacity: usize,
-    /// The first cause of failure; `Some` means poisoned.
-    poison: Mutex<Option<String>>,
+    index: Mutex<Index>,
+    /// The first cause of failure; set means poisoned. Read on every call, so it
+    /// is no lock.
+    poison: OnceLock<String>,
 }
 
 impl FileEntityStore {
@@ -153,40 +337,38 @@ impl FileEntityStore {
             .map(|(shard, term)| (shard, Term::new(term)))
             .collect();
         let seals = load_sidecars(&dir, "seals", &SEAL)?;
-        let manifest = load_manifest(&dir)?;
+        let (manifest, index) = load_manifest(&dir)?;
         wal::sync_dir(&dir)?;
         Ok(FileEntityStore {
             dir,
             _lock: lock,
             fences: Mutex::new(fences),
             seals: Mutex::new(seals),
-            segments: Mutex::new(HashMap::new()),
+            segments: SegmentMap::new(DEFAULT_SEGMENT_CAPACITY),
             manifest: Mutex::new(manifest),
-            segment_capacity: DEFAULT_SEGMENT_CAPACITY,
-            poison: Mutex::new(None),
+            index: Mutex::new(index),
+            poison: OnceLock::new(),
         })
     }
 
+    /// Bound the loaded segments at `capacity`, dropping every one loaded.
+    #[cfg(test)]
+    fn set_segment_capacity(&mut self, capacity: usize) {
+        self.segments = SegmentMap::new(capacity);
+    }
+
     fn fail(&self, why: String) {
-        self.poison
-            .lock()
-            .expect("entity store poison mutex")
-            .get_or_insert(why);
+        // The first cause wins.
+        let _ = self.poison.set(why);
     }
 
     fn poisoned(&self) -> bool {
-        self.poison
-            .lock()
-            .expect("entity store poison mutex")
-            .is_some()
+        self.poison.get().is_some()
     }
 
     /// Why this store is unusable, or `None` while healthy.
     pub fn failure(&self) -> Option<String> {
-        self.poison
-            .lock()
-            .expect("entity store poison mutex")
-            .clone()
+        self.poison.get().cloned()
     }
 
     /// A factory opening one store per `(entity_type, node)` under
@@ -212,51 +394,67 @@ impl FileEntityStore {
 
     /// The entity's segment, loading it on first access. Without `create`, `None` for
     /// an entity this store does not hold. Also `None` once poisoned.
+    ///
+    /// A hit takes one stripe's lock for a lookup. A miss leaves a slot in the map
+    /// and opens the segment outside it, so a cold open, which reads the entity's
+    /// whole log and may give it an id, stalls no call but those for the entity.
     fn segment(&self, shard: u32, entity: &EntityId, create: bool) -> Option<Arc<Segment>> {
-        if self.poisoned() {
-            return None;
+        let key = (shard, entity.clone());
+        let stripe = self.segments.stripe(&key);
+        loop {
+            if self.poisoned() {
+                return None;
+            }
+            let mut slots = stripe.lock().expect("entity store segments poisoned");
+            match slots.get(&key) {
+                Some(Slot::Open(segment)) => return Some(Arc::clone(segment)),
+                Some(Slot::Opening(gate)) => {
+                    let gate = Arc::clone(gate);
+                    drop(slots);
+                    // Poisoned only by a panic in the open, which cleared the slot.
+                    drop(gate.lock());
+                    // It may have failed, or found no entity where this call creates.
+                    continue;
+                }
+                None => {}
+            }
+            let gate = Arc::new(Mutex::new(()));
+            let _held = gate.lock().expect("a gate no one else has seen");
+            slots.insert(key.clone(), Slot::Opening(Arc::clone(&gate)));
+            drop(slots);
+            // Declared after `_held`, so dropped before it: the result is in the map
+            // before a waiter wakes.
+            let mut opening = Opening {
+                map: &self.segments,
+                key: &key,
+                gate: &gate,
+                opened: None,
+            };
+            opening.opened = self.load_segment(shard, entity, create);
+            return opening.opened.clone();
         }
-        let mut segments = self
-            .segments
-            .lock()
-            .expect("entity store segments poisoned");
-        if let Some(segment) = segments.get(&(shard, entity.clone())) {
-            return Some(Arc::clone(segment));
-        }
+    }
+
+    /// Open the entity's segment from its file, giving the entity an id first when
+    /// `create`.
+    fn load_segment(&self, shard: u32, entity: &EntityId, create: bool) -> Option<Arc<Segment>> {
         let id = self.segment_id(shard, entity, create)?;
-        // The manifest keeps the ids of removed entities, and opening a segment
-        // creates its file: a plain read must not resurrect one.
+        // An id can name no files, and opening a segment creates its file: a plain
+        // read must not make an entity out of nothing.
         if !create && !self.segment_path(id).exists() {
             return None;
         }
         // An unreadable segment is a failing disk, not an absent entity.
-        let segment = match open_segment(&self.dir, id) {
-            Ok(segment) => Arc::new(segment),
+        match open_segment(&self.dir, id) {
+            Ok(segment) => Some(Arc::new(segment)),
             Err(err) => {
                 self.fail(format!(
                     "cannot open entity segment {}: {err}",
                     self.segment_path(id).display()
                 ));
-                return None;
-            }
-        };
-        segments.insert((shard, entity.clone()), Arc::clone(&segment));
-        if segments.len() > self.segment_capacity {
-            // Only a segment the map alone holds may close: dropping one a caller
-            // holds would let the next access open a second `Wal` on the same file,
-            // and two writers corrupt it. The map lock is the only way to clone one.
-            let excess = segments.len() - self.segment_capacity;
-            let idle: Vec<(u32, EntityId)> = segments
-                .iter()
-                .filter(|(_, segment)| Arc::strong_count(segment) == 1)
-                .map(|(key, _)| key.clone())
-                .take(excess)
-                .collect();
-            for key in idle {
-                segments.remove(&key);
+                None
             }
         }
-        Some(segment)
     }
 
     fn segment_path(&self, seg_id: u64) -> PathBuf {
@@ -290,25 +488,35 @@ impl FileEntityStore {
     /// The entity's segment id, allocating one durably when `create`. Every area of
     /// the store passes through here, so this is where poison is checked.
     ///
-    /// The manifest lock spans the fsync, which serializes first writes node-wide
-    /// (`benches/contention.rs`). Releasing it would publish an id before it is
-    /// durable; group commit would lift the limit.
+    /// The manifest lock spans the fsync, which serializes first writes to the
+    /// store (`benches/contention.rs`, `store_first_write`). Releasing it would
+    /// publish an id before it is durable. Group commit would lift the limit, and
+    /// is not done: a first write is an entity's creation, one flush of ~30 µs
+    /// with power-loss protection (hardware-envelope §3.1), so the store creates
+    /// tens of thousands of entities a second. An activation storm after a
+    /// failover reopens entities that hold ids already, and none of it waits
+    /// here: a lookup takes the index's lock, which no flush holds.
     fn segment_id(&self, shard: u32, entity: &EntityId, create: bool) -> Option<u64> {
         if self.poisoned() {
+            return None;
+        }
+        let key = (shard, entity.clone());
+        if let Some(&id) = self.index().ids.get(&key) {
+            return Some(id);
+        }
+        if !create {
             return None;
         }
         let mut manifest = self
             .manifest
             .lock()
             .expect("entity store manifest poisoned");
-        if let Some(id) = manifest.ids.get(&(shard, entity.clone())) {
-            return Some(*id);
-        }
-        if !create {
-            return None;
+        // Another first write may have given it one while this one waited.
+        if let Some(&id) = self.index().ids.get(&key) {
+            return Some(id);
         }
         let id = manifest.next;
-        let entry = ManifestEntry {
+        let entry = ManifestRecord::Assign {
             shard,
             entity: entity.clone(),
             id,
@@ -323,15 +531,31 @@ impl FileEntityStore {
             return None;
         }
         manifest.next += 1;
-        manifest.ids.insert((shard, entity.clone()), id);
+        self.index().ids.insert(key, id);
         Some(id)
+    }
+
+    fn index(&self) -> std::sync::MutexGuard<'_, Index> {
+        self.index
+            .lock()
+            .expect("entity store manifest index poisoned")
+    }
+
+    /// Rewrite the manifest's log without the retired ids, atomically: a new file
+    /// is written and fsynced, renamed over the old one, and the directory fsynced
+    /// (`wal::atomic_replace`). A crash leaves the old log or the new one, and at
+    /// worst the new one's scratch file beside it. The index's lock is not held
+    /// across the write; holding the manifest's, nothing changes the index.
+    fn compact_manifest(&self, manifest: &mut Manifest) -> io::Result<()> {
+        let records = self.index().compacted(manifest.next);
+        manifest.log.rewrite(&records)?;
+        self.index().retired = 0;
+        Ok(())
     }
 
     /// Every `(entity, id)` the manifest has assigned under `shard`.
     fn shard_ids(&self, shard: u32) -> Vec<(EntityId, u64)> {
-        self.manifest
-            .lock()
-            .expect("entity store manifest poisoned")
+        self.index()
             .ids
             .iter()
             .filter(|((s, _), _)| *s == shard)
@@ -352,12 +576,9 @@ impl FileEntityStore {
     /// nothing. Exact only at rest: a write in flight has a scratch file, which
     /// reads as an orphan until its rename.
     pub fn audit(&self) -> io::Result<StoreAudit> {
-        let listed: BTreeSet<u64> = {
-            let manifest = self
-                .manifest
-                .lock()
-                .expect("entity store manifest poisoned");
-            manifest.ids.values().copied().collect()
+        let (listed, retired): (BTreeSet<u64>, usize) = {
+            let index = self.index();
+            (index.ids.values().copied().collect(), index.retired)
         };
         let listed_id = |path: &Path| name(path).parse().ok().filter(|id| listed.contains(id));
         let mut found = StoreAudit::default();
@@ -408,22 +629,58 @@ impl FileEntityStore {
                 _ => found.orphans.push(stray(path)),
             }
         }
-        found.retired = listed.difference(&held).count() as u64;
+        found.retired = retired as u64 + listed.difference(&held).count() as u64;
         Ok(found)
     }
 
-    /// Drop an entity's segment and blobs. The manifest keeps its id.
-    fn remove_entity(&self, shard: u32, entity: &EntityId) {
-        let Some(seg_id) = self.segment_id(shard, entity, false) else {
+    /// Drop the entities' segments and blobs, then retire their ids with one
+    /// flush, compacting the manifest if that makes it due.
+    ///
+    /// The files go first: a crash before the retirement is durable leaves an id
+    /// that names no files, which reads as an absent entity. The other order would
+    /// leave files under an id the manifest no longer lists.
+    fn remove_entities(&self, shard: u32, entities: Vec<EntityId>) {
+        let mut retired = Vec::new();
+        for entity in entities {
+            let Some(id) = self.segment_id(shard, &entity, false) else {
+                continue;
+            };
+            self.segments.remove(&(shard, entity.clone()));
+            let _ = fs::remove_file(self.segment_path(id));
+            let _ = fs::remove_dir_all(self.blob_dir(id));
+            retired.push(ManifestRecord::Retire { shard, entity, id });
+        }
+        if retired.is_empty() || self.poisoned() {
             return;
-        };
-        let mut segments = self
-            .segments
+        }
+        let mut manifest = self
+            .manifest
             .lock()
-            .expect("entity store segments poisoned");
-        segments.remove(&(shard, entity.clone()));
-        let _ = fs::remove_file(self.segment_path(seg_id));
-        let _ = fs::remove_dir_all(self.blob_dir(seg_id));
+            .expect("entity store manifest poisoned");
+        let written = manifest.log.append(&retired).and_then(|()| {
+            let due = {
+                let mut index = self.index();
+                for record in retired {
+                    let ManifestRecord::Retire { shard, entity, id } = record else {
+                        unreachable!("only retirements are built above")
+                    };
+                    index.retire((shard, entity), id);
+                }
+                index.due()
+            };
+            if due {
+                self.compact_manifest(&mut manifest)?;
+            }
+            Ok(())
+        });
+        if let Err(err) = written {
+            let path = manifest.path.clone();
+            drop(manifest);
+            self.fail(format!(
+                "entity store manifest persistence failed at {}: {err}",
+                path.display()
+            ));
+        }
     }
 }
 
@@ -563,21 +820,31 @@ fn load_sidecars(dir: &Path, kind: &str, sidecar: &wal::Sidecar) -> io::Result<H
     Ok(values)
 }
 
-fn load_manifest(dir: &Path) -> io::Result<Manifest> {
+/// Replay the manifest, compacting it if it is due.
+fn load_manifest(dir: &Path) -> io::Result<(Manifest, Index)> {
     let path = dir.join("manifest");
-    let (log, entries) = Wal::<ManifestEntry>::open(&path, MAX_RECORD_BYTES, &MANIFEST_RECORDS)?;
-    let mut ids = HashMap::new();
+    let (log, records) = Wal::<ManifestRecord>::open(&path, MAX_RECORD_BYTES, &MANIFEST_RECORDS)?;
+    let mut index = Index::default();
     let mut next = 0u64;
-    for entry in entries {
-        next = next.max(entry.id + 1);
-        ids.insert((entry.shard, entry.entity), entry.id);
+    for record in records {
+        match record {
+            ManifestRecord::Assign { shard, entity, id } => {
+                next = next.max(id + 1);
+                index.ids.insert((shard, entity), id);
+            }
+            ManifestRecord::Retire { shard, entity, id } => {
+                next = next.max(id + 1);
+                index.retire((shard, entity), id);
+            }
+            ManifestRecord::Next(at) => next = next.max(at),
+        }
     }
-    Ok(Manifest {
-        path,
-        log,
-        ids,
-        next,
-    })
+    let mut manifest = Manifest { path, log, next };
+    if index.due() {
+        manifest.log.rewrite(&index.compacted(next))?;
+        index.retired = 0;
+    }
+    Ok((manifest, index))
 }
 
 fn open_segment(dir: &Path, id: u64) -> io::Result<Segment> {
@@ -906,17 +1173,16 @@ impl EntityStore for FileEntityStore {
     }
 
     fn remove_range(&self, shard: ShardId, from: KeyBound) {
-        for entity in self.entities(shard) {
-            if from.covers(&entity) {
-                self.remove_entity(shard.index, &entity);
-            }
-        }
+        let moved = self
+            .entities(shard)
+            .into_iter()
+            .filter(|entity| from.covers(entity))
+            .collect();
+        self.remove_entities(shard.index, moved);
     }
 
     fn drop_shard(&self, shard: ShardId) {
-        for entity in self.entities(shard) {
-            self.remove_entity(shard.index, &entity);
-        }
+        self.remove_entities(shard.index, self.entities(shard));
         self.fences
             .lock()
             .expect("entity store fences poisoned")
@@ -1226,13 +1492,7 @@ mod tests {
                 WriteKind::Append,
             );
         }
-        let id = *store
-            .manifest
-            .lock()
-            .unwrap()
-            .ids
-            .get(&(0, n.clone()))
-            .unwrap();
+        let id = *store.index().ids.get(&(0, n.clone())).unwrap();
         let seg_path = dir.path().join("segments").join(id.to_string());
         let before = fs::metadata(&seg_path).unwrap().len();
 
@@ -1296,13 +1556,7 @@ mod tests {
             vec![b"b1".to_vec(), b"b2".to_vec()],
             WriteKind::Append,
         );
-        let id_b = *store
-            .manifest
-            .lock()
-            .unwrap()
-            .ids
-            .get(&(0, b.clone()))
-            .unwrap();
+        let id_b = *store.index().ids.get(&(0, b.clone())).unwrap();
         let b_path = dir.path().join("segments").join(id_b.to_string());
         let b_before = fs::read(&b_path).unwrap();
         // Compacting entity `a` must not rewrite entity `b`'s segment.
@@ -1343,13 +1597,7 @@ mod tests {
             b"snap@2".to_vec(),
             WriteKind::Append,
         );
-        let id = *store
-            .manifest
-            .lock()
-            .unwrap()
-            .ids
-            .get(&(0, n.clone()))
-            .unwrap();
+        let id = *store.index().ids.get(&(0, n.clone())).unwrap();
         let seg_path = dir.path().join("segments").join(id.to_string());
         let after_first = fs::metadata(&seg_path).unwrap().len();
         // Re-storing the same (non-advancing) snapshot many times (as repeated
@@ -1510,7 +1758,7 @@ mod tests {
                 WriteKind::Append,
             );
             let _ = store.put_blob(shard(0), &n, BlobId::of(b"b"), b"b".to_vec());
-            store.remove_entity(0, &n);
+            store.remove_entities(0, vec![n.clone()]);
             assert!(store.read(shard(0), &n).unwrap().slots.is_empty());
             assert!(!store.has_blob(shard(0), &n, BlobId::of(b"b")));
         }
@@ -1549,7 +1797,7 @@ mod tests {
             WriteKind::Append,
         );
         store.retain_blobs(shard(0), &kept, &BTreeSet::from([BlobId::of(b"blob")]));
-        store.remove_entity(0, &moved);
+        store.remove_entities(0, vec![moved.clone()]);
 
         let audit = store.audit().unwrap();
         assert!(audit.orphans.is_empty(), "{:?}", audit.orphans);
@@ -1692,14 +1940,7 @@ mod tests {
             ReadOutcome::Prepared(_)
         ));
         // The segment now exists in the manifest: the prepare serialized on it.
-        assert!(
-            store
-                .manifest
-                .lock()
-                .unwrap()
-                .ids
-                .contains_key(&(0, n.clone()))
-        );
+        assert!(store.index().ids.contains_key(&(0, n.clone())));
         // And the promise still fences a later lower-term append.
         assert_eq!(
             store.append_records(
@@ -1803,13 +2044,7 @@ mod tests {
         // A torn write: garbage lands after the valid record in the entity's segment.
         let id = {
             let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
-            *store
-                .manifest
-                .lock()
-                .unwrap()
-                .ids
-                .get(&(0, n.clone()))
-                .unwrap()
+            *store.index().ids.get(&(0, n.clone())).unwrap()
         };
         let seg_path = dir.path().join("segments").join(id.to_string());
         let mut file = OpenOptions::new().append(true).open(&seg_path).unwrap();
@@ -1941,7 +2176,7 @@ mod tests {
     fn the_loaded_segment_set_stays_bounded_across_many_entities() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
-        store.segment_capacity = 16;
+        store.set_segment_capacity(16);
         for i in 0..500 {
             let entity = entity_id(&format!("entity-{i}"));
             let _ = store.append_records(
@@ -1953,7 +2188,7 @@ mod tests {
                 WriteKind::Append,
             );
         }
-        let loaded = store.segments.lock().expect("segments").len();
+        let loaded = store.segments.loaded();
         assert!(
             loaded <= 16,
             "500 entities left {loaded} segments open against a capacity of 16"
@@ -1967,7 +2202,7 @@ mod tests {
     fn a_segment_in_use_is_never_evicted() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
-        store.segment_capacity = 1;
+        store.set_segment_capacity(1);
         let held = entity_id("held");
         let _ = store.append_records(
             shard(0),
@@ -2011,7 +2246,7 @@ mod tests {
             );
         }
         assert!(
-            store.segments.lock().expect("segments").len() <= 2,
+            store.segments.loaded() <= 2,
             "a released segment is evictable again"
         );
     }
@@ -2022,7 +2257,7 @@ mod tests {
     fn an_evicted_segment_reopens_with_its_records_intact() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = FileEntityStore::open(dir.path(), TEST_CODEC).expect("open");
-        store.segment_capacity = 1;
+        store.set_segment_capacity(1);
         let entity = entity_id("survivor");
         let _ = store.append_records(
             shard(0),
@@ -2152,6 +2387,276 @@ mod tests {
         assert_eq!(
             store.read_from(shard(0), &entity, Seq::ZERO, 10),
             Err(StoreError)
+        );
+    }
+
+    /// Write one record to a fresh entity, which gives it an id.
+    fn write_one(store: &FileEntityStore, entity: &EntityId) {
+        let ack = store.append_records(
+            shard(0),
+            entity,
+            Seq::ZERO,
+            Term::new(1),
+            vec![b"r".to_vec()],
+            WriteKind::Append,
+        );
+        assert_eq!(ack, StoreAck::Stored(Seq::new(1)));
+    }
+
+    fn id_of(store: &FileEntityStore, entity: &EntityId) -> Option<u64> {
+        store.segment_id(0, entity, false)
+    }
+
+    /// Run `call` on `threads` threads released together, collecting what each
+    /// returns.
+    fn together<T: Send>(threads: usize, call: impl Fn() -> T + Sync) -> Vec<T> {
+        let start = std::sync::Barrier::new(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        call()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    }
+
+    /// The open runs outside the map's lock, so the map alone no longer keeps
+    /// two callers from opening one file: they must meet at the entity's slot
+    /// and share one segment, or two `Wal`s would append to it.
+    #[test]
+    fn concurrent_cold_opens_of_one_entity_share_one_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let entity = entity_id("cold");
+        {
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            // Large enough that the open is still reading when the others arrive.
+            let ack = store.append_records(
+                shard(0),
+                &entity,
+                Seq::ZERO,
+                Term::new(1),
+                vec![vec![b'x'; 4096]; 512],
+                WriteKind::Append,
+            );
+            assert_eq!(ack, StoreAck::Stored(Seq::new(512)));
+        }
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        for create in [false, true] {
+            let opened = together(16, || store.segment(0, &entity, create).expect("held"));
+            assert!(
+                opened
+                    .iter()
+                    .all(|segment| Arc::ptr_eq(segment, &opened[0])),
+                "every caller holds the one segment (create: {create})"
+            );
+            drop(opened);
+            store.segments.remove(&(0, entity.clone()));
+        }
+
+        // An entity no one has written: readers find nothing, creators one
+        // segment under one id, whichever kind reaches the slot first.
+        let fresh = entity_id("fresh");
+        let found = together(16, {
+            let (store, fresh) = (&store, &fresh);
+            let turn = std::sync::atomic::AtomicUsize::new(0);
+            move || {
+                let create = turn
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .is_multiple_of(2);
+                (create, store.segment(0, fresh, create))
+            }
+        });
+        let created: Vec<_> = found
+            .iter()
+            .filter(|(create, _)| *create)
+            .map(|(_, segment)| segment.clone().expect("a creator gets a segment"))
+            .collect();
+        assert!(
+            created
+                .iter()
+                .all(|segment| Arc::ptr_eq(segment, &created[0]))
+        );
+        for (_, segment) in found.iter().filter(|(create, _)| !create) {
+            assert!(segment.as_ref().is_none_or(|s| Arc::ptr_eq(s, &created[0])));
+        }
+        assert_eq!(store.index().ids.len(), 2, "one id each");
+        assert_eq!(store.failure(), None);
+    }
+
+    /// A cold open that fails poisons the store, and the callers waiting on it
+    /// see the poison rather than open the file again or read the entity as
+    /// absent.
+    #[test]
+    fn a_cold_open_that_fails_poisons_every_caller_waiting_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let entity = entity_id("broken");
+        let id = {
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            write_one(&store, &entity);
+            id_of(&store, &entity).unwrap()
+        };
+        // A segment of no recognized format, as a failing disk would return.
+        fs::write(dir.path().join("segments").join(id.to_string()), [0xEE; 64]).unwrap();
+
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let reads = together(16, || store.read(shard(0), &entity));
+        assert!(
+            reads.iter().all(|read| *read == Err(StoreError)),
+            "{reads:?}"
+        );
+        let failure = store.failure().expect("poisoned");
+        assert!(failure.contains("cannot open entity segment"), "{failure}");
+        assert_eq!(
+            store.segments.loaded(),
+            0,
+            "nothing half-open is left behind"
+        );
+        assert_eq!(
+            store.append_records(
+                shard(0),
+                &entity_id("healthy"),
+                Seq::ZERO,
+                Term::new(1),
+                vec![b"a".to_vec()],
+                WriteKind::Append
+            ),
+            StoreAck::Failed,
+            "the poison is store-wide"
+        );
+    }
+
+    // --- The manifest's compaction ------------------------------------------------
+
+    /// The manifest's records, read as an open replays them.
+    fn manifest_records(dir: &Path) -> Vec<ManifestRecord> {
+        let path = dir.join("manifest");
+        Wal::<ManifestRecord>::open(&path, MAX_RECORD_BYTES, &MANIFEST_RECORDS)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn retiring_more_ids_than_live_rewrites_the_manifest_without_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(entity_id);
+        {
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            for entity in [&a, &b, &c] {
+                write_one(&store, entity);
+            }
+            store.remove_entities(0, vec![b.clone()]);
+            assert_eq!(
+                manifest_records(dir.path()).len(),
+                4,
+                "not due at one of two"
+            );
+            store.remove_entities(0, vec![c.clone()]);
+            assert_eq!(store.index().retired, 0, "compacted");
+        }
+        let records = manifest_records(dir.path());
+        assert!(
+            matches!(
+                records.as_slice(),
+                [ManifestRecord::Next(3), ManifestRecord::Assign { id: 0, entity, .. }]
+                    if *entity == a
+            ),
+            "the next id, then the one live entity"
+        );
+
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        assert_eq!(store.read(shard(0), &a).unwrap().head(), Seq::new(1));
+        assert_eq!(store.read(shard(0), &b).unwrap().head(), Seq::ZERO);
+        // No id is given twice, though the highest given is no longer listed.
+        write_one(&store, &c);
+        assert_eq!(id_of(&store, &c), Some(3));
+        let audit = store.audit().unwrap();
+        assert!(audit.orphans.is_empty(), "{:?}", audit.orphans);
+        assert_eq!((audit.entities, audit.retired), (2, 0));
+    }
+
+    #[test]
+    fn an_open_compacts_a_manifest_that_a_crash_left_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(entity_id);
+        {
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            write_one(&store, &a);
+            write_one(&store, &b);
+            // The retirements made durable, and the compaction they made due cut
+            // short, as a crash between the two would.
+            let mut manifest = store.manifest.lock().unwrap();
+            let retire = |entity: &EntityId, id| ManifestRecord::Retire {
+                shard: 0,
+                entity: entity.clone(),
+                id,
+            };
+            manifest
+                .log
+                .append(&[retire(&a, 0), retire(&b, 1)])
+                .unwrap();
+        }
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        assert!(matches!(
+            manifest_records(dir.path()).as_slice(),
+            [ManifestRecord::Next(2)]
+        ));
+        write_one(&store, &a);
+        assert_eq!(id_of(&store, &a), Some(2));
+    }
+
+    /// A compaction is a write of the new manifest beside the old, then a
+    /// rename. A crash between the two leaves the old manifest, which still
+    /// reads whole, and the new one's scratch file, which the audit names.
+    #[test]
+    fn a_crash_between_the_compactions_write_and_its_rename_loses_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("entities/test.Entity/node-1");
+        let [a, b, c] = ["a", "b", "c"].map(entity_id);
+        let (before, after) = {
+            let store = FileEntityStore::open(&dir, TEST_CODEC).unwrap();
+            for entity in [&a, &b, &c] {
+                write_one(&store, entity);
+            }
+            store.remove_entities(0, vec![c.clone()]);
+            let before = fs::read(dir.join("manifest")).unwrap();
+            store
+                .compact_manifest(&mut store.manifest.lock().unwrap())
+                .unwrap();
+            (before, fs::read(dir.join("manifest")).unwrap())
+        };
+        assert!(after.len() < before.len());
+        fs::write(dir.join("manifest"), &before).unwrap();
+        let scratch = dir.join(format!("manifest.{}.0.tmp", std::process::id()));
+        fs::write(&scratch, &after).unwrap();
+
+        let audit = crate::store::audit::audit_data(data.path(), TEST_CODEC).unwrap();
+        let [(_, store_audit)] = audit.stores.as_slice() else {
+            panic!("one store, got {:?}", audit.stores);
+        };
+        assert_eq!((store_audit.entities, store_audit.retired), (2, 1));
+        let orphans: Vec<_> = audit
+            .orphans()
+            .map(|o| (&o.path, o.kind, o.bytes))
+            .collect();
+        assert_eq!(
+            orphans,
+            [(&scratch, OrphanKind::Scratch, after.len() as u64)]
+        );
+
+        let store = FileEntityStore::open(&dir, TEST_CODEC).unwrap();
+        for entity in [&a, &b] {
+            assert_eq!(store.read(shard(0), entity).unwrap().head(), Seq::new(1));
+        }
+        assert_eq!(store.read(shard(0), &c).unwrap().head(), Seq::ZERO);
+        write_one(&store, &c);
+        assert_eq!(
+            id_of(&store, &c),
+            Some(3),
+            "the retired id is not given again"
         );
     }
 }

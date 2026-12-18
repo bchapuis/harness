@@ -40,7 +40,9 @@ pub struct Orphan {
 pub struct StoreAudit {
     /// Entities with a segment.
     pub entities: u64,
-    /// Ids whose entity was removed. The manifest keeps them, a few bytes each.
+    /// Ids the manifest carries that name no files, a few bytes each: those of
+    /// removed entities until its next compaction, and any given to an entity
+    /// that wrote nothing.
     pub retired: u64,
     pub segment_bytes: u64,
     pub blobs: u64,
