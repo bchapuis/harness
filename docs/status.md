@@ -48,7 +48,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 - **History below the base:** compaction drops an entity's records at or below its snapshot, its events included, so every event read carries a base (entity-storage §8) and history below it is gone.
 - **A collection's window:** a collection is ordered by an activation that was running and at the confirmed head when it was checked (entity-storage §9), and the drop is not atomic with that check. If the activation ends while its drop is in flight and its successor on the same node puts a blob before the drop lands on a peer, that peer loses its copy; the leader's copy stays. Closing it means running the drop under the host's input gate.
-- **Ranged blob reads:** a ranged get fetches and verifies the whole blob, then slices it (entity-storage §9), so it costs a whole-blob transfer.
+- **A range heals nothing:** a leader that misses a blob, or drops a corrupt copy of it, serves every ranged get of that blob from a peer until a whole get replaces its copy (entity-storage §9). Nothing sends the whole get on its own, except a facet-root repair for the blobs it covers.
 - **A cold blob store:** an entity's blobs live only on its shard's replicas (entity-storage §9); no external object store holds them. The journal's blob operations (entity-storage §3.1) are where one would plug in.
 - **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (entity-storage §6); an operator sees only its shards handed off.
 
