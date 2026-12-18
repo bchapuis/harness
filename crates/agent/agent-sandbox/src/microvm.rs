@@ -226,11 +226,17 @@ impl NativeMicroVm {
         // A VM that exited is single-tier loss now, not a connect timeout
         // later.
         if slot.as_mut().is_some_and(Booted::exited) {
-            stop(&mut slot).await;
+            self.remove(&mut slot).await;
         }
         let vsock = match &*slot {
             Some(booted) => booted.vsock.clone(),
-            None => slot.insert(self.provision().await?).vsock.clone(),
+            None => match self.provision().await {
+                Ok(booted) => slot.insert(booted).vsock.clone(),
+                Err(e) => {
+                    self.remove(&mut slot).await;
+                    return Err(e);
+                }
+            },
         };
         let outcome = {
             let _copied = self.copy.write().await;
@@ -240,12 +246,14 @@ impl NativeMicroVm {
             Ok(outcome) => Ok(outcome),
             Err(e @ ExchangeError::Refused(_)) => Err(ToolError::Sandbox(format!("native: {e}"))),
             Err(e @ ExchangeError::Transport(_)) => {
-                stop(&mut slot).await;
+                self.remove(&mut slot).await;
                 Err(ToolError::Sandbox(format!("native: {e}")))
             }
         }
     }
 
+    /// Boot a VM. One that fails, or is dropped, leaves files that
+    /// [`remove`](NativeMicroVm::remove) deletes.
     async fn provision(&self) -> Result<Booted, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
         let fail = |e: String| ToolError::Sandbox(format!("native: provision: {e}"));
@@ -255,15 +263,11 @@ impl NativeMicroVm {
         // A private copy: the guest writes to its root, and the base serves
         // every later activation. A ready one from the pool if it has one,
         // which a refill then replaces (`roots`).
-        let mut booted = Booted {
-            vsock: PathBuf::new(),
-            vmm: None,
-            claimed: self
-                .claim()
-                .map_err(|e| fail(format!("root from the pool: {e}")))?,
-        };
-        let root = match &booted.claimed {
-            Some(root) => root.clone(),
+        let claimed = self
+            .claim()
+            .map_err(|e| fail(format!("root from the pool: {e}")))?;
+        let root = match claimed {
+            Some(root) => root,
             None => {
                 let (base, root) = (PathBuf::from(&self.image), control.join("root.ext4"));
                 let (from, to) = (base.clone(), root.clone());
@@ -275,17 +279,10 @@ impl NativeMicroVm {
                 root
             }
         };
-        // From here the VM's `stop` also removes a claimed root.
-        let vm = match MicroVm::start(&self.config.boot_config(&root), &control).await {
-            Ok(vm) => vm,
-            Err(e) => {
-                stop(&mut Some(booted)).await;
-                return Err(fail(e.to_string()));
-            }
-        };
-        booted.vsock = vm.vsock_path();
-        let vsock = booted.vsock.clone();
-        let vm = booted.vmm.insert(vm);
+        let mut vm = MicroVm::start(&self.config.boot_config(&root), &control)
+            .await
+            .map_err(|e| fail(e.to_string()))?;
+        let vsock = vm.vsock_path();
         let ready = vm
             .wait_ready(GUEST_READY_TIMEOUT, GUEST_READY_POLL, || {
                 let vsock = vsock.clone();
@@ -294,10 +291,13 @@ impl NativeMicroVm {
             })
             .await;
         if let Err(e) = ready {
-            stop(&mut Some(booted)).await;
+            vm.stop().await;
             return Err(fail(e.to_string()));
         }
-        Ok(booted)
+        Ok(Booted {
+            vsock,
+            vmm: Some(vm),
+        })
     }
 
     /// A ready root from the pool, if one is configured and holds one, and a
@@ -319,23 +319,32 @@ impl NativeMicroVm {
         self.remove_evicted(&mut slot).await;
     }
 
-    /// The control directory goes too: its root is a whole image's copy.
     async fn remove_evicted(&self, slot: &mut Option<Booted>) {
         if self.evicted.teardown.swap(false, Ordering::SeqCst) {
-            stop(slot).await;
-            let control = microvm::control_path(NAME_PREFIX, &self.control_name);
-            let _ = tokio::fs::remove_dir_all(control).await;
+            self.remove(slot).await;
         }
     }
 
-    /// Kills the VM and removes its control directory (S5). Idempotent.
+    /// Kill the VM and delete its files: the control directory, and its root,
+    /// a whole image's copy, in that directory or claimed from the pool. They
+    /// go by name and not by `slot`, which a boot dropped part-way never filled.
+    async fn remove(&self, slot: &mut Option<Booted>) {
+        if let Some(mut vm) = slot.take().and_then(|booted| booted.vmm) {
+            vm.stop().await;
+        }
+        let control = microvm::control_path(NAME_PREFIX, &self.control_name);
+        let _ = tokio::fs::remove_dir_all(control).await;
+        if let Some(pool) = &self.config.roots {
+            let _ = tokio::fs::remove_file(pool.claimed(&self.control_name)).await;
+        }
+    }
+
+    /// Kills the VM and deletes its files (S5). Idempotent.
     pub(crate) async fn release(&self) {
         if !self.attempted.load(Ordering::SeqCst) {
             return;
         }
-        stop(&mut *self.vm.lock().await).await;
-        let control = microvm::control_path(NAME_PREFIX, &self.control_name);
-        let _ = tokio::fs::remove_dir_all(control).await;
+        self.remove(&mut *self.vm.lock().await).await;
     }
 }
 
@@ -345,27 +354,12 @@ struct Booted {
     vsock: PathBuf,
     /// The VMM behind it. A test attaches a fake guest's socket with none.
     vmm: Option<MicroVm>,
-    /// Its root, when the pool provided it: outside the control directory,
-    /// so removed with the VM.
-    claimed: Option<PathBuf>,
 }
 
 impl Booted {
     fn exited(&mut self) -> bool {
         let vmm = self.vmm.as_mut();
         vmm.is_some_and(|vm| vm.try_exited().is_some())
-    }
-}
-
-async fn stop(slot: &mut Option<Booted>) {
-    let Some(booted) = slot.take() else {
-        return;
-    };
-    if let Some(mut vm) = booted.vmm {
-        vm.stop().await;
-    }
-    if let Some(root) = booted.claimed {
-        let _ = tokio::fs::remove_file(root).await;
     }
 }
 

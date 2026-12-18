@@ -67,19 +67,28 @@ impl RootPool {
     }
 
     /// Claim a ready copy of `base` for the VM named `vm`: its path, or
-    /// `None` when none is ready.
+    /// `None` when none is ready. Two claims at once may list the same copy;
+    /// one gets it, and the other goes on to the next.
     pub(crate) fn take(&self, base: &Path, vm: &str) -> io::Result<Option<PathBuf>> {
         let shelf = self.shelf(base)?;
         let live = self.dir.join("live");
         std::fs::create_dir_all(&live)?;
-        let claimed = live.join(format!("{vm}.ext4"));
+        let claimed = self.claimed(vm);
         for copy in entries(&shelf)? {
             if copy.extension().is_some_and(|ext| ext == "ext4") {
-                std::fs::rename(&copy, &claimed)?;
-                return Ok(Some(claimed));
+                match std::fs::rename(&copy, &claimed) {
+                    Ok(()) => return Ok(Some(claimed)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(None)
+    }
+
+    /// Where the root claimed for the VM named `vm` is, if it claimed one.
+    pub(crate) fn claimed(&self, vm: &str) -> PathBuf {
+        self.dir.join("live").join(format!("{vm}.ext4"))
     }
 
     /// Copy `base` until `depth` copies of its current version are ready,

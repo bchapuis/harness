@@ -12,7 +12,7 @@
 //!
 //! A sandbox is a [`Tenant`]. Its environment at one tier holds a lease of
 //! that tier's weight from the call that provisions it until the tenant
-//! closes, at release, or the environment is evicted. A lease is busy while a
+//! gives it back, at release, or the environment is evicted. A lease is busy while a
 //! call holds an [`InUse`] on it, and pinned from an [`admit`](Tenant::admit)
 //! until the next [`enter`](Tenant::enter): neither a busy nor a pinned lease
 //! is evicted. The rest are idle.
@@ -27,10 +27,17 @@
 //! evicting every idle lease would still not. An environment heavier than the
 //! whole capacity is granted alone.
 //!
-//! An eviction drops the lease at once and asks its tenant to tear the
-//! environment down: synchronously, as a mark the tenant's next call sees, and
-//! as a future that the granted waiter runs before it returns, so the evicted
-//! memory is given back before the new environment takes it.
+//! # Evictions
+//!
+//! An eviction asks the lease's tenant to tear the environment down:
+//! synchronously, as a mark the tenant's next call sees, and as a future. The
+//! future belongs to the lease that took the room, not to the call that asked
+//! for it: every call granted that lease runs it to its end before it returns,
+//! so the evicted memory is given back before the new environment takes it.
+//! Until it ends, the lease counts for what it evicted where that is heavier.
+//! A call that gives up meanwhile leaves the lease idle with its teardown
+//! unfinished, and whoever is granted that room next finishes it. So the
+//! weight of an environment that still runs is always counted.
 
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -42,11 +49,14 @@ use std::sync::MutexGuard;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
+use std::task::ready;
 
 use actor::BoxFuture;
 use actor::Event;
 use actor::EventSink;
 use actor::NodeId;
+use futures::FutureExt;
+use futures::future::Shared;
 use futures::future::join_all;
 
 use crate::record::AgentId;
@@ -58,6 +68,9 @@ use crate::sandbox::Tier;
 /// room went to runs. Under that lock it must touch no admission, and neither
 /// it nor the future it returns may drop the last hold on a [`Tenant`], whose
 /// drop takes the lock: the future should take its hold when it first runs.
+/// The future may also be left unpolled part-way, when the waiter gives up, so
+/// it must hold nothing there that the tenant's own calls wait for: a teardown
+/// that takes a lock runs as a task, which the future awaits.
 pub type Evict = Arc<dyn Fn(Tier) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// One node's bound (module docs). Clones share it.
@@ -84,32 +97,66 @@ struct State {
     waiters: BTreeMap<u64, Waiter>,
 }
 
+impl State {
+    /// Whether `tenant` takes no more calls.
+    fn closed(&self, tenant: u64) -> bool {
+        self.tenants.get(&tenant).is_none_or(|t| t.closed)
+    }
+}
+
 struct Occupant {
     agent: AgentId,
     evict: Evict,
+    /// Its calls are refused, and its leases stay until it gives them back.
+    closed: bool,
 }
 
 struct Lease {
+    /// Zero once its tenant gave it back, which leaves it only to count an
+    /// unfinished `clearing`.
     weight: u64,
     busy: u32,
-    pinned: bool,
+    /// Admitted calls that have not entered.
+    pinned: u32,
     last_used: u64,
+    clearing: Option<Clearing>,
+}
+
+/// The teardowns of what a lease's grant evicted (module docs).
+#[derive(Clone)]
+struct Clearing {
+    /// What the evicted environments weigh.
+    owed: u64,
+    /// Never dropped unfinished under the lock: it may hold the last hold on a
+    /// [`Tenant`] ([`Evict`]).
+    run: Shared<BoxFuture<'static, ()>>,
 }
 
 impl Lease {
     fn idle(&self) -> bool {
-        self.busy == 0 && !self.pinned
+        self.busy == 0 && self.pinned == 0
+    }
+
+    /// The lease's teardowns, unless they ended.
+    fn clearing(&self) -> Option<&Clearing> {
+        self.clearing.as_ref().filter(|c| c.run.peek().is_none())
+    }
+
+    /// What it counts for against the bound.
+    fn counted(&self) -> u64 {
+        let owed = self.clearing.as_ref().map_or(0, |c| c.owed);
+        self.weight.max(owed)
     }
 }
 
 /// What a granted call does to its lease: an `enter` makes it busy and ends
-/// the pin, an `admit` pins it.
+/// one pin, an `admit` pins it.
 fn hold(lease: &mut Lease, enter: bool, tick: u64) {
     if enter {
         lease.busy += 1;
-        lease.pinned = false;
+        lease.pinned = lease.pinned.saturating_sub(1);
     } else {
-        lease.pinned = true;
+        lease.pinned += 1;
     }
     lease.last_used = tick;
 }
@@ -122,9 +169,8 @@ struct Waiter {
     /// grant pins it.
     enter: bool,
     waker: Option<Waker>,
-    /// Set once: the teardowns of what the grant evicted, or the tenant's
-    /// close.
-    outcome: Option<Result<Vec<BoxFuture<'static, ()>>, Closed>>,
+    /// Set once: the grant, or the tenant's close.
+    outcome: Option<Result<(), Closed>>,
 }
 
 /// The tenant closed while the call waited or before it asked: its sandbox
@@ -202,7 +248,12 @@ impl Admission {
         let mut state = self.0.lock();
         let id = state.next;
         state.next += 1;
-        state.tenants.insert(id, Occupant { agent, evict });
+        let occupant = Occupant {
+            agent,
+            evict,
+            closed: false,
+        };
+        state.tenants.insert(id, occupant);
         Tenant {
             inner: Arc::clone(&self.0),
             id,
@@ -261,28 +312,40 @@ impl Inner {
                 let w = &state.waiters[&head];
                 ((w.tenant, w.tier), w.weight)
             };
-            let mut teardowns = Vec::new();
             if !state.leases.contains_key(&key) {
                 let Some(victims) = self.room(state, weight) else {
                     break;
                 };
+                let mut owed = 0;
+                let mut teardowns: Vec<BoxFuture<'static, ()>> = Vec::new();
                 for victim in victims {
                     let lease = state.leases.remove(&victim).expect("a victim is a lease");
-                    state.used -= lease.weight;
-                    if let Some(occupant) = state.tenants.get(&victim.0) {
+                    state.used -= lease.counted();
+                    // While a lease is clearing, no environment of its own
+                    // was provisioned: only what it evicted may still run.
+                    if let Some(clearing) = lease.clearing() {
+                        owed += clearing.owed;
+                        teardowns.push(Box::pin(clearing.run.clone()));
+                    } else if let Some(occupant) = state.tenants.get(&victim.0) {
+                        owed += lease.weight;
                         teardowns.push((occupant.evict)(victim.1));
                     }
                     let event = self.event(state, victim.0, victim.1, AdmissionChange::Evicted);
                     events.extend(event);
                 }
+                let clearing = (!teardowns.is_empty()).then(|| Clearing {
+                    owed,
+                    run: join_all(teardowns).map(drop).boxed().shared(),
+                });
                 let lease = Lease {
                     weight,
                     busy: 0,
-                    pinned: false,
+                    pinned: 0,
                     last_used: 0,
+                    clearing,
                 };
+                state.used += lease.counted();
                 state.leases.insert(key, lease);
-                state.used += weight;
                 events.extend(self.event(state, key.0, key.1, AdmissionChange::Admitted));
             }
             let same: Vec<u64> = state
@@ -298,12 +361,7 @@ impl Inner {
                 let waiter = state.waiters.get_mut(&id).expect("queued");
                 let lease = state.leases.get_mut(&key).expect("granted above");
                 hold(lease, waiter.enter, tick);
-                let evicted = if id == head {
-                    std::mem::take(&mut teardowns)
-                } else {
-                    Vec::new()
-                };
-                waiter.outcome = Some(Ok(evicted));
+                waiter.outcome = Some(Ok(()));
                 wake.extend(waiter.waker.take());
             }
         }
@@ -322,24 +380,52 @@ impl Inner {
             .leases
             .iter()
             .filter(|(_, lease)| lease.idle())
-            .map(|(key, lease)| (lease.last_used, *key, lease.weight))
+            .map(|(key, lease)| (lease.last_used, *key, lease.counted()))
             .collect();
         idle.sort();
         let mut victims = Vec::new();
-        for (_, key, lease_weight) in idle {
+        for (_, key, counted) in idle {
             victims.push(key);
-            used -= lease_weight;
+            used -= counted;
             if fits(used) {
                 return Some(victims);
             }
         }
         None
     }
+
+    /// The teardowns `key`'s lease owes, if they are unfinished.
+    fn clearing(&self, key: (u64, Tier)) -> Option<Clearing> {
+        self.lock().leases.get(&key)?.clearing().cloned()
+    }
+
+    /// `key`'s lease stops counting for what it evicted, whose teardown ended.
+    fn cleared(&self, key: (u64, Tier)) {
+        let (mut events, mut wake) = (Vec::new(), Vec::new());
+        {
+            let mut state = self.lock();
+            let Some(lease) = state.leases.get_mut(&key) else {
+                return;
+            };
+            if lease.clearing.is_none() || lease.clearing().is_some() {
+                return;
+            }
+            let counted = lease.counted();
+            lease.clearing = None;
+            let weight = lease.weight;
+            if weight == 0 {
+                state.leases.remove(&key);
+            }
+            state.used -= counted - weight;
+            self.pump(&mut state, &mut events, &mut wake);
+        }
+        self.emit(events, wake);
+    }
 }
 
 type Report = Option<AdmissionEvent>;
 
-/// One sandbox's share of the bound. Closed on drop.
+/// One sandbox's share of the bound. Its leases are given back on drop.
 pub struct Tenant {
     inner: Arc<Inner>,
     id: u64,
@@ -370,35 +456,24 @@ impl Tenant {
         }
     }
 
-    /// End every lease of this tenant and fail its waiting calls. Idempotent.
+    /// Refuse this tenant's calls from now on and fail the waiting ones. Its
+    /// leases stay, since its environments may still run: a release closes
+    /// first, then tears them down, then calls [`vacate`](Tenant::vacate).
+    /// Idempotent.
     pub fn close(&self) {
         let (mut events, mut wake) = (Vec::new(), Vec::new());
         {
             let mut state = self.inner.lock();
-            if !state.tenants.contains_key(&self.id) {
-                return;
+            match state.tenants.get_mut(&self.id) {
+                Some(occupant) if !occupant.closed => occupant.closed = true,
+                _ => return,
             }
-            let leases: Vec<_> = state
-                .leases
-                .keys()
-                .filter(|(tenant, _)| *tenant == self.id)
-                .copied()
-                .collect();
-            for key in leases {
-                let lease = state.leases.remove(&key).expect("listed");
-                state.used -= lease.weight;
-                let event = self
-                    .inner
-                    .event(&state, key.0, key.1, AdmissionChange::Released);
-                events.extend(event);
-            }
-            // A grant not yet returned fails too, or its call would run in a
-            // released sandbox. What it evicted is torn down by its tenant
-            // (`Wait`'s drop).
+            // A grant not yet returned fails too (`Wait::poll`), or its call
+            // would run in a released sandbox.
             let waiting: Vec<_> = state
                 .waiters
                 .iter()
-                .filter(|(_, w)| w.tenant == self.id)
+                .filter(|(_, w)| w.tenant == self.id && w.outcome.is_none())
                 .map(|(id, _)| *id)
                 .collect();
             for id in waiting {
@@ -412,6 +487,39 @@ impl Tenant {
                     .event(&state, self.id, tier, AdmissionChange::Abandoned);
                 events.extend(event);
             }
+            self.inner.pump(&mut state, &mut events, &mut wake);
+        }
+        self.inner.emit(events, wake);
+    }
+
+    /// Give back this tenant's leases, once its environments are gone, and
+    /// [`close`](Tenant::close) it if it is not. Idempotent.
+    pub fn vacate(&self) {
+        self.close();
+        let (mut events, mut wake) = (Vec::new(), Vec::new());
+        {
+            let mut state = self.inner.lock();
+            let leases: Vec<_> = state
+                .leases
+                .keys()
+                .filter(|(tenant, _)| *tenant == self.id)
+                .copied()
+                .collect();
+            for key in leases {
+                let lease = state.leases.get_mut(&key).expect("listed");
+                let before = lease.counted();
+                (lease.weight, lease.busy, lease.pinned) = (0, 0, 0);
+                // What it evicted may run on, and the next grant ends it.
+                let after = lease.clearing().map_or(0, |c| c.owed);
+                if after == 0 {
+                    state.leases.remove(&key);
+                }
+                state.used -= before - after;
+                let event = self
+                    .inner
+                    .event(&state, key.0, key.1, AdmissionChange::Released);
+                events.extend(event);
+            }
             state.tenants.remove(&self.id);
             self.inner.pump(&mut state, &mut events, &mut wake);
         }
@@ -421,7 +529,7 @@ impl Tenant {
 
 impl Drop for Tenant {
     fn drop(&mut self) {
-        self.close();
+        self.vacate();
     }
 }
 
@@ -465,8 +573,8 @@ pub struct Wait {
 enum Stage {
     Start,
     Queued(u64),
-    /// Granted: running what the grant evicted.
-    TearingDown(BoxFuture<'static, ()>),
+    /// Granted: running what the lease's grant evicted, if that is unfinished.
+    Clearing(Option<Clearing>),
     Done,
 }
 
@@ -475,27 +583,35 @@ enum Stage {
 pub type Granted = Result<Option<InUse>, Closed>;
 
 impl Wait {
-    fn granted(&self) -> Option<InUse> {
-        self.enter.then(|| InUse {
+    fn key(&self) -> (u64, Tier) {
+        (self.tenant, self.tier)
+    }
+
+    /// What the grant yields, unless the tenant closed since.
+    fn granted(&self) -> Granted {
+        if self.inner.lock().closed(self.tenant) {
+            return Err(Closed);
+        }
+        Ok(self.enter.then(|| InUse {
             inner: Arc::clone(&self.inner),
             tenant: self.tenant,
             tier: self.tier,
-        })
+        }))
     }
 
-    /// The lease is held as this wait asked, at once, or the wait queues.
-    fn start(&mut self, cx: &Context<'_>) -> Poll<Granted> {
+    /// Hold the lease as this wait asks, if there is one, or queue.
+    fn start(&mut self, cx: &Context<'_>) -> Result<(), Closed> {
         let (mut events, mut wake) = (Vec::new(), Vec::new());
-        let result = {
+        {
             let mut state = self.inner.lock();
-            if !state.tenants.contains_key(&self.tenant) {
-                return Poll::Ready(Err(Closed));
+            if state.closed(self.tenant) {
+                return Err(Closed);
             }
             state.tick += 1;
             let tick = state.tick;
-            if let Some(lease) = state.leases.get_mut(&(self.tenant, self.tier)) {
+            if let Some(lease) = state.leases.get_mut(&self.key()) {
                 hold(lease, self.enter, tick);
-                Poll::Ready(())
+                self.stage = Stage::Clearing(lease.clearing().cloned());
             } else {
                 let id = state.next;
                 state.next += 1;
@@ -519,11 +635,10 @@ impl Wait {
                             .event(&state, self.tenant, self.tier, AdmissionChange::Queued);
                     events.extend(event);
                 }
-                Poll::Pending
             }
-        };
+        }
         self.inner.emit(events, wake);
-        result.map(|()| Ok(self.granted()))
+        Ok(())
     }
 }
 
@@ -535,9 +650,9 @@ impl Future for Wait {
         loop {
             match &mut this.stage {
                 Stage::Start => {
-                    if let ready @ Poll::Ready(_) = this.start(cx) {
+                    if let Err(closed) = this.start(cx) {
                         this.stage = Stage::Done;
-                        return ready;
+                        return Poll::Ready(Err(closed));
                     }
                 }
                 Stage::Queued(id) => {
@@ -552,25 +667,23 @@ impl Future for Wait {
                         state.waiters.remove(&id);
                         outcome
                     };
-                    match outcome {
-                        Ok(teardowns) => {
-                            let all = join_all(teardowns);
-                            this.stage = Stage::TearingDown(Box::pin(async move {
-                                all.await;
-                            }));
-                        }
-                        Err(closed) => {
-                            this.stage = Stage::Done;
-                            return Poll::Ready(Err(closed));
-                        }
+                    if let Err(closed) = outcome {
+                        this.stage = Stage::Done;
+                        return Poll::Ready(Err(closed));
                     }
+                    this.stage = Stage::Clearing(this.inner.clearing(this.key()));
                 }
-                Stage::TearingDown(teardown) => {
-                    if teardown.as_mut().poll(cx).is_pending() {
-                        return Poll::Pending;
+                Stage::Clearing(clearing) => {
+                    if let Some(clearing) = clearing {
+                        ready!(clearing.run.poll_unpin(cx));
+                        this.inner.cleared(this.key());
                     }
-                    this.stage = Stage::Done;
-                    return Poll::Ready(Ok(this.granted()));
+                    let granted = this.granted();
+                    if granted.is_ok() {
+                        // From here the hold is the guard's, or the pin's.
+                        this.stage = Stage::Done;
+                    }
+                    return Poll::Ready(granted);
                 }
                 Stage::Done => panic!("a wait polled after it completed"),
             }
@@ -579,9 +692,8 @@ impl Future for Wait {
 }
 
 impl Drop for Wait {
-    /// Give up: leave the queue, or hand back a grant not yet returned. The
-    /// teardowns of a grant dropped unrun are not lost: each tenant marked
-    /// its environment, and its next call or its release tears it down.
+    /// Give up: leave the queue, or end the hold of a grant not yet returned.
+    /// Its lease keeps the teardowns left unfinished (module docs).
     fn drop(&mut self) {
         let (mut events, mut wake) = (Vec::new(), Vec::new());
         {
@@ -592,22 +704,22 @@ impl Drop for Wait {
                     None => return,
                     Some(waiter) => match waiter.outcome {
                         Some(Err(Closed)) => return,
-                        Some(Ok(_)) => true,
+                        Some(Ok(())) => true,
                         None => {
                             state.queue.retain(|queued| *queued != id);
                             false
                         }
                     },
                 },
-                Stage::TearingDown(_) => true,
+                Stage::Clearing(_) => true,
             };
             if granted {
-                if let Some(lease) = state.leases.get_mut(&(self.tenant, self.tier)) {
-                    if self.enter {
-                        lease.busy = lease.busy.saturating_sub(1);
-                    } else {
-                        lease.pinned = false;
-                    }
+                if let Some(lease) = state.leases.get_mut(&self.key()) {
+                    let held = match self.enter {
+                        true => &mut lease.busy,
+                        false => &mut lease.pinned,
+                    };
+                    *held = held.saturating_sub(1);
                 }
             } else {
                 let event =

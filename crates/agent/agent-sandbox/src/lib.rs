@@ -46,6 +46,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use agent::Admission;
@@ -243,8 +244,7 @@ struct TieredSandbox(Arc<Tiers>);
 struct Tiers {
     /// This sandbox's share of the node's bound, if the provider has one.
     tenant: Option<Tenant>,
-    /// What an eviction marked. Its `report` says that no call has yet
-    /// told of the native environment's eviction.
+    /// What an eviction marked.
     evicted: Arc<Evicted>,
     /// Only to detect that the directory has vanished. Never deleted here.
     path: PathBuf,
@@ -280,28 +280,22 @@ impl Tiers {
 
     /// Tear down the environment at `tier` after its eviction (module docs).
     /// Not under the admission's lock: dropping the last hold on the tiers
-    /// closes their tenant, which takes that lock.
+    /// closes their tenant, which takes that lock. The native one is a task,
+    /// because it holds the slot that this agent's next call waits for, and
+    /// the call that awaits it here may give up.
     #[allow(unused_variables)] // In a build with neither tier.
-    async fn teardown(&self, tier: Tier) {
+    async fn teardown(self: Arc<Self>, tier: Tier) {
         match tier {
             // Its compiled runner only: a call's store lasts the call.
             #[cfg(feature = "compute")]
             Tier::Compute => self.compute.release(),
             #[cfg(feature = "native")]
-            Tier::Native => self.native.teardown_evicted().await,
+            Tier::Native => {
+                let task = tokio::spawn(async move { self.native.teardown_evicted().await });
+                let _ = task.await;
+            }
             _ => {}
         }
-    }
-
-    /// Whether the next call at `tier` reports an eviction (module docs);
-    /// `take` says it is that call.
-    fn evicted(&self, tier: Tier, take: bool) -> bool {
-        let report = &self.evicted.report;
-        tier == Tier::Native
-            && match take {
-                true => report.swap(false, Ordering::SeqCst),
-                false => report.load(Ordering::SeqCst),
-            }
     }
 }
 
@@ -318,8 +312,35 @@ struct Evicted {
     /// whoever removes it, under its slot's lock.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     teardown: AtomicBool,
-    /// The next `Native` call reports the eviction: cleared by that call.
+    /// No call has taken on reporting the eviction yet.
     report: AtomicBool,
+    /// Calls admitted without a lease because one of them reports it.
+    reporting: AtomicUsize,
+}
+
+impl Evicted {
+    /// Whether the call being admitted at `tier` is the one that reports an
+    /// eviction (module docs), and so needs no room. Only one is: a call beside
+    /// it must wait for its lease in `admit`, whose wait the runtime bounds.
+    fn admits_report(&self, tier: Tier) -> bool {
+        let claims = tier == Tier::Native && self.report.swap(false, Ordering::SeqCst);
+        if claims {
+            self.reporting.fetch_add(1, Ordering::SeqCst);
+        }
+        claims
+    }
+
+    /// Whether the call starting at `tier` reports. Of two admitted together,
+    /// whichever starts first does, and the other uses the lease. One that was
+    /// not admitted reports an eviction no other took on.
+    fn reports(&self, tier: Tier) -> bool {
+        let owed = || {
+            let one_less = |n: usize| n.checked_sub(1);
+            let order = Ordering::SeqCst;
+            self.reporting.fetch_update(order, order, one_less).is_ok()
+        };
+        tier == Tier::Native && (owed() || self.report.swap(false, Ordering::SeqCst))
+    }
 }
 
 /// The tiers `build` makes, as a tenant of `admission` if there is one. The
@@ -360,7 +381,7 @@ impl Sandbox for TieredSandbox {
         Box::pin(async move {
             // A call that reports an eviction runs nothing, so needs no room.
             if let Some((tenant, weight)) = tiers.lease(tier)
-                && !tiers.evicted(tier, false)
+                && !tiers.evicted.admits_report(tier)
             {
                 tenant.admit(tier, weight).await.map_err(released)?;
             }
@@ -376,7 +397,7 @@ impl Sandbox for TieredSandbox {
     ) -> BoxFuture<'static, Result<Value, ToolError>> {
         let (tiers, name) = (Arc::clone(&self.0), name.to_string());
         Box::pin(async move {
-            if tiers.evicted(tier, true) {
+            if tiers.evicted.reports(tier) {
                 return Err(ToolError::Sandbox(EVICTED.to_string()));
             }
             // Busy for the whole call, so no eviction takes the environment
@@ -429,18 +450,22 @@ impl Sandbox for TieredSandbox {
     }
 
     /// The workspace directory stays: it is the caller's (agent-sandbox §3.1).
-    /// The leases end first: the release is what gives the room back.
+    /// Waiting calls fail at once. The room goes back last: until the native
+    /// release returns, which waits out a running command, its environment
+    /// still holds its memory.
     fn release(&self) -> BoxFuture<'static, ()> {
         if let Some(tenant) = &self.0.tenant {
             tenant.close();
         }
         #[cfg(feature = "compute")]
         self.0.compute.release();
-        #[cfg(feature = "native")]
         let tiers = Arc::clone(&self.0);
         Box::pin(async move {
             #[cfg(feature = "native")]
             tiers.native.release().await;
+            if let Some(tenant) = &tiers.tenant {
+                tenant.vacate();
+            }
         })
     }
 }

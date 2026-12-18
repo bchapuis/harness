@@ -187,7 +187,7 @@ fn the_queue_is_first_come_and_a_held_lease_needs_no_room() {
     assert_eq!(admission.used(), 4);
 }
 
-/// agent-sandbox §4.3: a closed tenant gives its room back and fails its
+/// agent-sandbox §4.3: a released tenant gives its room back and fails its
 /// waiting calls; a wait given up leaves the queue.
 #[test]
 fn a_release_gives_room_back_and_a_given_up_wait_leaves_the_queue() {
@@ -206,7 +206,7 @@ fn a_release_gives_room_back_and_a_given_up_wait_leaves_the_queue() {
     assert_eq!(seen.agents(AdmissionChange::Abandoned), vec!["b"]);
 
     // `a` releases with its call still running: the room is `c`'s.
-    a.close();
+    a.vacate();
     let Poll::Ready(Ok(Some(c_busy))) = poll(&mut c_waits) else {
         panic!("the room went to `c`");
     };
@@ -222,10 +222,102 @@ fn a_release_gives_room_back_and_a_given_up_wait_leaves_the_queue() {
         poll(&mut c_again).is_pending(),
         "full, and its one lease busy"
     );
-    c.close();
+    c.vacate();
     assert!(matches!(poll(&mut c_again), Poll::Ready(Err(_))));
     assert_eq!(admission.used(), 0);
     drop(c_busy);
+}
+
+/// A tenant whose eviction takes until the returned sender fires.
+fn slow(admission: &Admission, agent: &str) -> (Tenant, futures::channel::oneshot::Sender<()>) {
+    let (done, torn_down) = futures::channel::oneshot::channel::<()>();
+    let torn_down = Mutex::new(Some(torn_down));
+    let evict: Evict = Arc::new(move |_| {
+        let torn_down = torn_down.lock().unwrap().take().expect("evicted once");
+        Box::pin(async move {
+            let _ = torn_down.await;
+        })
+    });
+    (admission.tenant(AgentId::new(agent), evict), done)
+}
+
+/// agent-sandbox §4.3: an evicted environment counts until it is gone. The
+/// call it made room for gives up meanwhile, and its sandbox is released: the
+/// room goes to no other call before the teardown ends.
+#[test]
+fn an_evicted_environment_counts_until_its_teardown_ends() {
+    let (admission, _) = reporting(1);
+    let (a, gone) = slow(&admission, "a");
+    let (b, _) = tenant(&admission, "b");
+    let (c, _) = tenant(&admission, "c");
+    let (d, _) = tenant(&admission, "d");
+    drop(a.enter(Tier::Native, 1).now_or_never().unwrap().unwrap());
+
+    let mut gives_up = b.enter(Tier::Native, 1);
+    assert!(poll(&mut gives_up).is_pending(), "`a` is torn down first");
+    drop(gives_up);
+    assert_eq!(admission.used(), 1, "`a` still runs");
+
+    let mut released = c.enter(Tier::Native, 1);
+    assert!(poll(&mut released).is_pending());
+    c.vacate();
+    assert_eq!(admission.used(), 1, "`a` still runs");
+
+    let mut granted = d.enter(Tier::Native, 1);
+    assert!(poll(&mut granted).is_pending());
+    gone.send(()).unwrap();
+    assert!(matches!(poll(&mut granted), Poll::Ready(Ok(Some(_)))));
+    assert!(matches!(poll(&mut released), Poll::Ready(Err(_))));
+    assert_eq!(admission.used(), 1);
+    d.vacate();
+    assert_eq!(admission.used(), 0);
+}
+
+/// agent-sandbox §4.3: every call of the tenant the room went to waits for the
+/// teardown, and what the evicted environment weighed beyond the new one is
+/// room only once it is gone.
+#[test]
+fn no_call_starts_before_what_made_its_room_is_gone() {
+    let (admission, _) = reporting(3);
+    let (a, gone) = slow(&admission, "a");
+    let (b, _) = tenant(&admission, "b");
+    let (c, _) = tenant(&admission, "c");
+    drop(a.enter(Tier::Native, 3).now_or_never().unwrap().unwrap());
+
+    let mut first = b.admit(Tier::Native, 1);
+    let mut second = b.admit(Tier::Native, 1);
+    let mut other = c.enter(Tier::Native, 2);
+    assert!(poll(&mut first).is_pending());
+    assert!(poll(&mut second).is_pending(), "the lease is not ready");
+    assert!(poll(&mut other).is_pending(), "`a` still holds it all");
+    assert_eq!(admission.used(), 3);
+
+    gone.send(()).unwrap();
+    assert!(matches!(poll(&mut second), Poll::Ready(Ok(None))));
+    assert!(matches!(poll(&mut first), Poll::Ready(Ok(None))));
+    assert!(matches!(poll(&mut other), Poll::Ready(Ok(Some(_)))));
+    assert_eq!(admission.used(), 3);
+}
+
+/// agent-sandbox §4.3: a closed tenant's waiting calls fail at once, and its
+/// room stays taken until it says that its environments are gone.
+#[test]
+fn a_closed_tenant_keeps_its_room_until_it_is_vacated() {
+    let (admission, _) = reporting(1);
+    let (a, _) = tenant(&admission, "a");
+    let (b, _) = tenant(&admission, "b");
+    let busy = a.enter(Tier::Native, 1).now_or_never().unwrap().unwrap();
+    let mut queued = a.enter(Tier::Compute, 1);
+    let mut waiting = b.enter(Tier::Native, 1);
+    assert!(poll(&mut queued).is_pending());
+    assert!(poll(&mut waiting).is_pending());
+
+    a.close();
+    assert!(matches!(poll(&mut queued), Poll::Ready(Err(_))));
+    assert!(poll(&mut waiting).is_pending(), "`a`'s call still runs");
+    a.vacate();
+    assert!(matches!(poll(&mut waiting), Poll::Ready(Ok(Some(_)))));
+    drop(busy);
 }
 
 // -- the runtime --------------------------------------------------------------
@@ -296,7 +388,7 @@ impl Sandbox for BoundedSandbox {
     }
 
     fn release(&self) -> BoxFuture<'static, ()> {
-        self.tenant.close();
+        self.tenant.vacate();
         Box::pin(async {})
     }
 }
