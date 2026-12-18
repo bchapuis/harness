@@ -295,9 +295,13 @@ impl<G: Entity> EntityRef<G> {
     {
         let deadline = self.system.now() + timeout;
         self.on_host(deadline, true, move |host| {
-            let (msg, remaining) = (msg.clone(), deadline.duration_since(self.system.now()));
+            let msg = RunTyped {
+                msg: msg.clone(),
+                asked: true,
+            };
+            let remaining = deadline.duration_since(self.system.now());
             async move {
-                host.ask_timeout(RunTyped(msg), remaining)
+                host.ask_timeout(msg, remaining)
                     .await
                     .unwrap_or_else(|call| Err(call.into()))
             }
@@ -314,8 +318,11 @@ impl<G: Entity> EntityRef<G> {
     {
         let deadline = self.system.now() + DEFAULT_ASK_TIMEOUT;
         self.on_host(deadline, false, move |host| {
-            let msg = msg.clone();
-            async move { Ok(host.tell(RunTyped(msg)).await?) }
+            let msg = RunTyped {
+                msg: msg.clone(),
+                asked: false,
+            };
+            async move { Ok(host.tell(msg).await?) }
         })
         .await
     }

@@ -347,3 +347,31 @@ fn an_event_read_without_a_quorum_holds_up_no_other_shard() {
         "an activation on a healthy shard waited {took:?} behind the reads"
     );
 }
+
+#[test]
+fn a_tell_that_commits_nothing_waits_for_no_quorum() {
+    // Nobody reads a tell's reply, so it needs no confirmation (§7). Queued
+    // behind several, an ask on a node without a quorum waits for its own round
+    // only, where each of them would have held the entity for another.
+    let sim = Simulation::new(3);
+    let (net, systems, hosts) = cluster::<Account>(&sim, config());
+    let key = "account/told";
+    let (leader, _) = leader_and_rest(&systems, &hosts, key);
+    let first = ask(&hosts[leader], key, Deposit { cents: 7 }, secs(5));
+    assert_eq!(drive(&sim, secs(8), first), Ok(7));
+    isolate(&net, &systems, leader);
+    sim.run_for(Duration::from_millis(1_500));
+
+    let entity = hosts[leader].entity(key);
+    let clock = systems[leader].clock().clone();
+    let (read, took) = drive(&sim, secs(20), async move {
+        let started = clock.now();
+        for _ in 0..8 {
+            entity.tell(ReadBalance).await.expect("accepted");
+        }
+        let read = entity.ask_timeout(ReadBalance, secs(15)).await;
+        (read, clock.now().duration_since(started))
+    });
+    assert!(read.is_err(), "no quorum confirms it: {read:?}");
+    assert!(took < secs(4), "the ask waited {took:?} behind the tells");
+}

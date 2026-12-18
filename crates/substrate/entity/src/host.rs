@@ -63,11 +63,15 @@ use crate::system::Durability;
 
 const REPLAY_BATCH: usize = 256;
 
-/// A command on its way to the host. Transparent, under the command's own
-/// manifest (§5.2); the reply wraps the application's in the entity error.
+/// A command on its way to the host, under the command's own manifest (§5.2);
+/// the reply wraps the application's in the entity error.
 #[derive(Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct RunTyped<M>(pub(crate) M);
+pub(crate) struct RunTyped<M> {
+    pub(crate) msg: M,
+    /// Sent by an ask, so that a reply is owed. The actor layer runs a tell
+    /// and an ask alike, and only a reply needs the read fence (§7).
+    pub(crate) asked: bool,
+}
 
 impl<M: Message> Message for RunTyped<M> {
     type Reply = Result<M::Reply, EntityError>;
@@ -435,16 +439,16 @@ impl<G: Entity> Host<G> {
     }
 
     /// Run one decision through the §6 protocol: open the facet stage, decide,
-    /// commit. A command's decision that commits nothing is a read, released
-    /// only once its leadership is confirmed (§7); a callerless one has no
-    /// reply to fence.
+    /// commit. An asked command's decision that commits nothing is a read, whose
+    /// reply is released only once leadership is confirmed (§7); without a
+    /// caller there is no reply to fence.
     ///
     /// `decide` builds its future from the borrows it is handed, so the future is
     /// `Send` without `G::State: Sync`; `with` holds an input that must outlive it.
     async fn run_decision<P: Send + Sync, R>(
         &mut self,
         ctx: &Ctx<Host<G>>,
-        command: bool,
+        asked: bool,
         with: P,
         decide: impl for<'a> FnOnce(
             &'a G,
@@ -468,7 +472,7 @@ impl<G: Entity> Host<G> {
         // Before the fence: a read that goes unanswered still watches what its
         // decision asked to watch.
         self.register_watches(ctx);
-        if command && !wrote {
+        if asked && !wrote {
             self.read_fence(ctx).await?;
         }
         if !compactions.is_empty() {
@@ -869,8 +873,9 @@ where
         msg: RunTyped<M>,
         ctx: &Ctx<Host<G>>,
     ) -> Result<M::Reply, EntityError> {
-        self.run_decision(ctx, true, (), move |entity, state, ectx, ()| {
-            entity.handle(state, msg.0, ectx).boxed()
+        let RunTyped { msg, asked } = msg;
+        self.run_decision(ctx, asked, (), move |entity, state, ectx, ()| {
+            entity.handle(state, msg, ectx).boxed()
         })
         .await
     }
