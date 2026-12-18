@@ -219,7 +219,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 
 ## 9. Invariants
 
-These add to E1–E21 and F1–F4.
+These add to E1–E22 and F1–F4.
 
 | # | Invariant | Defined in |
 |---|---|---|

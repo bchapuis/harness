@@ -152,7 +152,7 @@ The set of entity error kinds MUST be closed (actor §7):
 | Kind | Meaning |
 |---|---|
 | Call error | A transport or system failure reaching the activation (actor §7), an unregistered manifest included. |
-| Not leader | Leadership moved; the command did not commit. Its hint names the believed leader (§5.2). |
+| Not leader | Leadership moved; the command did not commit, or the read did not answer (§7). Its hint names the believed leader (§5.2). |
 | Unavailable | No quorum, or a timed-out commit: ambiguous, the write can become visible later at its own sequence number. On an event read, a failed local read, safe to re-ask. |
 
 ### 3.3 The entity system
@@ -230,7 +230,7 @@ The **input gate** admits no command during an append; the **output gate** holds
 
 1. **Decide** on the current state; the decision MAY also stage facet records (entity-facets §3.2).
 2. **Batch** the events, as facet 0, then every facet's staged records (entity-facets §4.1).
-3. **Read path:** an empty batch commits nothing; release the reply (§7).
+3. **Read path:** an empty batch commits nothing; confirm leadership and release the reply (§7).
 4. **Append** the batch after the known head (entity-storage §3.1).
 5. **Committed:** fold into the state and facet forms, emit `Committed`, deliver to subscribers (§7.2), snapshot on the trigger or on the decision's compaction request (§3.1, entity-storage §8), and release the reply.
 6. **Not leader** or **unavailable:** end the activation (§8) and answer that error.
@@ -244,7 +244,13 @@ The **input gate** admits no command during an append; the **output gate** holds
 
 ## 7. Reads and observation
 
-A command whose batch is empty is answered from the activation without a leadership check: read-your-leader. A deposed leader can serve stale reads until its activation stops. A linearizable read needs a writing command.
+Reads are linearizable by default: a read returns a state, or events, at least as new as every write acknowledged before the read began, under the clock-drift assumption of the shard's leader lease (actor-cluster §3.5.1). Only a deposed leader could answer older, so a read waits for its node to confirm that it still leads.
+
+- A command whose batch is empty is a **read command**: it commits nothing, and the host MUST release its reply only after it confirms, after the decision ran, that its node still leads the shard's leader-election group under the term the activation rebuilt its state in (**E22**).
+- Confirmation takes no round trip while the node holds the leader lease of that group; otherwise it takes one quorum round (actor-cluster §3.5.1). A system of one node confirms at once: its store is the only voter.
+- An activation rebuilt from its own store without a quorum's confirmation (entity-storage §5.2) MUST confirm its head against a quorum before it answers its first read command. If the quorum's head differs from the activation's, the host MUST end the activation by forced step-down (§8) and answer unavailable.
+- If the confirmation fails, the host MUST end the activation by forced step-down and answer not-leader, its hint naming the believed leader. The read provably did not run, so the reference re-issues it (§3.2).
+- A read that need not be linearizable MAY be answered by a replica, under the rules of §7.3.
 
 ### 7.1 The event read
 
@@ -253,7 +259,8 @@ A command whose batch is empty is answered from the activation without a leaders
 - It falls short of its limit only at the committed head.
 - Every event read MUST report the base (entity-storage §8).
 - An undecodable record surfaces as unavailable, never as a gap.
-- The leader's activator MUST serve only records at or below a head known committed under the term this node currently leads with (**E5**); until one exists the read reports unavailable at its deadline.
+- The leader's activator MUST serve only records at or below a head confirmed committed under the term this node currently leads with: the head of a resident activation whose rebuild a quorum confirmed under that term, or a head recovered from a quorum under it (**E5**). Until one exists, the activator nudges a resident activation to confirm its head, and the read reports unavailable at its deadline.
+- After it fixes that head and before it answers, the activator MUST confirm that its node leads under that term, as a read command does (**E22**). A failed confirmation answers not-leader.
 
 ### 7.2 Subscriptions and the follower
 
@@ -263,6 +270,23 @@ A command whose batch is empty is answered from the activation without a leaders
 - Deactivation drops every sink, and a sink does not veto idle eviction.
 - A subscriber MUST close any gap from the journal (§7.1) and MUST ignore records it has seen (**E16**).
 - A follower yields the committed event batches in order, across leader moves. When a read reports a base above its cursor, it MUST yield a truncation notice before resuming.
+
+### 7.3 Follower reads
+
+A shard's replicas hold its committed records too, so they can answer reads that accept some staleness and lift the one-node read ceiling of a shard. The runtime MAY offer follower reads; this section binds one that does.
+
+A follower read is an event read (§7.1) that asks for one of two weaker levels:
+
+| Level | The read carries | A replica answers once |
+|---|---|---|
+| Bounded staleness | a bound `B`, a duration | it holds a read index taken no longer than `B` ago on its own clock, and its commit point reaches that index |
+| Read-your-writes | a sequence number `s`, the head a write's reply reported | its commit point reaches `s` |
+
+- **The commit point.** A replica's commit point for an entity is the highest sequence number up to which it holds every record and knows each committed. A replica MUST NOT serve a record above its commit point (**E5**).
+- **Learning it.** The commit point rises only on evidence a quorum stored the records: a snapshot the leader saved to the replica, whose sequence number is committed (entity-storage §8), or the committed head an append carries. A leader sends an append only after the one before it committed, so an append's `after` is committed when it is sent. That evidence covers only records the same activation wrote to the replica, or wrote back to it in recovery: an append MUST carry an identifier of the activation that sent it, and the replica MUST NOT raise its commit point over a record another activation wrote. A record an earlier activation of the same term wrote can have failed to commit, and a later activation can commit another record at its slot on other replicas (entity-storage §5.1, §5.2).
+- **The read index.** For bounded staleness, a replica first notes its clock reading `t0`, then asks the leader for a read index: a head the leader confirmed committed under its term, after a confirmation that began after `t0` (§7). The replica MAY answer reads with the same or a looser bound from that index while its clock is within `B` of `t0`. Only the replica's own clock measures the bound, so the level needs no clock agreement between nodes.
+- **Waiting.** A replica whose commit point is short of what a read needs MAY wait until the read's deadline for it to rise; it MUST NOT answer from below it. At the deadline the read answers unavailable, and the caller MAY ask the leader instead.
+- **What a read reports.** Besides the events and the base (§7.1), a follower read MUST report the sequence number it was served at and the level it was served under. A read the replica cannot serve at its level MUST say so, never fall back to a weaker one.
 
 ---
 
@@ -321,6 +345,7 @@ A conforming implementation upholds every row; **E10** holds at compile time.
 | **E19** | **Facet atomicity and interpretation safety.** A command's records across facets commit as one batch or not at all; replay aborts on an unknown tag; the composite snapshot restores every facet to one sequence number. | entity-facets §4 |
 | **E20** | **Physical facets expose only durable state.** Uncommitted local mutations are invisible to entity-level observers and discarded on any outcome but a commit; rehydration reproduces the form exactly. | entity-facets §4, §5.3 |
 | **E21** | **An alarm fires at most once per arm.** One armed deadline commits at most one alarm decision; a failed commit leaves it pending. | entity-facets §5.4 |
+| **E22** | **Linearizable reads.** A read command or an event read on the leader returns a state or events at least as new as every write acknowledged before it began; a leader that cannot confirm its term answers no read. | §7, §7.1, actor-cluster §3.5.1 |
 
 ---
 

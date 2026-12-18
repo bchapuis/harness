@@ -35,6 +35,7 @@ use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
 use crate::journal::EntityJournalError;
 use crate::journal::RecordPage;
+use crate::journal::RecoveredHead;
 use crate::journal::Seq;
 use crate::journal::Term;
 use crate::store::BlobAck;
@@ -409,7 +410,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         &self,
         entity: &EntityId,
         require_quorum: bool,
-    ) -> Result<Seq, EntityJournalError> {
+    ) -> Result<RecoveredHead, EntityJournalError> {
         let Some(term) = self.leadership_term() else {
             return Err(EntityJournalError("shard electing".into()));
         };
@@ -445,7 +446,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         // write-back is how a target replica receives the records (entity-storage §6).
         let changed = any_below || local_head.value() < head.value() || sets.target.is_some();
         if !confirmed || head.value() <= base.value() || !changed {
-            return Ok(head);
+            return Ok(RecoveredHead { head, confirmed });
         }
         let local = self
             .local
@@ -476,7 +477,10 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         match self.collect_store_quorum(&sets, replicas).await {
             (QuorumOutcome::Committed, pending) => {
                 self.drain(pending);
-                Ok(head)
+                Ok(RecoveredHead {
+                    head,
+                    confirmed: true,
+                })
             }
             (QuorumOutcome::Fenced, _) => Err(EntityJournalError("fenced by a higher term".into())),
             _ => Err(EntityJournalError(
@@ -1161,12 +1165,25 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
         page.map_err(|failed| self.local_unusable(failed))
     }
 
-    async fn head(&self, entity: &EntityId) -> Result<Seq, EntityJournalError> {
+    async fn head(&self, entity: &EntityId) -> Result<RecoveredHead, EntityJournalError> {
         self.recover(entity, false).await
     }
 
     fn term(&self) -> Option<Term> {
         self.leadership_term()
+    }
+
+    /// The shard group's lease, else one quorum round (actor-cluster §3.5.1). A
+    /// higher term than `term` is a loss too: this node lost the shard and won
+    /// it back, and another leader may have appended in between.
+    async fn confirm_term(&self, term: Term) -> Result<(), NodeId> {
+        match self.consensus.confirm_leadership(self.group).await {
+            Some(led) if led == term.value() => Ok(()),
+            _ => Err(self
+                .consensus
+                .group_leader(self.group)
+                .unwrap_or(self.self_node)),
+        }
     }
 
     async fn save_snapshot(&self, entity: &EntityId, at: Seq, state: Vec<u8>) -> AppendOutcome {
@@ -1261,7 +1278,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
     /// unconfirmed view (entity-storage §5.2) learns it is behind.
     async fn confirm_head(&self, entity: &EntityId) -> Option<(Seq, Term)> {
         let term = self.leadership_term()?;
-        let head = self.recover(entity, true).await.ok()?;
+        let head = self.recover(entity, true).await.ok()?.head;
         (self.leadership_term() == Some(term)).then_some((head, term))
     }
 
@@ -1407,6 +1424,12 @@ mod tests {
         }
         fn group_leader(&self, _: GroupId) -> Option<NodeId> {
             Some(self.0)
+        }
+        fn leased_term(&self, _: GroupId) -> Option<u64> {
+            Some(3)
+        }
+        async fn confirm_leadership(&self, _: GroupId) -> Option<u64> {
+            Some(3)
         }
     }
 

@@ -44,12 +44,16 @@ use crate::facet::seam::tag_record;
 use crate::metrics::CommitOutcome;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use crate::facet::alarm_index::AlarmWiring;
 use crate::journal::AppendOutcome;
 use crate::journal::DynEntityJournal;
 use crate::journal::EntityJournalError;
 use crate::journal::Seq;
+use crate::journal::Term;
 use crate::subscription::CloseSink;
 use crate::subscription::RecordBatch;
 use crate::subscription::SUB_BUFFER;
@@ -113,13 +117,86 @@ enum IndexSync {
     Acked { due: Option<u64> },
 }
 
-/// What a [`CommittedCell`] holds before head recovery; no `Seq` reaches it.
-pub(crate) const HEAD_UNPUBLISHED: u64 = u64::MAX;
+/// What a [`Published`] head holds before head recovery; no `Seq` reaches it.
+const HEAD_UNPUBLISHED: u64 = u64::MAX;
 
-/// The committed head a host publishes for its activator's event read (§7.1), so
-/// the read never queues behind the input gate. It holds only heads the journal
-/// returned, so even a stopping host's value is safe to serve at or below.
-pub(crate) type CommittedCell = std::sync::Arc<std::sync::atomic::AtomicU64>;
+/// What a [`Published`] term holds while the host has none.
+const NO_TERM: u64 = u64::MAX;
+
+/// What a host publishes for its activator's event read (§7.1), so the read
+/// never queues behind the input gate: the committed head, the term the
+/// activation rebuilt its state under, and whether a quorum confirmed that
+/// rebuild, without which the head can be behind what an earlier term
+/// committed (§7). The head holds only heads the journal returned, so even a
+/// stopping host's value is safe to serve at or below.
+pub(crate) struct Published {
+    head: AtomicU64,
+    term: AtomicU64,
+    confirmed: AtomicBool,
+}
+
+impl Published {
+    pub(crate) fn new() -> CommittedCell {
+        Arc::new(Published {
+            head: AtomicU64::new(HEAD_UNPUBLISHED),
+            term: AtomicU64::new(NO_TERM),
+            confirmed: AtomicBool::new(false),
+        })
+    }
+
+    /// The head, or `None` before head recovery.
+    pub(crate) fn head(&self) -> Option<Seq> {
+        let head = self.head.load(Ordering::Acquire);
+        (head != HEAD_UNPUBLISHED).then_some(Seq::new(head))
+    }
+
+    /// The head as stored, unpublished reading as past every real head.
+    pub(crate) fn raw_head(&self) -> Seq {
+        Seq::new(self.head.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn publish(&self, head: Seq) {
+        self.head.store(head.value(), Ordering::Release);
+    }
+
+    fn rebuilt(&self, term: Option<Term>, confirmed: bool) {
+        self.term
+            .store(term.map_or(NO_TERM, Term::value), Ordering::Release);
+        self.confirmed.store(confirmed, Ordering::Release);
+    }
+
+    fn confirm(&self) {
+        self.confirmed.store(true, Ordering::Release);
+    }
+
+    /// The term the activation rebuilt its state under.
+    pub(crate) fn term(&self) -> Option<Term> {
+        let term = self.term.load(Ordering::Acquire);
+        (term != NO_TERM).then_some(Term::new(term))
+    }
+
+    /// That term, once a quorum has confirmed the rebuild: the head then holds
+    /// every record committed before it, and every one this activation commits.
+    pub(crate) fn confirmed_term(&self) -> Option<Term> {
+        self.confirmed
+            .load(Ordering::Acquire)
+            .then(|| self.term())
+            .flatten()
+    }
+}
+
+/// A host's [`Published`] state, shared with its activator and blob handles.
+pub(crate) type CommittedCell = Arc<Published>;
+
+/// The activator's nudge to a resident host whose head no read can trust yet
+/// (§7.1): confirm the rebuild against a quorum, or end if deposed.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ConfirmHead;
+
+impl Message for ConfirmHead {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("entity.ConfirmHead");
+}
 
 /// What an activation is to its decisions, shared by the [`Host`] and every
 /// [`EntityCtx`].
@@ -153,7 +230,10 @@ pub struct Host<G: Entity> {
     last_snapshot: Seq,
     /// The term the shard was led under when this activation rebuilt its state.
     /// Under any other, or under none, another leader may have appended (§8).
-    term: Option<crate::journal::Term>,
+    term: Option<Term>,
+    /// Whether a quorum confirmed the rebuild's head (entity-storage §5.2).
+    /// Until one does, no read is linearizable here (§7).
+    confirmed: bool,
     activation: Arc<Activation<G>>,
     /// The shard the activator resolved at activation; it keys the alarm index.
     shard: u32,
@@ -194,6 +274,7 @@ impl<G: Entity> Host<G> {
             committed,
             last_snapshot: Seq::ZERO,
             term: None,
+            confirmed: false,
             activation,
             shard,
             metrics: Arc::clone(capabilities.metrics()),
@@ -247,7 +328,9 @@ impl<G: Entity> Host<G> {
         self.term = self.activation.journal.term();
         // The barrier: on the quorum level this recovers the head from a quorum, so
         // a new leader never rebuilds from a stale one (entity-storage §5, **E14**).
-        let head = self.activation.journal.head(&self.activation.id).await?;
+        let recovered = self.activation.journal.head(&self.activation.id).await?;
+        let head = recovered.head;
+        self.confirmed = recovered.confirmed;
 
         let (mut seq, from_snapshot) = match self
             .activation
@@ -314,8 +397,8 @@ impl<G: Entity> Host<G> {
         }
 
         self.head = head;
-        self.committed
-            .store(head.value(), std::sync::atomic::Ordering::Release);
+        self.committed.publish(head);
+        self.committed.rebuilt(self.term, self.confirmed);
         self.last_active = ctx.system().now();
 
         self.activation
@@ -352,13 +435,16 @@ impl<G: Entity> Host<G> {
     }
 
     /// Run one decision through the §6 protocol: open the facet stage, decide,
-    /// commit.
+    /// commit. A command's decision that commits nothing is a read, released
+    /// only once its leadership is confirmed (§7); a callerless one has no
+    /// reply to fence.
     ///
     /// `decide` builds its future from the borrows it is handed, so the future is
     /// `Send` without `G::State: Sync`; `with` holds an input that must outlive it.
     async fn run_decision<P: Send + Sync, R>(
         &mut self,
         ctx: &Ctx<Host<G>>,
+        command: bool,
         with: P,
         decide: impl for<'a> FnOnce(
             &'a G,
@@ -378,7 +464,7 @@ impl<G: Entity> Host<G> {
         // requests, which answers each that nothing was compacted.
         let compactions =
             std::mem::take(&mut *self.activation.compactions.lock().expect("compaction lock"));
-        self.commit(events, ctx).await?;
+        self.commit(events, ctx, command).await?;
         if !compactions.is_empty() {
             // Saved even when a snapshot at the head exists: a replica out of
             // reach for that one still holds the records it subsumed, and
@@ -399,6 +485,7 @@ impl<G: Entity> Host<G> {
         &mut self,
         events: Vec<G::Event>,
         ctx: &Ctx<Host<G>>,
+        command: bool,
     ) -> Result<(), EntityError> {
         // Encoded before any await: neither the borrow nor the codec error is `Send`.
         let codec = ctx.system().codec();
@@ -429,9 +516,14 @@ impl<G: Entity> Host<G> {
             encoded.push(tag_record(*tag, payload));
         }
 
-        // An empty batch commits nothing and is answered from memory (§7).
+        // An empty batch commits nothing and is answered from memory, once this
+        // node is confirmed to lead under the activation's term (§7).
         if encoded.is_empty() {
-            return Ok(());
+            return if command {
+                self.read_fence(ctx).await
+            } else {
+                Ok(())
+            };
         }
         let batch_len = encoded.len() as u64;
         let from = self.head;
@@ -470,8 +562,7 @@ impl<G: Entity> Host<G> {
                     }
                 }
                 self.head = new_head;
-                self.committed
-                    .store(new_head.value(), std::sync::atomic::Ordering::Release);
+                self.committed.publish(new_head);
                 ctx.system().emit_entity_event(EntityEvent::Committed {
                     node: ctx.system().node(),
                     entity: self.activation.id.clone(),
@@ -499,6 +590,51 @@ impl<G: Entity> Host<G> {
             AppendOutcome::Unavailable(why) => {
                 self.forced_step_down(ctx).await;
                 Err(EntityError::Unavailable(why))
+            }
+        }
+    }
+
+    /// What makes a read linearizable (§7): the rebuild confirmed by a quorum,
+    /// so the state holds every record an earlier term committed, and this node
+    /// still leading under the activation's term, so no later term has committed
+    /// one. The lease answers at once; else one quorum round does.
+    async fn read_fence(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
+        self.confirm_rebuild(ctx).await?;
+        let term = self.term.expect("a confirmed rebuild has a term");
+        match self.activation.journal.confirm_term(term).await {
+            Ok(()) => Ok(()),
+            Err(hint) => {
+                // Deposed, or out of touch with a quorum: either way this
+                // activation cannot answer, and the next one rebuilds.
+                self.forced_step_down(ctx).await;
+                Err(EntityError::NotLeader(hint))
+            }
+        }
+    }
+
+    /// Confirm an unconfirmed rebuild against a quorum (entity-storage §5.2),
+    /// once per activation. A head the quorum does not confirm is behind, so the
+    /// activation ends and the caller re-asks the next one.
+    async fn confirm_rebuild(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
+        let leading = self.activation.journal.term();
+        if leading.is_none() || leading != self.term {
+            self.forced_step_down(ctx).await;
+            return Err(EntityError::NotLeader(ctx.system().node()));
+        }
+        if self.confirmed {
+            return Ok(());
+        }
+        match self.activation.journal.confirm_head(&self.activation.id).await {
+            Some((head, term)) if head == self.head && Some(term) == self.term => {
+                self.confirmed = true;
+                self.committed.confirm();
+                Ok(())
+            }
+            _ => {
+                self.forced_step_down(ctx).await;
+                Err(EntityError::Unavailable(
+                    "the activation's head is not the one a quorum confirms".into(),
+                ))
             }
         }
     }
@@ -721,7 +857,7 @@ where
         msg: RunTyped<M>,
         ctx: &Ctx<Host<G>>,
     ) -> Result<M::Reply, EntityError> {
-        self.run_decision(ctx, (), move |entity, state, ectx, ()| {
+        self.run_decision(ctx, true, (), move |entity, state, ectx, ()| {
             entity.handle(state, msg.0, ectx).boxed()
         })
         .await
@@ -759,7 +895,7 @@ impl<G: Entity> Handler<AlarmDue> for Host<G> {
             // A failed commit steps down; the next activation re-arms.
             Some(nanos) if actor::Instant::from_nanos(nanos) <= now => {
                 let _ = self
-                    .run_decision(ctx, (), |entity, state, ectx, ()| {
+                    .run_decision(ctx, false, (), |entity, state, ectx, ()| {
                         // Consume on fire, unless `on_alarm` re-arms.
                         ectx.facet_cell().clear_alarm_stage();
                         entity
@@ -793,13 +929,21 @@ impl<G: Entity> Handler<AlarmSynced> for Host<G> {
 impl<G: Entity> Handler<Terminated> for Host<G> {
     async fn handle(&mut self, msg: Terminated, ctx: &Ctx<Host<G>>) {
         let _ = self
-            .run_decision(ctx, msg, |entity, state, ectx, msg| {
+            .run_decision(ctx, false, msg, |entity, state, ectx, msg| {
                 entity
                     .on_peer_terminated(state, ectx, &msg.id, msg.reason)
                     .map(|events| (events, ()))
                     .boxed()
             })
             .await;
+    }
+}
+
+impl<G: Entity> Handler<ConfirmHead> for Host<G> {
+    /// Confirm the rebuild, or end a deposed activation, so the activator's
+    /// event read can serve this host's head or recover a floor of its own.
+    async fn handle(&mut self, _msg: ConfirmHead, ctx: &Ctx<Host<G>>) {
+        let _ = self.confirm_rebuild(ctx).await;
     }
 }
 

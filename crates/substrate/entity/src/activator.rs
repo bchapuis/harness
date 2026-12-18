@@ -8,8 +8,6 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use actor::Actor;
 use actor::ActorRef;
@@ -37,8 +35,9 @@ use crate::facet::seam::FacetCell;
 use crate::facet::seam::split_record;
 use crate::host::Activation;
 use crate::host::CommittedCell;
-use crate::host::HEAD_UNPUBLISHED;
+use crate::host::ConfirmHead;
 use crate::host::Host;
+use crate::host::Published;
 use crate::journal::DynEntityJournal;
 use crate::journal::Seq;
 use crate::journal::Term;
@@ -229,7 +228,7 @@ impl<G: Entity> Activator<G> {
         let entity_type = self.entity_type;
         let alarm_index = self.alarm_index.clone();
         let shard_index = shard.index;
-        let committed: CommittedCell = Arc::new(AtomicU64::new(HEAD_UNPUBLISHED));
+        let committed = Published::new();
         let cell = Arc::clone(&committed);
         let host = ctx.spawn_with(move || {
             let activation = Arc::new(Activation {
@@ -293,10 +292,15 @@ impl<G: Entity> Activator<G> {
         self.warming.insert(id.clone(), epoch);
         let activator = ctx.this();
         ctx.system().launch(Box::pin(async move {
-            let head = journal.head(&id).await.ok();
-            // An unchanged term proves no other leader appended meanwhile
-            // (entity-storage §5).
-            let head = head.filter(|_| journal.term() == Some(term));
+            // Only a confirmed head holds every record an earlier term committed
+            // (entity-storage §5.2), and an unchanged term proves no other leader
+            // appended meanwhile (entity-storage §5).
+            let head = journal
+                .head(&id)
+                .await
+                .ok()
+                .filter(|recovered| recovered.confirmed && journal.term() == Some(term))
+                .map(|recovered| recovered.head);
             let _ = activator
                 .tell(Recovered {
                     id,
@@ -356,6 +360,14 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
     /// (entity-storage §5.1, §5), so a page stops at the entity's committed-head floor:
     /// the resident host's published head, or a recovered floor. No observer
     /// sees an unacknowledged write (**E5**).
+    ///
+    /// The read is linearizable (§7): the floor holds every record committed
+    /// under an earlier term, since only a confirmed rebuild or recovery sets
+    /// one, and every record this term committed, since only the term's one
+    /// activation appends and it publishes each commit before its reply. Then
+    /// this node is confirmed to lead under that term after the floor was read,
+    /// so no later term had committed anything when it was. The read
+    /// linearizes there.
     async fn handle(
         &mut self,
         msg: ReadEvents<G>,
@@ -363,18 +375,25 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
     ) -> Result<ReadReply, EntityError> {
         let shard = self.shard_of(msg.id.key());
         let journal = self.leading_journal(shard, ctx)?;
+        let Some(term) = journal.term() else {
+            return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
+        };
         let floor = match self.table.get(&msg.id) {
-            Some((activated_shard, _, committed)) if *activated_shard == shard.index => {
-                let published = committed.load(Ordering::Acquire);
-                if published == HEAD_UNPUBLISHED {
-                    return Ok(ReadReply::Warming);
+            Some((activated_shard, host, committed)) if *activated_shard == shard.index => {
+                match (committed.head(), committed.confirmed_term()) {
+                    (Some(head), Some(confirmed)) if confirmed == term => head,
+                    // Still rehydrating.
+                    (None, _) => return Ok(ReadReply::Warming),
+                    // Rebuilt from an unconfirmed view, or deposed: the host
+                    // confirms itself or ends, and either way a retry gets a
+                    // floor it can trust.
+                    _ => {
+                        let _ = host.tell(ConfirmHead).await;
+                        return Ok(ReadReply::Warming);
+                    }
                 }
-                Seq::new(published)
             }
             _ => {
-                let Some(term) = journal.term() else {
-                    return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
-                };
                 match self.floors.get(&msg.id) {
                     Some((under_shard, under_term, head))
                         if *under_shard == shard.index && *under_term == term =>
@@ -388,6 +407,12 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
                 }
             }
         };
+        // Awaited on this serial actor: under the lease it answers at once, and
+        // without one a quorum round costs one round trip, or the election
+        // timeout when no quorum answers, when no read could be served anyway.
+        if let Err(hint) = journal.confirm_term(term).await {
+            return Err(EntityError::NotLeader(hint));
+        }
         // At least one record, or an empty non-head page would stall the pager.
         let limit = (msg.limit as usize).clamp(1, READ_PAGE);
         // A read of this node's own store (entity-storage §3.1), so the activator waits on no peer.

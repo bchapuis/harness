@@ -138,7 +138,7 @@ impl EntityBlobs {
     }
 
     fn head(&self) -> Seq {
-        Seq::new(self.head.load(Ordering::Acquire))
+        self.head.raw_head()
     }
 
     /// The term this handle may drop blobs under (entity-storage §9), if its
@@ -252,6 +252,7 @@ mod tests {
     use futures::FutureExt;
 
     use super::*;
+    use crate::host::Published;
     use crate::journal::local::LocalEntityJournal;
     use crate::store::EntityStore;
     use crate::store::MemoryEntityStore;
@@ -276,7 +277,8 @@ mod tests {
             let pending = Arc::new(PendingRoots::default());
             let facet_roots = Arc::new(Mutex::new(BTreeSet::new()));
             let roots = Arc::clone(&facet_roots);
-            let (head, ended) = (CommittedCell::default(), Arc::<AtomicBool>::default());
+            let (head, ended) = (Published::new(), Arc::<AtomicBool>::default());
+            head.publish(Seq::ZERO);
             let blobs = EntityBlobs::new(
                 Arc::new(journal),
                 EntityId::new("t", "k"),
@@ -365,7 +367,7 @@ mod tests {
             "an activation behind the head dropped a blob"
         );
 
-        act.head.store(1, Ordering::Release);
+        act.head.publish(Seq::new(1));
         act.ended.store(true, Ordering::Release);
         act.drop_everything();
         assert!(act.holds(blob), "an ended activation dropped a blob");

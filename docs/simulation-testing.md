@@ -47,12 +47,12 @@ A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `cov
 - **Quiescence:** the driver waits for calls in flight, with the frame faults off, since a poller that outlives the traffic would otherwise hold an ask open at every step; do not add sleeps. A heal clears partitions, not loss: call `SimNetwork::quiesce` before asserting on a converged cluster.
 - **Liveness:** judge it by the event that states it, and bound an end-of-run check, so a seed out of budget claims nothing rather than something false.
 - **State:** every seed drives the same workload value, so a field outlives a run. Tallies belong there, per-run expectations inside the drive; if every seed but the first fails, that is the mistake.
-- **Acknowledgments:** a no-op journals nothing, so its reply proves nothing durable. Entity reads are read-your-leader, not linearizable under partition (entity §7): observe committed state with a trivial write. A retried or duplicated command needs an idempotency key (§7).
+- **Acknowledgments:** a no-op journals nothing, so its reply proves nothing durable. Entity reads are linearizable (entity §7, E22), so a read command observes committed state. A retried or duplicated command needs an idempotency key (§7).
 - **Distinct effects:** a constant-valued fixture cannot say which write won.
 
 ## Invariants
 
-An invariant lives with the contract it states: the framework's in `actor-simulation`, a crate's in its `testing` feature, a suite's in its file; fixtures live in a crate's `tests/support/`. Assert the catalogs rather than re-deriving them: actor (#1–#22), cluster utilities (U1–U2), write-ahead log (L1–L4), entity (E1–E21, facets F1–F4), workflow (W1–W7), agent (A1–A7), sandbox (S1–S5), and machine (M1–M6). Mind near-identical names across layers: U2 and E6 are different claims. #5 and #11 stay targeted tests, since the stream carries neither the mailbox bound nor a watch's identity.
+An invariant lives with the contract it states: the framework's in `actor-simulation`, a crate's in its `testing` feature, a suite's in its file; fixtures live in a crate's `tests/support/`. Assert the catalogs rather than re-deriving them: actor (#1–#22), cluster utilities (U1–U2), write-ahead log (L1–L4), entity (E1–E22, facets F1–F4), workflow (W1–W7), agent (A1–A7), sandbox (S1–S5), and machine (M1–M6). Mind near-identical names across layers: U2 and E6 are different claims. #5 and #11 stay targeted tests, since the stream carries neither the mailbox bound nor a watch's identity.
 
 ## Gaps
 

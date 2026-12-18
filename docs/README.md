@@ -19,9 +19,9 @@ The specs are grouped by the layer they specify ([architecture](architecture.md)
 | Actor | [actor-spec](actor-spec.md) | the actor model: actors, messages, references, the actor system, the codec, the environment, the event stream, the receptionist, supervision, death watch, determinism | #1–#22 |
 | | [actor-cluster-spec](actor-cluster-spec.md) | the clustered actor system: transport, associations, membership and its four control planes, failure detection, consensus groups, authorization | defines a subset of #1–#22 |
 | | [cluster-utilities-spec](cluster-utilities-spec.md) | rendezvous placement, group routers, the cluster singleton | U1–U2 |
-| Entity | [entity-spec](entity-spec.md) | entities: the model, the gates, activation, lifecycle, observation, and the whole E catalog | E1–E21 |
-| | [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | defines a subset of E1–E21 |
-| | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the five facets | F1–F4, and a subset of E1–E21 |
+| Entity | [entity-spec](entity-spec.md) | entities: the model, the gates, activation, lifecycle, observation, and the whole E catalog | E1–E22 |
+| | [entity-storage-spec](entity-storage-spec.md) | the journal and store seams, the fence, replication, shards, snapshots, blobs | defines a subset of E1–E22 |
+| | [entity-facets-spec](entity-facets-spec.md) | the facet contract and the five facets | F1–F4, and a subset of E1–E22 |
 | Workflow | [workflow-spec](workflow-spec.md) | the desired set of effects, intent before effect, orphan resolution, quiescence | W1–W7 |
 | Machine host | [machine-host-spec](machine-host-spec.md) | the mechanism a node holds machines with and its grades, the mount that puts a directory in a machine as its home, and the wire to the guest inside one; both products build on it | stated as obligations, no catalog |
 | Machine | [machine-spec](machine-spec.md) | a durable lightweight VM as an entity, reached over SSH | M1–M6 |
