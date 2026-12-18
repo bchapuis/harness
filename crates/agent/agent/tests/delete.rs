@@ -218,9 +218,14 @@ fn a_deleted_agent_leaves_one_small_segment_on_disk_and_no_orphan() {
         audit.cache_files, 0,
         "a hibernated agent keeps no directory"
     );
-    let ([(_, store)], [(_, alone)]) = (audit.stores.as_slice(), baseline.stores.as_slice()) else {
-        panic!("one store each: {:?}, {:?}", audit.stores, baseline.stores);
+    // Beside the kind's store is the alarm index's, which lists no one here:
+    // an agent with no work has no alarm (§4.4).
+    let kind = |audit: &DataAudit| {
+        let mut stores = audit.stores.iter();
+        let found = stores.find(|(dir, _)| dir.parent().is_some_and(|d| d.ends_with("worker")));
+        found.expect("the kind's store").1.clone()
     };
+    let (store, alone) = (kind(&audit), kind(&baseline));
     // The deleted agent costs one segment, and its file's blob is gone.
     assert_eq!((store.entities, alone.entities), (2, 1));
     assert_eq!(

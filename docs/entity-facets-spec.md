@@ -181,6 +181,7 @@ At most one pending deadline per entity.
 - A node hosting a type that declares the alarm facet MUST host the alarm index.
 - The alarm index is an entity type of its own. It takes the configuration of the first alarm-declaring type its node hosts, and every node of a cluster MUST host it under the same configuration.
 - A committed deadline MUST run the alarm decision once due, on the shard's current leader, whether or not the entity is resident.
+- A node MUST NOT activate an entity for a due deadline until a quorum confirms that it leads the shard: a leader cut off from its replicas could commit nothing that the entity does.
 - An entity with a pending deadline MUST stay resident until its shard's alarm index has acknowledged that deadline.
 - Registration with the alarm index MUST NOT delay a decision, and the folded deadline, not the index, decides when the alarm decision runs.
 

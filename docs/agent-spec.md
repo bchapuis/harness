@@ -125,7 +125,7 @@ A `SandboxConfig` is a provider-interpreted image, the tier cap, the `Network` t
 The runtime:
 
 - MUST open the sandbox at the activation's first sandboxed call, not before, over the workspace rehydration has materialized.
-- MUST hold at most one live sandbox per activation, and MUST release it on every deactivation: hibernation, migration, and forced step-down (A7).
+- MUST hold at most one live sandbox per activation, and MUST release it on every deactivation: hibernation, migration, and forced step-down (A7). A sandbox whose open completes after its activation ended is released as it opens.
 - MUST run every sandboxed call's effect in the agent's sandbox, opened on the node hosting the activation (entity §5.1). What the effect can reach is the provider's obligation (agent-sandbox §5).
 - MUST pass each call's declared tier, and only declared, cap-checked tiers (§6.1).
 - Can issue a step's calls concurrently on one sandbox (agent-sandbox §3.1).
@@ -154,7 +154,7 @@ A boundary between the runtime and its callers: applications, the agent gateway 
 - **Prompt** submits with a reply-to (§4.3). A lapsed timeout MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §7); the run continues. Prompt MUST NOT transparently retry a failed submit (actor §1). When its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
 - **Outcome** yields none while the turn is queued or running, or was never accepted. It commits nothing, activates the agent, and answers even after compaction removed the turn's `RunEnded`.
 - **Follow a turn** MUST end after the batch holding the turn's `RunEnded`. When the turn's recorded outcome exists and no `RunEnded` of the turn is committed after the cursor, it MUST end at once, yielding nothing. A turn not yet accepted keeps it open. Opening it reads the turn's outcome, which activates the agent; from then on it only reads.
-- **Tail**, and a follow once opened, read the leader's journal (entity §7.1, §7.2). Such a read MUST NOT write, activate a hibernated agent, or refresh an active one's idle clock. A page's sequence numbers are journal slots, with the workspace facet's records in the gaps (entity-facets §5.1). Reads are read-your-leader (entity §7): a deposed leader not yet fenced can serve a stale page, though writes never fork.
+- **Tail**, and a follow once opened, read the leader's journal (entity §7.1, §7.2). Such a read MUST NOT write, activate a hibernated agent, or refresh an active one's idle clock. A page's sequence numbers are journal slots, with the records of the agent's facets, its workspace and its alarm, in the gaps (entity-facets §5.1, §5.4). Reads are read-your-leader (entity §7): a deposed leader not yet fenced can serve a stale page, though writes never fork.
 
 ## 4. Agents and runs
 
@@ -206,10 +206,13 @@ An agent's cluster life is the entity's lifecycle (entity §8). The runtime adds
 - The leader MUST NOT hibernate an agent whose run is live, whose turn queue is non-empty, or whose sandbox open is in flight (workflow §6, §7).
 - An acknowledged turn survives crash, hibernation, and migration (E14).
 - The runtime MUST NOT proceed past a record that did not commit (entity-storage §3.1, §10): the run pauses and does not end, and its caller receives the entity's unavailable error or a lapsed timeout (entity §1.1, E11).
-- The next message activates the agent (entity §8), which MUST resolve its orphaned calls (§5.3) and continue any unfinished run from its last committed record.
+- The next message, or the agent's alarm, activates the agent (entity §8), which MUST resolve its orphaned calls (§5.3) and continue any unfinished run from its last committed record.
 - The resumed activation MUST behave identically to one that never stopped, given the same subsequent model and tool outcomes (A1).
-- Resumption is caller-driven: an interrupted run or a waiting turn resumes only when a message reaches the agent, such as a re-submitted turn id, a parent's re-executed delegation, or a cancel (which also drives an owed propagation, §8.2).
-- A run nobody asks after stays interrupted, its cost bounded by its budget. The liveness of A2 depends on this contact, as does that of A4 for a propagation a crash interrupted.
+- An agent has **unfinished work** while a run is live, a turn is queued, or a cancel (§8.2) or a delete (§4.5) is owed to a child.
+- An agent with unfinished work MUST have an alarm pending (entity-facets §5.4), staged in the same batch as the record that gives it the work and due 30 s later. The alarm fires on the shard's current leader, so work that a crash, a handoff, or a partition interrupts resumes with nobody asking, within about 30 s of a leader being elected. The liveness of A2 and A4 depends on it.
+- The alarm decision MUST set the alarm again while unfinished work is left, and wakes every effect at rest (workflow §4.3). It journals no record of its own.
+- An agent whose work is finished MUST clear its alarm, so that it is not activated to find nothing to do.
+- A message resumes the agent sooner than the alarm would: a re-submitted turn id, a parent's re-executed delegation, or a cancel. A caller that wants an interrupted run not to resume cancels it.
 
 ### 4.5 Archive and deletion
 
@@ -231,7 +234,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 - `Delete` of a deleted agent MUST succeed and journal nothing. `Delete` of an agent no turn created MUST journal the tombstone all the same: a delegation's submit still in flight then cannot create a child after its parent's delete reached it.
 - The deleting activation MUST release its sandbox before it clears the workspace (entity-facets §5.1). With the tombstone it asks for a compaction of the journal (entity §3.1), and it destroys the blob area (entity-storage §9) only once that compaction is durable and no delete is owed. What then remains of the agent is the snapshot of its tombstone.
 - A deletion MUST NOT drop the entity's journal outright. A replica that missed the drop would restore the agent on the next recovery (entity-storage §5.2); a tombstone is recovered like any record.
-- Each child a delegation of the agent created (§7) is owed a delete, so a deletion reaches the whole delegation tree under it. Owed deletes MUST derive from the tombstone alone. Each is re-sent under the workflow's backoff (workflow §4.3) until the child acknowledges, which it does only after its own commit, and the parent then journals `DeleteDelivered`. An owed delete at rest does not hold off hibernation (workflow §6), and the next message re-drives it, as for an owed cancel (§8.2).
+- Each child a delegation of the agent created (§7) is owed a delete, so a deletion reaches the whole delegation tree under it. Owed deletes MUST derive from the tombstone alone. Each is re-sent under the workflow's backoff (workflow §4.3) until the child acknowledges, which it does only after its own commit, and the parent then journals `DeleteDelivered`. An owed delete at rest does not hold off hibernation (workflow §6), and the agent's alarm re-drives it (§4.4), as for an owed cancel (§8.2).
 - A reclamation step that fails (the clear, the compaction, the destroy) is attempted again by the next `Delete` to reach the agent.
 
 ## 5. Tools
@@ -317,7 +320,7 @@ The built-in `delegate` takes a child kind from the parent kind's delegation all
 
 1. A `Cancel` names its run by turn id and takes effect at the next command boundary (entity §6). Naming an ended or unknown run MUST be a no-op. Naming a still-queued turn MUST journal its `RunEnded` with `RunError::Canceled` directly: the turn leaves the queue, its reply-tos are notified, and no run begins.
 2. Canceling the live run journals its `RunEnded` with `RunError::Canceled` and notifies every registered reply-to. Each call lacking an outcome is answered in the transcript with `ToolError::Interrupted`, derived from that record with nothing more journaled. Each child whose `ChildRun` lacks an outcome is owed a cancel. Owed cancels MUST derive from the journal alone: a crash after the terminal commit loses none. Each is re-sent under the workflow's backoff (workflow §4.3) until the child acknowledges.
-3. A child acknowledges a cancel only after its own commit. The parent then journals `CancelDelivered`, which clears that owed cancel. An owed cancel at rest (workflow §4.3) does not hold off the parent's hibernation (workflow §6), and the next message re-drives it. Once faults cease and a message reaches the agent, propagation completes within bounded logical time (A4). Under faults that never heal, the child's budget bounds the child.
+3. A child acknowledges a cancel only after its own commit. The parent then journals `CancelDelivered`, which clears that owed cancel. An owed cancel at rest (workflow §4.3) does not hold off the parent's hibernation (workflow §6), and the parent's alarm re-drives it (§4.4). Once faults cease, propagation completes within bounded logical time (A4). Under faults that never heal, the child's budget bounds the child.
 4. In-flight effects of a canceled run are not undone and can complete.
 
 ## 9. Registries
@@ -388,7 +391,7 @@ The fence (E1) and the write-ahead obligation (E5) are wholly the entity's, and 
 | # | Invariant | Defined in | Entity basis |
 |---|---|---|---|
 | A1 | **Deterministic fold and resume.** Agent state is a pure fold of the journal; an agent resumed from any committed prefix behaves identically to one that never stopped, given the same subsequent model and tool outcomes. | §4.1, §4.4 | E2, E3 |
-| A2 | **Run termination.** Every run that starts (its `RunStarted` commits) ends in exactly one `RunEnded`; once faults cease, partitions heal, and a message reaches the agent, no run remains pending past its budget's bound. The record is the source of truth; a lost `RunEnded` is recovered by re-contact, never retried. | §4.2, §4.4, §8 | E14 (lossless failover) |
+| A2 | **Run termination.** Every run that starts (its `RunStarted` commits) ends in exactly one `RunEnded`; once faults cease and partitions heal, no run remains pending past its budget's bound. The record is the source of truth; a lost `RunEnded` is recovered by re-contact, never retried. | §4.2, §4.4, §8 | E14 (lossless failover) |
 | A3 | **Budget bound.** A run issues no model call after exhaustion; output spend never exceeds the remaining budget at call time; own spend plus carve-outs exceeds the budget by at most one model call's input, at every level of a delegation tree. | §8.1 | (none) |
 | A4 | **Cancellation.** After a cancel is journaled, the run and, once faults cease, every descendant run end `Canceled` within bounded logical time, issuing no further model calls. | §8.2 | (none) |
 | A5 | **Single autonomous activation.** A node never runs two concurrent activations of one agent; on a converged cluster at most one is live; an addressed agent activates within bounded logical time of a message reaching its shard leader. | §4.4 | E6, entity-storage §5 |

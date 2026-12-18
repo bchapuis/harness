@@ -26,6 +26,7 @@ use entity::EntityHandler;
 use entity::EntityRegistry;
 use entity::EntitySystem;
 use entity::HookCtx;
+use entity::facet::Alarm;
 use entity::facet::Workspace;
 use entity::facet::WorkspaceError;
 use futures::future::Either;
@@ -79,6 +80,12 @@ use crate::sandbox::ToolError;
 use crate::system::ReplyMailbox;
 use crate::system::Shared;
 use crate::system::run_child;
+
+/// How long after it accepts work an agent is looked at again, and then for as
+/// long as work is left (§4.4): the longest an interrupted run waits, past the
+/// election of a new leader. A shorter one buys a quicker resume with more
+/// commits, two for each look at a running agent.
+const RESUME_AFTER: Duration = Duration::from_secs(30);
 
 /// `agent.Submit` (§4.3). `reply_to` is routing: never journaled, and outside
 /// the equality check.
@@ -517,6 +524,16 @@ impl<S: EntitySystem> Agent<S> {
         }
     }
 
+    /// Have the cluster come back to this agent in [`RESUME_AFTER`], whatever
+    /// becomes of its activation, unless it already will (§4.4). Staged with the
+    /// batch that gives the agent work, so there is no work without an alarm.
+    fn keep_awake(ctx: &EntityCtx<Self>) {
+        let alarm = ctx.alarm();
+        if alarm.pending().is_none() {
+            alarm.set_after(RESUME_AFTER);
+        }
+    }
+
     /// Give back what a deleted agent holds, with the batch this decision
     /// commits (§4.5): the durable workspace now, the journal by the
     /// compaction that follows the commit, and the blob area once that
@@ -525,7 +542,15 @@ impl<S: EntitySystem> Agent<S> {
     /// for that: a deletion's state is small enough to be saved without them
     /// only once it lists no child. Whatever fails here is asked again by the
     /// next delete to reach the agent.
+    ///
+    /// The alarm goes with the last child, so that no later record follows the
+    /// tombstone's compaction, and stays while a delete is owed (§4.4).
     fn reclaim(ctx: &EntityCtx<Self>, last: bool) {
+        if !last {
+            Self::keep_awake(ctx);
+        } else if ctx.alarm().pending().is_some() {
+            ctx.alarm().clear();
+        }
         if ctx.workspace().clear().is_err() {
             return;
         }
@@ -686,16 +711,22 @@ impl<S: EntitySystem> Agent<S> {
         let agent = Self::id(ctx);
         ctx.system().launch(Box::pin(async move {
             let opened = sandboxes.open(&agent, &sandbox_config, &workspace).await;
-            let bound = opened.is_ok();
-            {
+            let bound = {
                 let mut act = act.lock().expect("agent activation mutex poisoned");
                 match opened {
-                    Ok(sandbox) => act.sandbox.opened(sandbox),
-                    Err(error) => act.sandbox.failed(error.to_string()),
+                    Ok(sandbox) => act.sandbox.opened(sandbox).map(|()| true),
+                    Err(error) => {
+                        act.sandbox.failed(error.to_string());
+                        Ok(false)
+                    }
                 }
-            }
-            if bound {
-                system.emit(Event::app(AgentEvent::SandboxOpened { agent, node }));
+            };
+            match bound {
+                Ok(true) => system.emit(Event::app(AgentEvent::SandboxOpened { agent, node })),
+                Ok(false) => {}
+                // The activation ended first, so this sandbox was never its
+                // own, and nothing else will release it (A7).
+                Err(late) => return late.release().await,
             }
             let _ = this.tell(Tick).await;
         }));
@@ -902,8 +933,9 @@ impl<S: EntitySystem> Entity for Agent<S> {
     type System = S;
     type State = AgentState;
     type Event = Record;
-    /// The durable workspace the sandbox runs over (entity-facets §5.1).
-    type Facets = (Workspace,);
+    /// The durable workspace the sandbox runs over (entity-facets §5.1), and
+    /// the alarm that brings back an agent whose activation was cut off (§4.4).
+    type Facets = (Workspace, Alarm);
     /// Unused: each kind is hosted under its own name (§4.1).
     const ENTITY_TYPE: &'static str = "agent.Agent";
 
@@ -931,6 +963,18 @@ impl<S: EntitySystem> Entity for Agent<S> {
             blobs.repair_facets().await;
         }));
         Ok(())
+    }
+
+    /// The check of §4.4. An activation the alarm itself brought about resumes
+    /// by its first tick, and one that kept running has nothing to resume, but
+    /// a key at rest is tried again in either. With no work left, the alarm
+    /// ends here: the host clears it unless it is set again.
+    async fn on_alarm(&self, state: &AgentState, ctx: &EntityCtx<Self>) -> Vec<Record> {
+        if state.unfinished() {
+            Self::keep_awake(ctx);
+            self.engine.tick(self, state, ctx);
+        }
+        Vec::new()
     }
 
     /// Release the sandbox, whatever ended the activation (A7). The workspace
@@ -1002,14 +1046,14 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         if let Some(reply_to) = msg.reply_to {
             self.lock().subscribers.register(turn.clone(), reply_to);
         }
-        // A re-submission after a resume may be the contact a resting effect
-        // waits for (§4.4), and a new turn starts on the tick its commit
-        // brings.
+        // A re-submission wakes an effect at rest (workflow §4.3), and a new
+        // turn starts on the tick its commit brings.
         self.engine.tick(self, state, ctx);
         if known.is_some() {
             return (Vec::new(), accepted(SubmitStatus::Attached));
         }
 
+        Self::keep_awake(ctx);
         let mut records = Vec::new();
         if state.created.is_none() {
             let root = msg.parent.as_ref().map(|p| p.root.clone());
@@ -1196,6 +1240,11 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
             // Also the round with no run and no queue: the set is empty, and
             // the engine must see it to conclude that the agent is at rest.
             None => {
+                // A sleeping agent is not woken to find that it has no work.
+                let alarm = ctx.alarm();
+                if !state.unfinished() && alarm.pending().is_some() {
+                    alarm.clear();
+                }
                 self.engine.advance(self, state, ctx);
                 (Vec::new(), ())
             }

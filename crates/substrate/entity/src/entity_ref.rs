@@ -848,6 +848,16 @@ where
             continue;
         };
         idle &= due.is_empty();
+        // A leader cut off from its replicas still believes it leads, and what
+        // it wakes would start work that can never commit, while the leader that
+        // replaced it wakes the entity too. The confirmation covers the shard.
+        let journal = entities.cache.shard_map.journal(shard);
+        if let (Some(first), Some(journal)) = (due.first(), journal)
+            && journal.confirm_head(first).await.is_none()
+        {
+            idle = false;
+            continue;
+        }
         for id in due {
             // `subscribe` serves every type, and activation is all it is for.
             let entity = entities.entity(id.key().to_string());

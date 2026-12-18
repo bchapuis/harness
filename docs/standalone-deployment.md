@@ -94,7 +94,7 @@ curl -N -X POST http://127.0.0.1:8080/v1/assistant/demo/prompt \
 
 Without the `Accept: text/event-stream` header the request blocks and returns the final outcome as JSON. The routes are registered in agent-gateway §7.1, and [`agent-tui`](../crates/agent/agent-tui/README.md) is a terminal client over them.
 
-Re-issuing the same `turn` id is the resume primitive: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6). Prompt `demo` again days later, through any gateway replica and node, and it resumes the same transcript.
+Re-issuing the same `turn` id is how a caller that lost its answer gets it: a completed run returns its recorded outcome, a live run re-attaches, and nothing runs twice (A6). Prompt `demo` again days later, through any gateway replica and node, and it resumes the same transcript.
 
 An agent stays until it is deleted. Archive one to close it to new turns and keep its records, and delete one to give its storage back (agent §4.5):
 
@@ -112,9 +112,9 @@ Each answers `204`. A delete cannot be undone, and `demo` then answers every pro
 2. Find the owner: the node whose stderr shows `RunStarted { agent: AgentId("alice/demo"), … }`.
 3. Kill that process.
 4. Within a few seconds the survivors log `Suspected { … }` then `Unreachable { … }`.
-5. Re-issue the same prompt, with the same `turn` id, through the gateway.
+5. Re-issue the same prompt, with the same `turn` id, through the gateway. Without it the turn resumes all the same, within about half a minute, and its outcome waits in the records.
 6. The new owner recovers the agent from a quorum, folds the journal, resumes the run from its last committed record, and returns the outcome. A tool call in flight when the node died resolves by its declared policy (`shell` interrupts: the model is told and decides whether to re-run it).
-7. Restart the node with the same command and flags: survivors log `Reachable`. About half a minute later its peers start handing it back its share of the shards, each at most one per ten seconds, and the agents of those shards run on it from their next message. A turn in flight on a shard that moves resumes when it is asked again, as in step 5.
+7. Restart the node with the same command and flags: survivors log `Reachable`. About half a minute later its peers start handing it back its share of the shards, each at most one per ten seconds, and the agents of those shards run on it from their next message. A turn in flight on a shard that moves resumes there, as in step 5.
 
 A node that is not dead (a partition, a pause) cannot fork the transcript: its next append loses the fence.
 

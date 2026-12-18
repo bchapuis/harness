@@ -250,8 +250,15 @@ impl<T> Binding<T> {
         closed
     }
 
-    pub fn opened(&mut self, resource: T) {
+    /// Hold what the open produced, or hand it back if the binding was taken
+    /// while it was opening: its activation has ended, and only the opener is
+    /// left to release it.
+    pub fn opened(&mut self, resource: T) -> Result<(), T> {
+        if !self.is_opening() {
+            return Err(resource);
+        }
         self.0 = Slot::Open(resource);
+        Ok(())
     }
 
     pub fn failed(&mut self, why: impl Into<String>) {
@@ -327,10 +334,20 @@ mod tests {
         assert_eq!(b.take_failure().as_deref(), Some("no sandbox"));
         assert_eq!(b.take_failure(), None);
         assert!(b.begin_open());
-        b.opened(7);
+        assert_eq!(b.opened(7), Ok(()));
         assert_eq!(b.take_failure(), None);
         assert_eq!(b.get(), Some(&7));
         assert_eq!((b.take(), b.take()), (Some(7), None));
+    }
+
+    /// §7: the hook that releases the resource can run before it has opened.
+    #[test]
+    fn an_open_that_lands_after_the_release_is_handed_back() {
+        let mut b: Binding<u8> = Binding::default();
+        assert!(b.begin_open());
+        assert_eq!(b.take(), None);
+        assert_eq!(b.opened(7), Err(7));
+        assert_eq!(b.get(), None);
     }
 
     #[test]
