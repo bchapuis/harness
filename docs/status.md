@@ -34,8 +34,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 6. Entity
 
-- **Idle-eviction residency:** idle eviction applies no minimum residency and no jitter, so the SHOULD of entity §8 is unmet: an entity touched just slower than its idle window is evicted and reloaded on every touch.
-- **A deposed activation's delay:** a deposed activation ends at its next idle check (entity §8), not when the leader moves, so what its entity holds outside the journal stays held for up to one idle window longer.
+- **A deposed activation's delay:** a deposed activation ends at its next idle check (entity §8), not when the leader moves, so what its entity holds outside the journal stays held for up to `idle_after` longer, however long its idle window has grown.
 - **Linearizable reads:** not offered. The read path does not reconfirm leadership (entity §7), so a caller that needs a linearizable read issues a writing command. The planned route is a check-quorum lease on the shard's leader-election group.
 - **Follower reads:** only a shard's leader serves reads, so read capacity per shard is one node's.
 - **Subscriptions across hibernation:** a subscription does not survive hibernation (entity §7.2). A follower re-subscribes and backfills after every idle eviction, which activates the entity it follows again.
