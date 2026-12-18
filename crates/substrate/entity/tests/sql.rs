@@ -1,7 +1,9 @@
 //! The SQL facet on the `Local` level (entity-facets §5.3): WAL frames commit with the
 //! command, a read or a command without SQL commits nothing, the handler's
-//! statements are guarded, an abandoned command rolls back, and the checkpoint
-//! plus frames replay nondeterministic SQL across hibernation (E12, E20).
+//! statements are guarded, an abandoned command rolls back, the checkpoint
+//! plus frames replay nondeterministic SQL across hibernation (E12, E20), and a
+//! transaction that crosses its type's bounds rolls back whole while a database
+//! at its bound still activates, snapshots, and replays.
 #![cfg(feature = "sql")]
 
 mod support;
@@ -29,6 +31,8 @@ use entity::EntityHandler;
 use entity::NoEvent;
 use entity::facet::MAX_QUERY_ROWS;
 use entity::facet::Sql;
+use entity::facet::SqlBounds;
+use entity::facet::SqlError;
 use entity::facet::SqlValue;
 use serde::Deserialize;
 use serde::Serialize;
@@ -124,6 +128,9 @@ impl EntityHandler<Guards> for Ledger {
             "ROLLBACK",
             "SAVEPOINT sp",
             "RELEASE sp",
+            "CREATE TEMP TABLE scratch (x)",
+            "CREATE TABLE temp.scratch (x)",
+            "CREATE TEMP VIEW recent AS SELECT 1",
         ] {
             match sql.execute(stmt, &[]) {
                 Ok(_) => misbehaviors.push(format!("{stmt}: ran")),
@@ -429,4 +436,324 @@ fn sql_writes_survive_hibernation_and_reads_commit_nothing() {
             Ok(4)
         );
     });
+}
+
+// --- The bounds (entity-facets §5.3) -------------------------------------------
+
+const PAGE: u64 = 4096;
+
+/// Bounds a test reaches in a few commands: a 32-page database, and 12 pages
+/// per transaction.
+struct Small;
+impl SqlBounds for Small {
+    const MAX_DATABASE_BYTES: u64 = 32 * PAGE;
+    const MAX_TRANSACTION_BYTES: u64 = 12 * PAGE;
+}
+
+/// Rows of 3,000 bytes, one to a page, under [`Small`]'s bounds.
+#[derive(Default)]
+struct Bin;
+
+impl Entity for Bin {
+    type System = SimSystem;
+    type State = ();
+    type Event = NoEvent;
+    type Facets = (Sql<Small>,);
+    const ENTITY_TYPE: &'static str = "test.SqlBin";
+
+    fn apply(_state: &mut (), event: &NoEvent) {
+        event.unreachable()
+    }
+}
+
+/// What a write command saw: its first failure, and what a statement after
+/// that failure answered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Wrote {
+    failed: Option<SqlError>,
+    then: Option<SqlError>,
+}
+
+/// Run `statements` in one command, stopping at the first failure; then run
+/// one more read, which a transaction over a bound must refuse.
+fn write(ctx: &EntityCtx<Bin>, statements: &[&str]) -> Wrote {
+    let sql = ctx.sql();
+    sql.execute(
+        "CREATE TABLE IF NOT EXISTS rows (id INTEGER PRIMARY KEY, b BLOB NOT NULL)",
+        &[],
+    )
+    .expect("ddl");
+    for statement in statements {
+        if let Err(failed) = sql.execute(statement, &[]) {
+            let then = sql.query("SELECT COUNT(*) FROM rows", &[]).err();
+            return Wrote {
+                failed: Some(failed),
+                then,
+            };
+        }
+    }
+    Wrote {
+        failed: None,
+        then: None,
+    }
+}
+
+/// Insert this many rows, a statement each.
+#[derive(Clone, Serialize, Deserialize)]
+struct Fill(usize);
+impl Message for Fill {
+    type Reply = Wrote;
+    const MANIFEST: Manifest = Manifest::new("test.SqlFill");
+}
+impl EntityHandler<Fill> for Bin {
+    async fn handle(&self, _state: &(), msg: Fill, ctx: &EntityCtx<Self>) -> (Vec<NoEvent>, Wrote) {
+        let insert = "INSERT INTO rows (b) VALUES (randomblob(3000))";
+        (vec![], write(ctx, &vec![insert; msg.0]))
+    }
+}
+
+/// Rewrite the first this many rows in place, in one statement: pages
+/// written, none added.
+#[derive(Clone, Serialize, Deserialize)]
+struct Rewrite(i64);
+impl Message for Rewrite {
+    type Reply = Wrote;
+    const MANIFEST: Manifest = Manifest::new("test.SqlRewrite");
+}
+impl EntityHandler<Rewrite> for Bin {
+    async fn handle(
+        &self,
+        _state: &(),
+        msg: Rewrite,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<NoEvent>, Wrote) {
+        let update = format!("UPDATE rows SET b = randomblob(3000) WHERE id <= {}", msg.0);
+        (vec![], write(ctx, &[&update]))
+    }
+}
+
+/// Every row's id and the hex of its first eight bytes: the database's
+/// content, as far as a test tells two apart.
+#[derive(Clone, Serialize, Deserialize)]
+struct Look;
+impl Message for Look {
+    type Reply = Vec<(i64, String)>;
+    const MANIFEST: Manifest = Manifest::new("test.SqlLook");
+}
+impl EntityHandler<Look> for Bin {
+    async fn handle(
+        &self,
+        _state: &(),
+        _msg: Look,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<NoEvent>, Vec<(i64, String)>) {
+        let sql = ctx.sql();
+        let tables = sql
+            .query_one(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rows'",
+                &[],
+            )
+            .expect("tables");
+        if integer(tables) == 0 {
+            return (vec![], vec![]);
+        }
+        let rows = sql
+            .query("SELECT id, hex(substr(b, 1, 8)) FROM rows ORDER BY id", &[])
+            .expect("look")
+            .rows
+            .into_iter()
+            .map(|row| match (&row[0], &row[1]) {
+                (SqlValue::Integer(id), SqlValue::Text(head)) => (*id, head.clone()),
+                other => panic!("unexpected row {other:?}"),
+            })
+            .collect();
+        (vec![], rows)
+    }
+}
+
+const DATABASE_FULL: SqlError = SqlError::DatabaseTooLarge {
+    cap: Small::MAX_DATABASE_BYTES,
+};
+
+/// Fill until a command crosses the database's bound; reply with that
+/// command's answer and the content and commits from just before it.
+async fn fill_to_the_bound(
+    entity: &entity::EntityRef<Bin>,
+    recorder: &Recorder,
+) -> (Wrote, Vec<(i64, String)>, usize) {
+    for _ in 0..20 {
+        let before = entity.ask(Look).await.expect("look");
+        let commits = count(recorder, committed);
+        let wrote = entity.ask(Fill(3)).await.expect("fill");
+        if wrote.failed.is_some() {
+            return (wrote, before, commits);
+        }
+    }
+    panic!("twenty fills of three pages never reached a 32-page bound");
+}
+
+/// A command whose inserts would grow the database past its bound fails with
+/// the bound's error, every later statement in it fails the same way, and
+/// nothing of it commits: not the inserts that fit before the one that did
+/// not. The entity keeps serving, and a write that grows nothing commits.
+#[test]
+fn a_transaction_that_would_grow_the_database_past_its_bound_rolls_back_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (sim, recorder, bins) = rig::<Bin>(29, dir.path(), resident());
+    let entity = bins.entity("bin/0");
+    let probe = recorder.clone();
+    let (wrote, before, commits, after, rewrote) = sim.block_on(async move {
+        let (wrote, before, commits) = fill_to_the_bound(&entity, &probe).await;
+        let after = entity.ask(Look).await.expect("look");
+        let rewrote = entity.ask(Rewrite(1)).await.expect("rewrite");
+        (wrote, before, commits, after, rewrote)
+    });
+    assert_eq!(
+        wrote,
+        Wrote {
+            failed: Some(DATABASE_FULL),
+            then: Some(DATABASE_FULL),
+        }
+    );
+    assert!(wrote.failed.as_ref().is_some_and(SqlError::is_bound));
+    assert_eq!(after, before, "the database is as the last commit left it");
+    assert_eq!(
+        rewrote,
+        Wrote {
+            failed: None,
+            then: None
+        },
+        "a write that adds no page still commits"
+    );
+    assert_eq!(
+        count(&recorder, committed),
+        commits + 1,
+        "the failed command journaled nothing"
+    );
+}
+
+/// A statement that writes more pages than one transaction may capture fails
+/// with that bound's error and rolls the transaction back whole. The pages it
+/// wrote to the WAL before the check never reach a record: the next command's
+/// write commits, and a reactivation that replays every record rebuilds
+/// exactly the content the commands left.
+#[test]
+fn a_transaction_over_its_page_bound_rolls_back_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (sim, recorder, bins) = rig::<Bin>(
+        31,
+        dir.path(),
+        EntityConfig {
+            idle_after: Duration::from_millis(10),
+            snapshot_every: 0, // reactivation replays every record
+            ..EntityConfig::default()
+        },
+    );
+    let entity = bins.entity("bin/0");
+    let probe = recorder.clone();
+    let (wrote, before, commits, after, rewrote, left) = sim.block_on(async move {
+        for _ in 0..4 {
+            let filled = entity.ask(Fill(4)).await.expect("fill");
+            assert_eq!(filled.failed, None, "sixteen rows fit the database");
+        }
+        let before = entity.ask(Look).await.expect("look");
+        let commits = count(&probe, committed);
+        let wrote = entity.ask(Rewrite(16)).await.expect("rewrite all");
+        let after = entity.ask(Look).await.expect("look");
+        let rewrote = entity.ask(Rewrite(2)).await.expect("rewrite two");
+        let left = entity.ask(Look).await.expect("look");
+        (wrote, before, commits, after, rewrote, left)
+    });
+    let Some(SqlError::TransactionTooLarge { bytes, cap }) = wrote.failed.clone() else {
+        panic!("not the transaction's bound: {wrote:?}");
+    };
+    assert_eq!(cap, Small::MAX_TRANSACTION_BYTES);
+    assert!(bytes > cap, "{bytes} bytes over a {cap}-byte bound");
+    assert_eq!(
+        wrote.then, wrote.failed,
+        "the rest of the command fails too"
+    );
+    assert_eq!(after, before, "the database is as the last commit left it");
+    assert_eq!(rewrote.failed, None);
+    assert_ne!(left, before, "the two-row rewrite changed the first rows");
+    assert_eq!(count(&recorder, committed), commits + 1);
+
+    sim.run();
+    let entity = bins.entity("bin/0");
+    let replayed = sim.block_on(async move { entity.ask(Look).await.expect("look") });
+    assert_eq!(
+        replayed, left,
+        "replay rebuilt exactly the committed content"
+    );
+    assert_eq!(
+        rehydrations(&recorder),
+        [(false, 0), (false, commits as u64 + 1)]
+    );
+}
+
+/// Each rehydration's `(from_snapshot, replayed)`, in order.
+fn rehydrations(recorder: &Recorder) -> Vec<(bool, u64)> {
+    recorder
+        .events()
+        .iter()
+        .filter_map(|e| match e.as_app::<EntityEvent>() {
+            Some(EntityEvent::Rehydrated {
+                from_snapshot,
+                replayed,
+                ..
+            }) => Some((*from_snapshot, *replayed)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Fill a database to its bound, hibernate, and reactivate under `cfg`:
+/// the content survives, a write that adds no page commits, and one that adds
+/// pages still fails. Replies with the rehydrations seen.
+fn at_the_bound(seed: u64, cfg: EntityConfig) -> Vec<(bool, u64)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (sim, recorder, bins) = rig::<Bin>(seed, dir.path(), cfg);
+    let entity = bins.entity("bin/0");
+    let probe = recorder.clone();
+    let full = sim.block_on(async move {
+        fill_to_the_bound(&entity, &probe).await;
+        entity.ask(Look).await.expect("look")
+    });
+    sim.run();
+    let entity = bins.entity("bin/0");
+    let (restored, rewrote, grew) = sim.block_on(async move {
+        let restored = entity.ask(Look).await.expect("look");
+        let rewrote = entity.ask(Rewrite(1)).await.expect("rewrite");
+        let grew = entity.ask(Fill(3)).await.expect("fill");
+        (restored, rewrote, grew)
+    });
+    assert_eq!(restored, full, "the full database rematerialized");
+    assert_eq!(
+        rewrote.failed, None,
+        "a write in place commits at the bound"
+    );
+    assert_eq!(grew.failed, Some(DATABASE_FULL), "the bound still holds");
+    rehydrations(&recorder)
+}
+
+/// A database at its bound activates from a snapshot taken at the bound, and
+/// from a replay of every record.
+#[test]
+fn a_database_at_its_bound_activates_snapshots_and_replays() {
+    let hibernating = |snapshot_every| EntityConfig {
+        idle_after: Duration::from_millis(10),
+        snapshot_every,
+        ..EntityConfig::default()
+    };
+    let from_snapshot = at_the_bound(37, hibernating(1));
+    assert_eq!(
+        from_snapshot,
+        [(false, 0), (true, 0)],
+        "restored from the snapshot"
+    );
+    let replayed = at_the_bound(37, hibernating(0));
+    assert!(
+        matches!(replayed[..], [(false, 0), (false, n)] if n > 5),
+        "replayed every record: {replayed:?}"
+    );
 }

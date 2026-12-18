@@ -149,7 +149,7 @@ A map from string keys to byte values, ordered by key bytes.
 
 ### 5.3 SQL (physical)
 
-A private database in the SQLite dialect. Every operation returns failure as an error value.
+A private database in the SQLite dialect, of 4 KiB pages, under two bounds its entity type declares with the facet: the database's size, 64 MiB (2^26 bytes) by default, and the pages one transaction captures, 4 MiB (2^22 bytes) by default. Each is a whole number of pages, at least two. Every operation returns failure as an error value: a statement's own, or a crossed bound's, which names the bound and is distinct from every statement error.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -161,8 +161,11 @@ A private database in the SQLite dialect. Every operation returns failure as an 
 - At the transaction's local commit, before the append (**E20**), the host MUST capture exactly its writes, in order, as one record (**E19**).
 - Replay applies the recorded writes, not the statements (**F1**): a statement MAY be nondeterministic.
 - The contribution and the root set are the blobs of the database image at *S* (**F3**).
-- The host MUST refuse with an error a statement that controls a transaction or savepoint, attaches or detaches a database, or is a pragma, a read included.
+- The host MUST refuse with an error a statement that controls a transaction or savepoint, attaches or detaches a database, creates a temporary table, index, trigger, or view, or is a pragma, a read included. A temporary object would live outside the bound and every capture.
 - A query yielding more than 10,000 rows MUST fail with an error, never truncate.
+- A statement that would grow the database past its bound, or after which the transaction's captured pages, counting the commit's, would exceed theirs, MUST fail with that bound's error, and the host MUST roll the whole transaction back. Nothing of it is captured or journaled, and the form keeps the last committed image (**E19**). Every later statement of the decision MUST fail with the same error. The decision's other writes still commit (§3.2).
+- A database over its bound, restored from a type that declared a larger one, still activates, and takes writes that do not grow it.
+- A host MAY materialize the database lazily, fetching a chunk of the image when a page in it is first read rather than the whole image before the first command, as an exception to §3.1's completeness rule. The chunks are then roots from restore on (**F3**), and each is verified when fetched (**E17**).
 - A consumer SHOULD split a bulk load across decisions.
 
 ### 5.4 Alarm (logical)

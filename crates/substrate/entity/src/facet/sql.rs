@@ -12,6 +12,7 @@ use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
+use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -46,16 +47,94 @@ const CHUNK_BYTES: usize = (PAGE_SIZE as usize) * 64;
 /// unbounded result is a local-resource hazard.
 pub const MAX_QUERY_ROWS: usize = 10_000;
 
-/// The SQL facet. Reach it through [`EntityCtx::sql`](crate::EntityCtx::sql).
-pub struct Sql;
+/// The default bound on a database's size: 64 MiB.
+///
+/// An activation materializes the whole image before its first command, and a
+/// snapshot rereads and rehashes all of it, so this bound prices both
+/// (hardware-envelope §2). Off local NVMe, 2^26 bytes read in about 10 ms,
+/// hash under BLAKE3 in about 22 ms, and write back in a few more: some 40 ms,
+/// under the 100 ms that hardware-envelope §3.8 calls visible, with the margin
+/// hardware-envelope §3.7 keeps for the tail. The next power of two lands at
+/// 80 ms, with none. A copy to a new replica then costs half a second of uplink
+/// per peer (hardware-envelope §3.9), and a thousand activations restoring at
+/// once hold 64 GB, half the smaller machine.
+pub const MAX_DATABASE_BYTES: u64 = 64 << 20;
+
+/// The default bound on one transaction's captured pages: 4 MiB, 1,024 pages.
+///
+/// The pages travel as one record in the command's batch, which a quorum
+/// append sends to each of the two other replicas over the one uplink
+/// (hardware-envelope I2): 2^22 bytes cost 2 × 32 ms = 64 ms of the port, under
+/// the 100 ms of hardware-envelope §3.8, where 8 MiB would cost 128. It is also
+/// a quarter of the transport's 16 MiB frame, which the whole batch, the other
+/// facets' records included, has to fit.
+pub const MAX_TRANSACTION_BYTES: u64 = 4 << 20;
+
+/// An entity type's bounds on its SQL facet (entity-facets §5.3), chosen where
+/// it declares it: `Sql` takes [`DefaultSqlBounds`], `Sql<B>` takes `B`'s. Each
+/// is rounded down to whole 4 KiB pages, and neither can be below two pages.
+pub trait SqlBounds: Send + Sync + 'static {
+    /// The most bytes the database file may hold.
+    const MAX_DATABASE_BYTES: u64;
+    /// The most page bytes one transaction may capture into its record.
+    const MAX_TRANSACTION_BYTES: u64;
+}
+
+/// [`MAX_DATABASE_BYTES`] and [`MAX_TRANSACTION_BYTES`]: what [`Sql`] takes
+/// unless its entity type chooses otherwise.
+pub struct DefaultSqlBounds;
+
+impl SqlBounds for DefaultSqlBounds {
+    const MAX_DATABASE_BYTES: u64 = MAX_DATABASE_BYTES;
+    const MAX_TRANSACTION_BYTES: u64 = MAX_TRANSACTION_BYTES;
+}
+
+/// A bound in whole pages, at least two.
+fn pages(bytes: u64) -> u64 {
+    (bytes / PAGE_SIZE as u64).max(2)
+}
+
+/// The SQL facet under `B`'s bounds. Reach it through
+/// [`EntityCtx::sql`](crate::EntityCtx::sql).
+pub struct Sql<B = DefaultSqlBounds>(PhantomData<fn() -> B>);
 
 /// A statement failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SqlError(pub String);
+pub enum SqlError {
+    /// The statement failed on its own; the command's transaction goes on.
+    Statement(String),
+    /// The command's writes would take the database past its `cap` bytes. The
+    /// whole transaction rolled back, and every later statement of the command
+    /// fails the same way, so nothing of it commits. A local disk that fills
+    /// answers the same.
+    DatabaseTooLarge { cap: u64 },
+    /// The command's transaction would capture `bytes` of pages, over its
+    /// `cap`. It rolled back as for [`DatabaseTooLarge`](Self::DatabaseTooLarge).
+    TransactionTooLarge { bytes: u64, cap: u64 },
+}
+
+impl SqlError {
+    /// Whether the transaction crossed a bound and rolled back.
+    pub fn is_bound(&self) -> bool {
+        !matches!(self, SqlError::Statement(_))
+    }
+}
 
 impl std::fmt::Display for SqlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "sql error: {}", self.0)
+        match self {
+            SqlError::Statement(e) => write!(f, "sql error: {e}"),
+            SqlError::DatabaseTooLarge { cap } => write!(
+                f,
+                "sql: the database would grow past its {cap}-byte bound; the command's \
+                 transaction rolled back"
+            ),
+            SqlError::TransactionTooLarge { bytes, cap } => write!(
+                f,
+                "sql: the command's transaction would capture {bytes} bytes, over its \
+                 {cap}-byte bound; it rolled back"
+            ),
+        }
     }
 }
 
@@ -124,12 +203,16 @@ struct SqlManifest {
 }
 
 /// `Idle` outside a command, `Active` in one that has run no SQL, `Open` once
-/// its first statement began the transaction.
-#[derive(Clone, Copy, PartialEq)]
+/// its first statement began the transaction, `Failed` once a statement
+/// crossed a bound and the transaction rolled back, and `Lost` if that
+/// rollback failed, which fails the command at seal.
+#[derive(Clone, PartialEq)]
 enum TxnState {
     Idle,
     Active,
     Open,
+    Failed(SqlError),
+    Lost,
 }
 
 struct SqlDb {
@@ -142,6 +225,10 @@ struct SqlDb {
     /// could reach outside this database or break the facet's transaction.
     restrict: Arc<AtomicBool>,
     roots: Mutex<RootSet>,
+    /// `SqlBounds::MAX_DATABASE_BYTES`, in pages.
+    max_pages: u64,
+    /// `SqlBounds::MAX_TRANSACTION_BYTES`, in pages.
+    max_txn_pages: u64,
 }
 
 impl SqlDb {
@@ -174,8 +261,19 @@ impl SqlDb {
         let _autockpt: i64 = opened
             .query_row("PRAGMA wal_autocheckpoint=0", [], |row| row.get(0))
             .map_err(sql_facet_err)?;
+        // Per connection, so set on every open; a handler cannot raise it, as
+        // the authorizer denies it every pragma. SQLite keeps a database that
+        // is already larger at its size.
+        let _max: i64 = opened
+            .query_row(
+                &format!("PRAGMA max_page_count={}", self.max_pages),
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_facet_err)?;
         // A denylist, so it fails open on a new action; extension loading is off
-        // at the C API, so nothing it misses can leave the database.
+        // at the C API, so nothing it misses can leave the database. A temporary
+        // object would live outside the database's bound and every capture.
         let restrict = Arc::clone(&self.restrict);
         opened
             .authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
@@ -189,7 +287,20 @@ impl SqlDb {
                     | AuthAction::Detach { .. }
                     | AuthAction::Pragma { .. }
                     | AuthAction::Transaction { .. }
-                    | AuthAction::Savepoint { .. } => Authorization::Deny,
+                    | AuthAction::Savepoint { .. }
+                    | AuthAction::CreateTempTable { .. }
+                    | AuthAction::CreateTempIndex { .. }
+                    | AuthAction::CreateTempTrigger { .. }
+                    | AuthAction::CreateTempView { .. } => Authorization::Deny,
+                    // `CREATE TABLE temp.t` reports a plain create on `temp`.
+                    AuthAction::CreateTable { .. }
+                    | AuthAction::CreateIndex { .. }
+                    | AuthAction::CreateTrigger { .. }
+                    | AuthAction::CreateView { .. }
+                        if ctx.database_name == Some("temp") =>
+                    {
+                        Authorization::Deny
+                    }
                     _ => Authorization::Allow,
                 }
             }))
@@ -203,6 +314,10 @@ impl SqlDb {
         if *txn == TxnState::Open {
             return Ok(());
         }
+        debug_assert!(
+            *txn == TxnState::Active,
+            "a statement outside a live command"
+        );
         self.ensure_conn()?;
         let conn = self.conn.lock().expect("sql conn lock");
         conn.as_ref()
@@ -214,14 +329,69 @@ impl SqlDb {
     }
 
     /// Roll back what an abandoned command, which never seals, left open.
-    fn rollback_if_open(&self) {
+    fn rollback_if_open(&self) -> Result<(), FacetError> {
         let mut txn = self.txn.lock().expect("sql txn lock");
         if *txn == TxnState::Open {
             if let Some(conn) = self.conn.lock().expect("sql conn lock").as_ref() {
-                let _ = conn.execute_batch("ROLLBACK");
+                self.roll_back(conn)?;
             }
             *txn = TxnState::Idle;
         }
+        Ok(())
+    }
+
+    /// Roll back the open transaction and empty the WAL. Pages the transaction
+    /// spilled stay in the WAL file past the last commit, where the next
+    /// capture would read them, so a checkpoint folds the committed frames,
+    /// every one captured already, into the file and truncates the rest away.
+    fn roll_back(&self, conn: &Connection) -> Result<(), FacetError> {
+        if !conn.is_autocommit() {
+            conn.execute_batch("ROLLBACK").map_err(sql_facet_err)?;
+        }
+        checkpoint_conn(conn)?;
+        *self.tail.lock().expect("sql tail lock") = 0;
+        Ok(())
+    }
+
+    /// The pages the open transaction has written to the WAL since the last
+    /// capture.
+    fn pending_pages(&self) -> u64 {
+        let len = fs::metadata(self.sibling("-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let start = (*self.tail.lock().expect("sql tail lock")).max(WAL_HEADER_BYTES);
+        len.saturating_sub(start) / (FRAME_HEADER_BYTES + PAGE_SIZE as u64)
+    }
+
+    /// After a statement: the error that ends the transaction, if its pages
+    /// would cross the transaction's bound. Every dirty page is flushed to the
+    /// WAL first, where a page the transaction already wrote is overwritten in
+    /// place, so the count is the record's; the commit may add one frame.
+    fn over_txn_bound(&self, conn: &Connection) -> Result<Option<SqlError>, SqlError> {
+        conn.cache_flush().map_err(stmt_err)?;
+        let pages = self.pending_pages() + 1;
+        Ok(
+            (pages > self.max_txn_pages).then(|| SqlError::TransactionTooLarge {
+                bytes: pages * PAGE_SIZE as u64,
+                cap: self.max_txn_pages * PAGE_SIZE as u64,
+            }),
+        )
+    }
+
+    /// A statement crossed a bound: roll the whole transaction back and fail
+    /// the rest of the command with `err`.
+    fn fail_txn(&self, conn: &Connection, err: SqlError) -> SqlError {
+        let (state, err) = match self.roll_back(conn) {
+            Ok(()) => (TxnState::Failed(err.clone()), err),
+            // The form may still hold the transaction's pages: seal fails the
+            // command, and the host discards the form (E20).
+            Err(e) => (
+                TxnState::Lost,
+                SqlError::Statement(format!("{err}, but {e}")),
+            ),
+        };
+        *self.txn.lock().expect("sql txn lock") = state;
+        err
     }
 
     /// The WAL frames appended since the last capture.
@@ -304,14 +474,7 @@ impl SqlDb {
     fn checkpoint(&self) -> Result<(), FacetError> {
         let conn = self.conn.lock().expect("sql conn lock");
         if let Some(conn) = conn.as_ref() {
-            let (busy, _logged, _moved): (i64, i64, i64) = conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .map_err(sql_facet_err)?;
-            if busy != 0 {
-                return Err(FacetError("sql: checkpoint was blocked".into()));
-            }
+            checkpoint_conn(conn)?;
         }
         *self.tail.lock().expect("sql tail lock") = 0;
         Ok(())
@@ -344,7 +507,7 @@ pub struct SqlStage {
     delta: Option<Vec<u8>>,
 }
 
-impl Facet for Sql {
+impl<B: SqlBounds> Facet for Sql<B> {
     const TAG: u8 = 3;
     const PHYSICAL: bool = true;
 
@@ -353,16 +516,21 @@ impl Facet for Sql {
 
     fn begin(form: &mut SqlForm, _stage: &mut SqlStage) -> Result<(), FacetError> {
         let db = form.db()?;
-        db.rollback_if_open();
+        db.rollback_if_open()?;
         *db.txn.lock().expect("sql txn lock") = TxnState::Active;
         Ok(())
     }
 
     fn seal(form: &mut SqlForm, stage: &mut SqlStage) -> Result<(), FacetError> {
         let db = form.db()?;
-        let opened = std::mem::replace(&mut *db.txn.lock().expect("sql txn lock"), TxnState::Idle)
-            == TxnState::Open;
-        if opened {
+        let state = std::mem::replace(&mut *db.txn.lock().expect("sql txn lock"), TxnState::Idle);
+        if state == TxnState::Lost {
+            return Err(FacetError(
+                "sql: a transaction over its bound failed to roll back".into(),
+            ));
+        }
+        // A `Failed` transaction rolled back already: nothing to capture.
+        if state == TxnState::Open {
             {
                 let conn = db.conn.lock().expect("sql conn lock");
                 let conn = conn
@@ -371,6 +539,15 @@ impl Facet for Sql {
                 conn.execute_batch("COMMIT").map_err(sql_facet_err)?;
             }
             if let Some(delta) = db.capture()? {
+                // The statements' checks keep this from happening; were it to,
+                // failing here keeps an oversized record out of the journal.
+                if delta.frames.len() as u64 > db.max_txn_pages {
+                    return Err(FacetError(format!(
+                        "sql: a transaction captured {} pages, over its bound of {}",
+                        delta.frames.len(),
+                        db.max_txn_pages
+                    )));
+                }
                 stage.delta = Some(encode_payload(&delta));
             }
         }
@@ -439,6 +616,8 @@ impl Facet for Sql {
             tail: Mutex::new(0),
             restrict: Arc::new(AtomicBool::new(false)),
             roots: Mutex::new(RootSet::default()),
+            max_pages: pages(B::MAX_DATABASE_BYTES),
+            max_txn_pages: pages(B::MAX_TRANSACTION_BYTES),
         };
         // The previous activation's files are not trusted.
         db.delete_files();
@@ -473,62 +652,89 @@ impl Facet for Sql {
 
 /// The SQL accessor, from [`EntityCtx::sql`](crate::EntityCtx::sql). Statements
 /// run in the command's transaction and see its writes.
-pub struct SqlHandle<'a, G: Entity, I>
+pub struct SqlHandle<'a, G: Entity, B: SqlBounds, I>
 where
-    G::Facets: HasFacet<Sql, I>,
+    G::Facets: HasFacet<Sql<B>, I>,
 {
     cell: &'a Arc<FacetCell<G::Facets>>,
-    _index: std::marker::PhantomData<I>,
+    _index: PhantomData<(fn() -> B, I)>,
 }
 
 impl<G: Entity> EntityCtx<G> {
-    /// The entity's database. Compiles only when the entity declares [`Sql`].
-    pub fn sql<I>(&self) -> SqlHandle<'_, G, I>
+    /// The entity's database. Compiles only when the entity declares [`Sql`];
+    /// callers leave `B` and `I` inferred.
+    pub fn sql<B: SqlBounds, I>(&self) -> SqlHandle<'_, G, B, I>
     where
-        G::Facets: HasFacet<Sql, I>,
+        G::Facets: HasFacet<Sql<B>, I>,
     {
         SqlHandle {
             cell: self.facet_cell(),
-            _index: std::marker::PhantomData,
+            _index: PhantomData,
         }
     }
 }
 
-impl<G: Entity, I> SqlHandle<'_, G, I>
+impl<G: Entity, B: SqlBounds, I> SqlHandle<'_, G, B, I>
 where
-    G::Facets: HasFacet<Sql, I>,
+    G::Facets: HasFacet<Sql<B>, I>,
 {
+    /// Run `run` as one statement of the command's transaction, then hold the
+    /// transaction to its bounds: past either, it rolls back whole.
     fn with_conn<R>(
         &self,
-        run: impl FnOnce(&Connection) -> Result<R, SqlError>,
+        run: impl FnOnce(&Connection) -> Result<R, Failure>,
     ) -> Result<R, SqlError> {
-        self.cell.with_form::<Sql, I, _>(|form| {
+        self.cell.with_form::<Sql<B>, I, _>(|form| {
             let db = form
                 .0
                 .as_ref()
-                .ok_or_else(|| SqlError("database not materialized".into()))?;
-            if *db.txn.lock().expect("sql txn lock") == TxnState::Idle {
-                return Err(SqlError(
-                    "sql statements are only valid inside a command handler (entity-facets §3.2)"
-                        .into(),
-                ));
+                .ok_or_else(|| SqlError::Statement("database not materialized".into()))?;
+            match &*db.txn.lock().expect("sql txn lock") {
+                TxnState::Idle => {
+                    return Err(SqlError::Statement(
+                        "sql statements are only valid inside a command handler \
+                         (entity-facets §3.2)"
+                            .into(),
+                    ));
+                }
+                TxnState::Failed(err) => return Err(err.clone()),
+                TxnState::Lost => {
+                    return Err(SqlError::Statement(
+                        "the command's transaction failed to roll back".into(),
+                    ));
+                }
+                TxnState::Active | TxnState::Open => {}
             }
-            db.ensure_txn().map_err(|e| SqlError(e.to_string()))?;
+            db.ensure_txn()
+                .map_err(|e| SqlError::Statement(e.to_string()))?;
             let conn = db.conn.lock().expect("sql conn lock");
             let conn = conn
                 .as_ref()
-                .ok_or_else(|| SqlError("connection closed".into()))?;
-            let _restricted = Restricted::new(&db.restrict);
-            run(conn)
+                .ok_or_else(|| SqlError::Statement("connection closed".into()))?;
+            let ran = {
+                let _restricted = Restricted::new(&db.restrict);
+                run(conn)
+            };
+            match ran {
+                Ok(out) => match db.over_txn_bound(conn)? {
+                    Some(err) => Err(db.fail_txn(conn, err)),
+                    None => Ok(out),
+                },
+                Err(Failure::Sqlite(e))
+                    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
+                {
+                    let cap = db.max_pages * PAGE_SIZE as u64;
+                    Err(db.fail_txn(conn, SqlError::DatabaseTooLarge { cap }))
+                }
+                Err(Failure::Sqlite(e)) => Err(stmt_err(e)),
+                Err(Failure::Facet(e)) => Err(e),
+            }
         })
     }
 
     /// Run one statement, returning the number of rows changed.
     pub fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<usize, SqlError> {
-        self.with_conn(|conn| {
-            conn.execute(sql, rusqlite::params_from_iter(params.iter()))
-                .map_err(|e| SqlError(e.to_string()))
-        })
+        self.with_conn(|conn| Ok(conn.execute(sql, rusqlite::params_from_iter(params.iter()))?))
     }
 
     /// The one row a query yields; any other count is an error.
@@ -536,7 +742,7 @@ where
         let mut rows = self.query(sql, params)?.rows;
         match (rows.len(), rows.pop()) {
             (1, Some(row)) => Ok(row),
-            (n, _) => Err(SqlError(format!("expected one row, got {n}"))),
+            (n, _) => Err(SqlError::Statement(format!("expected one row, got {n}"))),
         }
     }
 
@@ -544,24 +750,22 @@ where
     /// error: a clipped result would read as complete.
     pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<QueryResult, SqlError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(sql).map_err(|e| SqlError(e.to_string()))?;
+            let mut stmt = conn.prepare(sql)?;
             let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
             let width = columns.len();
-            let mut rows = stmt
-                .query(rusqlite::params_from_iter(params.iter()))
-                .map_err(|e| SqlError(e.to_string()))?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
             let mut out = Vec::new();
-            while let Some(row) = rows.next().map_err(|e| SqlError(e.to_string()))? {
+            while let Some(row) = rows.next()? {
                 if out.len() == MAX_QUERY_ROWS {
-                    return Err(SqlError(format!(
+                    return Err(SqlError::Statement(format!(
                         "query returned more than {} rows; narrow it or paginate",
                         out.len()
-                    )));
+                    ))
+                    .into());
                 }
                 let mut values = Vec::with_capacity(width);
                 for i in 0..width {
-                    let value = row.get_ref(i).map_err(|e| SqlError(e.to_string()))?;
-                    values.push(SqlValue::from(value));
+                    values.push(SqlValue::from(row.get_ref(i)?));
                 }
                 out.push(values);
             }
@@ -587,6 +791,43 @@ impl Drop for Restricted<'_> {
     }
 }
 
+/// Fold the WAL into the file and truncate it to nothing.
+fn checkpoint_conn(conn: &Connection) -> Result<(), FacetError> {
+    let (busy, _logged, _moved): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(sql_facet_err)?;
+    if busy != 0 {
+        return Err(FacetError("sql: checkpoint was blocked".into()));
+    }
+    Ok(())
+}
+
 fn sql_facet_err(e: rusqlite::Error) -> FacetError {
     FacetError(format!("sql: {e}"))
+}
+
+/// What a handler statement's body fails with: SQLite's error, which
+/// [`SqlHandle`] sorts into a statement's own failure or the database's bound,
+/// or the facet's own.
+enum Failure {
+    Sqlite(rusqlite::Error),
+    Facet(SqlError),
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(e: rusqlite::Error) -> Failure {
+        Failure::Sqlite(e)
+    }
+}
+
+impl From<SqlError> for Failure {
+    fn from(e: SqlError) -> Failure {
+        Failure::Facet(e)
+    }
+}
+
+fn stmt_err(e: rusqlite::Error) -> SqlError {
+    SqlError::Statement(e.to_string())
 }

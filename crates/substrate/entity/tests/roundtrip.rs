@@ -61,5 +61,12 @@ fn sql_reply_types_round_trip() {
             vec![SqlValue::Null, SqlValue::Real(0.5)],
         ],
     }]);
-    assert_round_trips(&[SqlError("no such table: entries".into())]);
+    assert_round_trips(&[
+        SqlError::Statement("no such table: entries".into()),
+        SqlError::DatabaseTooLarge { cap: 64 << 20 },
+        SqlError::TransactionTooLarge {
+            bytes: 5 << 20,
+            cap: 4 << 20,
+        },
+    ]);
 }
