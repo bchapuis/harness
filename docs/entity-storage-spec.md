@@ -180,9 +180,11 @@ pub trait BlockingIo: Send + Sync + 'static {
 
 - The key hash MUST agree on every node and across runs, placing each entity in exactly one shard.
 - Until the shard map bootstraps, a deployment-chosen number of equal ranges places entities; then the map's committed ranges do, changed only by split or merge (§7).
+- A shard's leader hosts all of its entities, so a type's entities run on at most as many nodes as the type has shards. A deployment SHOULD found several times as many shards per type as it has nodes, so that each node leads some and the shares are near even (§6). Every node MUST found the same number.
 - Entity storage runs one leader-election group per shard, never one per entity (**E7**), and one shard-map group per type (§6), beside the control plane (actor-cluster §5.4.3). None carries entity data.
 - The group identifiers of the three MUST NOT collide.
 - A leader-election group's voters are the replica set plus, during a migration, the target set (§6).
+- An implementation SHOULD batch the heartbeats of every group a node leads into one message per follower, so that a group costs its replicas storage and a few bytes per heartbeat, not a message each.
 - No entity write or activation writes to a consensus group (**E9**).
 - Activating an entity costs at most one quorum head recovery (**E8**).
 - A deployment that knows its failure domains SHOULD declare them. The shard map SHOULD then place at most ceil(R / D) of a shard's replicas in any of D domains, where the layout allows.
@@ -220,6 +222,14 @@ Before serving an entity under its term, a leader MUST recover its head (§3.1):
 - The map changes only on splits, merges, reconfiguration, and membership changes (**E9**).
 - A not-leader hint is followed only while the committed map lists the hinted node.
 - A committed map command a node cannot decode MUST stop that node's map and MUST NOT be skipped (compatibility **V2**). The node freezes its map there, hands off its shards, stops proposing, keeps acknowledging map-group appends, and reports the reason to its operator.
+
+Leadership is the second half of placement. Elections put a shard's leader wherever a candidate won, so after joins, restarts, and failovers the shards pile onto the nodes that stayed up, and the entities with them:
+
+- A shard's **preferred leader** is one of its replicas in the cluster voters, chosen so that every voter is preferred for as near an equal number of the type's shards as the replica sets allow. It MUST be a function of the committed map and the cluster voters alone, the same on every node that has applied the same map.
+- Leadership SHOULD be balanced: a node that leads more of a type's shards than it is preferred for SHOULD hand one whose preferred leader is another node to that node (actor-cluster §3.5).
+- A handoff MUST go only to a caught-up replica, and a shard on its preferred leader MUST NOT be handed off by the balancer. Under a steady view the handoffs then end, with every node leading the shards it is preferred for in number.
+- A handoff ends every activation of the shard on the old leader (entity §8), as a failover does, so a balancer SHOULD hand off at most one shard per node at a time and wait between handoffs, SHOULD act only once the voters and the committed map have held still for several of its intervals, and SHOULD NOT act while a voter is unreachable.
+- Shards in a migration, split, or merge SHOULD NOT be handed off.
 
 A changed choice runs a **migration**, from the commit of the new set as the shard's target to the **flip** that makes it the replica set:
 

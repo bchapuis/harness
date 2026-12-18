@@ -42,12 +42,16 @@ const fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// Two replicated shards, so agents spread over more than one leader.
+/// Two replicated shards, so agents spread over more than one leader. No
+/// leader balancing: these tests stage a crash against the leader they find,
+/// and a balancer handoff mid-turn would end that activation first, leaving
+/// the turn to resume on the next contact (§4.4) as a crash does.
 fn replicated(idle_after: Duration) -> EntityConfig {
     EntityConfig {
         shards: 2,
         replication_factor: 3,
         idle_after,
+        balance_interval: Duration::ZERO,
         ..EntityConfig::default()
     }
 }
@@ -60,6 +64,7 @@ struct Cluster {
     sim: Simulation,
     net: SimNetwork,
     recorder: Recorder,
+    ids: Vec<NodeId>,
     nodes: Vec<AgentSystem<SimNode>>,
 }
 
@@ -72,16 +77,23 @@ impl Cluster {
         model: ScriptedModel,
         sandboxes: ScriptedSandboxes,
     ) -> Cluster {
+        Cluster::start_on(&NODES, sim, kinds, model, sandboxes)
+    }
+
+    /// [`Cluster::start`] over the founding voters `ids`.
+    fn start_on(
+        ids: &[NodeId],
+        sim: Simulation,
+        kinds: &Kinds,
+        model: ScriptedModel,
+        sandboxes: ScriptedSandboxes,
+    ) -> Cluster {
         let recorder = Recorder::new();
         let swim = SwimConfig::default();
         let net = SimNetwork::new(&sim)
-            .leader(
-                swim,
-                raft_config(NODES.to_vec()),
-                DowningPolicy::Conservative,
-            )
+            .leader(swim, raft_config(ids.to_vec()), DowningPolicy::Conservative)
             .events(Arc::new(recorder.clone()));
-        let systems = NODES.map(|id| net.join(id));
+        let systems: Vec<SimNode> = ids.iter().map(|&id| net.join(id)).collect();
         sim.run_for(secs(2));
         let host = |system: &SimNode| agent_system(system, kinds, model.clone(), sandboxes.clone());
         let nodes = systems.iter().map(host).collect();
@@ -90,6 +102,7 @@ impl Cluster {
             sim,
             net,
             recorder,
+            ids: ids.to_vec(),
             nodes,
         }
     }
@@ -169,7 +182,7 @@ impl Cluster {
         let leader = self.leader(id);
         self.net.crash(leader);
         self.sim.run_for(secs(3));
-        NODES.iter().position(|n| *n != leader).unwrap()
+        self.ids.iter().position(|n| *n != leader).unwrap()
     }
 }
 
@@ -191,6 +204,42 @@ fn agents_run_once_across_a_converged_cluster() {
         let ran = (count(&records, "turn"), count(&records, "ended"));
         assert_eq!(ran, (1, 1), "{id}");
     }
+    check(cluster.recorder.events());
+}
+
+/// Agents, and so their sandboxes, run on every node of a cluster larger than
+/// three, not only the first few: a shard's leader hosts its agents, there are
+/// more shards than nodes, and leadership is balanced (entity-storage §4, §6).
+#[test]
+fn agents_spread_over_every_node_of_a_six_node_cluster() {
+    let ids: Vec<NodeId> = (1..=6).map(NodeId::new).collect();
+    let spread = EntityConfig {
+        shards: 24,
+        replication_factor: 3,
+        idle_after: secs(600),
+        balance_interval: secs(2),
+        ..EntityConfig::default()
+    };
+    let kinds = solo(worker().entity(spread));
+    let model = ScriptedModel::steps(vec![tool_call("c1", "shell", json!({}))]);
+    let sim = Simulation::new(41);
+    let cluster = Cluster::start_on(&ids, sim, &kinds, model, ScriptedSandboxes::echo());
+    // The balancer's settling and its handoffs, before any agent activates.
+    cluster.sim.run_for(secs(60));
+
+    let agents: Vec<String> = (0..48).map(|i| format!("spread-{i}")).collect();
+    for (i, id) in agents.iter().enumerate() {
+        assert_eq!(cluster.complete(i % ids.len(), id, "t-1", secs(30)), "done");
+    }
+    let mut hosted: std::collections::BTreeMap<NodeId, usize> =
+        ids.iter().map(|&n| (n, 0)).collect();
+    for id in &agents {
+        *hosted.get_mut(&cluster.leader(id)).unwrap() += 1;
+    }
+    assert!(
+        hosted.values().all(|&n| n > 0),
+        "every node hosts some agent: {hosted:?}"
+    );
     check(cluster.recorder.events());
 }
 

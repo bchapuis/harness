@@ -114,7 +114,7 @@ Each answers `204`. A delete cannot be undone, and `demo` then answers every pro
 4. Within a few seconds the survivors log `Suspected { … }` then `Unreachable { … }`.
 5. Re-issue the same prompt, with the same `turn` id, through the gateway.
 6. The new owner recovers the agent from a quorum, folds the journal, resumes the run from its last committed record, and returns the outcome. A tool call in flight when the node died resolves by its declared policy (`shell` interrupts: the model is told and decides whether to re-run it).
-7. Restart the node with the same command and flags: survivors log `Reachable`, and new agents place onto it again.
+7. Restart the node with the same command and flags: survivors log `Reachable`. About half a minute later its peers start handing it back its share of the shards, each at most one per ten seconds, and the agents of those shards run on it from their next message. A turn in flight on a shard that moves resumes when it is asked again, as in step 5.
 
 A node that is not dead (a partition, a pause) cannot fork the transcript: its next append loses the fence.
 
@@ -179,6 +179,7 @@ let config = EntityConfig {
 
 - `--model`, `--mechanism`, `--container-image`, and `--base-image` shape the kind digest every agent pins. Every node flag but `--id` and `--data` is deployment configuration (agent §6.2): start all nodes with the same values.
 - `--secret` is the cluster association secret; the gateway's must match the nodes'.
+- `--shards` is each agent kind's founding shard count, 64 by default. A shard's leader runs its agents and their sandboxes, so a kind spreads over at most that many nodes, and each node leads about `shards / nodes` of them; found several per node. Every node must pass the same value, and it cannot change once agents exist: a different count hashes names to other shards. Each shard costs one Raft group directory and one open file per replica under `--data/raft`, so on a three-node cluster each node holds 128 groups for the two kinds.
 - `--api-url` points the nodes at a fake Messages API for offline testing.
 - `--tokens` gives the gateway a token file (`<principal> <token>` per line, reloaded on SIGHUP), required unless `--http` is loopback.
 

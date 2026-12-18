@@ -814,6 +814,10 @@ where
         }
     }
 
+    fn serving_members(&self) -> Vec<NodeId> {
+        self.inner.membership.serving_members()
+    }
+
     fn reconfigure_group(&self, group: GroupId, voters: Vec<NodeId>) {
         let Some(raft) = self.group(group).filter(|raft| raft.is_leader()) else {
             return;

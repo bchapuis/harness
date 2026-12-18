@@ -195,7 +195,7 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 ### 5.1 Ids and placement
 
 - An entity id compares by value, is not locality-classifiable (actor §3.2), and lies in one shard (entity-storage §4) until a split or merge (entity-storage §7).
-- An entity activates only on its shard's leader and moves only with that shard.
+- An entity activates only on its shard's leader and moves only with that shard: on a failover, on a deliberate stop's handoff (entity-storage §5.2), and when the leadership balance hands the shard on (entity-storage §6). Each move ends the activation by forced step-down (§8) and the next message activates it on the new leader.
 - Activating or hibernating takes no consensus round (**E8**).
 - A hosting node runs one activator per type, registered in the receptionist (actor §3.7) under the type name.
 - A node activates an entity id at most once, concurrent requests finding the same host (**E6**).

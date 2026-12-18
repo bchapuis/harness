@@ -18,6 +18,13 @@ pub trait RaftConsensus: Clone + Send + Sync + 'static {
     /// The live set would differ on a late joiner and fork the group.
     fn configured_voters(&self) -> Vec<NodeId>;
 
+    /// The serving set (actor-cluster §3.2): members that are up and not
+    /// confirmed unreachable, this node included. The default, for an engine
+    /// with no membership of its own, takes every voter as serving.
+    fn serving_members(&self) -> Vec<NodeId> {
+        self.cluster_voters()
+    }
+
     /// Start `group` over `voters`, from whatever its store holds, and return
     /// its committed stream: the snapshot it reloaded, if any, then every entry
     /// it commits, in order, with a snapshot installed later in its place in

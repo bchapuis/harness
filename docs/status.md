@@ -50,6 +50,9 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **A collection's window:** a collection is ordered by an activation that was running and at the confirmed head when it was checked (entity-storage §9), and the drop is not atomic with that check. If the activation ends while its drop is in flight and its successor on the same node puts a blob before the drop lands on a peer, that peer loses its copy; the leader's copy stays. Closing it means running the drop under the host's input gate.
 - **Ranged blob reads:** a ranged get fetches and verifies the whole blob, then slices it (entity-storage §9), so it costs a whole-blob transfer.
 - **A cold blob store:** an entity's blobs live only on its shard's replicas (entity-storage §9); no external object store holds them. The journal's blob operations (entity-storage §3.1) are where one would plug in.
+- **Balance by count:** leadership is balanced by how many shards each node leads, not by how many entities are active on them or what they cost (entity-storage §6), and a handoff takes no account of activity: it can end an agent's activation mid-turn, which then resumes only when it is asked again (agent §4.4).
+- **Balance while a voter is out of reach:** the balancer stops while any voter is unreachable (entity-storage §6), so a dead voter that the downing policy never removes holds leadership where failover put it until the voter returns.
+- **A handoff handed back:** a peer's balancer can hand a shard back to a node in the moment between that node's stop handoff (entity-storage §5.2) and its exit, and that shard then waits out an election.
 - **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (entity-storage §6); an operator sees only its shards handed off.
 
 ## 8. Entity facets
@@ -76,6 +79,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 11. Machine
 
+- **Founding shards:** `machine-node` founds 4 shards unless `--shards` says otherwise, so a cluster runs its machines on at most four nodes, short of the SHOULD of entity-storage §4 on any larger cluster. `agent-node` derives its 64 from the cost of a shard; the machine node has not had that derivation.
 - **Capture before a planned handoff:** a cooperative handoff captures nothing, so a rolling restart costs an attached machine with uncaptured writes M3's window (machine §7).
 - **Connections across a move:** a leadership change severs established connections (machine §7), so a client reconnects, through any gateway.
 - **Ending live connections:** no command ends an attached connection; a revocation acts at the next authentication (machine §4).

@@ -111,6 +111,7 @@ where
             config.shards.max(1),
             config.replication_factor.max(1),
             config.split_threshold_bytes,
+            config.balance_interval,
             local,
             Arc::new(ActorReplicaTransport::new(self.clone(), entity_type)),
             Timeouts {
