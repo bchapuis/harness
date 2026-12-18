@@ -628,6 +628,69 @@ mod tests {
         assert!(memory.blob_ids(shard, &entity).is_empty());
     }
 
+    /// What `n` bytes replicated to one follower cost on the uplink: the whole
+    /// cluster frame around an `AppendRecords` or a `PutBlob` carrying them
+    /// (hardware-envelope §4). Postcard sends about `n`. JSON writes a byte
+    /// string as an array of numbers, about 3.6 bytes a byte, and does so
+    /// again for the message inside the frame, whose own text is digits and
+    /// commas at 3 bytes a byte: about 10.7 in all.
+    #[test]
+    fn a_replicated_byte_costs_about_one_byte_on_the_wire() {
+        use actor::ActorId;
+        use actor::Path;
+        use actor_cluster::CallId;
+        use actor_cluster::Frame;
+
+        const N: usize = 64 * 1024;
+        let bytes = |n: usize| -> Vec<u8> { (0..=255u8).cycle().take(n).collect() };
+        let per_byte = |codec: Codec, msg: &dyn Fn(Codec) -> Vec<u8>| {
+            let frame = Frame::Envelope {
+                recipient: ActorId::new(NodeId::new(2), Path::new("entity/replica/3"), 1),
+                manifest: "entity.AppendRecords".to_string(),
+                correlation: Some(CallId(9)),
+                payload: msg(codec),
+            };
+            codec.encode(&frame).unwrap().len() as f64 / N as f64
+        };
+        let append = |codec: Codec| {
+            let msg = AppendRecords {
+                shard: 3,
+                entity: EntityId::new("agent", "a-0001"),
+                after: Seq::new(41),
+                term: Term::new(2),
+                // Sixteen records of 4 KiB.
+                records: (0..16).map(|_| bytes(N / 16)).collect(),
+                kind: WriteKind::Append,
+            };
+            codec.encode(&msg).unwrap()
+        };
+        let put = |codec: Codec| {
+            let blob = bytes(N);
+            let msg = PutBlob {
+                shard: 3,
+                entity: EntityId::new("agent", "a-0001"),
+                id: BlobId::of(&blob),
+                bytes: blob,
+            };
+            codec.encode(&msg).unwrap()
+        };
+        for (name, msg) in [
+            ("AppendRecords", &append as &dyn Fn(Codec) -> Vec<u8>),
+            ("PutBlob", &put),
+        ] {
+            let postcard = per_byte(Codec::Postcard, msg);
+            assert!(
+                (1.0..1.01).contains(&postcard),
+                "{name} under postcard: {postcard} bytes a byte"
+            );
+            let json = per_byte(Codec::Json, msg);
+            assert!(
+                (10.5..11.0).contains(&json),
+                "{name} under json: {json} bytes a byte"
+            );
+        }
+    }
+
     #[test]
     fn records_travel_as_a_list_of_byte_strings_under_every_codec() {
         let msg = AppendRecords {

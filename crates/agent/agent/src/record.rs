@@ -248,6 +248,7 @@ pub enum RecordBody {
     ToolOutcome {
         turn: TurnId,
         call: CallId,
+        #[serde(with = "crate::json::outcome")]
         outcome: Result<Value, ToolError>,
     },
     ChildRun {
@@ -298,6 +299,7 @@ pub enum TranscriptEntry {
     },
     ToolOutcome {
         call: CallId,
+        #[serde(with = "crate::json::outcome")]
         outcome: Result<Value, ToolError>,
     },
     WorkspaceReset,
@@ -379,6 +381,7 @@ pub(crate) struct QueuedTurn {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct UnansweredCall {
     pub name: String,
+    #[serde(with = "crate::json::value")]
     pub input: Value,
     /// Set once the delegation's `ChildRun` commits.
     pub child: Option<DelegationTarget>,

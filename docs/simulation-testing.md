@@ -2,7 +2,7 @@
 
 **Scope:** how the framework and everything above it is verified. The [actor specification](actor-spec.md) states what must hold (§3.6 events, §10 determinism, §12 invariants); `actor-simulation` is the mechanism, and its rustdoc the API manual.
 
-Every nondeterministic input passes through `Clock`, `Entropy`, `Spawner` (§10.1), the `Transport` (actor-cluster §3.1), and the registry client (actor-cluster §3.3). A simulation swaps their implementations and runs the real system code, codec included, so a failure replays from a `(workload, seed)` pair alone.
+Every nondeterministic input passes through `Clock`, `Entropy`, `Spawner` (§10.1), the `Transport` (actor-cluster §3.1), and the registry client (actor-cluster §3.3). A simulation swaps their implementations and runs the real system code, codec included, so a failure replays from a `(workload, seed)` pair alone. A workload names its codec, JSON unless it says otherwise; the agent's suites name Postcard, which its binaries run.
 
 ## What a run varies
 

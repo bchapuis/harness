@@ -148,7 +148,8 @@ async fn run(args: &[String]) -> Result<(), String> {
         advertise_host,
         port_base,
         cluster_secret: secret,
-        codec: Codec::Json,
+        // The nodes' codec: one codec for the whole transport.
+        codec: Codec::Postcard,
         events: Arc::new(MembershipLog(node)),
         // The gateway sits inside the cluster's trust boundary (agent-gateway §8).
         encryption: Encryption::PlaintextTrusted,

@@ -114,7 +114,7 @@ fn audit(args: &[String]) -> Result<(), String> {
         _ => return Err("audit takes only --data <dir>".to_string()),
     };
     // The node's codec, which the stores are stamped with.
-    let found = entity::store::audit_data(&data, Codec::Json)
+    let found = entity::store::audit_data(&data, Codec::Postcard)
         .map_err(|err| format!("cannot audit {}: {err}", data.display()))?;
     for (dir, store) in &found.stores {
         println!("{}", dir.display());
@@ -269,9 +269,11 @@ async fn node(args: &[String]) -> Result<(), String> {
         advertise_host: None,
         port_base,
         cluster_secret: secret,
-        // The entity store stamps its codec and refuses to open under another
-        // (entity-storage §3.2): changing this strands every data directory.
-        codec: Codec::Json,
+        // Binary, not JSON: JSON writes a byte string as an array of numbers,
+        // about 3.6 bytes a byte, and every replicated byte crosses the uplink
+        // R-1 times (hardware-envelope §4). The audit opens the stores under
+        // the same codec, which each store stamps (entity-storage §3.2).
+        codec: Codec::Postcard,
         events: Arc::new(StderrEvents(node)),
         // Plaintext: the cluster secret crosses the wire in the handshake, so
         // whoever can watch this traffic can join. A deployment on untrusted

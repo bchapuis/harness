@@ -152,13 +152,14 @@ pub struct SimNetwork {
     entropy: SimEntropy,
     spawner: SimSpawner,
     mailbox_capacity: usize,
+    codec: Codec,
     mode: MembershipMode,
     events: Arc<dyn EventSink>,
     authorizer: Option<Arc<dyn Authorizer>>,
 }
 
 impl SimNetwork {
-    /// Static membership, no faults, no events.
+    /// Static membership, no faults, no events, JSON on the wire.
     pub fn new(sim: &Simulation) -> SimNetwork {
         let wire = Arc::new(Mutex::new(Wire {
             processes: Vec::new(),
@@ -185,6 +186,7 @@ impl SimNetwork {
             entropy: sim.entropy(),
             spawner: sim.spawner(),
             mailbox_capacity: 64,
+            codec: Codec::Json,
             mode: MembershipMode::Static { detector: None },
             events: Arc::new(()),
             authorizer: None,
@@ -238,6 +240,12 @@ impl SimNetwork {
 
     pub fn mailbox_capacity(mut self, capacity: usize) -> SimNetwork {
         self.mailbox_capacity = capacity;
+        self
+    }
+
+    /// The codec every node of the network speaks, and stamps on its stores.
+    pub fn codec(mut self, codec: Codec) -> SimNetwork {
+        self.codec = codec;
         self
     }
 
@@ -367,7 +375,7 @@ impl SimNetwork {
         let (spawner, domain) = self.spawner.new_process();
         let (inbox, rx) = async_channel::unbounded();
         let config = ClusterConfig {
-            codec: Codec::Json,
+            codec: self.codec,
             mailbox_capacity: self.mailbox_capacity,
             events: Arc::clone(&self.events),
             membership: self.mode.clone(),
