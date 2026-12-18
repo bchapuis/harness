@@ -227,11 +227,11 @@ fn leadership_returns_to_a_node_after_a_partition_heals() {
 }
 
 #[test]
-fn a_zero_interval_leaves_leadership_where_elections_put_it() {
-    // `balance_interval: 0` disables the balancer: after a handoff the node
-    // stays empty.
+fn a_type_that_does_not_ask_for_balance_keeps_its_leaders() {
+    // A handoff ends every activation on the shard, a machine's SSH sessions
+    // with it, so the default leaves a node that handed off empty.
     let still = EntityConfig {
-        balance_interval: Duration::ZERO,
+        balance_interval: EntityConfig::default().balance_interval,
         ..config()
     };
     let cluster = Cluster::start(11, still);

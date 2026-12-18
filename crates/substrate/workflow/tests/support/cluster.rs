@@ -33,9 +33,6 @@ pub fn config() -> EntityConfig {
         shards: 2,
         idle_after: Duration::from_secs(600),
         snapshot_every: 0,
-        // The tests stage each leadership move themselves; a balancer handoff
-        // would add one they did not stage (entity-storage §6).
-        balance_interval: Duration::ZERO,
         ..EntityConfig::default()
     }
 }

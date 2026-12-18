@@ -42,16 +42,12 @@ const fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// Two replicated shards, so agents spread over more than one leader. No
-/// leader balancing: these tests stage a crash against the leader they find,
-/// and a balancer handoff mid-turn would end that activation first, leaving
-/// the turn to resume on the next contact (§4.4) as a crash does.
+/// Two replicated shards, so agents spread over more than one leader.
 fn replicated(idle_after: Duration) -> EntityConfig {
     EntityConfig {
         shards: 2,
         replication_factor: 3,
         idle_after,
-        balance_interval: Duration::ZERO,
         ..EntityConfig::default()
     }
 }

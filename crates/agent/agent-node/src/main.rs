@@ -75,6 +75,15 @@ const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 /// same value, and changing it later moves names to other shards.
 const DEFAULT_SHARDS: usize = 64;
 
+/// How often a node that leads more than its share of a kind's shards hands one
+/// back (entity-storage §6). A handoff can cut a turn off, which its next
+/// contact resumes (agent §4.4), so a kind can be balanced where a machine,
+/// whose session it would end, cannot. Ten seconds: a node that rejoins a
+/// cluster of six gets its share of 64 shards, about 11, from five peers
+/// handing off in parallel, under a minute after the view settles, which
+/// itself takes three intervals.
+const BALANCE_INTERVAL: Duration = Duration::from_secs(10);
+
 const USAGE: &str = "\
 usage:
   agent-node node --id <n> [options]   run one cluster node
@@ -401,6 +410,7 @@ fn kinds(
         };
         kind.budget(budget).entity(EntityConfig {
             shards,
+            balance_interval: BALANCE_INTERVAL,
             ..EntityConfig::default()
         })
     };
