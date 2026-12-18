@@ -18,6 +18,7 @@ use std::time::Duration;
 use actor::ActorSystem;
 use actor::BoxFuture;
 use actor::Clock;
+use actor::Codec;
 use actor::Entropy;
 use actor::Event;
 use actor::NodeId;
@@ -121,6 +122,10 @@ impl Faulted {
 impl Workload for Faulted {
     fn name(&self) -> &'static str {
         self.name
+    }
+
+    fn codec(&self) -> Codec {
+        CODEC
     }
 
     fn run(&self, system: SimSystem) -> BoxFuture<'static, ()> {
@@ -361,6 +366,10 @@ impl ClusterWorkload for Closing {
 
     fn mode(&self) -> ClusterModeSpec {
         ClusterModeSpec::leader(swim_config(), NODES, DowningPolicy::Conservative)
+    }
+
+    fn codec(&self) -> Codec {
+        CODEC
     }
 
     fn setup(&self, _ctx: &ClusterCtx) {}

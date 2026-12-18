@@ -19,6 +19,7 @@ use std::time::Duration;
 use actor::ActorId;
 use actor::BoxFuture;
 use actor::Clock;
+use actor::Codec;
 use actor::Event;
 use actor::EventSink;
 use actor::LocalConfig;
@@ -70,6 +71,10 @@ pub use agent::testing::agent_invariants;
 
 // -- running ------------------------------------------------------------------
 
+/// The codec the agent's binaries run, so every test encodes each message and
+/// record as a deployment does.
+pub const CODEC: Codec = Codec::Postcard;
+
 /// Run `body` on one simulated node under `seed` and return its output. The
 /// A-checkers (§10) watch every event until the run quiesces.
 pub fn scenario<T, F>(seed: u64, body: impl FnOnce(SimSystem) -> F + Send + 'static) -> T
@@ -101,6 +106,10 @@ impl Workload for Once {
         run.expect("a scenario runs once")(system)
     }
 
+    fn codec(&self) -> Codec {
+        CODEC
+    }
+
     fn invariants(&self) -> Vec<Box<dyn Invariant>> {
         agent_invariants()
     }
@@ -116,6 +125,7 @@ pub fn node(sim: &Simulation) -> (SimSystem, Recorder) {
         sim.entropy(),
         sim.spawner(),
         LocalConfig {
+            codec: CODEC,
             events: sink,
             ..LocalConfig::default()
         },

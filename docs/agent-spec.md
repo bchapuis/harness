@@ -322,6 +322,8 @@ The built-in `delegate` takes a child kind from the parent kind's delegation all
 
 ## 9. Registries
 
+Messages and records are encoded in the deployment's codec (actor §3.4). A call's input and a tool's outcome are JSON values (§2): a codec that is not self-describing, which cannot read a JSON value back, carries each as its JSON text, and a self-describing one carries it as it is.
+
 ### 9.1 Agent messages
 
 Every node MUST agree on these manifests.

@@ -324,7 +324,7 @@ pub enum Effect {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum StepOutcome {
     Model(Result<ModelResponse, ModelError>),
-    Tool(Result<Value, ToolError>),
+    Tool(#[serde(with = "crate::json::outcome")] Result<Value, ToolError>),
     /// The child acknowledged the cancel.
     Canceled,
     /// The child acknowledged the delete.

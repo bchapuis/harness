@@ -54,6 +54,7 @@ pub struct ToolCall {
     /// Empty when the model assigned none: the runtime then does (§3.1).
     pub id: CallId,
     pub name: String,
+    #[serde(with = "crate::json::value")]
     pub input: Value,
 }
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use actor::BoxFuture;
 use actor::Clock;
+use actor::Codec;
 use actor::Entropy;
 use actor::Event;
 use actor::EventSink;
@@ -57,6 +58,11 @@ pub trait Workload: Send + 'static {
 
     fn run(&self, system: SimSystem) -> BoxFuture<'static, ()>;
 
+    /// The codec the system encodes messages and records in.
+    fn codec(&self) -> Codec {
+        Codec::Json
+    }
+
     fn invariants(&self) -> Vec<Box<dyn Invariant>> {
         default_invariants()
     }
@@ -72,6 +78,11 @@ pub trait ClusterWorkload {
     fn node_count(&self) -> usize;
 
     fn mode(&self) -> ClusterModeSpec;
+
+    /// The codec every node speaks on the wire and encodes records in.
+    fn codec(&self) -> Codec {
+        Codec::Json
+    }
 
     /// Consent for the nemesis to restart a node (never the first), and how to
     /// put the fresh, empty process back to work. A handle to the old process
@@ -289,6 +300,7 @@ fn drive_local<W: Workload>(workload: &W, seed: u64, events: Arc<dyn EventSink>)
         sim.spawner(),
         LocalConfig {
             mailbox_capacity: capacity,
+            codec: workload.codec(),
             events,
             ..LocalConfig::default()
         },
@@ -380,6 +392,7 @@ fn drive_cluster<W: ClusterWorkload>(
         }
     };
     let net = SimNetwork::new(&sim)
+        .codec(workload.codec())
         .mode(mode)
         .events(events)
         .faults(faults);

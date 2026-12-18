@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor::BoxFuture;
+use actor::Codec;
 use actor::LocalConfig;
 use actor::LocalSystem;
 use actor_runtime::OsEntropy;
@@ -99,7 +100,11 @@ async fn gateway(config: GatewayConfig) -> Arc<Gateway<Sys>> {
         TokioClock,
         OsEntropy,
         TokioSpawner::current(),
-        LocalConfig::default(),
+        // The binaries' codec.
+        LocalConfig {
+            codec: Codec::Postcard,
+            ..LocalConfig::default()
+        },
     );
     let _hosted = AgentSystem::cluster(
         system.clone(),

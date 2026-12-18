@@ -75,6 +75,7 @@ impl Cluster {
         let recorder = Recorder::new();
         let swim = SwimConfig::default();
         let net = SimNetwork::new(&sim)
+            .codec(CODEC)
             .leader(
                 swim,
                 raft_config(NODES.to_vec()),

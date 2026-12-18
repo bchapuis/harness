@@ -9,6 +9,7 @@
 //! the journal every reader depends on.
 
 mod agent;
+mod json;
 mod kind;
 mod model;
 mod record;
