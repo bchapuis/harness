@@ -10,6 +10,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use actor::Actor;
 use actor::ActorRef;
@@ -146,11 +147,55 @@ impl Message for Recovered {
     const MANIFEST: Manifest = Manifest::new("entity.ActivatorRecovered");
 }
 
+/// A resident name's entry in the activation table.
+struct Resident<G: Entity> {
+    /// The shard index it activated under, so a split or merge cannot hand
+    /// back a stale host.
+    shard: u32,
+    host: ActorRef<Host<G>>,
+    /// Its committed head (§7).
+    committed: CommittedCell,
+    /// Its idle window before jitter (§8), which the next activation grows
+    /// from if it comes soon.
+    window: Duration,
+}
+
+/// The idle window of a name's next activation (entity §8): twice its last
+/// one, up to `idle_after_max`, when it comes back within that window of
+/// its last activation's end, else `idle_after`. One eviction too early
+/// is what the rule learns from: a name touched at a steady interval
+/// between one and two windows reloads once, then stays, and one that
+/// keeps coming back soon climbs to the cap. A name idle for longer than
+/// its window was meant to be dropped, and starts again from the base.
+pub(crate) fn idle_window(
+    config: &EntityConfig,
+    last: Option<(actor::Instant, Duration)>,
+    now: actor::Instant,
+) -> Duration {
+    match last {
+        Some((ended, window)) if now.duration_since(ended) < window => window
+            .saturating_mul(2)
+            .min(config.idle_after_max.max(config.idle_after)),
+        _ => config.idle_after,
+    }
+}
+
+/// `window` plus a jitter uniform in `[0, fraction × window)`, from one draw
+/// of the entropy seam (entity §8). Never shorter than `window`.
+pub(crate) fn jittered(window: Duration, fraction: f64, draw: u64) -> Duration {
+    // The top 53 bits make a uniform f64 in [0, 1) exactly.
+    let unit = (draw >> 11) as f64 / (1u64 << 53) as f64;
+    window + window.mul_f64(fraction.clamp(0.0, 1.0) * unit)
+}
+
 /// The node-local activator for entity type `G` (entity §5.1).
 pub(crate) struct Activator<G: Entity> {
-    /// Resident names: the shard index they activated under, so a split or
-    /// merge cannot hand back a stale host, and their committed head (§7).
-    table: HashMap<EntityId, (u32, ActorRef<Host<G>>, CommittedCell)>,
+    table: HashMap<EntityId, Resident<G>>,
+    /// When recently ended names ended and the window they ran under, so a
+    /// name that comes back soon gets a longer one (§8). Bounded by
+    /// `host_cache_capacity`; an entry whose window has passed is dropped
+    /// first, and one that finds no room is not kept.
+    ended: HashMap<EntityId, (actor::Instant, Duration)>,
     /// Committed-head floors of non-resident names, valid only under the shard
     /// index and term they were recovered in: a new term or a new shard index
     /// (indexes are never reused) means another leader may have appended.
@@ -181,6 +226,7 @@ impl<G: Entity> Activator<G> {
     ) -> Activator<G> {
         Activator {
             table: HashMap::new(),
+            ended: HashMap::new(),
             floors: HashMap::new(),
             warming: HashMap::new(),
             warm_epoch: 0,
@@ -203,16 +249,27 @@ impl<G: Entity> Activator<G> {
         journal: Arc<dyn DynEntityJournal>,
         ctx: &Ctx<Activator<G>>,
     ) -> ActorRef<Host<G>> {
+        let now = ctx.system().now();
+        let mut last = self.ended.remove(&id);
         // A host that hibernated before its `Terminated` landed, or one activated
         // under a shard the name has since left, must not be handed back.
-        if let Some((activated_shard, host, _)) = self.table.get(&id) {
-            if *activated_shard == shard.index
-                && ctx.system().resolve_local::<Host<G>>(host.id()).is_some()
+        if let Some(resident) = self.table.get(&id) {
+            if resident.shard == shard.index
+                && ctx
+                    .system()
+                    .resolve_local::<Host<G>>(resident.host.id())
+                    .is_some()
             {
-                return host.clone();
+                return resident.host.clone();
             }
-            self.table.remove(&id);
+            let stale = self.table.remove(&id).expect("just read");
+            // Ended about now; its `Terminated` will find no entry to record.
+            if stale.shard == shard.index {
+                last = Some((now, stale.window));
+            }
         }
+        let window = idle_window(&self.config, last, now);
+        let idle_for = jittered(window, self.config.idle_jitter, ctx.system().next_random());
         // The activation may append, so the name's recorded floor, and any
         // recovery in flight for it, is stale from here on.
         self.floors.remove(&id);
@@ -248,14 +305,22 @@ impl<G: Entity> Activator<G> {
                 shard_index,
                 activation,
                 config.clone(),
+                idle_for,
                 &capabilities,
                 alarm_index.clone(),
                 Arc::clone(&cell),
             )
         });
         ctx.watch(host.id());
-        self.table
-            .insert(id, (shard.index, host.clone(), committed));
+        self.table.insert(
+            id,
+            Resident {
+                shard: shard.index,
+                host: host.clone(),
+                committed,
+                window,
+            },
+        );
         host
     }
 
@@ -364,8 +429,8 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
         let shard = self.shard_of(msg.id.key());
         let journal = self.leading_journal(shard, ctx)?;
         let floor = match self.table.get(&msg.id) {
-            Some((activated_shard, _, committed)) if *activated_shard == shard.index => {
-                let published = committed.load(Ordering::Acquire);
+            Some(resident) if resident.shard == shard.index => {
+                let published = resident.committed.load(Ordering::Acquire);
                 if published == HEAD_UNPUBLISHED {
                     return Ok(ReadReply::Warming);
                 }
@@ -435,7 +500,7 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
             || self
                 .table
                 .get(&msg.id)
-                .is_some_and(|(activated_shard, _, _)| *activated_shard == msg.shard)
+                .is_some_and(|resident| resident.shard == msg.shard)
         {
             return;
         }
@@ -456,7 +521,26 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
 }
 
 impl<G: Entity> Handler<Terminated> for Activator<G> {
-    async fn handle(&mut self, signal: Terminated, _ctx: &Ctx<Activator<G>>) {
-        self.table.retain(|_, (_, host, _)| *host.id() != signal.id);
+    /// Drop the ended host's entry and remember when it ended (§8).
+    async fn handle(&mut self, signal: Terminated, ctx: &Ctx<Activator<G>>) {
+        let Some(id) = self
+            .table
+            .iter()
+            .find(|(_, resident)| *resident.host.id() == signal.id)
+            .map(|(id, _)| id.clone())
+        else {
+            return;
+        };
+        let resident = self.table.remove(&id).expect("just found");
+        let now = ctx.system().now();
+        if self.ended.len() >= self.config.host_cache_capacity {
+            // Retain, not evict-one: which one a hash map yields is not
+            // deterministic, and the simulator must be.
+            self.ended
+                .retain(|_, (ended, window)| now.duration_since(*ended) < *window);
+        }
+        if self.ended.len() < self.config.host_cache_capacity {
+            self.ended.insert(id, (now, resident.window));
+        }
     }
 }

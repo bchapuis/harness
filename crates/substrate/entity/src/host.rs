@@ -163,6 +163,8 @@ pub struct Host<G: Entity> {
     facets_dir: std::path::PathBuf,
     /// The time of the last decision, not of a tick.
     last_active: actor::Instant,
+    /// This activation's idle window, grown and jittered by the activator (§8).
+    idle_window: std::time::Duration,
     /// Dropped with the host, which ends every subscription (§7.2).
     sinks: Vec<async_channel::Sender<Arc<RecordBatch>>>,
     alarm_epoch: u64,
@@ -178,11 +180,13 @@ pub struct Host<G: Entity> {
 }
 
 impl<G: Entity> Host<G> {
+    #[allow(clippy::too_many_arguments)] // one call site, `Activator::get_or_activate`
     pub(crate) fn new(
         entity: G,
         shard: u32,
         activation: Arc<Activation<G>>,
         config: EntityConfig,
+        idle_window: std::time::Duration,
         capabilities: &crate::node::NodeCapabilities,
         alarm_index: Option<AlarmWiring<G::System>>,
         committed: CommittedCell,
@@ -200,6 +204,7 @@ impl<G: Entity> Host<G> {
             facets_dir: capabilities.facets_dir(),
             config,
             last_active: actor::Instant::ZERO,
+            idle_window,
             sinks: Vec::new(),
             alarm_epoch: 0,
             alarm_index,
@@ -346,7 +351,7 @@ impl<G: Entity> Host<G> {
         );
         self.metrics
             .activation_delta(self.activation.entity_type, 1);
-        self.schedule_idle_check(ctx);
+        self.schedule_idle_check(ctx, self.idle_window.min(self.config.idle_after));
         self.arm_alarm(ctx);
         Ok(())
     }
@@ -620,14 +625,13 @@ impl<G: Entity> Host<G> {
         self.step_down(ctx);
     }
 
-    /// Tell ourselves [`CheckIdle`] after `idle_after`. No jitter, so an entity
-    /// touched just slower than the window reloads on every touch (§8).
-    fn schedule_idle_check(&self, ctx: &Ctx<Host<G>>) {
+    /// Tell ourselves [`CheckIdle`] after `delay`, unless idle eviction is off.
+    fn schedule_idle_check(&self, ctx: &Ctx<Host<G>>, delay: std::time::Duration) {
         if self.config.idle_after.is_zero() {
             return;
         }
         let me: ActorRef<Host<G>> = ctx.this();
-        let sleep = ctx.system().sleep(self.config.idle_after);
+        let sleep = ctx.system().sleep(delay);
         ctx.system().launch(Box::pin(async move {
             sleep.await;
             let _ = me.tell(CheckIdle).await;
@@ -821,14 +825,20 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
             None => true,
             due => matches!(self.index_sync, IndexSync::Acked { due: acked } if acked == due),
         };
-        if now.duration_since(self.last_active) >= self.config.idle_after
-            && self.entity.can_hibernate(&self.state)
-            && alarm_covered
-        {
+        let idle_for = now.duration_since(self.last_active);
+        if idle_for >= self.idle_window && self.entity.can_hibernate(&self.state) && alarm_covered {
             self.hibernate(ctx).await;
         } else {
             self.sync_alarm_index(ctx);
-            self.schedule_idle_check(ctx);
+            // At the moment the window runs out, or a window on when something
+            // held the entity; never later than `idle_after`, so a deposed
+            // activation ends within one base window however long its own
+            // window has grown.
+            let until_idle = match self.idle_window.saturating_sub(idle_for) {
+                d if d.is_zero() => self.idle_window,
+                d => d,
+            };
+            self.schedule_idle_check(ctx, until_idle.min(self.config.idle_after));
         }
     }
 }

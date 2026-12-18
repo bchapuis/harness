@@ -126,7 +126,7 @@ The entity spec calls what a command decides an event. An event is journaled as 
 An entity's journal is on disk. Its mailbox and state are in memory, and form its **activation**: its live instance on one node. Three things happen to an activation:
 
 - A first message makes it: the node folds the journal into a fresh state.
-- Idleness drops it. The journal stays, so an unused entity holds no memory.
+- Idleness drops it. The journal stays, so an unused entity holds no memory. An entity that comes back soon after it was dropped is kept twice as long the next time, so a caller that returns at a steady pace does not pay for a rebuild on every message.
 - A stopped node takes it, with any message on its way. The journal stays.
 
 Each time, the next message makes a new activation in the state the last committed record gives, as §1.4 promised. The journal is the entity, and an activation can be thrown away ([entity](entity-spec.md) §8). Figure 5 draws the three changes. Its rows also say on which node the journal and the activation sit, which §3.1 explains.

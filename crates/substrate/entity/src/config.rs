@@ -18,7 +18,24 @@ pub struct EntityConfig {
     pub split_threshold_bytes: u64,
     /// Hibernate after this long idle (§8). Long by default: memory is abundant
     /// here and a cold activation costs a quorum round trip.
+    ///
+    /// The base of the idle window. An activation that begins within its
+    /// predecessor's window of that predecessor's end gets twice the
+    /// predecessor's window, up to `idle_after_max`; any other starts again
+    /// here. `ZERO` disables idle eviction.
     pub idle_after: Duration,
+    /// The longest the idle window grows to (§8). An hour by default: memory
+    /// holds the set (kilobyte entities against 128 GB, hardware-envelope §2),
+    /// so residency is cheap, while a reload costs a quorum head recovery and
+    /// a replay, and for an agent a cold sandbox, which a person waits on
+    /// (hardware-envelope §3.8). The bound is how long an entity that came back
+    /// often keeps what it holds after its last touch.
+    pub idle_after_max: Duration,
+    /// The jitter added to each activation's idle window, as a fraction of it
+    /// in `0.0..=1.0`, drawn from the entropy seam (§8). It only lengthens the
+    /// window, so entities activated together, after a failover or a burst,
+    /// do not all evict on one tick.
+    pub idle_jitter: f64,
     /// Snapshot every this many records; `0` disables snapshots (entity-storage §8).
     /// High by default, since a snapshot goes to every replica while a replay
     /// reads the local store. Lower it for events large relative to state.
@@ -44,6 +61,8 @@ impl Default for EntityConfig {
             replication_factor: 3,
             split_threshold_bytes: 0,
             idle_after: Duration::from_secs(300),
+            idle_after_max: Duration::from_secs(3600),
+            idle_jitter: 0.25,
             snapshot_every: 4096,
             failure_domains: None,
             quorum_timeout: Duration::from_secs(2),
@@ -60,6 +79,8 @@ impl std::fmt::Debug for EntityConfig {
             .field("replication_factor", &self.replication_factor)
             .field("split_threshold_bytes", &self.split_threshold_bytes)
             .field("idle_after", &self.idle_after)
+            .field("idle_after_max", &self.idle_after_max)
+            .field("idle_jitter", &self.idle_jitter)
             .field("snapshot_every", &self.snapshot_every)
             .field(
                 "failure_domains",
