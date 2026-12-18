@@ -153,7 +153,7 @@ The set of entity error kinds MUST be closed (actor §7):
 |---|---|
 | Call error | A transport or system failure reaching the activation (actor §7), an unregistered manifest included. |
 | Not leader | Leadership moved; the command did not commit, or the read did not answer (§7). Its hint names the believed leader (§5.2). |
-| Unavailable | No quorum, or a timed-out commit: ambiguous, the write can become visible later at its own sequence number. On an event read, a failed local read, safe to re-ask. |
+| Unavailable | No quorum, or a timed-out commit: ambiguous, the write can become visible later at its own sequence number. On a read, no quorum confirmed the leader (§7) or a local read failed: safe to re-ask. |
 
 ### 3.3 The entity system
 
@@ -249,7 +249,8 @@ Reads are linearizable by default: a read returns a state, or events, at least a
 - A command whose batch is empty is a **read command**: it commits nothing, and the host MUST release its reply only after it confirms, after the decision ran, that its node still leads the shard's leader-election group under the term the activation rebuilt its state in (**E22**).
 - Confirmation takes no round trip while the node holds the leader lease of that group; otherwise it takes one quorum round (actor-cluster §3.5.1). A system of one node confirms at once: its store is the only voter.
 - An activation rebuilt from its own store without a quorum's confirmation (entity-storage §5.2) MUST confirm its head against a quorum before it answers its first read command. If the quorum's head differs from the activation's, the host MUST end the activation by forced step-down (§8) and answer unavailable.
-- If the confirmation fails, the host MUST end the activation by forced step-down and answer not-leader, its hint naming the believed leader. The read provably did not run, so the reference re-issues it (§3.2).
+- If the confirmation fails because the node no longer leads under that term, the host MUST end the activation by forced step-down and answer not-leader, its hint naming the believed leader. The read did not answer, so the reference re-issues it (§3.2).
+- If it fails because no quorum answered, the host MUST answer unavailable and MUST NOT end the activation: the node can still be the leader, and the activation can hold work, such as a running sandbox, that ending it would lose.
 - A read that need not be linearizable MAY be answered by a replica, under the rules of §7.3.
 
 ### 7.1 The event read
@@ -260,7 +261,7 @@ Reads are linearizable by default: a read returns a state, or events, at least a
 - Every event read MUST report the base (entity-storage §8).
 - An undecodable record surfaces as unavailable, never as a gap.
 - The leader's activator MUST serve only records at or below a head confirmed committed under the term this node currently leads with: the head of a resident activation whose rebuild a quorum confirmed under that term, or a head recovered from a quorum under it (**E5**). Until one exists, the activator nudges a resident activation to confirm its head, and the read reports unavailable at its deadline.
-- After it fixes that head and before it answers, the activator MUST confirm that its node leads under that term, as a read command does (**E22**). A failed confirmation answers not-leader.
+- Before it answers, the activator MUST know that its node led under that term at some moment after the read began (**E22**): by the lease, or by a confirmation round that began after the read did (actor-cluster §3.5.1). The wait for a round MUST NOT delay the activator's other messages, since it also serves the shards that have a quorum. A read that no round confirms reports unavailable at its deadline.
 
 ### 7.2 Subscriptions and the follower
 

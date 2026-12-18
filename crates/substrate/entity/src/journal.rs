@@ -138,6 +138,11 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
     /// term proves no other node appended since a `head` taken under it (§7.1).
     fn term(&self) -> Option<Term>;
 
+    /// Whether the shard group's lease holds under `term` now, so that no other
+    /// node leads the shard: a local read, for a caller that cannot wait on
+    /// [`confirm_term`](EntityJournal::confirm_term).
+    fn leased(&self, term: Term) -> bool;
+
     /// Whether this node still leads the shard under `term`, as of a moment after
     /// the call began (entity-storage §3.1): at once while the shard group's
     /// lease holds, else after one quorum round. `Err` carries the believed
@@ -219,10 +224,14 @@ pub trait DynEntityJournal: Send + Sync + 'static {
         limit: usize,
     ) -> BoxFuture<'static, Result<RecordPage, EntityJournalError>>;
 
-    fn head(&self, entity: &EntityId)
-    -> BoxFuture<'static, Result<RecoveredHead, EntityJournalError>>;
+    fn head(
+        &self,
+        entity: &EntityId,
+    ) -> BoxFuture<'static, Result<RecoveredHead, EntityJournalError>>;
 
     fn term(&self) -> Option<Term>;
+
+    fn leased(&self, term: Term) -> bool;
 
     fn confirm_term(&self, term: Term) -> BoxFuture<'static, Result<(), actor::NodeId>>;
 
@@ -297,6 +306,10 @@ impl<J: EntityJournal> DynEntityJournal for J {
 
     fn term(&self) -> Option<Term> {
         EntityJournal::term(self)
+    }
+
+    fn leased(&self, term: Term) -> bool {
+        EntityJournal::leased(self, term)
     }
 
     fn confirm_term(&self, term: Term) -> BoxFuture<'static, Result<(), actor::NodeId>> {

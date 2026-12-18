@@ -40,6 +40,7 @@ A boundary between the host and storage, one per shard a node replicates. Each o
 | load | a sequence number, a limit | up to the limit records above it, ascending, with the base; or a read error |
 | head | | the committed head and whether a quorum confirmed it, or a read error |
 | term | | the term this node writes the shard under, or none |
+| leased | a term | whether this node holds the shard's leader lease under that term now |
 | confirm term | a term | done while this node still leads the shard under that term, or not leader with a hint |
 | save snapshot | a committed sequence number, the state | committed, not leader, or unavailable |
 | load snapshot | | the latest snapshot and its sequence number, or none; or a read error |
@@ -53,10 +54,11 @@ A boundary between the host and storage, one per shard a node replicates. Each o
 - A journal MUST return not leader only when the batch provably did not commit; unavailable is ambiguous (§5.1).
 - Load and term are local, unfenced reads. Two term reads returning the same term bracket no other node's append to the shard.
 - Head performs recovery (§5.2). It reports the head confirmed only after a confirmed quorum's recovery; a head adopted without one is unconfirmed.
+- Leased is a local read, for a caller that cannot wait for a round (entity §7.1).
 - Confirm term asks the shard's leader-election group whether this node leads it under the term, through the lease or a quorum round (actor-cluster §3.5.1). It MUST answer done only after a confirmation that began after the call did; that is what makes an answer read before the call linearizable (entity §7, **E22**).
 - Retain blobs and delete blobs are best-effort.
 - A quorum-level append survives the loss of any minority of the replica set.
-- On the local level the term is 0, not leader never arises, every head is confirmed, confirm term answers done at once, and unavailable arises only from a failed store.
+- On the local level the term is 0, not leader never arises, every head is confirmed, leased holds, confirm term answers done at once, and unavailable arises only from a failed store.
 - The journal MAY assume its caller appends only on the shard's leader, one append at a time per entity, after the entity's known head (entity §6).
 
 ### 3.2 The store

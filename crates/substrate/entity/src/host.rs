@@ -464,7 +464,13 @@ impl<G: Entity> Host<G> {
         // requests, which answers each that nothing was compacted.
         let compactions =
             std::mem::take(&mut *self.activation.compactions.lock().expect("compaction lock"));
-        self.commit(events, ctx, command).await?;
+        let wrote = self.commit(events, ctx).await?;
+        // Before the fence: a read that goes unanswered still watches what its
+        // decision asked to watch.
+        self.register_watches(ctx);
+        if command && !wrote {
+            self.read_fence(ctx).await?;
+        }
         if !compactions.is_empty() {
             // Saved even when a snapshot at the head exists: a replica out of
             // reach for that one still holds the records it subsumed, and
@@ -474,19 +480,19 @@ impl<G: Entity> Host<G> {
                 let _ = waiter.send(compacted);
             }
         }
-        self.register_watches(ctx);
         Ok(reply)
     }
 
-    /// §6 steps 2 to 6. Every outcome but a contiguous commit ends the activation
-    /// without folding, since the in-memory head can no longer be trusted (**E3**)
-    /// and physical facets' local forms must be discarded (**E20**).
+    /// §6 steps 2 to 6, answering whether there was anything to commit: an
+    /// empty batch is a read, which the caller fences (§7). Every outcome but a
+    /// contiguous commit ends the activation without folding, since the
+    /// in-memory head can no longer be trusted (**E3**) and physical facets'
+    /// local forms must be discarded (**E20**).
     async fn commit(
         &mut self,
         events: Vec<G::Event>,
         ctx: &Ctx<Host<G>>,
-        command: bool,
-    ) -> Result<(), EntityError> {
+    ) -> Result<bool, EntityError> {
         // Encoded before any await: neither the borrow nor the codec error is `Send`.
         let codec = ctx.system().codec();
         let encoded: Result<Vec<Vec<u8>>, String> = events
@@ -516,14 +522,8 @@ impl<G: Entity> Host<G> {
             encoded.push(tag_record(*tag, payload));
         }
 
-        // An empty batch commits nothing and is answered from memory, once this
-        // node is confirmed to lead under the activation's term (§7).
         if encoded.is_empty() {
-            return if command {
-                self.read_fence(ctx).await
-            } else {
-                Ok(())
-            };
+            return Ok(false);
         }
         let batch_len = encoded.len() as u64;
         let from = self.head;
@@ -581,7 +581,7 @@ impl<G: Entity> Host<G> {
                 }
                 self.maybe_snapshot(ctx).await;
                 self.arm_alarm(ctx);
-                Ok(())
+                Ok(true)
             }
             AppendOutcome::NotLeader(hint) => {
                 self.forced_step_down(ctx).await;
@@ -598,14 +598,21 @@ impl<G: Entity> Host<G> {
     /// so the state holds every record an earlier term committed, and this node
     /// still leading under the activation's term, so no later term has committed
     /// one. The lease answers at once; else one quorum round does.
+    ///
+    /// A round that no quorum answers refuses the read and nothing more: this
+    /// node still leads under the activation's term as far as it knows, so the
+    /// state may well be current, and ending here would cost the entity the
+    /// work it holds, a sandbox or a live machine, for a read.
     async fn read_fence(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
         self.confirm_rebuild(ctx).await?;
         let term = self.term.expect("a confirmed rebuild has a term");
         match self.activation.journal.confirm_term(term).await {
             Ok(()) => Ok(()),
+            Err(_) if self.activation.journal.term() == Some(term) => Err(
+                EntityError::Unavailable("no quorum confirmed that this node leads".into()),
+            ),
+            // Deposed: another leader may have appended, so the state is stale.
             Err(hint) => {
-                // Deposed, or out of touch with a quorum: either way this
-                // activation cannot answer, and the next one rebuilds.
                 self.forced_step_down(ctx).await;
                 Err(EntityError::NotLeader(hint))
             }
@@ -624,7 +631,12 @@ impl<G: Entity> Host<G> {
         if self.confirmed {
             return Ok(());
         }
-        match self.activation.journal.confirm_head(&self.activation.id).await {
+        match self
+            .activation
+            .journal
+            .confirm_head(&self.activation.id)
+            .await
+        {
             Some((head, term)) if head == self.head && Some(term) == self.term => {
                 self.confirmed = true;
                 self.committed.confirm();

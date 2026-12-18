@@ -158,6 +158,8 @@ const E_CATALOG: &[CatalogEntry] = &[
         invariant: 22,
         spec: "entity §7, §7.1, actor-cluster §3.5.1",
         property: "Linearizable reads: a read command or an event read on the leader confirms its term through the leader lease or a quorum round after it fixes what it answers, so it returns nothing older than a write acknowledged before it began, and a leader that cannot confirm answers no read",
-        verify: &[Verify::SimTest("linearizable_reads.rs, partition_safety.rs")],
+        verify: &[Verify::SimTest(
+            "linearizable_reads.rs, partition_safety.rs",
+        )],
     },
 ];

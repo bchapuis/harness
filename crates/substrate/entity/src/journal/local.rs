@@ -81,6 +81,10 @@ impl EntityJournal for LocalEntityJournal {
     }
 
     /// One node leads every shard for good.
+    fn leased(&self, _term: Term) -> bool {
+        true
+    }
+
     async fn confirm_term(&self, _term: Term) -> Result<(), actor::NodeId> {
         Ok(())
     }

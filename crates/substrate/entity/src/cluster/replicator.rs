@@ -1173,6 +1173,10 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
         self.leadership_term()
     }
 
+    fn leased(&self, term: Term) -> bool {
+        self.consensus.leased_term(self.group) == Some(term.value())
+    }
+
     /// The shard group's lease, else one quorum round (actor-cluster §3.5.1). A
     /// higher term than `term` is a loss too: this node lost the shard and won
     /// it back, and another leader may have appended in between.

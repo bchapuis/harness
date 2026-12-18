@@ -776,14 +776,7 @@ impl RaftGroup {
                 ok,
                 match_index,
                 sent,
-            } => self.handle_append_reply(
-                state,
-                from,
-                term,
-                (ok, match_index, sent),
-                now,
-                entropy,
-            ),
+            } => self.handle_append_reply(state, from, term, (ok, match_index, sent), now, entropy),
             RaftMessage::InstallSnapshot {
                 term,
                 leader,
@@ -1495,7 +1488,10 @@ mod tests {
                 // lease when a leader is elected. One clock, so no drift here.
                 for &other in self.nodes.iter().filter(|&&n| n != src) {
                     let held = self.groups[&(group, other)].leased_term(self.now);
-                    assert_eq!(held, None, "{other:?} leased {group:?} as {src:?} won {term}");
+                    assert_eq!(
+                        held, None,
+                        "{other:?} leased {group:?} as {src:?} won {term}"
+                    );
                 }
             }
             for observation in out.committed {
@@ -1867,7 +1863,6 @@ mod tests {
         assert_eq!(firsts.len(), 3, "every voter leads some group first");
     }
 
-
     // The leader lease (actor-cluster §3.5.1).
 
     /// The node leading `G`, after a few rounds so every follower has answered.
@@ -1904,7 +1899,11 @@ mod tests {
         while net.now < answered + period {
             net.round();
         }
-        assert_eq!(old.leased_term(net.now), None, "the lease outlived its period");
+        assert_eq!(
+            old.leased_term(net.now),
+            None,
+            "the lease outlived its period"
+        );
         for _ in 0..30 {
             net.round();
             if net.leader(G).is_some_and(|n| n != leader) {
@@ -1913,7 +1912,10 @@ mod tests {
         }
         let successor = net.leader(G).filter(|&n| n != leader);
         assert!(successor.is_some(), "the majority elected no one");
-        assert!(old.is_leader(), "isolated, the old leader has heard of no newer term");
+        assert!(
+            old.is_leader(),
+            "isolated, the old leader has heard of no newer term"
+        );
         assert_eq!(old.leased_term(net.now), None);
     }
 
@@ -1967,7 +1969,11 @@ mod tests {
             .expect("a peer");
         let (started, out) = old.transfer_leadership(target);
         assert!(started);
-        assert_eq!(old.leased_term(net.now), None, "the invitation ends the lease");
+        assert_eq!(
+            old.leased_term(net.now),
+            None,
+            "the invitation ends the lease"
+        );
         // Every voter heard the old leader this instant, so only the
         // invitation's flag can carry the election.
         net.settle(G, leader, out);
@@ -2022,7 +2028,10 @@ mod tests {
         group.become_follower(&mut state, term + 1, later, &entropy(5));
         drop(state);
         assert!(wait.try_recv().is_err() && wait.is_closed());
-        assert!(matches!(group.confirm_status(term, later), Confirmation::Lost));
+        assert!(matches!(
+            group.confirm_status(term, later),
+            Confirmation::Lost
+        ));
     }
 
     #[test]
@@ -2033,9 +2042,10 @@ mod tests {
         // leader.
         let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
         let removed = settled_leader(&mut net);
-        assert!(net
-            .group(G, removed)
-            .propose(EntryPayload::RemoveVoter(removed)));
+        assert!(
+            net.group(G, removed)
+                .propose(EntryPayload::RemoveVoter(removed))
+        );
         for _ in 0..3 {
             net.round();
         }
