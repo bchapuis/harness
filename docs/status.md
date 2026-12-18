@@ -55,8 +55,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 ## 8. Entity facets
 
 - **Third-party facets:** an entity type cannot supply a facet of its own; the five built-in facets are the only ones, and the tag range entity-storage §11 reserves for others is unallocated.
-- **Facet test coverage:** F1 to F4 are exercised per facet, not by one harness over every facet. F3 is tested for the KV and workspace facets only: no test runs a sweep against the SQL or state-chunk roots.
-- **SQL size:** an activation materializes its whole database before the first command, and neither one transaction's captured pages nor the database's size is capped.
+- **Facet test coverage:** F1 to F4 are exercised per facet, not by one harness over every facet. F3 is tested for the KV, workspace, and SQL facets: no test runs a sweep against the state-chunk roots.
+- **SQL materialization:** an activation fetches its whole database, up to its bound, before the first command; entity-facets §5.3 allows a lazy one. Building it takes a SQLite VFS of the facet's own under the main database file, whose reads fault the 256 KiB chunk holding a page from the blob area, verify it, and cache it in the scratch file, while the WAL stays a plain local file. Restore would then root the manifest's chunks and fetch none, a snapshot would reuse the ids of chunks no page write touched instead of rereading the image, and a fetch that fails, possible then after the first command, would be a facet error that ends the activation.
 - **Workspace size:** a file travels as one record, files are not faulted in on first access, and file times do not survive a guest round trip, so a capture after one rereads every file.
 - **Blob puts in flight:** no test holds a snapshot's blob puts to their overlap or to its bound. The test that priced them in round trips drove the disk facet and was removed with it.
 - **The alarm decision:** an entity type without the alarm facet can implement the alarm decision, which is then never called (entity §4).

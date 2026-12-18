@@ -1,14 +1,21 @@
 //! The SQL facet under the cluster fault sweep and the single-node sweep (spec
 //! entity-facets §5.3, entity §1.2): failover rematerializes the database from the
 //! composite-snapshot manifest plus the committed WAL-frame records, and
-//! checkpoints run while frames drop and duplicate.
+//! checkpoints run while frames drop and duplicate. A single-node sweep races
+//! blob collections with no application roots against snapshots and
+//! rematerialization, so a chunk missing from the SQL root set fails a restore
+//! (F3, entity-facets §4.4).
 #![cfg(feature = "sql")]
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::ActorSystem;
 use actor::BoxFuture;
+use actor::CallError;
 use actor::Clock;
 use actor::Entropy;
 use actor::Manifest;
@@ -34,6 +41,7 @@ use actor_simulation::swim_config;
 use entity::Entity;
 use entity::EntityConfig;
 use entity::EntityCtx;
+use entity::EntityError;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::NoEvent;
@@ -452,4 +460,150 @@ fn sql_sweep_is_reproducible() {
         dir: tempfile::tempdir().expect("tempdir"),
     };
     replay_sweep(&workload, sweep_seeds(0..8)).unwrap_or_else(|f| panic!("{f}"));
+}
+
+/// Collect with no application roots: what survives is the root sets the host
+/// unions in (entity-facets §4.4), so a snapshot chunk the SQL facet does not
+/// name is gone.
+#[derive(Clone, Serialize, Deserialize)]
+struct Collect;
+impl Message for Collect {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("test.SqlCollect");
+}
+impl EntityHandler<Collect> for Ledger {
+    async fn handle(
+        &self,
+        _state: &(),
+        _msg: Collect,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<NoEvent>, ()) {
+        ctx.blobs().collect(&BTreeSet::new()).await;
+        (vec![], ())
+    }
+}
+
+/// F3 over the SQL root: adds, reads, and root-less collections on a few
+/// ledgers, sleeping past `idle_after` so each hibernates, snapshots its
+/// database into chunks, and rematerializes from them. One node and no
+/// network, so no ask may fail but on a full mailbox, which never ran it, and
+/// each ledger's total at the end is exactly its acknowledged adds.
+struct SqlRootsSweep {
+    clients: usize,
+    ops: u64,
+    dir: TempDir,
+    /// Every failure a sound root set rules out.
+    lost: Arc<Mutex<Vec<String>>>,
+}
+
+impl SqlRootsSweep {
+    fn new(clients: usize, ops: u64) -> SqlRootsSweep {
+        SqlRootsSweep {
+            clients,
+            ops,
+            dir: tempfile::tempdir().expect("tempdir"),
+            lost: Arc::default(),
+        }
+    }
+}
+
+/// Whether `outcome` is a failure a sound facet rules out.
+fn lost<T>(outcome: &Result<T, EntityError>) -> Option<String> {
+    match outcome {
+        Ok(_) | Err(EntityError::Call(CallError::MailboxFull)) => None,
+        Err(e) => Some(e.to_string()),
+    }
+}
+
+impl Workload for SqlRootsSweep {
+    fn name(&self) -> &'static str {
+        "entity-sql-roots-sweep"
+    }
+
+    fn run(&self, system: SimSystem) -> BoxFuture<'static, ()> {
+        let clients = self.clients;
+        let ops = self.ops;
+        let dir = self.dir.path().to_path_buf();
+        let lost_log = Arc::clone(&self.lost);
+        Box::pin(async move {
+            let ledgers = system
+                .entity_node()
+                .facets_dir(dir)
+                .entities::<Ledger>(EntityConfig {
+                    idle_after: Duration::from_millis(50),
+                    snapshot_every: 2,
+                    ..EntityConfig::default()
+                });
+            let clock = system.clock().clone();
+            let entropy = system.entropy().clone();
+            let acked: Arc<Mutex<BTreeMap<String, i64>>> = Arc::default();
+            let mut tasks = Vec::new();
+            for _ in 0..clients {
+                let ledgers = ledgers.clone();
+                let clock = clock.clone();
+                let entropy = entropy.clone();
+                let acked = Arc::clone(&acked);
+                let lost_log = Arc::clone(&lost_log);
+                tasks.push(async move {
+                    for _ in 0..ops {
+                        let key = format!("ledger/{}", entropy.next_u64() % 2);
+                        let entity = ledgers.entity(&key);
+                        let failure = match entropy.next_u64() % 3 {
+                            0 => {
+                                let add = Add {
+                                    name: "roots".into(),
+                                    cents: 1,
+                                };
+                                let outcome = entity.ask(add).await;
+                                if outcome.is_ok() {
+                                    *acked.lock().expect("acked").entry(key).or_default() += 1;
+                                }
+                                lost(&outcome)
+                            }
+                            1 => lost(&entity.ask(Collect).await),
+                            // `Total` wants the table, which the first add makes.
+                            _ if acked.lock().expect("acked").contains_key(&key) => {
+                                lost(&entity.ask(Total).await)
+                            }
+                            _ => None,
+                        };
+                        lost_log.lock().expect("lost").extend(failure);
+                        if entropy.next_u64().is_multiple_of(2) {
+                            clock.sleep(Duration::from_millis(120)).await;
+                        }
+                    }
+                });
+            }
+            futures::future::join_all(tasks).await;
+            let acked = acked.lock().expect("acked").clone();
+            for (key, adds) in acked {
+                match ledgers.entity(&key).ask(Total).await {
+                    Ok(total) if total == adds => {}
+                    other => lost_log
+                        .lock()
+                        .expect("lost")
+                        .push(format!("{key}: {adds} adds acknowledged, total {other:?}")),
+                }
+            }
+        })
+    }
+
+    fn invariants(&self) -> Vec<Box<dyn Invariant>> {
+        let mut invariants = default_invariants();
+        invariants.push(Box::new(CommitMonotonic::new(
+            "sql-roots-commit-monotonic",
+            "entity",
+        )));
+        invariants
+    }
+}
+
+/// F3 for the SQL facet: a collection with no application roots never takes a
+/// chunk a later restore needs, on any seed.
+#[test]
+fn sql_roots_keep_every_chunk_a_restore_needs_across_seeds() {
+    let workload = SqlRootsSweep::new(3, 10);
+    run_sweep(&workload, sweep_seeds(0..16)).unwrap_or_else(|f| panic!("{f}"));
+    let lost = workload.lost.lock().expect("lost");
+    assert!(lost.is_empty(), "{lost:#?}");
 }
