@@ -83,6 +83,7 @@ A boundary between a caller and a clustered actor system, the only kind that off
 2. **Handoff:** when its view stops naming the local node anchor, the manager MUST hand off by delivering the stop message to the instance, its only means of ending one. It MUST NOT activate a new local instance while a previous local activation is live.
 3. **At most one per converged view:** while views diverge, two nodes can run an instance at once; once views converge (membership convergence, actor §12), the surplus manager MUST stop its instance. An application requiring exclusivity MUST fence or deduplicate by its own means.
 4. **Liveness:** if the instance terminates while its node remains anchor, the manager MUST re-activate it within bounded logical time.
+5. **Stop:** a node that stops is anchor of nothing. Each manager MUST hand off the instance it hosts as in item 2, MUST NOT activate another, and MUST end only once it observes that instance terminated (§6). A process that ends with no stop, a crash, hands off nothing; its peers re-activate once their views stop naming it (item 1).
 
 ## 6. Event kinds
 
@@ -91,7 +92,7 @@ A singleton's hosting node MUST emit two event kinds for each activation, not ap
 | Kind | Carries | Emitted when |
 |---|---|---|
 | `SingletonStarted` | the name, the actor's id | the node's manager activates the actor as its instance of the name |
-| `SingletonStopped` | the name, the actor's id | the node's manager observes that activation terminated: by handoff, by supervision, or by the actor's own stop |
+| `SingletonStopped` | the name, the actor's id | the node's manager observes that activation terminated: by handoff, the node's own stop included (§5 item 5), by supervision, or by the actor's own stop |
 
 Per node and name, the two strictly alternate.
 

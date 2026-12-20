@@ -3,7 +3,7 @@
 //! The per-node half of U2 (activations on one node never overlap) is checked
 //! continuously by the `singleton-at-most-one-per-node` checker on every sweep
 //! run; these scenario tests pin the rest of cluster-utilities §5 and §3.2: exactly-one on a converged
-//! cluster, handoff on drain, re-activation after an anchor crash or an
+//! cluster, handoff on drain and at a node's stop, re-activation after an anchor crash or an
 //! instance death, dual activation across a partition being *resolved* on heal,
 //! and the proxy's fail-fast behavior during gaps.
 
@@ -15,13 +15,16 @@ use std::time::Duration;
 use actor::ActorId;
 use actor::CallError;
 use actor::Event;
+use actor::EventSink;
 use actor::NodeId;
 use actor_cluster::DowningPolicy;
+use actor_simulation::Checker;
 use actor_simulation::Recorder;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::SimRegistry;
 use actor_simulation::Simulation;
+use actor_simulation::default_invariants;
 use actor_simulation::swim_config;
 use support::Greet;
 use support::Greeter;
@@ -157,6 +160,60 @@ fn an_anchor_crash_re_activates_on_a_new_anchor() {
         .resolve()
         .expect("survivor resolves the successor");
     assert_eq!(resolved.id(), &activations[1]);
+}
+
+#[test]
+fn a_stopping_anchor_stops_its_instance_before_the_successor_activates() {
+    // cluster-utilities §5 item 5 and §6: a node that stops hands off what it
+    // hosts. Its instance terminates and its manager emits the paired
+    // SingletonStopped, all before a survivor, which sees the stopped node
+    // only once it is downed, activates the successor.
+    let sim = Simulation::new(57);
+    let recorder = Recorder::new();
+    let net = SimNetwork::new(&sim)
+        .gossip(
+            swim_config(),
+            DowningPolicy::Timeout(Duration::from_millis(300)),
+        )
+        .events(Arc::new(recorder.clone()));
+    let nodes = [net.join(A), net.join(B), net.join(C)];
+    let _proxies = nodes.each_ref().map(host);
+    sim.run_for(Duration::from_secs(2));
+
+    let first = started(&recorder);
+    assert_eq!(first.len(), 1);
+    let instance = first[0].clone();
+    let anchor = nodes
+        .iter()
+        .find(|n| n.node() == instance.node())
+        .expect("the anchor is one of the nodes");
+
+    anchor.stop();
+    sim.run_for(Duration::from_secs(3)); // hand off, then down → new anchor
+
+    let events = recorder.events();
+    let position = |wanted: &dyn Fn(&Event) -> bool| events.iter().position(wanted);
+    let resigned = position(&|e| matches!(e, Event::ResignId { id } if *id == instance))
+        .expect("the stopped node's instance terminated");
+    let stopped = position(&|e| {
+        matches!(e, Event::SingletonStopped { name, actor } if *name == NAME && *actor == instance)
+    })
+    .expect("the stopped node emitted SingletonStopped for its instance");
+    let successor = position(&|e| {
+        matches!(e, Event::SingletonStarted { name, actor } if *name == NAME && *actor != instance)
+    })
+    .expect("a survivor activated a successor");
+    assert!(resigned < stopped, "the stop follows the termination");
+    assert!(stopped < successor, "the stop precedes the successor");
+    assert_eq!(started(&recorder).len(), 2, "exactly one successor");
+    assert_ne!(open_activations(&recorder)[0].node(), instance.node());
+
+    // The per-node checker sees the pair, and nothing breaks it.
+    let checker = Checker::new(default_invariants());
+    for event in events {
+        checker.emit(event);
+    }
+    assert_eq!(checker.finish(), Vec::<String>::new());
 }
 
 #[test]

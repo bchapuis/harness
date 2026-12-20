@@ -31,7 +31,6 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 5. Cluster utilities
 
-- **Singleton events at stop:** a node that stops ends its singleton managers without stopping their activations, and emits no `SingletonStopped` for them (cluster-utilities §6).
 - **Not built:** a singleton whose activation commits through the leader-based log, so two activations can run while views diverge in every mode (cluster-utilities §5); distributed publish and subscribe.
 
 ## 6. Entity

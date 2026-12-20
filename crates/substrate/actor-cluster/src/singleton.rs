@@ -1,8 +1,9 @@
 //! The cluster singleton (cluster-utilities §5). Each hosting node runs a manager that
 //! activates the instance while its own view names it anchor, the placement
-//! owner of the name, and stops it with the stop message once it does not. The
-//! anchor is a function of the local view alone, so two nodes can both host
-//! while their views diverge: at most one instance per converged view.
+//! owner of the name, and stops it with the stop message once it does not or
+//! once the node stops (§5 items 2 and 5). The anchor is a function of the
+//! local view alone, so two nodes can both host while their views diverge: at
+//! most one instance per converged view.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -81,10 +82,10 @@ async fn manager<C, E, S, T, A, M, F>(
     let factory = Arc::new(Mutex::new(factory));
     let mut state = State::Idle;
     loop {
-        if system.is_stopped() {
-            return;
-        }
-        let anchor = system.place(name.as_bytes()) == Some(system.node());
+        // A stopped node is anchor of nothing: it hands off what it hosts
+        // and ends once that activation is gone (cluster-utilities §5 item 5).
+        let stopped = system.is_stopped();
+        let anchor = !stopped && system.place(name.as_bytes()) == Some(system.node());
         state = match state {
             State::Idle if anchor => {
                 let shared = Arc::clone(&factory);
@@ -114,6 +115,9 @@ async fn manager<C, E, S, T, A, M, F>(
             }
             other => other,
         };
+        if stopped && matches!(state, State::Idle) {
+            return;
+        }
         system.clock().sleep(system.probe_interval()).await;
     }
 }
