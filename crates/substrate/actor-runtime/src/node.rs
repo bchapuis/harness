@@ -36,7 +36,10 @@ use crate::TokioSpawner;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most [`stop`] waits, once the system is stopped, for the singleton
-/// instances this node hosts to end (cluster-utilities §5 item 5).
+/// instances this node hosts to end (cluster-utilities §5 item 5). An
+/// instance SHOULD stop promptly on its stop message (cluster-utilities §3.2
+/// item 1), so this bounds only one that does not. With the handoff's 30 s
+/// and the leave's eight probe intervals it stays inside the unit's 120 s.
 const SINGLETON_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a deployment chooses for one node.

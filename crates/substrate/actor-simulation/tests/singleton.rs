@@ -2,10 +2,11 @@
 //!
 //! The per-node half of U2 (activations on one node never overlap) is checked
 //! continuously by the `singleton-at-most-one-per-node` checker on every sweep
-//! run; these scenario tests pin the rest of cluster-utilities §5 and §3.2: exactly-one on a converged
-//! cluster, handoff on drain and at a node's stop, re-activation after an anchor crash or an
-//! instance death, dual activation across a partition being *resolved* on heal,
-//! and the proxy's fail-fast behavior during gaps.
+//! run; these scenario tests pin the rest of cluster-utilities §5 and §3.2:
+//! exactly-one on a converged cluster, handoff on drain and at a node's stop,
+//! re-activation after an anchor crash or an instance death and its backoff,
+//! dual activation across a partition being *resolved* on heal, and the
+//! proxy's fail-fast behavior during gaps.
 
 mod support;
 
@@ -14,9 +15,12 @@ use std::time::Duration;
 
 use actor::ActorId;
 use actor::ActorSystem;
+use actor::Backoff;
 use actor::CallError;
+use actor::Clock;
 use actor::Event;
 use actor::EventSink;
+use actor::Jitter;
 use actor::NodeId;
 use actor_cluster::DowningPolicy;
 use actor_simulation::Checker;
@@ -38,10 +42,17 @@ const A: NodeId = NodeId::new(1);
 const B: NodeId = NodeId::new(2);
 const C: NodeId = NodeId::new(3);
 
-/// Host the singleton on `node`: same name, factory, and stop message on every
-/// hosting node, per cluster-utilities §5 item 1.
+/// Re-activation after repeated ends: 1, 2, 4, then 8 s each, reset by an
+/// instance that lives 8 s.
+const BACKOFF: Backoff = Backoff::Exponential {
+    base: Duration::from_secs(1),
+    max: Duration::from_secs(8),
+};
+
+/// Host the singleton on `node`: same name, factory, stop message, and backoff
+/// on every hosting node, per cluster-utilities §5 item 1.
 fn host(node: &SimNode) -> actor_cluster::SingletonProxy<Greeter<SimNode>> {
-    node.singleton(NAME, || Greeter::new("Hello"), Stop)
+    node.singleton_with_backoff(NAME, || Greeter::new("Hello"), Stop, BACKOFF)
 }
 
 /// The `(name, actor)` pairs of `SingletonStarted` events, in emission order.
@@ -167,8 +178,9 @@ fn an_anchor_crash_re_activates_on_a_new_anchor() {
 fn a_stopping_anchor_stops_its_instance_before_the_successor_activates() {
     // cluster-utilities §5 item 5 and §6: a node that stops hands off what it
     // hosts. Its instance terminates and its manager emits the paired
-    // SingletonStopped, which its `wait_stopped` waits for, all before a survivor, which sees the stopped node
-    // only once it is downed, activates the successor.
+    // SingletonStopped, which its `wait_stopped` waits for, all before a
+    // survivor, which sees the stopped node only once it is downed, activates
+    // the successor.
     let sim = Simulation::new(57);
     let recorder = Recorder::new();
     let net = SimNetwork::new(&sim)
@@ -376,6 +388,129 @@ fn a_partition_may_dual_activate_but_heals_to_exactly_one() {
         {
             assert!(all_started.contains(actor), "stop without a start");
         }
+    }
+}
+
+/// Stop the live instance, and return how long until the next one resolves.
+async fn kill_and_time(
+    node: &SimNode,
+    proxy: &actor_cluster::SingletonProxy<Greeter<SimNode>>,
+) -> Duration {
+    let instance = proxy.resolve().expect("an active instance");
+    instance
+        .tell(Stop)
+        .await
+        .expect("the stop reaches the instance");
+    let at = node.now();
+    loop {
+        node.clock().sleep(Duration::from_millis(1)).await;
+        if proxy
+            .resolve()
+            .is_some_and(|next| next.id() != instance.id())
+        {
+            return node.now().duration_since(at);
+        }
+    }
+}
+
+#[test]
+fn re_activation_after_repeated_ends_backs_off() {
+    // cluster-utilities §5 item 4: each end in a row waits the host's backoff
+    // before the next activation, doubling from 1 s to its 8 s cap with
+    // jitter, and an instance that lives as long as the longest delay resets it.
+    let sim = Simulation::new(68);
+    let net = SimNetwork::new(&sim);
+    let node = net.join(A);
+    let proxy = host(&node);
+    sim.run_for(Duration::from_secs(3));
+
+    let gaps = drive(&sim, Duration::from_secs(60), async move {
+        let mut gaps = Vec::new();
+        for _ in 0..5 {
+            gaps.push(kill_and_time(&node, &proxy).await);
+        }
+        node.clock().sleep(Duration::from_secs(9)).await;
+        gaps.push(kill_and_time(&node, &proxy).await);
+        gaps
+    });
+    // Each wait keeps half the delay and draws the rest; the 1 ms poll can
+    // add up to a millisecond.
+    let delays = [1, 2, 4, 8, 8, 1].map(Duration::from_secs);
+    for (gap, delay) in gaps.iter().zip(delays) {
+        assert!(
+            delay / 2 <= *gap && *gap <= delay + Duration::from_millis(1),
+            "a gap of {gap:?} outside a jittered {delay:?}: {gaps:?}"
+        );
+    }
+    assert!(
+        gaps.iter()
+            .zip(delays)
+            .any(|(gap, delay)| *gap + Duration::from_millis(1) < delay),
+        "no wait was jittered: {gaps:?}"
+    );
+}
+
+#[test]
+fn without_jitter_each_wait_is_its_delay_exactly() {
+    // cluster-utilities §5 item 4 recommends jitter; a host may turn it off,
+    // and then the waits after five ends in a row are 1, 2, 4, 8 and 8 s, and
+    // 1 s again after an instance that lived past the 8 s cap.
+    let sim = Simulation::new(70);
+    let net = SimNetwork::new(&sim);
+    let node = net.join(A);
+    let proxy =
+        node.singleton_with_jitter(NAME, || Greeter::new("Hello"), Stop, BACKOFF, Jitter::None);
+    sim.run_for(Duration::from_secs(3));
+
+    let gaps = drive(&sim, Duration::from_secs(60), async move {
+        let mut gaps = Vec::new();
+        for _ in 0..5 {
+            gaps.push(kill_and_time(&node, &proxy).await);
+        }
+        node.clock().sleep(Duration::from_secs(9)).await;
+        gaps.push(kill_and_time(&node, &proxy).await);
+        gaps
+    });
+    // The 1 ms poll can add up to a millisecond.
+    let delays = [1, 2, 4, 8, 8, 1].map(Duration::from_secs);
+    for (gap, delay) in gaps.iter().zip(delays) {
+        assert!(
+            delay <= *gap && *gap <= delay + Duration::from_millis(1),
+            "a gap of {gap:?} for a delay of {delay:?}: {gaps:?}"
+        );
+    }
+}
+
+#[test]
+fn the_default_backoff_doubles_from_one_probe_interval() {
+    // cluster-utilities §3.2 and §5 item 4: a host that names no policy gets
+    // one, starting at the probe interval (static mode's 1 s) and doubling.
+    let sim = Simulation::new(69);
+    let net = SimNetwork::new(&sim);
+    let node = net.join(A);
+    let proxy = node.singleton(NAME, || Greeter::new("Hello"), Stop);
+    assert_eq!(
+        node.default_singleton_backoff(),
+        Backoff::Exponential {
+            base: Duration::from_secs(1),
+            max: Duration::from_secs(32),
+        }
+    );
+    sim.run_for(Duration::from_secs(3));
+
+    let gaps = drive(&sim, Duration::from_secs(20), async move {
+        let mut gaps = Vec::new();
+        for _ in 0..3 {
+            gaps.push(kill_and_time(&node, &proxy).await);
+        }
+        gaps
+    });
+    let delays = [1, 2, 4].map(Duration::from_secs);
+    for (gap, delay) in gaps.iter().zip(delays) {
+        assert!(
+            delay / 2 <= *gap && *gap <= delay + Duration::from_millis(1),
+            "a gap of {gap:?} outside a jittered {delay:?}: {gaps:?}"
+        );
     }
 }
 

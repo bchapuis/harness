@@ -60,7 +60,7 @@ A boundary between a caller and a clustered actor system, the only kind that off
 
 | Operation | Takes | Yields |
 |---|---|---|
-| host | a name, a way to construct the actor, a stop message | a proxy; the node runs a manager for the name (§5) |
+| host | a name, a way to construct the actor, a stop message, and optionally a backoff policy for re-activation and its jitter (§5 item 4) | a proxy; the node runs a manager for the name (§5) |
 | proxy | a name | a proxy; the node runs no manager and never hosts |
 | resolve (on a proxy) | | the instance as this node sees it, or none |
 | ask, tell (on a proxy) | a message | the instance's reply (ask) or nothing (tell), or a call error (actor §7) |
@@ -82,7 +82,7 @@ A boundary between a caller and a clustered actor system, the only kind that off
 1. **Activation:** a manager MUST activate the instance if and only if the local node is the anchor. On activation it MUST register the instance under the name's receptionist key (actor §3.7).
 2. **Handoff:** when its view stops naming the local node anchor, the manager MUST hand off by delivering the stop message to the instance, its only means of ending one. It MUST NOT activate a new local instance while a previous local activation is live.
 3. **At most one per converged view:** while views diverge, two nodes can run an instance at once; once views converge (membership convergence, actor §12), the surplus manager MUST stop its instance. An application requiring exclusivity MUST fence or deduplicate by its own means.
-4. **Liveness:** if the instance terminates while its node remains anchor, the manager MUST re-activate it within bounded logical time.
+4. **Liveness:** if the instance terminates while its node remains anchor, the manager MUST re-activate it within bounded logical time. Between consecutive re-activations of an instance that keeps terminating, the manager SHOULD back off, its delay staying within that bound; exponential with jitter drawn from the actor system's entropy (actor §3.5) is RECOMMENDED. A handoff (item 2) starts no backoff.
 5. **Stop:** a node that stops is anchor of nothing. Each manager MUST hand off the instance it hosts as in item 2, MUST NOT activate another, and MUST end only once it observes that instance terminated (§6). A process that ends with no stop, a crash, hands off nothing; its peers re-activate once their views stop naming it (item 1).
 
 ## 6. Event kinds

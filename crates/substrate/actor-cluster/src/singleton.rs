@@ -15,12 +15,15 @@ use actor::Actor;
 use actor::ActorId;
 use actor::ActorRef;
 use actor::ActorSystem;
+use actor::Backoff;
 use actor::BoxFuture;
 use actor::CallError;
 use actor::Clock;
 use actor::Entropy;
 use actor::Event;
 use actor::Handler;
+use actor::Instant;
+use actor::Jitter;
 use actor::Key;
 use actor::Message;
 use actor::Path;
@@ -34,6 +37,9 @@ use crate::protocol::Transport;
 use crate::router;
 use crate::system::ClusterSystem;
 
+/// The cap of [`ClusterSystem::default_singleton_backoff`], in probe intervals.
+const DEFAULT_BACKOFF_INTERVALS: u32 = 32;
+
 impl<C, E, S, T> ClusterSystem<C, E, S, T>
 where
     C: Clock,
@@ -43,7 +49,68 @@ where
 {
     /// Host the singleton `name` on this node: every hosting node calls this with
     /// the same arguments. The actor's handler for `stop` SHOULD stop it promptly.
+    ///
+    /// Re-activation backs off by [`Self::default_singleton_backoff`] with the
+    /// default [`Jitter`], `Half`; pass your own backoff to
+    /// [`Self::singleton_with_backoff`], and jitter too to
+    /// [`Self::singleton_with_jitter`].
     pub fn singleton<A, M, F>(&self, name: &'static str, factory: F, stop: M) -> SingletonProxy<A>
+    where
+        A: Actor<System = Self> + Handler<M>,
+        M: Message + Clone,
+        F: FnMut() -> A + Send + 'static,
+    {
+        self.singleton_with_backoff(name, factory, stop, self.default_singleton_backoff())
+    }
+
+    /// The backoff [`Self::singleton`] takes: one probe interval, doubling up
+    /// to 32 intervals. [`Self::singleton`] jitters it by the default,
+    /// [`Jitter::Half`], so the n-th wait in a row falls between half of
+    /// `delay(n)` and all of it: from half an interval to a full one first,
+    /// and from 16 intervals to 32 at the cap.
+    pub fn default_singleton_backoff(&self) -> Backoff {
+        let base = self.probe_interval();
+        Backoff::Exponential {
+            base,
+            max: base.saturating_mul(DEFAULT_BACKOFF_INTERVALS),
+        }
+    }
+
+    /// [`Self::singleton`] with its own re-activation backoff, jittered by the
+    /// default [`Jitter`], `Half`, as [`Self::singleton_with_jitter`] explains.
+    pub fn singleton_with_backoff<A, M, F>(
+        &self,
+        name: &'static str,
+        factory: F,
+        stop: M,
+        backoff: Backoff,
+    ) -> SingletonProxy<A>
+    where
+        A: Actor<System = Self> + Handler<M>,
+        M: Message + Clone,
+        F: FnMut() -> A + Send + 'static,
+    {
+        self.singleton_with_jitter(name, factory, stop, backoff, Jitter::default())
+    }
+
+    /// [`Self::singleton`] with its own re-activation backoff and jitter.
+    ///
+    /// `backoff` paces re-activation after an instance ends of its own, or by
+    /// supervision, while this node stays anchor (cluster-utilities §5 item 4):
+    /// the n-th activation in a row starts `backoff.delay(n)` after that end,
+    /// and an instance that lives as long as the longest delay resets the
+    /// count. With [`Jitter::Half`] each wait falls between half of that delay
+    /// and all of it, drawn from the system's entropy; with [`Jitter::None`]
+    /// it is the delay exactly. A zero delay waits for the manager's next
+    /// tick, one probe interval. A handoff starts no backoff.
+    pub fn singleton_with_jitter<A, M, F>(
+        &self,
+        name: &'static str,
+        factory: F,
+        stop: M,
+        backoff: Backoff,
+        jitter: Jitter,
+    ) -> SingletonProxy<A>
     where
         A: Actor<System = Self> + Handler<M>,
         M: Message + Clone,
@@ -58,6 +125,8 @@ where
             name,
             factory,
             stop,
+            backoff,
+            jitter,
         )));
         self.singleton_proxy(name)
     }
@@ -81,9 +150,11 @@ enum State<A: Actor> {
     Stopping(Activation<A>),
 }
 
-/// A live instance, and the signal its death watch sends when it ends.
+/// A live instance, when it started, and the signal its death watch sends
+/// when it ends.
 struct Activation<A: Actor> {
     instance: ActorRef<A>,
+    since: Instant,
     ended: Receiver<()>,
 }
 
@@ -104,7 +175,12 @@ impl<A: Actor> Activation<A> {
             0,
         );
         system.watch(instance.id().clone(), watcher, deliver);
-        Activation { instance, ended }
+        let since = system.now();
+        Activation {
+            instance,
+            since,
+            ended,
+        }
     }
 
     /// Resolves at the instance's end.
@@ -183,6 +259,8 @@ async fn manager<C, E, S, T, A, M, F>(
     name: &'static str,
     factory: F,
     stop: M,
+    backoff: Backoff,
+    jitter: Jitter,
 ) where
     C: Clock,
     E: Entropy,
@@ -195,6 +273,12 @@ async fn manager<C, E, S, T, A, M, F>(
     let key: Key<A> = Key::new(name);
     // Each activation consumes a factory of its own, so they share this one.
     let factory = Arc::new(Mutex::new(factory));
+    let interval = system.probe_interval();
+    let longest = backoff.delay(u32::MAX);
+    let gone = |active: &Activation<A>| system.resolve_local::<A>(active.instance.id()).is_none();
+    // Consecutive own ends, and when the next activation may start.
+    let mut ends = 0u32;
+    let mut retry_at = Instant::ZERO;
     let mut state = State::Idle;
     loop {
         // A stopped node is anchor of nothing: it hands off what it hosts
@@ -202,7 +286,7 @@ async fn manager<C, E, S, T, A, M, F>(
         let stopped = system.is_stopped();
         let anchor = !stopped && system.place(name.as_bytes()) == Some(system.node());
         state = match state {
-            State::Idle if anchor => {
+            State::Idle if anchor && system.now() >= retry_at => {
                 let shared = Arc::clone(&factory);
                 let instance =
                     system.spawn_with(move || shared.lock().expect("factory poisoned")());
@@ -213,9 +297,25 @@ async fn manager<C, E, S, T, A, M, F>(
                 });
                 State::Active(Activation::watch(instance, name))
             }
-            State::Active(active) | State::Stopping(active)
-                if system.resolve_local::<A>(active.instance.id()).is_none() =>
-            {
+            // An end of its own, or by supervision, while anchor: back off
+            // before the next activation (cluster-utilities §5 item 4).
+            State::Active(active) if gone(&active) => {
+                let now = system.now();
+                if now.duration_since(active.since) >= longest {
+                    ends = 0;
+                }
+                ends = ends.saturating_add(1);
+                retry_at = now + backoff.jittered(ends, jitter, || system.next_random());
+                system.emit(Event::SingletonStopped {
+                    name,
+                    actor: active.instance.id().clone(),
+                });
+                State::Idle
+            }
+            // A handoff: should the anchor come back, activate at once.
+            State::Stopping(active) if gone(&active) => {
+                ends = 0;
+                retry_at = Instant::ZERO;
                 system.emit(Event::SingletonStopped {
                     name,
                     actor: active.instance.id().clone(),
@@ -233,9 +333,15 @@ async fn manager<C, E, S, T, A, M, F>(
         if stopped && matches!(state, State::Idle) {
             return;
         }
-        // The tick re-reads the view. The stop ends an idle manager and
-        // starts a handoff now, and the instance's end is seen when it comes.
-        let tick = system.clock().sleep(system.probe_interval());
+        // The tick re-reads the view, or ends a backoff that ends sooner.
+        // The stop ends an idle manager and starts a handoff now, and the
+        // instance's end is seen when it comes.
+        let now = system.now();
+        let wait = match state {
+            State::Idle if retry_at > now => interval.min(retry_at.duration_since(now)),
+            _ => interval,
+        };
+        let tick = system.clock().sleep(wait);
         let stop = async {
             if stopped {
                 future::pending().await

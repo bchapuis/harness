@@ -26,7 +26,6 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use actor_serialization::Codec;
 use async_channel::Receiver;
@@ -556,6 +555,7 @@ impl<A: Actor> Executor<A> {
                 max,
                 within,
                 backoff,
+                jitter,
             } => {
                 let system = self.ctx.system();
                 let now = system.now();
@@ -567,10 +567,7 @@ impl<A: Actor> Executor<A> {
                 } else {
                     // Entropy is drawn only for a delay that needs jitter, so
                     // no other fault moves the seeded stream.
-                    let mut delay = backoff.delay(attempt);
-                    if !delay.is_zero() {
-                        delay = jittered(delay, system.next_random());
-                    }
+                    let delay = backoff.jittered(attempt, jitter, || system.next_random());
                     system.clock().sleep(delay).await;
                     stop(actor, StopReason::Failed).await;
                     match (self.factory)() {
@@ -599,10 +596,4 @@ impl<A: Actor> Executor<A> {
 /// and it must not take the executor down.
 async fn stop<A: Actor>(actor: A, reason: StopReason) {
     let _ = AssertUnwindSafe(actor.stopped(reason)).catch_unwind().await;
-}
-
-/// Keeps half of `delay` and draws the other half from `random`.
-fn jittered(delay: Duration, random: u64) -> Duration {
-    let half = delay.as_nanos() as u64 / 2;
-    Duration::from_nanos(half + random % (half + 1))
 }

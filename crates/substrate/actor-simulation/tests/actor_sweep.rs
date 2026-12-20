@@ -233,11 +233,7 @@ impl Actor for Flaky {
 
     fn supervise(_fault: actor::Fault) -> actor::SupervisionDirective {
         // A generous window so injected faults restart rather than escalate.
-        actor::SupervisionDirective::Restart {
-            max: 1000,
-            within: Duration::from_secs(3600),
-            backoff: actor::Backoff::None,
-        }
+        actor::SupervisionDirective::restart(1000, Duration::from_secs(3600), actor::Backoff::None)
     }
 }
 
