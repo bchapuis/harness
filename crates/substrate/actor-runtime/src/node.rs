@@ -35,6 +35,10 @@ use crate::TokioSpawner;
 /// node's service unit allows a stop (`deploy/systemd/agent-node.service`).
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The most [`stop`] waits, once the system is stopped, for the singleton
+/// instances this node hosts to end (cluster-utilities §5 item 5).
+const SINGLETON_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// What a deployment chooses for one node.
 pub struct NodeConfig {
     /// This process's id: a voter inside `1..=voters`, a non-voting client
@@ -216,8 +220,8 @@ pub async fn stop_signal() {
     }
 }
 
-/// Stop this node: run `handoff`, leave the cluster, and stop the system once
-/// the departure has spread.
+/// Stop this node: run `handoff`, leave the cluster, stop the system once the
+/// departure has spread, and wait for the singleton instances it hosts to end.
 ///
 /// `handoff` hands this node's shard leaderships to other replicas and
 /// resolves to how many it kept. It runs first, while the node is still a full
@@ -236,6 +240,14 @@ pub async fn stop(system: &TcpCluster, handoff: impl Future<Output = usize>) {
     }
     system.leave().await;
     system.stop();
+    if tokio::time::timeout(SINGLETON_TIMEOUT, system.wait_stopped())
+        .await
+        .is_err()
+    {
+        eprintln!(
+            "[{node}] a singleton instance still running after {SINGLETON_TIMEOUT:?}; stopping anyway"
+        );
+    }
 }
 
 #[cfg(test)]

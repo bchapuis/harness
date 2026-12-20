@@ -66,6 +66,7 @@ use crate::raft::RaftOutput;
 use crate::registry::RegistryClient;
 use crate::registry::RegistryError;
 use crate::registry::RegistryState;
+use crate::singleton::Managers;
 
 /// The probe intervals `leave` waits for its own down. Told at once, the
 /// leader commits within a few heartbeats and the gossip coordinator once its
@@ -157,6 +158,8 @@ struct Inner<C, E, S, T> {
     /// Each open application group's committed stream.
     commit_sinks: Mutex<BTreeMap<GroupId, Sender<Committed>>>,
     stopped: AtomicBool,
+    /// The singleton managers, which the stop wakes (cluster-utilities §5 item 5).
+    singleton_managers: Arc<Managers>,
     authorizer: Option<Arc<dyn Authorizer>>,
 }
 
@@ -231,6 +234,7 @@ where
                 receptionist: Arc::default(),
                 commit_sinks: Mutex::default(),
                 stopped: AtomicBool::new(false),
+                singleton_managers: Arc::default(),
                 authorizer: config.authorizer,
             }),
         };
@@ -543,11 +547,26 @@ where
     /// Idempotent.
     pub fn stop(&self) {
         self.inner.stopped.store(true, Ordering::Relaxed);
+        self.inner.singleton_managers.stop();
         self.inner.transport.stop();
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
         self.inner.stopped.load(Ordering::Relaxed)
+    }
+
+    /// Resolve once this node is stopped and every singleton manager it ran
+    /// has ended, each after its instance terminated (cluster-utilities §5
+    /// item 5). A node that hosts no singleton resolves at its stop. The wait
+    /// has no bound of its own: an instance that ignores its stop message
+    /// holds it, so the caller bounds it.
+    pub async fn wait_stopped(&self) {
+        self.inner.singleton_managers.drained().await;
+    }
+
+    /// The node's singleton managers, which each running one joins.
+    pub(crate) fn singleton_managers(&self) -> Arc<Managers> {
+        Arc::clone(&self.inner.singleton_managers)
     }
 
     /// The detector's probe interval, the cadence other loops reuse.

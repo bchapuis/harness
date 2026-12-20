@@ -5,12 +5,17 @@
 //! local view alone, so two nodes can both host while their views diverge: at
 //! most one instance per converged view.
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use actor::Actor;
+use actor::ActorId;
 use actor::ActorRef;
 use actor::ActorSystem;
+use actor::BoxFuture;
 use actor::CallError;
 use actor::Clock;
 use actor::Entropy;
@@ -18,7 +23,12 @@ use actor::Event;
 use actor::Handler;
 use actor::Key;
 use actor::Message;
+use actor::Path;
 use actor::Spawner;
+use actor::host::WatchDelivery;
+use async_channel::Receiver;
+use async_channel::Sender;
+use futures::future;
 
 use crate::protocol::Transport;
 use crate::router;
@@ -39,7 +49,16 @@ where
         M: Message + Clone,
         F: FnMut() -> A + Send + 'static,
     {
-        self.launch(Box::pin(manager(self.clone(), name, factory, stop)));
+        // Counted before the launch, so a stop that follows this call waits
+        // for the manager whether or not it has run yet.
+        let running = Running::new(self.singleton_managers());
+        self.launch(Box::pin(manager(
+            self.clone(),
+            running,
+            name,
+            factory,
+            stop,
+        )));
         self.singleton_proxy(name)
     }
 
@@ -57,14 +76,110 @@ where
 
 enum State<A: Actor> {
     Idle,
-    Active(ActorRef<A>),
+    Active(Activation<A>),
     /// Stop message sent; no new activation until this one is gone.
-    Stopping(ActorRef<A>),
+    Stopping(Activation<A>),
 }
 
-/// One manager, ticking on the probe interval.
+/// A live instance, and the signal its death watch sends when it ends.
+struct Activation<A: Actor> {
+    instance: ActorRef<A>,
+    ended: Receiver<()>,
+}
+
+impl<A: Actor> Activation<A> {
+    /// Watch `instance`, so the manager wakes at its end and not at its next
+    /// tick. The manager is no actor: it watches under a `/system` id per
+    /// name, which no spawned actor holds.
+    fn watch(instance: ActorRef<A>, name: &'static str) -> Activation<A> {
+        let (signal, ended) = async_channel::bounded(1);
+        let deliver: WatchDelivery = Arc::new(move |_| {
+            let _ = signal.try_send(());
+            Box::pin(async {}) as BoxFuture<'static, ()>
+        });
+        let system = instance.system();
+        let watcher = ActorId::new(
+            system.node(),
+            Path::new(format!("/system/singleton/{name}")),
+            0,
+        );
+        system.watch(instance.id().clone(), watcher, deliver);
+        Activation { instance, ended }
+    }
+
+    /// Resolves at the instance's end.
+    async fn ended(&self) {
+        let _ = self.ended.recv().await;
+    }
+}
+
+/// A node's singleton managers, as its stop sees them: how many run, a signal
+/// that wakes them all at the stop, and one that tells
+/// [`ClusterSystem::wait_stopped`] the last has ended.
+pub(crate) struct Managers {
+    running: AtomicUsize,
+    /// Closed by the node's stop. Nothing is ever sent on either channel.
+    stop: (Sender<()>, Receiver<()>),
+    /// Closed once the node is stopped and no manager runs.
+    drained: (Sender<()>, Receiver<()>),
+}
+
+impl Default for Managers {
+    fn default() -> Managers {
+        Managers {
+            running: AtomicUsize::new(0),
+            stop: async_channel::bounded(1),
+            drained: async_channel::bounded(1),
+        }
+    }
+}
+
+impl Managers {
+    /// The node stopped: wake every manager now, not at its next tick.
+    pub(crate) fn stop(&self) {
+        self.stop.0.close();
+        if self.running.load(Ordering::SeqCst) == 0 {
+            self.drained.0.close();
+        }
+    }
+
+    /// Resolves at the node's stop, at once if it has stopped.
+    async fn stopped(&self) {
+        let _ = self.stop.1.recv().await;
+    }
+
+    /// Resolves once the node is stopped and its last manager has ended. A
+    /// singleton hosted after the stop is not waited for: it never activates.
+    pub(crate) async fn drained(&self) {
+        let _ = self.drained.1.recv().await;
+    }
+}
+
+/// One running manager in its node's [`Managers`], until it drops: when the
+/// manager ends, or when its task does.
+struct Running(Arc<Managers>);
+
+impl Running {
+    fn new(managers: Arc<Managers>) -> Running {
+        managers.running.fetch_add(1, Ordering::SeqCst);
+        Running(managers)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Either this or the stop sees the other and closes `drained`.
+        if self.0.running.fetch_sub(1, Ordering::SeqCst) == 1 && self.0.stop.0.is_closed() {
+            self.0.drained.0.close();
+        }
+    }
+}
+
+/// One manager, ticking on the probe interval, and woken early by the node's
+/// stop and by its instance's end.
 async fn manager<C, E, S, T, A, M, F>(
     system: ClusterSystem<C, E, S, T>,
+    running: Running,
     name: &'static str,
     factory: F,
     stop: M,
@@ -96,29 +211,45 @@ async fn manager<C, E, S, T, A, M, F>(
                     name,
                     actor: instance.id().clone(),
                 });
-                State::Active(instance)
+                State::Active(Activation::watch(instance, name))
             }
-            State::Active(instance) | State::Stopping(instance)
-                if system.resolve_local::<A>(instance.id()).is_none() =>
+            State::Active(active) | State::Stopping(active)
+                if system.resolve_local::<A>(active.instance.id()).is_none() =>
             {
                 system.emit(Event::SingletonStopped {
                     name,
-                    actor: instance.id().clone(),
+                    actor: active.instance.id().clone(),
                 });
                 State::Idle
             }
-            State::Active(instance) if !anchor => {
+            State::Active(active) if !anchor => {
                 // Fails only when the instance is already gone, which the arm
-                // above sees on the next tick.
-                let _ = instance.tell(stop.clone()).await;
-                State::Stopping(instance)
+                // above sees once its watch fires.
+                let _ = active.instance.tell(stop.clone()).await;
+                State::Stopping(active)
             }
             other => other,
         };
         if stopped && matches!(state, State::Idle) {
             return;
         }
-        system.clock().sleep(system.probe_interval()).await;
+        // The tick re-reads the view. The stop ends an idle manager and
+        // starts a handoff now, and the instance's end is seen when it comes.
+        let tick = system.clock().sleep(system.probe_interval());
+        let stop = async {
+            if stopped {
+                future::pending().await
+            } else {
+                running.0.stopped().await
+            }
+        };
+        let ended = async {
+            match &state {
+                State::Active(active) | State::Stopping(active) => active.ended().await,
+                State::Idle => future::pending().await,
+            }
+        };
+        future::select(pin!(tick), future::select(pin!(stop), pin!(ended))).await;
     }
 }
 

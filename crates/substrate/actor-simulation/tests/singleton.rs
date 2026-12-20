@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor::ActorId;
+use actor::ActorSystem;
 use actor::CallError;
 use actor::Event;
 use actor::EventSink;
@@ -166,7 +167,7 @@ fn an_anchor_crash_re_activates_on_a_new_anchor() {
 fn a_stopping_anchor_stops_its_instance_before_the_successor_activates() {
     // cluster-utilities §5 item 5 and §6: a node that stops hands off what it
     // hosts. Its instance terminates and its manager emits the paired
-    // SingletonStopped, all before a survivor, which sees the stopped node
+    // SingletonStopped, which its `wait_stopped` waits for, all before a survivor, which sees the stopped node
     // only once it is downed, activates the successor.
     let sim = Simulation::new(57);
     let recorder = Recorder::new();
@@ -189,7 +190,19 @@ fn a_stopping_anchor_stops_its_instance_before_the_successor_activates() {
         .expect("the anchor is one of the nodes");
 
     anchor.stop();
-    sim.run_for(Duration::from_secs(3)); // hand off, then down → new anchor
+    // The stopped node's wait resolves only once its manager closed the pair.
+    let closed = drive(&sim, Duration::from_secs(1), {
+        let (anchor, recorder, instance) = (anchor.clone(), recorder.clone(), instance.clone());
+        async move {
+            anchor.wait_stopped().await;
+            recorder
+                .events()
+                .iter()
+                .any(|e| matches!(e, Event::SingletonStopped { actor, .. } if *actor == instance))
+        }
+    });
+    assert!(closed, "wait_stopped resolved before SingletonStopped");
+    sim.run_for(Duration::from_secs(2)); // down → new anchor
 
     let events = recorder.events();
     let position = |wanted: &dyn Fn(&Event) -> bool| events.iter().position(wanted);
@@ -214,6 +227,69 @@ fn a_stopping_anchor_stops_its_instance_before_the_successor_activates() {
         checker.emit(event);
     }
     assert_eq!(checker.finish(), Vec::<String>::new());
+}
+
+#[test]
+fn an_idle_manager_ends_at_the_stop_not_a_tick_later() {
+    // cluster-utilities §5 item 5: a stopped node's managers end once nothing
+    // is hosted, and the stop wakes them, so a node whose manager is idle (not
+    // the anchor) has finished stopping at the instant it stops.
+    let sim = Simulation::new(58);
+    let net = SimNetwork::new(&sim).gossip(swim_config(), DowningPolicy::Conservative);
+    let nodes = [net.join(A), net.join(B), net.join(C)];
+    let _proxies = nodes.each_ref().map(host);
+    sim.run_for(Duration::from_secs(2));
+    let anchor = nodes[0].place(NAME.as_bytes());
+    let idle = nodes
+        .iter()
+        .find(|n| Some(n.node()) != anchor)
+        .expect("a node that is not the anchor")
+        .clone();
+
+    let waited = drive(&sim, Duration::from_secs(1), async move {
+        idle.stop();
+        let at = idle.now();
+        idle.wait_stopped().await;
+        idle.now().duration_since(at)
+    });
+    assert_eq!(
+        waited,
+        Duration::ZERO,
+        "the idle manager waited for its tick"
+    );
+}
+
+#[test]
+fn a_stopping_anchor_sees_its_instance_end_when_it_ends() {
+    // cluster-utilities §5 item 5 and §6: the anchor's manager watches its
+    // instance, so the stop, the instance's end through the stop message, the
+    // paired SingletonStopped, and the end of the wait share one instant.
+    let sim = Simulation::new(60);
+    let recorder = Recorder::new();
+    let net = SimNetwork::new(&sim)
+        .gossip(swim_config(), DowningPolicy::Conservative)
+        .events(Arc::new(recorder.clone()));
+    let nodes = [net.join(A), net.join(B), net.join(C)];
+    let _proxies = nodes.each_ref().map(host);
+    sim.run_for(Duration::from_secs(2));
+    let instance = started(&recorder)[0].clone();
+    let anchor = nodes
+        .iter()
+        .find(|n| n.node() == instance.node())
+        .expect("the anchor is one of the nodes")
+        .clone();
+
+    let waited = drive(&sim, Duration::from_secs(1), async move {
+        anchor.stop();
+        let at = anchor.now();
+        anchor.wait_stopped().await;
+        anchor.now().duration_since(at)
+    });
+    assert_eq!(waited, Duration::ZERO, "the manager waited for its tick");
+    assert!(
+        !open_activations(&recorder).contains(&instance),
+        "the instance's pair closed"
+    );
 }
 
 #[test]
