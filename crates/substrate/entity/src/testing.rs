@@ -159,6 +159,29 @@ impl DurableStores {
     pub fn clear(&self) {
         self.stores.lock().expect("store map poisoned").clear();
     }
+
+    /// Each node's store for `entity_type`, in node order, for a check that
+    /// reads what every replica holds.
+    pub fn of_type(&self, entity_type: &str) -> Vec<(NodeId, Arc<MemoryEntityStore>)> {
+        let stores = self.stores.lock().expect("store map poisoned");
+        stores
+            .iter()
+            .filter(|((t, _), _)| t == entity_type)
+            .map(|((_, node), store)| (*node, Arc::clone(store)))
+            .collect()
+    }
+}
+
+/// The blobs a stored composite snapshot's facet 0 state names, in order, and
+/// none for a state carried inline (entity-storage §11): the chunks a restore
+/// from `record` fetches, and so the roots a collection must keep (**F3**).
+pub fn snapshot_state_chunks(record: &[u8]) -> Result<Vec<BlobId>, String> {
+    let body = crate::facet::seam::SNAPSHOT
+        .unstamp(record)
+        .map_err(|e| e.to_string())?;
+    let snapshot: crate::facet::seam::CompositeSnapshot =
+        postcard::from_bytes(body).map_err(|e| format!("snapshot decode: {e}"))?;
+    Ok(snapshot.state.chunks())
 }
 
 /// `node`, with the types it hosts afterwards left out of the alarm index it
