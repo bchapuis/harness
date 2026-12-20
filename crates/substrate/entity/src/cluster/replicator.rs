@@ -427,6 +427,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         // quorum. It can also serve a record a crash left between a failed append and
         // its rollback, never acknowledged, until the next confirmed recovery.
         let local_head = replies[0].head();
+        let unanimous = replies.len() == self.peers_of(&sets).len() + 1 && one_snapshot(&replies);
         let (records, head, snapshot, any_below) = merge(replies, term);
         let base = snapshot.as_ref().map_or(Seq::ZERO, |(s, _, _)| *s);
         // Cached locally before the tail lands above it. Its ack is not read: the
@@ -448,7 +449,11 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         // write-back is how a target replica receives the records (entity-storage §6).
         let changed = any_below || local_head.value() < head.value() || sets.target.is_some();
         if !confirmed || head.value() <= base.value() || !changed {
-            return Ok(RecoveredHead { head, confirmed });
+            return Ok(RecoveredHead {
+                head,
+                confirmed,
+                unanimous,
+            });
         }
         let local = self
             .local
@@ -482,6 +487,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                 Ok(RecoveredHead {
                     head,
                     confirmed: true,
+                    unanimous,
                 })
             }
             (QuorumOutcome::Fenced, _) => Err(EntityJournalError("fenced by a higher term".into())),
@@ -1114,6 +1120,21 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             async move { while pending.next().await.is_some() {} },
         ));
     }
+}
+
+/// Whether the replies hold one snapshot, by position and bytes, or none. The
+/// term is not compared: a recovery caches the snapshot it restores under its
+/// own term, and the bytes, so the blobs they name, are the same.
+fn one_snapshot(replies: &[ReadReply]) -> bool {
+    fn held(reply: &ReadReply) -> Option<(Seq, &[u8])> {
+        reply
+            .snapshot
+            .as_ref()
+            .map(|(s, _, state)| (*s, &state[..]))
+    }
+    replies
+        .windows(2)
+        .all(|pair| held(&pair[0]) == held(&pair[1]))
 }
 
 /// Merge recovery reads by highest term per slot (entity-storage §5.2). Returns the

@@ -70,12 +70,14 @@ impl EntityJournal for LocalEntityJournal {
         page.map_err(unusable)
     }
 
-    /// One store is its own quorum, so its head is always confirmed.
+    /// One store is its own quorum, so its head is always confirmed, and it
+    /// holds the only snapshot.
     async fn head(&self, entity: &EntityId) -> Result<RecoveredHead, EntityJournalError> {
         let head = self.store.head(self.shard, entity).map_err(unusable)?;
         Ok(RecoveredHead {
             head,
             confirmed: true,
+            unanimous: true,
         })
     }
 

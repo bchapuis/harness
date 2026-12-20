@@ -407,9 +407,10 @@ impl Invariant for RootsKept {
 }
 
 /// F3 for facet 0: no collection, under any fault the sweep draws, takes a
-/// chunk that a snapshot some quorum would restore still names. A soak finds
-/// seeds where one does, the defect `docs/status.md` §8 records; they join the
-/// corpus with its fix.
+/// chunk that a snapshot some quorum would restore still names. The corpus
+/// seeds caught an activation that rooted only the snapshot it restored, a
+/// leader's copy of a save that missed its quorum, and collected the chunks of
+/// the older one the other replicas held (entity-storage §9).
 #[test]
 fn state_chunk_roots_survive_collections_under_the_cluster_sweep() {
     let workload = StateChunksSweep::new(3, 12);

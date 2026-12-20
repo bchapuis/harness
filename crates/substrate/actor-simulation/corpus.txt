@@ -66,3 +66,10 @@ agent-closing-sweep 8     # an ended activation's collection dropped its success
 # Two control-group leaders in one term: a voter that had applied its own
 # removal granted its vote to a voter that held the removal uncommitted.
 discover-and-call/leader 5
+
+# A collection dropped the chunks of a snapshot a quorum still held: the
+# activation rooted only the snapshot it restored, a leader's copy of a save
+# that missed its quorum (F3).
+entity-state-chunks-sweep 105
+entity-state-chunks-sweep 177
+entity-state-chunks-sweep 254

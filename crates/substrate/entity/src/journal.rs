@@ -94,6 +94,10 @@ pub struct RecordPage {
 pub struct RecoveredHead {
     pub head: Seq,
     pub confirmed: bool,
+    /// Whether every replica answered and all hold one snapshot, or none: every
+    /// quorum then restores the snapshot this recovery found, so its blobs are
+    /// all a collection must keep of the snapshots stored (entity-storage §9).
+    pub unanimous: bool,
 }
 
 /// A local journal read that failed: I/O or corruption.

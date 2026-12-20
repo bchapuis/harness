@@ -132,11 +132,14 @@ const NO_TERM: u64 = u64::MAX;
 /// activation rebuilt its state under, and whether a quorum confirmed that
 /// rebuild, without which the head can be behind what an earlier term
 /// committed (§7). The head holds only heads the journal returned, so even a
-/// stopping host's value is safe to serve at or below.
+/// stopping host's value is safe to serve at or below. Its blob handles read
+/// the head and whether the activation's roots cover every snapshot a
+/// recovery could restore (entity-storage §9).
 pub(crate) struct Published {
     head: AtomicU64,
     term: AtomicU64,
     confirmed: AtomicBool,
+    rooted: AtomicBool,
 }
 
 impl Published {
@@ -145,6 +148,7 @@ impl Published {
             head: AtomicU64::new(HEAD_UNPUBLISHED),
             term: AtomicU64::new(NO_TERM),
             confirmed: AtomicBool::new(false),
+            rooted: AtomicBool::new(false),
         })
     }
 
@@ -171,6 +175,19 @@ impl Published {
 
     fn confirm(&self) {
         self.confirmed.store(true, Ordering::Release);
+    }
+
+    /// Mark that every quorum now restores a snapshot whose blobs the
+    /// activation roots, or a later one: from here on its collections may drop.
+    pub(crate) fn root(&self) {
+        self.rooted.store(true, Ordering::Release);
+    }
+
+    /// Whether [`root`](Published::root) was called. Until then the snapshot
+    /// the activation restored may be on no quorum, and a quorum would restore
+    /// another, whose blobs it does not root (entity-storage §9, **F3**).
+    pub(crate) fn rooted(&self) -> bool {
+        self.rooted.load(Ordering::Acquire)
     }
 
     /// The term the activation rebuilt its state under.
@@ -341,7 +358,11 @@ impl<G: Entity> Host<G> {
         let head = recovered.head;
         self.confirmed = recovered.confirmed;
 
-        let (mut seq, from_snapshot) = match self
+        // The restored snapshot's chunks are this activation's only roots of the
+        // snapshots stored, so its collections wait until no quorum would
+        // restore another (entity-storage §9): at once if every replica holds
+        // that one, else once a snapshot of its own commits (`snapshot`).
+        let (mut seq, from_snapshot, rooted) = match self
             .activation
             .journal
             .load_snapshot(&self.activation.id)
@@ -359,16 +380,16 @@ impl<G: Entity> Host<G> {
                 let forms = G::Facets::restore(&composite.facets, &env).await?;
                 self.activation.facets.install(forms);
                 self.last_snapshot = s_seq;
-                (s_seq, true)
+                (s_seq, true, recovered.unanimous)
             }
             // A snapshot past the head is refused (**E4**). No level produces one;
             // `entity.rs` pins the rule with a store double.
-            _ => {
+            refused => {
                 self.state = G::State::default();
                 let forms = G::Facets::restore(&[], &self.facet_env(ctx)).await?;
                 self.activation.facets.install(forms);
                 self.last_snapshot = Seq::ZERO;
-                (Seq::ZERO, false)
+                (Seq::ZERO, false, recovered.unanimous && refused.is_none())
             }
         };
 
@@ -408,6 +429,9 @@ impl<G: Entity> Host<G> {
         self.head = head;
         self.committed.publish(head);
         self.committed.rebuilt(self.term, self.confirmed);
+        if rooted {
+            self.committed.root();
+        }
         self.last_active = ctx.system().now();
 
         self.activation
@@ -719,6 +743,10 @@ impl<G: Entity> Host<G> {
     ///
     /// Facet 0's chunks are rooted before the snapshot naming them is written, so
     /// no order leaves a live manifest over bytes a collection may take (**F3**).
+    /// Once one commits, its collections may drop (entity-storage §9). Every
+    /// snapshot this activation did not save is at or below the head it
+    /// recovered, so a quorum now holds this one or a later one of its own, or
+    /// another at the same position, which names the same blobs (**E2**, **F1**).
     async fn snapshot(&mut self, ctx: &Ctx<Host<G>>, again: bool) -> bool {
         if self.last_snapshot == self.head && !again {
             return true;
@@ -754,6 +782,7 @@ impl<G: Entity> Host<G> {
             .await
         {
             self.last_snapshot = at;
+            self.committed.root();
             ctx.system().emit_entity_event(EntityEvent::Snapshotted {
                 node: ctx.system().node(),
                 entity: self.activation.id.clone(),

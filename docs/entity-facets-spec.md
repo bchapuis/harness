@@ -106,6 +106,7 @@ A boundary between a consumer and the host.
 
 - A facet MUST NOT collect the blob area.
 - The consumer invokes the collection (entity-storage §9) with its own roots, and the host MUST add every facet's root set, facet 0's included.
+- Facet 0's root set is the chunks of the snapshot the activation restored and of every snapshot it has saved since. Those name only the snapshots this activation knows of, so a collection drops nothing until every quorum would restore one of them (entity-storage §9).
 - A collection MUST keep every blob the activation has put since its current or latest decision began.
 - A put concurrent with a collection MUST either be kept by that collection or take effect after it.
 

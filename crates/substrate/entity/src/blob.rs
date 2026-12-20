@@ -159,11 +159,17 @@ impl EntityBlobs {
     }
 
     /// The term this handle may drop blobs under (entity-storage §9), if its
-    /// activation is the one whose roots count: still running, and at the head
-    /// a quorum confirms. The roots of any other name too little. One rebuilt
-    /// from an unconfirmed view is behind the snapshot that holds the blobs,
-    /// and one that ended cannot see what its successor has put since.
+    /// activation is the one whose roots count: still running, at the head a
+    /// quorum confirms, and rooting a snapshot every quorum restores or
+    /// supersedes. The roots of any other name too little. One rebuilt from an
+    /// unconfirmed view is behind the snapshot that holds the blobs, one that
+    /// ended cannot see what its successor has put since, and one whose
+    /// restored snapshot is on no quorum would drop the chunks of the snapshot
+    /// a quorum still holds.
     async fn standing(&self) -> Option<Term> {
+        if !self.head.rooted() {
+            return None;
+        }
         let before = self.head();
         let (confirmed, term) = self.journal.confirm_head(&self.entity).await?;
         // The activation may commit while the quorum answers, so its head is
@@ -229,6 +235,9 @@ impl EntityBlobs {
 
     /// Drop every blob not in `live`, the facets' roots, or this activation's
     /// pending puts. Best effort; safe beside the activation's own commands.
+    /// Drops nothing until every quorum would restore a snapshot this
+    /// activation roots: from the start when its recovery found every replica
+    /// holding the one it restored, else from its first committed snapshot.
     pub async fn collect(&self, live: &BTreeSet<BlobId>) {
         let _gate = self.pending.gate.lock().await;
         let mut retain: Vec<BlobId> = live.iter().copied().collect();
@@ -288,6 +297,7 @@ mod tests {
             let roots = Arc::clone(&facet_roots);
             let (head, ended) = (Published::new(), Arc::<AtomicBool>::default());
             head.publish(Seq::ZERO);
+            head.root();
             let blobs = EntityBlobs::new(
                 Arc::new(journal),
                 EntityId::new("t", "k"),
@@ -387,6 +397,38 @@ mod tests {
             !act.holds(blob),
             "the running activation at the head collects"
         );
+    }
+
+    /// entity-storage §9, F3: until every quorum restores a snapshot the
+    /// activation roots, a collection drops nothing. The snapshot it restored
+    /// may be on no quorum, and a quorum would restore an older one whose
+    /// chunks it does not root.
+    #[test]
+    fn an_activation_whose_snapshot_no_quorum_holds_drops_nothing() {
+        let store = Arc::new(MemoryEntityStore::new());
+        let journal =
+            LocalEntityJournal::new(NodeStore::new("t", store.clone(), Arc::new(InlineIo)), 0);
+        let head = Published::new();
+        head.publish(Seq::ZERO);
+        let blobs = EntityBlobs::new(
+            Arc::new(journal),
+            EntityId::new("t", "k"),
+            Arc::default(),
+            Arc::clone(&head),
+            Arc::default(),
+        );
+        let chunk =
+            futures::executor::block_on(blobs.put(b"older snapshot's chunk".to_vec())).unwrap();
+        blobs.pending.start_turn();
+        let holds = || store.has_blob(Activation::shard(), blobs.entity(), chunk);
+
+        futures::executor::block_on(blobs.collect(&BTreeSet::new()));
+        futures::executor::block_on(blobs.destroy());
+        assert!(holds(), "an activation not yet rooted dropped a blob");
+
+        head.root();
+        futures::executor::block_on(blobs.collect(&BTreeSet::new()));
+        assert!(!holds(), "a rooted activation collects");
     }
 
     /// A put must not reach the store while a collection that read its retain set runs.
