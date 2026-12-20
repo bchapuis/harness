@@ -191,4 +191,5 @@ let config = EntityConfig {
 
 - **The transport is plaintext.** The transport supports mutual TLS (`Encryption::MutualTls`), but this deployment names `Encryption::PlaintextTrusted`, exposes no flag for the other, and provisions no certificates. Do not point the roster across untrusted networks.
 - **There is no unconfined mechanism.** `--mechanism container --container-image <ref>` runs `shell` in a per-agent OCI container: the workspace bind-mounted, no network, shared-kernel confinement (agent-sandbox §5.4). On Linux with `/dev/kvm`, `--mechanism microvm --kernel <vmlinux> --base-image <ext4>` (both built by `guest/machine-image/build.sh`, which builds the image a persistent machine boots) runs one Firecracker VM per activation, the workspace synced over vsock, with no network device.
-- **One model request is bounded** by a 300 s timeout, under the model client's retry policy.
+- **One model request is bounded** by a 300 s timeout. The model client retries a rate limit or an overload for up to two minutes of waiting in all, never sooner than the API's `retry-after` asks, and a server or connection error three times. Then the run ends with the error.
+- **One response is bounded** by the kinds' output ceiling of 4096 tokens. A response cut off there ends the run with an error, so a file longer than that has to be written in parts.

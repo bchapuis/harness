@@ -107,6 +107,10 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **An archive keeps everything:** an archived agent's journal, workspace, and blobs stay at full size (agent §4.5); only its sandbox is released. No tier moves an archived agent to colder storage.
 - **Context compaction:** an over-long transcript fails the run (agent §3.1); a checkpoint record that replaces earlier transcript would have to preserve A1.
 - **Token streaming:** a model call is one request and one response, so a client sees a step only once it commits.
+- **A shared rate limit:** each model call backs off from a rate limit alone (agent §3.1). Nothing paces the calls of a node or a cluster that share one API key, and a shortage that outlasts a call's two minutes of waiting ends its run.
+- **A model call after its run:** a cancel does not reach a model call in flight (agent §8.2), one waiting to retry included, so a canceled run can still send, and pay for, a last request up to two minutes later. Its response is discarded.
+- **Cut-off responses:** a response that reaches the output ceiling ends the run (agent §3.1), and no record holds its usage. Nothing continues it or asks again under a higher ceiling.
+- **Cached input:** a record's usage does not say how much of the input the provider served from its cache (agent §3.1), so a journal prices a run above its bill. A field for it is a new version of `entity.record` (compatibility §3.2).
 - **Permission gating:** the tier cap is the only gate, and it is static; no hook authorizes a single call.
 - **Trace interop:** root and parent links (agent §7) are not mapped onto W3C trace-context ids.
 - **A node's bound, not a tenant's:** a node bounds its live sandbox environments by memory (agent-sandbox §4.3), and a call that finds no room within the admission timeout answers `Overloaded` (agent §3.3). The queue is first come, first served across every agent on the node, so one tenant's burst can fill it and push another tenant's calls into `Overloaded`. Nothing bounds the number of active agents itself, only what their environments reserve.

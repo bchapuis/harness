@@ -24,7 +24,21 @@ use serde_json::json;
 #[derive(Clone, Debug)]
 pub struct HttpResponse {
     pub status: u16,
+    /// Names in whatever case the server sent.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// The seconds a server asks its caller to wait. The header's other form,
+    /// a date, reads as absent: this API sends seconds.
+    fn retry_after(&self) -> Option<Duration> {
+        let (_, value) = self
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
+        value.trim().parse().ok().map(Duration::from_secs)
+    }
 }
 
 /// The exchange did not complete: no connection, a TLS failure, a timeout.
@@ -45,10 +59,51 @@ pub trait HttpPost: Send + Sync + 'static {
 const PATH: &str = "/v1/messages";
 const VERSION: &str = "2023-06-01";
 
-/// A failed call is retried after 0.5 s, 1 s, and 2 s, each plus up to one
-/// `BACKOFF` of jitter, then its error is returned.
-const RETRIES: u32 = 3;
+/// The first retry's backoff. Each later one doubles it, up to `MAX_BACKOFF`.
 const BACKOFF: Duration = Duration::from_millis(500);
+const MAX_BACKOFF: Duration = Duration::from_secs(32);
+
+/// The most retries of one call, whatever it failed of.
+const RETRIES: u32 = 8;
+
+/// The most retries after a fault: a failed exchange or a server error. Fewer
+/// than under pressure, since each can take the socket's whole timeout.
+const FAULT_RETRIES: u32 = 3;
+
+/// The most one call waits between its attempts, in all. The API's rate limits
+/// are per minute and refill continuously, so two minutes outlast a burst, and
+/// a longer shortage is better reported than waited out.
+const MAX_WAIT: Duration = Duration::from_secs(120);
+
+/// Why a call failed, and whether the same request can fare better.
+struct Failure {
+    error: ModelError,
+    retry: Retry,
+}
+
+#[derive(Clone, Copy)]
+enum Retry {
+    /// The same request fails again.
+    Never,
+    Fault,
+    /// The API is limiting this caller or is overloaded. It can say how long
+    /// to wait.
+    Pressure(Option<Duration>),
+}
+
+fn never(error: ModelError) -> Failure {
+    Failure {
+        error,
+        retry: Retry::Never,
+    }
+}
+
+fn fault(error: String) -> Failure {
+    Failure {
+        error: ModelError::Other(error),
+        retry: Retry::Fault,
+    }
+}
 
 pub struct AnthropicModel<C: Clock, E: Entropy> {
     http: Arc<dyn HttpPost>,
@@ -85,33 +140,58 @@ impl<C: Clock, E: Entropy> Model for AnthropicModel<C, E> {
         let http = Arc::clone(&self.http);
         let clock = self.clock.clone();
         // Drawn before the future exists, so the schedule depends on the seed
-        // and the order of calls, never on how the future is polled.
-        let mut backoffs = Vec::new();
-        for n in 0..RETRIES {
-            let jitter = self.entropy.next_u64() % BACKOFF.as_nanos() as u64;
-            backoffs.push(BACKOFF * (1 << n) + Duration::from_nanos(jitter));
-        }
-        let mut backoffs = backoffs.into_iter();
+        // and the order of calls, never on how the future is polled. The
+        // jitter is up to the backoff itself: one limit stops many agents at
+        // once, and they must not all come back at once.
+        let backoffs: Vec<(Duration, Duration)> = (0..RETRIES)
+            .map(|n| {
+                let backoff = (BACKOFF * (1 << n)).min(MAX_BACKOFF);
+                let jitter = self.entropy.next_u64() % backoff.as_nanos() as u64;
+                (backoff, Duration::from_nanos(jitter))
+            })
+            .collect();
         Box::pin(async move {
-            loop {
-                let outcome = match http.post(PATH, &headers, body.clone()).await {
-                    Ok(response) => classify(&response),
-                    Err(HttpError(e)) => Err(ModelError::Other(format!("transport: {e}"))),
+            let mut waited = Duration::ZERO;
+            let mut faults = 0;
+            for (backoff, jitter) in backoffs {
+                let failure = match attempt(&*http, &headers, body.clone()).await {
+                    Ok(response) => return Ok(response),
+                    Err(failure) => failure,
                 };
-                // A completion has no side effect, so retrying one is safe;
-                // a request the API refuses as malformed or too long would be
-                // refused again (§3.1).
-                match (outcome, backoffs.next()) {
-                    (
-                        Err(
-                            ModelError::RateLimited | ModelError::Overloaded | ModelError::Other(_),
-                        ),
-                        Some(delay),
-                    ) => clock.sleep(delay).await,
-                    (outcome, _) => return outcome,
+                let asked = match failure.retry {
+                    Retry::Never => return Err(failure.error),
+                    Retry::Fault if faults == FAULT_RETRIES => return Err(failure.error),
+                    Retry::Fault => {
+                        faults += 1;
+                        None
+                    }
+                    Retry::Pressure(asked) => asked,
+                };
+                // Never sooner than asked: an earlier retry is refused too.
+                let delay = backoff
+                    .max(asked.unwrap_or_default())
+                    .saturating_add(jitter);
+                waited = waited.saturating_add(delay);
+                if waited > MAX_WAIT {
+                    return Err(failure.error);
                 }
+                clock.sleep(delay).await;
             }
+            attempt(&*http, &headers, body)
+                .await
+                .map_err(|failure| failure.error)
         })
+    }
+}
+
+async fn attempt(
+    http: &dyn HttpPost,
+    headers: &[(String, String)],
+    body: Vec<u8>,
+) -> Result<ModelResponse, Failure> {
+    match http.post(PATH, headers, body).await {
+        Ok(response) => classify(&response),
+        Err(HttpError(e)) => Err(fault(format!("transport: {e}"))),
     }
 }
 
@@ -174,6 +254,11 @@ fn encode(req: &ModelRequest) -> Value {
         "max_tokens": req.config.max_tokens,
         "system": req.system_prompt,
         "messages": messages,
+        // Each step resends the transcript the last one sent and adds to its
+        // end. This caches the request up to its last block, so the next step
+        // reads it back at a fraction of the price and outside the input rate
+        // limit.
+        "cache_control": {"type": "ephemeral"},
     });
     if !req.tools.is_empty() {
         body["tools"] = req
@@ -194,13 +279,38 @@ fn encode(req: &ModelRequest) -> Value {
 #[derive(Deserialize)]
 struct ApiResponse {
     content: Vec<ContentBlock>,
+    stop_reason: Option<String>,
+    stop_details: Option<StopDetails>,
     usage: ApiUsage,
+}
+
+/// What a refusal says of itself. Either field can be null.
+#[derive(Default, Deserialize)]
+struct StopDetails {
+    category: Option<String>,
+    explanation: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ApiUsage {
+    /// The input past the cached prefix alone.
     input_tokens: u64,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
     output_tokens: u64,
+}
+
+impl ApiUsage {
+    /// The whole input, cached or not: a budget bounds what the model reads
+    /// (§8.1), which must not depend on whether a cache entry had expired.
+    fn usage(&self) -> Usage {
+        Usage {
+            input_tokens: self.input_tokens
+                + self.cache_creation_input_tokens.unwrap_or(0)
+                + self.cache_read_input_tokens.unwrap_or(0),
+            output_tokens: self.output_tokens,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -228,49 +338,99 @@ struct ApiErrorBody {
     #[serde(rename = "type")]
     kind: String,
     message: String,
+    /// An object whose fields depend on the error, or absent.
+    #[serde(default)]
+    details: Value,
 }
 
 /// Map a completed exchange onto a response or the `ModelError` taxonomy
 /// (§3.1).
-fn classify(response: &HttpResponse) -> Result<ModelResponse, ModelError> {
+fn classify(response: &HttpResponse) -> Result<ModelResponse, Failure> {
     if response.status == 200 {
         let parsed: ApiResponse = serde_json::from_slice(&response.body)
-            .map_err(|e| ModelError::Other(format!("malformed response body: {e}")))?;
-        let mut content = String::new();
-        let mut calls = Vec::new();
-        for block in parsed.content {
-            match block {
-                ContentBlock::Text { text } => content.push_str(&text),
-                ContentBlock::ToolUse { id, name, input } => calls.push(ToolCall {
-                    id: CallId::new(id),
-                    name,
-                    input,
-                }),
-                ContentBlock::Other => {}
-            }
-        }
-        return Ok(ModelResponse {
-            content,
-            calls,
-            usage: Usage {
-                input_tokens: parsed.usage.input_tokens,
-                output_tokens: parsed.usage.output_tokens,
-            },
-        });
+            .map_err(|e| fault(format!("malformed response body: {e}")))?;
+        return finished(parsed).map_err(never);
     }
     let detail = serde_json::from_slice::<ApiError>(&response.body)
         .map(|e| e.error)
         .unwrap_or(ApiErrorBody {
             kind: format!("http_{}", response.status),
             message: String::from_utf8_lossy(&response.body).into_owned(),
+            details: Value::Null,
         });
+    let pressure = |error| Failure {
+        error,
+        retry: Retry::Pressure(response.retry_after()),
+    };
     Err(match (response.status, detail.kind.as_str()) {
-        (429, _) => ModelError::RateLimited,
-        (529, _) | (_, "overloaded_error") => ModelError::Overloaded,
+        // The monthly spend cap: access resumes next month, not in a minute.
+        (429, _) if detail.details["error_code"] == "enforced_spend_limit_reached" => never(
+            ModelError::Other(format!("{}: {}", detail.kind, detail.message)),
+        ),
+        (429, _) => pressure(ModelError::RateLimited),
+        (529, _) | (_, "overloaded_error") => pressure(ModelError::Overloaded),
         // The API reports an over-long prompt as an invalid request.
-        (400, _) if detail.message.contains("prompt is too long") => ModelError::ContextOverflow,
-        (400, _) | (_, "invalid_request_error") => ModelError::InvalidRequest(detail.message),
-        _ => ModelError::Other(format!("{}: {}", detail.kind, detail.message)),
+        (400, _) if detail.message.contains("prompt is too long") => {
+            never(ModelError::ContextOverflow)
+        }
+        (400, _) | (_, "invalid_request_error") => {
+            never(ModelError::InvalidRequest(detail.message))
+        }
+        (408 | 500.., _) => fault(format!("{}: {}", detail.kind, detail.message)),
+        // A bad key or an unknown model, which no retry mends.
+        _ => never(ModelError::Other(format!(
+            "{}: {}",
+            detail.kind, detail.message
+        ))),
+    })
+}
+
+/// The response, if the model finished it (§3.1). One cut short is an error,
+/// because it reads like a finished one: its text as the run's answer, and its
+/// last tool call as a call with part of its input missing.
+fn finished(parsed: ApiResponse) -> Result<ModelResponse, ModelError> {
+    let usage = parsed.usage.usage();
+    match parsed.stop_reason.as_deref() {
+        Some("end_turn" | "tool_use" | "stop_sequence") => {}
+        Some("max_tokens") => {
+            return Err(ModelError::Other(format!(
+                "response cut off at the output ceiling, after {} tokens",
+                usage.output_tokens
+            )));
+        }
+        Some("model_context_window_exceeded") => return Err(ModelError::ContextOverflow),
+        Some("refusal") => {
+            let details = parsed.stop_details.unwrap_or_default();
+            let category = details.category.as_deref().unwrap_or("no category");
+            let explanation = details.explanation.as_deref().unwrap_or("no explanation");
+            return Err(ModelError::Other(format!(
+                "the model refused ({category}): {explanation}"
+            )));
+        }
+        other => {
+            return Err(ModelError::Other(format!(
+                "unexpected stop reason: {}",
+                other.unwrap_or("none")
+            )));
+        }
+    }
+    let mut content = String::new();
+    let mut calls = Vec::new();
+    for block in parsed.content {
+        match block {
+            ContentBlock::Text { text } => content.push_str(&text),
+            ContentBlock::ToolUse { id, name, input } => calls.push(ToolCall {
+                id: CallId::new(id),
+                name,
+                input,
+            }),
+            ContentBlock::Other => {}
+        }
+    }
+    Ok(ModelResponse {
+        content,
+        calls,
+        usage,
     })
 }
 
@@ -315,8 +475,32 @@ mod tests {
     fn reply(status: u16, body: Value) -> Result<HttpResponse, HttpError> {
         Ok(HttpResponse {
             status,
+            headers: Vec::new(),
             body: serde_json::to_vec(&body).expect("encode"),
         })
+    }
+
+    /// A 200 that stopped for `reason`, with one text block and one call.
+    fn stopped(reason: Value, details: Value) -> Result<HttpResponse, HttpError> {
+        reply(
+            200,
+            json!({
+                "content": [
+                    {"type": "text", "text": "half an ans"},
+                    {"type": "tool_use", "id": "tu_9", "name": "shell", "input": {}}
+                ],
+                "stop_reason": reason,
+                "stop_details": details,
+                "usage": {"input_tokens": 50, "output_tokens": 1234}
+            }),
+        )
+    }
+
+    fn limited(retry_after: &str) -> Result<HttpResponse, HttpError> {
+        let mut limited = error(429, "rate_limit_error", "slow down")?;
+        let header = ("Retry-After".to_string(), retry_after.to_string());
+        limited.headers.push(header);
+        Ok(limited)
     }
 
     fn done() -> Result<HttpResponse, HttpError> {
@@ -328,6 +512,8 @@ mod tests {
                     {"type": "thinking", "thinking": "skipped"},
                     {"type": "tool_use", "id": "tu_9", "name": "shell", "input": {"cmd": "ls"}}
                 ],
+                "stop_reason": "tool_use",
+                "stop_details": null,
                 "usage": {"input_tokens": 50, "output_tokens": 9}
             }),
         )
@@ -411,6 +597,7 @@ mod tests {
                     ]},
                 ],
                 "tools": [{"name": "shell", "description": "run", "input_schema": {"type": "object"}}],
+                "cache_control": {"type": "ephemeral"},
             })
         );
     }
@@ -434,8 +621,78 @@ mod tests {
         assert_eq!((outcome, posts), (invalid, 1));
     }
 
+    /// Each fails the call at once: the same request would stop the same way.
     #[test]
-    fn pressure_and_transport_failures_are_retried_with_backoff_up_to_a_bound() {
+    fn a_response_the_model_did_not_finish_is_an_error() {
+        let other = |text: &str| Err(ModelError::Other(text.to_string()));
+        let refusal = json!({"type": "refusal", "category": "cyber", "explanation": "no"});
+        let bare = json!({"type": "refusal", "category": null, "explanation": null});
+        for (reason, details, expected) in [
+            (
+                json!("max_tokens"),
+                Value::Null,
+                other("response cut off at the output ceiling, after 1234 tokens"),
+            ),
+            (
+                json!("model_context_window_exceeded"),
+                Value::Null,
+                Err(ModelError::ContextOverflow),
+            ),
+            (
+                json!("refusal"),
+                refusal,
+                other("the model refused (cyber): no"),
+            ),
+            (
+                json!("refusal"),
+                bare,
+                other("the model refused (no category): no explanation"),
+            ),
+            (
+                json!("pause_turn"),
+                Value::Null,
+                other("unexpected stop reason: pause_turn"),
+            ),
+            (
+                Value::Null,
+                Value::Null,
+                other("unexpected stop reason: none"),
+            ),
+        ] {
+            let (outcome, posts, _) = complete(vec![stopped(reason, details)]);
+            assert_eq!((outcome, posts), (expected, 1));
+        }
+        for reason in ["end_turn", "tool_use", "stop_sequence"] {
+            let (outcome, _, _) = complete(vec![stopped(json!(reason), Value::Null)]);
+            assert_eq!(outcome.expect("finished").content, "half an ans");
+        }
+    }
+
+    /// A budget counts what the model read (§8.1), so a cache hit and a miss
+    /// on the same request report the same input.
+    #[test]
+    fn cached_input_counts_as_input() {
+        for (fresh, written, read) in [(60, 0, 0), (10, 50, 0), (10, 0, 50)] {
+            let (outcome, _, _) = complete(vec![reply(
+                200,
+                json!({
+                    "content": [{"type": "text", "text": "ok"}],
+                    "stop_reason": "end_turn",
+                    "usage": {
+                        "input_tokens": fresh,
+                        "cache_creation_input_tokens": written,
+                        "cache_read_input_tokens": read,
+                        "output_tokens": 9
+                    }
+                }),
+            )]);
+            let usage = outcome.expect("completes").usage;
+            assert_eq!((usage.input_tokens, usage.output_tokens), (60, 9));
+        }
+    }
+
+    #[test]
+    fn pressure_and_faults_are_retried_with_backoff() {
         let (outcome, posts, took) = complete(vec![
             error(429, "rate_limit_error", "slow down"),
             error(529, "overloaded_error", "busy"),
@@ -444,11 +701,68 @@ mod tests {
         ]);
         assert!(outcome.is_ok());
         assert_eq!(posts, 4);
-        // 0.5 s, 1 s, and 2 s, each with under 0.5 s of jitter.
-        assert!(took >= Duration::from_millis(3_500) && took < Duration::from_secs(5));
+        // 0.5 s, 1 s, and 2 s, each with jitter under itself.
+        assert!(took >= Duration::from_millis(3_500) && took < Duration::from_secs(7));
+    }
 
-        let limited = || error(429, "rate_limit_error", "slow down");
-        let (outcome, posts, _) = complete(vec![limited(), limited(), limited(), limited()]);
-        assert_eq!((outcome, posts), (Err(ModelError::RateLimited), 4));
+    #[test]
+    fn every_retry_is_bounded() {
+        // Pressure by the total wait, whatever the jitter adds up to.
+        let limited_for_good = || error(429, "rate_limit_error", "slow down");
+        let replies = (0..=RETRIES).map(|_| limited_for_good()).collect();
+        let (outcome, posts, took) = complete(replies);
+        assert_eq!(outcome, Err(ModelError::RateLimited));
+        assert!(posts > 1 + FAULT_RETRIES as usize, "{posts} posts");
+        assert!(
+            took > Duration::from_secs(30) && took <= MAX_WAIT,
+            "{took:?}"
+        );
+
+        // A fault by its count.
+        let down = || error(500, "api_error", "down");
+        let (outcome, posts, _) = complete(vec![down(), down(), down(), down()]);
+        let expected = Err(ModelError::Other("api_error: down".to_string()));
+        assert_eq!((outcome, posts), (expected, 4));
+    }
+
+    #[test]
+    fn a_retry_waits_as_long_as_the_api_asks() {
+        let (outcome, posts, took) = complete(vec![limited("20"), done()]);
+        assert!(outcome.is_ok());
+        assert_eq!(posts, 2);
+        assert!(took >= Duration::from_secs(20) && took < Duration::from_secs(21));
+
+        // Longer than a call waits at all: it fails now, not after the wait.
+        for long in ["600", "18446744073709551615"] {
+            let (outcome, posts, took) = complete(vec![limited(long)]);
+            assert_eq!((outcome, posts), (Err(ModelError::RateLimited), 1));
+            assert_eq!(took, Duration::ZERO);
+        }
+
+        // Not a number of seconds: the backoff alone decides.
+        let (outcome, _, took) = complete(vec![limited("Sun, 20 Dec 2026 18:00:00 GMT"), done()]);
+        assert!(outcome.is_ok() && took < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn what_no_retry_mends_is_not_retried() {
+        let (outcome, posts, _) = complete(vec![error(
+            401,
+            "authentication_error",
+            "invalid x-api-key",
+        )]);
+        let expected = "authentication_error: invalid x-api-key".to_string();
+        assert_eq!((outcome, posts), (Err(ModelError::Other(expected)), 1));
+
+        let (outcome, posts, _) = complete(vec![reply(
+            429,
+            json!({"error": {
+                "type": "rate_limit_error",
+                "message": "usage limits reached",
+                "details": {"error_code": "enforced_spend_limit_reached"}
+            }}),
+        )]);
+        let expected = "rate_limit_error: usage limits reached".to_string();
+        assert_eq!((outcome, posts), (Err(ModelError::Other(expected)), 1));
     }
 }

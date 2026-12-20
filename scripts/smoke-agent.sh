@@ -24,6 +24,7 @@ class H(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("content-length", 0)))
         body = json.dumps({
             "content": [{"type": "text", "text": "smoke-ok"}],
+            "stop_reason": "end_turn",
             "usage": {"input_tokens": 10, "output_tokens": 5},
         }).encode()
         self.send_response(200)

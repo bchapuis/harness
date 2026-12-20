@@ -35,7 +35,11 @@ impl HttpPost for OriginPost {
             let exchange = async {
                 let (status, mut reader) = origin.exchange("POST", &path, &headers, &body).await?;
                 let body = reader.read_body().await?;
-                Ok(HttpResponse { status, body })
+                Ok(HttpResponse {
+                    status,
+                    headers: reader.headers().to_vec(),
+                    body,
+                })
             };
             tokio::time::timeout(REQUEST_TIMEOUT, exchange)
                 .await
@@ -63,7 +67,7 @@ mod tests {
             let mut request = vec![0u8; 4096];
             let n = socket.read(&mut request).await.expect("read");
             socket
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                .write_all(b"HTTP/1.1 429 Slow\r\nRetry-After: 7\r\ncontent-length: 2\r\n\r\nok")
                 .await
                 .expect("write");
             String::from_utf8_lossy(&request[..n]).into_owned()
@@ -78,8 +82,10 @@ mod tests {
             .expect("post");
         assert_eq!(
             (response.status, response.body.as_slice()),
-            (200, &b"ok"[..])
+            (429, &b"ok"[..])
         );
+        let retry_after = ("Retry-After".to_string(), "7".to_string());
+        assert!(response.headers.contains(&retry_after));
         assert_eq!(
             served.await.expect("server"),
             "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\

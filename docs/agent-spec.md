@@ -75,10 +75,11 @@ A model:
 - MUST pair each tool result with the call its call id names.
 - MUST present a workspace reset as runtime-authored input, never as a tool result, and SHOULD render it as the workspace-reset notice (§9.3).
 - MUST send the request's output ceiling as the ceiling, never a larger one.
-- MUST return the usage its provider reports.
+- MUST return the usage its provider reports. The input tokens are the whole request's, the part its provider served from a cache included: a budget (§8.1) bounds what the model reads, and MUST NOT depend on a cache entry's age.
+- MUST return a response only if the model finished it. One cut off at the output ceiling, or refused, is a `ModelError` and never a response: the runtime would take its text for the run's answer (§4.2), or execute a call whose input is cut short. One cut off because the context window filled is `ContextOverflow`.
 - MUST give returned calls ids unique within the run, or leave them empty.
 - MUST map an over-long transcript to `ContextOverflow` and a request the provider calls malformed to `InvalidRequest`.
-- MAY retry internally. It MUST NOT retry `ContextOverflow` or `InvalidRequest`, and MUST bound every other retry: `complete` resolves in finite logical time.
+- MAY retry internally. It MUST NOT retry `ContextOverflow` or `InvalidRequest`, and MUST bound every other retry: `complete` resolves in finite logical time. It SHOULD NOT retry sooner than its provider asks.
 - MUST meet the deterministic profile (actor §10).
 
 ### 3.2 The model's socket (`HttpPost`)
@@ -91,7 +92,7 @@ pub trait HttpPost: Send + Sync + 'static {
 }
 ```
 
-- **Socket:** `post` sends `body` with `headers` to `path` under the socket's base URL and returns the status and body, or an `HttpError` if the exchange did not complete. It MUST resolve every post under its own timeout, and SHOULD NOT retry.
+- **Socket:** `post` sends `body` with `headers` to `path` under the socket's base URL and returns the status, headers, and body, or an `HttpError` if the exchange did not complete. It MUST resolve every post under its own timeout, and SHOULD NOT retry.
 - **Adapter:** meets the model's side of §3.1, counting an `HttpError` as `Other`.
 
 ### 3.3 The sandbox (`SandboxProvider`, `Sandbox`)

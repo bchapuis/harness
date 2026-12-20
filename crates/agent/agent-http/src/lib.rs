@@ -110,6 +110,7 @@ impl Origin {
 /// A response body, read after its head.
 pub struct Reader {
     stream: Box<dyn Io>,
+    headers: Vec<(String, String)>,
     /// Bytes received and not yet consumed.
     buf: Vec<u8>,
     chunked: bool,
@@ -120,6 +121,7 @@ impl Reader {
     async fn open(stream: Box<dyn Io>) -> Result<(u16, Reader), String> {
         let mut reader = Reader {
             stream,
+            headers: Vec::new(),
             buf: Vec::new(),
             chunked: false,
             content_length: None,
@@ -151,8 +153,15 @@ impl Reader {
             } else if name.eq_ignore_ascii_case("content-length") {
                 reader.content_length = value.parse().ok();
             }
+            reader.headers.push((name.to_string(), value.to_string()));
         }
         Ok((status, reader))
+    }
+
+    /// The response's headers, in order and as sent: a name's case is the
+    /// server's.
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
     }
 
     /// The whole body: chunked, by its content length, or to EOF.
