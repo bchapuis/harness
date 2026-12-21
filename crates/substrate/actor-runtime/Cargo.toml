@@ -29,6 +29,7 @@ tokio-rustls.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 divan.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [[bench]]
 name = "dispatch"

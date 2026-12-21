@@ -28,7 +28,8 @@ pub enum TransportError {
 /// Carries frames between nodes (actor-cluster §3.1). Inbound frames reach the system
 /// through the channel given to `ClusterSystem::start`.
 pub trait Transport: Clone + Send + Sync + 'static {
-    /// Send one frame to `peer`, at most once.
+    /// Queue one frame for `peer`, sent at most once. It never waits on the
+    /// network, and fails at once for a peer that cannot be reached.
     fn send(
         &self,
         peer: NodeId,

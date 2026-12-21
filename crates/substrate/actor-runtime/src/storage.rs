@@ -42,7 +42,9 @@ use std::sync::MutexGuard;
 
 use actor::NodeId;
 use actor_cluster::AppliedVoters;
+use actor_cluster::EntryPayload;
 use actor_cluster::GroupId;
+use actor_cluster::MAX_COMMAND_BYTES;
 use actor_cluster::PersistedRaft;
 use actor_cluster::RaftEntry;
 use actor_cluster::RaftStorage;
@@ -51,8 +53,10 @@ use serde::Deserialize;
 use serde::Serialize;
 use wal::Wal;
 
-/// The longest log record read back. A longer length is corruption.
-const MAX_RECORD_BYTES: u32 = 1 << 20;
+/// The longest log record written or read back: the longest command a leader
+/// takes, and room for the index, the term, and the tags around it. A longer
+/// length read back is corruption.
+const MAX_RECORD_BYTES: u32 = MAX_COMMAND_BYTES as u32 + 64;
 
 // The four formats of compatibility §4.
 const LOG: compatibility::Format = compatibility::Format::new("actor.raft.log", 1);
@@ -112,7 +116,12 @@ impl FileRaftStorage {
     }
 
     fn open(dir: &Path) -> io::Result<FileRaftStorage> {
-        fs::create_dir_all(dir)?;
+        // The group's directory too: an earlier process may have made it and
+        // ended before it was synced.
+        if let Some(group) = dir.parent() {
+            create_dir(group, &mut wal::sync_dir)?;
+        }
+        create_dir(dir, &mut wal::sync_dir)?;
         let term: TermRecord = read_stamped(&dir.join("term"), &TERM, |body| {
             serde_json::from_slice(body)
         })?
@@ -208,6 +217,13 @@ impl RaftStorage for FileRaftStorage {
 
     fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck {
         self.write("log", |inner| {
+            // `Wal::append` panics on a record past its limit. A leader refuses
+            // such a command, so this one came from a faulty member.
+            if let Some(len) = entries.iter().find_map(oversized) {
+                return Err(invalid(format!(
+                    "a command of {len} bytes is past the limit of {MAX_COMMAND_BYTES}"
+                )));
+            }
             // Entry `i` is record `i - snapshot_index - 1` of the file, so
             // `from_index` entries is this many records to keep.
             let keep = from_index
@@ -255,6 +271,35 @@ impl RaftStorage for FileRaftStorage {
     }
 }
 
+/// The length of the command `entry` holds, if it is past the limit.
+fn oversized(entry: &RaftEntry) -> Option<usize> {
+    match &entry.payload {
+        EntryPayload::App(command) => Some(command.len()).filter(|len| *len > MAX_COMMAND_BYTES),
+        _ => None,
+    }
+}
+
+/// Make `dir`, and any parent it lacks, and `sync` the directory that lists each:
+/// syncing a file makes only its own entry durable, so without this a power loss
+/// could drop the store whole, with the votes it acknowledged.
+fn create_dir(dir: &Path, sync: &mut impl FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+    let parent = match dir.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => return Ok(()),
+    };
+    if !dir.is_dir() {
+        if !parent.is_dir() {
+            create_dir(parent, sync)?;
+        }
+        match fs::create_dir(dir) {
+            Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+            _ => {}
+        }
+    }
+    sync(parent)
+}
+
 /// Read the stamped file at `path`, or `None` when there is none.
 fn read_stamped<T, E: Display>(
     path: &Path,
@@ -289,7 +334,6 @@ fn invalid(why: impl Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actor_cluster::EntryPayload;
     use actor_cluster::MemoryRaftStorage;
 
     fn entry(term: u64, tag: u8) -> RaftEntry {
@@ -414,6 +458,44 @@ mod tests {
         let storage = open(dir.path());
         assert_eq!(storage.append(3, &[entry(1, 1)]), StorageAck::Failed);
         assert!(storage.failure().is_some());
+    }
+
+    #[test]
+    fn a_command_past_the_limit_fails_without_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = |len| RaftEntry {
+            term: u64::MAX,
+            payload: EntryPayload::App(vec![0; len]),
+        };
+        let storage = open(dir.path());
+        let longest = [command(MAX_COMMAND_BYTES)];
+        assert!(storage.append(0, &longest).persisted(), "the longest fits");
+        let past = [command(MAX_COMMAND_BYTES + 1)];
+        assert_eq!(storage.append(1, &past), StorageAck::Failed);
+        assert!(storage.failure().is_some());
+        drop(storage);
+        assert_eq!(open(dir.path()).load().log, longest);
+    }
+
+    #[test]
+    fn every_directory_made_is_synced_into_its_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let (data, group) = (root.path().join("data"), root.path().join("data/group"));
+        let node = group.join("node");
+        let synced = || {
+            let mut synced = Vec::new();
+            create_dir(&node, &mut |dir| {
+                synced.push(dir.to_path_buf());
+                Ok(())
+            })
+            .unwrap();
+            synced
+        };
+        assert_eq!(synced(), [root.path(), &data, &group]);
+        assert!(node.is_dir());
+        assert_eq!(synced(), [group.as_path()], "made before, synced again");
+        let refused = create_dir(&node, &mut |_| Err(io::ErrorKind::Other.into()));
+        assert!(refused.is_err());
     }
 
     /// The two refusals must not read alike: following the corruption remedy

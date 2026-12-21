@@ -210,6 +210,22 @@ async fn greet(from: &TcpCluster, to: &TcpCluster, name: &str) -> Result<String,
     .expect("an ask never hangs")
 }
 
+/// Asks from `from` to `node` fail `Unreachable`, once the first dial has
+/// failed: until then a send is only queued.
+async fn assert_unreachable(from: &TcpCluster, node: NodeId) {
+    let ghost = from.resolve::<Greeter>(ActorId::new(node, Path::new("/user/ghost"), 1));
+    let greet = || Greet("x".to_string());
+    timeout(Duration::from_secs(5), async {
+        while ghost.tell(greet()).await.is_ok() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the dial fails");
+    let reply = timeout(Duration::from_secs(1), ghost.ask(greet())).await;
+    assert_eq!(reply, Ok(Err(CallError::Unreachable)), "at once");
+}
+
 fn hello(name: &str) -> Result<String, CallError> {
     Ok(format!("Hello, {name}!"))
 }
@@ -276,7 +292,7 @@ async fn asks_racing_to_dial_one_peer_all_get_their_reply() {
 }
 
 #[tokio::test]
-async fn a_peer_with_no_listener_or_no_known_address_is_unreachable_at_once() {
+async fn a_peer_with_no_listener_or_no_known_address_is_unreachable() {
     let (listener, addr) = bind().await;
     let (gone, gone_addr) = bind().await;
     drop(gone);
@@ -286,11 +302,7 @@ async fn a_peer_with_no_listener_or_no_known_address_is_unreachable_at_once() {
         fixed(),
     );
     for node in [B, C] {
-        let ghost = a.resolve::<Greeter>(ActorId::new(node, Path::new("/user/ghost"), 1));
-        let reply = timeout(Duration::from_secs(5), ghost.ask(Greet("x".to_string())))
-            .await
-            .expect("an ask never hangs");
-        assert_eq!(reply, Err(CallError::Unreachable));
+        assert_unreachable(&a, node).await;
     }
 }
 
@@ -390,8 +402,8 @@ async fn mutual_tls_carries_traffic() {
 
 /// Nodes whose configs differ as `tune_a` and `tune_b` say never associate.
 async fn assert_refused(tune_a: impl FnOnce(&mut TcpConfig), tune_b: impl FnOnce(&mut TcpConfig)) {
-    let (a, b) = pair_with(tune_a, tune_b, fixed()).await;
-    assert_eq!(greet(&a, &b, "world").await, Err(CallError::Unreachable));
+    let (a, _b) = pair_with(tune_a, tune_b, fixed()).await;
+    assert_unreachable(&a, B).await;
 }
 
 #[tokio::test]
@@ -571,6 +583,36 @@ fn voter(
         system.add_member(peer);
     }
     system
+}
+
+/// The kernel takes connections to C's port and nothing answers them, as when a
+/// host swallows packets. A leader whose beats waited on C would miss B's
+/// election timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_that_never_answers_costs_the_other_two_no_election() {
+    let data = tempfile::tempdir().unwrap();
+    let mut raft = file_raft(data.path());
+    // Well under the five seconds a dial takes to give up, and well over what
+    // a busy machine delays a beat.
+    raft.election_timeout = Duration::from_secs(2);
+    let (listener_a, addr_a) = bind().await;
+    let (listener_b, addr_b) = bind().await;
+    let (_silent, addr_c) = bind().await;
+    let peers = BTreeMap::from([(A, addr_a), (B, addr_b), (C, addr_c)]);
+    let a = voter(A, listener_a, &raft, &peers);
+    let b = voter(B, listener_b, &raft, &peers);
+    let led = || {
+        a.leading_term(GroupId::CONTROL)
+            .or(b.leading_term(GroupId::CONTROL))
+    };
+    wait_until("a leader", || led().is_some()).await;
+    // Past the first handshake's five seconds, when a dial starts again.
+    let term = led();
+    for _ in 0..80 {
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(led(), term, "leadership moved");
+    }
+    assert_eq!(a.drain(C).await, Ok(()));
 }
 
 /// Listen on `addr` again, once the stopped node that held it has let go.

@@ -308,6 +308,10 @@ pub struct Membership {
     stability_window: Duration,
     stable_view: Mutex<Option<(View, Instant)>>,
     members: Mutex<Roster>,
+    /// The members pruned from the roster, each with the stamp of its down.
+    /// Down is terminal (invariant #15), so a pruned id is still refused: its
+    /// process may be running, and still count itself up.
+    buried: Mutex<BTreeMap<NodeId, u64>>,
     self_status: Mutex<MemberStatus>,
     incarnation: AtomicU64,
     self_stamp: AtomicU64,
@@ -339,6 +343,7 @@ impl Membership {
             stability_window: 2 * swim.probe_interval,
             stable_view: Mutex::new(None),
             members: Mutex::new(BTreeMap::new()),
+            buried: Mutex::default(),
             self_status: Mutex::new(if joining {
                 MemberStatus::Joining
             } else {
@@ -353,6 +358,15 @@ impl Membership {
 
     fn roster(&self) -> MutexGuard<'_, Roster> {
         self.members.lock().expect("members poisoned")
+    }
+
+    /// Taken after the roster where both are held.
+    fn buried(&self) -> MutexGuard<'_, BTreeMap<NodeId, u64>> {
+        self.buried.lock().expect("buried poisoned")
+    }
+
+    fn is_buried(&self, node: NodeId) -> bool {
+        self.buried().contains_key(&node)
     }
 
     fn select(&self, keep: impl Fn(NodeId, &Member) -> bool) -> Vec<NodeId> {
@@ -386,13 +400,13 @@ impl Membership {
         *self.self_status.lock().expect("self status poisoned")
     }
 
-    /// `node`'s state, this node's own included.
+    /// `node`'s state, this node's own and a pruned member's included.
     pub(crate) fn state_of(&self, node: NodeId) -> Option<MemberStatus> {
         if node == self.node {
-            Some(self.self_status())
-        } else {
-            self.status(node)
+            return Some(self.self_status());
         }
+        self.status(node)
+            .or_else(|| self.is_buried(node).then_some(MemberStatus::Removed))
     }
 
     pub fn self_incarnation(&self) -> u64 {
@@ -409,16 +423,18 @@ impl Membership {
 
     /// Add `node` up. Never revives a member already known.
     pub(crate) fn add_member(&self, node: NodeId, now: Instant) {
-        if node != self.node {
-            self.roster()
+        let mut roster = self.roster();
+        if node != self.node && !self.is_buried(node) {
+            roster
                 .entry(node)
                 .or_insert_with(|| Member::new(MemberStatus::Up, 0, now));
         }
     }
 
-    /// Whether `node` is down or a tombstone.
+    /// Whether `node` is down, a tombstone, or pruned after being one.
     pub fn is_down(&self, node: NodeId) -> bool {
-        self.read(node, |m| m.status.is_terminal()) == Some(true)
+        self.read(node, |m| m.status.is_terminal())
+            .unwrap_or_else(|| self.is_buried(node))
     }
 
     /// Every live peer.
@@ -443,6 +459,8 @@ impl Membership {
         self.read(node, |m| m.reachability)
     }
 
+    /// `node`'s state in the view, or `None` once a tombstone is pruned:
+    /// [`Self::is_down`] still remembers it.
     pub fn status(&self, node: NodeId) -> Option<MemberStatus> {
         self.read(node, |m| m.status)
     }
@@ -484,9 +502,13 @@ impl Membership {
     }
 
     /// We exchanged a probe with `node` at `incarnation`: it is reachable. A node
-    /// never seen before enters joining: liveness is not admission.
+    /// never seen before enters joining: liveness is not admission. A down node
+    /// stays down, however alive.
     pub(crate) fn mark_alive_direct(&self, node: NodeId, incarnation: u64, now: Instant) {
         let mut roster = self.roster();
+        if self.is_buried(node) {
+            return;
+        }
         let m = roster
             .entry(node)
             .or_insert_with(|| Member::new(MemberStatus::Joining, incarnation, now));
@@ -569,7 +591,9 @@ impl Membership {
         m.changed_at = now;
         (
             self.transition(node, Some(prev), status),
-            status == MemberStatus::Down,
+            // A tombstone counts: it is how a node cut off while the member
+            // was down first hears of it.
+            status.is_terminal(),
         )
     }
 
@@ -591,6 +615,9 @@ impl Membership {
         }
         let (event, downed) = {
             let mut roster = self.roster();
+            if self.is_buried(node) {
+                return false;
+            }
             let m = roster
                 .entry(node)
                 .or_insert_with(|| Member::new(MemberStatus::Joining, 0, now));
@@ -618,7 +645,7 @@ impl Membership {
             }
             (Some(_), MemberStatus::Up) => Event::MemberUp { observer, node },
             (_, MemberStatus::Draining) => Event::MemberDraining { observer, node },
-            (_, MemberStatus::Down) => Event::NodeDown { observer, node },
+            (_, MemberStatus::Down | MemberStatus::Removed) => Event::NodeDown { observer, node },
             _ => return None,
         })
     }
@@ -651,8 +678,14 @@ impl Membership {
                 m.changed_at = now;
             }
         }
-        roster.retain(|_, m| {
-            m.status != MemberStatus::Removed || now.duration_since(m.changed_at) < PRUNE_AFTER
+        let mut buried = self.buried();
+        roster.retain(|&node, m| {
+            let keep =
+                m.status != MemberStatus::Removed || now.duration_since(m.changed_at) < PRUNE_AFTER;
+            if !keep {
+                buried.insert(node, m.stamp);
+            }
+            keep
         });
         downed
     }
@@ -784,6 +817,26 @@ impl Membership {
         digest
     }
 
+    /// The tombstones a peer has missed: one for each member its `view` holds
+    /// live and this node pruned. A digest leaves pruned members out, so without
+    /// these a node cut off for longer than a tombstone lasts, the downed one
+    /// included, would never learn of the down.
+    pub(crate) fn missed_downs(&self, view: &[MemberDigest]) -> Vec<MemberDigest> {
+        let buried = self.buried();
+        view.iter()
+            .filter(|d| !d.status.is_terminal())
+            .filter_map(|d| {
+                Some(MemberDigest {
+                    node: d.node,
+                    status: MemberStatus::Removed,
+                    reachability: Reachability::Unreachable,
+                    incarnation: d.incarnation,
+                    stamp: *buried.get(&d.node)?,
+                })
+            })
+            .collect()
+    }
+
     /// Merge a peer's view (actor-cluster §5.2): state by the merge rule, reachability
     /// by incarnation then severity. Returns the nodes it downed.
     pub(crate) fn merge(&self, incoming: Vec<MemberDigest>, now: Instant) -> Vec<NodeId> {
@@ -814,8 +867,8 @@ impl Membership {
         events: &mut Vec<Event>,
     ) -> bool {
         let Some(m) = roster.get_mut(&d.node) else {
-            // A pruned tombstone stays pruned.
-            if d.status == MemberStatus::Removed {
+            // Pruned here, whatever the peer still holds.
+            if self.is_buried(d.node) {
                 return false;
             }
             roster.insert(
@@ -829,7 +882,7 @@ impl Membership {
                 },
             );
             events.extend(self.transition(d.node, None, d.status));
-            return d.status == MemberStatus::Down;
+            return d.status.is_terminal();
         };
         let (event, downed) = self.fold_status(d.node, m, d.status, d.stamp, now);
         events.extend(event);
@@ -889,14 +942,27 @@ impl Membership {
 
     /// The members `policy` would down. The Raft leader proposes each, so downing
     /// stays quorum-gated (invariant #22).
-    pub(crate) fn downing_candidates(&self, policy: DowningPolicy, now: Instant) -> Vec<NodeId> {
+    ///
+    /// `quorum_since` is when the leader's unbroken contact with a quorum began,
+    /// and a member's time unreachable counts from there at the earliest. What a
+    /// side without a quorum saw is no ground for a down (actor-cluster §5.4.3
+    /// item 4): not then, and not once the partition heals and it can commit.
+    pub(crate) fn downing_candidates(
+        &self,
+        policy: DowningPolicy,
+        quorum_since: Option<Instant>,
+        now: Instant,
+    ) -> Vec<NodeId> {
+        let Some(quorum_since) = quorum_since else {
+            return Vec::new();
+        };
         let DowningPolicy::Timeout(after) = policy else {
             return Vec::new();
         };
         self.select(|_, m| {
             !m.status.is_terminal()
                 && m.reachability == Reachability::Unreachable
-                && now.duration_since(m.changed_at) >= after
+                && now.duration_since(m.changed_at.max(quorum_since)) >= after
         })
     }
 }
@@ -952,6 +1018,121 @@ mod tests {
             unnamed.contains("tag") && !unnamed.contains("actor.membership"),
             "{unnamed}"
         );
+    }
+
+    const A: NodeId = NodeId::new(1);
+
+    fn gossip_view(node: NodeId) -> Membership {
+        let mode = MembershipMode::Gossip(GossipMode {
+            swim: SwimConfig::default(),
+            downing: DowningPolicy::Conservative,
+        });
+        Membership::new(node, &mode, Arc::new(()), false)
+    }
+
+    fn claim(node: NodeId, status: MemberStatus, stamp: u64) -> MemberDigest {
+        MemberDigest {
+            node,
+            status,
+            reachability: Reachability::Reachable,
+            incarnation: 0,
+            stamp,
+        }
+    }
+
+    /// A's view after it downed B at `stamp` and pruned the tombstone, and the
+    /// time it is then.
+    fn pruned(stamp: u64) -> (Membership, Instant) {
+        let view = gossip_view(A);
+        view.add_member(B, Instant::ZERO);
+        assert!(view.apply_stamped(B, MemberStatus::Down, stamp, Instant::ZERO));
+        let removed = Instant::ZERO + TOMBSTONE_AFTER;
+        view.tick(removed);
+        assert_eq!(view.status(B), Some(MemberStatus::Removed));
+        let now = removed + PRUNE_AFTER;
+        view.tick(now);
+        assert_eq!(view.status(B), None, "pruned from the view");
+        (view, now)
+    }
+
+    /// Invariant #15 past the tombstone: B was cut off for all of it, still
+    /// runs, and still counts itself up.
+    #[test]
+    fn a_pruned_node_never_comes_back() {
+        let (view, now) = pruned(0);
+        view.mark_alive_direct(B, 7, now);
+        view.merge(vec![claim(B, MemberStatus::Up, 0)], now);
+        view.apply_stamped(B, MemberStatus::Up, 99, now);
+        view.add_member(B, now);
+        assert!(view.is_down(B));
+        assert!(!view.in_rotation(B));
+        assert_eq!(view.members(), []);
+        assert_eq!(view.state_of(B), Some(MemberStatus::Removed));
+        let seen_again = view.merge(vec![claim(B, MemberStatus::Removed, 0)], now);
+        assert_eq!(seen_again, [], "a down is told once");
+    }
+
+    /// The nodes cut off with B, and B itself, learn of the down they missed.
+    #[test]
+    fn a_peer_that_missed_a_down_is_told_after_the_tombstone_is_pruned() {
+        for stamp in [0, 9] {
+            let (view, now) = pruned(stamp);
+            let b = gossip_view(B);
+            b.merge(view.missed_downs(&b.digest()), now);
+            assert_eq!(b.self_status(), MemberStatus::Removed);
+
+            let c = gossip_view(NodeId::new(3));
+            c.add_member(B, Instant::ZERO);
+            assert_eq!(c.merge(view.missed_downs(&c.digest()), now), [B]);
+            assert_eq!(view.missed_downs(&c.digest()).len(), 0, "told");
+        }
+    }
+
+    /// Down is spread for a while only: a node cut off meanwhile hears of it
+    /// first as a tombstone, whether or not it knew the member.
+    #[test]
+    fn a_down_first_heard_of_as_removed_is_still_a_down() {
+        struct Downs(Mutex<Vec<NodeId>>);
+        impl EventSink for Downs {
+            fn emit(&self, event: Event) {
+                if let Event::NodeDown { node, .. } = event {
+                    self.0.lock().expect("downs").push(node);
+                }
+            }
+        }
+        for known in [true, false] {
+            let downs = Arc::new(Downs(Mutex::default()));
+            let events = Arc::clone(&downs) as Arc<dyn EventSink>;
+            let view =
+                Membership::new(A, &MembershipMode::Static { detector: None }, events, false);
+            if known {
+                view.add_member(B, Instant::ZERO);
+            }
+            let tombstone = || vec![claim(B, MemberStatus::Removed, 0)];
+            assert_eq!(view.merge(tombstone(), Instant::ZERO), [B], "{known}");
+            assert_eq!(view.merge(tombstone(), Instant::ZERO), [], "told once");
+            assert_eq!(*downs.0.lock().expect("downs"), [B]);
+        }
+    }
+
+    /// Actor-cluster §5.4.3 item 4: the time a side spent without a quorum
+    /// counts for nothing once the partition heals.
+    #[test]
+    fn a_leader_downs_only_for_the_time_it_heard_a_quorum() {
+        let after = Duration::from_secs(5);
+        let policy = DowningPolicy::Timeout(after);
+        let view = gossip_view(A);
+        view.add_member(B, Instant::ZERO);
+        let gone = MemberDigest {
+            reachability: Reachability::Unreachable,
+            ..claim(B, MemberStatus::Up, 0)
+        };
+        view.merge(vec![gone], Instant::ZERO);
+        let healed = Instant::ZERO + 10 * after;
+        assert_eq!(view.downing_candidates(policy, None, healed), []);
+        assert_eq!(view.downing_candidates(policy, Some(healed), healed), []);
+        let later = healed + after;
+        assert_eq!(view.downing_candidates(policy, Some(healed), later), [B]);
     }
 
     /// A stopped node keeps its first reason, and still adopts an outcome a peer

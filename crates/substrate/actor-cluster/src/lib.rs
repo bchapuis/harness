@@ -42,6 +42,7 @@ pub use raft::AppliedVoters;
 pub use raft::Committed;
 pub use raft::EntryPayload;
 pub use raft::GroupId;
+pub use raft::MAX_COMMAND_BYTES;
 pub use raft::MemoryRaftStorage;
 pub use raft::PersistedRaft;
 pub use raft::RaftConfig;

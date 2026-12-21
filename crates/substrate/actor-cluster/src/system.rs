@@ -26,6 +26,7 @@ use actor::Codec;
 use actor::Entropy;
 use actor::Event;
 use actor::EventSink;
+use actor::Instant;
 use actor::Mailbox;
 use actor::Manifest;
 use actor::NodeId;
@@ -51,6 +52,7 @@ use crate::membership::MembershipCommand;
 use crate::membership::MembershipError;
 use crate::membership::MembershipMode;
 use crate::membership::SwimConfig;
+use crate::placement::mix64;
 use crate::protocol::CallId;
 use crate::protocol::Frame;
 use crate::protocol::RaftBeat;
@@ -108,16 +110,21 @@ impl Default for ClusterConfig {
     }
 }
 
-/// Requests awaiting an answer, under ids drawn in sequence.
+/// Requests awaiting an answer, under ids drawn in sequence from a start of
+/// this process's own. A peer can answer the process that held this node id
+/// before: from a common start, its late answer would carry the id of a request
+/// this one just made, and complete it (actor-cluster §4 item 4).
 struct Waiters<V> {
     next: AtomicU64,
     waiting: Mutex<BTreeMap<u64, V>>,
 }
 
 impl<V> Waiters<V> {
-    fn new() -> Waiters<V> {
+    /// Scattered from `incarnation`, which differs between processes but may
+    /// differ by one.
+    fn new(incarnation: u64) -> Waiters<V> {
         Waiters {
-            next: AtomicU64::new(0),
+            next: AtomicU64::new(mix64(incarnation)),
             waiting: Mutex::default(),
         }
     }
@@ -134,6 +141,13 @@ impl<V> Waiters<V> {
 
     fn take(&self, id: u64) -> Option<V> {
         self.lock().remove(&id)
+    }
+
+    /// Take the waiter of `id` if it `expects` this answer.
+    fn take_if(&self, id: u64, expects: impl FnOnce(&V) -> bool) -> Option<V> {
+        let mut waiting = self.lock();
+        waiting.get(&id).filter(|waiter| expects(waiter))?;
+        waiting.remove(&id)
     }
 }
 
@@ -157,6 +171,9 @@ struct Inner<C, E, S, T> {
     receptionist: Arc<ReceptionistState>,
     /// Each open application group's committed stream.
     commit_sinks: Mutex<BTreeMap<GroupId, Sender<Committed>>>,
+    /// Held while the control group's commits are taken and applied, so they
+    /// apply in commit order whichever tasks bring them.
+    applying: Mutex<()>,
     stopped: AtomicBool,
     /// The singleton managers, which the stop wakes (cluster-utilities §5 item 5).
     singleton_managers: Arc<Managers>,
@@ -229,10 +246,11 @@ where
                 raft,
                 swim,
                 events: config.events,
-                calls: Waiters::new(),
-                pings: Waiters::new(),
+                calls: Waiters::new(config.incarnation),
+                pings: Waiters::new(config.incarnation),
                 receptionist: Arc::default(),
                 commit_sinks: Mutex::default(),
+                applying: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 singleton_managers: Arc::default(),
                 authorizer: config.authorizer,
@@ -618,10 +636,18 @@ where
     /// applying for good. It keeps gossiping, so peers still deliver the outcome of
     /// every transition it can name, and keeps acknowledging appends, which are
     /// about durability; `raft_driver` hands its leadership away.
-    async fn apply_membership_commits(&self, committed: Vec<Committed>) {
+    ///
+    /// Returns the nodes the commits downed, for the caller to run the cascade.
+    fn apply_membership_commits(&self) -> Vec<NodeId> {
+        let mut downed = Vec::new();
+        let _applying = self.inner.applying.lock().expect("applying poisoned");
+        let committed = self
+            .group(GroupId::CONTROL)
+            .map(|control| control.take_committed())
+            .unwrap_or_default();
         let membership = &self.inner.membership;
         if membership.failure().is_some() {
-            return;
+            return downed;
         }
         for observation in committed {
             let (index, bytes) = match observation {
@@ -632,7 +658,7 @@ where
                          which this build cannot install, so this node stopped applying \
                          membership transitions rather than skip the ones it subsumes",
                     ));
-                    return;
+                    return downed;
                 }
             };
             let command = match MembershipCommand::decode(&bytes) {
@@ -643,13 +669,33 @@ where
                          this build can read ({why}), so this node stopped applying \
                          membership transitions rather than skip one its peers will apply",
                     ));
-                    return;
+                    return downed;
                 }
             };
             let (node, status) = command.effect();
             if membership.apply_stamped(node, status, index, self.inner.clock.now()) {
-                self.node_down_cascade(node).await;
+                downed.push(node);
             }
+        }
+        downed
+    }
+
+    /// Move an application group's commits to its stream. The sinks stay locked
+    /// from the take to the last send, so commit order holds.
+    fn route_commits(&self, group: GroupId) {
+        let mut sinks = self.commit_sinks();
+        let Some(raft) = self.group(group) else {
+            return;
+        };
+        let committed = raft.take_committed();
+        let dropped = sinks.get(&group).is_some_and(|sink| {
+            committed
+                .into_iter()
+                .any(|observation| sink.try_send(observation).is_err())
+        });
+        // The caller wanted only the election (`open_group`).
+        if dropped {
+            sinks.remove(&group);
         }
     }
 
@@ -975,7 +1021,8 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
                 correlation,
                 outcome,
             } => {
-                if let Some((_, tx)) = self.inner.calls.take(correlation.0) {
+                let asked = |&(target, _): &(NodeId, _)| target == from;
+                if let Some((_, tx)) = self.inner.calls.take_if(correlation.0, asked) {
                     let _ = tx.send(outcome);
                 }
             }
@@ -984,11 +1031,15 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
                 incarnation,
                 digest,
             } => {
+                let membership = &self.inner.membership;
+                let missed = membership.missed_downs(&digest);
                 self.absorb_gossip(from, incarnation, digest).await;
+                let mut digest = membership.digest();
+                digest.extend(missed);
                 let ack = Frame::Ack {
                     seq,
-                    incarnation: self.inner.membership.self_incarnation(),
-                    digest: self.inner.membership.digest(),
+                    incarnation: membership.self_incarnation(),
+                    digest,
                 };
                 let _ = self.inner.transport.send(from, ack).await;
             }
@@ -1208,9 +1259,10 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
         }
     }
 
-    /// Announce an election, route the commits, and send the messages. The control
-    /// group's commits are applied here, in the step they land, because the
-    /// cascade they may run must not trail them; another group's go to its stream.
+    /// Announce an election, deliver the group's commits, and send the messages.
+    /// The control group's commits are applied here, in the step they land,
+    /// because the cascade they may run must not trail them; another group's go
+    /// to its stream.
     async fn apply_raft_output(&self, group: GroupId, out: RaftOutput) {
         if let Some(term) = out.elected {
             self.inner.events.emit(Event::LeaderElected {
@@ -1220,19 +1272,11 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             });
         }
         if group == GroupId::CONTROL {
-            self.apply_membership_commits(out.committed).await;
-        } else if !out.committed.is_empty() {
-            // No await between here and the last send, so commit order holds.
-            let mut sinks = self.commit_sinks();
-            let dropped = sinks.get(&group).is_some_and(|sink| {
-                out.committed
-                    .into_iter()
-                    .any(|observation| sink.try_send(observation).is_err())
-            });
-            // The caller wanted only the election (`open_group`).
-            if dropped {
-                sinks.remove(&group);
+            for node in self.apply_membership_commits() {
+                self.node_down_cascade(node).await;
             }
+        } else {
+            self.route_commits(group);
         }
         for (to, message) in out.messages {
             let _ = self
@@ -1250,6 +1294,8 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
     async fn raft_driver(self, mode: LeaderMode) {
         let raft = Arc::clone(self.inner.raft.as_ref().expect("leader mode has raft"));
         let membership = &self.inner.membership;
+        // Since when this node has led in unbroken contact with a quorum.
+        let mut quorum_since: Option<Instant> = None;
         loop {
             self.inner.clock.sleep(mode.raft.heartbeat_interval).await;
             if self.is_stopped() {
@@ -1284,7 +1330,12 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             for (group, out) in outputs {
                 self.apply_raft_output(group, out).await;
             }
-            let Some(control) = raft.group(GroupId::CONTROL).filter(|c| c.is_leader()) else {
+            let control = raft.group(GroupId::CONTROL).filter(|c| c.is_leader());
+            quorum_since = control
+                .as_ref()
+                .filter(|control| control.hears_quorum(now))
+                .map(|_| quorum_since.unwrap_or(now));
+            let Some(control) = control else {
                 continue;
             };
             if membership.failure().is_some() {
@@ -1302,13 +1353,13 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             for node in membership.leaving_members() {
                 propose(MembershipCommand::Leave(node));
             }
-            for node in membership.downing_candidates(mode.downing, now) {
+            for node in membership.downing_candidates(mode.downing, quorum_since, now) {
                 propose(MembershipCommand::Down(node));
             }
             // A down voter leaves the voter set by a committed change
             // (actor-cluster §5.4.3 item 2). Read from the applied view, so the
             // removal follows the down in the log, and re-proposed until it
-            // applies; this leader removes itself the same way and steps down.
+            // applies; this leader removes itself the same way and retires.
             for node in control.voters() {
                 if self.is_terminal(node) {
                     control.propose(EntryPayload::RemoveVoter(node));
@@ -1502,5 +1553,148 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
                 .send(peer, Frame::Watch { target, watcher })
                 .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt;
+
+    use super::*;
+    use crate::raft::RaftConfig;
+
+    const A: NodeId = NodeId::new(1);
+    const B: NodeId = NodeId::new(2);
+    const C: NodeId = NodeId::new(3);
+
+    /// A node whose clock stands still, whose tasks never run, and whose frames
+    /// go nowhere: each test drives the steps itself.
+    #[derive(Clone)]
+    struct Still;
+
+    impl Clock for Still {
+        fn now(&self) -> Instant {
+            Instant::from_nanos(1)
+        }
+
+        async fn sleep(&self, _dur: Duration) {
+            std::future::pending().await
+        }
+    }
+
+    impl Entropy for Still {
+        fn next_u64(&self) -> u64 {
+            0
+        }
+    }
+
+    impl Spawner for Still {
+        fn launch(&self, _task: BoxFuture<'static, ()>) {}
+    }
+
+    impl Transport for Still {
+        async fn send(
+            &self,
+            _peer: NodeId,
+            _frame: Frame,
+        ) -> Result<(), crate::protocol::TransportError> {
+            Ok(())
+        }
+    }
+
+    type StillNode = ClusterSystem<Still, Still, Still, Still>;
+
+    fn node(membership: MembershipMode, incarnation: u64) -> StillNode {
+        let config = ClusterConfig {
+            membership,
+            incarnation,
+            ..ClusterConfig::default()
+        };
+        let (_, inbound) = async_channel::unbounded();
+        ClusterSystem::start(A, Still, Still, Still, Still, inbound, config)
+    }
+
+    /// The first process under an id, and the one after it.
+    fn restarted() -> [StillNode; 2] {
+        [1, 2].map(|incarnation| node(MembershipMode::Static { detector: None }, incarnation))
+    }
+
+    /// Run a step that waits on nothing.
+    fn step(step: impl Future<Output = ()>) {
+        step.now_or_never().expect("the step waits on nothing");
+    }
+
+    #[test]
+    fn a_reply_to_the_process_before_completes_no_ask_of_this_one() {
+        let [before, after] = restarted();
+        let (old, _waiting) = oneshot::channel();
+        let (new, mut answer) = oneshot::channel();
+        let late = before.inner.calls.register((B, old));
+        let asked = after.inner.calls.register((B, new));
+        let reply = |id| Frame::Reply {
+            correlation: CallId(id),
+            outcome: Ok(vec![7]),
+        };
+        step(after.dispatch(B, reply(late)));
+        assert_eq!(answer.try_recv(), Ok(None), "a late reply");
+        step(after.dispatch(C, reply(asked)));
+        assert_eq!(answer.try_recv(), Ok(None), "a reply from another node");
+        step(after.dispatch(B, reply(asked)));
+        assert_eq!(answer.try_recv(), Ok(Some(Ok(vec![7]))));
+    }
+
+    /// Else the late ack would clear a suspicion of whomever this process probes.
+    #[test]
+    fn an_ack_to_the_process_before_answers_no_probe_of_this_one() {
+        let [before, after] = restarted();
+        let (old, _waiting) = oneshot::channel();
+        let (new, mut answer) = oneshot::channel();
+        let late = before.inner.pings.register(old);
+        let probed = after.inner.pings.register(new);
+        let ack = |seq| Frame::Ack {
+            seq,
+            incarnation: 3,
+            digest: Vec::new(),
+        };
+        step(after.dispatch(B, ack(late)));
+        assert_eq!(answer.try_recv(), Ok(None));
+        step(after.dispatch(B, ack(probed)));
+        assert_eq!(answer.try_recv(), Ok(Some(3)));
+    }
+
+    /// Two tasks each ran a step that committed, and the later one delivers
+    /// first.
+    #[test]
+    fn a_stream_keeps_commit_order_when_the_later_step_delivers_first() {
+        let group = GroupId::application(7);
+        let system = node(
+            MembershipMode::Leader(LeaderMode {
+                swim: SwimConfig::default(),
+                raft: RaftConfig::new(vec![A]),
+                downing: crate::membership::DowningPolicy::Conservative,
+            }),
+            1,
+        );
+        let stream = system.open_group(group, vec![A]);
+        let raft = system.group(group).expect("open");
+        let commit = |at: u64, command: &[u8]| {
+            let now = Instant::ZERO + Duration::from_secs(at);
+            let out = raft.tick(now, &Still);
+            raft.propose(EntryPayload::App(command.to_vec()));
+            out
+        };
+        let elected = commit(10, b"first");
+        let first = commit(11, b"second");
+        let second = commit(12, b"third");
+        for out in [second, first, elected] {
+            step(system.apply_raft_output(group, out));
+        }
+        let commands: Vec<Vec<u8>> = std::iter::from_fn(|| stream.try_recv().ok())
+            .map(|observation| match observation {
+                Committed::Apply { command, .. } => command,
+                Committed::Snapshot { .. } => panic!("no snapshot was taken"),
+            })
+            .collect();
+        assert_eq!(commands, [b"first".to_vec(), b"second".to_vec()]);
     }
 }

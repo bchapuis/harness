@@ -18,6 +18,10 @@ use actor::NodeId;
 use serde::Deserialize;
 use serde::Serialize;
 
+/// The longest command a group's log takes: a leader refuses a longer one, so
+/// no store has to (actor-cluster §3.4).
+pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+
 /// Names one consensus group on every node of a cluster.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub struct GroupId(u64);
@@ -330,6 +334,8 @@ impl MultiRaft {
             snapshot: persisted.snapshot,
             commit: persisted.snapshot_index,
             applied: persisted.snapshot_index,
+            untaken: Vec::new(),
+            retired_at: now,
             voters,
             voters_index,
             learners,
@@ -427,6 +433,13 @@ enum Role {
     Follower,
     Candidate,
     Leader,
+    /// A leader that applied its own removal. It leads nothing more, but keeps
+    /// replicating until a quorum of the new set can know of the commit
+    /// (actor-cluster §3.5).
+    Retiring,
+    /// A retiring leader that met a higher term first. It stands again, on the
+    /// votes of the new set alone, to finish.
+    RetiringCandidate,
 }
 
 /// One item of a group's committed stream, in commit order.
@@ -496,12 +509,12 @@ pub enum RaftMessage {
     },
 }
 
-/// What one step produced: messages to send, observations committed, and the
-/// term won if the step elected this node.
+/// What one step produced: messages to send, and the term won if the step
+/// elected this node. What it committed waits in the group for
+/// [`RaftGroup::take_committed`].
 #[derive(Default)]
 pub(crate) struct RaftOutput {
     pub messages: Vec<(NodeId, RaftMessage)>,
-    pub committed: Vec<Committed>,
     pub elected: Option<u64>,
 }
 
@@ -516,6 +529,10 @@ struct RaftState {
     snapshot: Option<Vec<u8>>,
     commit: u64,
     applied: u64,
+    /// What this node applied and no one has taken yet, in commit order.
+    untaken: Vec<Committed>,
+    /// On a retiring leader, when it applied its own removal.
+    retired_at: Instant,
     voters: Vec<NodeId>,
     /// The entry that made `voters`, 0 for the founding set. It can lie past
     /// `applied` after a restart, which replays the log from its start.
@@ -617,6 +634,26 @@ impl RaftGroup {
     #[cfg(test)]
     fn term(&self) -> u64 {
         self.lock().term
+    }
+
+    /// Everything committed since the last call, in commit order. Steps run on
+    /// several tasks, so commits are taken from the group and not returned by
+    /// the step: two callers that each held their own could deliver them
+    /// swapped. A caller that delivers them MUST hold one lock from before the
+    /// take until after the delivery.
+    pub(crate) fn take_committed(&self) -> Vec<Committed> {
+        std::mem::take(&mut self.lock().untaken)
+    }
+
+    /// Whether this node leads and a quorum of voters has answered it within
+    /// the last election timeout. Unlike the lease it survives a handoff that
+    /// failed: it says whom the leader can reach, not that it alone leads.
+    pub(crate) fn hears_quorum(&self, now: Instant) -> bool {
+        let state = self.lock();
+        state.role == Role::Leader
+            && self
+                .quorum_stamp(&state, now)
+                .is_some_and(|oldest| now < Instant::from_nanos(oldest) + self.election_timeout)
     }
 
     /// This node itself when leading, else the sender of the last accepted append.
@@ -740,6 +777,18 @@ impl RaftGroup {
         self.rearm_election(state, now, entropy);
     }
 
+    /// Follow a higher `term` that a message other than a leader's carried. No
+    /// leader is known in it, so a retiring leader has still told no one of its
+    /// removal, and stands at the next tick.
+    fn follow_term<E: Entropy>(&self, state: &mut RaftState, term: u64, now: Instant, entropy: &E) {
+        let retiring = matches!(state.role, Role::Retiring | Role::RetiringCandidate);
+        self.become_follower(state, term, now, entropy);
+        if retiring && !state.storage_failed {
+            state.role = Role::RetiringCandidate;
+            state.election_deadline = now;
+        }
+    }
+
     fn rearm_election<E: Entropy>(&self, state: &mut RaftState, now: Instant, entropy: &E) {
         let span = self.election_timeout.as_nanos() as u64;
         let jitter = Duration::from_nanos(entropy.next_u64() % span.max(1));
@@ -852,23 +901,27 @@ impl RaftGroup {
                     && state.role != Role::Leader
                 {
                     self.start_election(state, now, entropy, &mut out, true);
-                    self.drain_committed(state, &mut out, now, entropy);
+                    self.drain_committed(state, now, entropy);
                 }
                 out
             }
         }
     }
 
-    /// Campaign when the election timer fires; replicate when leading. A learner
-    /// and a poisoned voter do neither.
+    /// Campaign when the election timer fires; replicate when leading or
+    /// retiring. A learner and a poisoned voter do neither.
     pub(crate) fn tick<E: Entropy>(&self, now: Instant, entropy: &E) -> RaftOutput {
         let mut out = RaftOutput::default();
         let mut state = self.lock();
-        if !state.voters.contains(&self.node) || state.storage_failed {
+        let retiring = matches!(state.role, Role::Retiring | Role::RetiringCandidate);
+        if !(retiring || state.voters.contains(&self.node)) || state.storage_failed {
             return out;
         }
         match state.role {
-            Role::Follower | Role::Candidate if now >= state.election_deadline => {
+            Role::Retiring => self.replicate(&mut state, &mut out, now),
+            Role::Follower | Role::Candidate | Role::RetiringCandidate
+                if now >= state.election_deadline =>
+            {
                 self.start_election(&mut state, now, entropy, &mut out, false)
             }
             Role::Leader => {
@@ -877,7 +930,7 @@ impl RaftGroup {
             }
             _ => {}
         }
-        self.drain_committed(&mut state, &mut out, now, entropy);
+        self.drain_committed(&mut state, now, entropy);
         out
     }
 
@@ -890,11 +943,19 @@ impl RaftGroup {
         out: &mut RaftOutput,
         transfer: bool,
     ) {
-        state.role = Role::Candidate;
+        if state.role != Role::RetiringCandidate {
+            state.role = Role::Candidate;
+        }
         state.term += 1;
         state.voted_for = Some(self.node);
         state.leader = None;
-        state.votes = BTreeSet::from([self.node]);
+        // Its own vote counts only while it is a voter (invariant #22).
+        state.votes = state
+            .voters
+            .iter()
+            .copied()
+            .filter(|&voter| voter == self.node)
+            .collect();
         let persisted = self.persist_term(state);
         self.rearm_election(state, now, entropy);
         if persisted == StorageAck::Failed {
@@ -917,16 +978,24 @@ impl RaftGroup {
     }
 
     fn become_leader(&self, state: &mut RaftState, out: &mut RaftOutput, now: Instant) {
-        state.role = Role::Leader;
-        state.leader = Some(self.node);
+        let retiring = state.role == Role::RetiringCandidate;
         state.heard = Some(now);
         state.acked.clear();
         state.lease_revoked = false;
-        out.elected = Some(state.term);
         let next = state.last_index() + 1;
         let members: Vec<NodeId> = state.members().collect();
         state.next = members.iter().map(|&n| (n, next)).collect();
         state.matched = members.iter().map(|&n| (n, 0)).collect();
+        // Back only to spread the commit it holds: it announces no election and
+        // opens no term with an entry.
+        if retiring {
+            state.role = Role::Retiring;
+            state.retired_at = now;
+            return;
+        }
+        state.role = Role::Leader;
+        state.leader = Some(self.node);
+        out.elected = Some(state.term);
         let term = state.term;
         self.append_entry(
             state,
@@ -962,8 +1031,13 @@ impl RaftGroup {
     /// entry of this term has committed: the proposer retries. Voters apply a
     /// change on commit, so two pending changes let a follower's view trail the
     /// leader's by two, and those two sets need not share a quorum
-    /// (actor-cluster §3.5).
+    /// (actor-cluster §3.5). A command past [`MAX_COMMAND_BYTES`] is refused:
+    /// it can come from any member, and a store that refused it would stop
+    /// this voter for good.
     pub(crate) fn propose(&self, payload: EntryPayload) -> bool {
+        if matches!(&payload, EntryPayload::App(command) if command.len() > MAX_COMMAND_BYTES) {
+            return false;
+        }
         let mut state = self.lock();
         if state.role != Role::Leader || state.storage_failed {
             return false;
@@ -1080,17 +1154,11 @@ impl RaftGroup {
     }
 
     /// Apply newly committed entries: voter changes here, application commands
-    /// to the caller. A leader that commits its own removal steps down.
+    /// to `untaken`. A leader that commits its own removal retires.
     ///
     /// A new voter set is durable before this returns, so before any vote or
     /// campaign that counts it. A replay skips the changes it already holds.
-    fn drain_committed<E: Entropy>(
-        &self,
-        state: &mut RaftState,
-        out: &mut RaftOutput,
-        now: Instant,
-        entropy: &E,
-    ) {
+    fn drain_committed<E: Entropy>(&self, state: &mut RaftState, now: Instant, entropy: &E) {
         while state.applied < state.commit {
             state.applied += 1;
             let index = state.applied;
@@ -1127,16 +1195,41 @@ impl RaftGroup {
                         return;
                     }
                     if node == self.node && state.role == Role::Leader {
-                        let term = state.term;
-                        self.become_follower(state, term, now, entropy);
+                        state.role = Role::Retiring;
+                        state.retired_at = now;
                         state.leader = None;
+                        // A pending confirmation re-checks, and finds it lost.
+                        state.wakers.clear();
+                        self.finish_retiring(state, now, entropy);
                     }
                 }
                 EntryPayload::App(command) => {
-                    out.committed.push(Committed::Apply { index, command })
+                    state.untaken.push(Committed::Apply { index, command })
                 }
                 EntryPayload::Noop | EntryPayload::AddVoter(_) => {}
             }
+        }
+    }
+
+    /// End a retirement once a quorum of the voters left has echoed a stamp
+    /// later than the removal, and holds the removal: a voter whose log did not
+    /// match echoes the stamp too, and learns nothing. The append carried the
+    /// commit index, so those voters count the new set and can elect among
+    /// themselves. Before that, each could need the vote of this node, which
+    /// grants none.
+    fn finish_retiring<E: Entropy>(&self, state: &mut RaftState, now: Instant, entropy: &E) {
+        let since = state.retired_at.as_nanos();
+        let told = state
+            .voters
+            .iter()
+            .filter(|&voter| {
+                state.acked.get(voter).is_some_and(|&sent| sent > since)
+                    && state.matched.get(voter) >= Some(&state.voters_index)
+            })
+            .count();
+        if state.role == Role::Retiring && (state.voters.is_empty() || told >= state.quorum()) {
+            let term = state.term;
+            self.become_follower(state, term, now, entropy);
         }
     }
 
@@ -1173,7 +1266,7 @@ impl RaftGroup {
             return out;
         }
         if term > state.term {
-            self.become_follower(state, term, now, entropy);
+            self.follow_term(state, term, now, entropy);
         }
         let ours = (state.term_at(state.last_index()), state.last_index());
         let mut granted = !state.storage_failed
@@ -1210,16 +1303,23 @@ impl RaftGroup {
     ) -> RaftOutput {
         let mut out = RaftOutput::default();
         if term > state.term {
-            self.become_follower(state, term, now, entropy);
+            self.follow_term(state, term, now, entropy);
             return out;
         }
-        if state.role == Role::Candidate && term == state.term && granted {
+        // A voter that kept its lower term has a leader, which tells the rest.
+        if state.role == Role::RetiringCandidate && term < state.term && !granted {
+            let own = state.term;
+            self.become_follower(state, own, now, entropy);
+            return out;
+        }
+        let standing = matches!(state.role, Role::Candidate | Role::RetiringCandidate);
+        if standing && term == state.term && granted {
             state.votes.insert(from);
             if state.votes.len() >= state.quorum() {
                 self.become_leader(state, &mut out, now);
             }
         }
-        self.drain_committed(state, &mut out, now, entropy);
+        self.drain_committed(state, now, entropy);
         out
     }
 
@@ -1283,9 +1383,8 @@ impl RaftGroup {
         }
         let match_index = (prev_index + entries.len() as u64).max(state.snapshot_index);
         state.commit = state.commit.max(commit.min(state.last_index()));
-        let mut out = append_reply(state, from, true, match_index, sent);
-        self.drain_committed(state, &mut out, now, entropy);
-        out
+        self.drain_committed(state, now, entropy);
+        append_reply(state, from, true, match_index, sent)
     }
 
     /// Install a snapshot that carries this node past its commit point: persist
@@ -1308,7 +1407,6 @@ impl RaftGroup {
         self.become_follower(state, term, now, entropy);
         state.leader = Some(from);
         state.heard = Some(now);
-        let mut out = RaftOutput::default();
         if index > state.commit {
             // The voters first: a crash between the two writes then leaves a
             // committed set ahead of the log, never a log that lost its changes.
@@ -1337,15 +1435,13 @@ impl RaftGroup {
             state.snapshot = Some(data.clone());
             state.commit = index;
             state.applied = index;
-            out.committed.push(Committed::Snapshot {
+            state.untaken.push(Committed::Snapshot {
                 index,
                 snapshot: data,
             });
         }
         let last = state.last_index();
-        out.messages
-            .extend(append_reply(state, from, true, last, sent).messages);
-        out
+        append_reply(state, from, true, last, sent)
     }
 
     fn handle_append_reply<E: Entropy>(
@@ -1357,12 +1453,12 @@ impl RaftGroup {
         now: Instant,
         entropy: &E,
     ) -> RaftOutput {
-        let mut out = RaftOutput::default();
+        let out = RaftOutput::default();
         if term > state.term {
-            self.become_follower(state, term, now, entropy);
+            self.follow_term(state, term, now, entropy);
             return out;
         }
-        if state.role != Role::Leader || term != state.term {
+        if !matches!(state.role, Role::Leader | Role::Retiring) || term != state.term {
             return out;
         }
         // Accepted as this term's leader, a mismatch included: a lease grant.
@@ -1381,7 +1477,8 @@ impl RaftGroup {
             let next = state.next.entry(from).or_insert(1);
             *next = (*next - 1).clamp(1, match_index + 1);
         }
-        self.drain_committed(state, &mut out, now, entropy);
+        self.drain_committed(state, now, entropy);
+        self.finish_retiring(state, now, entropy);
         out
     }
 }
@@ -1641,7 +1738,7 @@ mod tests {
                     );
                 }
             }
-            for observation in out.committed {
+            for observation in self.groups[&(group, src)].take_committed() {
                 match observation {
                     Committed::Apply { command, .. } => self
                         .committed
@@ -1882,34 +1979,121 @@ mod tests {
         assert_eq!(state.commit, 1, "a voting leader's own vote counts");
     }
 
+    /// Without the last appends, the voter left would hold the removal
+    /// uncommitted, need the removed leader's vote, and never get it.
     #[test]
-    fn a_leader_steps_down_when_it_commits_its_own_removal() {
-        let raft = group_on(
-            N1,
-            G,
-            &[N1, N2],
-            &[],
-            TIMEOUT,
-            Arc::new(MemoryRaftStorage::new()),
-        );
+    fn a_leader_that_removes_itself_leaves_a_group_that_elects() {
+        for (voters, down) in [(&[N1, N2][..], 0), (&[N1, N2, N3, N4][..], 1)] {
+            let mut net = Net::new(&[G], voters, &[]);
+            let removed = settled_leader(&mut net);
+            let others = voters.iter().copied().filter(|&n| n != removed);
+            net.isolated.extend(others.take(down));
+            net.remove_voter(G, removed);
+            assert!(!net.group(G, removed).is_leader(), "it leads nothing more");
+            net.elect(&[G]);
+            net.propose(G, &["after"]);
+            for _ in 0..3 {
+                net.round();
+            }
+            let successor = net.leader(G).expect("a leader");
+            assert_ne!(successor, removed);
+            assert_eq!(net.log(G, successor), bytes(&["after"]));
+            assert_eq!(net.group(G, removed).lock().role, Role::Follower);
+        }
+    }
+
+    #[test]
+    fn a_leader_that_applied_its_own_removal_leads_nothing() {
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let removed = settled_leader(&mut net);
+        net.remove_voter(G, removed);
+        let group = net.group(G, removed);
+        assert_eq!(group.lock().role, Role::Retiring);
+        assert_eq!(group.leader_hint(), None);
+        assert_eq!(group.leased_term(net.now), None);
+        assert!(!group.propose(EntryPayload::App(b"late".to_vec())));
+        net.round();
+        assert_eq!(group.lock().role, Role::Follower, "a quorum was told");
+    }
+
+    /// Cut off as the removal commits, the voter left campaigns at higher and
+    /// higher terms, which the removed leader's appends are too old for.
+    #[test]
+    fn a_removed_leader_finishes_after_a_partition_outlasts_an_election() {
+        for voters in [&[N1, N2][..], &[N1, N2, N3]] {
+            let mut net = Net::new(&[G], voters, &[]);
+            let removed = settled_leader(&mut net);
+            net.remove_voter(G, removed);
+            net.isolated.insert(removed);
+            for _ in 0..20 {
+                net.round();
+            }
+            net.isolated.clear();
+            for _ in 0..30 {
+                net.round();
+            }
+            let successor = net.leader(G).expect("a leader");
+            assert_ne!(successor, removed);
+            for &voter in voters.iter().filter(|&&n| n != removed) {
+                assert!(!net.group(G, voter).has_voter(removed), "{voter:?}");
+            }
+            assert_eq!(net.group(G, removed).lock().role, Role::Follower);
+            let term = net.group(G, successor).term();
+            for _ in 0..30 {
+                net.round();
+            }
+            assert_eq!(net.group(G, successor).term(), term, "undisturbed");
+        }
+    }
+
+    #[test]
+    fn a_retiring_leader_does_not_count_a_voter_whose_log_did_not_match() {
+        let raft = leading_term_5(&[5, 5]);
         let mut state = raft.lock();
-        state.role = Role::Leader;
-        state.leader = Some(N1);
-        state.term = 4;
-        state.log = vec![RaftEntry {
-            term: 4,
-            payload: EntryPayload::RemoveVoter(N1),
-        }];
-        state.commit = 1;
-        raft.drain_committed(
-            &mut state,
-            &mut RaftOutput::default(),
-            Instant::ZERO,
-            &entropy(1),
-        );
-        assert_eq!(state.role, Role::Follower);
-        assert_eq!(state.leader, None);
-        assert_eq!(state.voters, vec![N2]);
+        state.log[1].payload = EntryPayload::RemoveVoter(N1);
+        state.commit = 2;
+        raft.drain_committed(&mut state, Instant::ZERO, &entropy(1));
+        drop(state);
+        let answer = |voter, ok, match_index| {
+            let reply = RaftMessage::AppendReply {
+                term: 5,
+                ok,
+                match_index,
+                sent: 1,
+            };
+            raft.handle(voter, reply, Instant::ZERO, &entropy(1));
+            raft.lock().role
+        };
+        assert_eq!(answer(N2, true, 2), Role::Retiring);
+        assert_eq!(answer(N3, false, 1), Role::Retiring);
+        assert_eq!(answer(N3, true, 2), Role::Follower);
+    }
+
+    #[test]
+    fn a_leader_refuses_a_command_no_store_would_take() {
+        let raft = leading_term_5(&[5]);
+        let command = |len| EntryPayload::App(vec![0; len]);
+        assert!(!raft.propose(command(MAX_COMMAND_BYTES + 1)));
+        assert_eq!(raft.lock().log.len(), 1);
+        assert!(raft.propose(command(MAX_COMMAND_BYTES)));
+    }
+
+    #[test]
+    fn a_leader_hears_a_quorum_only_while_one_answers() {
+        let mut net = Net::new(&[G], &[N1, N2], &[]);
+        let leader = settled_leader(&mut net);
+        let group = net.group(G, leader);
+        let peer = if leader == N1 { N2 } else { N1 };
+        assert!(group.hears_quorum(net.now));
+        assert!(!net.group(G, peer).hears_quorum(net.now), "a follower");
+        // A handoff that fails costs the lease, not the contact.
+        assert!(group.transfer_leadership(peer).0);
+        assert!(group.hears_quorum(net.now));
+        net.isolated.insert(peer);
+        for _ in 0..3 {
+            net.round();
+        }
+        assert!(group.is_leader() && !group.hears_quorum(net.now));
     }
 
     /// N1 leading term 5 over three voters, holding one entry per term in
@@ -2370,12 +2554,7 @@ mod tests {
         });
         state.commit = state.last_index();
         wal.broken.store(true, Ordering::Relaxed);
-        voter.drain_committed(
-            &mut state,
-            &mut RaftOutput::default(),
-            Instant::ZERO + TIMEOUT,
-            &entropy(17),
-        );
+        voter.drain_committed(&mut state, Instant::ZERO + TIMEOUT, &entropy(17));
         assert!(state.storage_failed);
         assert_eq!(state.role, Role::Follower);
     }

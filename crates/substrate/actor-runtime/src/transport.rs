@@ -1,17 +1,23 @@
 //! The TCP [`Transport`] (actor-cluster §3.1, §4, §10).
 //!
-//! A node dials each peer and sends every frame for it over that one
-//! connection, which keeps the frames in order. It only reads from the
-//! connections it accepts: a reply comes back over the replier's own dial.
+//! Each known peer has one task, its link: it dials the peer, writes every frame
+//! for it over that one connection, which keeps the frames in order, and dials
+//! again when the connection ends. A send only queues a frame for the link, so
+//! a dead peer never holds a sender. A node reads frames only from the
+//! connections it accepts: a reply comes back over the replier's own link.
 //!
-//! Both ends open with a [`Hello`], over mutual TLS when configured, and drop
-//! the connection on a mismatch. A node starts with the addresses in
-//! [`TcpConfig::peers`] and learns more: each handshake gives a peer's
-//! advertised address, and every [`GOSSIP_INTERVAL`] a node pushes the
-//! addresses it knows to the peers it knows.
+//! Both ends open with a [`Hello`], over mutual TLS when configured. The end that
+//! refuses the other says why before it closes, so both report the refusal. A
+//! node starts with the addresses in [`TcpConfig::peers`] and learns more: each
+//! handshake gives a peer's advertised address, and every [`GOSSIP_INTERVAL`] a
+//! link pushes the addresses this node knows.
+//!
+//! The accepting end writes one byte every [`GOSSIP_INTERVAL`]. A host that died
+//! closes nothing, and writes to it succeed until its socket's buffer fills: the
+//! missing byte is how the dialer learns.
 //!
 //! A message on the stream is a `u32` big-endian length, then that many bytes:
-//! JSON for the `Hello`, which precedes codec agreement, and the cluster's
+//! JSON for the handshake, which precedes codec agreement, and the cluster's
 //! codec for every [`Wire`] message after it.
 
 use std::collections::BTreeMap;
@@ -38,9 +44,10 @@ use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::TlsConnector;
@@ -53,12 +60,34 @@ use tokio_rustls::rustls::pki_types::ServerName;
 /// before anything is allocated for it (actor-cluster §4).
 const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 
+/// The longest handshake message, which an unauthenticated peer can send.
+const MAX_HELLO_BYTES: u32 = 16 * 1024;
+
 /// The most a dial (connect and handshake) or an accepted handshake may take,
-/// so a silent peer holds neither a sender nor a task.
+/// so a silent peer holds no task.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How often a node pushes the addresses it knows.
+/// How often a link pushes the addresses this node knows, and the accepting end
+/// of a connection shows it is alive.
 const GOSSIP_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long an accepting end may be silent before the dialer gives it up.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The pause after a link's first failure, doubled up to the last at each
+/// further one.
+const FIRST_RETRY: Duration = Duration::from_millis(50);
+const LAST_RETRY: Duration = Duration::from_secs(1);
+
+/// The pause after a failed accept, such as one that found no free descriptor.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
+/// How long the same report is held back after it was printed.
+const REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The reports held back at once. A peer chooses part of a report's text, so
+/// past this many new ones are dropped.
+const MAX_REPORTS: usize = 64;
 
 /// The messages queued for one peer before a send fails: a slow peer costs
 /// failed sends, not memory.
@@ -130,7 +159,8 @@ impl TlsConfig {
     }
 }
 
-/// The first message each end sends (actor-cluster §4).
+/// The first message each end sends (actor-cluster §4). Its `version` is read on
+/// its own, before the rest: another version may hold other fields.
 #[derive(Serialize, Deserialize)]
 struct Hello {
     version: u16,
@@ -138,6 +168,20 @@ struct Hello {
     advertise_addr: SocketAddr,
     codec_name: String,
     cluster_secret: String,
+}
+
+/// What an accepting end answers in place of its hello when it refuses the
+/// dialer. It holds nothing a stranger may not see: no secret, and no address.
+#[derive(Serialize, Deserialize)]
+struct Refusal {
+    version: u16,
+    refused: String,
+}
+
+/// The one field every version of a handshake message has.
+#[derive(Deserialize)]
+struct Versioned {
+    version: u16,
 }
 
 /// A message after the handshake: a frame for the cluster system, or an
@@ -153,43 +197,49 @@ type Stream = Box<dyn Duplex>;
 trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
 
-/// The messages waiting to be written to one dialed peer. A closed queue is a
-/// connection that ended.
-type Queue = mpsc::Sender<Wire>;
+/// One known peer, and the sending end of its link.
+struct Peer {
+    addr: SocketAddr,
+    /// Whether the peer gave `addr` itself. Another node's word for it can be
+    /// old, and replaces it only once a dial there has failed.
+    first_hand: bool,
+    /// False from a failed dial until one succeeds: sends fail at once.
+    reachable: bool,
+    queue: mpsc::Sender<Frame>,
+    /// Told when the peer shows itself alive, which is worth a dial now, or
+    /// gives another address, which ends the connection to the old one.
+    heard: Arc<Notify>,
+}
 
 struct Shared {
     config: TcpConfig,
     /// Frames for the cluster system, tagged with the node that sent them.
     inbound: async_channel::Sender<(NodeId, Frame)>,
-    /// The connection this node dialed to each peer.
-    dialed: Mutex<BTreeMap<NodeId, Queue>>,
-    /// Where each other node is believed to listen.
-    book: Mutex<BTreeMap<NodeId, SocketAddr>>,
+    /// Every other node this one knows, each with a running link.
+    peers: Mutex<BTreeMap<NodeId, Peer>>,
+    /// When each report was last printed.
+    reports: Mutex<BTreeMap<String, Instant>>,
     /// True once the transport has shut down.
     stopped: watch::Sender<bool>,
 }
 
 impl Shared {
-    fn new(config: TcpConfig, inbound: async_channel::Sender<(NodeId, Frame)>) -> Shared {
-        let shared = Shared {
+    fn new(config: TcpConfig, inbound: async_channel::Sender<(NodeId, Frame)>) -> Arc<Shared> {
+        let shared = Arc::new(Shared {
             inbound,
-            dialed: Mutex::default(),
-            book: Mutex::default(),
+            peers: Mutex::default(),
+            reports: Mutex::default(),
             stopped: watch::Sender::new(false),
             config,
-        };
+        });
         for (node, addr) in &shared.config.peers {
-            shared.learn(*node, *addr);
+            shared.learn(*node, *addr, false);
         }
         shared
     }
 
-    fn dialed(&self) -> MutexGuard<'_, BTreeMap<NodeId, Queue>> {
-        self.dialed.lock().expect("the dialed mutex")
-    }
-
-    fn book(&self) -> MutexGuard<'_, BTreeMap<NodeId, SocketAddr>> {
-        self.book.lock().expect("the book mutex")
+    fn peers(&self) -> MutexGuard<'_, BTreeMap<NodeId, Peer>> {
+        self.peers.lock().expect("the peers mutex")
     }
 
     /// Run `task` until it ends or the transport shuts down. Dropping the task
@@ -204,48 +254,77 @@ impl Shared {
         });
     }
 
-    /// Believe the latest claim about where `node` listens. This node's own
-    /// address is not a peer's to change.
-    fn learn(&self, node: NodeId, addr: SocketAddr) {
-        if node != self.config.node {
-            self.book().insert(node, addr);
+    /// Print a report, unless the same one was printed within
+    /// [`REPORT_INTERVAL`]. Returns whether it was printed.
+    fn report(&self, report: String) -> bool {
+        let now = Instant::now();
+        let mut reports = self.reports.lock().expect("the reports mutex");
+        reports.retain(|_, printed| now.duration_since(*printed) < REPORT_INTERVAL);
+        if reports.contains_key(&report) || reports.len() >= MAX_REPORTS {
+            return false;
         }
+        eprintln!("[{}] {report}", self.config.node);
+        reports.insert(report, now);
+        true
+    }
+
+    /// Take a claim about where `node` listens, `first_hand` when it is the
+    /// node's own, and start a link to a node not known before. This node's own
+    /// address is not a peer's to change.
+    fn learn(self: &Arc<Self>, node: NodeId, addr: SocketAddr, first_hand: bool) {
+        if node == self.config.node {
+            return;
+        }
+        let mut peers = self.peers();
+        if let Some(peer) = peers.get_mut(&node) {
+            if first_hand || !peer.first_hand {
+                peer.addr = addr;
+                peer.first_hand = first_hand;
+            }
+            return;
+        }
+        let (queue, frames) = mpsc::channel(OUTBOUND_CAPACITY);
+        let heard = Arc::new(Notify::new());
+        peers.insert(
+            node,
+            Peer {
+                addr,
+                first_hand,
+                reachable: true,
+                queue,
+                heard: Arc::clone(&heard),
+            },
+        );
+        self.spawn(link(Arc::clone(self), node, frames, heard));
     }
 
     /// Every address this node knows, its own first.
     fn table(&self) -> Vec<(NodeId, SocketAddr)> {
         let mut table = vec![(self.config.node, self.config.advertise_addr)];
-        table.extend(self.book().iter().map(|(node, addr)| (*node, *addr)));
+        table.extend(self.peers().iter().map(|(node, peer)| (*node, peer.addr)));
         table
     }
 
-    /// The live connection to `peer`, if one is dialed.
-    fn live(&self, peer: NodeId) -> Option<Queue> {
-        self.dialed()
-            .get(&peer)
-            .filter(|queue| !queue.is_closed())
-            .cloned()
+    /// Where `peer` listens. A link's peer is always known until the stop.
+    fn addr(&self, peer: NodeId) -> Option<SocketAddr> {
+        self.peers().get(&peer).map(|peer| peer.addr)
     }
 
-    /// Offer a freshly dialed connection. Two dials to one peer can finish
-    /// together: the first keeps the peer, and the second gets the first's
-    /// queue back and drops its own connection.
-    fn admit(&self, peer: NodeId, candidate: &Queue) -> Option<Queue> {
-        let mut dialed = self.dialed();
-        if let Some(first) = dialed.get(&peer).filter(|queue| !queue.is_closed()) {
-            return Some(first.clone());
+    fn reached(&self, peer: NodeId) {
+        if let Some(peer) = self.peers().get_mut(&peer) {
+            peer.reachable = true;
         }
-        dialed.insert(peer, candidate.clone());
-        None
     }
 
-    /// Forget `queue`, so the next send dials again. A successor that already
-    /// took its place stays.
-    fn evict(&self, peer: NodeId, queue: &Queue) {
-        let mut dialed = self.dialed();
-        if dialed.get(&peer).is_some_and(|now| now.same_channel(queue)) {
-            dialed.remove(&peer);
+    /// Fail sends to `peer` from here on, and drop what waits for it: its
+    /// senders have moved on by the time it answers.
+    fn unreached(&self, peer: NodeId, frames: &mut mpsc::Receiver<Frame>) {
+        let mut peers = self.peers();
+        if let Some(peer) = peers.get_mut(&peer) {
+            peer.reachable = false;
+            peer.first_hand = false;
         }
+        while frames.try_recv().is_ok() {}
     }
 
     fn hello(&self) -> Hello {
@@ -259,13 +338,16 @@ impl Shared {
     }
 
     /// Admit a peer's hello and learn its address, or say why not. The version
-    /// is checked first, so a build skew never reads as a failed
-    /// authentication (actor-cluster §4). `dialed` is the node a dial meant to reach.
-    fn meet(&self, hello: &Hello, dialed: Option<NodeId>) -> io::Result<()> {
+    /// was admitted before the hello was decoded. `dialed` is the node a dial
+    /// meant to reach.
+    fn meet(self: &Arc<Self>, hello: &Hello, dialed: Option<NodeId>) -> io::Result<()> {
         let config = &self.config;
-        WIRE.admit(hello.version).map_err(invalid)?;
         if hello.codec_name != config.codec.name() {
-            return Err(invalid(format!("codec mismatch: {}", hello.codec_name)));
+            return Err(invalid(format!(
+                "codec mismatch: found {:?}, this node speaks {:?}",
+                hello.codec_name,
+                config.codec.name()
+            )));
         }
         if hello.cluster_secret != config.cluster_secret {
             return Err(invalid("cluster secret mismatch"));
@@ -280,39 +362,111 @@ impl Shared {
         {
             return Err(invalid(format!("dialed {dialed}, reached {}", hello.node)));
         }
-        self.learn(hello.node, hello.advertise_addr);
+        self.learn(hello.node, hello.advertise_addr, true);
+        // Only a peer that dialed: a link that woke itself would never pause.
+        if dialed.is_none()
+            && let Some(peer) = self.peers().get(&hello.node)
+        {
+            peer.heard.notify_one();
+        }
         Ok(())
     }
 
-    /// The connection to `peer`, dialed if none is live.
-    async fn queue(&self, peer: NodeId) -> Result<Queue, TransportError> {
-        if let Some(queue) = self.live(peer) {
-            return Ok(queue);
-        }
-        let addr = self.book().get(&peer).copied();
-        let dial = async {
-            let addr = addr.ok_or_else(|| invalid("no known address"))?;
-            let tcp = TcpStream::connect(addr).await?;
-            let _ = tcp.set_nodelay(true);
-            let mut stream: Stream = match &self.config.encryption {
-                Encryption::MutualTls(tls) => {
-                    Box::new(tls.connector.connect(tls.server_name.clone(), tcp).await?)
+    /// Dial `peer` and complete the handshake. Returns the connection and the
+    /// address the peer advertised on it.
+    async fn dial(self: &Arc<Self>, peer: NodeId) -> io::Result<(Stream, SocketAddr)> {
+        let addr = self.addr(peer).ok_or(io::ErrorKind::NotFound)?;
+        let tcp = TcpStream::connect(addr).await?;
+        let _ = tcp.set_nodelay(true);
+        let mut stream: Stream = match &self.config.encryption {
+            Encryption::MutualTls(tls) => {
+                Box::new(tls.connector.connect(tls.server_name.clone(), tcp).await?)
+            }
+            Encryption::PlaintextTrusted => Box::new(tcp),
+        };
+        write_json(&mut stream, &self.hello()).await?;
+        let hello = read_hello(&mut stream).await?;
+        self.meet(&hello, Some(peer))?;
+        Ok((stream, hello.advertise_addr))
+    }
+
+    /// The accepting end's handshake. Returns the connection and its peer.
+    async fn admit(self: &Arc<Self>, tcp: TcpStream) -> io::Result<(Stream, NodeId)> {
+        let mut stream: Stream = match &self.config.encryption {
+            Encryption::MutualTls(tls) => Box::new(tls.acceptor.accept(tcp).await?),
+            Encryption::PlaintextTrusted => Box::new(tcp),
+        };
+        // The peer is checked before it is told anything but why it is refused.
+        let met = match read_hello(&mut stream).await {
+            Ok(hello) => self.meet(&hello, None).map(|()| hello.node),
+            Err(err) => Err(err),
+        };
+        match met {
+            Ok(peer) => {
+                write_json(&mut stream, &self.hello()).await?;
+                Ok((stream, peer))
+            }
+            Err(err) => {
+                if is_refusal(&err) {
+                    let refusal = Refusal {
+                        version: WIRE.version(),
+                        refused: err.to_string(),
+                    };
+                    let _ = write_json(&mut stream, &refusal).await;
                 }
-                Encryption::PlaintextTrusted => Box::new(tcp),
-            };
-            write_hello(&mut stream, &self.hello()).await?;
-            self.meet(&read_hello(&mut stream).await?, Some(peer))?;
-            io::Result::Ok(stream)
-        };
-        let Ok(Ok(stream)) = timeout(HANDSHAKE_TIMEOUT, dial).await else {
-            return Err(TransportError::Unreachable);
-        };
-        let (queue, messages) = mpsc::channel(OUTBOUND_CAPACITY);
-        if let Some(first) = self.admit(peer, &queue) {
-            return Ok(first);
+                Err(err)
+            }
         }
-        self.spawn(write_messages(stream, messages, self.config.codec));
-        Ok(queue)
+    }
+}
+
+/// Keep one peer connected, and write it the frames queued for it, until the
+/// transport stops.
+async fn link(
+    shared: Arc<Shared>,
+    peer: NodeId,
+    mut frames: mpsc::Receiver<Frame>,
+    heard: Arc<Notify>,
+) {
+    let mut pause = FIRST_RETRY;
+    loop {
+        match timeout(HANDSHAKE_TIMEOUT, shared.dial(peer)).await {
+            Ok(Ok((stream, advertised))) => {
+                shared.reached(peer);
+                let connected = Instant::now();
+                tokio::select! {
+                    () = write_frames(stream, &mut frames, &shared) => {}
+                    () = moved(&shared, peer, advertised, &heard) => {}
+                }
+                // One that lasted is dialed again at once.
+                if connected.elapsed() >= LAST_RETRY {
+                    pause = FIRST_RETRY;
+                    continue;
+                }
+            }
+            failed => {
+                // A dead peer is the detector's to report, a refusal no one else's.
+                if let Ok(Err(err)) = &failed
+                    && is_refusal(err)
+                {
+                    shared.report(format!("cannot associate with node {peer}: {err}"));
+                }
+                shared.unreached(peer, &mut frames);
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(pause) => {}
+            () = heard.notified() => {}
+        }
+        pause = LAST_RETRY.min(pause * 2);
+    }
+}
+
+/// Resolve once `peer` itself says it listens elsewhere than `advertised`: the
+/// process at the other end of the old connection is gone.
+async fn moved(shared: &Shared, peer: NodeId, advertised: SocketAddr, heard: &Notify) {
+    while shared.addr(peer) == Some(advertised) {
+        heard.notified().await;
     }
 }
 
@@ -328,58 +482,85 @@ impl TcpTransport {
         listener: TcpListener,
     ) -> (TcpTransport, async_channel::Receiver<(NodeId, Frame)>) {
         let (inbound, frames) = async_channel::unbounded();
-        let shared = Arc::new(Shared::new(config, inbound));
+        let shared = Shared::new(config, inbound);
         shared.spawn(accept(listener, Arc::clone(&shared)));
-        shared.spawn(gossip(Arc::clone(&shared)));
         (TcpTransport(shared), frames)
     }
 }
 
 impl Transport for TcpTransport {
+    /// Queue `frame` for the peer's link. A peer whose last dial failed, or whose
+    /// queue is full, fails the send at once (actor-cluster §3.1).
     async fn send(&self, peer: NodeId, frame: Frame) -> Result<(), TransportError> {
-        let queue = self.0.queue(peer).await?;
-        // A full queue or an ended connection fails this send, and the next one
-        // dials again. Nothing is sent twice (actor §7).
-        queue.try_send(Wire::Frame(frame)).map_err(|_| {
-            self.0.evict(peer, &queue);
-            TransportError::Unreachable
-        })
+        self.0
+            .peers()
+            .get(&peer)
+            .filter(|peer| peer.reachable)
+            .and_then(|peer| peer.queue.try_send(frame).ok())
+            .ok_or(TransportError::Unreachable)
     }
 
     fn stop(&self) {
         self.0.stopped.send_replace(true);
         self.0.inbound.close();
-        self.0.dialed().clear();
+        self.0.peers().clear();
     }
 }
 
-/// Accept connections until the listener fails.
-async fn accept(listener: TcpListener, shared: Arc<Shared>) {
-    while let Ok((tcp, _)) = listener.accept().await {
-        let _ = tcp.set_nodelay(true);
-        shared.spawn(read_messages(tcp, Arc::clone(&shared)));
+/// Where connections come from: a [`TcpListener`], or a test's.
+trait Listen: Send + 'static {
+    fn accept(&self) -> impl Future<Output = io::Result<TcpStream>> + Send;
+}
+
+impl Listen for TcpListener {
+    async fn accept(&self) -> io::Result<TcpStream> {
+        Ok(TcpListener::accept(self).await?.0)
+    }
+}
+
+/// Accept connections until the transport stops. An error is one connection's,
+/// or a shortage that passes, so it never ends the loop.
+async fn accept(listener: impl Listen, shared: Arc<Shared>) {
+    loop {
+        match listener.accept().await {
+            Ok(tcp) => {
+                let _ = tcp.set_nodelay(true);
+                shared.spawn(serve(tcp, Arc::clone(&shared)));
+            }
+            Err(err) => {
+                shared.report(format!("cannot accept a connection: {err}; retrying"));
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
     }
 }
 
 /// Serve one accepted connection: handshake, then read until it closes or
 /// sends something malformed, which ends this association and nothing else
 /// (actor-cluster §4).
-async fn read_messages(tcp: TcpStream, shared: Arc<Shared>) {
-    let handshake = async {
-        let mut stream: Stream = match &shared.config.encryption {
-            Encryption::MutualTls(tls) => Box::new(tls.acceptor.accept(tcp).await?),
-            Encryption::PlaintextTrusted => Box::new(tcp),
-        };
-        // The peer is checked before it is told anything.
-        let hello = read_hello(&mut stream).await?;
-        shared.meet(&hello, None)?;
-        write_hello(&mut stream, &shared.hello()).await?;
-        io::Result::Ok((stream, hello.node))
+async fn serve(tcp: TcpStream, shared: Arc<Shared>) {
+    let from = tcp.peer_addr().map(|addr| addr.ip());
+    let (stream, peer) = match timeout(HANDSHAKE_TIMEOUT, shared.admit(tcp)).await {
+        Ok(Ok(admitted)) => admitted,
+        Ok(Err(err)) => {
+            if let Ok(ip) = from
+                && is_refusal(&err)
+            {
+                shared.report(format!("refused a peer at {ip}: {err}"));
+            }
+            return;
+        }
+        Err(_) => return,
     };
-    let Ok(Ok((mut stream, peer))) = timeout(HANDSHAKE_TIMEOUT, handshake).await else {
-        return;
-    };
-    while let Ok(bytes) = read(&mut stream).await {
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    tokio::select! {
+        () = read_messages(&mut reader, peer, &shared) => {}
+        () = show_alive(&mut writer) => {}
+    }
+}
+
+async fn read_messages(reader: &mut (impl AsyncRead + Unpin), peer: NodeId, shared: &Arc<Shared>) {
+    while let Ok(bytes) = read(reader, MAX_FRAME_BYTES).await {
         match shared.config.codec.decode(&bytes) {
             Ok(Wire::Frame(frame)) => {
                 if shared.inbound.send((peer, frame)).await.is_err() {
@@ -388,7 +569,7 @@ async fn read_messages(tcp: TcpStream, shared: Arc<Shared>) {
             }
             Ok(Wire::Endpoints(table)) => {
                 for (node, addr) in table {
-                    shared.learn(node, addr);
+                    shared.learn(node, addr, false);
                 }
             }
             Err(_) => return,
@@ -396,15 +577,32 @@ async fn read_messages(tcp: TcpStream, shared: Arc<Shared>) {
     }
 }
 
-/// Write a dialed connection's queue until a write fails or the peer closes.
-/// The peer never writes here after its hello, so any read ends the connection:
-/// that is how a close is seen before the next write. Returning closes the
-/// queue.
-async fn write_messages(stream: Stream, mut messages: mpsc::Receiver<Wire>, codec: Codec) {
+/// Write one byte every [`GOSSIP_INTERVAL`], until a write fails.
+async fn show_alive(writer: &mut (impl AsyncWrite + Unpin)) {
+    loop {
+        tokio::time::sleep(GOSSIP_INTERVAL).await;
+        if writer.write_all(&[0]).await.is_err() || writer.flush().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Write a dialed connection's frames, and the address table every
+/// [`GOSSIP_INTERVAL`], which is how a node seeded with one address reaches the
+/// rest. Ends when a write fails, or the peer closes or falls silent.
+async fn write_frames(stream: Stream, frames: &mut mpsc::Receiver<Frame>, shared: &Shared) {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let write_all = async {
-        while let Some(message) = messages.recv().await {
-            let Ok(bytes) = codec.encode(&message) else {
+        let mut gossip = tokio::time::interval(GOSSIP_INTERVAL);
+        loop {
+            let message = tokio::select! {
+                frame = frames.recv() => match frame {
+                    Some(frame) => Wire::Frame(frame),
+                    None => return,
+                },
+                _ = gossip.tick() => Wire::Endpoints(shared.table()),
+            };
+            let Ok(bytes) = shared.config.codec.encode(&message) else {
                 return;
             };
             if write(&mut writer, &bytes).await.is_err() {
@@ -412,39 +610,34 @@ async fn write_messages(stream: Stream, mut messages: mpsc::Receiver<Wire>, code
             }
         }
     };
+    let watch = async { while let Ok(Ok(_)) = timeout(SILENCE_TIMEOUT, reader.read_u8()).await {} };
     tokio::select! {
         () = write_all => {}
-        _ = reader.read_u8() => {}
+        () = watch => {}
     }
 }
 
-/// Push the address table to every known peer, dialing where needed: this is
-/// how a node seeded with one address reaches the rest.
-async fn gossip(shared: Arc<Shared>) {
-    loop {
-        tokio::time::sleep(GOSSIP_INTERVAL).await;
-        let table = shared.table();
-        // Together, so an unreachable peer delays no other, and awaited, so
-        // dials to it never pile up.
-        let mut pushes = JoinSet::new();
-        for &(peer, _) in &table[1..] {
-            let (shared, table) = (Arc::clone(&shared), table.clone());
-            pushes.spawn(async move {
-                if let Ok(queue) = shared.queue(peer).await {
-                    let _ = queue.try_send(Wire::Endpoints(table));
-                }
-            });
-        }
-        while pushes.join_next().await.is_some() {}
-    }
+async fn write_json(stream: &mut Stream, message: &impl Serialize) -> io::Result<()> {
+    write(stream, &serde_json::to_vec(message).map_err(invalid)?).await
 }
 
-async fn write_hello(stream: &mut Stream, hello: &Hello) -> io::Result<()> {
-    write(stream, &serde_json::to_vec(hello).map_err(invalid)?).await
-}
-
+/// Read the other end's hello. The version is read and checked alone first, so a
+/// build skew is refused by name, and never reads as a malformed hello or a
+/// failed authentication (actor-cluster §4).
 async fn read_hello(stream: &mut Stream) -> io::Result<Hello> {
-    serde_json::from_slice(&read(stream).await?).map_err(invalid)
+    let bytes = read(stream, MAX_HELLO_BYTES).await?;
+    let Versioned { version } = serde_json::from_slice(&bytes).map_err(invalid)?;
+    WIRE.admit(version).map_err(invalid)?;
+    if let Ok(Refusal { refused, .. }) = serde_json::from_slice(&bytes) {
+        return Err(invalid(format!("the peer refused: {refused:?}")));
+    }
+    serde_json::from_slice(&bytes).map_err(invalid)
+}
+
+/// Whether a handshake failed on what the peer is or said, and not on reaching
+/// it. TLS reports a certificate it refuses the same way.
+fn is_refusal(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::InvalidData
 }
 
 /// Write one length-prefixed message.
@@ -458,10 +651,10 @@ async fn write(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Resu
     stream.flush().await
 }
 
-/// Read one length-prefixed message.
-async fn read(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+/// Read one length-prefixed message of at most `limit` bytes.
+async fn read(stream: &mut (impl AsyncRead + Unpin), limit: u32) -> io::Result<Vec<u8>> {
     let len = stream.read_u32().await?;
-    if len > MAX_FRAME_BYTES {
+    if len > limit {
         return Err(invalid("message longer than the frame limit"));
     }
     let mut bytes = vec![0; len as usize];
@@ -475,6 +668,9 @@ fn invalid(why: impl Display) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
     use super::*;
 
     const ME: NodeId = NodeId::new(1);
@@ -485,86 +681,322 @@ mod tests {
         SocketAddr::from(([127, 0, 0, 1], port))
     }
 
-    /// A transport's state with no socket and no task behind it.
-    fn shared() -> Shared {
-        let config = TcpConfig {
-            node: ME,
+    fn config(node: NodeId, peers: &[(NodeId, SocketAddr)]) -> TcpConfig {
+        TcpConfig {
+            node,
             advertise_addr: addr(7401),
-            peers: BTreeMap::from([(ME, addr(9999)), (B, addr(7402))]),
+            peers: peers.iter().copied().collect(),
             codec: actor_serialization::Codec::Json,
             cluster_secret: "secret".to_string(),
             allowlist: None,
             encryption: Encryption::PlaintextTrusted,
-        };
-        Shared::new(config, async_channel::unbounded().0)
+        }
     }
 
-    fn hello(version: u16) -> Hello {
+    /// This node's state, knowing `peers`, with no listener.
+    fn shared(peers: &[(NodeId, SocketAddr)]) -> Arc<Shared> {
+        Shared::new(config(ME, peers), async_channel::unbounded().0)
+    }
+
+    async fn listen() -> (TcpListener, SocketAddr) {
+        let listener = TcpListener::bind(addr(0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        (listener, addr)
+    }
+
+    fn hello(node: NodeId, advertise_addr: SocketAddr) -> Hello {
         Hello {
-            version,
-            node: C,
-            advertise_addr: addr(7403),
+            version: WIRE.version(),
+            node,
+            advertise_addr,
             codec_name: "json".to_string(),
             cluster_secret: "secret".to_string(),
         }
     }
 
-    #[test]
-    fn a_peer_on_this_wire_version_associates_and_its_address_is_learned() {
-        let shared = shared();
-        shared.meet(&hello(WIRE.version()), None).expect("admitted");
-        assert_eq!(shared.table().last(), Some(&(C, addr(7403))));
+    fn frame(seq: u64) -> Frame {
+        Frame::Ping {
+            seq,
+            incarnation: 0,
+            digest: Vec::new(),
+        }
     }
 
-    #[test]
-    fn a_peer_on_another_wire_version_is_refused_by_name_before_its_secret_is_read() {
-        let mut peer = hello(9);
-        peer.cluster_secret = "wrong".to_string();
-        let refusal = shared().meet(&peer, None).unwrap_err().to_string();
-        let own = format!("v{}", WIRE.version());
+    async fn soon<T>(what: &str, reached: impl Future<Output = T>) -> T {
+        timeout(Duration::from_secs(5), reached)
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {what}"))
+    }
+
+    async fn wait_until(what: &str, mut reached: impl FnMut() -> bool) {
+        soon(what, async {
+            while !reached() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
+    fn reports(shared: &Shared) -> Vec<String> {
+        shared.reports.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Take the next connection as node B, which advertises `at`.
+    async fn accept_as_b(listener: &TcpListener, at: SocketAddr) -> Stream {
+        soon("a dial", async {
+            let mut stream: Stream = Box::new(TcpListener::accept(listener).await.unwrap().0);
+            read_hello(&mut stream).await.unwrap();
+            write_json(&mut stream, &hello(B, at)).await.unwrap();
+            stream
+        })
+        .await
+    }
+
+    /// The next frame's sequence number, past the address tables.
+    async fn next_seq(stream: &mut Stream) -> u64 {
+        soon("a frame", async {
+            loop {
+                let bytes = read(stream, MAX_FRAME_BYTES).await.expect("a message");
+                let codec = actor_serialization::Codec::Json;
+                if let Wire::Frame(Frame::Ping { seq, .. }) = codec.decode(&bytes).unwrap() {
+                    return seq;
+                }
+            }
+        })
+        .await
+    }
+
+    // --- Sending ---
+
+    /// The listener's backlog takes the connection and nothing ever answers it:
+    /// to a dialer, a host that swallows packets.
+    #[tokio::test]
+    async fn a_send_to_a_peer_that_never_answers_does_not_wait() {
+        let (_silent, at) = listen().await;
+        let transport = TcpTransport(shared(&[(B, at)]));
+        let started = Instant::now();
+        for seq in 0..10 {
+            let _ = transport.send(B, frame(seq)).await;
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn sends_fail_at_once_after_a_failed_dial_and_resume_when_the_peer_is_heard() {
+        let (gone, at) = listen().await;
+        drop(gone);
+        let transport = TcpTransport(shared(&[(B, at)]));
+        wait_until("the dial to fail", || !transport.0.peers()[&B].reachable).await;
+        assert!(transport.send(B, frame(1)).await.is_err());
+        assert!(transport.send(C, frame(1)).await.is_err(), "no address");
+
+        // The peer comes back elsewhere, and says so by dialing this node.
+        let (back, at) = listen().await;
+        transport.0.meet(&hello(B, at), None).expect("admitted");
+        let mut b = accept_as_b(&back, at).await;
+        wait_until("the link", || transport.0.peers()[&B].reachable).await;
+        transport.send(B, frame(2)).await.expect("queued");
+        assert_eq!(next_seq(&mut b).await, 2, "the refused frame is not sent");
+    }
+
+    #[tokio::test]
+    async fn frames_keep_their_order_across_a_full_queue() {
+        let (listener, at) = listen().await;
+        let transport = TcpTransport(shared(&[(B, at)]));
+        let mut sent = Vec::new();
+        for seq in 0..2 * OUTBOUND_CAPACITY as u64 {
+            if transport.send(B, frame(seq)).await.is_ok() {
+                sent.push(seq);
+            }
+        }
+        assert_eq!(sent.len(), OUTBOUND_CAPACITY, "past the queue sends fail");
+        let mut b = accept_as_b(&listener, at).await;
+        let last = sent.pop().expect("a frame");
+        for seq in sent {
+            assert_eq!(next_seq(&mut b).await, seq);
+        }
+        transport.send(B, frame(9_999)).await.expect("room again");
+        assert_eq!(next_seq(&mut b).await, last);
+        assert_eq!(next_seq(&mut b).await, 9_999);
+    }
+
+    /// The old host died without closing the connection.
+    #[tokio::test]
+    async fn a_peer_that_moves_is_dialed_at_its_new_address() {
+        let (old, old_at) = listen().await;
+        let transport = TcpTransport(shared(&[(B, old_at)]));
+        let _dead = accept_as_b(&old, old_at).await;
+        wait_until("the first link", || transport.0.peers()[&B].first_hand).await;
+
+        // Another node's older word does not cut a live connection.
+        transport.0.learn(B, addr(1), false);
+        assert_eq!(transport.0.addr(B), Some(old_at));
+
+        let (new, new_at) = listen().await;
+        transport.0.meet(&hello(B, new_at), None).expect("admitted");
+        let mut b = accept_as_b(&new, new_at).await;
+        transport.send(B, frame(7)).await.expect("queued");
+        assert_eq!(next_seq(&mut b).await, 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_whose_peer_falls_silent_ends_and_one_that_shows_life_stays() {
+        let shared = shared(&[]);
+        let (near, mut far) = tokio::io::duplex(1 << 20);
+        let (_queue, mut frames) = mpsc::channel(1);
+        let started = Instant::now();
+        let alive = 3 * SILENCE_TIMEOUT;
+        let peer = async {
+            timeout(alive, show_alive(&mut far)).await.unwrap_err();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            () = write_frames(Box::new(near), &mut frames, &shared) => {}
+            () = peer => {}
+        }
+        let lasted = started.elapsed();
         assert!(
-            refusal.contains("actor.wire") && refusal.contains("v9") && refusal.contains(&own),
-            "{refusal}"
+            lasted >= alive && lasted <= alive + SILENCE_TIMEOUT,
+            "{lasted:?}"
         );
     }
 
-    #[test]
-    fn a_dial_that_reaches_another_node_is_refused() {
-        assert!(shared().meet(&hello(WIRE.version()), Some(B)).is_err());
+    // --- Accepting ---
+
+    /// Out of descriptors at the first accept.
+    struct Exhausted(TcpListener, AtomicBool);
+    impl Listen for Exhausted {
+        async fn accept(&self) -> io::Result<TcpStream> {
+            if !self.1.swap(true, Ordering::Relaxed) {
+                return Err(io::Error::other("too many open files"));
+            }
+            Listen::accept(&self.0).await
+        }
     }
 
-    #[test]
-    fn no_claim_moves_this_nodes_own_address_and_the_last_claim_about_a_peer_wins() {
-        let shared = shared();
-        shared.learn(ME, addr(8888));
-        shared.learn(B, addr(7502));
-        shared.learn(B, addr(7602));
-        assert_eq!(shared.table(), vec![(ME, addr(7401)), (B, addr(7602))]);
+    #[tokio::test]
+    async fn a_failed_accept_does_not_leave_the_node_deaf() {
+        let (listener, at) = listen().await;
+        let shared = shared(&[]);
+        let listener = Exhausted(listener, AtomicBool::new(false));
+        shared.spawn(accept(listener, Arc::clone(&shared)));
+        let mut stream: Stream = Box::new(TcpStream::connect(at).await.unwrap());
+        write_json(&mut stream, &hello(B, addr(1))).await.unwrap();
+        let answer = soon("an answer", read_hello(&mut stream)).await;
+        assert_eq!(answer.expect("a hello").node, ME);
+        assert!(reports(&shared)[0].contains("too many open files"));
     }
 
-    #[test]
-    fn the_first_of_two_dials_keeps_the_peer() {
-        let shared = shared();
-        let (first, _first_messages) = mpsc::channel(1);
-        let (second, _second_messages) = mpsc::channel(1);
-        assert!(shared.admit(B, &first).is_none());
-        assert!(shared.admit(B, &second).expect("lost").same_channel(&first));
-        assert!(shared.live(B).expect("live").same_channel(&first));
+    // --- The handshake ---
+
+    /// Both ends' reports after node B, configured by `tune`, dials this node.
+    async fn refused(tune: impl FnOnce(&mut TcpConfig)) -> (Vec<String>, Vec<String>) {
+        let (listener, at) = listen().await;
+        let me = shared(&[]);
+        me.spawn(accept(listener, Arc::clone(&me)));
+        let mut b = config(B, &[(ME, at)]);
+        tune(&mut b);
+        let b = Shared::new(b, async_channel::unbounded().0);
+        wait_until("both reports", || {
+            !reports(&me).is_empty() && !reports(&b).is_empty()
+        })
+        .await;
+        // The link keeps dialing, and says it once.
+        tokio::time::sleep(3 * FIRST_RETRY).await;
+        (reports(&me), reports(&b))
     }
 
-    #[test]
-    fn an_ended_connection_is_not_reused_and_evicting_it_spares_its_successor() {
-        let shared = shared();
-        let (ended, messages) = mpsc::channel(1);
-        assert!(shared.admit(B, &ended).is_none());
-        drop(messages);
-        assert!(shared.live(B).is_none());
+    #[tokio::test]
+    async fn both_ends_report_a_refusal_once_with_its_reason() {
+        let (me, b) = refused(|b| b.cluster_secret = "another".to_string()).await;
+        assert_eq!((me.len(), b.len()), (1, 1));
+        assert!(me[0].contains("refused a peer at 127.0.0.1: cluster secret"));
+        assert!(b[0].contains("cannot associate") && b[0].contains("cluster secret"));
+        assert!(![me, b].concat().concat().contains("another"), "the secret");
 
-        let (successor, _messages) = mpsc::channel(1);
-        assert!(shared.admit(B, &successor).is_none());
-        shared.evict(B, &ended);
-        assert!(shared.live(B).expect("live").same_channel(&successor));
-        shared.evict(B, &successor);
-        assert!(shared.live(B).is_none());
+        let (me, b) = refused(|b| b.codec = Codec::Postcard).await;
+        for report in [&me[0], &b[0]] {
+            assert!(report.contains("json") && report.contains("postcard"));
+        }
+    }
+
+    /// Dial this node with a hand-written hello, and return what it answers.
+    async fn answer(me: &Arc<Shared>, hello: serde_json::Value) -> serde_json::Value {
+        let (listener, at) = listen().await;
+        me.spawn(accept(listener, Arc::clone(me)));
+        let mut stream: Stream = Box::new(TcpStream::connect(at).await.unwrap());
+        write_json(&mut stream, &hello).await.unwrap();
+        let bytes = soon("an answer", read(&mut stream, MAX_HELLO_BYTES)).await;
+        serde_json::from_slice(&bytes.expect("an answer")).unwrap()
+    }
+
+    /// A later version may hold other fields: the version is judged without
+    /// them, and before a secret that is wrong too.
+    #[tokio::test]
+    async fn a_hello_of_another_version_and_shape_is_refused_by_both_versions() {
+        let own = format!("v{}", WIRE.version());
+        for hello in [
+            serde_json::json!({"version": 9, "identity": {"id": "two"}}),
+            serde_json::json!({"version": 9, "node": 2, "advertise_addr": "127.0.0.1:1",
+                "codec_name": "json", "cluster_secret": "wrong"}),
+        ] {
+            let me = shared(&[]);
+            let answer = answer(&me, hello).await;
+            assert_eq!(answer["version"], WIRE.version());
+            assert!(answer.get("cluster_secret").is_none());
+            wait_until("the report", || !reports(&me).is_empty()).await;
+            let refused = answer["refused"].as_str().expect("a refusal").to_string();
+            for text in [refused, reports(&me)[0].clone()] {
+                let named = ["actor.wire", "v9", &own].iter().all(|&s| text.contains(s));
+                assert!(named, "{text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dialer_names_both_versions_when_the_answer_is_another_versions() {
+        let (listener, at) = listen().await;
+        let me = shared(&[(B, at)]);
+        let mut stream: Stream = Box::new(TcpListener::accept(&listener).await.unwrap().0);
+        read_hello(&mut stream).await.unwrap();
+        let refusal = serde_json::json!({"version": 9, "sorry": true});
+        write_json(&mut stream, &refusal).await.unwrap();
+        wait_until("the report", || !reports(&me).is_empty()).await;
+        let report = &reports(&me)[0];
+        assert!(report.contains("actor.wire: found v9"), "{report}");
+    }
+
+    #[tokio::test]
+    async fn a_peer_admitted_teaches_its_address() {
+        let shared = shared(&[]);
+        shared.meet(&hello(C, addr(7403)), None).expect("admitted");
+        assert_eq!(shared.table().last(), Some(&(C, addr(7403))));
+    }
+
+    #[tokio::test]
+    async fn a_dial_that_reaches_another_node_is_refused() {
+        assert!(shared(&[]).meet(&hello(C, addr(7403)), Some(B)).is_err());
+    }
+
+    #[tokio::test]
+    async fn no_claim_moves_this_nodes_own_address_and_a_peers_own_word_wins() {
+        let shared = shared(&[(ME, addr(9999)), (B, addr(1))]);
+        shared.learn(ME, addr(8888), true);
+        shared.learn(B, addr(2), false);
+        assert_eq!(shared.table(), [(ME, addr(7401)), (B, addr(2))]);
+        shared.learn(B, addr(3), true);
+        shared.learn(B, addr(4), false);
+        assert_eq!(shared.table()[1], (B, addr(3)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_report_repeats_only_after_an_interval_and_new_ones_are_bounded() {
+        let shared = shared(&[]);
+        assert!(shared.report("a".to_string()));
+        assert!(!shared.report("a".to_string()));
+        tokio::time::advance(REPORT_INTERVAL).await;
+        assert!(shared.report("a".to_string()));
+        let printed = (0..2 * MAX_REPORTS).filter(|i| shared.report(i.to_string()));
+        assert_eq!(printed.count(), MAX_REPORTS - 1);
     }
 }
