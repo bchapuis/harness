@@ -173,6 +173,7 @@ dependencies = [
 name = "agent-http"
 version = "0.1.0"
 dependencies = [
+ "rcgen",
  "rustls",
  "tokio",
  "tokio-rustls",
