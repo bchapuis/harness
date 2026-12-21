@@ -24,6 +24,9 @@ use async_channel::Receiver;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::cluster::moves::Moves;
+use crate::cluster::moves::save_progress;
+use crate::cluster::moves::stored_progress;
 use crate::cluster::replica_store::ReplicaTransport;
 use crate::cluster::replicator::Allocation;
 use crate::cluster::replicator::InFlight;
@@ -67,6 +70,25 @@ pub trait ShardMapSource: Send + Sync + 'static {
 
     /// The committed shard indices, in order.
     fn shard_indices(&self) -> Vec<u32>;
+
+    /// Which move of the key at `hash` this node's hold on it dates from, or
+    /// `None` if `shard` does not serve the key here: it is another shard's, or
+    /// a split or merge is moving it (entity-storage §7). Two equal answers mean
+    /// the key was served from `shard` all the time between them.
+    fn tenure(&self, _shard: u32, _hash: u64) -> Option<u64> {
+        Some(0)
+    }
+
+    /// The indices merges have retired, each with the shard that holds the
+    /// first key it held.
+    fn retired_shards(&self) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+
+    /// What this node's replica store admits messages by.
+    fn moves(&self) -> Arc<Moves> {
+        Arc::default()
+    }
 
     /// Queue a split of `shard` (entity-storage §7), with the contract of
     /// [`Entities::split_shard`](crate::Entities::split_shard). A no-op without
@@ -115,21 +137,23 @@ enum ShardMapCommand {
         range: KeyRange,
     },
     /// Every entity is on the target set, which becomes the current one.
-    Migrated { shard: u32 },
-    /// `parent` will split at `boundary`, the top half going to `child`.
-    /// Freezes appends to the moving range.
+    /// `started` is the entry that started the migration: this command can
+    /// commit twice, and the late copy must not end the next one.
+    Migrated { shard: u32, started: u64 },
+    /// `parent` will split at `boundary`, the top half going to `child`, an
+    /// index no shard has had. Freezes appends to the moving range.
     SplitStarted {
         parent: u32,
         child: u32,
         boundary: u64,
     },
     /// The moved entities are durable under `child`: routing flips now, and
-    /// not before (entity-storage §7).
-    SplitCommitted { parent: u32 },
+    /// not before (entity-storage §7). `started` as in `Migrated`.
+    SplitCommitted { parent: u32, started: u64 },
     /// The adjacent `right` will fold into `left`. Freezes `right`.
     MergeStarted { left: u32, right: u32 },
     /// `right`'s entities are durable under `left`: `left` takes its range and
-    /// `right`'s group retires (**E7**).
+    /// `right`'s group and index retire (**E7**).
     MergeCommitted { left: u32, right: u32 },
 }
 
@@ -137,7 +161,7 @@ enum ShardMapCommand {
 /// log's version covers only its envelope, so without this a build skew would
 /// read as corruption.
 const SHARDMAP: compatibility::Stamp =
-    compatibility::Stamp::new(b"ENSMAP", compatibility::Format::new("entity.shard_map", 1));
+    compatibility::Stamp::new(b"ENSMAP", compatibility::Format::new("entity.shard_map", 2));
 
 fn encode(command: &ShardMapCommand) -> Vec<u8> {
     SHARDMAP.stamp(&serde_json::to_vec(command).expect("a ShardMapCommand always serializes"))
@@ -149,7 +173,7 @@ fn encode(command: &ShardMapCommand) -> Vec<u8> {
 fn admit(
     observation: &Committed,
     entity_type: &'static str,
-) -> Result<Option<ShardMapCommand>, String> {
+) -> Result<Option<(u64, ShardMapCommand)>, String> {
     // The map group never compacts, and a snapshot carries no command.
     let Committed::Apply { index, command } = observation else {
         return Ok(None);
@@ -165,7 +189,7 @@ fn admit(
         .unstamp(command)
         .map_err(|err| refusal(err.to_string()))?;
     serde_json::from_slice(body)
-        .map(Some)
+        .map(|command| Some((*index, command)))
         .map_err(|err| refusal(err.to_string()))
 }
 
@@ -239,6 +263,11 @@ struct Inner {
     /// shards to merge with their right neighbor.
     split_requests: BTreeSet<u32>,
     merge_requests: BTreeSet<u32>,
+    /// The first key of each shard a merge retired. An index is used once: its
+    /// Raft group, its fence and its bound outlive the shard on disk, and would
+    /// be the next holder's.
+    retired: BTreeMap<u32, u64>,
+    moves: Arc<Moves>,
     /// Bumped per applied command, so the allocator can skip a pass when
     /// neither this nor the voters moved.
     allocation_generation: u64,
@@ -279,6 +308,24 @@ impl Inner {
 
     fn alloc_guard(&self, shard: u32) -> Option<MutexGuard<'_, Allocation>> {
         self.allocation.get(&shard).map(|alloc| lock(alloc))
+    }
+
+    /// The highest index any shard has had, a split's child in flight included.
+    fn highest_index(&self) -> Option<u32> {
+        let children = self
+            .allocs()
+            .into_iter()
+            .filter_map(|(_, alloc)| Some(alloc.split()?.child));
+        let named = self.allocation.keys().chain(self.retired.keys()).copied();
+        named.chain(children).max()
+    }
+
+    /// Set `shard`'s operation in flight, which entry `index` starts.
+    fn start(&self, shard: u32, index: u64, operation: InFlight) {
+        if let Some(mut alloc) = self.alloc_guard(shard) {
+            alloc.in_flight = operation;
+            alloc.started = index;
+        }
     }
 }
 
@@ -331,7 +378,13 @@ impl RaftShardMap {
         // later joiner forms the group as a non-member until the leader's
         // reconcile loop adds it.
         let commits = consensus.open_group(group, consensus.configured_voters());
-        let inner: Arc<Mutex<Inner>> = Arc::new(Mutex::new(Inner::default()));
+        // A failed store serves nothing, so its node never counts as caught up.
+        let stored = stored_progress(&local).unwrap_or(u64::MAX);
+        let moves = Arc::new(Moves::new(stored));
+        let inner = Arc::new(Mutex::new(Inner {
+            moves: Arc::clone(&moves),
+            ..Inner::default()
+        }));
         let handles: Arc<Mutex<ShardHandles<R>>> = Arc::new(Mutex::new(BTreeMap::new()));
 
         consensus.launch(Box::pin(apply_loop(
@@ -341,6 +394,8 @@ impl RaftShardMap {
                 self_node,
                 inner: Arc::clone(&inner),
                 handles: Arc::clone(&handles),
+                moves,
+                stored,
                 local: local.clone(),
                 transport,
                 timeouts,
@@ -374,6 +429,7 @@ impl RaftShardMap {
             consensus.clone(),
             entity_type,
             group,
+            shards,
             Arc::downgrade(&inner),
             Arc::downgrade(&handles),
         )));
@@ -495,6 +551,25 @@ impl ShardMapSource for RaftShardMap {
         lock(&self.inner).allocation.keys().copied().collect()
     }
 
+    fn tenure(&self, shard: u32, hash: u64) -> Option<u64> {
+        let inner = lock(&self.inner);
+        let serves = inner.moves.caught_up() && inner.alloc_guard(shard)?.accepts(hash);
+        serves.then(|| inner.moves.moved(hash))
+    }
+
+    fn retired_shards(&self) -> Vec<(u32, u32)> {
+        let inner = lock(&self.inner);
+        let heir = |start: u64| inner.find_shard(|alloc| alloc.range.contains(start));
+        let retired = inner.retired.iter();
+        retired
+            .filter_map(|(&index, &start)| Some((index, heir(start)?)))
+            .collect()
+    }
+
+    fn moves(&self) -> Arc<Moves> {
+        Arc::clone(&lock(&self.inner).moves)
+    }
+
     fn request_split(&self, shard: u32) {
         lock(&self.inner).split_requests.insert(shard);
     }
@@ -516,6 +591,11 @@ struct ShardApply<R: RaftConsensus> {
     self_node: NodeId,
     inner: Arc<Mutex<Inner>>,
     handles: Arc<Mutex<ShardHandles<R>>>,
+    moves: Arc<Moves>,
+    /// The last split or merge entry the store held the effects of when this
+    /// process opened it. The log is replayed whole at every start, and a
+    /// removal repeated then would take what was written since.
+    stored: u64,
     local: NodeStore,
     transport: Arc<dyn ReplicaTransport>,
     timeouts: Timeouts,
@@ -541,6 +621,7 @@ impl<R: RaftConsensus> ShardApply<R> {
             self.local.clone(),
             Arc::clone(&self.transport),
             self.timeouts,
+            Arc::clone(&self.moves),
         );
         lock(&self.handles).insert(shard, Arc::clone(&replicator));
         lock(&self.inner)
@@ -554,9 +635,44 @@ impl<R: RaftConsensus> ShardApply<R> {
         lock(&self.handles).contains_key(&shard)
     }
 
-    fn assign(&self, shard: u32, replicas: Vec<NodeId>, range: KeyRange) {
+    async fn apply(&self, index: u64, command: ShardMapCommand) {
+        match command {
+            ShardMapCommand::Assign {
+                shard,
+                replicas,
+                range,
+            } => {
+                self.assign(index, shard, replicas, range);
+                self.moves.apply(index, None);
+            }
+            ShardMapCommand::Migrated { shard, started } => {
+                self.migrated(shard, started);
+                self.moves.apply(index, None);
+            }
+            ShardMapCommand::SplitStarted {
+                parent,
+                child,
+                boundary,
+            } => self.split_started(index, parent, child, boundary).await,
+            ShardMapCommand::SplitCommitted { parent, started } => {
+                self.split_committed(index, parent, started).await
+            }
+            ShardMapCommand::MergeStarted { left, right } => {
+                self.merge_started(index, left, right).await
+            }
+            ShardMapCommand::MergeCommitted { left, right } => {
+                self.merge_committed(index, left, right).await
+            }
+        }
+    }
+
+    fn assign(&self, index: u64, shard: u32, replicas: Vec<NodeId>, range: KeyRange) {
         let shard_group = shard_group_id(self.entity_type, shard);
         let mut guard = lock(&self.inner);
+        // Proposed before the merge that retired it.
+        if guard.retired.contains_key(&shard) {
+            return;
+        }
         let Some(allocation) = guard.allocation.get(&shard).map(Arc::clone) else {
             let allocation = Arc::new(Mutex::new(Allocation::founding(range, replicas.clone())));
             guard.allocation.insert(shard, Arc::clone(&allocation));
@@ -575,6 +691,7 @@ impl<R: RaftConsensus> ShardApply<R> {
                 return;
             }
             alloc.in_flight = InFlight::Migrating(replicas.clone());
+            alloc.started = index;
             alloc.current.clone()
         };
         drop(guard);
@@ -587,8 +704,7 @@ impl<R: RaftConsensus> ShardApply<R> {
         }
     }
 
-    fn migrated(&self, shard: u32) {
-        // A repeated `Migrated` finds no target and does nothing.
+    fn migrated(&self, shard: u32, started: u64) {
         let current = {
             let guard = lock(&self.inner);
             let Some(mut alloc) = guard.alloc_guard(shard) else {
@@ -597,6 +713,10 @@ impl<R: RaftConsensus> ShardApply<R> {
             let Some(target) = alloc.target().map(<[NodeId]>::to_vec) else {
                 return;
             };
+            // A late copy, of a migration that has ended.
+            if alloc.started != started {
+                return;
+            }
             alloc.current = target.clone();
             alloc.in_flight = InFlight::Idle;
             target
@@ -607,67 +727,76 @@ impl<R: RaftConsensus> ShardApply<R> {
         }
     }
 
-    async fn split_started(&self, parent: u32, child: u32, boundary: u64) {
+    async fn split_started(&self, index: u64, parent: u32, child: u32, boundary: u64) {
         // Validated against committed state alone, so every node agrees; a
-        // raced or stale proposal does nothing.
-        let started = {
+        // raced or stale proposal does nothing. Only this task changes that
+        // state, so the answer holds across the writes below.
+        let moving = {
             let guard = lock(&self.inner);
-            let child_free = !guard.allocation.contains_key(&child)
-                && child != MAP_SHARD_INDEX
-                && guard
-                    .allocs()
-                    .iter()
-                    .all(|(_, a)| a.split().is_none_or(|p| p.child != child));
-            match guard.alloc_guard(parent) {
-                Some(mut alloc)
-                    if alloc.idle()
-                        && alloc.range.start < boundary
-                        && boundary <= alloc.range.end
-                        && child_free =>
-                {
-                    alloc.in_flight = InFlight::Splitting(SplitPlan { child, boundary });
-                    true
-                }
-                _ => false,
-            }
+            let fresh = guard.highest_index().is_none_or(|used| child > used);
+            guard
+                .alloc(parent)
+                .filter(|alloc| alloc.idle() && fresh && child != MAP_SHARD_INDEX)
+                .filter(|alloc| alloc.range.start < boundary && boundary <= alloc.range.end)
+                .map(|alloc| KeyRange {
+                    start: boundary,
+                    end: alloc.range.end,
+                })
         };
-        // The plan freezes the leader. The driver's majority seal is the real
-        // barrier; this local seal only catches a replica up.
-        if started && self.hosts(parent) {
-            self.local.seal_range(parent, boundary).await;
+        let Some(moving) = moving else {
+            return self.moves.apply(index, None);
+        };
+        if index > self.stored {
+            // The plan freezes the leader. The driver's majority seal is the real
+            // barrier; this local seal only catches a replica up.
+            if self.hosts(parent) {
+                self.local.seal_range(parent, boundary).await;
+            }
+            save_progress(&self.local, index).await;
         }
+        // Last, and together: from here the driver runs, and this node's
+        // replica store takes the moving keys.
+        let guard = lock(&self.inner);
+        let plan = SplitPlan { child, boundary };
+        guard.start(parent, index, InFlight::Splitting(plan));
+        self.moves.apply(index, Some(moving));
     }
 
-    async fn split_committed(&self, parent: u32) {
-        let (plan, child, current) = {
+    async fn split_committed(&self, index: u64, parent: u32, started: u64) {
+        let split = {
             let mut guard = lock(&self.inner);
-            let Some(mut alloc) = guard.alloc_guard(parent) else {
-                return;
-            };
-            let Some(plan) = alloc.split() else { return };
-            let child_range = KeyRange {
-                start: plan.boundary,
-                end: alloc.range.end,
-            };
-            // The shrunk range makes the leader refuse the moved keys.
-            alloc.range.end = plan.boundary - 1;
-            alloc.in_flight = InFlight::Idle;
-            let current = alloc.current.clone();
-            drop(alloc);
-            let child = Arc::new(Mutex::new(Allocation::founding(
-                child_range,
-                current.clone(),
-            )));
-            guard.allocation.insert(plan.child, Arc::clone(&child));
-            (plan, child, current)
+            let allocation = guard.allocation.get(&parent).map(Arc::clone);
+            allocation.and_then(|allocation| {
+                let mut alloc = lock(&allocation);
+                let plan = alloc.split().filter(|_| alloc.started == started)?;
+                let child_range = KeyRange {
+                    start: plan.boundary,
+                    end: alloc.range.end,
+                };
+                // The shrunk range makes the leader refuse the moved keys.
+                alloc.range.end = plan.boundary - 1;
+                alloc.in_flight = InFlight::Idle;
+                let current = alloc.current.clone();
+                let child = Allocation::founding(child_range, current.clone());
+                let child = Arc::new(Mutex::new(child));
+                guard.allocation.insert(plan.child, Arc::clone(&child));
+                Some((plan, child, current))
+            })
         };
-        // Seal before removing, so no append to the moved range lands after its
-        // data is gone. The child copy is quorum-durable, or this would not
-        // have committed.
-        if self.hosts(parent) {
-            self.local.seal_range(parent, plan.boundary).await;
-            self.local.remove_range(parent, plan.boundary).await;
+        let Some((plan, child, current)) = split else {
+            return self.moves.apply(index, None);
+        };
+        if index > self.stored {
+            // Seal before removing, so no append to the moved range lands after its
+            // data is gone. The child copy is quorum-durable, or this would not
+            // have committed.
+            if self.hosts(parent) {
+                self.local.seal_range(parent, plan.boundary).await;
+                self.local.remove_range(parent, plan.boundary).await;
+            }
+            save_progress(&self.local, index).await;
         }
+        self.moves.apply(index, None);
         // The child's group is created only now, so no child term existed
         // while the entities moved (entity-storage §7).
         if current.contains(&self.self_node) {
@@ -684,72 +813,82 @@ impl<R: RaftConsensus> ShardApply<R> {
         });
     }
 
-    async fn merge_started(&self, left: u32, right: u32) {
+    async fn merge_started(&self, index: u64, left: u32, right: u32) {
         // Both idle and adjacent. Replica sets may differ: the transfer crosses
         // sets as a migration does.
-        let started = {
+        let moving = {
             let guard = lock(&self.inner);
-            let start = match (guard.alloc(left), guard.alloc(right)) {
+            match (guard.alloc(left), guard.alloc(right)) {
                 (Some(l), Some(r))
                     if l.idle()
                         && r.idle()
                         && l.range.end.checked_add(1) == Some(r.range.start) =>
                 {
-                    Some(r.range.start)
+                    Some(r.range)
                 }
                 _ => None,
-            };
-            if start.is_some() {
-                if let Some(mut l) = guard.alloc_guard(left) {
-                    l.in_flight = InFlight::Merging(MergeRole::Absorbing(right));
-                }
-                if let Some(mut r) = guard.alloc_guard(right) {
-                    r.in_flight = InFlight::Merging(MergeRole::Absorbed(left));
-                }
             }
-            start
         };
-        if let Some(start) = started
-            && self.hosts(right)
-        {
-            self.local.seal_range(right, start).await;
+        let Some(moving) = moving else {
+            return self.moves.apply(index, None);
+        };
+        if index > self.stored {
+            if self.hosts(right) {
+                self.local.seal_range(right, moving.start).await;
+            }
+            // Whatever `left` still holds of these keys, on a node that missed
+            // the split that took them away, is older than what is coming, and
+            // its stamps are higher than a transfer's.
+            self.local.remove_range(left, moving.start).await;
+            save_progress(&self.local, index).await;
         }
+        // Last, and together, as for a split.
+        let guard = lock(&self.inner);
+        let merging = InFlight::Merging;
+        guard.start(left, index, merging(MergeRole::Absorbing(right)));
+        guard.start(right, index, merging(MergeRole::Absorbed(left)));
+        self.moves.apply(index, Some(moving));
     }
 
-    async fn merge_committed(&self, left: u32, right: u32) {
-        let new_end = {
+    async fn merge_committed(&self, index: u64, left: u32, right: u32) {
+        let merged = {
             let mut guard = lock(&self.inner);
-            let Some(right_end) = guard.alloc(right).map(|r| r.range.end) else {
-                return;
-            };
-            let Some(mut l) = guard.alloc_guard(left) else {
-                return;
-            };
             // A repeated or crossed commit finds another role, and does nothing.
-            if !matches!(l.merge(), Some(MergeRole::Absorbing(r)) if r == right) {
-                return;
-            }
-            l.range.end = right_end;
-            l.in_flight = InFlight::Idle;
-            drop(l);
-            guard.allocation.remove(&right);
-            right_end
+            let absorbing = guard
+                .alloc(left)
+                .is_some_and(|l| matches!(l.merge(), Some(MergeRole::Absorbing(r)) if r == right));
+            let absorbed = guard.allocation.get(&right).filter(|_| absorbing);
+            absorbed.map(|r| lock(r).range).inspect(|range| {
+                if let Some(mut l) = guard.alloc_guard(left) {
+                    l.range.end = range.end;
+                    l.in_flight = InFlight::Idle;
+                }
+                guard.allocation.remove(&right);
+                guard.retired.insert(right, range.start);
+            })
         };
-        // Re-seal just above the new range, so a stale leader of `left` can
-        // never append past it (**E15**).
-        if self.hosts(left) {
-            self.local.unseal(left).await;
-            if let Some(bound) = new_end.checked_add(1) {
-                self.local.seal_range(left, bound).await;
+        let Some(range) = merged else {
+            return self.moves.apply(index, None);
+        };
+        let had_right = lock(&self.inner).journals.remove(&right).is_some();
+        lock(&self.handles).remove(&right);
+        if index > self.stored {
+            // Re-seal just above the new range, so a stale leader of `left` can
+            // never append past it (**E15**).
+            if self.hosts(left) {
+                self.local.unseal(left).await;
+                if let Some(bound) = range.end.checked_add(1) {
+                    self.local.seal_range(left, bound).await;
+                }
             }
+            if had_right {
+                self.local.drop_shard(right).await;
+            }
+            save_progress(&self.local, index).await;
         }
+        self.moves.apply(index, None);
         // `right`'s group holds no data (entity-storage §4), so each node retires it
         // as it applies this, with no consensus inside the group (**E7**).
-        let had_right = lock(&self.inner).journals.remove(&right).is_some();
-        if had_right {
-            self.local.drop_shard(right).await;
-        }
-        lock(&self.handles).remove(&right);
         self.consensus
             .remove_group(shard_group_id(self.entity_type, right));
         (self.emit)(EntityEvent::ShardMerged {
@@ -767,8 +906,8 @@ async fn apply_loop<R: RaftConsensus + ActorSystem>(
     commits: Receiver<Committed>,
 ) {
     while let Ok(observation) = commits.recv().await {
-        let command = match admit(&observation, apply.entity_type) {
-            Ok(Some(command)) => command,
+        let (index, command) = match admit(&observation, apply.entity_type) {
+            Ok(Some(admitted)) => admitted,
             Ok(None) => continue,
             Err(why) => {
                 // Stop for good (compatibility **V2**). A frozen prefix is a node
@@ -790,28 +929,13 @@ async fn apply_loop<R: RaftConsensus + ActorSystem>(
         // Over-counting costs the allocator one pass; under-counting would hide
         // a drift.
         lock(&apply.inner).allocation_generation += 1;
-        match command {
-            ShardMapCommand::Assign {
-                shard,
-                replicas,
-                range,
-            } => apply.assign(shard, replicas, range),
-            ShardMapCommand::Migrated { shard } => apply.migrated(shard),
-            ShardMapCommand::SplitStarted {
-                parent,
-                child,
-                boundary,
-            } => apply.split_started(parent, child, boundary).await,
-            ShardMapCommand::SplitCommitted { parent } => apply.split_committed(parent).await,
-            ShardMapCommand::MergeStarted { left, right } => apply.merge_started(left, right).await,
-            ShardMapCommand::MergeCommitted { left, right } => {
-                apply.merge_committed(left, right).await
-            }
-        }
+        apply.apply(index, command).await;
     }
 }
 
-/// Run `tick` every `interval` until the map is dropped or poisoned.
+/// Run `tick` every `interval` until the map is dropped or poisoned, but not
+/// before the replay reaches what the store holds: until then the map shows
+/// operations that have long ended.
 ///
 /// A poisoned map is behind the log, and an allocator reading it would found
 /// a shard it never learned of over the real one.
@@ -827,9 +951,18 @@ async fn driver_loop<R, D, Fut>(
 {
     loop {
         consensus.sleep(interval).await;
-        let stop = map.upgrade().is_none_or(|inner| lock(&inner).poisoned());
-        if stop {
-            return;
+        let caught_up = match map.upgrade() {
+            Some(inner) => {
+                let inner = lock(&inner);
+                if inner.poisoned() {
+                    return;
+                }
+                inner.moves.caught_up()
+            }
+            None => return,
+        };
+        if !caught_up {
+            continue;
         }
         let Some(deps) = upgrade() else {
             return;
@@ -880,7 +1013,12 @@ async fn allocator_loop<R: RaftConsensus + ActorSystem>(
                 let mut candidates: Vec<(u32, KeyRange)> = founding
                     .iter()
                     .enumerate()
-                    .filter(|(shard, _)| !guard.allocation.contains_key(&(*shard as u32)))
+                    .filter(|(shard, _)| {
+                        let shard = *shard as u32;
+                        // A merged shard's keys are its neighbor's now.
+                        !guard.allocation.contains_key(&shard)
+                            && !guard.retired.contains_key(&shard)
+                    })
                     .map(|(shard, &range)| (shard as u32, range))
                     .collect();
                 candidates.extend(
@@ -986,13 +1124,13 @@ async fn migrate_loop<R: RaftConsensus + ActorSystem>(
         &inner,
         || Some((inner.upgrade()?, handles.upgrade()?)),
         move |(inner, handles)| async move {
-            let migrating: Vec<u32> = lock(&inner)
+            let migrating: Vec<(u32, u64)> = lock(&inner)
                 .allocs()
                 .into_iter()
                 .filter(|(_, alloc)| alloc.target().is_some())
-                .map(|(shard, _)| shard)
+                .map(|(shard, alloc)| (shard, alloc.started))
                 .collect();
-            for shard in migrating {
+            for (shard, started) in migrating {
                 let shard_group = shard_group_id(entity_type, shard);
                 if !consensus.group_is_leader(shard_group) {
                     continue;
@@ -1012,11 +1150,10 @@ async fn migrate_loop<R: RaftConsensus + ActorSystem>(
                 }
                 let still_migrating = lock(&inner)
                     .alloc(shard)
-                    .is_some_and(|a| a.target().is_some());
+                    .is_some_and(|a| a.target().is_some() && a.started == started);
                 if complete && still_migrating {
-                    consensus
-                        .propose_to(map_group, encode(&ShardMapCommand::Migrated { shard }))
-                        .await;
+                    let migrated = ShardMapCommand::Migrated { shard, started };
+                    consensus.propose_to(map_group, encode(&migrated)).await;
                 }
             }
         },
@@ -1063,6 +1200,7 @@ async fn split_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,
     entity_type: &'static str,
     map_group: GroupId,
+    shards: usize,
     inner: Weak<Mutex<Inner>>,
     handles: Weak<Mutex<ShardHandles<R>>>,
 ) {
@@ -1092,14 +1230,9 @@ async fn split_loop<R: RaftConsensus + ActorSystem>(
                     if !alloc.idle() {
                         continue;
                     }
-                    // Past every index in use, in-flight children too, so two
-                    // concurrent splits cannot mint the same child.
-                    let highest = guard
-                        .allocs()
-                        .into_iter()
-                        .flat_map(|(s, a)| std::iter::once(s).chain(a.split().map(|p| p.child)))
-                        .max()
-                        .unwrap_or(0);
+                    // Past every index ever used, and every founding one, which
+                    // may not be allocated yet.
+                    let highest = guard.highest_index().unwrap_or(0).max(shards as u32 - 1);
                     let range = alloc.range;
                     ShardMapCommand::SplitStarted {
                         parent: shard,
@@ -1109,12 +1242,13 @@ async fn split_loop<R: RaftConsensus + ActorSystem>(
                 };
                 consensus.propose_to(map_group, encode(&command)).await;
             }
-            let splitting: Vec<(u32, SplitPlan, Vec<NodeId>)> = lock(&inner)
+            let splitting: Vec<(u32, SplitPlan, Allocation)> = lock(&inner)
                 .allocs()
                 .into_iter()
-                .filter_map(|(shard, alloc)| alloc.split().map(|plan| (shard, plan, alloc.current)))
+                .filter_map(|(shard, alloc)| alloc.split().map(|plan| (shard, plan, alloc)))
                 .collect();
-            for (parent, plan, replicas) in splitting {
+            for (parent, plan, alloc) in splitting {
+                let started = alloc.started;
                 if !consensus.group_is_leader(shard_group_id(entity_type, parent)) {
                     continue;
                 }
@@ -1125,21 +1259,17 @@ async fn split_loop<R: RaftConsensus + ActorSystem>(
                     &replicator,
                     plan.boundary,
                     plan.child,
-                    &replicas,
+                    &alloc.current,
                     |entity| crate::shard::name_at_or_above(entity, plan.boundary),
                 )
                 .await;
                 if complete
                     && lock(&inner)
                         .alloc(parent)
-                        .is_some_and(|alloc| alloc.split().is_some())
+                        .is_some_and(|alloc| alloc.split().is_some() && alloc.started == started)
                 {
-                    consensus
-                        .propose_to(
-                            map_group,
-                            encode(&ShardMapCommand::SplitCommitted { parent }),
-                        )
-                        .await;
+                    let committed = ShardMapCommand::SplitCommitted { parent, started };
+                    consensus.propose_to(map_group, encode(&committed)).await;
                 }
             }
         },
@@ -1424,6 +1554,8 @@ async fn leader_watch_loop<R: RaftConsensus + ActorSystem>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cluster::replicator::tests::AlwaysLeading;
+    use crate::cluster::replicator::tests::Shard;
 
     /// A committed observation carrying `command` at `index`.
     fn applied(index: u64, command: Vec<u8>) -> Committed {
@@ -1445,7 +1577,10 @@ mod tests {
     /// node on its own output.
     #[test]
     fn a_command_is_written_stamped() {
-        let bytes = encode(&ShardMapCommand::SplitCommitted { parent: 7 });
+        let bytes = encode(&ShardMapCommand::SplitCommitted {
+            parent: 7,
+            started: 5,
+        });
         assert!(
             bytes.starts_with(SHARDMAP.magic()),
             "commands must go on the wire stamped, or the stamp names nothing",
@@ -1453,7 +1588,13 @@ mod tests {
         assert!(
             matches!(
                 admit(&applied(1, bytes), "acct").expect("its own form decodes"),
-                Some(ShardMapCommand::SplitCommitted { parent: 7 })
+                Some((
+                    _,
+                    ShardMapCommand::SplitCommitted {
+                        parent: 7,
+                        started: 5,
+                    }
+                ))
             ),
             "the writer's own form did not survive a round trip through `admit`",
         );
@@ -1463,7 +1604,10 @@ mod tests {
     fn an_unstamped_command_is_refused_rather_than_decoded() {
         // Bare JSON for a known variant would decode, and reading it anyway is the
         // misparse the stamp exists to stop.
-        let command = ShardMapCommand::SplitCommitted { parent: 7 };
+        let command = ShardMapCommand::SplitCommitted {
+            parent: 7,
+            started: 5,
+        };
         let bare = serde_json::to_vec(&command).expect("encode a command");
         let why = match admit(&applied(1, bare), "acct") {
             Err(why) => why,
@@ -1482,17 +1626,20 @@ mod tests {
         // the body is valid JSON for a known variant (only the version differs),
         // so nothing but the stamp can be doing the refusing.
         let mut future = SHARDMAP.magic().to_vec();
-        future.extend_from_slice(&2u16.to_le_bytes());
+        future.extend_from_slice(&3u16.to_le_bytes());
         future.extend_from_slice(
-            &serde_json::to_vec(&ShardMapCommand::SplitCommitted { parent: 7 })
-                .expect("encode a command"),
+            &serde_json::to_vec(&ShardMapCommand::SplitCommitted {
+                parent: 7,
+                started: 5,
+            })
+            .expect("encode a command"),
         );
         let why = match admit(&applied(9, future), "acct") {
             Err(why) => why,
             Ok(_) => panic!("a version this build does not accept was admitted"),
         };
         assert!(
-            why.contains("entity.shard_map") && why.contains("v2") && why.contains("v1"),
+            why.contains("entity.shard_map") && why.contains("v3") && why.contains("v2"),
             "the refusal names neither the format nor the versions: {why}",
         );
     }
@@ -1504,12 +1651,21 @@ mod tests {
 
     #[test]
     fn a_command_this_build_knows_is_admitted() {
-        let command = ShardMapCommand::SplitCommitted { parent: 7 };
+        let command = ShardMapCommand::SplitCommitted {
+            parent: 7,
+            started: 5,
+        };
         let admitted = admit(&applied(4, encode(&command)), "acct").expect("a known command");
         assert!(
             matches!(
                 admitted,
-                Some(ShardMapCommand::SplitCommitted { parent: 7 })
+                Some((
+                    _,
+                    ShardMapCommand::SplitCommitted {
+                        parent: 7,
+                        started: 5,
+                    }
+                ))
             ),
             "a command this build encodes did not come back from `admit`",
         );
@@ -1545,6 +1701,155 @@ mod tests {
                 .is_none(),
             "a snapshot install was mistaken for a command",
         );
+    }
+
+    /// What node 1, the only replica, does as the map's log is applied to
+    /// `store`: a process over a disk, so a second one is a restart.
+    fn node_over(store: &NodeStore) -> ShardApply<AlwaysLeading> {
+        let stored = stored_progress(store).expect("the store reads");
+        let moves = Arc::new(Moves::new(stored));
+        ShardApply {
+            consensus: AlwaysLeading(NodeId::new(1), 1),
+            entity_type: "t",
+            self_node: NodeId::new(1),
+            inner: Arc::new(Mutex::new(Inner {
+                moves: Arc::clone(&moves),
+                ..Inner::default()
+            })),
+            handles: Arc::default(),
+            moves,
+            stored,
+            local: store.clone(),
+            transport: Shard::new(),
+            timeouts: Timeouts {
+                quorum_timeout: Duration::from_secs(1),
+                recovery_timeout: Duration::from_secs(1),
+            },
+            emit: Arc::new(|_| {}),
+        }
+    }
+
+    /// Apply `log`, whose first entry is `first`, as the committed stream would.
+    fn apply(node: &ShardApply<AlwaysLeading>, first: u64, log: &[ShardMapCommand]) {
+        futures::executor::block_on(async {
+            for (index, command) in (first..).zip(log) {
+                let copy = serde_json::to_vec(command).unwrap();
+                node.apply(index, serde_json::from_slice(&copy).unwrap())
+                    .await;
+            }
+        });
+    }
+
+    const HALF: u64 = 1 << 63;
+
+    fn found() -> ShardMapCommand {
+        ShardMapCommand::Assign {
+            shard: 0,
+            replicas: vec![NodeId::new(1)],
+            range: KeyRange {
+                start: 0,
+                end: u64::MAX,
+            },
+        }
+    }
+
+    fn split(child: u32) -> ShardMapCommand {
+        ShardMapCommand::SplitStarted {
+            parent: 0,
+            child,
+            boundary: HALF,
+        }
+    }
+
+    fn split_done(started: u64) -> ShardMapCommand {
+        ShardMapCommand::SplitCommitted { parent: 0, started }
+    }
+
+    const MERGE: ShardMapCommand = ShardMapCommand::MergeStarted { left: 0, right: 1 };
+    const MERGE_DONE: ShardMapCommand = ShardMapCommand::MergeCommitted { left: 0, right: 1 };
+
+    fn memory_store() -> NodeStore {
+        NodeStore::new(
+            "t",
+            Arc::new(crate::store::MemoryEntityStore::new()),
+            Arc::new(crate::store::blocking::InlineIo),
+        )
+    }
+
+    /// entity-storage §6: a replay changes the map and not the store, and the
+    /// node leads nothing and tells nothing of the map until it has caught up.
+    #[test]
+    fn a_replay_repeats_no_effect_and_serves_nothing_until_it_ends() {
+        let store = memory_store();
+        let log = [found(), split(1), split_done(2), MERGE, MERGE_DONE];
+        apply(&node_over(&store), 1, &log);
+        // Any key at or above the boundary: it moved to shard 1 and back.
+        let moved = (0..)
+            .map(|n| crate::entity::EntityId::new("t", format!("k{n}")))
+            .find(|id| crate::shard::entity_hash(id) >= HALF)
+            .unwrap();
+        let write = store.append_records(
+            0,
+            &moved,
+            crate::journal::Seq::ZERO,
+            crate::journal::Stamp::new(crate::journal::Term::new(1), 1),
+            vec![b"after the merge".to_vec()],
+            crate::store::WriteKind::Append,
+        );
+        let written = crate::store::StoreAck::Stored(crate::journal::Seq::new(1));
+        assert_eq!(futures::executor::block_on(write), written);
+
+        let node = node_over(&store);
+        let leads = |shard| lock(&node.handles)[&shard].leadership_term().is_some();
+        apply(&node, 1, &log[..4]);
+        assert!(!leads(0) && !node.moves.admits(HALF, 4));
+        apply(&node, 5, &log[4..]);
+        assert!(leads(0) && node.moves.admits(HALF, 4));
+        assert_eq!(store.entities(0), [moved], "the replay removed a live key");
+    }
+
+    /// entity-storage §6, §7: a commit can land twice, and an index names one
+    /// shard for good.
+    #[test]
+    fn a_late_commit_and_a_used_index_change_nothing() {
+        let node = node_over(&memory_store());
+        let shards = || -> Vec<u32> { lock(&node.inner).allocation.keys().copied().collect() };
+        let log = [found(), split(1), split_done(2), MERGE, MERGE_DONE];
+        apply(&node, 1, &log);
+        assert_eq!(shards(), [0]);
+        // The merged shard's index, for a child and for a founding.
+        let refounded = ShardMapCommand::Assign {
+            shard: 1,
+            replicas: vec![NodeId::new(1)],
+            range: KeyRange {
+                start: HALF,
+                end: u64::MAX,
+            },
+        };
+        apply(&node, 6, &[split(1), refounded]);
+        assert_eq!(shards(), [0]);
+        assert!(lock(&node.inner).alloc(0).unwrap().idle());
+
+        apply(&node, 8, &[split(2), split_done(2)]);
+        assert_eq!(shards(), [0], "the first split's commit ended the second");
+        apply(&node, 10, &[split_done(8)]);
+        assert_eq!(shards(), [0, 2]);
+
+        let to = |n: u64| ShardMapCommand::Assign {
+            shard: 0,
+            replicas: vec![NodeId::new(n)],
+            range: KeyRange { start: 0, end: 0 },
+        };
+        let done = |started| ShardMapCommand::Migrated { shard: 0, started };
+        let current = || lock(&node.inner).alloc(0).unwrap().current;
+        apply(&node, 11, &[to(2), done(11), to(3), done(11)]);
+        assert_eq!(
+            current(),
+            [NodeId::new(2)],
+            "a late flip ended the next migration"
+        );
+        apply(&node, 15, &[done(13)]);
+        assert_eq!(current(), [NodeId::new(3)]);
     }
 
     fn three_shards_on(nodes: &[u64]) -> Vec<(u32, Allocation)> {

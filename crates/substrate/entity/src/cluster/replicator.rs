@@ -24,6 +24,7 @@ use futures::stream::FuturesUnordered;
 
 use crate::blob::BlobId;
 use crate::blob::take_range;
+use crate::cluster::moves::Moves;
 use crate::cluster::replica_store::AppendRecords;
 use crate::cluster::replica_store::CollectBlobs;
 use crate::cluster::replica_store::GetBlob;
@@ -34,7 +35,11 @@ use crate::cluster::replica_store::Prepare;
 use crate::cluster::replica_store::PutBlob;
 use crate::cluster::replica_store::ReplicaTransport;
 use crate::cluster::replica_store::SaveSnapshot;
+use crate::cluster::replica_store::SealAck;
 use crate::cluster::replica_store::SealRange;
+use crate::cluster::replica_store::list_blobs;
+use crate::cluster::replica_store::list_entities;
+use crate::cluster::replica_store::seal;
 use crate::entity::EntityId;
 use crate::journal::AppendOutcome;
 use crate::journal::EntityJournal;
@@ -44,6 +49,7 @@ use crate::journal::RecoveredHead;
 use crate::journal::Seq;
 use crate::journal::Stamp;
 use crate::journal::Term;
+use crate::shard::entity_hash;
 use crate::store::BlobAck;
 use crate::store::ReadOutcome;
 use crate::store::ReadReply;
@@ -76,13 +82,15 @@ fn local_store_ack(
     (ack, write)
 }
 
-/// How a blob-area copy treats a blob it could not copy, or could not know of: a
-/// migration must not flip past a target missing its blobs (**E17**), while a
-/// split skips it and the replica heals on access (**E18**).
+/// How many of the destination replicas must hold every blob before a copy is
+/// done. A migration needs them all, since `Migrated` drops the replicas that
+/// held it (**E17**). A split or a merge needs a majority, as it does for the
+/// records: a shard cannot migrate while it splits, so waiting for a dead
+/// replica would freeze the moving keys until it returned (**E18** heals the rest).
 #[derive(Clone, Copy, PartialEq)]
-enum OnMissed {
-    Fail,
-    Skip,
+enum Copies {
+    All,
+    Majority,
 }
 
 /// A replicator's timeouts, from [`EntityConfig`](crate::EntityConfig). No
@@ -122,6 +130,8 @@ pub(crate) struct Allocation {
     pub(crate) range: crate::shard::KeyRange,
     pub(crate) current: Vec<NodeId>,
     pub(crate) in_flight: InFlight,
+    /// The map entry that started the last operation, which its commit names.
+    pub(crate) started: u64,
 }
 
 /// The one operation in flight on a shard (entity-storage §7).
@@ -157,6 +167,7 @@ impl Allocation {
             range,
             current,
             in_flight: InFlight::Idle,
+            started: 0,
         }
     }
 
@@ -200,7 +211,7 @@ impl Allocation {
     /// Whether the shard takes appends for an entity at `hash`. A split or merge
     /// freezes the moving range here, as a fast path: the replicas' durable append
     /// bound is the barrier (entity-storage §7).
-    fn accepts(&self, hash: u64) -> bool {
+    pub(crate) fn accepts(&self, hash: u64) -> bool {
         let frozen_from = match self.in_flight {
             InFlight::Splitting(plan) => Some(plan.boundary),
             InFlight::Merging(MergeRole::Absorbed(_)) => Some(self.range.start),
@@ -278,6 +289,7 @@ pub(crate) struct QuorumEntityJournal<R: RaftConsensus> {
     shard: u32,
     self_node: NodeId,
     timeouts: Timeouts,
+    moves: Arc<Moves>,
     /// The last attempt stamped. In memory only: a process that restarts leads
     /// again only under a new term.
     attempts: AtomicU64,
@@ -321,6 +333,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         local: NodeStore,
         transport: Arc<dyn ReplicaTransport>,
         timeouts: Timeouts,
+        moves: Arc<Moves>,
     ) -> Arc<QuorumEntityJournal<R>> {
         Arc::new(QuorumEntityJournal {
             consensus,
@@ -331,6 +344,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             shard,
             self_node,
             timeouts,
+            moves,
             attempts: AtomicU64::new(0),
             recovering: Mutex::default(),
         })
@@ -372,8 +386,18 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         )
     }
 
+    /// `None` too until the map's replay reaches what this node's store holds:
+    /// before that the shard's range is an old one.
     pub(crate) fn leadership_term(&self) -> Option<Term> {
+        if !self.moves.caught_up() {
+            return None;
+        }
         self.consensus.leading_term(self.group).map(Term::new)
+    }
+
+    /// What every message about `entity` carries ([`Moves::admits`]).
+    fn moved(&self, entity: &EntityId) -> u64 {
+        self.moves.moved(entity_hash(entity))
     }
 
     fn peers_of(&self, sets: &ReplicaSets) -> Vec<NodeId> {
@@ -399,13 +423,13 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         // any store attempt, so the command provably never ran (entity-storage §7).
         let sets = {
             let allocation = self.allocation.lock().expect("shard allocation poisoned");
-            let hash = crate::shard::name_hash(entity.entity_type(), entity.key());
-            if !allocation.accepts(hash) {
+            if !allocation.accepts(entity_hash(entity)) {
                 return self.not_leader();
             }
             allocation.sets()
         };
         let stamp = self.stamp(term);
+        let moved = self.moved(entity);
         let events_len = events.len();
         // The peers clone the batch and the local write moves it: R-1 copies, not R.
         let mut replicas = self.fan(self.peers_of(&sets), |node| {
@@ -414,6 +438,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                 AppendRecords {
                     shard: self.shard,
                     entity: entity.clone(),
+                    moved,
                     after,
                     stamp,
                     records: events.clone(),
@@ -473,6 +498,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         };
         // Taken before the read, so below any append that starts after it.
         let stamp = self.stamp(term);
+        let moved = self.moved(entity);
         let sets = self.sets();
         let (replies, confirmed) = self.fence_read(entity, term, &sets).await?;
         if require_quorum && !confirmed {
@@ -552,6 +578,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                 AppendRecords {
                     shard: self.shard,
                     entity: entity.clone(),
+                    moved,
                     after: base,
                     stamp: write_back,
                     records: records.clone(),
@@ -600,12 +627,14 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             }
         };
         let peers = self.peers_of(sets);
+        let moved = self.moved(entity);
         let reads = peers.iter().map(|&node| {
             self.transport.prepare(
                 node,
                 Prepare {
                     shard: self.shard,
                     entity: entity.clone(),
+                    moved,
                     term,
                 },
                 self.timeouts.recovery_timeout,
@@ -718,12 +747,14 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
     }
 
     async fn collect_on_peers(&self, entity: &EntityId, term: Term, retain: Option<Vec<BlobId>>) {
+        let moved = self.moved(entity);
         let collections = self.peers_of(&self.sets()).into_iter().map(|node| {
             self.transport.collect_blobs(
                 node,
                 CollectBlobs {
                     shard: self.shard,
                     entity: entity.clone(),
+                    moved,
                     term,
                     retain: retain.clone(),
                 },
@@ -756,12 +787,14 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         kind: WriteKind,
     ) -> AppendOutcome {
         let sets = self.sets();
+        let moved = self.moved(entity);
         let mut replicas = self.fan(self.peers_of(&sets), |node| {
             self.transport.save_snapshot(
                 node,
                 SaveSnapshot {
                     shard: self.shard,
                     entity: entity.clone(),
+                    moved,
                     at,
                     stamp,
                     state: state.clone(),
@@ -790,34 +823,32 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         }
     }
 
-    /// The union of the shard's entity lists, once the replies cover a majority of
-    /// `current`, where every committed entity lives (entity-storage §6).
+    /// The shard's entities: the union of its replicas' lists, once a majority of
+    /// `current` has given one, where every committed entity lives
+    /// (entity-storage §6). One outside the shard's range is left from a move
+    /// that a replica missed, and is another shard's now.
     pub(crate) async fn migration_entities(&self) -> Result<Vec<EntityId>, EntityJournalError> {
         let sets = self.sets();
-        let mut count = JointCount::new(&sets);
-        count.ack(self.self_node);
-        let mut ids: BTreeSet<EntityId> = self.local.entities(self.shard).into_iter().collect();
-        let peers = self.peers_of(&sets);
-        let lists = peers.iter().map(|&node| {
-            self.transport.entities(
-                node,
-                ListEntities { shard: self.shard },
-                self.timeouts.quorum_timeout,
-            )
+        let range = self
+            .allocation
+            .lock()
+            .expect("shard allocation poisoned")
+            .range;
+        let mut lists = self.fan(self.peers_of(&sets), |node| {
+            let list = ListEntities { shard: self.shard };
+            self.transport
+                .entities(node, list, self.timeouts.quorum_timeout)
         });
-        for (node, result) in peers.iter().copied().zip(join_all(lists).await) {
-            if let Ok(list) = result {
-                count.ack(node);
-                ids.extend(list);
-            }
-        }
-        if count.current >= majority(sets.current.len()) {
-            Ok(ids.into_iter().collect())
-        } else {
-            Err(EntityJournalError(
-                "entity enumeration did not reach a read quorum".into(),
-            ))
-        }
+        let own = list_entities(&self.local, self.shard);
+        lists.push(Box::pin(std::future::ready((self.self_node, Ok(own)))));
+        let ids = heard_lists(&sets, join_all(lists).await);
+        let ids = ids.ok_or_else(|| {
+            EntityJournalError("entity enumeration did not reach a read quorum".into())
+        })?;
+        Ok(ids
+            .into_iter()
+            .filter(|entity| range.contains(entity_hash(entity)))
+            .collect())
     }
 
     /// Catch one entity up on the migration target (entity-storage §6): recover it under
@@ -849,7 +880,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             .copied()
             .filter(|&n| n != self.self_node)
             .collect();
-        self.copy_blob_area(entity, self.shard, target, current_peers, OnMissed::Fail)
+        self.copy_blob_area(entity, self.shard, &target, current_peers, Copies::All)
             .await
     }
 
@@ -858,22 +889,27 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
     /// can assemble a write quorum.
     pub(crate) async fn seal_shard(&self, from: u64) -> Result<(), EntityJournalError> {
         let sets = self.sets();
+        let moved = self.moves.moved(from);
         // Durable before this node counts itself: a forgotten seal would let a stale
         // leader assemble a quorum for the moved range.
-        self.local.seal_range(self.shard, from).await;
+        let sealed = seal(&self.local, self.shard, from).await == SealAck::Sealed;
         let pending = self
             .fan(self.peers_of(&sets), |node| {
                 let seal = SealRange {
                     shard: self.shard,
                     from,
+                    moved,
                 };
                 self.transport
                     .seal_range(node, seal, self.timeouts.quorum_timeout)
             })
             .into_iter()
             .collect();
+        // An answer is not an acknowledgment: a failed store answers too.
         let (satisfied, pending) = self
-            .accumulate_quorum(&sets, true, pending, |_, result| result.is_ok())
+            .accumulate_quorum(&sets, sealed, pending, |_, result| {
+                matches!(result, Ok(SealAck::Sealed))
+            })
             .await;
         if satisfied {
             self.drain(pending);
@@ -886,7 +922,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
     /// Copy one moved entity's committed prefix to shard `dest` on `dest_replicas`
     /// (entity-storage §7): recovered under a confirmed quorum, then written as unfenced
     /// transfers on a majority, the snapshot first so the destination's base
-    /// aligns, and the blobs best-effort.
+    /// aligns, and the blobs ([`Copies::Majority`]).
     pub(crate) async fn transfer_entity(
         &self,
         entity: &EntityId,
@@ -905,6 +941,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             .filter(|(seq, _, _)| seq.value() > base.value() && seq.value() <= head.value())
             .map(|(_, _, bytes)| bytes.clone())
             .collect();
+        let moved = self.moved(entity);
         let is_dest = dest_replicas.contains(&self.self_node);
         if let Some((at, _, state)) = reply.snapshot {
             let local_stored = is_dest
@@ -927,6 +964,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                     SaveSnapshot {
                         shard: dest,
                         entity: entity.clone(),
+                        moved,
                         at,
                         stamp: Stamp::ZERO,
                         state: state.clone(),
@@ -965,6 +1003,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                     AppendRecords {
                         shard: dest,
                         entity: entity.clone(),
+                        moved,
                         after: base,
                         stamp: Stamp::ZERO,
                         records: records.clone(),
@@ -986,9 +1025,9 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         self.copy_blob_area(
             entity,
             dest,
-            dest_replicas.iter().copied(),
+            dest_replicas,
             self.peers_of(&sets),
-            OnMissed::Skip,
+            Copies::Majority,
         )
         .await
     }
@@ -1036,97 +1075,95 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
 
     /// Copy every blob the source replicas list to each of `dest_nodes` lacking
     /// it, under shard `dest`, through the verifying [`get_blob`](Self::get_blob).
-    /// A blob no replica holds any more was swept mid-copy and is skipped. With
-    /// [`OnMissed::Fail`] every other blob is on every target once this returns:
-    /// a majority of the current replicas has said what it holds, which finds
-    /// each blob a quorum ever acknowledged, and each put was acknowledged.
+    /// A blob no replica holds any more was swept mid-copy and is skipped. Once
+    /// this returns, every other blob is on as many of the targets as `copies`
+    /// asks: a majority of the current replicas has said what it holds, which
+    /// finds each blob a quorum ever acknowledged, and each put was acknowledged.
     async fn copy_blob_area(
         &self,
         entity: &EntityId,
         dest: u32,
-        dest_nodes: impl IntoIterator<Item = NodeId>,
+        dest_nodes: &[NodeId],
         source_peers: Vec<NodeId>,
-        on_missed: OnMissed,
+        copies: Copies,
     ) -> Result<(), EntityJournalError> {
-        let mut ids: BTreeSet<BlobId> = self
-            .local
-            .blob_ids(self.shard, entity)
-            .into_iter()
-            .collect();
-        let lists = source_peers.iter().map(|&node| {
+        let moved = self.moved(entity);
+        let mut lists = self.fan(source_peers, |node| {
             let list = ListBlobs {
                 shard: self.shard,
                 entity: entity.clone(),
+                moved,
             };
             self.transport
                 .blob_ids(node, list, self.timeouts.quorum_timeout)
         });
-        let sets = self.sets();
-        let mut heard = JointCount::new(&sets);
-        heard.ack(self.self_node);
-        for (&node, list) in source_peers.iter().zip(join_all(lists).await) {
-            if let Ok(list) = list {
-                heard.ack(node);
-                ids.extend(list);
+        let own = list_blobs(&self.local, self.shard, entity);
+        lists.push(Box::pin(std::future::ready((self.self_node, Ok(own)))));
+        let ids = heard_lists(&self.sets(), join_all(lists).await);
+        let ids = ids.ok_or_else(|| {
+            EntityJournalError("blob enumeration did not reach a read quorum".into())
+        })?;
+        let needed = match copies {
+            Copies::All => dest_nodes.len(),
+            Copies::Majority => majority(dest_nodes.len()),
+        };
+        let mut missed = dest_nodes.len() - needed;
+        for &node in dest_nodes {
+            if let Err(why) = self.copy_blobs_to(node, entity, dest, moved, &ids).await {
+                missed = missed.checked_sub(1).ok_or(why)?;
             }
         }
-        if on_missed == OnMissed::Fail && heard.current < majority(sets.current.len()) {
-            return Err(EntityJournalError(
-                "blob enumeration did not reach a read quorum".into(),
-            ));
-        }
-        for node in dest_nodes {
-            let held: BTreeSet<BlobId> = if node == self.self_node {
-                self.local.blob_ids(dest, entity).into_iter().collect()
+        Ok(())
+    }
+
+    /// Put each of `ids` that `node` lacks under shard `dest` there.
+    async fn copy_blobs_to(
+        &self,
+        node: NodeId,
+        entity: &EntityId,
+        dest: u32,
+        moved: u64,
+        ids: &BTreeSet<BlobId>,
+    ) -> Result<(), EntityJournalError> {
+        let held = if node == self.self_node {
+            list_blobs(&self.local, dest, entity)
+        } else {
+            let list = ListBlobs {
+                shard: dest,
+                entity: entity.clone(),
+                moved,
+            };
+            self.transport
+                .blob_ids(node, list, self.timeouts.quorum_timeout)
+                .await
+                .unwrap_or(None)
+        };
+        let held = held.ok_or_else(|| EntityJournalError("target replica unreachable".into()))?;
+        for &id in ids.iter().filter(|id| !held.contains(id)) {
+            let (found, all_answered) = self.find_blob(entity, id, None).await?;
+            let Some(bytes) = found else {
+                if all_answered {
+                    continue;
+                }
+                return Err(EntityJournalError(format!("no replica sent blob {id}")));
+            };
+            let stored = if node == self.self_node {
+                Ok(self.local.put_blob(dest, entity, id, bytes).await)
             } else {
-                let list = ListBlobs {
+                let put = PutBlob {
                     shard: dest,
                     entity: entity.clone(),
+                    moved,
+                    id,
+                    bytes,
                 };
-                match self
-                    .transport
-                    .blob_ids(node, list, self.timeouts.quorum_timeout)
+                self.transport
+                    .put_blob(node, put, self.timeouts.quorum_timeout)
                     .await
-                {
-                    Ok(list) => list.into_iter().collect(),
-                    Err(_) => match on_missed {
-                        OnMissed::Fail => {
-                            return Err(EntityJournalError("target replica unreachable".into()));
-                        }
-                        OnMissed::Skip => continue,
-                    },
-                }
             };
-            for &id in ids.difference(&held) {
-                let (found, all_answered) = self.find_blob(entity, id, None).await?;
-                let Some(bytes) = found else {
-                    if on_missed == OnMissed::Fail && !all_answered {
-                        return Err(EntityJournalError(format!("no replica sent blob {id}")));
-                    }
-                    continue;
-                };
-                let stored = if node == self.self_node {
-                    Ok(self.local.put_blob(dest, entity, id, bytes).await)
-                } else {
-                    let put = PutBlob {
-                        shard: dest,
-                        entity: entity.clone(),
-                        id,
-                        bytes,
-                    };
-                    self.transport
-                        .put_blob(node, put, self.timeouts.quorum_timeout)
-                        .await
-                };
-                // An answer is not an acknowledgment: a failed store answers too.
-                if !matches!(stored, Ok(BlobAck::Stored)) {
-                    match on_missed {
-                        OnMissed::Fail => {
-                            return Err(EntityJournalError("blob copy to target failed".into()));
-                        }
-                        OnMissed::Skip => break,
-                    }
-                }
+            // An answer is not an acknowledgment: a failed store answers too.
+            if !matches!(stored, Ok(BlobAck::Stored)) {
+                return Err(EntityJournalError("blob copy to target failed".into()));
             }
         }
         Ok(())
@@ -1235,6 +1272,23 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             async move { while pending.next().await.is_some() {} },
         ));
     }
+}
+
+/// One replica's answer to a request for a list.
+type Listed<T> = Result<Option<Vec<T>>, CallError>;
+
+/// The union of the lists, once a majority of the current replicas has given
+/// one. A replica that did not answer, or could not vouch for its list, gave none.
+fn heard_lists<T: Ord>(sets: &ReplicaSets, lists: Vec<(NodeId, Listed<T>)>) -> Option<BTreeSet<T>> {
+    let mut heard = JointCount::new(sets);
+    let mut union = BTreeSet::new();
+    for (node, list) in lists {
+        if let Ok(Some(list)) = list {
+            heard.ack(node);
+            union.extend(list);
+        }
+    }
+    (heard.current >= majority(sets.current.len())).then_some(union)
 }
 
 /// Whether the replies hold one snapshot, by position and bytes, or none. The
@@ -1402,6 +1456,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
         bytes: Vec<u8>,
     ) -> Result<(), EntityJournalError> {
         let sets = self.sets();
+        let moved = self.moved(entity);
         let pending = self
             .fan(self.peers_of(&sets), |node| {
                 self.transport.put_blob(
@@ -1409,6 +1464,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
                     PutBlob {
                         shard: self.shard,
                         entity: entity.clone(),
+                        moved,
                         id,
                         bytes: bytes.clone(),
                     },
@@ -1497,7 +1553,7 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
 
     use futures::FutureExt;
@@ -1590,7 +1646,7 @@ mod tests {
 
     /// A consensus that always leads: placement is not what these tests exercise.
     #[derive(Clone)]
-    struct AlwaysLeading(NodeId, u64);
+    pub(crate) struct AlwaysLeading(pub(crate) NodeId, pub(crate) u64);
 
     impl RaftConsensus for AlwaysLeading {
         fn cluster_voters(&self) -> Vec<NodeId> {
@@ -1685,8 +1741,8 @@ mod tests {
             _: NodeId,
             _: SealRange,
             _: Duration,
-        ) -> actor::BoxFuture<'static, Result<(), actor::CallError>> {
-            Box::pin(async { Ok(()) })
+        ) -> actor::BoxFuture<'static, Result<SealAck, actor::CallError>> {
+            Box::pin(async { Ok(SealAck::Sealed) })
         }
         fn put_blob(
             &self,
@@ -1732,16 +1788,16 @@ mod tests {
             _: NodeId,
             _: ListEntities,
             _: Duration,
-        ) -> actor::BoxFuture<'static, Result<Vec<EntityId>, actor::CallError>> {
-            Box::pin(async { Ok(Vec::new()) })
+        ) -> actor::BoxFuture<'static, Result<Option<Vec<EntityId>>, actor::CallError>> {
+            Box::pin(async { Ok(Some(Vec::new())) })
         }
         fn blob_ids(
             &self,
             _: NodeId,
             _: ListBlobs,
             _: Duration,
-        ) -> actor::BoxFuture<'static, Result<Vec<BlobId>, actor::CallError>> {
-            Box::pin(async { Ok(Vec::new()) })
+        ) -> actor::BoxFuture<'static, Result<Option<Vec<BlobId>>, actor::CallError>> {
+            Box::pin(async { Ok(Some(Vec::new())) })
         }
         fn launch(&self, _: actor::BoxFuture<'static, ()>) {}
     }
@@ -1756,6 +1812,7 @@ mod tests {
             },
             current: vec![a, b, c],
             in_flight: InFlight::Migrating(vec![a, d, e]),
+            started: 0,
         }));
         QuorumEntityJournal::new(
             AlwaysLeading(a, 3),
@@ -1774,6 +1831,7 @@ mod tests {
                 quorum_timeout: Duration::from_secs(1),
                 recovery_timeout: Duration::from_secs(1),
             },
+            Arc::default(),
         )
     }
 
@@ -1821,6 +1879,7 @@ mod tests {
             },
             current: vec![a, b, c],
             in_flight: InFlight::Idle,
+            started: 0,
         }));
         QuorumEntityJournal::new(
             AlwaysLeading(a, 3),
@@ -1843,6 +1902,7 @@ mod tests {
                 quorum_timeout: Duration::from_secs(1),
                 recovery_timeout: Duration::from_secs(1),
             },
+            Arc::default(),
         )
     }
 
@@ -1911,15 +1971,37 @@ mod tests {
     /// One shard on {1, 2, 3}, each replica a memory store of its own, and
     /// whichever node a test names as its leader. Nodes 4 and 5 are there to
     /// migrate to.
-    struct Shard {
+    pub(crate) struct Shard {
         stores: BTreeMap<NodeId, NodeStore>,
         links: Mutex<BTreeMap<NodeId, Link>>,
         this: std::sync::Weak<Shard>,
     }
 
+    /// A file store whose volume is gone: it refuses every read and write, and
+    /// still answers each seal and list.
+    fn failed_store() -> NodeStore {
+        let dir = tempfile::tempdir().unwrap();
+        let codec = actor_serialization::Codec::Json;
+        let store = crate::store::FileEntityStore::open(dir.path(), codec).unwrap();
+        std::fs::remove_dir_all(dir.path().join("segments")).unwrap();
+        let io = Arc::new(crate::store::blocking::InlineIo);
+        let store = NodeStore::new("t", Arc::new(store), io);
+        let refused = one_record(&store).now_or_never();
+        assert_eq!(refused, Some(StoreAck::Failed));
+        store
+    }
+
     impl Shard {
-        fn new() -> Arc<Shard> {
-            let store = || {
+        pub(crate) fn new() -> Arc<Shard> {
+            Shard::with_failed(&[])
+        }
+
+        /// A shard on which the stores of these nodes have failed.
+        fn with_failed(failed: &[u64]) -> Arc<Shard> {
+            let store = |n| {
+                if failed.contains(&n) {
+                    return failed_store();
+                }
                 NodeStore::new(
                     "t",
                     Arc::new(crate::store::MemoryEntityStore::new()),
@@ -1927,7 +2009,7 @@ mod tests {
                 )
             };
             Arc::new_cyclic(|this| Shard {
-                stores: [1, 2, 3, 4, 5].map(|n| (NodeId::new(n), store())).into(),
+                stores: [1, 2, 3, 4, 5].map(|n| (NodeId::new(n), store(n))).into(),
                 links: Mutex::default(),
                 this: this.clone(),
             })
@@ -1959,6 +2041,7 @@ mod tests {
                     quorum_timeout: Duration::from_secs(1),
                     recovery_timeout: Duration::from_secs(1),
                 },
+                Arc::default(),
             )
         }
 
@@ -2031,11 +2114,14 @@ mod tests {
         }
         fn seal_range(
             &self,
-            _: NodeId,
-            _: SealRange,
+            node: NodeId,
+            m: SealRange,
             _: Duration,
-        ) -> BoxFuture<'static, Result<(), CallError>> {
-            unimplemented!("no test here seals")
+        ) -> BoxFuture<'static, Result<SealAck, CallError>> {
+            self.deliver(node, true, |store| {
+                let store = store.clone();
+                Box::pin(async move { seal(&store, m.shard, m.from).await })
+            })
         }
         fn put_blob(
             &self,
@@ -2082,23 +2168,26 @@ mod tests {
         }
         fn entities(
             &self,
-            _: NodeId,
-            _: ListEntities,
+            node: NodeId,
+            m: ListEntities,
             _: Duration,
-        ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>> {
-            unimplemented!("no test here lists entities")
+        ) -> BoxFuture<'static, Result<Option<Vec<EntityId>>, CallError>> {
+            self.deliver(node, false, |store| {
+                let held = list_entities(store, m.shard);
+                Box::pin(async { held })
+            })
         }
         fn blob_ids(
             &self,
             node: NodeId,
             m: ListBlobs,
             _: Duration,
-        ) -> BoxFuture<'static, Result<Vec<BlobId>, CallError>> {
+        ) -> BoxFuture<'static, Result<Option<Vec<BlobId>>, CallError>> {
             if self.link(node) == Link::ListsNoBlob {
                 return Box::pin(async { Err(CallError::Timeout) });
             }
             self.deliver(node, false, |store| {
-                let ids = store.blob_ids(m.shard, &m.entity);
+                let ids = list_blobs(store, m.shard, &m.entity);
                 Box::pin(async { ids })
             })
         }
@@ -2356,6 +2445,69 @@ mod tests {
         assert!(migration.arrived());
     }
 
+    /// The pass a split or merge makes over one entity, to shard 1 on `dest`.
+    fn transfers(leader: &Leader, dest: [u64; 3]) -> bool {
+        let dest = dest.map(NodeId::new);
+        let pass = leader
+            .transfer_entity(&subject(), 1, &dest)
+            .now_or_never()
+            .expect("a store answers at once");
+        pass.is_ok()
+    }
+
+    /// The commit deletes the source, so by then each blob must be where any
+    /// later majority finds it, and need not be on a replica that is down.
+    #[test]
+    fn a_split_waits_until_a_majority_holds_every_blob() {
+        use Link::*;
+        let Migration {
+            shard,
+            leader,
+            blob,
+        } = Migration::new();
+        leader.allocation.lock().unwrap().in_flight = InFlight::Idle;
+        let copies = |of: [u64; 3]| {
+            let holds = |n: &u64| shard.stores[&NodeId::new(*n)].has_blob(1, &subject(), blob);
+            of.iter().filter(|n| holds(n)).count()
+        };
+        shard.links([Up, SendsNoBlob, SendsNoBlob]);
+        assert!(!transfers(&leader, [1, 4, 5]), "a blob nobody sent");
+        shard.links([Up, RefusesBlobs, RefusesBlobs]);
+        assert!(!transfers(&leader, [1, 2, 3]), "one copy is no majority");
+        shard.links([Up, ListsNoBlob, ListsNoBlob]);
+        assert!(!transfers(&leader, [1, 4, 5]), "one list is no majority");
+        shard.links([Up, Up, Up, Up, RefusesBlobs]);
+        assert!(transfers(&leader, [1, 4, 5]));
+        assert_eq!(copies([1, 4, 5]), 2);
+        shard.links([Up, Up, Down]);
+        assert!(
+            transfers(&leader, [1, 2, 3]),
+            "a dead replica holds up nothing"
+        );
+        assert_eq!(copies([1, 2, 3]), 2);
+    }
+
+    // Answers that are no acknowledgment (entity-storage §7, §10).
+
+    #[test]
+    fn a_failed_store_counts_toward_no_seal_and_no_list() {
+        let failures: [(&[u64], bool); 4] = [
+            (&[], true),
+            (&[2], true),
+            (&[1, 2], false),
+            (&[2, 3], false),
+        ];
+        for (failed, quorum) in failures {
+            let leader = Shard::with_failed(failed).leader(1, 3);
+            let sealed = leader.seal_shard(9).now_or_never();
+            let sealed = sealed.expect("a store answers at once");
+            assert_eq!(sealed.is_ok(), quorum, "sealed with {failed:?} failed");
+            let listed = leader.migration_entities().now_or_never();
+            let listed = listed.expect("a store answers at once");
+            assert_eq!(listed.is_ok(), quorum, "listed with {failed:?} failed");
+        }
+    }
+
     // Ranged blob reads (entity-storage §9, E17).
 
     /// A shard {a, b, c} led by `a`, each replica's store a memory store
@@ -2409,6 +2561,7 @@ mod tests {
             },
             current: nodes.to_vec(),
             in_flight: InFlight::Idle,
+            started: 0,
         }));
         let replicator = QuorumEntityJournal::new(
             AlwaysLeading(nodes[0], 3),
@@ -2422,6 +2575,7 @@ mod tests {
                 quorum_timeout: Duration::from_secs(1),
                 recovery_timeout: Duration::from_secs(1),
             },
+            Arc::default(),
         );
         BlobShard {
             replicator,

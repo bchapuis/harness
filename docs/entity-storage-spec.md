@@ -232,6 +232,9 @@ Before serving an entity under its term, a leader MUST recover its head (§3.1):
 - A shard's replica set is the rendezvous choice over the cluster voters (cluster-utilities §4), within the domain bound of §4.
 - The map changes only on splits, merges, reconfiguration, and membership changes (**E9**).
 - A not-leader hint is followed only while the committed map lists the hinted node.
+- A node replays the map's log from its first entry at every start. A replayed entry changes the map again and MUST NOT change the store again: a removal repeated then would take what was written since. The store therefore records, durably, the last split or merge entry whose effects it holds, and a later entry's effects MUST be stored before that record moves to it.
+- Until its replay reaches that record, a node MUST NOT lead a shard, take a replica message that carries a last move (§7), or propose a map change: its map is older than its own store.
+- A command that ends a migration, a split, or a merge can commit twice, so it MUST name the operation it ends, and a copy of one that has ended does nothing.
 - A committed map command a node cannot decode MUST stop that node's map and MUST NOT be skipped (compatibility **V2**). The node freezes its map there, hands off its shards, stops proposing, keeps acknowledging map-group appends, and reports the reason to its operator.
 
 Leadership is the second half of placement. Elections put a shard's leader wherever a candidate won, so after joins, restarts, and failovers the shards pile onto the nodes that stayed up, and the entities with them:
@@ -254,15 +257,26 @@ A changed choice runs a **migration**, from the commit of the new set as the sha
 A **split** moves the high half of a shard's range to a new child shard on the parent's replicas. It MUST be atomic with respect to writes, in order:
 
 1. **Seal:** a majority of the parent's replicas durably record an append bound at the boundary (§3.2). Appends to the moving range then fail as not leader or unavailable.
-2. **Transfer:** the parent's leader recovers each moved entity under a confirmed quorum (§5.2) and copies its records and latest snapshot to a majority of the child's replicas as `Transfer` writes, and its blob area best-effort (§9).
+2. **Transfer:** the parent's leader recovers each moved entity under a confirmed quorum (§5.2) and copies its records and latest snapshot to a majority of the child's replicas as `Transfer` writes, and its blob area to a majority too (§9).
 3. **Commit:** the new mapping commits after a complete transfer pass.
 
 A **merge**, the left of two adjacent shards absorbing the right, runs the same steps over the whole right range, driven by the right shard's leader (**E7**).
 
 - No write is lost or duplicated, and no entity is writable in two shards at once (**E15**).
+- An answer counts toward a seal or a list of entities or blobs only when it vouches for the result: a failed store (§10) MUST be counted as a replica that did not answer.
 - An unfinished step is re-driven.
 - A shard runs one split, merge, or migration at a time.
 - A deployment MAY enable a size trigger, under which a shard's leader requests a split (entity §5.3) once the shard's stored bytes pass a deployment-chosen threshold.
+
+**The last move.** Nodes apply the map at different times, so two of them can disagree on which shard holds a key. A key's last move is the map entry that last started to split or merge it away, or none:
+
+- Every replica message that writes, fences, seals, collects, or lists blobs MUST carry the last move of its key as the sender knows it. A replica that knows another one MUST refuse the message, as if it had not answered. A replica behind the sender would otherwise store a write and then delete it on reaching the move.
+- A node MUST NOT serve an entity from a shard while a split or merge is moving it, and MUST end an activation whose key has moved since it began, even if the key has come back and the shard's term has not changed (entity §8).
+- Before a merge transfers, each node MUST remove what its store holds of the moving range under the left shard. A replica that missed an earlier split can hold old records there, with stamps above a transfer's.
+
+**Shard indices.** An index names one shard for as long as the type exists. A split's child MUST take an index above every index the type has used, its founding ones included, and a merged shard's index MUST NOT be allocated again. The old shard's voters, fence, and append bound can still be on disk, and would bind a new shard of that index.
+
+**Alarms.** A hibernated entity's deadline stays in the alarm index of the shard it last ran in (entity-facets §5.4). After a merge, the leader of the shard that took over the first key of the right shard's range MUST scan the right shard's alarm index too.
 
 ## 8. Snapshots and compaction
 
@@ -301,10 +315,12 @@ A blob id is the root of the blob's BLAKE3 tree over 1 KiB chunks, so a range ve
 - A replica MAY recompute the proof from its copy on each get, and the reference replica does. A fault anywhere in that copy then fails the proof, and the get falls through.
 - A slice costs the range rounded out to whole chunks, at most 2 KiB more, plus at most two 32-byte chaining values per level of the tree.
 
-Before a migration's flip (§6) the leader MUST copy each entity's blob area, verified (**E17**), to every target replica lacking any of it, itself included. The pass fails, and is driven again, when:
+Before a migration's flip (§6) the leader MUST copy each entity's blob area, verified (**E17**), to every target replica lacking any of it, itself included. Before a split or merge commits (§7) it MUST copy each moved entity's area, in the same way, to a majority of the destination's replicas. The difference is what a dead replica costs. A shard cannot migrate away from one while it splits or merges, so waiting for every replica would leave the moving keys unavailable until it came back. A majority is what a put is acknowledged on, and a replica left without a copy fetches one when it is read.
+
+The pass fails, and is driven again, when:
 
 - fewer than a majority of the current replicas say which blobs they hold: any majority holds a copy of each blob a quorum acknowledged;
-- a target is unreachable, or answers a put with anything but `Stored`;
+- a target it needs is unreachable, or answers a put with anything but `Stored`;
 - a listed blob is found on no replica while one of them did not answer. A blob that every replica answers it does not hold was dropped since the listing, and is skipped.
 
 ## 10. Failure model

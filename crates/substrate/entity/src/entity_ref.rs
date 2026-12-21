@@ -35,6 +35,7 @@ use crate::host::Host;
 use crate::host::RunTyped;
 use crate::journal::Seq;
 use crate::shard::ShardId;
+use crate::shard::entity_hash;
 use crate::store::node::NodeStore;
 use crate::subscription::CloseSink;
 use crate::subscription::Follower;
@@ -347,6 +348,7 @@ impl<G: Entity> EntityRef<G> {
             }),
             // Never registered, so no batch will ever close it.
             Err(call) => {
+                self.forget_host();
                 let _ = sink.tell(CloseSink).await;
                 Err(EntityError::Call(call))
             }
@@ -503,9 +505,17 @@ impl<G: Entity> EntityRef<G> {
             .lookup(activator_key::<G>(self.entity_type))
     }
 
-    /// Run `call` on the resolved host. If its error proves the command never ran,
-    /// drop the cached host and run it once more on a fresh resolution; never a
-    /// third time, and never after an ambiguous outcome (§3.2). `guard_budget`
+    fn forget_host(&self) {
+        if let Some(cache) = &self.cache {
+            cache.remove(&self.id);
+        }
+    }
+
+    /// Run `call` on the resolved host. Any error drops the cached host: one on a
+    /// dead node only ever times out, and kept, it would fail every later call too.
+    /// If the error proves the command never ran, run it once more on a fresh
+    /// resolution; never a third time, and never after an ambiguous outcome (§3.2),
+    /// which is the caller's to retry. `guard_budget`
     /// answers `Unavailable` when the deadline is spent before the retry, which a
     /// tell must never report.
     async fn on_host<T, F>(
@@ -521,14 +531,18 @@ impl<G: Entity> EntityRef<G> {
         // command it owns) is held across an await.
         let host = self.resolve(true, deadline).await?;
         let first = call(host);
-        match first.await {
-            // A dead letter is a host that stopped before it ran the command
-            // (actor §7); a host's not-leader never commits.
-            Err(EntityError::Call(CallError::DeadLetter) | EntityError::NotLeader(_)) => {}
-            result => return result,
-        }
-        if let Some(cache) = &self.cache {
-            cache.remove(&self.id);
+        let failed = match first.await {
+            Ok(reply) => return Ok(reply),
+            Err(failed) => failed,
+        };
+        self.forget_host();
+        // A dead letter is a host that stopped before it ran the command
+        // (actor §7); a host's not-leader never commits.
+        if !matches!(
+            failed,
+            EntityError::Call(CallError::DeadLetter) | EntityError::NotLeader(_)
+        ) {
+            return Err(failed);
         }
         if guard_budget && deadline.duration_since(self.system.now()).is_zero() {
             return Err(EntityError::Unavailable(
@@ -537,7 +551,7 @@ impl<G: Entity> EntityRef<G> {
         }
         let host = self.resolve(false, deadline).await?;
         let again = call(host);
-        again.await
+        again.await.inspect_err(|_| self.forget_host())
     }
 }
 
@@ -726,11 +740,11 @@ where
     let shards = config.shards.max(1);
     let store = capabilities.open_store(entity_type, system.node());
     let store = NodeStore::new(entity_type, store, Arc::clone(capabilities.blocking_io()));
-    let replica_store = system.spawn(ReplicaStore::<S>::new(store.clone()));
+    let shard_map = system.shard_map(entity_type, &config, store.clone());
+    let replica_store = system.spawn(ReplicaStore::<S>::new(store, shard_map.moves()));
     system
         .receptionist()
         .register(replica_store_key::<S>(entity_type), &replica_store);
-    let shard_map = system.shard_map(entity_type, &config, store);
     let host_cache_capacity = config.host_cache_capacity;
     let activator = system.spawn(Activator::new(
         entity_type,
@@ -804,21 +818,25 @@ async fn alarm_driver_loop<S, G>(
     }
 }
 
-/// The shards an alarm driver scans: the committed map's, or the founding
-/// ones while it boots.
-fn alarm_shards<G: Entity>(entities: &Entities<G>) -> Vec<u32> {
-    let indices = entities.cache.shard_map.shard_indices();
-    if indices.is_empty() {
-        return (0..entities.cache.shards as u32).collect();
+/// The alarm indices a driver scans, each with the shard whose leader scans it:
+/// its own, or for a merged shard the one that took its keys, since a hibernated
+/// entity registered under the old index and nothing has woken it since. While
+/// the map boots, the founding ones.
+fn alarm_shards<G: Entity>(entities: &Entities<G>) -> Vec<(u32, u32)> {
+    let map = &entities.cache.shard_map;
+    let mut shards: Vec<(u32, u32)> = map.shard_indices().into_iter().map(|s| (s, s)).collect();
+    if shards.is_empty() {
+        return (0..entities.cache.shards as u32).map(|s| (s, s)).collect();
     }
-    indices
+    shards.extend(map.retired_shards());
+    shards
 }
 
 /// The latest deadline the index holds for any shard, `u64::MAX` if one cannot
 /// be read: an index that may hold a deadline is swept for good.
 async fn latest_deadline<G: Entity>(entities: &Entities<G>, index: &AlarmWiring<G::System>) -> u64 {
     let mut latest = 0;
-    for shard in alarm_shards(entities) {
+    for (shard, _) in alarm_shards(entities) {
         let Ok(pending) = index.pending(shard).await else {
             return u64::MAX;
         };
@@ -830,7 +848,7 @@ async fn latest_deadline<G: Entity>(entities: &Entities<G>, index: &AlarmWiring<
 }
 
 /// One scan: for each shard this node leads, re-activate every entity its
-/// alarm index holds as due at `now`. The host re-arms from its folded
+/// alarm indices hold as due at `now`. The host re-arms from its folded
 /// deadline, so the index is only a hint. Returns whether the scan was idle:
 /// every index answered, and none held a due entity.
 ///
@@ -848,10 +866,10 @@ where
 {
     let entity_type = entities.cache.entity_type;
     let mut idle = true;
-    for shard in alarm_shards(entities) {
+    for (shard, scanned_by) in alarm_shards(entities) {
         let id = ShardId {
             entity_type,
-            index: shard,
+            index: scanned_by,
         };
         if !system.leads_shard(id) {
             continue;
@@ -864,7 +882,7 @@ where
         // A leader cut off from its replicas still believes it leads, and what
         // it wakes would start work that can never commit, while the leader that
         // replaced it wakes the entity too. The confirmation covers the shard.
-        let journal = entities.cache.shard_map.journal(shard);
+        let journal = entities.cache.shard_map.journal(scanned_by);
         if let (Some(first), Some(journal)) = (due.first(), journal)
             && journal.confirm_head(first).await.is_none()
         {
@@ -872,6 +890,14 @@ where
             continue;
         }
         for id in due {
+            // Being moved: no shard serves it until the move commits, and
+            // waiting for that would hold up every other alarm.
+            let live = entities.cache.shard_of(&id).index;
+            let tenure = entities.cache.shard_map.tenure(live, entity_hash(&id));
+            if tenure.is_none() {
+                idle = false;
+                continue;
+            }
             // `subscribe` serves every type, and activation is all it is for.
             let entity = entities.entity(id.key().to_string());
             let reactivated = entity.subscribe(Seq::ZERO).await.is_ok();

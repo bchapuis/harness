@@ -1,0 +1,165 @@
+//! What splits and merges have done to this node's view of the key space and to
+//! its store (entity-storage §7).
+//!
+//! The map group's log is replayed whole at every start, and a node can be far
+//! behind it at any time. Two facts keep both safe. The store records the last
+//! entry it holds the effects of, so a replay repeats none of them. And every
+//! message about an entity names the entry that last moved its key, so two nodes
+//! that disagree on who holds the key refuse each other.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+
+use crate::entity::EntityId;
+use crate::journal::Seq;
+use crate::journal::Stamp;
+use crate::shard::KeyRange;
+use crate::shard::MAP_SHARD_INDEX;
+use crate::store::StoreError;
+use crate::store::WriteKind;
+use crate::store::node::NodeStore;
+
+/// The entity whose snapshot position is the store's progress through the map's
+/// log, under the index no shard can have.
+fn progress() -> EntityId {
+    EntityId::new("entity.ShardMap", "progress")
+}
+
+/// The last split or merge entry whose effects `store` holds, 0 for none. The
+/// refusal is a failed store's, which refuses every read: it is how a list or a
+/// seal, with no refusal of their own, are told from a failure (entity-storage §10).
+pub(crate) fn stored_progress(store: &NodeStore) -> Result<u64, StoreError> {
+    let saved = store.load_snapshot(MAP_SHARD_INDEX, &progress())?;
+    Ok(saved.map_or(0, |(at, _)| at.value()))
+}
+
+/// Record that `store` holds the effects of every entry through `index`.
+pub(crate) async fn save_progress(store: &NodeStore, index: u64) {
+    let (at, kind) = (Seq::new(index), WriteKind::Repair);
+    // Unread: a store that fails here takes no later write either, so it has
+    // nothing a replay could destroy.
+    let _ack = store
+        .save_snapshot(
+            MAP_SHARD_INDEX,
+            &progress(),
+            at,
+            Stamp::ZERO,
+            Vec::new(),
+            kind,
+        )
+        .await;
+}
+
+/// Shared by the map's apply loop, which writes it, and by the replicators and
+/// the replica store of the same node.
+#[derive(Default)]
+pub struct Moves {
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The store's progress when this process opened it.
+    stored: u64,
+    applied: u64,
+    /// The entry that last moved each key, by the start of each run of keys that
+    /// share one. A key below the first start has never moved.
+    moved: BTreeMap<u64, u64>,
+}
+
+impl State {
+    fn caught_up(&self) -> bool {
+        self.applied >= self.stored
+    }
+
+    fn moved(&self, hash: u64) -> u64 {
+        let run = self.moved.range(..=hash).next_back();
+        run.map_or(0, |(_, &entry)| entry)
+    }
+}
+
+impl Moves {
+    pub(crate) fn new(stored: u64) -> Moves {
+        Moves {
+            state: Mutex::new(State {
+                stored,
+                ..State::default()
+            }),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("moves poisoned")
+    }
+
+    /// Entry `index` has taken effect, and started moving the keys of `range`.
+    pub(crate) fn apply(&self, index: u64, range: Option<KeyRange>) {
+        let mut state = self.state();
+        state.applied = index;
+        let Some(KeyRange { start, end }) = range else {
+            return;
+        };
+        if let Some(above) = end.checked_add(1) {
+            let after = state.moved(above);
+            state.moved.insert(above, after);
+        }
+        state.moved.retain(|at, _| !(start..=end).contains(at));
+        state.moved.insert(start, index);
+    }
+
+    /// Whether the replay has reached what the store held at the start. Before
+    /// that this node's map is older than its own store, and says nothing.
+    pub(crate) fn caught_up(&self) -> bool {
+        self.state().caught_up()
+    }
+
+    /// The entry that last moved the key at `hash`, 0 for none.
+    pub(crate) fn moved(&self, hash: u64) -> u64 {
+        self.state().moved(hash)
+    }
+
+    /// Whether to take a message whose sender believes entry `moved` moved the
+    /// key at `hash` last. A sender behind this node could write or read where
+    /// the key no longer is; a sender ahead of it could write what an entry not
+    /// applied here yet is about to remove.
+    pub(crate) fn admits(&self, hash: u64, moved: u64) -> bool {
+        let state = self.state();
+        state.caught_up() && state.moved(hash) == moved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_key_keeps_the_last_entry_that_moved_it() {
+        let moves = Moves::default();
+        let at = |hashes: [u64; 5]| hashes.map(|hash| moves.moved(hash));
+        assert_eq!(at([0, 9, 10, 20, u64::MAX]), [0; 5]);
+        let upper = KeyRange {
+            start: 10,
+            end: u64::MAX,
+        };
+        moves.apply(3, Some(upper));
+        assert_eq!(at([0, 9, 10, 20, u64::MAX]), [0, 0, 3, 3, 3]);
+        moves.apply(4, None);
+        moves.apply(7, Some(KeyRange { start: 5, end: 19 }));
+        assert_eq!(at([4, 5, 19, 20, u64::MAX]), [0, 7, 7, 3, 3]);
+        moves.apply(9, Some(KeyRange { start: 0, end: 5 }));
+        assert_eq!(at([0, 5, 6, 19, 20]), [9, 9, 7, 7, 3]);
+    }
+
+    #[test]
+    fn nothing_is_admitted_until_the_replay_reaches_what_the_store_holds() {
+        let moves = Moves::new(3);
+        assert!(!moves.admits(1, 0));
+        moves.apply(2, Some(KeyRange { start: 0, end: 9 }));
+        assert!(!moves.admits(1, 2), "the store holds a later entry");
+        moves.apply(3, None);
+        assert!(moves.admits(1, 2));
+        assert!(!moves.admits(1, 0), "the sender missed the move");
+        assert!(!moves.admits(1, 4), "this node missed one");
+    }
+}

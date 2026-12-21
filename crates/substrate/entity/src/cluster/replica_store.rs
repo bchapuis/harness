@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -27,10 +28,13 @@ use serde::Serialize;
 
 use crate::blob::BlobId;
 use crate::blob::BlobSlice;
+use crate::cluster::moves::Moves;
+use crate::cluster::moves::stored_progress;
 use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::journal::Stamp;
 use crate::journal::Term;
+use crate::shard::entity_hash;
 use crate::store::BlobAck;
 use crate::store::ReadOutcome;
 use crate::store::StoreAck;
@@ -56,6 +60,9 @@ pub(crate) fn replica_store_key<S: ActorSystem>(entity_type: &'static str) -> Ke
 pub struct AppendRecords {
     pub shard: u32,
     pub entity: EntityId,
+    /// The map entry that last moved the entity's key, as the sender knows it
+    /// ([`Moves::admits`]).
+    pub moved: u64,
     pub after: Seq,
     pub stamp: Stamp,
     #[serde(with = "byte_strings")]
@@ -74,6 +81,7 @@ impl Message for AppendRecords {
 pub struct Prepare {
     pub shard: u32,
     pub entity: EntityId,
+    pub moved: u64,
     pub term: Term,
 }
 
@@ -88,6 +96,7 @@ impl Message for Prepare {
 pub struct SaveSnapshot {
     pub shard: u32,
     pub entity: EntityId,
+    pub moved: u64,
     pub at: Seq,
     pub stamp: Stamp,
     #[serde(with = "serde_bytes")]
@@ -101,15 +110,27 @@ impl Message for SaveSnapshot {
 }
 
 /// Durably refuse every later append to the shard whose entity hash is `>= from`,
-/// at any term (entity-storage §7, **E15**). The reply is the acknowledgment.
+/// at any term (entity-storage §7, **E15**).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SealRange {
     pub shard: u32,
     pub from: u64,
+    /// The entry that moves the key at `from`.
+    pub moved: u64,
+}
+
+/// A replica's answer to a [`SealRange`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SealAck {
+    /// The bound is durable.
+    Sealed,
+    /// The store has failed, or this node's map is not the sender's: nothing is
+    /// promised, and the answer counts toward no quorum.
+    Refused,
 }
 
 impl Message for SealRange {
-    type Reply = ();
+    type Reply = SealAck;
     const MANIFEST: Manifest = Manifest::new("entity.SealRange");
 }
 
@@ -119,6 +140,7 @@ impl Message for SealRange {
 pub struct PutBlob {
     pub shard: u32,
     pub entity: EntityId,
+    pub moved: u64,
     pub id: BlobId,
     #[serde(with = "serde_bytes")]
     pub bytes: Vec<u8>,
@@ -175,6 +197,7 @@ impl Message for HasBlob {
 pub struct CollectBlobs {
     pub shard: u32,
     pub entity: EntityId,
+    pub moved: u64,
     pub term: Term,
     pub retain: Option<Vec<BlobId>>,
 }
@@ -202,26 +225,29 @@ impl CollectBlobs {
     }
 }
 
-/// [`EntityStore::entities`](crate::store::EntityStore::entities) on a replica.
+/// [`EntityStore::entities`](crate::store::EntityStore::entities) on a replica,
+/// or `None` from a store that has failed.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListEntities {
     pub shard: u32,
 }
 
 impl Message for ListEntities {
-    type Reply = Vec<EntityId>;
+    type Reply = Option<Vec<EntityId>>;
     const MANIFEST: Manifest = Manifest::new("entity.ListEntities");
 }
 
-/// [`EntityStore::blob_ids`](crate::store::EntityStore::blob_ids) on a replica.
+/// [`EntityStore::blob_ids`](crate::store::EntityStore::blob_ids) on a replica,
+/// or `None` from one that cannot vouch for the list.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListBlobs {
     pub shard: u32,
     pub entity: EntityId,
+    pub moved: u64,
 }
 
 impl Message for ListBlobs {
-    type Reply = Vec<BlobId>;
+    type Reply = Option<Vec<BlobId>>;
     const MANIFEST: Manifest = Manifest::new("entity.ListBlobs");
 }
 
@@ -248,19 +274,50 @@ mod byte_strings {
     }
 }
 
+/// Seal `shard` from `from`, and say whether the bound is durable.
+pub(crate) async fn seal(store: &NodeStore, shard: u32, from: u64) -> SealAck {
+    store.seal_range(shard, from).await;
+    match stored_progress(store) {
+        Ok(_) => SealAck::Sealed,
+        Err(_) => SealAck::Refused,
+    }
+}
+
+/// The entities `store` holds under `shard`, unless it has failed: what a failed
+/// store lists can lack a committed one.
+pub(crate) fn list_entities(store: &NodeStore, shard: u32) -> Option<Vec<EntityId>> {
+    let held = store.entities(shard);
+    stored_progress(store).ok().map(|_| held)
+}
+
+/// [`list_entities`], for one entity's blobs.
+pub(crate) fn list_blobs(store: &NodeStore, shard: u32, entity: &EntityId) -> Option<Vec<BlobId>> {
+    let held = store.blob_ids(shard, entity);
+    stored_progress(store).ok().map(|_| held)
+}
+
 /// This node's replica store for one entity type. Generic over the system only
 /// because [`Actor::System`] must name one.
 pub(crate) struct ReplicaStore<S: ActorSystem> {
     store: NodeStore,
+    moves: Arc<Moves>,
     _marker: PhantomData<fn() -> S>,
 }
 
 impl<S: ActorSystem> ReplicaStore<S> {
-    pub(crate) fn new(store: NodeStore) -> ReplicaStore<S> {
+    pub(crate) fn new(store: NodeStore, moves: Arc<Moves>) -> ReplicaStore<S> {
         ReplicaStore {
             store,
+            moves,
             _marker: PhantomData,
         }
+    }
+
+    /// Whether this node and the sender agree on where `entity`'s key last
+    /// went. A message refused here is answered `Failed`, as by a replica that
+    /// decided nothing: it counts toward no quorum, and the sender asks again.
+    fn admits(&self, entity: &EntityId, moved: u64) -> bool {
+        self.moves.admits(entity_hash(entity), moved)
     }
 }
 
@@ -285,6 +342,9 @@ impl<S: ActorSystem> Actor for ReplicaStore<S> {
 // store has made its write durable (**E14**, **E15**).
 impl<S: ActorSystem> Handler<AppendRecords> for ReplicaStore<S> {
     async fn handle(&mut self, msg: AppendRecords, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
+        if !self.admits(&msg.entity, msg.moved) {
+            return StoreAck::Failed;
+        }
         self.store
             .append_records(
                 msg.shard,
@@ -300,12 +360,18 @@ impl<S: ActorSystem> Handler<AppendRecords> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<Prepare> for ReplicaStore<S> {
     async fn handle(&mut self, msg: Prepare, _ctx: &Ctx<ReplicaStore<S>>) -> ReadOutcome {
+        if !self.admits(&msg.entity, msg.moved) {
+            return ReadOutcome::Failed;
+        }
         self.store.prepare(msg.shard, &msg.entity, msg.term).await
     }
 }
 
 impl<S: ActorSystem> Handler<SaveSnapshot> for ReplicaStore<S> {
     async fn handle(&mut self, msg: SaveSnapshot, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
+        if !self.admits(&msg.entity, msg.moved) {
+            return StoreAck::Failed;
+        }
         self.store
             .save_snapshot(
                 msg.shard,
@@ -320,13 +386,19 @@ impl<S: ActorSystem> Handler<SaveSnapshot> for ReplicaStore<S> {
 }
 
 impl<S: ActorSystem> Handler<SealRange> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: SealRange, _ctx: &Ctx<ReplicaStore<S>>) {
-        self.store.seal_range(msg.shard, msg.from).await;
+    async fn handle(&mut self, msg: SealRange, _ctx: &Ctx<ReplicaStore<S>>) -> SealAck {
+        if !self.moves.admits(msg.from, msg.moved) {
+            return SealAck::Refused;
+        }
+        seal(&self.store, msg.shard, msg.from).await
     }
 }
 
 impl<S: ActorSystem> Handler<PutBlob> for ReplicaStore<S> {
     async fn handle(&mut self, msg: PutBlob, _ctx: &Ctx<ReplicaStore<S>>) -> BlobAck {
+        if !self.admits(&msg.entity, msg.moved) {
+            return BlobAck::Failed;
+        }
         self.store
             .put_blob(msg.shard, &msg.entity, msg.id, msg.bytes)
             .await
@@ -347,19 +419,29 @@ impl<S: ActorSystem> Handler<HasBlob> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<CollectBlobs> for ReplicaStore<S> {
     async fn handle(&mut self, msg: CollectBlobs, _ctx: &Ctx<ReplicaStore<S>>) {
+        if !self.admits(&msg.entity, msg.moved) {
+            return;
+        }
         msg.apply(&self.store).await
     }
 }
 
 impl<S: ActorSystem> Handler<ListEntities> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: ListEntities, _ctx: &Ctx<ReplicaStore<S>>) -> Vec<EntityId> {
-        self.store.entities(msg.shard)
+    async fn handle(
+        &mut self,
+        msg: ListEntities,
+        _ctx: &Ctx<ReplicaStore<S>>,
+    ) -> Option<Vec<EntityId>> {
+        list_entities(&self.store, msg.shard)
     }
 }
 
 impl<S: ActorSystem> Handler<ListBlobs> for ReplicaStore<S> {
-    async fn handle(&mut self, msg: ListBlobs, _ctx: &Ctx<ReplicaStore<S>>) -> Vec<BlobId> {
-        self.store.blob_ids(msg.shard, &msg.entity)
+    async fn handle(&mut self, msg: ListBlobs, _ctx: &Ctx<ReplicaStore<S>>) -> Option<Vec<BlobId>> {
+        if !self.admits(&msg.entity, msg.moved) {
+            return None;
+        }
+        list_blobs(&self.store, msg.shard, &msg.entity)
     }
 }
 
@@ -393,7 +475,7 @@ pub trait ReplicaTransport: Send + Sync + 'static {
         node: NodeId,
         msg: SealRange,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<(), CallError>>;
+    ) -> BoxFuture<'static, Result<SealAck, CallError>>;
 
     fn put_blob(
         &self,
@@ -428,14 +510,14 @@ pub trait ReplicaTransport: Send + Sync + 'static {
         node: NodeId,
         msg: ListEntities,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>>;
+    ) -> BoxFuture<'static, Result<Option<Vec<EntityId>>, CallError>>;
 
     fn blob_ids(
         &self,
         node: NodeId,
         msg: ListBlobs,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<Vec<BlobId>, CallError>>;
+    ) -> BoxFuture<'static, Result<Option<Vec<BlobId>>, CallError>>;
 
     /// Run a detached task: the replicator drains a committed quorum's stragglers
     /// on it, so every issued ask still completes.
@@ -519,7 +601,7 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         node: NodeId,
         msg: SealRange,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<(), CallError>> {
+    ) -> BoxFuture<'static, Result<SealAck, CallError>> {
         self.ask(node, msg, timeout)
     }
 
@@ -564,7 +646,7 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         node: NodeId,
         msg: ListEntities,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<EntityId>>, CallError>> {
         self.ask(node, msg, timeout)
     }
 
@@ -573,7 +655,7 @@ impl<S: ActorSystem> ReplicaTransport for ActorReplicaTransport<S> {
         node: NodeId,
         msg: ListBlobs,
         timeout: Duration,
-    ) -> BoxFuture<'static, Result<Vec<BlobId>, CallError>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<BlobId>>, CallError>> {
         self.ask(node, msg, timeout)
     }
 
@@ -594,10 +676,110 @@ mod tests {
     struct ByteBufRecords {
         shard: u32,
         entity: EntityId,
+        moved: u64,
         after: Seq,
         stamp: Stamp,
         records: Vec<ByteBuf>,
         kind: WriteKind,
+    }
+
+    /// entity-storage §7: a message whose sender and receiver disagree on where
+    /// the key last went touches nothing, and its answer is no acknowledgment.
+    #[test]
+    fn a_replica_refuses_a_sender_that_missed_a_move() {
+        use crate::shard::KeyRange;
+        use crate::store::MemoryEntityStore;
+        use crate::store::blocking::InlineIo;
+        use actor::LocalConfig;
+        use actor::LocalSystem;
+        use actor_simulation::Simulation;
+
+        let sim = Simulation::new(1);
+        let system = LocalSystem::start(
+            sim.clock(),
+            sim.entropy(),
+            sim.spawner(),
+            LocalConfig::default(),
+        );
+        let store = NodeStore::new("t", Arc::new(MemoryEntityStore::new()), Arc::new(InlineIo));
+        let moves = Arc::new(Moves::default());
+        let everything = KeyRange {
+            start: 0,
+            end: u64::MAX,
+        };
+        moves.apply(7, Some(everything));
+        let replica = system.spawn(ReplicaStore::new(store.clone(), moves));
+        let entity = EntityId::new("t", "k");
+        let id = BlobId::of(b"blob");
+        for moved in [0, 9, 7] {
+            let (replica, entity, held) = (replica.clone(), entity.clone(), moved == 7);
+            sim.block_on(async move {
+                let shard = 0;
+                let (at, stamp) = (Seq::new(1), Stamp::new(Term::new(2), 1));
+                let append = AppendRecords {
+                    shard,
+                    entity: entity.clone(),
+                    moved,
+                    after: Seq::ZERO,
+                    stamp,
+                    records: vec![b"r".to_vec()],
+                    kind: WriteKind::Append,
+                };
+                let stored = replica.ask(append).await.unwrap();
+                assert_eq!(stored == StoreAck::Stored(at), held);
+                assert_eq!(stored == StoreAck::Failed, !held);
+                let snapshot = SaveSnapshot {
+                    shard,
+                    entity: entity.clone(),
+                    moved,
+                    at,
+                    stamp,
+                    state: Vec::new(),
+                    kind: WriteKind::Append,
+                };
+                let stored = replica.ask(snapshot).await.unwrap();
+                assert_eq!(stored != StoreAck::Failed, held);
+                let prepare = Prepare {
+                    shard,
+                    entity: entity.clone(),
+                    moved,
+                    term: Term::new(2),
+                };
+                let read = replica.ask(prepare).await.unwrap();
+                assert_eq!(read != ReadOutcome::Failed, held);
+                let put = PutBlob {
+                    shard,
+                    entity: entity.clone(),
+                    moved,
+                    id,
+                    bytes: b"blob".to_vec(),
+                };
+                assert_eq!(replica.ask(put).await.unwrap() == BlobAck::Stored, held);
+                let list = ListBlobs {
+                    shard,
+                    entity: entity.clone(),
+                    moved,
+                };
+                let listed = replica.ask(list).await.unwrap();
+                assert_eq!(listed, held.then(|| vec![id]));
+                let from = 1 << 63;
+                let sealed = replica.ask(SealRange { shard, from, moved }).await;
+                assert_eq!(sealed.unwrap() == SealAck::Sealed, held);
+            });
+        }
+        // A collection from a sender behind the move takes nothing.
+        for (moved, kept) in [(0, true), (7, false)] {
+            let collect = CollectBlobs {
+                shard: 0,
+                entity: entity.clone(),
+                moved,
+                term: Term::new(2),
+                retain: None,
+            };
+            let replica = replica.clone();
+            sim.block_on(async move { replica.ask(collect).await.unwrap() });
+            assert_eq!(store.has_blob(0, &entity, id), kept);
+        }
     }
 
     /// entity-storage §9: a deposed leader's collection reaches a replica that
@@ -625,6 +807,7 @@ mod tests {
         let collect = |term, retain| CollectBlobs {
             shard: 0,
             entity: entity.clone(),
+            moved: 0,
             term: Term::new(term),
             retain,
         };
@@ -667,6 +850,7 @@ mod tests {
             let msg = AppendRecords {
                 shard: 3,
                 entity: EntityId::new("agent", "a-0001"),
+                moved: 0,
                 after: Seq::new(41),
                 stamp: Stamp::new(Term::new(2), 7),
                 // Sixteen records of 4 KiB.
@@ -680,6 +864,7 @@ mod tests {
             let msg = PutBlob {
                 shard: 3,
                 entity: EntityId::new("agent", "a-0001"),
+                moved: 0,
                 id: BlobId::of(&blob),
                 bytes: blob,
             };
@@ -707,6 +892,7 @@ mod tests {
         let msg = AppendRecords {
             shard: 3,
             entity: EntityId::new("t", "k"),
+            moved: 0,
             after: Seq::new(1),
             stamp: Stamp::new(Term::new(2), 7),
             records: vec![vec![1, 2, 3], Vec::new(), vec![255]],
@@ -715,6 +901,7 @@ mod tests {
         let mirror = ByteBufRecords {
             shard: msg.shard,
             entity: msg.entity.clone(),
+            moved: msg.moved,
             after: msg.after,
             stamp: msg.stamp,
             records: msg.records.iter().cloned().map(ByteBuf::from).collect(),

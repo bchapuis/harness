@@ -79,7 +79,7 @@ Every durable or wire format MUST appear in this table.
 | `entity.store.segment` | 2 | log header's record schema | entity-storage §11 |
 | `entity.store.fence` | 1 | `ENFNCE`, per shard | entity-storage §11 |
 | `entity.store.seal` | 1 | `ENSEAL`, per shard | entity-storage §11 |
-| `entity.shard_map` | 1 | `ENSMAP`, per committed command | entity-storage §11 |
+| `entity.shard_map` | 2 | `ENSMAP`, per committed command | entity-storage §11 |
 | `wal.frame` | 1 | log header's magic and frame version | wal §4 |
 | `machine.relay` | 1 | `MCRLAY`, ahead of each end's half of the exchange | machine §3.5 |
 

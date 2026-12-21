@@ -45,6 +45,7 @@ use crate::journal::Seq;
 use crate::journal::Term;
 use crate::node::NodeCapabilities;
 use crate::shard::ShardId;
+use crate::shard::entity_hash;
 use crate::system::Durability;
 
 /// The receptionist key of a type's activators (entity §5.1). Keyed by the runtime
@@ -151,8 +152,7 @@ pub(crate) struct EventPage {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Recovered {
     id: EntityId,
-    shard: u32,
-    term: Term,
+    under: Hold,
     head: Option<Seq>,
     /// The name's `warming` token at spawn; an activation since rotates it.
     epoch: u64,
@@ -163,11 +163,24 @@ impl Message for Recovered {
     const MANIFEST: Manifest = Manifest::new("entity.ActivatorRecovered");
 }
 
+/// What this node serves a name under: the shard, the move that brought the
+/// name there ([`ShardMapSource::tenure`]), and the shard's term. While all
+/// three stand, no other leader and no other shard has appended to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Hold {
+    shard: u32,
+    tenure: u64,
+    term: Term,
+}
+
 /// A resident name's entry in the activation table.
 struct Resident<G: Entity> {
-    /// The shard index it activated under, so a split or merge cannot hand
-    /// back a stale host.
+    /// The shard index and the move it activated under, so a split or merge
+    /// cannot hand back a stale host.
     shard: u32,
+    tenure: u64,
+    /// Told to end, because the name has moved since.
+    ending: bool,
     host: ActorRef<Host<G>>,
     /// Its committed head (§7).
     committed: CommittedCell,
@@ -224,10 +237,9 @@ pub(crate) struct Activator<G: Entity> {
     /// `host_cache_capacity`; an entry whose window has passed is dropped
     /// first, and one that finds no room is not kept.
     ended: HashMap<EntityId, (actor::Instant, Duration)>,
-    /// Committed-head floors of non-resident names, valid only under the shard
-    /// index and term they were recovered in: a new term or a new shard index
-    /// (indexes are never reused) means another leader may have appended.
-    floors: HashMap<EntityId, (u32, Term, Seq)>,
+    /// Committed-head floors of non-resident names, each valid only under the
+    /// hold it was recovered in.
+    floors: HashMap<EntityId, (Hold, Seq)>,
     /// Names with a floor recovery in flight, each with its token. Per name,
     /// so activating one name never discards another name's recovery.
     warming: HashMap<EntityId, u64>,
@@ -283,27 +295,26 @@ impl<G: Entity> Activator<G> {
         &mut self,
         id: EntityId,
         shard: ShardId,
-        journal: Arc<dyn DynEntityJournal>,
+        (journal, tenure): (Arc<dyn DynEntityJournal>, u64),
         ctx: &Ctx<Activator<G>>,
-    ) -> ActorRef<Host<G>> {
+    ) -> Result<ActorRef<Host<G>>, EntityError> {
         let now = ctx.system().now();
         let mut last = self.ended.remove(&id);
-        // A host that hibernated before its `Terminated` landed, or one activated
-        // under a shard the name has since left, must not be handed back.
-        if let Some(resident) = self.table.get(&id) {
-            if resident.shard == shard.index
-                && ctx
-                    .system()
-                    .resolve_local::<Host<G>>(resident.host.id())
-                    .is_some()
-            {
-                return resident.host.clone();
+        if let Some(resident) = self.table.get_mut(&id) {
+            let live = ctx.system().resolve_local::<Host<G>>(resident.host.id());
+            if live.is_some() && (resident.shard, resident.tenure) == (shard.index, tenure) {
+                return Ok(resident.host.clone());
             }
-            let stale = self.table.remove(&id).expect("just read");
-            // Ended about now; its `Terminated` will find no entry to record.
-            if stale.shard == shard.index {
-                last = Some((now, stale.window));
+            if live.is_some() {
+                // The name moved away and back to this node. The old activation
+                // ends before the next begins (**E6**), so the caller retries.
+                resident.ending = resident.ending || resident.host.try_tell(ConfirmHead).is_ok();
+                return Err(EntityError::NotLeader(ctx.system().node()));
             }
+            // It hibernated about now, and its `Terminated` has yet to land,
+            // which will find no entry to record.
+            last = Some((now, resident.window));
+            self.table.remove(&id);
         }
         let window = idle_window(&self.config, last, now);
         let idle_for = jittered(window, self.config.idle_jitter, ctx.system().next_random());
@@ -323,6 +334,7 @@ impl<G: Entity> Activator<G> {
         let entity_type = self.entity_type;
         let alarm_index = self.alarm_index.clone();
         let shard_index = shard.index;
+        let shard_map = Arc::clone(&self.shard_map);
         let committed = Published::new();
         let cell = Arc::clone(&committed);
         let host = ctx.spawn_with(move || {
@@ -340,6 +352,8 @@ impl<G: Entity> Activator<G> {
             Host::new(
                 (factory)(),
                 shard_index,
+                tenure,
+                Arc::clone(&shard_map),
                 activation,
                 config.clone(),
                 idle_for,
@@ -353,26 +367,31 @@ impl<G: Entity> Activator<G> {
             id,
             Resident {
                 shard: shard.index,
+                tenure,
+                ending: false,
                 host: host.clone(),
                 committed,
                 window,
             },
         );
-        host
+        Ok(host)
     }
 
     fn shard_of(&self, key: &str) -> ShardId {
         resolve_shard(self.shard_map.as_ref(), self.entity_type, key, self.shards)
     }
 
-    /// The shard's journal if this node leads it, else `NotLeader(hint)` (§5.2).
+    /// The shard's journal and the name's tenure there, if this node leads it
+    /// and the name is not being moved, else `NotLeader(hint)` (§5.2).
     fn leading_journal(
         &self,
+        id: &EntityId,
         shard: ShardId,
         ctx: &Ctx<Activator<G>>,
-    ) -> Result<Arc<dyn DynEntityJournal>, EntityError> {
-        match self.shard_map.journal(shard.index) {
-            Some(journal) if ctx.system().leads_shard(shard) => Ok(journal),
+    ) -> Result<(Arc<dyn DynEntityJournal>, u64), EntityError> {
+        let tenure = self.shard_map.tenure(shard.index, entity_hash(id));
+        match self.shard_map.journal(shard.index).zip(tenure) {
+            Some(held) if ctx.system().leads_shard(shard) => Ok(held),
             _ => Err(EntityError::NotLeader(self.redirect_hint(shard, ctx))),
         }
     }
@@ -382,8 +401,7 @@ impl<G: Entity> Activator<G> {
     fn warm(
         &mut self,
         id: EntityId,
-        shard: u32,
-        term: Term,
+        under: Hold,
         journal: Arc<dyn DynEntityJournal>,
         ctx: &Ctx<Activator<G>>,
     ) {
@@ -402,13 +420,12 @@ impl<G: Entity> Activator<G> {
                 .head(&id)
                 .await
                 .ok()
-                .filter(|recovered| recovered.confirmed && journal.term() == Some(term))
+                .filter(|recovered| recovered.confirmed && journal.term() == Some(under.term))
                 .map(|recovered| recovered.head);
             let _ = activator
                 .tell(Recovered {
                     id,
-                    shard,
-                    term,
+                    under,
                     head,
                     epoch,
                 })
@@ -501,8 +518,8 @@ impl<G: Entity> Handler<Activate<G>> for Activator<G> {
         ctx: &Ctx<Activator<G>>,
     ) -> Result<ActorRef<Host<G>>, EntityError> {
         let shard = self.shard_of(msg.id.key());
-        let journal = self.leading_journal(shard, ctx)?;
-        Ok(self.get_or_activate(msg.id, shard, journal, ctx))
+        let held = self.leading_journal(&msg.id, shard, ctx)?;
+        self.get_or_activate(msg.id, shard, held, ctx)
     }
 }
 
@@ -518,19 +535,27 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
     /// activation appends and it publishes each commit before its reply. And
     /// this node is confirmed to lead under that term as of a moment after the
     /// read began, so no later term had committed anything by then: the floor
-    /// holds every write acknowledged before the read.
+    /// holds every write acknowledged before the read. A split or merge can put
+    /// the name under another shard's leader with this term unchanged, so the
+    /// name's tenure must be the same before the floor is chosen and after the
+    /// records are read.
     async fn handle(
         &mut self,
         msg: ReadEvents<G>,
         ctx: &Ctx<Activator<G>>,
     ) -> Result<ReadReply, EntityError> {
         let shard = self.shard_of(msg.id.key());
-        let journal = self.leading_journal(shard, ctx)?;
+        let (journal, tenure) = self.leading_journal(&msg.id, shard, ctx)?;
         let Some(term) = journal.term() else {
             return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
         };
+        let under = Hold {
+            shard: shard.index,
+            tenure,
+            term,
+        };
         let floor = match self.table.get(&msg.id) {
-            Some(resident) if resident.shard == shard.index => {
+            Some(resident) if (resident.shard, resident.tenure) == (shard.index, tenure) => {
                 match (
                     resident.committed.head(),
                     resident.committed.confirmed_term(),
@@ -548,13 +573,9 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
                 }
             }
             _ => match self.floors.get(&msg.id) {
-                Some((under_shard, under_term, head))
-                    if *under_shard == shard.index && *under_term == term =>
-                {
-                    *head
-                }
+                Some((recovered, head)) if *recovered == under => *head,
                 _ => {
-                    self.warm(msg.id.clone(), shard.index, term, journal, ctx);
+                    self.warm(msg.id.clone(), under, journal, ctx);
                     return Ok(ReadReply::Warming);
                 }
             },
@@ -569,6 +590,9 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
             .load(&msg.id, msg.from, limit)
             .await
             .map_err(|e| EntityError::Unavailable(e.to_string()))?;
+        if self.shard_map.tenure(shard.index, entity_hash(&msg.id)) != Some(tenure) {
+            return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
+        }
         // Records above the committed head may be an in-flight append's (§7.1).
         let loaded = page.records.len();
         let committed: Vec<(Seq, Vec<u8>)> = page
@@ -599,8 +623,8 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
 
 impl<G: Entity> Handler<Recovered> for Activator<G> {
     /// Record the floor only if it still holds: no activation of this name
-    /// since, no resident host under this shard, and the same shard and term.
-    /// A stale-shard table entry must not block it, or reads of a moved name
+    /// since, no resident host under this shard, and the same hold.
+    /// A stale table entry must not block it, or reads of a moved name
     /// would warm forever (entity-storage §7).
     async fn handle(&mut self, msg: Recovered, _ctx: &Ctx<Activator<G>>) {
         let token = self.warming.remove(&msg.id);
@@ -609,13 +633,19 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
             || self
                 .table
                 .get(&msg.id)
-                .is_some_and(|resident| resident.shard == msg.shard)
+                .is_some_and(|r| (r.shard, r.tenure) == (msg.under.shard, msg.under.tenure))
         {
             return;
         }
         let shard = self.shard_of(msg.id.key());
-        let current = self.shard_map.journal(shard.index).and_then(|j| j.term());
-        if shard.index != msg.shard || current != Some(msg.term) {
+        let term = self.shard_map.journal(shard.index).and_then(|j| j.term());
+        let tenure = self.shard_map.tenure(shard.index, entity_hash(&msg.id));
+        let current = term.zip(tenure).map(|(term, tenure)| Hold {
+            shard: shard.index,
+            tenure,
+            term,
+        });
+        if current != Some(msg.under) {
             return;
         }
         // Evict one entry, not all: clearing would send every poller into a
@@ -625,7 +655,7 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
         {
             self.floors.remove(&evict);
         }
-        self.floors.insert(msg.id, (msg.shard, msg.term, head));
+        self.floors.insert(msg.id, (msg.under, head));
     }
 }
 

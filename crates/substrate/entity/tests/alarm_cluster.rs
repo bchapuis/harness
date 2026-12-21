@@ -37,6 +37,15 @@ const C: NodeId = NodeId::new(3);
 
 /// Three nodes, each hosting the `Timer` and, on its account, the alarm index.
 fn cluster(sim: &Simulation, shards: usize) -> (SimNetwork, Vec<Entities<Timer>>, Recorder) {
+    cluster_idling(sim, shards, 600)
+}
+
+/// [`cluster`], an activation hibernating once idle for `idle_secs`.
+fn cluster_idling(
+    sim: &Simulation,
+    shards: usize,
+    idle_secs: u64,
+) -> (SimNetwork, Vec<Entities<Timer>>, Recorder) {
     let recorder = Recorder::new();
     let net = SimNetwork::new(sim)
         .leader(
@@ -49,7 +58,7 @@ fn cluster(sim: &Simulation, shards: usize) -> (SimNetwork, Vec<Entities<Timer>>
     sim.run_for(Duration::from_secs(2)); // elect the control-plane leader
     let cfg = EntityConfig {
         shards,
-        idle_after: Duration::from_secs(600),
+        idle_after: Duration::from_secs(idle_secs),
         snapshot_every: 8,
         ..EntityConfig::default()
     };
@@ -182,4 +191,42 @@ fn an_alarm_fires_after_a_split_moves_its_entity() {
     for key in &keys {
         assert_eq!(fired(&sim, &timers[1], key, (8, 6)), 1, "{key}");
     }
+}
+
+/// entity-facets §5.4: the absorbed shard's index still holds the deadlines of
+/// the entities that hibernated there, and nobody but the left shard's leader
+/// can read them. No caller touches the entities: every fire is a commit of the
+/// driver's making.
+#[test]
+fn an_alarm_of_a_hibernated_entity_fires_after_a_merge() {
+    let sim = Simulation::new(13);
+    let (_net, timers, recorder) = cluster_idling(&sim, 1, 2);
+    timers[0].split_shard(0);
+    sim.run_for(Duration::from_secs(10));
+    let keys: Vec<String> = (0..16).map(|i| format!("t/{i}")).collect();
+    for key in &keys {
+        arm(&sim, &timers[0], key);
+    }
+    sim.run_for(Duration::from_secs(8));
+    let count = |wanted: fn(&EntityEvent) -> bool| {
+        let events = recorder.events();
+        let seen = events.iter().filter_map(|e| e.as_app::<EntityEvent>());
+        seen.filter(|e| wanted(e)).count()
+    };
+    let started = count(
+        |e| matches!(e, EntityEvent::Activated { entity, .. } if entity.entity_type() == TIMER_TYPE),
+    );
+    let ended = count(
+        |e| matches!(e, EntityEvent::Deactivated { entity, .. } if entity.entity_type() == TIMER_TYPE),
+    );
+    assert_eq!(started, ended, "every timer hibernated");
+
+    timers[0].merge_shards(0);
+    sim.run_for(Duration::from_secs(10));
+    assert!(count(|e| matches!(e, EntityEvent::ShardMerged { .. })) > 0);
+    sim.run_for(Duration::from_secs(40));
+    let commits = count(
+        |e| matches!(e, EntityEvent::Committed { entity, .. } if entity.entity_type() == TIMER_TYPE),
+    );
+    assert_eq!(commits, 2 * keys.len(), "one arm and one fire each");
 }

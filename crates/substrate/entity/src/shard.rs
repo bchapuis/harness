@@ -13,7 +13,8 @@ use actor_cluster::GroupId;
 pub struct ShardId {
     /// The owning entity type, so shards of different types never share a group.
     pub entity_type: &'static str,
-    /// `0..shards` for the founding partition; a split's child gets max + 1.
+    /// `0..shards` for the founding partition; a split's child gets the first index
+    /// no shard of the type has ever had.
     pub index: u32,
 }
 
@@ -52,10 +53,15 @@ pub(crate) fn name_hash(entity_type: &str, key: &str) -> u64 {
     hash
 }
 
+/// The key hash of `entity`.
+pub(crate) fn entity_hash(entity: &crate::entity::EntityId) -> u64 {
+    name_hash(entity.entity_type(), entity.key())
+}
+
 /// Whether `entity` hashes at or above `from`: the moving side of a split or
 /// merge, and the sealed side of a shard (entity-storage §7).
 pub(crate) fn name_at_or_above(entity: &crate::entity::EntityId, from: u64) -> bool {
-    name_hash(entity.entity_type(), entity.key()) >= from
+    entity_hash(entity) >= from
 }
 
 /// An inclusive range of the key-hash space: the keys a shard owns.

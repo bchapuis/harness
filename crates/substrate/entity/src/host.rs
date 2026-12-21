@@ -25,6 +25,7 @@ use serde::Serialize;
 
 use crate::activator::Activator;
 use crate::blob::EntityBlobs;
+use crate::cluster::shard_map::ShardMapSource;
 use crate::config::EntityConfig;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
@@ -54,6 +55,7 @@ use crate::journal::DynEntityJournal;
 use crate::journal::EntityJournalError;
 use crate::journal::Seq;
 use crate::journal::Term;
+use crate::shard::entity_hash;
 use crate::subscription::CloseSink;
 use crate::subscription::RecordBatch;
 use crate::subscription::SUB_BUFFER;
@@ -252,6 +254,11 @@ pub struct Host<G: Entity> {
     /// The term the shard was led under when this activation rebuilt its state.
     /// Under any other, or under none, another leader may have appended (§8).
     term: Option<Term>,
+    /// The move of the key this activation dates from. After another, a second
+    /// shard may have taken writes, though this one's leader never changed
+    /// (entity-storage §7).
+    tenure: u64,
+    shard_map: Arc<dyn ShardMapSource>,
     /// Whether a quorum confirmed the rebuild's head (entity-storage §5.2).
     /// Until one does, no read is linearizable here (§7).
     confirmed: bool,
@@ -287,6 +294,8 @@ impl<G: Entity> Host<G> {
     pub(crate) fn new(
         entity: G,
         shard: u32,
+        tenure: u64,
+        shard_map: Arc<dyn ShardMapSource>,
         activation: Arc<Activation<G>>,
         config: EntityConfig,
         idle_window: std::time::Duration,
@@ -301,6 +310,8 @@ impl<G: Entity> Host<G> {
             committed,
             last_snapshot: Seq::ZERO,
             term: None,
+            tenure,
+            shard_map,
             confirmed: false,
             digest: [0; 32],
             activation,
@@ -318,6 +329,20 @@ impl<G: Entity> Host<G> {
             live: None,
             hook_entered: false,
         }
+    }
+
+    /// Whether the shard still serves the key, and has since the activation.
+    fn holds_key(&self) -> bool {
+        let hash = entity_hash(&self.activation.id);
+        self.shard_map.tenure(self.shard, hash) == Some(self.tenure)
+    }
+
+    /// Whether no other activation can have appended since this one's rebuild,
+    /// as far as this node knows: it still leads under the same term, and the
+    /// key has not moved. One that cannot say so is deposed (§8).
+    fn stands(&self) -> bool {
+        let leading = self.activation.journal.term();
+        leading.is_some() && leading == self.term && self.holds_key()
     }
 
     fn entity_ctx(&self, ctx: &Ctx<Host<G>>) -> EntityCtx<G> {
@@ -436,6 +461,12 @@ impl<G: Entity> Host<G> {
                 "the records end at {seq}, short of the recovered {head}"
             ))
             .into());
+        }
+
+        // A key that moved meanwhile leaves nothing here, which reads as an
+        // entity with no history.
+        if !self.holds_key() {
+            return Err(EntityJournalError("the key moved to another shard".into()).into());
         }
 
         self.head = head;
@@ -648,8 +679,9 @@ impl<G: Entity> Host<G> {
 
     /// What makes a read linearizable (§7): the rebuild confirmed by a quorum,
     /// so the state holds every record an earlier term committed, and this node
-    /// still leading under the activation's term, so no later term has committed
-    /// one. The lease answers at once; else one quorum round does.
+    /// still leading under the activation's term, with the key still in the
+    /// shard, so no later term and no other shard has committed one. The lease
+    /// answers at once; else one quorum round does.
     ///
     /// A round that no quorum answers refuses the read and nothing more: this
     /// node still leads under the activation's term as far as it knows, so the
@@ -659,7 +691,11 @@ impl<G: Entity> Host<G> {
         self.confirm_rebuild(ctx).await?;
         let term = self.term.expect("a confirmed rebuild has a term");
         match self.activation.journal.confirm_term(term).await {
-            Ok(()) => Ok(()),
+            Ok(()) if self.holds_key() => Ok(()),
+            Ok(()) => {
+                self.forced_step_down(ctx).await;
+                Err(EntityError::NotLeader(ctx.system().node()))
+            }
             Err(_) if self.activation.journal.term() == Some(term) => Err(
                 EntityError::Unavailable("no quorum confirmed that this node leads".into()),
             ),
@@ -677,8 +713,7 @@ impl<G: Entity> Host<G> {
     /// re-asks the next one. The head alone does not tell: another record may
     /// have committed at its slot.
     async fn confirm_rebuild(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
-        let leading = self.activation.journal.term();
-        if leading.is_none() || leading != self.term {
+        if !self.stands() {
             self.forced_step_down(ctx).await;
             return Err(EntityError::NotLeader(ctx.system().node()));
         }
@@ -1031,8 +1066,7 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
         // message reaches it again, its own included, since the activator
         // routes by leadership: an effect it waits on would hold it, and what
         // its entity holds outside the journal, for as long as the node lives.
-        let leading = self.activation.journal.term();
-        if leading.is_none() || leading != self.term {
+        if !self.stands() {
             self.forced_step_down(ctx).await;
             return;
         }
