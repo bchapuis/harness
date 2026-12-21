@@ -301,7 +301,11 @@ A blob id is the root of the blob's BLAKE3 tree over 1 KiB chunks, so a range ve
 - A replica MAY recompute the proof from its copy on each get, and the reference replica does. A fault anywhere in that copy then fails the proof, and the get falls through.
 - A slice costs the range rounded out to whole chunks, at most 2 KiB more, plus at most two 32-byte chaining values per level of the tree.
 
-Before a migration's flip (§6) the leader MUST copy each entity's blob area, verified (**E17**), to every target replica lacking any of it. An unreachable target fails the pass.
+Before a migration's flip (§6) the leader MUST copy each entity's blob area, verified (**E17**), to every target replica lacking any of it, itself included. The pass fails, and is driven again, when:
+
+- fewer than a majority of the current replicas say which blobs they hold: any majority holds a copy of each blob a quorum acknowledged;
+- a target is unreachable, or answers a put with anything but `Stored`;
+- a listed blob is found on no replica while one of them did not answer. A blob that every replica answers it does not hold was dropped since the listing, and is skipped.
 
 ## 10. Failure model
 

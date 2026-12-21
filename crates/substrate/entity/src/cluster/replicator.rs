@@ -76,11 +76,11 @@ fn local_store_ack(
     (ack, write)
 }
 
-/// How a blob-area copy treats an unreachable destination: a migration must not
-/// flip past a target missing its blobs (**E17**), while a split skips it and the
-/// replica heals on access (**E18**).
-#[derive(Clone, Copy)]
-enum OnUnreachable {
+/// How a blob-area copy treats a blob it could not copy, or could not know of: a
+/// migration must not flip past a target missing its blobs (**E17**), while a
+/// split skips it and the replica heals on access (**E18**).
+#[derive(Clone, Copy, PartialEq)]
+enum OnMissed {
     Fail,
     Skip,
 }
@@ -648,10 +648,22 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         id: BlobId,
         range: Option<Range<u64>>,
     ) -> Result<Option<Vec<u8>>, EntityJournalError> {
+        Ok(self.find_blob(entity, id, range).await?.0)
+    }
+
+    /// [`get_blob`](Self::get_blob), and whether every replica asked has answered:
+    /// without that, a blob not found can still be on one that did not.
+    async fn find_blob(
+        &self,
+        entity: &EntityId,
+        id: BlobId,
+        range: Option<Range<u64>>,
+    ) -> Result<(Option<Vec<u8>>, bool), EntityJournalError> {
+        let mut all_answered = true;
         let mut corrupt = false;
         if let Some(bytes) = self.local.get_blob(self.shard, entity, id) {
             if id.verifies(&bytes) {
-                return Ok(Some(take_range(bytes, range.as_ref())));
+                return Ok((Some(take_range(bytes, range.as_ref())), all_answered));
             }
             // Evicted so a whole read's backfill can replace it: a put of an id
             // already on disk writes nothing.
@@ -665,11 +677,12 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                 id,
                 range: range.clone(),
             };
-            let Ok(Some(slice)) = self
+            let answer = self
                 .transport
                 .get_blob(node, fetch, self.timeouts.quorum_timeout)
-                .await
-            else {
+                .await;
+            all_answered &= answer.is_ok();
+            let Ok(Some(slice)) = answer else {
                 continue;
             };
             let Some(at) = slice.verify(id, range.as_ref()) else {
@@ -686,14 +699,14 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             let mut bytes = slice.bytes;
             bytes.truncate(at.end);
             bytes.drain(..at.start);
-            return Ok(Some(bytes));
+            return Ok((Some(bytes), all_answered));
         }
         if corrupt {
             Err(EntityJournalError(format!(
                 "blob {id} failed verification on every reachable replica"
             )))
         } else {
-            Ok(None)
+            Ok((None, all_answered))
         }
     }
 
@@ -836,14 +849,8 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             .copied()
             .filter(|&n| n != self.self_node)
             .collect();
-        self.copy_blob_area(
-            entity,
-            self.shard,
-            target.into_iter().filter(|&n| n != self.self_node),
-            current_peers,
-            OnUnreachable::Fail,
-        )
-        .await
+        self.copy_blob_area(entity, self.shard, target, current_peers, OnMissed::Fail)
+            .await
     }
 
     /// Durably bound appends at `from` on a majority of the shard's replicas, at
@@ -981,7 +988,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             dest,
             dest_replicas.iter().copied(),
             self.peers_of(&sets),
-            OnUnreachable::Skip,
+            OnMissed::Skip,
         )
         .await
     }
@@ -1029,14 +1036,17 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
 
     /// Copy every blob the source replicas list to each of `dest_nodes` lacking
     /// it, under shard `dest`, through the verifying [`get_blob`](Self::get_blob).
-    /// A blob no replica holds any more was swept mid-copy and is skipped.
+    /// A blob no replica holds any more was swept mid-copy and is skipped. With
+    /// [`OnMissed::Fail`] every other blob is on every target once this returns:
+    /// a majority of the current replicas has said what it holds, which finds
+    /// each blob a quorum ever acknowledged, and each put was acknowledged.
     async fn copy_blob_area(
         &self,
         entity: &EntityId,
         dest: u32,
         dest_nodes: impl IntoIterator<Item = NodeId>,
         source_peers: Vec<NodeId>,
-        on_unreachable: OnUnreachable,
+        on_missed: OnMissed,
     ) -> Result<(), EntityJournalError> {
         let mut ids: BTreeSet<BlobId> = self
             .local
@@ -1051,8 +1061,19 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             self.transport
                 .blob_ids(node, list, self.timeouts.quorum_timeout)
         });
-        for list in join_all(lists).await.into_iter().flatten() {
-            ids.extend(list);
+        let sets = self.sets();
+        let mut heard = JointCount::new(&sets);
+        heard.ack(self.self_node);
+        for (&node, list) in source_peers.iter().zip(join_all(lists).await) {
+            if let Ok(list) = list {
+                heard.ack(node);
+                ids.extend(list);
+            }
+        }
+        if on_missed == OnMissed::Fail && heard.current < majority(sets.current.len()) {
+            return Err(EntityJournalError(
+                "blob enumeration did not reach a read quorum".into(),
+            ));
         }
         for node in dest_nodes {
             let held: BTreeSet<BlobId> = if node == self.self_node {
@@ -1068,41 +1089,42 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                     .await
                 {
                     Ok(list) => list.into_iter().collect(),
-                    Err(_) => match on_unreachable {
-                        OnUnreachable::Fail => {
+                    Err(_) => match on_missed {
+                        OnMissed::Fail => {
                             return Err(EntityJournalError("target replica unreachable".into()));
                         }
-                        OnUnreachable::Skip => continue,
+                        OnMissed::Skip => continue,
                     },
                 }
             };
             for &id in ids.difference(&held) {
-                let Some(bytes) = self.get_blob(entity, id, None).await? else {
+                let (found, all_answered) = self.find_blob(entity, id, None).await?;
+                let Some(bytes) = found else {
+                    if on_missed == OnMissed::Fail && !all_answered {
+                        return Err(EntityJournalError(format!("no replica sent blob {id}")));
+                    }
                     continue;
                 };
-                if node == self.self_node {
-                    // Unread, like a peer's ack: a missing copy heals on access.
-                    let _copied = self.local.put_blob(dest, entity, id, bytes).await;
-                } else if self
-                    .transport
-                    .put_blob(
-                        node,
-                        PutBlob {
-                            shard: dest,
-                            entity: entity.clone(),
-                            id,
-                            bytes,
-                        },
-                        self.timeouts.quorum_timeout,
-                    )
-                    .await
-                    .is_err()
-                {
-                    match on_unreachable {
-                        OnUnreachable::Fail => {
+                let stored = if node == self.self_node {
+                    Ok(self.local.put_blob(dest, entity, id, bytes).await)
+                } else {
+                    let put = PutBlob {
+                        shard: dest,
+                        entity: entity.clone(),
+                        id,
+                        bytes,
+                    };
+                    self.transport
+                        .put_blob(node, put, self.timeouts.quorum_timeout)
+                        .await
+                };
+                // An answer is not an acknowledgment: a failed store answers too.
+                if !matches!(stored, Ok(BlobAck::Stored)) {
+                    match on_missed {
+                        OnMissed::Fail => {
                             return Err(EntityJournalError("blob copy to target failed".into()));
                         }
-                        OnUnreachable::Skip => break,
+                        OnMissed::Skip => break,
                     }
                 }
             }
@@ -1878,10 +1900,17 @@ mod tests {
         ReadOnly,
         /// Everything takes effect, and the replies wait for the link to change.
         Held,
+        /// The disk refuses every blob, and says so.
+        RefusesBlobs,
+        /// No list of blobs is answered.
+        ListsNoBlob,
+        /// Blobs are listed, and no get is answered.
+        SendsNoBlob,
     }
 
     /// One shard on {1, 2, 3}, each replica a memory store of its own, and
-    /// whichever node a test names as its leader.
+    /// whichever node a test names as its leader. Nodes 4 and 5 are there to
+    /// migrate to.
     struct Shard {
         stores: BTreeMap<NodeId, NodeStore>,
         links: Mutex<BTreeMap<NodeId, Link>>,
@@ -1898,14 +1927,14 @@ mod tests {
                 )
             };
             Arc::new_cyclic(|this| Shard {
-                stores: [1, 2, 3].map(|n| (NodeId::new(n), store())).into(),
+                stores: [1, 2, 3, 4, 5].map(|n| (NodeId::new(n), store())).into(),
                 links: Mutex::default(),
                 this: this.clone(),
             })
         }
 
-        /// The links to nodes 1, 2, and 3 from now on.
-        fn links(&self, links: [Link; 3]) {
+        /// The links to nodes 1, 2, and on, from now on. The rest are up.
+        fn links<const N: usize>(&self, links: [Link; N]) {
             *self.links.lock().unwrap() = (1..).map(NodeId::new).zip(links).collect();
         }
 
@@ -1922,7 +1951,7 @@ mod tests {
                         start: 0,
                         end: u64::MAX,
                     },
-                    self.stores.keys().copied().collect(),
+                    [1, 2, 3].map(NodeId::new).to_vec(),
                 ))),
                 self.stores[&node].clone(),
                 Arc::clone(self) as Arc<dyn ReplicaTransport>,
@@ -2010,19 +2039,30 @@ mod tests {
         }
         fn put_blob(
             &self,
-            _: NodeId,
-            _: PutBlob,
+            node: NodeId,
+            m: PutBlob,
             _: Duration,
         ) -> BoxFuture<'static, Result<BlobAck, CallError>> {
-            unimplemented!("no test here puts a blob")
+            if self.link(node) == Link::RefusesBlobs {
+                return Box::pin(async { Ok(BlobAck::Failed) });
+            }
+            self.deliver(node, true, |store| {
+                Box::pin(store.put_blob(m.shard, &m.entity, m.id, m.bytes))
+            })
         }
         fn get_blob(
             &self,
-            _: NodeId,
-            _: GetBlob,
+            node: NodeId,
+            m: GetBlob,
             _: Duration,
         ) -> BoxFuture<'static, Result<Option<BlobSlice>, CallError>> {
-            unimplemented!("no test here gets a blob")
+            if self.link(node) == Link::SendsNoBlob {
+                return Box::pin(async { Err(CallError::Timeout) });
+            }
+            self.deliver(node, false, |store| {
+                let slice = m.serve(store);
+                Box::pin(async { slice })
+            })
         }
         fn has_blob(
             &self,
@@ -2050,11 +2090,17 @@ mod tests {
         }
         fn blob_ids(
             &self,
-            _: NodeId,
-            _: ListBlobs,
+            node: NodeId,
+            m: ListBlobs,
             _: Duration,
         ) -> BoxFuture<'static, Result<Vec<BlobId>, CallError>> {
-            unimplemented!("no test here lists blobs")
+            if self.link(node) == Link::ListsNoBlob {
+                return Box::pin(async { Err(CallError::Timeout) });
+            }
+            self.deliver(node, false, |store| {
+                let ids = store.blob_ids(m.shard, &m.entity);
+                Box::pin(async { ids })
+            })
         }
         fn launch(&self, task: BoxFuture<'static, ()>) {
             task.now_or_never().expect("a store answers at once");
@@ -2186,7 +2232,7 @@ mod tests {
         let one = shard.leader(1, 3);
         assert_eq!(recovered(&one), Ok(0));
         assert!(commits(&one, 0, &["before"]));
-        let replicas = shard.stores.keys().copied().collect();
+        let replicas = [1, 2, 3].map(NodeId::new).to_vec();
         one.allocation.lock().unwrap().in_flight = InFlight::Migrating(replicas);
 
         shard.links([Link::Up, Link::Held, Link::Held]);
@@ -2225,6 +2271,89 @@ mod tests {
             assert_eq!(alone.head, confirmed.head);
             assert_eq!(alone.digest == confirmed.digest, same, "node {node}");
         }
+    }
+
+    // The blob area a migration copies (entity-storage §9).
+
+    /// Node 1 leads a migration to {1, 4, 5}. A blob lies on nodes 2 and 3, the
+    /// quorum that acknowledged it to an earlier leader.
+    struct Migration {
+        shard: Arc<Shard>,
+        leader: Leader,
+        blob: BlobId,
+    }
+
+    impl Migration {
+        fn new() -> Migration {
+            let shard = Shard::new();
+            let leader = shard.leader(1, 3);
+            leader.allocation.lock().unwrap().in_flight =
+                InFlight::Migrating([1, 4, 5].map(NodeId::new).to_vec());
+            let blob = BlobId::of(b"blob");
+            for node in [2, 3].map(NodeId::new) {
+                let put = shard.stores[&node].put_blob(0, &subject(), blob, b"blob".to_vec());
+                assert_eq!(put.now_or_never(), Some(BlobAck::Stored));
+            }
+            Migration {
+                shard,
+                leader,
+                blob,
+            }
+        }
+
+        /// Whether a pass under `links` completes, so that the flip may commit.
+        fn completes(&self, links: [Link; 4]) -> bool {
+            self.shard.links(links);
+            let pass = self.leader.migrate_entity(&subject()).now_or_never();
+            pass.expect("a store answers at once").is_ok()
+        }
+
+        fn arrived(&self) -> bool {
+            let targets = [1, 4, 5].map(NodeId::new);
+            let holds = |n| self.shard.stores[n].has_blob(0, &subject(), self.blob);
+            targets.iter().all(holds)
+        }
+    }
+
+    #[test]
+    fn a_migration_waits_for_a_target_that_refuses_a_blob() {
+        use Link::*;
+        let migration = Migration::new();
+        assert!(!migration.completes([Up, Up, Up, RefusesBlobs]));
+        assert!(migration.completes([Up; 4]));
+        assert!(migration.arrived());
+    }
+
+    /// The leader is a target too, and may lack a blob the others hold.
+    #[test]
+    fn a_migration_copies_a_blob_to_the_leader_itself() {
+        let migration = Migration::new();
+        for node in [4, 5].map(NodeId::new) {
+            let store = &migration.shard.stores[&node];
+            let put = store.put_blob(0, &subject(), migration.blob, b"blob".to_vec());
+            assert_eq!(put.now_or_never(), Some(BlobAck::Stored));
+        }
+        assert!(migration.completes([Link::Up; 4]));
+        assert!(migration.arrived());
+    }
+
+    #[test]
+    fn a_migration_waits_until_a_majority_lists_its_blobs() {
+        use Link::*;
+        let migration = Migration::new();
+        assert!(!migration.completes([Up, ListsNoBlob, ListsNoBlob, Up]));
+        // Any majority holds one replica of the quorum the blob was put on.
+        assert!(migration.completes([Up, ListsNoBlob, Up, Up]));
+        assert!(migration.arrived());
+    }
+
+    #[test]
+    fn a_migration_waits_for_a_listed_blob_its_holders_did_not_send() {
+        use Link::*;
+        let migration = Migration::new();
+        assert!(!migration.completes([Up, SendsNoBlob, SendsNoBlob, Up]));
+        assert!(migration.completes([Up, SendsNoBlob, Up, Up]));
+        assert!(migration.arrived());
     }
 
     // Ranged blob reads (entity-storage §9, E17).
