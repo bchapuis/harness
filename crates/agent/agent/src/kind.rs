@@ -152,15 +152,27 @@ impl Kind {
 
     /// The kind digest `AgentCreated` pins (§6.1, §6.2). Journaled, so the
     /// canonical form is a format: framed fields, a count before each list,
-    /// and nothing whose text the standard library could change.
+    /// and nothing whose text the standard library could change. The pattern
+    /// names every field, so a new one is digested or left out on purpose.
     pub(crate) fn digest(&self) -> u64 {
+        let Kind {
+            system_prompt,
+            model,
+            tools,
+            sandbox,
+            budget,
+            delegates,
+            // Where an agent's records are kept and for how long it stays in
+            // memory: no record and no request depends on it (§6.1).
+            entity: _,
+        } = self;
         let mut canon = String::new();
         let mut frame = |field: &str| frame_field(&mut canon, field);
-        frame(&self.system_prompt);
-        frame(&self.model.id);
-        frame(&self.model.max_tokens.to_string());
-        frame(&format!("tools={}", self.tools.iter().count()));
-        for decl in self.tools.iter() {
+        frame(system_prompt);
+        frame(&model.id);
+        frame(&model.max_tokens.to_string());
+        frame(&format!("tools={}", tools.iter().count()));
+        for decl in tools.iter() {
             frame(&decl.name);
             frame(&decl.description);
             frame(&decl.input_schema.to_string());
@@ -172,26 +184,22 @@ impl Kind {
                     .map_or_else(|| "none".to_string(), |d| d.as_nanos().to_string()),
             );
         }
-        frame(&self.sandbox.image);
+        frame(&sandbox.image);
         let cap = self.tier_cap();
         frame(&format!("cap={}", cap.len()));
         for tier in cap {
             frame(&format!("{tier:?}"));
         }
-        frame(&format!("egress={}", self.sandbox.egress.len()));
-        for host in &self.sandbox.egress {
+        frame(&format!("egress={}", sandbox.egress.len()));
+        for host in &sandbox.egress {
             frame(host);
         }
-        frame(&self.sandbox.compute.memory_bytes.to_string());
-        frame(&self.sandbox.compute.fuel.to_string());
-        frame(&self.budget.tokens.to_string());
-        frame(&self.budget.steps.to_string());
-        frame(&self.entity.shards.to_string());
-        frame(&self.entity.replication_factor.to_string());
-        frame(&self.entity.snapshot_every.to_string());
-        frame(&self.entity.idle_after.as_nanos().to_string());
-        frame(&format!("delegates={}", self.delegates.len()));
-        for kind in &self.delegates {
+        frame(&sandbox.compute.memory_bytes.to_string());
+        frame(&sandbox.compute.fuel.to_string());
+        frame(&budget.tokens.to_string());
+        frame(&budget.steps.to_string());
+        frame(&format!("delegates={}", delegates.len()));
+        for kind in delegates {
             frame(kind.as_str());
         }
         content_digest(&canon)
@@ -232,5 +240,57 @@ impl Kinds {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&KindId, &Arc<Kind>)> {
         self.map.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// §6.1: the digest moves with everything a record or a request can depend
+    /// on, and not with where the records are kept.
+    #[test]
+    fn the_digest_covers_the_definition_and_not_its_placement() {
+        let schema = serde_json::json!({ "type": "object" });
+        let kind = || Kind::new("p").tool("t", "d", &schema, Tier::Workspace);
+        let sandbox = |edit: fn(&mut SandboxConfig)| {
+            let mut kind = kind();
+            edit(&mut kind.sandbox);
+            kind
+        };
+        let model = |id: &str, max_tokens| {
+            kind().model(ModelConfig {
+                id: id.to_string(),
+                max_tokens,
+            })
+        };
+        let default = ModelConfig::default();
+        let changed = [
+            Kind::new("q").tool("t", "d", &schema, Tier::Workspace),
+            kind().tool("u", "d", &schema, Tier::Workspace),
+            Kind::new("p").tool("t", "e", &schema, Tier::Workspace),
+            Kind::new("p").tool("t", "d", &Value::Null, Tier::Workspace),
+            Kind::new("p").tool("t", "d", &schema, Tier::Compute),
+            model("other", default.max_tokens),
+            model(&default.id, default.max_tokens + 1),
+            sandbox(|s| s.image.push('x')),
+            sandbox(|s| s.egress.push("host".into())),
+            sandbox(|s| s.compute.memory_bytes += 1),
+            sandbox(|s| s.compute.fuel += 1),
+            kind().budget(Budget::new(100_000, 26)),
+            kind().budget(Budget::new(100_001, 25)),
+            kind().delegates_to([KindId::new("child")]),
+        ];
+        let mut digests: BTreeSet<u64> = changed.iter().map(Kind::digest).collect();
+        digests.insert(kind().digest());
+        assert_eq!(digests.len(), changed.len() + 1);
+
+        let placed = kind().entity(EntityConfig {
+            shards: 9,
+            snapshot_every: 7,
+            idle_after: Duration::from_secs(1),
+            ..EntityConfig::default()
+        });
+        assert_eq!(placed.digest(), kind().digest());
     }
 }

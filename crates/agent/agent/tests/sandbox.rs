@@ -8,7 +8,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use actor::ActorSystem;
+use actor::Clock;
+use actor::Event;
+use actor_simulation::Simulation;
+use agent::AgentEvent;
 use agent::AgentId;
+use agent::DELEGATE;
 use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
@@ -220,6 +225,82 @@ fn a_lost_environment_is_journaled_and_its_tiers_reacquired() {
     assert!(matches!(outcomes["c1"], Err(ToolError::EnvironmentLost(_))));
     assert_eq!(outcomes["c2"], Ok(json!("ok")));
     assert_eq!((seen.opened, seen.released), (2, 2));
+}
+
+/// §5.3, A7: `read` loses the environment at once while its sibling `run` is
+/// still out. No sandbox is opened until the loss is on the record, and `run`
+/// keeps its own outcome.
+#[test]
+fn a_lost_environment_is_not_reopened_under_a_running_sibling() {
+    let lossy = ScriptedSandboxes::new(move |name, _| match name {
+        "read" => Err(ToolError::EnvironmentLost("scripted loss".to_string())),
+        _ => Ok(json!("ok")),
+    });
+    let provider = lossy.clone();
+    let records = scenario(97, |system| async move {
+        let clock = system.clock().clone();
+        let sandboxes = lossy
+            .clone()
+            .delay_for("run", clock.clone(), Duration::from_secs(10));
+        let both = [("c1", "read", json!({})), ("c2", "run", json!({}))];
+        let model = ScriptedModel::steps(vec![tool_calls(&both)]);
+        let agent_system = agent_system(&system, &solo(tiered()), model, sandboxes);
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        let while_c2_runs = async {
+            clock.sleep(Duration::from_secs(5)).await;
+            assert_eq!(lossy.seen().opened, 1, "opened again under c2");
+        };
+        let (outcome, ()) = futures::join!(agent.prompt(turn("t-1", "go")), while_c2_runs);
+        assert_eq!(outcome.unwrap().unwrap().content(), "done");
+        journal(&agent).await
+    });
+    audit_tiers(&records, &tiered());
+
+    let outcomes = outcomes(&records);
+    assert!(matches!(outcomes["c1"], Err(ToolError::EnvironmentLost(_))));
+    assert_eq!(outcomes["c2"], Ok(json!("ok")));
+    assert_eq!(count(&records, "reset"), 1);
+    let seen = provider.seen();
+    assert_eq!((seen.opened, seen.released), (1, 1));
+}
+
+/// §9.4: every `ToolOutcome` that commits is announced once, those of the
+/// calls the gate fails included: a delegation refused for its kind, one that
+/// does not parse, and a call whose sandbox does not open.
+#[test]
+fn every_tool_outcome_is_announced() {
+    let sim = Simulation::new(101);
+    let (system, recorder) = node(&sim);
+    let kinds = Kinds::new()
+        .register(
+            KindId::new("worker"),
+            worker().delegates_to([KindId::new("child")]),
+        )
+        .register(KindId::new("child"), Kind::new(CHILD_PROMPT));
+    let model = ScriptedModel::steps(vec![tool_calls(&[
+        ("c1", DELEGATE, json!({ "kind": "stranger", "prompt": "x" })),
+        ("c2", DELEGATE, json!({})),
+        ("c3", "shell", json!({})),
+        ("c4", "no_such_tool", json!({})),
+    ])]);
+    let sandboxes = ScriptedSandboxes::echo();
+    sandboxes.set_fail_open(true);
+    let agent_system = agent_system(&system, &kinds, model, sandboxes);
+    let clock = sim.clock();
+    let records = sim.block_on(async move {
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        clock.sleep(SETTLE).await;
+        journal(&agent).await
+    });
+    check(recorder.events());
+    let announced = |e: &&Event| matches!(e.as_app(), Some(AgentEvent::ToolCompleted { .. }));
+    let announced = recorder.events().iter().filter(announced).count();
+    assert_eq!((announced, count(&records, "tool")), (4, 4));
 }
 
 /// §5.1, §5.2: a call refused before it runs captures nothing, so a workspace
