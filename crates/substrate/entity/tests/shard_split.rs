@@ -15,6 +15,7 @@ use actor::Manifest;
 use actor::Message;
 use actor::Spawner;
 use actor_simulation::History;
+use actor_simulation::Invariant;
 use actor_simulation::Recorder;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
@@ -27,8 +28,11 @@ use entity::EntityConfig;
 use entity::EntityCtx;
 use entity::EntityError;
 use entity::EntityEvent;
+use entity::EntityExt;
 use entity::EntityHandler;
 use entity::facet::BlobId;
+use entity::testing::ActivationSingletonPerNode;
+use entity::testing::DurableStores;
 use serde::Deserialize;
 use serde::Serialize;
 use support::NodeCounter;
@@ -40,6 +44,7 @@ use support::cluster::B;
 use support::cluster::C;
 use support::cluster::ask;
 use support::cluster::host;
+use support::cluster::host_on;
 use support::cluster::leader_net;
 use support::cluster::secs;
 use support::counter_client;
@@ -460,4 +465,161 @@ fn split_then_merge_round_trips_the_partition() {
     }
     assert_eq!((splits(&recorder).len(), merges(&recorder).len()), (1, 1));
     assert_split_safety(&recorder);
+}
+
+/// Run until `n` splits, or merges, have committed.
+fn await_count<T>(sim: &Simulation, n: usize, committed: impl Fn() -> BTreeSet<T>) {
+    for _ in 0..120 {
+        if committed().len() >= n {
+            return;
+        }
+        sim.run_for(Duration::from_millis(500));
+    }
+    panic!(
+        "only {} of {n} committed within the deadline",
+        committed().len()
+    );
+}
+
+/// Commit to every key around a split and a merge, and a second split if
+/// `again`, then restart every node at once and read every key back.
+fn restart_after_moves(seed: u64, again: bool) {
+    let sim = Simulation::new(seed);
+    let recorder = Recorder::new();
+    let net = leader_net(&sim).events(Arc::new(recorder.clone()));
+    let stores = DurableStores::default().factory();
+    let (_, hosts) = host_on::<Account>(&sim, &net, config(1), Some(stores.clone()));
+    let keys = keys("account", 16);
+    deposit_all(&sim, &hosts[0], &keys, 200);
+    hosts[0].split_shard(0);
+    await_count(&sim, 1, || splits(&recorder));
+    hosts[0].merge_shards(0);
+    await_count(&sim, 1, || merges(&recorder));
+    if again {
+        hosts[0].split_shard(0);
+        await_count(&sim, 2, || splits(&recorder));
+    }
+    sim.run_for(secs(2));
+
+    drop(hosts);
+    let systems = [A, B, C].map(|node| net.restart(node));
+    sim.run_for(secs(3));
+    let hosts = systems.map(|s| {
+        let node = s.entity_node().store(stores.clone());
+        node.entities::<Account>(config(1))
+    });
+    sim.run_for(secs(5));
+    assert_serves(&sim, &hosts[1], &keys, 200);
+}
+
+/// entity-storage §7: a node replays the shard map's whole log when it starts,
+/// and must not repeat what a split or merge did to its store.
+#[test]
+fn a_restart_after_a_split_and_a_merge_loses_no_write() {
+    scenario_sweep("shard-split/restart-merge", sweep_seeds(0..4), |seed| {
+        restart_after_moves(seed, false);
+    });
+}
+
+#[test]
+fn a_restart_after_a_second_split_loses_no_write() {
+    scenario_sweep("shard-split/restart-split", sweep_seeds(0..4), |seed| {
+        restart_after_moves(seed, true);
+    });
+}
+
+/// entity-storage §6, §7: replicas crash one after another while a split and a
+/// merge run, so each replays a log whose moves its store holds in part.
+#[test]
+fn restarts_during_a_split_and_a_merge_lose_no_write() {
+    scenario_sweep("shard-split/restart-during", sweep_seeds(0..2), |seed| {
+        let sim = Simulation::new(seed);
+        let recorder = Recorder::new();
+        let net = leader_net(&sim).events(Arc::new(recorder.clone()));
+        let stores = DurableStores::default().factory();
+        let (_, mut hosts) = host_on::<Account>(&sim, &net, config(1), Some(stores.clone()));
+        let keys = keys("account", 8);
+        deposit_all(&sim, &hosts[0], &keys, 10);
+        for round in 0..6 {
+            if round % 2 == 0 {
+                hosts[0].split_shard(0);
+            } else {
+                hosts[0].merge_shards(0);
+            }
+            // A point inside the move, or just past it, by the seed.
+            sim.run_for(Duration::from_millis(
+                100 + 70 * (seed + round as u64) % 900,
+            ));
+            let victim = 1 + round % 2;
+            let system = net.restart([A, B, C][victim]);
+            let node = system.entity_node().store(stores.clone());
+            hosts[victim] = node.entities::<Account>(config(1));
+            sim.run_for(secs(4));
+            // Each round takes one more cent per key.
+            assert_serves(&sim, &hosts[victim], &keys, 10 + round as i64);
+        }
+        assert!(!splits(&recorder).is_empty(), "seed {seed}: no split");
+        assert!(!merges(&recorder).is_empty(), "seed {seed}: no merge");
+    });
+}
+
+/// entity §7, **E22**, **E6**: a split leaves the leader of the parent leading,
+/// so where it wins the child too, only the key tells its old activation that
+/// it lost the entity. Which node wins a new group depends on its index, so
+/// several shard counts are tried.
+#[test]
+fn a_cached_host_answers_no_read_once_a_split_moved_its_entity() {
+    for shards in 1..=3 {
+        let sim = Simulation::new(shards as u64);
+        let resident = EntityConfig {
+            idle_after: secs(3600),
+            ..config(shards)
+        };
+        let (recorder, _systems, hosts) = cluster::<Account>(&sim, resident);
+        let keys = keys("account", 4 * shards);
+        deposit_all(&sim, &hosts[0], &keys, 100);
+        hosts[0].split_shard(0);
+        await_first(&sim, || splits(&recorder));
+        sim.run_for(secs(3));
+        for key in &keys {
+            // `hosts[1]` never addressed the key, so it resolves it afresh.
+            let written = ask(&hosts[1], key.clone(), Deposit { cents: 5 }, secs(8));
+            assert_eq!(
+                drive(&sim, secs(10), written),
+                Ok(105),
+                "{shards} shards, {key}"
+            );
+            let read = ask(&hosts[0], key.clone(), ReadBalance, secs(8));
+            assert_eq!(
+                drive(&sim, secs(10), read),
+                Ok(105),
+                "{shards} shards, {key}"
+            );
+        }
+        let mut singleton = ActivationSingletonPerNode::new("e6", "entity");
+        for event in recorder.events() {
+            assert_eq!(singleton.observe(&event), Ok(()), "{shards} shards");
+        }
+    }
+}
+
+/// entity-storage §7: an index names a consensus group, a fence, and a bound,
+/// all of which outlive the shard, so no later shard may take it.
+#[test]
+fn a_retired_shard_index_is_never_used_again() {
+    let sim = Simulation::new(81);
+    let (recorder, _systems, hosts) = cluster::<Account>(&sim, config(2));
+    hosts[0].merge_shards(0);
+    await_count(&sim, 1, || merges(&recorder));
+    let merged = recorder.events().len();
+    sim.run_for(secs(5));
+    let refounded = recorder.events()[merged..].iter().any(|event| {
+        matches!(event.as_app::<EntityEvent>(), Some(EntityEvent::LeaderChanged { entity_type, shard: 1, .. })
+            if *entity_type == Account::ENTITY_TYPE)
+    });
+    assert!(!refounded, "the merged founding shard was founded again");
+
+    hosts[0].split_shard(0);
+    let (_, child, _) = await_first(&sim, || splits(&recorder));
+    assert_eq!(child, 2, "the child takes an index no shard has had");
 }

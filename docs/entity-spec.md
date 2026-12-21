@@ -143,6 +143,7 @@ The runtime's side:
 - The runtime MUST re-issue a command once, under its original deadline, when the first attempt provably did not run (a dead letter, actor §7, or not-leader).
 - The runtime MUST NOT re-issue after an ambiguous outcome (unreachable, timed out, unavailable, or the call error of a host that panicked).
 - The re-issue's outcome is final.
+- A reference that remembers an entity's host MUST forget it after any call that ends in an entity error, an ambiguous one included, so that the next call finds the host again. A host on a dead node only ever times out, and nothing else would say that it is gone.
 - A command whose deadline has lapsed by then is not re-issued and answers unavailable.
 
 The caller's side: an application failure arrives in the reply (§4), never as an entity error.
@@ -198,12 +199,12 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 - An entity activates only on its shard's leader and moves only with that shard: on a failover, on a deliberate stop's handoff (entity-storage §5.2), and when the leadership balance hands the shard on (entity-storage §6). Each move ends the activation by forced step-down (§8) and the next message activates it on the new leader.
 - Activating or hibernating takes no consensus round (**E8**).
 - A hosting node runs one activator per type, registered in the receptionist (actor §3.7) under the type name.
-- A node activates an entity id at most once, concurrent requests finding the same host (**E6**).
+- A node activates an entity id at most once, concurrent requests finding the same host (**E6**). When an entity leaves a shard and comes back to the same node (entity-storage §7), the node MUST end the old activation before it begins another, and answers not-leader meanwhile.
 
 ### 5.2 Routing and the command allowlist
 
 - A reference finds the shard by the committed partition (entity-storage §6) and the host through an activator, then sends commands to the host directly.
-- A non-leader activator answers not-leader with a hint.
+- A non-leader activator answers not-leader with a hint. So does the leader's while a split or merge is moving the entity (entity-storage §7).
 - The reference re-asks until the call's deadline lapses or its bound on attempts is spent, then surfaces the last not-leader.
 - Local and remote calls are observably identical (**E13**).
 - A node's routing state MUST stay bounded however many entity ids it addresses.
@@ -246,10 +247,10 @@ The **input gate** admits no command during an append; the **output gate** holds
 
 Reads are linearizable by default: a read returns a state, or events, at least as new as every write acknowledged before the read began, under the clock-drift assumption of the shard's leader lease (actor-cluster §3.5.1). Only a deposed leader could answer older, so a read waits for its node to confirm that it still leads.
 
-- An asked command whose batch is empty is a **read command**: it commits nothing, and the host MUST release its reply only after it confirms, after the decision ran, that its node still leads the shard's leader-election group under the term the activation rebuilt its state in (**E22**). A told command has no reply to release, so it waits for no confirmation.
+- An asked command whose batch is empty is a **read command**: it commits nothing, and the host MUST release its reply only after it confirms, after the decision ran, that its node still leads the shard's leader-election group under the term the activation rebuilt its state in, and that no split or merge has moved the entity since (**E22**). A split leaves the old shard's leader and term as they were, so the term alone does not show it. A told command has no reply to release, so it waits for no confirmation.
 - Confirmation takes no round trip while the node holds the leader lease of that group; otherwise it takes one quorum round (actor-cluster §3.5.1). A system of one node confirms at once: its store is the only voter.
 - An activation rebuilt from its own store without a quorum's confirmation (entity-storage §5.2) MUST confirm its head against a quorum before it answers its first read command. If the quorum's head differs from the activation's, the host MUST end the activation by forced step-down (§8) and answer unavailable.
-- If the confirmation fails because the node no longer leads under that term, the host MUST end the activation by forced step-down and answer not-leader, its hint naming the believed leader. The read did not answer, so the reference re-issues it (§3.2).
+- If the confirmation fails because the node no longer leads under that term, or because the entity has moved, the host MUST end the activation by forced step-down and answer not-leader, its hint naming the believed leader. The read did not answer, so the reference re-issues it (§3.2).
 - If it fails because no quorum answered, the host MUST answer unavailable and MUST NOT end the activation: the node can still be the leader, and the activation can hold work, such as a running sandbox, that ending it would lose.
 - A read that need not be linearizable MAY be answered by a replica, under the rules of §7.3.
 
@@ -260,7 +261,7 @@ Reads are linearizable by default: a read returns a state, or events, at least a
 - It falls short of its limit only at the committed head.
 - Every event read MUST report the base (entity-storage §8).
 - An undecodable record surfaces as unavailable, never as a gap.
-- The leader's activator MUST serve only records at or below a head confirmed committed under the term this node currently leads with: the head of a resident activation whose rebuild a quorum confirmed under that term, or a head recovered from a quorum under it (**E5**). Until one exists, the activator nudges a resident activation to confirm its head, and the read reports unavailable at its deadline.
+- The leader's activator MUST serve only records at or below a head confirmed committed under the term this node currently leads with: the head of a resident activation whose rebuild a quorum confirmed under that term, or a head recovered from a quorum under it (**E5**). That head stands only while no split or merge moves the entity, and the activator MUST check so again after it has read the records. Until one exists, the activator nudges a resident activation to confirm its head, and the read reports unavailable at its deadline.
 - Before it answers, the activator MUST know that its node led under that term at some moment after the read began (**E22**): by the lease, or by a confirmation round that began after the read did (actor-cluster §3.5.1). The wait for a round MUST NOT delay the activator's other messages, since it also serves the shards that have a quorum. A read that no round confirms reports unavailable at its deadline.
 
 ### 7.2 Subscriptions and the follower
@@ -298,7 +299,7 @@ A follower read is an event read (§7.1) that asks for one of two weaker levels:
 - **The idle window:** a host MUST NOT evict and reload an entity on every touch when its touches arrive just slower than the window. A node gives an activation that begins within its name's previous window of that previous activation's end twice that window, up to the type's `idle_after_max`, and any other activation the type's `idle_after`. It remembers ends for up to the type's `host_cache_capacity` names; a name it has forgotten, or one that moved from another node, starts again from `idle_after`. So an entity touched at a steady interval below twice `idle_after` reloads once, then stays resident, and one idle for longer than its window is dropped as the window says. To each activation's window the host MUST add a jitter drawn once from the entropy seam (actor §3.5), uniform below the type's `idle_jitter` of the window, so entities activated together, after a failover or a burst, do not all evict on one tick. The jitter only lengthens the window. The host checks for idleness at least once per `idle_after`, however long its window has grown.
 - **Forced step-down** (§6): the host discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
 - **Fault:** a host that a fault stops after its activation (actor §8), such as a panic in a decision, the fold, the hibernation veto, or a hook, MUST end as a forced step-down does. The deactivation hook runs unless the activation already entered it, and a panic in one step of that end MUST NOT keep the activation from ending. The command the host was running answers a call error (actor §7) and is not re-issued (§3.2), whether or not its batch committed.
-- An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in. At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.
+- An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in, or once a split or merge has begun to move its entity (entity-storage §7). At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.
 
 ---
@@ -347,7 +348,7 @@ A conforming implementation upholds every row; **E10** holds at compile time.
 | **E19** | **Facet atomicity and interpretation safety.** A command's records across facets commit as one batch or not at all; replay aborts on an unknown tag; the composite snapshot restores every facet to one sequence number. | entity-facets §4 |
 | **E20** | **Physical facets expose only durable state.** Uncommitted local mutations are invisible to entity-level observers and discarded on any outcome but a commit; rehydration reproduces the form exactly. | entity-facets §4, §5.3 |
 | **E21** | **An alarm fires at most once per arm.** One armed deadline commits at most one alarm decision; a failed commit leaves it pending. | entity-facets §5.4 |
-| **E22** | **Linearizable reads.** A read command or an event read on the leader returns a state or events at least as new as every write acknowledged before it began; a leader that cannot confirm its term answers no read. | §7, §7.1, actor-cluster §3.5.1 |
+| **E22** | **Linearizable reads.** A read command or an event read on the leader returns a state or events at least as new as every write acknowledged before it began; a leader that cannot confirm its term, or whose shard no longer holds the entity, answers no read. | §7, §7.1, actor-cluster §3.5.1 |
 
 ---
 

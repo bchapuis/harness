@@ -751,3 +751,28 @@ fn a_multi_event_command_commits_atomically_across_failover() {
         },
     );
 }
+
+/// §5.2: a client in none of the shard's groups cannot see that a leader died,
+/// so the failed call is all that tells it to forget the host it cached. The
+/// call that failed is not run again: its outcome is unknown.
+#[test]
+fn a_client_forgets_the_host_of_a_dead_node() {
+    let sim = Simulation::new(29);
+    let (net, systems, hosts) = cluster::<Account>(&sim, config());
+    let outsider = net.join(D);
+    sim.run_for(secs(3));
+    let client = outsider
+        .entities_client::<Account>(Account::ENTITY_TYPE)
+        .expect("an activator gossiped in");
+    let key = "account/orphan";
+    let deposit = |cents| ask(&client, key, Deposit { cents }, secs(5));
+    assert_eq!(drive(&sim, secs(8), deposit(10)), Ok(10));
+    assert!(client.is_cached(key));
+
+    let (leader, _) = leader_and_rest(&systems, &hosts, key);
+    net.crash(systems[leader].node());
+    sim.run_for(secs(10));
+    let failed = drive(&sim, secs(8), deposit(1));
+    assert!(matches!(failed, Err(EntityError::Call(_))), "{failed:?}");
+    assert_eq!(drive(&sim, secs(8), deposit(5)), Ok(15));
+}
