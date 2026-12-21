@@ -32,12 +32,14 @@ const L_CATALOG: &[CatalogEntry] = &[
     },
     CatalogEntry {
         invariant: 2,
-        spec: "§6",
-        property: "Durability: a record that a returned append or rewrite wrote survives a reopen byte for byte, until a truncate or rewrite removes it",
+        spec: "§5, §6, §9",
+        property: "Durability: a record that a returned append or rewrite wrote, or that open returned, survives a reopen byte for byte, until a truncate or rewrite removes it; no write follows one that failed",
         tests: &[
             "records_round_trip_across_a_reopen",
             "truncate_drops_a_conflicting_suffix",
             "rewrite_replaces_the_whole_file_and_reopens",
+            "open_syncs_the_file_and_its_directory_before_it_returns_a_record",
+            "a_log_refuses_every_write_after_its_first_failed_one",
             "every_truncation_recovers_a_prefix_and_stays_recovered",
         ],
     },
