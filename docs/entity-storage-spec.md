@@ -101,7 +101,8 @@ pub trait EntityStore: Send + Sync + 'static {
 Every call:
 
 - A call takes effect before it returns.
-- A store MUST acknowledge a write (`Stored`) only once it is durable.
+- A store MUST acknowledge a write (`Stored`) only once it is durable. A file is durable only once its name is: a store that creates a directory MUST make that directory's name durable too, before it acknowledges anything in it.
+- A store MUST make durable what it loads when it opens, before it answers a call. A process killed in the middle of a write can leave a record, a fence, or an append bound that reads back and that a power loss would still take away.
 - A call on one entity SHOULD NOT wait on disk I/O for another entity, except that a first write MAY wait on another entity's first write or removal: a failover reopens many entities at once, and this keeps the calls on those already open from queueing behind them.
 - A caller MUST read every refusal and MUST NOT treat a write whose outcome it has not read as stored.
 
@@ -124,7 +125,7 @@ Unfenced reads:
 
 The blob area:
 
-- `put_blob` is idempotent: an id already present is kept.
+- `put_blob` is idempotent: an id already present is kept. It MUST still be durable before the answer is `Stored`, since the copy found can belong to a put that has not finished.
 - `get_blob` returns the whole blob's bytes unverified; its caller verifies them (§9). A ranged get reads the whole copy too: the store has no ranged form, and a replica cuts the range and its proof from the copy (§9).
 - `delete_blob` drops one blob, so that a copy that failed verification can be replaced.
 
@@ -133,12 +134,15 @@ A shard's entities and its append bound:
 - A `KeyBound` covers every entity whose key hash is at or above one point of the key-hash space.
 - `seal_range` MUST durably refuse every `Append` to an entity the shard's append bound covers, at any term (`Sealed`), while admitting repairs and transfers.
 - A shard's append bound is the least bound it has been sealed at since its last `unseal`.
-- `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge (§7). `remove_range` drops every entity of the shard that its bound covers, and `drop_shard` everything under the shard, its fence and append bound included; both are idempotent.
+- `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge (§7). `remove_range` drops every entity of the shard that its bound covers, and `drop_shard` every entity of the shard; both are idempotent.
+- `drop_shard` MUST first durably bound the whole shard, and MUST leave that bound and the fence in place. A leader that was cut off before the merge can come back and append to the shard. Taken, its write would be acknowledged and never read (**E15**).
+- A caller MUST NOT use the index of a dropped shard again, since every append to it is refused for good.
 - `shard_bytes` estimates the bytes stored under the shard, the size trigger's signal (§7).
 
 Failure and format:
 
 - A store that cannot make a write durable MUST answer `Failed`, and MUST from then on refuse `read`, `head`, `load_snapshot`, and `read_from` with `StoreError`. The condition SHOULD be one-way and store-wide.
+- A write MUST NOT go ahead on a file that a failed write left in doubt, even if it was already waiting for that file. The failed call MUST record the failure before it releases its lock, and a waiting call MUST look for one once it has the lock. Otherwise two entities can be given one id, or a record can be answered `Stored` and be gone at the next open.
 - A deployment MUST NOT share a store across entity types.
 - A store whose records outlive their writer MUST carry an `entity.store` stamp naming the deployment codec (§11), admitted on open before any other state is read (compatibility §3.1). A store with no stamp is fresh and records the running codec.
 

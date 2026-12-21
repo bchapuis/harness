@@ -81,8 +81,11 @@ A boundary for a caller that keeps a file of its own beside a log, such as a fen
 | sidecar write | a path, a value | nothing (§8) |
 | sidecar read | a path | the value, or none (§8) |
 | `sync_dir` | a directory | nothing; a file created or renamed in it survives a crash |
+| `create_dir_all` | a directory | nothing; the directory exists, and its name survives a crash |
 
-`sync_dir` is the directory fsync, for a caller that creates directories.
+`sync_dir` is the directory fsync. A file or a directory has its name in the directory that holds it, so a new one can vanish in a crash until that directory is fsynced.
+
+`create_dir_all` creates the directory and its missing parents. It MUST fsync the directory that holds each one it creates before it creates the next. It MUST also fsync the one that holds the deepest directory it found there, which a process killed right after creating it has not done. It MAY skip that last fsync where it has no permission to open the directory: it created nothing there.
 
 ## 4. The file
 
@@ -102,9 +105,11 @@ frame:  [u32 length][payload: the postcard encoding of one T][u64 checksum]
 
 `open` MUST admit the header before it scans a frame: the magic, the frame version, then the record schema. It MUST refuse a file it cannot read with an invalid-data error that names the format and the version found.
 
-A missing file, an empty file, and a prefix of the header hold no records. `open` MUST write the header, then fsync the file and its directory. It MUST refuse any other file shorter than a header, so it never overwrites a foreign file.
+A missing file, an empty file, and a prefix of the header hold no records. `open` MUST write the header. It MUST refuse any other file shorter than a header, so it never overwrites a foreign file.
 
-Past the header, the log is the longest run of valid frames. The scan stops at the first frame that is incomplete, longer than the record bound, checksum-failing, or not a record. No returned append acknowledged anything from there on, so `open` MUST truncate the file there and fsync it.
+Past the header, the log is the longest run of valid frames. The scan stops at the first frame that is incomplete, longer than the record bound, checksum-failing, or not a record. No returned append acknowledged anything from there on, so `open` MUST truncate the file there.
+
+Before it returns, `open` MUST fsync the file and its directory, even when it changed nothing. A process killed between a write and its fsync leaves whole frames that only the operating system's memory holds, and `open` reads them like any other. The caller trusts every record it is given, so a later power loss would take back a record it has already acted on.
 
 ## 6. Writing
 
@@ -130,7 +135,13 @@ A sidecar holds one unsigned 64-bit value and its checksum behind a stamp (compa
 
 ## 9. Failure policy
 
-Every fallible call returns an I/O result. The log MUST NOT retry or hide an I/O error, and after one the caller MUST stop writing. Corruption is never an error. It shortens the valid prefix.
+Every fallible call returns an I/O result. The log MUST NOT retry or hide an I/O error. Corruption is never an error. It shortens the valid prefix.
+
+A failed write leaves the file in doubt. It can end in part of a frame, and a record written after that would be acknowledged, then dropped by the next `open`. It can also hold the whole of a record whose append failed. So after a write that failed, the log MUST refuse every later `append`, `truncate`, and `rewrite` with an error. Only a new `open` clears this.
+
+A caller that keeps other files beside the log (§3.2) MUST stop writing those too. A caller whose threads share a log MUST record the failure before it releases the lock that guards the log, and each thread MUST look for a failure after it takes that lock.
+
+An fsync that failed can leave bytes in memory that the disk never took, and a later fsync can then succeed without writing them. `open` cannot detect this. Until the machine restarts, such a record reads as whole.
 
 ## 10. Registries
 
@@ -144,7 +155,7 @@ Every fallible call returns an I/O result. The log MUST NOT retry or hide an I/O
 | # | Invariant | Defined in |
 |---|---|---|
 | L1 | **Prefix recovery.** `open` returns the longest prefix of valid frames, drops the first invalid frame and everything after it, and truncates the file there before any append. | §5 |
-| L2 | **Durability.** A record that a returned `append` or `rewrite` wrote survives a reopen byte for byte, until a `truncate` or `rewrite` removes it. | §6 |
+| L2 | **Durability.** A record that a returned `append` or `rewrite` wrote, or that `open` returned, survives a reopen byte for byte, until a `truncate` or `rewrite` removes it. No write follows one that failed. | §5, §6, §9 |
 | L3 | **Atomic replacement.** After a crash, `rewrite` and `atomic_replace` leave the whole old file or the whole new one. Concurrent `atomic_replace` calls on one path all succeed, and one caller's bytes land whole. | §6, §8 |
 | L4 | **Bound agreement.** A payload that recovery would reject for its size cannot be written. | §7 |
 

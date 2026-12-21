@@ -21,7 +21,10 @@
 //!
 //! An I/O error after open poisons the store, store-wide and for good: every later
 //! call refuses with `Failed`, so the node drops out of its quorums instead of
-//! acknowledging writes it does not hold, and stays up instead of panicking.
+//! acknowledging writes it does not hold, and stays up instead of panicking. The
+//! failed call poisons before it lets go of its lock, and a write looks again once
+//! it has the lock: one that waited there would otherwise go ahead on a file the
+//! failure left in doubt.
 //!
 //! No lock that a hit takes is held across disk I/O. A loaded segment is found
 //! under one stripe of the segment map; opening one reads its whole log, which
@@ -370,7 +373,7 @@ impl FileEntityStore {
     /// [`io::ErrorKind::InvalidData`] one written by another codec or revision.
     pub fn open(dir: impl Into<PathBuf>, codec: Codec) -> io::Result<FileEntityStore> {
         let dir = dir.into();
-        fs::create_dir_all(&dir)?;
+        wal::create_dir_all(&dir)?;
         let lock = acquire_lock(&dir)?;
         // Before anything is decoded, so a codec change is one refusal here rather
         // than a decode failure per entity.
@@ -384,7 +387,11 @@ impl FileEntityStore {
             .collect();
         let seals = load_sidecars(&dir, "seals", &SEAL)?;
         let (manifest, index) = load_manifest(&dir)?;
-        wal::sync_dir(&dir)?;
+        // What was just loaded may be a rename that a killed process never synced,
+        // and a promise already held is not written again.
+        for held in [dir.join("fences"), dir.join("seals"), dir.clone()] {
+            wal::sync_dir(&held)?;
+        }
         Ok(FileEntityStore {
             dir,
             _lock: lock,
@@ -531,7 +538,8 @@ impl FileEntityStore {
     }
 
     /// The entity's segment id, allocating one durably when `create`. Every area of
-    /// the store passes through here, so this is where poison is checked.
+    /// the store passes through here, so this is where poison is checked: once
+    /// before the lookup, and once more under the manifest's lock.
     ///
     /// The manifest lock spans the fsync, which serializes first writes to the
     /// store (`benches/contention.rs`, `store_first_write`). Releasing it would
@@ -556,6 +564,11 @@ impl FileEntityStore {
             .manifest
             .lock()
             .expect("entity store manifest poisoned");
+        // The failed write may have left its assignment on disk, and `next` as it
+        // was: going ahead would give its id to this entity too.
+        if self.poisoned() {
+            return None;
+        }
         // Another first write may have given it one while this one waited.
         if let Some(&id) = self.index().ids.get(&key) {
             return Some(id);
@@ -567,11 +580,9 @@ impl FileEntityStore {
             id,
         };
         if let Err(err) = manifest.log.append(&[entry]) {
-            let path = manifest.path.clone();
-            drop(manifest);
             self.fail(format!(
                 "entity store manifest persistence failed at {}: {err}",
-                path.display()
+                manifest.path.display()
             ));
             return None;
         }
@@ -710,13 +721,16 @@ impl FileEntityStore {
                 id,
             });
         }
-        if retired.is_empty() || self.poisoned() {
+        if retired.is_empty() {
             return;
         }
         let mut manifest = self
             .manifest
             .lock()
             .expect("entity store manifest poisoned");
+        if self.poisoned() {
+            return;
+        }
         let written = manifest.log.append(&retired).and_then(|()| {
             let due = {
                 let mut index = self.index();
@@ -734,11 +748,9 @@ impl FileEntityStore {
             Ok(())
         });
         if let Err(err) = written {
-            let path = manifest.path.clone();
-            drop(manifest);
             self.fail(format!(
                 "entity store manifest persistence failed at {}: {err}",
-                path.display()
+                manifest.path.display()
             ));
         }
     }
@@ -947,6 +959,9 @@ impl WriteGuard for FileEntityStore {
 
     fn bump_fence(&self, shard: ShardId, term: Term) -> Result<(), BumpRefusal> {
         let mut fences = self.fences.lock().expect("entity store fences poisoned");
+        if self.poisoned() {
+            return Err(BumpRefusal::Failed);
+        }
         let fence = *fences.get(&shard.index).unwrap_or(&Term::ZERO);
         if term < fence {
             return Err(BumpRefusal::Fenced(fence));
@@ -975,17 +990,16 @@ impl EntityStore for FileEntityStore {
         };
         let dir = self.blob_dir(seg_id);
         let path = dir.join(id.to_string());
-        if path.exists() {
-            return BlobAck::Stored;
-        }
-        if let Err(err) = fs::create_dir_all(&dir) {
-            self.fail(format!(
-                "entity store blob dir failed at {}: {err}",
-                dir.display()
-            ));
-            return BlobAck::Failed;
-        }
-        if let Err(err) = wal::atomic_replace(&path, &bytes) {
+        // The area's own name is durable before a blob in it is acknowledged. A blob
+        // already there may be a put's that has renamed it and not yet synced.
+        let put = wal::create_dir_all(&dir).and_then(|()| {
+            if path.exists() {
+                wal::sync_dir(&dir)
+            } else {
+                wal::atomic_replace(&path, &bytes)
+            }
+        });
+        if let Err(err) = put {
             self.fail(format!(
                 "entity store blob persistence failed at {}: {err}; a replica that \
                  cannot persist a blob cannot safely acknowledge it",
@@ -1075,6 +1089,9 @@ impl EntityStore for FileEntityStore {
             return StoreAck::Failed;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
+        if self.poisoned() {
+            return StoreAck::Failed;
+        }
         if let Err(ack) = self.guard_record(shard, entity, stamp.term, kind) {
             return ack;
         }
@@ -1140,6 +1157,9 @@ impl EntityStore for FileEntityStore {
             return ReadOutcome::Failed;
         };
         let inner = segment.inner.lock().expect("entity segment poisoned");
+        if self.poisoned() {
+            return ReadOutcome::Failed;
+        }
         match self.bump_fence(shard, term) {
             Ok(()) => ReadOutcome::Prepared(inner.records.read()),
             Err(BumpRefusal::Fenced(fence)) => ReadOutcome::Fenced(fence),
@@ -1160,6 +1180,9 @@ impl EntityStore for FileEntityStore {
             return StoreAck::Failed;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
+        if self.poisoned() {
+            return StoreAck::Failed;
+        }
         if let Err(ack) = self.guard_snapshot(shard, stamp.term, kind) {
             return ack;
         }
@@ -1183,6 +1206,9 @@ impl EntityStore for FileEntityStore {
             return;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
+        if self.poisoned() {
+            return;
+        }
         // Dropped only in memory, the record would come back on restart.
         if let Err(err) = inner.log.append(&[SegOp::Truncate { after, stamp }]) {
             self.fail(format!(
@@ -1205,6 +1231,9 @@ impl EntityStore for FileEntityStore {
 
     fn seal_range(&self, shard: ShardId, from: KeyBound) {
         let mut seals = self.seals.lock().expect("entity store seals poisoned");
+        if self.poisoned() {
+            return;
+        }
         let held = seals.get(&shard.index).copied();
         let bound = held.map_or(from.point(), |cur| cur.min(from.point()));
         if held == Some(bound) {
@@ -1242,17 +1271,10 @@ impl EntityStore for FileEntityStore {
     }
 
     fn drop_shard(&self, shard: ShardId) {
+        // The bound first and for good, so that no append lands while the entities go
+        // or after.
+        self.seal_range(shard, KeyBound::at(0));
         self.remove_entities(shard.index, self.entities(shard));
-        self.fences
-            .lock()
-            .expect("entity store fences poisoned")
-            .remove(&shard.index);
-        let _ = fs::remove_file(self.dir.join("fences").join(shard.index.to_string()));
-        self.seals
-            .lock()
-            .expect("entity store seals poisoned")
-            .remove(&shard.index);
-        let _ = fs::remove_file(self.dir.join("seals").join(shard.index.to_string()));
     }
 
     fn shard_bytes(&self, shard: ShardId) -> u64 {
@@ -2651,6 +2673,230 @@ mod tests {
             StoreAck::Failed,
             "the poison is store-wide"
         );
+    }
+
+    // --- A failure while another call waits on a lock ------------------------------
+
+    /// Hold a lock while `call` runs up to it, fail the store as the holder of that
+    /// lock would, then let go. Returns what `call` answered.
+    fn fail_while_waiting<G, T: Send>(
+        store: &FileEntityStore,
+        held: G,
+        waiting: impl Fn() -> bool,
+        call: impl FnOnce() -> T + Send,
+    ) -> T {
+        std::thread::scope(|scope| {
+            let answer = scope.spawn(call);
+            while !waiting() {
+                std::thread::yield_now();
+            }
+            // `waiting` turns true just before the call reads the poison. Without
+            // this pause the test could pass for the wrong reason, never fail for one.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            store.fail("the disk failed".to_string());
+            drop(held);
+            answer.join().unwrap()
+        })
+    }
+
+    /// The failed first write may have put its assignment on disk. A second one
+    /// that went ahead would give the same id to another entity.
+    #[test]
+    fn a_first_write_waiting_on_a_failed_one_is_given_no_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let entity = entity_id("second");
+        let key = (0, entity.clone());
+        let ack = fail_while_waiting(
+            &store,
+            store.manifest.lock().unwrap(),
+            || {
+                store
+                    .segments
+                    .stripe(&key)
+                    .lock()
+                    .unwrap()
+                    .contains_key(&key)
+            },
+            || {
+                store.append_records(
+                    shard(0),
+                    &entity,
+                    Seq::ZERO,
+                    Stamp::new(Term::new(1), 1),
+                    vec![b"b".to_vec()],
+                    WriteKind::Append,
+                )
+            },
+        );
+        assert_eq!(ack, StoreAck::Failed);
+        assert!(store.index().ids.is_empty(), "no id was given");
+        assert!(manifest_records(dir.path()).is_empty());
+    }
+
+    /// Every write that waits on a segment looks at the poison again once it has
+    /// the lock: its record could follow a frame cut short, and be lost at the next
+    /// open after a `Stored`.
+    #[test]
+    fn a_write_waiting_on_a_segment_whose_write_failed_is_refused() {
+        type Write = fn(&FileEntityStore, &EntityId) -> bool;
+        let stamp = Stamp::new(Term::new(1), 1);
+        let refused: [(&str, Write); 3] = [
+            ("append", |store, entity| {
+                let stamp = Stamp::new(Term::new(1), 1);
+                let records = vec![b"c".to_vec()];
+                let at = Seq::new(1);
+                store.append_records(shard(0), entity, at, stamp, records, WriteKind::Append)
+                    == StoreAck::Failed
+            }),
+            ("snapshot", |store, entity| {
+                let stamp = Stamp::new(Term::new(1), 1);
+                let state = b"s".to_vec();
+                store.save_snapshot(
+                    shard(0),
+                    entity,
+                    Seq::new(1),
+                    stamp,
+                    state,
+                    WriteKind::Append,
+                ) == StoreAck::Failed
+            }),
+            ("prepare", |store, entity| {
+                store.prepare(shard(0), entity, Term::new(9)) == ReadOutcome::Failed
+            }),
+        ];
+        for (what, write) in refused {
+            let dir = tempfile::tempdir().unwrap();
+            let entity = entity_id("busy");
+            {
+                let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+                write_one(&store, &entity);
+                let segment = store.segment(0, &entity, false).unwrap();
+                let refused = fail_while_waiting(
+                    &store,
+                    segment.inner.lock().unwrap(),
+                    // The map's, this test's, and the waiting call's.
+                    || Arc::strong_count(&segment) == 3,
+                    || write(&store, &entity),
+                );
+                assert!(refused, "{what} went ahead");
+            }
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            let reply = store.read(shard(0), &entity).unwrap();
+            assert_eq!(reply.slots, [(Seq::new(1), stamp, b"r".to_vec())], "{what}");
+            assert_eq!(reply.snapshot, None, "{what}");
+            assert!(
+                store.bump_fence(shard(0), Term::new(1)).is_ok(),
+                "{what} moved the fence"
+            );
+        }
+    }
+
+    /// A removal deletes the files, then waits to retire the id. It writes nothing
+    /// after the failure.
+    #[test]
+    fn a_removal_waiting_on_a_failed_first_write_retires_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let entity = entity_id("leaving");
+        write_one(&store, &entity);
+        let segment = store.segment_path(id_of(&store, &entity).unwrap());
+        fail_while_waiting(
+            &store,
+            store.manifest.lock().unwrap(),
+            || !segment.exists(),
+            || store.remove_entities(0, vec![entity.clone()]),
+        );
+        assert!(
+            matches!(
+                manifest_records(dir.path()).as_slice(),
+                [ManifestRecord::Assign { .. }]
+            ),
+            "neither a retirement nor the compaction it makes due"
+        );
+    }
+
+    /// A leader cut off since before the merge comes back with an append to a shard
+    /// that is gone. Taken, it would be acknowledged and never read (**E15**).
+    #[test]
+    fn a_dropped_shard_refuses_a_late_leaders_append_across_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let entity = entity_id("merged");
+        let late = |store: &dyn EntityStore| {
+            let stamp = Stamp::new(Term::new(5), 1);
+            let records = vec![b"late".to_vec()];
+            store.append_records(
+                shard(1),
+                &entity,
+                Seq::new(7),
+                stamp,
+                records,
+                WriteKind::Append,
+            )
+        };
+        let memory = MemoryEntityStore::new();
+        let file = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        for store in [&memory as &dyn EntityStore, &file] {
+            // Not sealed by the merge: a majority was, and this replica was not in it.
+            assert!(matches!(
+                store.prepare(shard(1), &entity, Term::new(5)),
+                ReadOutcome::Prepared(_)
+            ));
+            store.drop_shard(shard(1));
+            assert_eq!(late(store), StoreAck::Sealed);
+            assert_eq!(store.read(shard(1), &entity), Ok(ReadReply::default()));
+        }
+        drop(file);
+        let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        assert_eq!(late(&reopened), StoreAck::Sealed);
+    }
+
+    // --- The blob area's directories -----------------------------------------------
+
+    /// Take away the right to open a directory, which fails its fsync and leaves
+    /// creating and renaming in it to work. `false` for a user no mode binds.
+    #[cfg(unix)]
+    fn refuse_sync(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o300)).unwrap();
+        fs::File::open(dir).is_err()
+    }
+
+    #[cfg(unix)]
+    fn allow_sync(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// A blob is durable only under a durable name, and its area's name is in
+    /// `blobs`.
+    #[cfg(unix)]
+    #[test]
+    fn a_blob_whose_area_cannot_be_synced_is_not_acknowledged() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let areas = dir.path().join("blobs");
+        if refuse_sync(&areas) {
+            let ack = store.put_blob(shard(0), &entity_id("a"), BlobId::of(b"x"), b"x".to_vec());
+            assert_eq!(ack, BlobAck::Failed);
+        }
+        allow_sync(&areas);
+    }
+
+    /// A blob already there may be another put's, renamed and not yet synced.
+    #[cfg(unix)]
+    #[test]
+    fn a_blob_already_there_is_acknowledged_only_once_it_is_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        let (entity, id) = (entity_id("a"), BlobId::of(b"x"));
+        let put = || store.put_blob(shard(0), &entity, id, b"x".to_vec());
+        assert_eq!(put(), BlobAck::Stored);
+        let area = store.blob_dir(id_of(&store, &entity).unwrap());
+        if refuse_sync(&area) {
+            assert_eq!(put(), BlobAck::Failed);
+        }
+        allow_sync(&area);
     }
 
     // --- The manifest's compaction ------------------------------------------------

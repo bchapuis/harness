@@ -15,7 +15,8 @@
 //! - [`Wal<T>`]: one log file of `postcard`-encoded `T` records (wal §3.1).
 //! - [`atomic_replace`]: replaces a file whole. [`Sidecar`]: a stamped `u64` file
 //!   built on it (wal §3.2).
-//! - [`sync_dir`]: the directory fsync (wal §3.2).
+//! - [`sync_dir`]: the directory fsync (wal §3.2). [`create_dir_all`]: creates a
+//!   directory whose name survives a crash (wal §3.2).
 //!
 //! A refusal is an [`io::ErrorKind::InvalidData`] error, and every fallible call
 //! returns [`io::Result`].
@@ -28,8 +29,8 @@
 //! [`atomic_replace`] writes a scratch file beside the target, fsyncs it, renames
 //! it over the target, and fsyncs the directory.
 //!
-//! After an I/O error the caller stops writing (wal §9): both callers poison
-//! themselves.
+//! After a failed write a [`Wal`] refuses every later one (wal §9). A caller with
+//! other files stops writing those itself: both callers poison themselves.
 //!
 //! `open` reads and verifies the whole file instead of trusting a stored
 //! checkpoint: a gigabyte opens in a fraction of a second, and a checkpoint is one
@@ -79,9 +80,71 @@ fn parent_dir(path: &Path) -> &Path {
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
+    #[cfg(test)]
+    synced::record(dir);
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+/// Creates `dir` and its missing parents, each one's name durable before the next is
+/// created.
+///
+/// The parent of the deepest directory already there is fsynced too: a process
+/// killed right after creating it has not done so. Only that one can be missing,
+/// because the one above it was synced first. If this process may not open that
+/// parent, it did not create the directory, and the fsync is skipped.
+///
+/// # Errors
+///
+/// Any other filesystem error.
+pub fn create_dir_all(dir: &Path) -> io::Result<()> {
+    let parent = parent_dir(dir);
+    if dir.is_dir() {
+        return match sync_dir(parent) {
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+            synced => synced,
+        };
+    }
+    create_dir_all(parent)?;
+    match fs::create_dir(dir) {
+        // Another call created it first, and may not have synced it yet.
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        created => created?,
+    }
+    sync_dir(parent)
+}
+
+/// Fsyncs the file open at `path`.
+fn sync_file(file: &File, path: &Path) -> io::Result<()> {
+    file.sync_all()?;
+    #[cfg(test)]
+    synced::record(path);
+    #[cfg(not(test))]
+    let _ = path;
+    Ok(())
+}
+
+/// The paths this thread has fsynced. No test can cut the power, so the tests
+/// check that the fsyncs a crash would need were made.
+#[cfg(test)]
+mod synced {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::path::PathBuf;
+
+    thread_local! {
+        static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(path: &Path) {
+        PATHS.with_borrow_mut(|paths| paths.push(path.to_owned()));
+    }
+
+    /// The paths fsynced since the last call.
+    pub(super) fn take() -> Vec<PathBuf> {
+        PATHS.take()
+    }
 }
 
 /// The scratch path of one [`atomic_replace`] call: `<path>.<pid>.<n>.tmp`.
@@ -110,7 +173,7 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let scratch = scratch_path(path);
     let mut file = File::create(&scratch)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    sync_file(&file, &scratch)?;
     // Leave no scratch file behind a failed rename.
     if let Err(err) = fs::rename(&scratch, path) {
         let _ = fs::remove_file(&scratch);
@@ -288,13 +351,16 @@ pub struct Wal<T> {
     max_record_bytes: u32,
     /// The caller's record-schema version, for the header `rewrite` writes.
     schema: u16,
+    /// Why the first failed write failed; set means no write is taken.
+    failed: Option<String>,
     _records: PhantomData<fn() -> T>,
 }
 
 impl<T: Serialize + DeserializeOwned> Wal<T> {
     /// Opens the log at `path`, creating it if absent, and returns the records it
-    /// holds. A torn tail is truncated away first. `max_record_bytes` bounds one frame's
-    /// payload, and `records` is the format the header must carry.
+    /// holds. A torn tail is truncated away first, and the file and its directory are
+    /// fsynced, so every record returned is durable. `max_record_bytes` bounds one
+    /// frame's payload, and `records` is the format the header must carry.
     ///
     /// # Errors
     ///
@@ -329,10 +395,6 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
             // nothing.
             file.set_len(0)?;
             file.write_all(&fresh)?;
-            file.sync_all()?;
-            // The directory too, even if the file existed: a crashed `open` may have
-            // created it and synced nothing.
-            sync_dir(parent_dir(&path))?;
         } else {
             // Any other short file is refused here, not overwritten.
             admit_header(&bytes, records)
@@ -351,9 +413,13 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
             if end < bytes.len() {
                 // A torn tail, which no append acknowledged. Cut it before any append.
                 file.set_len(end as u64)?;
-                file.sync_all()?;
             }
         }
+        // Always, even for a file that reads whole: a process killed before its fsync
+        // leaves frames that only the page cache holds, or a name that the directory
+        // has not synced.
+        sync_file(&file, &path)?;
+        sync_dir(parent_dir(&path))?;
         let wal = Wal {
             path,
             file,
@@ -361,9 +427,29 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
             end: end as u64,
             max_record_bytes,
             schema: records.version(),
+            failed: None,
             _records: PhantomData,
         };
         Ok((wal, recovered))
+    }
+
+    /// Runs one write, unless an earlier one failed.
+    ///
+    /// A failed write leaves the file in doubt: a frame cut short, or bytes the disk
+    /// never took. A record written after it could be acknowledged, then dropped by
+    /// the next `open`.
+    fn write(&mut self, write: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        if let Some(why) = &self.failed {
+            return Err(io::Error::other(format!(
+                "an earlier write to the log at {} failed: {why}",
+                self.path.display()
+            )));
+        }
+        let written = write(self);
+        if let Err(err) = &written {
+            self.failed = Some(err.to_string());
+        }
+        written
     }
 
     /// Appends `records` with one write and one fsync: all are durable when the call
@@ -374,28 +460,30 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// # Errors
     ///
-    /// Any filesystem error.
+    /// Any filesystem error, and any call after a write that failed.
     ///
     /// # Panics
     ///
     /// If a record's payload exceeds `max_record_bytes`, before anything is written.
     pub fn append(&mut self, records: &[T]) -> io::Result<()> {
-        if records.is_empty() {
-            return Ok(());
-        }
-        // Frame everything first and record the offsets last: a panic or a failed
-        // write must leave no offset for a frame that is not in the file.
-        let mut frames = Vec::new();
-        let mut offsets = Vec::with_capacity(records.len());
-        for record in records {
-            offsets.push(self.end + frames.len() as u64);
-            frames = frame_onto(frames, record, self.max_record_bytes);
-        }
-        self.file.write_all(&frames)?;
-        self.file.sync_all()?;
-        self.offsets.append(&mut offsets);
-        self.end += frames.len() as u64;
-        Ok(())
+        self.write(|log| {
+            if records.is_empty() {
+                return Ok(());
+            }
+            // Frame everything first and record the offsets last: a panic or a failed
+            // write must leave no offset for a frame that is not in the file.
+            let mut frames = Vec::new();
+            let mut offsets = Vec::with_capacity(records.len());
+            for record in records {
+                offsets.push(log.end + frames.len() as u64);
+                frames = frame_onto(frames, record, log.max_record_bytes);
+            }
+            log.file.write_all(&frames)?;
+            sync_file(&log.file, &log.path)?;
+            log.offsets.append(&mut offsets);
+            log.end += frames.len() as u64;
+            Ok(())
+        })
     }
 
     /// Drops every record past the first `keep`, durably. A no-op when the log holds
@@ -403,16 +491,18 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// # Errors
     ///
-    /// Any filesystem error.
+    /// Any filesystem error, and any call after a write that failed.
     pub fn truncate(&mut self, keep: usize) -> io::Result<()> {
-        let Some(&cut) = self.offsets.get(keep) else {
-            return Ok(());
-        };
-        self.file.set_len(cut)?;
-        self.file.sync_all()?;
-        self.offsets.truncate(keep);
-        self.end = cut;
-        Ok(())
+        self.write(|log| {
+            let Some(&cut) = log.offsets.get(keep) else {
+                return Ok(());
+            };
+            log.file.set_len(cut)?;
+            sync_file(&log.file, &log.path)?;
+            log.offsets.truncate(keep);
+            log.end = cut;
+            Ok(())
+        })
     }
 
     /// Replaces the file with exactly `records`, atomically, and reopens the append
@@ -420,23 +510,25 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// # Errors
     ///
-    /// Any filesystem error.
+    /// Any filesystem error, and any call after a write that failed.
     ///
     /// # Panics
     ///
     /// If a record's payload exceeds `max_record_bytes`, before anything is written.
     pub fn rewrite(&mut self, records: &[T]) -> io::Result<()> {
-        let mut bytes = header(self.schema);
-        let mut offsets = Vec::with_capacity(records.len());
-        for record in records {
-            offsets.push(bytes.len() as u64);
-            bytes = frame_onto(bytes, record, self.max_record_bytes);
-        }
-        atomic_replace(&self.path, &bytes)?;
-        self.file = OpenOptions::new().append(true).open(&self.path)?;
-        self.offsets = offsets;
-        self.end = bytes.len() as u64;
-        Ok(())
+        self.write(|log| {
+            let mut bytes = header(log.schema);
+            let mut offsets = Vec::with_capacity(records.len());
+            for record in records {
+                offsets.push(bytes.len() as u64);
+                bytes = frame_onto(bytes, record, log.max_record_bytes);
+            }
+            atomic_replace(&log.path, &bytes)?;
+            log.file = OpenOptions::new().append(true).open(&log.path)?;
+            log.offsets = offsets;
+            log.end = bytes.len() as u64;
+            Ok(())
+        })
     }
 }
 
@@ -637,6 +729,78 @@ mod tests {
             msg.contains("wal.test") && msg.contains("v1") && msg.contains("v4"),
             "the refusal must name the format and both versions: {msg}"
         );
+    }
+
+    /// A process killed between an append's write and its fsync leaves whole frames
+    /// in the page cache, and one killed after a create or a rename leaves a name
+    /// the directory has not synced. `open` cannot tell either from a durable log.
+    #[test]
+    fn open_syncs_the_file_and_its_directory_before_it_returns_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        open(&path).0.append(&[rec(1, b"a")]).unwrap();
+
+        synced::take();
+        assert_eq!(reopened(&path), [rec(1, b"a")]);
+        assert_eq!(synced::take(), [path.clone(), dir.path().to_owned()]);
+    }
+
+    /// Every name on the way down is durable: the ones created, and the deepest one
+    /// already there, which a killed process may have left unsynced.
+    #[test]
+    fn create_dir_all_syncs_the_parent_of_every_directory_it_creates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let (a, b, c) = (root.join("a"), root.join("a/b"), root.join("a/b/c"));
+        fs::create_dir(&a).unwrap();
+
+        synced::take();
+        create_dir_all(&c).unwrap();
+        assert!(c.is_dir());
+        assert_eq!(synced::take(), [root, a, b.clone()]);
+
+        create_dir_all(&c).unwrap();
+        assert_eq!(synced::take(), [b], "a directory already there");
+
+        fs::write(c.join("file"), b"").unwrap();
+        create_dir_all(&c.join("file")).expect_err("a file is no directory");
+    }
+
+    /// A failed append can leave part of a frame behind. A record written after it
+    /// would be acknowledged, then dropped by the next `open`.
+    #[test]
+    fn a_log_refuses_every_write_after_its_first_failed_one() {
+        type Write = fn(&mut Wal<Rec>) -> io::Result<()>;
+        let writes: [Write; 3] = [
+            |wal| wal.append(&[rec(9, b"z")]),
+            |wal| wal.truncate(0),
+            |wal| wal.rewrite(&[rec(9, b"z")]),
+        ];
+        for failing in writes {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            fs::create_dir(&home).unwrap();
+            let path = home.join("log");
+            let (mut wal, _) = open(&path);
+            wal.append(&[rec(1, b"a")]).unwrap();
+            let before = fs::read(&path).unwrap();
+
+            // A read-only handle fails an append and a truncate, and a missing
+            // directory a rewrite. Then the disk works again.
+            let away = dir.path().join("away");
+            let good = std::mem::replace(&mut wal.file, File::open(&path).unwrap());
+            fs::rename(&home, &away).unwrap();
+            failing(&mut wal).expect_err("the disk refuses the write");
+            fs::rename(&away, &home).unwrap();
+            wal.file = good;
+
+            for write in writes {
+                let err = write(&mut wal).expect_err("the log has failed");
+                assert!(err.to_string().contains("an earlier write"), "{err}");
+            }
+            assert_eq!(fs::read(&path).unwrap(), before, "nothing was written");
+            assert_eq!(reopened(&path), [rec(1, b"a")], "a reopen starts afresh");
+        }
     }
 
     #[test]
