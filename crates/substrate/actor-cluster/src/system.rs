@@ -461,16 +461,19 @@ where
         if control.has_voter(node) == add {
             return Ok(());
         }
-        control.propose(if add {
+        let change = if add {
             EntryPayload::AddVoter(node)
         } else {
             EntryPayload::RemoveVoter(node)
-        });
+        };
+        // Re-proposed each beat: the log refuses a voter change while another
+        // is pending.
         let deadline = self.inner.clock.now() + 10 * leader.raft.election_timeout;
         while self.inner.clock.now() < deadline {
             if control.has_voter(node) == add {
                 return Ok(());
             }
+            control.propose(change.clone());
             self.inner.clock.sleep(leader.raft.heartbeat_interval).await;
         }
         Err(MembershipError::Unavailable)

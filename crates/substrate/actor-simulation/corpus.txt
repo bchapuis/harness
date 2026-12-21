@@ -66,3 +66,9 @@ agent-closing-sweep 8     # an ended activation's collection dropped its success
 # Two control-group leaders in one term: a voter that had applied its own
 # removal granted its vote to a voter that held the removal uncommitted.
 discover-and-call/leader 5
+
+# Two voter removals in flight: the leader and a follower counted sets two
+# changes apart, and each won the same term.
+watch-under-chaos 688635002558
+watch-under-chaos 688635016116
+discover-and-call/leader 688635003893

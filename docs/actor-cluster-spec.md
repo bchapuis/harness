@@ -132,6 +132,7 @@ A boundary between a clustered system and the layers above, which run consensus 
 - The founding voter set (§5.4.3 item 2) seeds every new group.
 - A group leader SHOULD be able to hand leadership to a named voter without waiting out an election timeout. It MUST offer the transfer only to a voter that has replicated its last entry. A voter MUST accept the invitation only from the leader of its current term. The transfer starts an ordinary election: it moves leadership and never splits it.
 - A voter that has applied its own removal from the voter set MUST grant no vote until it applies its own addition. Voters apply a voter change on commit, so a voter that holds the removal uncommitted still counts the old set, and the removed voter's log is no shorter than its own: the grant would elect it beside the new set's leader.
+- A leader MUST NOT append a voter change while another is uncommitted in its log, nor before an entry of its own term has committed. Voters apply a voter change on commit, so with two in flight a follower can count a set two changes behind the leader's. Two such sets need not share a quorum, and each could elect a leader in the same term; adjacent sets always share one.
 - Consensus traffic MUST travel over the ordinary associations, in the consensus frames of §8.
 
 #### 3.5.1 The leader lease
