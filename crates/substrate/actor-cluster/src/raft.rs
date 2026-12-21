@@ -55,6 +55,15 @@ pub enum EntryPayload {
     App(#[serde(with = "serde_bytes")] Vec<u8>),
 }
 
+impl EntryPayload {
+    fn changes_voters(&self) -> bool {
+        matches!(
+            self,
+            EntryPayload::AddVoter(_) | EntryPayload::RemoveVoter(_)
+        )
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct RaftEntry {
     pub term: u64,
@@ -910,19 +919,29 @@ impl RaftGroup {
     /// On the leader, append `payload` unless an identical one is still
     /// uncommitted, so re-proposing is idempotent. Returns whether it is in the
     /// log.
+    ///
+    /// A voter change is refused while another is uncommitted, and until an
+    /// entry of this term has committed: the proposer retries. Voters apply a
+    /// change on commit, so two pending changes let a follower's view trail the
+    /// leader's by two, and those two sets need not share a quorum
+    /// (actor-cluster §3.5).
     pub(crate) fn propose(&self, payload: EntryPayload) -> bool {
         let mut state = self.lock();
         if state.role != Role::Leader || state.storage_failed {
             return false;
         }
-        if !state
-            .suffix_from(state.commit + 1)
-            .iter()
-            .any(|e| e.payload == payload)
-        {
-            let term = state.term;
-            self.append_entry(&mut state, RaftEntry { term, payload });
+        let pending = state.suffix_from(state.commit + 1);
+        if pending.iter().any(|e| e.payload == payload) {
+            return true;
         }
+        if payload.changes_voters()
+            && (pending.iter().any(|e| e.payload.changes_voters())
+                || state.term_at(state.commit) != state.term)
+        {
+            return false;
+        }
+        let term = state.term;
+        self.append_entry(&mut state, RaftEntry { term, payload });
         !state.storage_failed
     }
 
@@ -1763,6 +1782,59 @@ mod tests {
         assert_eq!(state.role, Role::Follower);
         assert_eq!(state.leader, None);
         assert_eq!(state.voters, vec![N2]);
+    }
+
+    /// N1 leading term 5 over three voters, holding one entry per term in
+    /// `terms`, the first of them committed.
+    fn leading_term_5(terms: &[u64]) -> Arc<RaftGroup> {
+        let raft = group_on(
+            N1,
+            G,
+            &[N1, N2, N3],
+            &[],
+            TIMEOUT,
+            Arc::new(MemoryRaftStorage::new()),
+        );
+        let mut state = raft.lock();
+        state.role = Role::Leader;
+        state.leader = Some(N1);
+        state.term = 5;
+        state.log = terms
+            .iter()
+            .map(|&term| RaftEntry {
+                term,
+                payload: EntryPayload::Noop,
+            })
+            .collect();
+        state.commit = 1;
+        state.applied = 1;
+        drop(state);
+        raft
+    }
+
+    /// Two removals in flight let a follower still counting the founding set
+    /// win the term the leader won alone: the sets were two changes apart and
+    /// shared no quorum.
+    #[test]
+    fn a_leader_takes_one_voter_change_at_a_time() {
+        let raft = leading_term_5(&[5]);
+        assert!(raft.propose(EntryPayload::RemoveVoter(N2)));
+        assert!(!raft.propose(EntryPayload::RemoveVoter(N3)), "one pending");
+        assert!(raft.propose(EntryPayload::RemoveVoter(N2)), "re-proposed");
+        assert!(raft.propose(EntryPayload::App(b"write".to_vec())));
+        assert_eq!(raft.lock().log.len(), 3);
+
+        raft.lock().commit = 2;
+        assert!(raft.propose(EntryPayload::RemoveVoter(N3)), "committed");
+    }
+
+    #[test]
+    fn a_new_leader_changes_no_voter_before_its_term_commits() {
+        let raft = leading_term_5(&[4, 5]);
+        assert!(!raft.propose(EntryPayload::RemoveVoter(N3)));
+        assert!(raft.propose(EntryPayload::App(b"write".to_vec())));
+        raft.lock().commit = 2;
+        assert!(raft.propose(EntryPayload::RemoveVoter(N3)));
     }
 
     /// A learner partitioned while the leader compacts comes back behind the

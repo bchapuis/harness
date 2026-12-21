@@ -73,3 +73,9 @@ discover-and-call/leader 5
 entity-state-chunks-sweep 105
 entity-state-chunks-sweep 177
 entity-state-chunks-sweep 254
+
+# Two voter removals in flight: the leader and a follower counted sets two
+# changes apart, and each won the same term.
+watch-under-chaos 688635002558
+watch-under-chaos 688635016116
+discover-and-call/leader 688635003893
