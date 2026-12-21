@@ -395,7 +395,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     actor_runtime::wait_for_cluster(&system, CLUSTER_READY_TIMEOUT).await;
     eprintln!("[{node}] hosting entities; the public entry is agent-gateway (a cluster client).");
     actor_runtime::stop_signal().await;
-    // Hand off every shard this node leads before leaving (entity-storage §5.2).
+    // Hand off every shard this node leads before stopping (entity-storage §5.2).
     actor_runtime::stop(&system, entity_node.transfer_all_leadership()).await;
     Ok(())
 }

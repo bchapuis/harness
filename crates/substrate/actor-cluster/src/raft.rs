@@ -80,6 +80,23 @@ pub struct PersistedRaft {
     pub snapshot_index: u64,
     pub snapshot_term: u64,
     pub snapshot: Option<Vec<u8>>,
+    /// `None` until the voter applies its first voter change: it then counts
+    /// the set its group was opened with.
+    pub voters: Option<AppliedVoters>,
+}
+
+/// The voter set one node has applied. A restarted voter counts this set and
+/// not the founding one: the two can be many changes apart, and only adjacent
+/// sets always share a quorum (actor-cluster §3.5).
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct AppliedVoters {
+    /// The entry that made the set. A replay of the log skips the voter changes
+    /// through it.
+    pub index: u64,
+    pub voters: Vec<NodeId>,
+    /// Whether this node applied its own removal and no addition since: it
+    /// grants no vote.
+    pub removed: bool,
 }
 
 /// How each [`RaftStorage`] write folds into the state `load` returns, shared by
@@ -107,6 +124,10 @@ impl PersistedRaft {
         self.snapshot_index = index;
         self.snapshot_term = term;
         self.snapshot = Some(data.to_vec());
+    }
+
+    pub fn apply_voters(&mut self, voters: &AppliedVoters) {
+        self.voters = Some(voters.clone());
     }
 }
 
@@ -139,6 +160,9 @@ pub trait RaftStorage: Send + Sync + 'static {
 
     /// Record a snapshot at `index` and drop the prefix it subsumes.
     fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck;
+
+    /// Replace the applied voter set.
+    fn save_voters(&self, voters: &AppliedVoters) -> StorageAck;
 
     /// Why the store stopped accepting writes, if it did. One-way.
     fn failure(&self) -> Option<String>;
@@ -176,6 +200,10 @@ impl RaftStorage for MemoryRaftStorage {
 
     fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck {
         self.write(|state| state.apply_snapshot(index, term, data))
+    }
+
+    fn save_voters(&self, voters: &AppliedVoters) -> StorageAck {
+        self.write(|state| state.apply_voters(voters))
     }
 
     fn failure(&self) -> Option<String> {
@@ -272,6 +300,12 @@ impl MultiRaft {
                 index: persisted.snapshot_index,
                 snapshot,
             });
+        // The set this node applied, when it applied one; the caller's is the
+        // founding set.
+        let (voters, voters_index, removed) = match persisted.voters {
+            Some(applied) => (applied.voters, applied.index, applied.removed),
+            None => (voters, 0, false),
+        };
         let (voters, learners) = normalize(voters, learners);
         let pristine =
             persisted.term == 0 && persisted.log.is_empty() && persisted.snapshot_index == 0;
@@ -297,6 +331,7 @@ impl MultiRaft {
             commit: persisted.snapshot_index,
             applied: persisted.snapshot_index,
             voters,
+            voters_index,
             learners,
             leader: None,
             votes: BTreeSet::new(),
@@ -312,7 +347,7 @@ impl MultiRaft {
             acked: BTreeMap::new(),
             lease_revoked: false,
             wakers: Vec::new(),
-            removed: false,
+            removed,
         };
         let raft = Arc::new(RaftGroup {
             node: self.node,
@@ -482,6 +517,9 @@ struct RaftState {
     commit: u64,
     applied: u64,
     voters: Vec<NodeId>,
+    /// The entry that made `voters`, 0 for the founding set. It can lie past
+    /// `applied` after a restart, which replays the log from its start.
+    voters_index: u64,
     learners: Vec<NodeId>,
     leader: Option<NodeId>,
     votes: BTreeSet<NodeId>,
@@ -1028,8 +1066,24 @@ impl RaftGroup {
         }
     }
 
+    /// Persist the voter set in force. A refusal stops this node's voting.
+    fn persist_voters(&self, state: &mut RaftState) -> StorageAck {
+        let ack = self.storage.save_voters(&AppliedVoters {
+            index: state.voters_index,
+            voters: state.voters.clone(),
+            removed: state.removed,
+        });
+        if ack == StorageAck::Failed {
+            self.wal_failed(state);
+        }
+        ack
+    }
+
     /// Apply newly committed entries: voter changes here, application commands
     /// to the caller. A leader that commits its own removal steps down.
+    ///
+    /// A new voter set is durable before this returns, so before any vote or
+    /// campaign that counts it. A replay skips the changes it already holds.
     fn drain_committed<E: Entropy>(
         &self,
         state: &mut RaftState,
@@ -1040,7 +1094,11 @@ impl RaftGroup {
         while state.applied < state.commit {
             state.applied += 1;
             let index = state.applied;
-            match state.log[state.slot(index)].payload.clone() {
+            let payload = state.log[state.slot(index)].payload.clone();
+            if payload.changes_voters() && index <= state.voters_index {
+                continue;
+            }
+            match payload {
                 EntryPayload::AddVoter(node) if !state.voters.contains(&node) => {
                     if node == self.node {
                         state.removed = false;
@@ -1052,6 +1110,10 @@ impl RaftGroup {
                         state.next.entry(node).or_insert(next);
                         state.matched.entry(node).or_insert(0);
                     }
+                    state.voters_index = index;
+                    if self.persist_voters(state) == StorageAck::Failed {
+                        return;
+                    }
                 }
                 EntryPayload::RemoveVoter(node) => {
                     if node == self.node {
@@ -1060,6 +1122,10 @@ impl RaftGroup {
                     state.voters.retain(|&v| v != node);
                     state.next.remove(&node);
                     state.matched.remove(&node);
+                    state.voters_index = index;
+                    if self.persist_voters(state) == StorageAck::Failed {
+                        return;
+                    }
                     if node == self.node && state.role == Role::Leader {
                         let term = state.term;
                         self.become_follower(state, term, now, entropy);
@@ -1244,6 +1310,18 @@ impl RaftGroup {
         state.heard = Some(now);
         let mut out = RaftOutput::default();
         if index > state.commit {
+            // The voters first: a crash between the two writes then leaves a
+            // committed set ahead of the log, never a log that lost its changes.
+            // A replay can meet a snapshot older than the set already applied.
+            if index >= state.voters_index {
+                let was_voter = state.voters.contains(&self.node);
+                (state.voters, state.learners) = normalize(voters, learners);
+                state.voters_index = index;
+                state.removed = !state.voters.contains(&self.node) && (state.removed || was_voter);
+                if self.persist_voters(state) == StorageAck::Failed {
+                    return append_reply(state, from, false, 0, 0);
+                }
+            }
             let stored = self
                 .storage
                 .save_snapshot(index, index_term, &data)
@@ -1259,7 +1337,6 @@ impl RaftGroup {
             state.snapshot = Some(data.clone());
             state.commit = index;
             state.applied = index;
-            (state.voters, state.learners) = normalize(voters, learners);
             out.committed.push(Committed::Snapshot {
                 index,
                 snapshot: data,
@@ -1353,6 +1430,8 @@ mod tests {
     const N1: NodeId = NodeId::new(1);
     const N2: NodeId = NodeId::new(2);
     const N3: NodeId = NodeId::new(3);
+    const N4: NodeId = NodeId::new(4);
+    const N5: NodeId = NodeId::new(5);
 
     /// A per-node LCG, so nodes draw distinct jitter and votes do not split forever.
     struct TestEntropy(AtomicU64);
@@ -1407,6 +1486,10 @@ mod tests {
             self.write(|wal| wal.save_snapshot(index, term, data))
         }
 
+        fn save_voters(&self, voters: &AppliedVoters) -> StorageAck {
+            self.write(|wal| wal.save_voters(voters))
+        }
+
         fn failure(&self) -> Option<String> {
             self.broken.load(Ordering::Relaxed).then(|| "broken".into())
         }
@@ -1421,13 +1504,25 @@ mod tests {
         timeout: Duration,
         wal: Arc<dyn RaftStorage>,
     ) -> Arc<RaftGroup> {
+        group_at(node, group, voters, learners, timeout, wal, Instant::ZERO)
+    }
+
+    fn group_at(
+        node: NodeId,
+        group: GroupId,
+        voters: &[NodeId],
+        learners: &[NodeId],
+        timeout: Duration,
+        wal: Arc<dyn RaftStorage>,
+        now: Instant,
+    ) -> Arc<RaftGroup> {
         let mut config = RaftConfig::new(Vec::new());
         config.election_timeout = timeout;
         config.heartbeat_interval = timeout / 4;
         config.clock_drift = timeout / 10;
         config.storage = Arc::new(move |_, _| Arc::clone(&wal));
         MultiRaft::new(node, &config)
-            .create_group(group, voters.to_vec(), learners.to_vec(), Instant::ZERO)
+            .create_group(group, voters.to_vec(), learners.to_vec(), now)
             .0
     }
 
@@ -1450,10 +1545,13 @@ mod tests {
     /// node, checking election safety on every step.
     struct Net {
         nodes: Vec<NodeId>,
+        /// The founding voters and learners, which a restart opens a group with.
+        founding: (Vec<NodeId>, Vec<NodeId>),
+        stores: BTreeMap<(GroupId, NodeId), Arc<MemoryRaftStorage>>,
         groups: BTreeMap<(GroupId, NodeId), Arc<RaftGroup>>,
         entropy: BTreeMap<NodeId, TestEntropy>,
         now: Instant,
-        isolated: Option<NodeId>,
+        isolated: BTreeSet<NodeId>,
         committed: BTreeMap<(GroupId, NodeId), Vec<Vec<u8>>>,
         snapshots: BTreeMap<NodeId, (u64, Vec<u8>)>,
         winners: BTreeMap<(GroupId, u64), NodeId>,
@@ -1463,9 +1561,11 @@ mod tests {
         fn new(ids: &[GroupId], voters: &[NodeId], learners: &[NodeId]) -> Net {
             let nodes: Vec<NodeId> = voters.iter().chain(learners).copied().collect();
             let mut groups = BTreeMap::new();
+            let mut stores = BTreeMap::new();
             for &group in ids {
                 for &node in &nodes {
                     let wal = Arc::new(MemoryRaftStorage::new());
+                    stores.insert((group, node), Arc::clone(&wal));
                     groups.insert(
                         (group, node),
                         group_on(node, group, voters, learners, TIMEOUT, wal),
@@ -1478,14 +1578,42 @@ mod tests {
                 .collect();
             Net {
                 nodes,
+                founding: (voters.to_vec(), learners.to_vec()),
+                stores,
                 groups,
                 entropy,
                 now: Instant::ZERO,
-                isolated: None,
+                isolated: BTreeSet::new(),
                 committed: BTreeMap::new(),
                 snapshots: BTreeMap::new(),
                 winners: BTreeMap::new(),
             }
+        }
+
+        /// End `node`'s process and start another over its stores, with the
+        /// founding set every opening is given.
+        fn restart(&mut self, node: NodeId) {
+            let (voters, learners) = self.founding.clone();
+            for (&(group, at), store) in &self.stores {
+                if at == node {
+                    let wal = Arc::clone(store) as Arc<dyn RaftStorage>;
+                    let raft = group_at(node, group, &voters, &learners, TIMEOUT, wal, self.now);
+                    self.groups.insert((group, node), raft);
+                }
+            }
+        }
+
+        /// Remove `voter` through the leader, and run until that has committed.
+        fn remove_voter(&mut self, group: GroupId, voter: NodeId) {
+            let leader = self.group(group, self.leader(group).expect("a leader"));
+            for _ in 0..10 {
+                if !leader.has_voter(voter) {
+                    return;
+                }
+                leader.propose(EntryPayload::RemoveVoter(voter));
+                self.round();
+            }
+            panic!("the removal of {voter:?} never committed");
         }
 
         fn group(&self, group: GroupId, node: NodeId) -> Arc<RaftGroup> {
@@ -1540,7 +1668,7 @@ mod tests {
             while let Some((from, to, group, message)) = queue.pop_front() {
                 steps += 1;
                 assert!(steps < 100_000, "consensus did not settle");
-                if self.isolated.is_some_and(|n| n == from || n == to) {
+                if self.isolated.contains(&from) || self.isolated.contains(&to) {
                     continue;
                 }
                 let out = self
@@ -1682,7 +1810,7 @@ mod tests {
             .into_iter()
             .find(|&n| n != leader.node)
             .expect("a peer");
-        net.isolated = Some(lagging);
+        net.isolated.insert(lagging);
         net.propose(G, &["missed"]);
         net.round();
         assert!(!leader.transfer_leadership(lagging).0, "a lagging voter");
@@ -1843,7 +1971,7 @@ mod tests {
     fn a_compacted_leader_catches_up_a_lagging_replica_by_snapshot() {
         const WRITES: usize = 30;
         let mut net = Net::new(&[G], &[N1, N2], &[N3]);
-        net.isolated = Some(N3);
+        net.isolated.insert(N3);
         net.elect(&[G]);
         let writes: Vec<String> = (0..WRITES).map(|i| format!("e{i}")).collect();
         net.propose(G, &writes.iter().map(String::as_str).collect::<Vec<_>>());
@@ -1856,7 +1984,7 @@ mod tests {
         leader.compact(commit, b"shard-snapshot".to_vec());
         assert!(leader.lock().log.len() < WRITES, "the log stays bounded");
 
-        net.isolated = None;
+        net.isolated.clear();
         for _ in 0..5 {
             net.round();
         }
@@ -1965,7 +2093,7 @@ mod tests {
         let leader = settled_leader(&mut net);
         let old = net.group(G, leader);
         let answered = net.now;
-        net.isolated = Some(leader);
+        net.isolated.insert(leader);
         let period = TIMEOUT - TIMEOUT / 10;
         assert!(old.leased_term(net.now).is_some());
         while net.now < answered + period {
@@ -2145,6 +2273,111 @@ mod tests {
             out.messages[0].1,
             RaftMessage::VoteReply { granted: false, .. }
         ));
+    }
+
+    /// Five founding voters shrunk one at a time to the leader and one other:
+    /// the net, that pair, and the three removed, last removed first.
+    fn shrunk_to_two() -> (Net, [NodeId; 2], [NodeId; 3]) {
+        let all = [N1, N2, N3, N4, N5];
+        let mut net = Net::new(&[G], &all, &[]);
+        let leader = settled_leader(&mut net);
+        let others: Vec<NodeId> = all.into_iter().filter(|&n| n != leader).collect();
+        for &voter in others[1..].iter().rev() {
+            net.remove_voter(G, voter);
+        }
+        net.round();
+        (net, [leader, others[0]], [others[1], others[2], others[3]])
+    }
+
+    /// The removed voters hold each other's votes under the founding set, so a
+    /// restart that forgot the removals elects one of them beside the leader of
+    /// the current set. `Net::record` checks for that on every election.
+    #[test]
+    fn removed_voters_that_restart_elect_no_second_leader() {
+        let (mut net, [leader, _], removed) = shrunk_to_two();
+        for node in removed {
+            net.restart(node);
+        }
+        for _ in 0..50 {
+            net.round();
+        }
+        for node in removed {
+            assert!(!net.group(G, node).is_leader(), "{node:?} leads");
+        }
+        assert!(net.group(G, leader).is_leader());
+    }
+
+    /// The current set has its quorum, and the founding set does not.
+    #[test]
+    fn a_shrunk_group_elects_after_all_its_voters_restart() {
+        let (mut net, kept, removed) = shrunk_to_two();
+        net.isolated.extend(removed);
+        for node in kept {
+            net.restart(node);
+            assert_eq!(net.group(G, node).voters().len(), 2, "{node:?} forgot");
+        }
+        net.elect(&[G]);
+        net.propose(G, &["after"]);
+        for _ in 0..3 {
+            net.round();
+        }
+        for node in kept {
+            assert_eq!(net.log(G, node), bytes(&["after"]));
+        }
+    }
+
+    /// A restart replays the log from its start, over a set that already holds
+    /// its voter changes: a node removed and added back must not flicker.
+    #[test]
+    fn a_replay_skips_the_voter_changes_already_applied() {
+        let mut net = Net::new(&[G], &[N1, N2, N3], &[]);
+        let leader = settled_leader(&mut net);
+        let readded = [N1, N2, N3]
+            .into_iter()
+            .find(|&n| n != leader)
+            .expect("a peer");
+        net.remove_voter(G, readded);
+        net.group(G, leader)
+            .propose(EntryPayload::AddVoter(readded));
+        for _ in 0..3 {
+            net.round();
+        }
+        for node in [N1, N2, N3] {
+            net.restart(node);
+        }
+        for _ in 0..30 {
+            for node in [N1, N2, N3] {
+                assert_eq!(net.group(G, node).voters(), [N1, N2, N3], "{node:?}");
+            }
+            net.round();
+        }
+        assert!(net.leader(G).is_some());
+    }
+
+    #[test]
+    fn a_voter_that_cannot_persist_its_voter_set_stops_voting() {
+        let (voter, wal) = broken_on(&[N1]);
+        assert!(
+            voter
+                .tick(Instant::ZERO + TIMEOUT, &entropy(17))
+                .elected
+                .is_some()
+        );
+        let mut state = voter.lock();
+        state.log.push(RaftEntry {
+            term: 1,
+            payload: EntryPayload::AddVoter(N2),
+        });
+        state.commit = state.last_index();
+        wal.broken.store(true, Ordering::Relaxed);
+        voter.drain_committed(
+            &mut state,
+            &mut RaftOutput::default(),
+            Instant::ZERO + TIMEOUT,
+            &entropy(17),
+        );
+        assert!(state.storage_failed);
+        assert_eq!(state.role, Role::Follower);
     }
 
     #[test]

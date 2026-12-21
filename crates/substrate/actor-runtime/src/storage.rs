@@ -1,20 +1,23 @@
 //! A voter's Raft state on the local filesystem: the [`RaftStorage`] of spec
 //! actor-cluster §3.4.
 //!
-//! One directory holds one group's state on one node, in three files:
+//! One directory holds one group's state on one node, in four files:
 //!
 //! - `term`: the stamped JSON record `{term, voted_for}`, replaced atomically.
 //! - `log`: a [`wal::Wal`] of `(index, entry)` records, the entries above the
 //!   snapshot.
 //! - `snapshot`: the stamped `postcard` record `{index, term, data}`, replaced
 //!   atomically.
+//! - `voters`: the stamped JSON record `{index, voters, removed}`, the voter set
+//!   applied, replaced atomically. Absent until a voter change applies.
 //!
 //! Every write is on disk when it returns. A snapshot is written before the log
 //! drops the entries it covers, so a crash between the two leaves a log that
 //! reaches below the snapshot, and opening drops those records.
 //!
-//! Opening refuses a `term` or `snapshot` file it cannot read, because a guessed
-//! term can vote twice. The two refusals have opposite remedies and say so: a
+//! Opening refuses a `term`, `snapshot`, or `voters` file it cannot read, because
+//! a guessed term can vote twice and a guessed voter set can elect a second
+//! leader. The two refusals have opposite remedies and say so: a
 //! file from another build is a version skew (compatibility V2), and the state
 //! is kept; a damaged file is corruption, and the state is restored or
 //! discarded. The stamp is checked before the body is decoded, since any bytes
@@ -38,6 +41,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 
 use actor::NodeId;
+use actor_cluster::AppliedVoters;
 use actor_cluster::GroupId;
 use actor_cluster::PersistedRaft;
 use actor_cluster::RaftEntry;
@@ -50,13 +54,17 @@ use wal::Wal;
 /// The longest log record read back. A longer length is corruption.
 const MAX_RECORD_BYTES: u32 = 1 << 20;
 
-// The three formats of compatibility §4.
+// The four formats of compatibility §4.
 const LOG: compatibility::Format = compatibility::Format::new("actor.raft.log", 1);
 const TERM: compatibility::Stamp =
     compatibility::Stamp::new(b"ACTERM", compatibility::Format::new("actor.raft.term", 1));
 const SNAPSHOT: compatibility::Stamp = compatibility::Stamp::new(
     b"ACSNAP",
     compatibility::Format::new("actor.raft.snapshot", 1),
+);
+const VOTERS: compatibility::Stamp = compatibility::Stamp::new(
+    b"ACVOTR",
+    compatibility::Format::new("actor.raft.voters", 1),
 );
 
 /// The term and the vote cast in it: one decision, so one record.
@@ -113,6 +121,9 @@ impl FileRaftStorage {
             read_stamped(&dir.join("snapshot"), &SNAPSHOT, |body| {
                 postcard::from_bytes(body)
             })?;
+        let voters: Option<AppliedVoters> = read_stamped(&dir.join("voters"), &VOTERS, |body| {
+            serde_json::from_slice(body)
+        })?;
         let (snapshot_index, snapshot_term) =
             snapshot.as_ref().map_or((0, 0), |s| (s.index, s.term));
 
@@ -148,6 +159,7 @@ impl FileRaftStorage {
                     snapshot_index,
                     snapshot_term,
                     snapshot: snapshot.map(|s| s.data),
+                    voters,
                 },
                 poison: None,
             }),
@@ -229,6 +241,15 @@ impl RaftStorage for FileRaftStorage {
         })
     }
 
+    fn save_voters(&self, voters: &AppliedVoters) -> StorageAck {
+        self.write("voter set", |inner| {
+            let body = serde_json::to_vec(voters).map_err(invalid)?;
+            wal::atomic_replace(&self.dir.join("voters"), &VOTERS.stamp(&body))?;
+            inner.state.apply_voters(voters);
+            Ok(())
+        })
+    }
+
     fn failure(&self) -> Option<String> {
         self.lock().poison.clone()
     }
@@ -294,6 +315,14 @@ mod tests {
         let snapshot = |index, term, data: &'static [u8]| {
             move |storage: &dyn RaftStorage| storage.save_snapshot(index, term, data)
         };
+        let voters = |index, set: &[u64], removed| {
+            let applied = AppliedVoters {
+                index,
+                voters: set.iter().copied().map(NodeId::new).collect(),
+                removed,
+            };
+            move |storage: &dyn RaftStorage| storage.save_voters(&applied)
+        };
         let noop = RaftEntry {
             term: 1,
             payload: EntryPayload::Noop,
@@ -319,6 +348,8 @@ mod tests {
             Box::new(snapshot(4, 3, b"state at 4")),
             Box::new(vote(4, Some(NodeId::new(2)))),
             Box::new(append(4, vec![add_voter, entry(4, 6)])),
+            Box::new(voters(5, &[1, 2, 3, 5], false)),
+            Box::new(voters(7, &[2, 3, 5], true)),
         ];
 
         let dir = tempfile::tempdir().unwrap();
@@ -402,7 +433,7 @@ mod tests {
             );
         };
 
-        for (file, stamp) in [("term", TERM), ("snapshot", SNAPSHOT)] {
+        for (file, stamp) in [("term", TERM), ("snapshot", SNAPSHOT), ("voters", VOTERS)] {
             let mut bytes = stamp.stamp(b"");
             let version = stamp.magic().len();
             bytes[version..version + 2].copy_from_slice(&9u16.to_le_bytes());

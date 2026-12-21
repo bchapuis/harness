@@ -71,6 +71,7 @@ Every durable or wire format MUST appear in this table.
 | `actor.raft.log` | 1 | log header's record schema | actor-cluster §3.4 |
 | `actor.raft.term` | 1 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |
 | `actor.raft.snapshot` | 1 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
+| `actor.raft.voters` | 1 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
 | `entity.record` | 1 | the envelope byte's high bit | entity-storage §11 |
 | `entity.snapshot` | 1 | `ENSNAP`, ahead of the composite | entity-storage §11 |
 | `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |

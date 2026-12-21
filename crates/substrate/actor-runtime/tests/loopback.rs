@@ -35,6 +35,7 @@ use actor_cluster::MemberStatus;
 use actor_cluster::MembershipCommand;
 use actor_cluster::MembershipMode;
 use actor_cluster::RaftConfig;
+use actor_cluster::RaftConsensus;
 use actor_cluster::Reachability;
 use actor_cluster::SwimConfig;
 use actor_runtime::Encryption;
@@ -544,13 +545,93 @@ async fn a_stopped_node_frees_its_port_and_is_seen_unreachable_not_down() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restarted_voter_recovers_its_persisted_raft_state() {
-    let data = tempfile::tempdir().unwrap();
+/// A Raft configuration for voters A, B, and C over stores under `data`.
+fn file_raft(data: &std::path::Path) -> RaftConfig {
     let mut raft = RaftConfig::new(vec![A, B, C]);
     raft.election_timeout = Duration::from_millis(500);
     raft.heartbeat_interval = Duration::from_millis(100);
-    raft.storage = FileRaftStorage::factory(data.path().to_path_buf());
+    raft.storage = FileRaftStorage::factory(data.to_path_buf());
+    raft
+}
+
+/// Start voter `node` on `listener`, with every other peer in its view.
+fn voter(
+    node: NodeId,
+    listener: TcpListener,
+    raft: &RaftConfig,
+    peers: &BTreeMap<NodeId, SocketAddr>,
+) -> TcpCluster {
+    let mode = MembershipMode::Leader(LeaderMode {
+        swim: swim(),
+        raft: raft.clone(),
+        downing: DowningPolicy::Conservative,
+    });
+    let system = start(config(node, peers), listener, mode);
+    for &peer in peers.keys().filter(|peer| **peer != node) {
+        system.add_member(peer);
+    }
+    system
+}
+
+/// Listen on `addr` again, once the stopped node that held it has let go.
+async fn rebind(addr: SocketAddr) -> TcpListener {
+    for _ in 0..100 {
+        if let Ok(listener) = TcpListener::bind(addr).await {
+            return listener;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{addr} is still taken");
+}
+
+/// The documented rolling restart: every voter in turn stops the way the
+/// binaries do and starts again under the same id. A stop is not a leave
+/// (actor-cluster §5.3), so each comes back up, still a voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rolling_restart_keeps_every_member_and_voter() {
+    let data = tempfile::tempdir().unwrap();
+    let raft = file_raft(data.path());
+    let mut peers = BTreeMap::new();
+    let mut listeners = Vec::new();
+    for node in [A, B, C] {
+        let (listener, addr) = bind().await;
+        peers.insert(node, addr);
+        listeners.push((node, listener));
+    }
+    let mut nodes: BTreeMap<NodeId, TcpCluster> = listeners
+        .into_iter()
+        .map(|(node, listener)| (node, voter(node, listener, &raft, &peers)))
+        .collect();
+    let whole = |nodes: &BTreeMap<NodeId, TcpCluster>| {
+        let leader = nodes[&A].leader();
+        leader.is_some()
+            && nodes.values().all(|system| {
+                system.leader() == leader
+                    && system.membership().self_status() == MemberStatus::Up
+                    && system.membership().serving_members() == [A, B, C]
+                    && system.cluster_voters() == [A, B, C]
+            })
+    };
+    wait_until("the cluster to form", || whole(&nodes)).await;
+
+    for node in [A, B, C] {
+        let system = nodes.remove(&node).expect("the node");
+        actor_runtime::stop(&system, async { 0 }).await;
+        drop(system);
+        let listener = rebind(peers[&node]).await;
+        nodes.insert(node, voter(node, listener, &raft, &peers));
+        let what = format!("the cluster to be whole after {node:?} restarts");
+        wait_until(&what, || whole(&nodes)).await;
+    }
+
+    // The voters still commit.
+    assert_eq!(nodes[&A].drain(C).await, Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_voter_recovers_its_persisted_raft_state() {
+    let data = tempfile::tempdir().unwrap();
+    let raft = file_raft(data.path());
 
     let mut peers = BTreeMap::new();
     let mut listeners = Vec::new();
@@ -559,21 +640,9 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
         peers.insert(node, addr);
         listeners.push((node, listener));
     }
-    let voter = |node: NodeId, listener: TcpListener| {
-        let mode = MembershipMode::Leader(LeaderMode {
-            swim: swim(),
-            raft: raft.clone(),
-            downing: DowningPolicy::Conservative,
-        });
-        let system = start(config(node, &peers), listener, mode);
-        for &peer in peers.keys().filter(|peer| **peer != node) {
-            system.add_member(peer);
-        }
-        system
-    };
     let nodes: Vec<TcpCluster> = listeners
         .into_iter()
-        .map(|(node, listener)| voter(node, listener))
+        .map(|(node, listener)| voter(node, listener, &raft, &peers))
         .collect();
     let (a, b, c) = (&nodes[0], &nodes[1], &nodes[2]);
     wait_until("one agreed leader", || {
@@ -601,15 +670,7 @@ async fn a_restarted_voter_recovers_its_persisted_raft_state() {
 
     // B comes back under the same id, directory, and port, with that state,
     // and its own proposal commits.
-    let mut listener = TcpListener::bind(peers[&B]).await;
-    for _ in 0..100 {
-        if listener.is_ok() {
-            break;
-        }
-        sleep(Duration::from_millis(50)).await;
-        listener = TcpListener::bind(peers[&B]).await;
-    }
-    let b = voter(B, listener.expect("B's port is free again"));
+    let b = voter(B, rebind(peers[&B]).await, &raft, &peers);
     wait_until("the restarted B to see C draining", || {
         b.membership().status(C) == Some(MemberStatus::Draining)
     })

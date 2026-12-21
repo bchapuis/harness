@@ -23,7 +23,8 @@ One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes s
 ├── raft/<group>/<node>/             the Raft voter state, one directory per group
 │   ├── term                         current term + vote
 │   ├── log                          framed, checksummed entries
-│   └── snapshot                     the compacted prefix
+│   ├── snapshot                     the compacted prefix
+│   └── voters                       the voter set applied, once it has changed
 └── facets/<node-id>/                per-agent workspace directories, and any SQL
                                      database files or disk images beside them
 ```
@@ -78,6 +79,8 @@ journalctl -u agent-node -f
 ```
 
 The unit sends SIGTERM and waits up to 120 s: the node hands off leadership of every shard it leads before exiting (entity-storage §5.2). Skipping the handoff is safe but slow: each shard it still led waits an election timeout, and every entity on it rehydrates on the new leader. Do not shorten `TimeoutStopSec` below the worst handoff.
+
+A stop does not leave the cluster (actor-cluster §5.3): the node keeps its membership and its vote, its peers log it as unreachable while it is down, and `Reachable` when it is back. Wait for that line on a peer before restarting the next node.
 
 ## Replacing a node
 

@@ -94,16 +94,17 @@ pub trait RaftStorage: Send + Sync + 'static {
     fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck;
     fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck;
     fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck;
+    fn save_voters(&self, voters: &AppliedVoters) -> StorageAck;
     fn failure(&self) -> Option<String>;
 }
 ```
 
 - `StorageAck::Persisted` MUST mean the write is on stable storage when the call returns: after any later crash, `load` returns a state that includes it.
-- A voter MUST announce what a write records (a vote, an append, a snapshot) only after `Persisted`.
+- A voter MUST announce what a write records (a vote, an append, a snapshot, a voter set) only after `Persisted`.
 - A write that did not reach stable storage MUST answer `StorageAck::Failed` and MUST NOT panic. After one `Failed` the store MUST refuse every later write, and `failure` MUST report the reason from then on.
-- `load` MUST return the fold of every write acknowledged `Persisted`. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes.
+- `load` MUST return the fold of every write acknowledged `Persisted`. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes; `save_voters` replaces the applied voter set (§3.5).
 - A deployment MUST supply the same durable state for one group and node on every request, across restarts.
-- Its at-rest formats are `actor.raft.log`, `actor.raft.term`, and `actor.raft.snapshot` (compatibility §4).
+- Its at-rest formats are `actor.raft.log`, `actor.raft.term`, `actor.raft.snapshot`, and `actor.raft.voters` (compatibility §4).
 
 ### 3.5 Consensus groups
 
@@ -130,6 +131,7 @@ A boundary between a clustered system and the layers above, which run consensus 
 - A group has one committed stream per opening. Opening a group again restarts it from its store and ends the earlier stream; removing it ends the stream; where no group can run, the stream ends at once.
 - A proposal goes to the group's leader: a non-leader forwards it and MUST NOT apply it. A proposer learns of the commit from the committed stream and bounds its own wait.
 - The founding voter set (§5.4.3 item 2) seeds every new group.
+- A voter MUST persist (§3.4) each voter set it applies, with the index of the entry that made it and whether the node has applied its own removal, before it votes or campaigns under that set. A group opened over a store that holds a voter set MUST start from it and not from the voters it is opened with, and a replay of the log MUST skip the voter changes that set already holds. Otherwise a restarted voter counts the founding set, which can be many changes behind the current one and need not share a quorum with it.
 - A group leader SHOULD be able to hand leadership to a named voter without waiting out an election timeout. It MUST offer the transfer only to a voter that has replicated its last entry. A voter MUST accept the invitation only from the leader of its current term. The transfer starts an ordinary election: it moves leadership and never splits it.
 - A voter that has applied its own removal from the voter set MUST grant no vote until it applies its own addition. Voters apply a voter change on commit, so a voter that holds the removal uncommitted still counts the old set, and the removed voter's log is no shorter than its own: the grant would elect it beside the new set's leader.
 - A leader MUST NOT append a voter change while another is uncommitted in its log, nor before an entry of its own term has committed. Voters apply a voter change on commit, so with two in flight a follower can count a set two changes behind the leader's. Two such sets need not share a quorum, and each could elect a leader in the same term; adjacent sets always share one.
@@ -196,7 +198,7 @@ reachability: reachable ⇄ unreachable             (orthogonal to every state a
 - **joining:** handshake complete, awaiting an in-cluster admission (leader-based and gossip-based modes).
 - **up:** a full member, hosting and addressing actors.
 - **draining:** a reversible cordon (registry-based and leader-based modes). The node stays a full member, out of rotation (actor §3.7), and resuming returns it to up. Its transitions are ordered by authority stamp, not rank (§5.2).
-- **leaving:** a graceful stop has begun; the node drains its mailboxes.
+- **leaving:** the node is departing for good; it drains its mailboxes.
 - **down:** declared dead by the mode's down authority, or reached by completing a leave. Terminal: a node that was down MUST NOT rejoin under the same incarnation; it MUST rejoin as a new member with a new node id, discarding any identity its mode persists across ordinary restarts.
 - **removed:** the tombstone of a down member, eventually pruned from the view.
 
@@ -215,6 +217,7 @@ Reachability is outside this merge: between two claims about a member the higher
 - A node starts as a founding member or as a joiner. A joiner handshakes an existing member.
 - Each transition that changes the member set MUST be decided by the authority its mode names (§5.4.1 to §5.4.4).
 - An operator's admit, drain, resume, or decommission of a node takes effect through the mode's authority, or is refused with its reason; a command whose effect already holds succeeds. Static and gossip-based modes take none of them, and only the control group's leader changes its voters (§5.4.3 item 2).
+- **A stop is not a leave.** A node that will run again under its id MUST stop without leaving, because a leave ends in down, which is terminal (§5.1). It stays a member, and a voter if it was one; its peers see it unreachable until its next process answers (§6). Leaving is for a node that is not coming back.
 - A leaver's announcement of leaving starts its drain, advises its peers, and decides nothing.
 - A leaver can stop once it observes its own down. It MUST bound that wait, whether or not its mode's authority is available.
 - Where no member finalizes a leave (static and registry-based modes), a leaver MUST NOT wait beyond telling its peers.
@@ -249,7 +252,7 @@ The member set is the log of the control group, a consensus group (§3.5): its l
 1. **Single writer, total order.** Every membership transition (admission, drain and resume, a leave committed at the departing node's request, anything to down) MUST be a log entry committed through the current leader. Members MUST apply committed entries in log order, each stamped with its commit index. A non-leader MUST redirect or reject a command offered to it, never apply it.
 
    **Undecodable entries.** A member that cannot decode a committed entry MUST stop applying transitions, permanently. It MUST NOT skip the entry or proceed as though it had applied it: its view stays a prefix of the log. Each payload carries its own format stamp (`actor.membership`, compatibility §4). The stopped member SHOULD keep replicating and gossiping, SHOULD hand off leadership if it leads (§3.5), and SHOULD expose its condition through the membership view (§3.2).
-2. **Voters.** A configured subset of members are the voters. The founding voter set MUST be identical on every node. A voter MUST persist its Raft state (§3.4) and MUST keep a stable identity across restarts. A voter-set change MUST be a committed configuration entry. A voter declared down MUST be removed from the voter set by a committed change, which the leader proposes once it has applied the down. A leader declared down removes itself the same way, then steps down.
+2. **Voters.** A configured subset of members are the voters. The founding voter set MUST be identical on every node. A voter MUST persist its Raft state (§3.4) and MUST keep a stable identity across restarts, so a restart MUST NOT leave (§5.3). A voter-set change MUST be a committed configuration entry. A voter declared down MUST be removed from the voter set by a committed change, which the leader proposes once it has applied the down. A leader declared down removes itself the same way, then steps down.
 
    **Failed persistence.** A voter whose store reports a failed write (§3.4) MUST stop voting, permanently: it steps down, grants no vote, starts no election, acknowledges no append, and MUST NOT resume on a later success. It SHOULD stay reachable and refuse explicitly, SHOULD expose its condition, and SHOULD NOT be expressed as a panic unless the panic halts the whole node.
 3. **Dissemination.** Voters learn committed state by log replication. Non-voting members learn it by gossip stamped with the commit index (§5.2).
@@ -302,7 +305,7 @@ The frames of the wire vocabulary, the format `actor.wire`:
 - A receiver MUST hand each beat of a `RaftHeartbeats` frame to its group as the lone empty append it stands for.
 - The handshake is not a frame (§4), and membership has none: each mode disseminates through a channel it already has (§5.4).
 
-The cluster's other formats are `actor.membership` (§5.4.3) and `actor.raft.log`, `actor.raft.term`, and `actor.raft.snapshot` (§3.4). The version and stamp of each format are registered in compatibility §4.
+The cluster's other formats are `actor.membership` (§5.4.3) and `actor.raft.log`, `actor.raft.term`, `actor.raft.snapshot`, and `actor.raft.voters` (§3.4). The version and stamp of each format are registered in compatibility §4.
 
 ## 9. Invariants defined here
 

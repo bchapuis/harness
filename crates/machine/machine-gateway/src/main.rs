@@ -194,7 +194,8 @@ async fn run(args: &[String]) -> Result<(), String> {
     // same node id, when its old member is seen dead.
     eprintln!("[gateway {node}] stop signal received; ending this gateway's attachments");
     gateway.detach_all().await;
-    system.leave().await;
+    // No leave: an id that left never rejoins (actor-cluster §5.3), and this
+    // gateway comes back under the same one.
     system.stop();
     Ok(())
 }

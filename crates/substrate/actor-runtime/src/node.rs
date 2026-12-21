@@ -38,8 +38,8 @@ const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most [`stop`] waits, once the system is stopped, for the singleton
 /// instances this node hosts to end (cluster-utilities §5 item 5). An
 /// instance SHOULD stop promptly on its stop message (cluster-utilities §3.2
-/// item 1), so this bounds only one that does not. With the handoff's 30 s
-/// and the leave's eight probe intervals it stays inside the unit's 120 s.
+/// item 1), so this bounds only one that does not. With the handoff's 30 s it
+/// stays inside the unit's 120 s.
 const SINGLETON_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a deployment chooses for one node.
@@ -223,8 +223,14 @@ pub async fn stop_signal() {
     }
 }
 
-/// Stop this node: run `handoff`, leave the cluster, stop the system once the
-/// departure has spread, and wait for the singleton instances it hosts to end.
+/// Stop this node: run `handoff`, stop the system, and wait for the singleton
+/// instances it hosts to end.
+///
+/// The node stays a member, and a voter if it was one, so the next process
+/// under its id takes its place back; until then its peers see it unreachable.
+/// It does not leave (actor-cluster §5.3): a leave is final, and an id that left
+/// never rejoins. [`ClusterSystem::leave`] is for a node that is not coming
+/// back.
 ///
 /// `handoff` hands this node's shard leaderships to other replicas and
 /// resolves to how many it kept. It runs first, while the node is still a full
@@ -233,15 +239,12 @@ pub async fn stop(system: &TcpCluster, handoff: impl Future<Output = usize>) {
     let node = system.node();
     eprintln!("[{node}] stop signal received; handing off shard leadership");
     match tokio::time::timeout(HANDOFF_TIMEOUT, handoff).await {
-        Ok(0) => eprintln!("[{node}] handed off every led shard; leaving the cluster"),
-        Ok(kept) => eprintln!(
-            "[{node}] {kept} shard(s) kept their leader (no caught-up replica); leaving the cluster"
-        ),
-        Err(_) => eprintln!(
-            "[{node}] handoff still running after {HANDOFF_TIMEOUT:?}; leaving the cluster"
-        ),
+        Ok(0) => eprintln!("[{node}] handed off every led shard; stopping"),
+        Ok(kept) => {
+            eprintln!("[{node}] {kept} shard(s) kept their leader (no caught-up replica); stopping")
+        }
+        Err(_) => eprintln!("[{node}] handoff still running after {HANDOFF_TIMEOUT:?}; stopping"),
     }
-    system.leave().await;
     system.stop();
     if tokio::time::timeout(SINGLETON_TIMEOUT, system.wait_stopped())
         .await

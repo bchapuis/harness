@@ -280,8 +280,9 @@ where
             .add_member(node, self.inner.clock.now());
     }
 
-    /// Leave the cluster (actor-cluster §5.3): announce it, and return once the
-    /// departure has spread. The caller then drains what it still holds and
+    /// Leave the cluster for good (actor-cluster §5.3): announce it, and return
+    /// once the departure has spread. Where a member finalizes it, this id never
+    /// rejoins, so a node that will restart calls only [`Self::stop`]. The caller then drains what it still holds and
     /// calls [`Self::stop`].
     ///
     /// Where a member finalizes a leave (leader and gossip modes), it has spread

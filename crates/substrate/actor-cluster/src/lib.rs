@@ -38,6 +38,7 @@ pub use protocol::Frame;
 pub use protocol::Transport;
 pub use protocol::TransportError;
 pub use protocol::WIRE;
+pub use raft::AppliedVoters;
 pub use raft::Committed;
 pub use raft::EntryPayload;
 pub use raft::GroupId;
