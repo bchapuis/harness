@@ -13,7 +13,7 @@ rebuildable
 reconverge(s|nce)?
 reflinks?
 regenerable
-rehydrat(e[ds]?|ing|ion)
+rehydrat(e[ds]?|ing|ions?)
 rematerializ(e[ds]?|ing|ation)
 routees?
 uncaptured

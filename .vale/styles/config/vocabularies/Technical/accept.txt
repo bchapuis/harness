@@ -6,9 +6,11 @@ ack(s|ed|ing)?
 Altra
 autocheckpoint
 backticked
+btrfs
 canonicaliz(e[ds]?|ing|ation)
 checksummed
 chroots?
+Colima
 dataplane
 dedups?
 deregistration
@@ -30,6 +32,7 @@ newtypes?
 nftables
 Norvig
 Ousterhout
+pollers?
 pragmas?
 quiesc(e[ds]?|ing)
 reentran(t|cy)
@@ -39,6 +42,7 @@ rustdoc
 savepoints?
 supertraits?
 sysroot
+teardowns?
 tombstoned
 tunables
 uncordon
