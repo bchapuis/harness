@@ -24,6 +24,7 @@ use agent::AgentId;
 use agent::AgentRef;
 use agent::AgentSystem;
 use agent::EntityConfig;
+use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
 use agent::RecordBody;
@@ -254,7 +255,7 @@ fn agents_spread_over_every_node_of_a_six_node_cluster() {
 /// which nothing ever ran, is answered `UnknownTool` again.
 ///
 /// The 60 s sandbox open holds the window: nothing launches while an open is
-/// in flight, the synthesized outcome included (§3.3).
+/// in flight (§3.3).
 #[test]
 fn an_orphaned_call_resolves_by_its_policy_on_the_new_leader() {
     let both = [
@@ -285,6 +286,95 @@ fn an_orphaned_call_resolves_by_its_policy_on_the_new_leader() {
     assert_eq!(outcomes["c-unknown"], Err(unknown));
     assert_eq!(outcomes["c-shell"], Err(ToolError::Interrupted));
     cluster.check();
+}
+
+/// §5.3, §3.3: an orphan that will only be interrupted needs no sandbox, so
+/// none is opened for it, and a provider that cannot open one does not turn
+/// its outcome into a failed open: the model must learn that the call may have
+/// run.
+#[test]
+fn an_interrupted_orphan_waits_for_no_sandbox() {
+    let model = ScriptedModel::steps(vec![tool_call("c-shell", "shell", json!({}))]);
+    let sim = Simulation::new(29);
+    let sandboxes = ScriptedSandboxes::echo().delay(sim.clock(), secs(200));
+    let provider = sandboxes.clone();
+    let cluster = Cluster::start(sim, &workers(), model, sandboxes);
+
+    cluster.submit(0, "worker", "a-orphan", "t-1", secs(1_000));
+    let responded = |records: &[RecordBody]| count(records, "model") == 1;
+    cluster.journal(0, "worker", "a-orphan", secs(20), responded);
+    cluster.sim.run_for(secs(2));
+    assert_eq!(provider.seen().calls.len(), 1, "the call is out");
+
+    provider.set_fail_open(true);
+    let survivor = cluster.crash_leader("a-orphan");
+    assert_eq!(
+        cluster.complete(survivor, "a-orphan", "t-1", secs(60)),
+        "done"
+    );
+    let records = cluster.journal(survivor, "worker", "a-orphan", secs(10), |_| true);
+    assert_eq!(outcomes(&records)["c-shell"], Err(ToolError::Interrupted));
+    cluster.check();
+}
+
+/// A4, §8.2 items 1 and 3: a delegation whose submit cannot reach the child
+/// is canceled, and then the network heals. The cancel and the submit's next
+/// attempt race, and whichever wins, the child's turn ends `Canceled`. Its
+/// model calls take an hour, so nothing else ends it here.
+#[test]
+fn a_cancel_that_overtakes_the_submit_still_ends_the_child() {
+    let mut overtook = 0;
+    for seed in 0..3 {
+        let sim = Simulation::new(seed);
+        let delegation = json!({ "kind": "child", "prompt": "sub-task" });
+        let answer = Ok(final_message("child-answer"));
+        let model =
+            tree_model(vec![delegation], answer).slow_for(CHILD_PROMPT, sim.clock(), secs(3_600));
+        // One replica holds every child, so cutting it off elects no other.
+        let alone = EntityConfig {
+            shards: 1,
+            replication_factor: 1,
+            ..replicated(secs(600))
+        };
+        let parent = Kind::new("parent agent")
+            .delegates_to([KindId::new("child")])
+            .entity(replicated(secs(600)));
+        let kinds = Kinds::new()
+            .register(KindId::new("parent"), parent)
+            .register(KindId::new("child"), Kind::new(CHILD_PROMPT).entity(alone));
+        let cluster = Cluster::start(sim, &kinds, model, ScriptedSandboxes::echo());
+
+        cluster.submit(0, "child", "probe", "t-0", secs(1));
+        cluster.sim.run_for(secs(5));
+        let cut = cluster.leader("probe");
+        let rest: Vec<NodeId> = NODES.into_iter().filter(|n| *n != cut).collect();
+        let near = NODES.iter().position(|n| *n == rest[0]).unwrap();
+        cluster.net.partition(&rest, &[cut]);
+        cluster.sim.run_for(secs(10));
+        cluster.submit(near, "parent", "root-p", "t-1", secs(5));
+        let delegated = |records: &[RecordBody]| count(records, "child") == 1;
+        let parent = cluster.journal(near, "parent", "root-p", secs(30), delegated);
+        let (_, child, _) = child_run(&parent);
+
+        let agent = cluster.agent(near, "parent", "root-p");
+        cluster.sim.run_for_output(secs(30), async move {
+            agent.cancel(&TurnId::new("t-1")).await.unwrap();
+        });
+        cluster.net.heal();
+        let delivered = |records: &[RecordBody]| count(records, "delivered") == 1;
+        cluster.journal(near, "parent", "root-p", secs(120), delivered);
+        // Past every wait of the parent's submit loop between two attempts.
+        cluster.sim.run_for(secs(90));
+        let child = cluster.journal(near, "child", child.as_str(), secs(10), |_| true);
+        assert_eq!(
+            ended(&child),
+            Some(&Err(RunError::Canceled)),
+            "seed {seed}: {child:#?}"
+        );
+        overtook += usize::from(count(&child, "started") == 0);
+        cluster.check();
+    }
+    assert!(overtook > 0, "no seed had the cancel arrive first");
 }
 
 /// A4, §8.2 item 2: the parent's `RunEnded` commits `Canceled`, and its

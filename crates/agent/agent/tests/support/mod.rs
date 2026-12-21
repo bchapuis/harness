@@ -405,7 +405,7 @@ pub struct Seen {
 pub struct ScriptedSandboxes {
     behavior: Behavior,
     fail_open: Arc<AtomicBool>,
-    call_delay: Option<(SimClock, Duration)>,
+    call_delay: Option<(SimClock, Duration, Option<&'static str>)>,
     open_delay: Option<(SimClock, Duration)>,
     seen: Arc<Mutex<Seen>>,
     workspace: Arc<Mutex<Option<PathBuf>>>,
@@ -432,7 +432,18 @@ impl ScriptedSandboxes {
 
     /// Every call takes `delay`.
     pub fn delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
-        self.call_delay = Some((clock, delay));
+        self.call_delay = Some((clock, delay, None));
+        self
+    }
+
+    /// As [`delay`](Self::delay), for the calls of the tool `name`.
+    pub fn delay_for(
+        mut self,
+        name: &'static str,
+        clock: SimClock,
+        delay: Duration,
+    ) -> ScriptedSandboxes {
+        self.call_delay = Some((clock, delay, Some(name)));
         self
     }
 
@@ -494,8 +505,9 @@ impl Sandbox for ScriptedSandboxes {
         self.seen.lock().unwrap().calls.push(call);
         let result = (self.behavior)(name, &input);
         let delay = self.call_delay.clone();
+        let delay = delay.filter(|(_, _, only)| only.is_none_or(|tool| tool == name));
         Box::pin(async move {
-            if let Some((clock, delay)) = delay {
+            if let Some((clock, delay, _)) = delay {
                 clock.sleep(delay).await;
             }
             result
@@ -635,7 +647,7 @@ pub const A_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 4,
         spec: "agent §8.2",
-        property: "Cancellation: after a cancel is journaled, the run and (once faults cease) every descendant run end Canceled in bounded logical time, issuing no further model calls",
+        property: "Cancellation: after a cancel is journaled, the run and (once faults cease) every descendant run a delegation still awaits end Canceled in bounded logical time, issuing no further model calls",
         verify: &[
             Verify::Checker("agent-run-discipline"),
             Verify::SimTest("agent/agent/tests/cancel.rs, agent/agent/tests/agent_cluster.rs"),

@@ -118,12 +118,20 @@ impl Spend {
         self.remaining_tokens(budget) > floor && self.remaining_steps(budget) > 0
     }
 
-    /// A child's budget, clamped to what the parent has left (§8.1 item 3).
-    pub fn carve(&self, budget: &Budget, requested: Budget) -> Budget {
-        Budget {
+    /// Take a child's budget out of what the parent has left, clamped to it
+    /// (§8.1 item 3).
+    pub fn carve(&mut self, budget: &Budget, requested: Budget) -> Budget {
+        let carved = Budget {
             tokens: requested.tokens.min(self.remaining_tokens(budget)),
             steps: requested.steps.min(self.remaining_steps(budget)),
-        }
+        };
+        self.reserve(&carved);
+        carved
+    }
+
+    fn reserve(&mut self, carved: &Budget) {
+        self.carved_tokens += carved.tokens;
+        self.carved_steps += carved.steps;
     }
 }
 
@@ -362,9 +370,13 @@ pub(crate) fn derive_child(parent: &AgentId, turn: &TurnId, call: &CallId) -> (A
     )
 }
 
+/// The digest of a turn that ended before it was submitted (§8.2 item 1): there
+/// is no content to compare, so every submit of it matches.
+pub(crate) const NEVER_SUBMITTED: u64 = 0;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct TurnFacts {
-    /// The [`turn_digest`] of the submitted turn.
+    /// The [`turn_digest`] of the submitted turn, or [`NEVER_SUBMITTED`].
     pub turn_digest: u64,
     /// `None` while the turn is queued or running.
     pub outcome: Option<RunOutcome>,
@@ -547,8 +559,7 @@ impl AgentState {
                 let Some(live) = self.live_run(turn) else {
                     return;
                 };
-                live.spend.carved_tokens += budget.tokens;
-                live.spend.carved_steps += budget.steps;
+                live.spend.reserve(budget);
                 if let Some(unanswered) = live.unanswered.get_mut(call) {
                     unanswered.child = Some(DelegationTarget {
                         kind: child_kind.clone(),
@@ -582,9 +593,13 @@ impl AgentState {
                 }
                 // A turn canceled while queued ends without ever starting.
                 self.queue.retain(|q| &q.turn != turn);
-                if let Some(facts) = self.turns.get_mut(turn) {
-                    facts.outcome = Some(outcome.clone());
-                }
+                // A turn not seen before is one a parent canceled before its
+                // submit arrived. It is ended here, so the submit starts no run.
+                let facts = self.turns.entry(turn.clone()).or_insert(TurnFacts {
+                    turn_digest: NEVER_SUBMITTED,
+                    outcome: None,
+                });
+                facts.outcome = Some(outcome.clone());
             }
             RecordBody::CancelDelivered { turn, call } => {
                 if let Some(owed) = self.cancels_owed.get_mut(turn) {
@@ -631,6 +646,15 @@ impl AgentState {
         self.turns.get(turn)?.outcome.clone()
     }
 
+    /// The calls of the last response, in the order the model requested them.
+    pub(crate) fn requested(&self) -> &[ToolCall] {
+        let last = self.transcript.iter().rev().find_map(|entry| match entry {
+            TranscriptEntry::Assistant { calls, .. } => Some(calls.as_slice()),
+            _ => None,
+        });
+        last.unwrap_or_default()
+    }
+
     fn live_run(&mut self, turn: &TurnId) -> Option<&mut LiveRun> {
         self.live.as_mut().filter(|l| &l.turn == turn)
     }
@@ -642,11 +666,7 @@ impl AgentState {
     /// Answer the calls of the last response still in `unanswered` with
     /// `Interrupted`, in the order the model requested them.
     fn interrupt_unanswered(&mut self, unanswered: &BTreeMap<CallId, UnansweredCall>) {
-        let requested = self.transcript.iter().rev().find_map(|entry| match entry {
-            TranscriptEntry::Assistant { calls, .. } => Some(calls.clone()),
-            _ => None,
-        });
-        for call in requested.unwrap_or_default() {
+        for call in self.requested().to_vec() {
             if unanswered.contains_key(&call.id) {
                 self.push(TranscriptEntry::ToolOutcome {
                     call: call.id,
@@ -812,6 +832,16 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_canceled_before_its_submit_is_ended_and_nothing_else() {
+        let mut state = AgentState::default();
+        apply(&mut state, ended(T1, Err(RunError::Canceled)));
+        let turn = TurnId::new(T1);
+        assert_eq!(state.outcome(&turn), Some(Err(RunError::Canceled)));
+        assert_eq!(state.turns[&turn].turn_digest, NEVER_SUBMITTED);
+        assert!(state.transcript.is_empty() && !state.unfinished());
+    }
+
+    #[test]
     fn an_archive_is_undone_and_a_deletion_keeps_only_the_children_it_owes() {
         let mut state = requested(&[("a", "delegate")]);
         let child = RecordBody::ChildRun {
@@ -864,7 +894,7 @@ mod tests {
             carved_steps: 4,
         };
         assert_eq!(
-            spend.carve(&budget, Budget::new(500, 5)),
+            spend.clone().carve(&budget, Budget::new(500, 5)),
             Budget::new(100, 2)
         );
         assert!(spend.allows_call(&budget, 99));

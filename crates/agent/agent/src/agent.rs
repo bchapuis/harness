@@ -64,10 +64,12 @@ use crate::record::DelegationTarget;
 use crate::record::KindId;
 use crate::record::Lineage;
 use crate::record::LiveRun;
+use crate::record::NEVER_SUBMITTED;
 use crate::record::Record;
 use crate::record::RecordBody;
 use crate::record::RunError;
 use crate::record::RunOutcome;
+use crate::record::Spend;
 use crate::record::Turn;
 use crate::record::TurnId;
 use crate::record::UnansweredCall;
@@ -164,6 +166,9 @@ impl std::fmt::Display for SubmitError {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Cancel {
     pub turn: TurnId,
+    /// Whether a delegating parent sends it. Its submit can still be on the
+    /// way, so a turn the child does not know ends here (§8.2 item 1).
+    pub from_parent: bool,
 }
 
 impl Message for Cancel {
@@ -357,6 +362,9 @@ struct Activation<S: EntitySystem> {
     tiers: BTreeSet<Tier>,
     /// The environment was lost, and no `WorkspaceReset` says so yet (§5.3).
     reset_owed: bool,
+    /// The calls this activation began with and will interrupt (§5.3), read by
+    /// its first tick: later calls are its own. They need no sandbox.
+    orphans: Option<BTreeSet<StepKey>>,
     /// Events whose records have not committed yet. The next tick emits them,
     /// and it runs only if the commit succeeds.
     events: Vec<AgentEvent>,
@@ -399,6 +407,7 @@ impl<S: EntitySystem> Agent<S> {
                 sandbox: Binding::default(),
                 tiers: BTreeSet::from([Tier::Workspace]),
                 reset_owed: false,
+                orphans: None,
                 events: Vec::new(),
                 subscribers: Subscribers::default(),
             })),
@@ -413,8 +422,20 @@ impl<S: EntitySystem> Agent<S> {
         AgentId::new(ctx.id().key())
     }
 
-    fn fail_call(ctx: &EntityCtx<Self>, turn: &TurnId, call: &CallId, error: ToolError) -> Record {
-        let (turn, call, outcome) = (turn.clone(), call.clone(), Err(error));
+    /// A call's outcome, with the event owed once it commits.
+    fn end_call(
+        act: &mut Activation<S>,
+        ctx: &EntityCtx<Self>,
+        turn: &TurnId,
+        call: &CallId,
+        outcome: Result<Value, ToolError>,
+    ) -> Record {
+        act.events.push(AgentEvent::ToolCompleted {
+            agent: Self::id(ctx),
+            turn: turn.clone(),
+            node: ctx.system().node(),
+        });
+        let (turn, call) = (turn.clone(), call.clone());
         record(
             ctx,
             RecordBody::ToolOutcome {
@@ -428,6 +449,7 @@ impl<S: EntitySystem> Agent<S> {
     /// Fail every desired sandboxed call, in one batch: a commit between two
     /// of them would start an open the rest then wait on.
     fn fail_sandboxed(
+        act: &mut Activation<S>,
         ctx: &EntityCtx<Self>,
         turn: &TurnId,
         desired: &[Pending<StepKey, Effect>],
@@ -438,7 +460,10 @@ impl<S: EntitySystem> Agent<S> {
             _ => None,
         });
         calls
-            .map(|call| Self::fail_call(ctx, turn, call, ToolError::Sandbox(error.to_string())))
+            .map(|call| {
+                let failed = Err(ToolError::Sandbox(error.to_string()));
+                Self::end_call(act, ctx, turn, call, failed)
+            })
             .collect()
     }
 
@@ -577,7 +602,11 @@ impl<S: EntitySystem> Agent<S> {
         ctx: &EntityCtx<Self>,
     ) -> Option<Vec<Record>> {
         let turn = &live.turn;
-        let desired = self.pending(state);
+        let mut desired = self.pending(state);
+        // An orphan that will only be interrupted executes nothing, so it waits
+        // for no tier and no sandbox, and an open that fails is not its outcome.
+        let orphans = act.orphans.as_ref();
+        desired.retain(|p| !orphans.is_some_and(|o| o.contains(&p.key)));
         let wants_model = desired
             .iter()
             .any(|p| matches!(p.effect, Effect::Model { .. }));
@@ -602,7 +631,7 @@ impl<S: EntitySystem> Agent<S> {
         // A failed open fails the calls that needed it, and closes the
         // binding so the next sandboxed call retries the open (§3.3).
         if let Some(error) = act.sandbox.take_failure() {
-            let failed = Self::fail_sandboxed(ctx, turn, &desired, &error);
+            let failed = Self::fail_sandboxed(act, ctx, turn, &desired, &error);
             if !failed.is_empty() {
                 return Some(failed);
             }
@@ -614,11 +643,20 @@ impl<S: EntitySystem> Agent<S> {
         // tick journals it again; a failed commit steps the activation down,
         // and its held tiers go with it.
         let mut records = Vec::new();
-        for (call, unanswered) in &live.unanswered {
-            if unanswered.name == DELEGATE && unanswered.child.is_none() {
-                let child_run = self.child_run(ctx, live, call, &unanswered.input);
-                records.push(child_run.unwrap_or_else(|e| Self::fail_call(ctx, turn, call, e)));
-            }
+        let mut delegations: Vec<_> = live
+            .unanswered
+            .iter()
+            .filter(|(_, unanswered)| unanswered.name == DELEGATE && unanswered.child.is_none())
+            .collect();
+        // Each takes its budget from what the ones before it left, in the order
+        // the model asked for them (§8.1 item 3).
+        let requested = state.requested();
+        delegations.sort_by_key(|(call, _)| requested.iter().position(|r| &r.id == *call));
+        let mut spend = live.spend.clone();
+        for (call, unanswered) in delegations {
+            let child_run = self.child_run(ctx, live, &mut spend, call, &unanswered.input);
+            records
+                .push(child_run.unwrap_or_else(|e| Self::end_call(act, ctx, turn, call, Err(e))));
         }
         for p in &desired {
             if let Effect::Tool { tier, .. } = p.effect
@@ -633,15 +671,18 @@ impl<S: EntitySystem> Agent<S> {
         }
 
         // The lazy open (§3.3). Nothing launches until the sandbox is bound,
-        // so no launch has an environment to wait for.
-        if wants_sandbox && act.sandbox.get().is_none() {
+        // so no launch has an environment to wait for. After a loss, what is left
+        // unanswered was launched with the call that found it, and is waited
+        // for: the next open follows the reset (§5.3).
+        if wants_sandbox && !act.reset_owed && act.sandbox.get().is_none() {
             if act.sandbox.begin_open() {
                 match ctx.workspace().dir_path() {
                     Ok(workspace) => self.open_sandbox(ctx, workspace),
                     Err(e) => {
                         act.sandbox.take();
                         let error = format!("workspace: {e}");
-                        return Some(Self::fail_sandboxed(ctx, turn, &desired, &error));
+                        let failed = Self::fail_sandboxed(act, ctx, turn, &desired, &error);
+                        return Some(failed);
                     }
                 }
             }
@@ -667,11 +708,12 @@ impl<S: EntitySystem> Agent<S> {
     }
 
     /// A new delegation's `ChildRun` (§7 step 1), or why its input is
-    /// refused (§5.1).
+    /// refused (§5.1). Its budget comes out of `spend`.
     fn child_run(
         &self,
         ctx: &EntityCtx<Self>,
         live: &LiveRun,
+        spend: &mut Spend,
         call: &CallId,
         input: &Value,
     ) -> Result<Record, ToolError> {
@@ -698,7 +740,7 @@ impl<S: EntitySystem> Agent<S> {
                 child_kind,
                 child_agent,
                 child_turn,
-                budget: live.spend.carve(&live.budget, requested),
+                budget: spend.carve(&live.budget, requested),
             },
         ))
     }
@@ -913,20 +955,7 @@ impl<S: EntitySystem> Agent<S> {
             Self::release_sandbox(&mut act, ctx);
             act.reset_owed = true;
         }
-        act.events.push(AgentEvent::ToolCompleted {
-            agent: Self::id(ctx),
-            turn: turn.clone(),
-            node: ctx.system().node(),
-        });
-        let (turn, call) = (turn.clone(), call.clone());
-        vec![record(
-            ctx,
-            RecordBody::ToolOutcome {
-                turn,
-                call,
-                outcome,
-            },
-        )]
+        vec![Self::end_call(&mut act, ctx, turn, call, outcome)]
     }
 }
 
@@ -1029,7 +1058,9 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         // a queued, a live, and an ended turn alike (A6).
         let known = state.turns.get(&turn);
         if let Some(facts) = known {
-            if facts.turn_digest != turn_digest(&content, budget) {
+            if facts.turn_digest != NEVER_SUBMITTED
+                && facts.turn_digest != turn_digest(&content, budget)
+            {
                 return (Vec::new(), Err(SubmitError::ContentConflict { turn }));
             }
             if let Some(outcome) = &facts.outcome {
@@ -1093,10 +1124,13 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         let outcome = Err(RunError::Canceled);
         // The live run's children are not read here: the fold owes their
         // cancels once this record commits, so the debt survives a crash
-        // (§8.2 item 2). A queued turn never started, so it owes no event.
+        // (§8.2 item 2). A queued turn never started, so it owes no event, nor
+        // does one whose submit this cancel overtook.
+        let queued = state.queue.iter().any(|q| q.turn == turn);
+        let overtaken = msg.from_parent && !state.deleted && !state.turns.contains_key(&turn);
         let records = if state.live.as_ref().is_some_and(|l| l.turn == turn) {
             vec![Self::end_run(&mut self.lock(), ctx, turn, outcome)]
-        } else if state.queue.iter().any(|q| q.turn == turn) {
+        } else if queued || overtaken {
             vec![record(ctx, RecordBody::RunEnded { turn, outcome })]
         } else {
             Vec::new()
@@ -1203,6 +1237,11 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
         ctx: &EntityCtx<Self>,
     ) -> (Vec<Record>, ()) {
         let mut act = self.lock();
+        if act.orphans.is_none() {
+            let interrupted = self.pending(state).into_iter();
+            let interrupted = interrupted.filter(|p| p.on_orphan == OnOrphan::Interrupt);
+            act.orphans = Some(interrupted.map(|p| p.key).collect());
+        }
         for event in std::mem::take(&mut act.events) {
             ctx.system().emit(Event::app(event));
         }
@@ -1428,7 +1467,10 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     let entity = shared.child(&child.kind, &child.agent);
                     let sent = entity
                         .map_err(EffectError::Failed)?
-                        .ask(Cancel { turn: child.turn })
+                        .ask(Cancel {
+                            turn: child.turn,
+                            from_parent: true,
+                        })
                         .await;
                     sent.map_err(|e| EffectError::Failed(e.to_string()))?;
                     StepOutcome::Canceled

@@ -382,7 +382,11 @@ impl<S: EntitySystem> AgentRef<S> {
 
     /// Cancel a turn's run (§8.2). Idempotent.
     pub async fn cancel(&self, turn: &TurnId) -> Result<(), EntityError> {
-        self.entity.ask(Cancel { turn: turn.clone() }).await
+        let cancel = Cancel {
+            turn: turn.clone(),
+            from_parent: false,
+        };
+        self.entity.ask(cancel).await
     }
 
     /// Archive the agent (§4.5): every turn that has not ended ends
@@ -455,7 +459,8 @@ pub struct TurnFollower<S: EntitySystem> {
 }
 
 enum Following<S: EntitySystem> {
-    /// Nothing is read yet: the turn may have ended at or behind this cursor.
+    /// Nothing is read yet, or compaction moved the cursor: the turn may have
+    /// ended at or behind it.
     Opening(Seq),
     Live(entity::Follower<Agent<S>>),
     Ended,
@@ -464,7 +469,7 @@ enum Following<S: EntitySystem> {
 impl<S: EntitySystem> TurnFollower<S> {
     /// The next of the agent's records after the cursor, waiting for them,
     /// and `None` once the turn has ended. The batch holding the turn's
-    /// `RunEnded` is the last one. A turn that ended at or behind the cursor
+    /// `RunEnded`, or the agent's deletion, is the last one. A turn that ended at or behind the cursor
     /// yields nothing: its records are behind too, where
     /// [`records`](AgentRef::records) pages them. A turn not yet accepted is
     /// waited for, so only a caller that knows the turn was submitted is sure
@@ -483,16 +488,19 @@ impl<S: EntitySystem> TurnFollower<S> {
             return Ok(None);
         };
         let followed = follower.next().await?;
-        if let Followed::Batch(records) = &followed
-            && ends_turn(records, &self.turn)
-        {
-            self.state = Following::Ended;
+        match &followed {
+            Followed::Batch(records) if ends_turn(records, &self.turn) => {
+                self.state = Following::Ended;
+            }
+            Followed::Batch(_) => {}
+            // The turn's end can be among the records that are gone.
+            Followed::Truncated { base } => self.state = Following::Opening(*base),
         }
         Ok(Some(followed))
     }
 
     /// Whether the turn ended with its `RunEnded` at or behind `cursor`.
-    /// Asked once, before following: a turn that ends after the outcome is
+    /// Asked before following from a cursor: a turn that ends after the outcome is
     /// read commits its `RunEnded` past the cursor, where the follower
     /// delivers it. The recorded outcome is asked first because it outlives
     /// compaction (§3.4), which the record does not.
@@ -517,10 +525,14 @@ impl<S: EntitySystem> TurnFollower<S> {
     }
 }
 
-/// How a turn ends (§4.2): its one `RunEnded`.
+/// How a turn ends (§4.2): its one `RunEnded`, or the agent's deletion, after
+/// which a turn never accepted never will be (§4.5).
 fn ends_turn(records: &[(Seq, Record)], turn: &TurnId) -> bool {
-    let ends =
-        |body: &RecordBody| matches!(body, RecordBody::RunEnded { turn: t, .. } if t == turn);
+    let ends = |body: &RecordBody| match body {
+        RecordBody::RunEnded { turn: ended, .. } => ended == turn,
+        RecordBody::AgentDeleted => true,
+        _ => false,
+    };
     records.iter().any(|(_, record)| ends(&record.body))
 }
 

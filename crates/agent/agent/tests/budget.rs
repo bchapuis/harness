@@ -10,6 +10,7 @@ use actor_simulation::Simulation;
 use agent::AgentId;
 use agent::AgentSystemConfig;
 use agent::Budget;
+use agent::DELEGATE;
 use agent::KindId;
 use agent::ModelError;
 use agent::ModelResponse;
@@ -134,6 +135,54 @@ fn a_delegation_is_a_agent_of_its_own_under_a_carved_budget() {
     };
     assert!(within(&parent, Budget::new(100_000, 10)));
     assert!(within(&child, carved));
+}
+
+/// A3, §8.1 item 3: delegations of one response share what the parent has
+/// left, first come first served in the order the model asked (the ids sort the
+/// other way). The parent has 99,870 tokens and 9 steps after its call, and
+/// each child's kind asks for 50,000 and 10.
+#[test]
+fn delegations_of_one_response_share_the_remaining_budget() {
+    let parent = scenario(33, |system| async move {
+        let task = json!({ "kind": "child", "prompt": "sub-task" });
+        let asked = ["d-c", "d-b", "d-a"].map(|id| (id, DELEGATE, task.clone()));
+        let model = ScriptedModel::new(move |req| {
+            Ok(match req.system_prompt == CHILD_PROMPT {
+                true => final_message("child-answer"),
+                false => tool_calls(&asked),
+            })
+        });
+        let kinds = tree_kinds(|| idle(BRISK));
+        let sandboxes = ScriptedSandboxes::echo();
+        let agent_system = agent_system_with(&system, &kinds, floorless(), model, sandboxes);
+        let agent = agent_system
+            .agent(KindId::new("parent"), AgentId::new("root"))
+            .unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap();
+        assert_eq!(
+            outcome,
+            Err(RunError::BudgetExhausted),
+            "all of it is carved"
+        );
+        journal(&agent).await
+    });
+
+    let carves: Vec<(&str, Budget)> = parent
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::ChildRun { call, budget, .. } => Some((call.as_str(), *budget)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spend(&parent), (100_000, 10), "{carves:?}");
+    assert_eq!(
+        carves,
+        [
+            ("d-c", Budget::new(50_000, 9)),
+            ("d-b", Budget::new(49_870, 0)),
+            ("d-a", Budget::new(0, 0)),
+        ]
+    );
 }
 
 /// §7: a child's run error is the delegation's outcome, for the parent's

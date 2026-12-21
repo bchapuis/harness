@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use actor::Clock;
 use actor::Event;
+use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
 use agent::AgentEvent;
 use agent::AgentId;
@@ -17,8 +18,11 @@ use agent::KindId;
 use agent::MAX_RECORDS_PAGE;
 use agent::RecordBody;
 use agent::Seq;
+use agent::TurnFollower;
 use agent::TurnId;
 use entity::EntityEvent;
+use futures::future::Either;
+use futures::future::select;
 
 use support::*;
 
@@ -105,11 +109,7 @@ fn a_read_below_the_compaction_base_reports_the_truncation() {
     let (system, _) = node(&sim);
     // Four records a turn, and its alarm's two: four turns cross the trigger
     // with records to spare.
-    let compacting = EntityConfig {
-        snapshot_every: 10,
-        ..idle(AWAKE)
-    };
-    let kinds = solo(worker().entity(compacting));
+    let kinds = solo(worker().entity(compacting()));
     let model = ScriptedModel::steps(vec![]);
     let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
     sim.block_on(async move {
@@ -140,5 +140,93 @@ fn a_read_below_the_compaction_base_reports_the_truncation() {
         // following it yields nothing, and waits for nothing.
         let mut compacted = agent.follow_turn(&TurnId::new("t-1"), Seq::ZERO);
         assert_eq!(compacted.next().await.unwrap(), None);
+    });
+}
+
+/// An entity that compacts every ten records.
+fn compacting() -> EntityConfig {
+    EntityConfig {
+        snapshot_every: 10,
+        ..idle(AWAKE)
+    }
+}
+
+/// Everything `follower` yields until it ends, or `None` if it has not within
+/// a minute.
+async fn rest(follower: &mut TurnFollower<SimSystem>, clock: &impl Clock) -> Option<Vec<Followed>> {
+    let all = Box::pin(async {
+        let mut all = Vec::new();
+        while let Some(next) = follower.next().await.unwrap() {
+            all.push(next);
+        }
+        all
+    });
+    match select(all, Box::pin(clock.sleep(Duration::from_secs(60)))).await {
+        Either::Left((all, _)) => Some(all),
+        Either::Right(_) => None,
+    }
+}
+
+/// §3.4: a follower that fell behind, so that compaction took the turn's
+/// `RunEnded` before it was read, reports the truncation and ends.
+#[test]
+fn a_live_follow_ends_when_compaction_takes_the_turns_end() {
+    let sim = Simulation::new(11);
+    let (system, _) = node(&sim);
+    let kinds = solo(worker().entity(compacting()));
+    let model = ScriptedModel::steps(vec![]).slow(sim.clock(), Duration::from_secs(5));
+    let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
+    let clock = sim.clock();
+    sim.block_on(async move {
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        let mut follower = agent.follow_turn(&TurnId::new("t-1"), Seq::ZERO);
+        let first = agent.prompt(turn("t-1", "go"));
+        let (first, seen) = futures::join!(first, follower.next());
+        first.unwrap().unwrap();
+        assert!(matches!(seen.unwrap(), Some(Followed::Batch(_))));
+        for id in ["t-2", "t-3", "t-4", "t-5"] {
+            agent.prompt(turn(id, "go")).await.unwrap().unwrap();
+        }
+        let seen = rest(&mut follower, &clock).await.expect("the follow ends");
+        assert!(matches!(seen[..], [Followed::Truncated { .. }]), "{seen:?}");
+    });
+}
+
+/// §3.4, §4.5: a deletion ends every follow of the agent: of a turn it cut
+/// short, read late or in time, and of a turn that was never accepted.
+#[test]
+fn a_deletion_ends_every_follow() {
+    let sim = Simulation::new(13);
+    let (system, _) = node(&sim);
+    let kinds = solo(worker().entity(idle(AWAKE)));
+    let model = ScriptedModel::steps(vec![]).slow(sim.clock(), Duration::from_secs(3_600));
+    let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
+    let clock = sim.clock();
+    sim.block_on(async move {
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        let wait = Duration::from_secs(1);
+        let _ = agent.prompt_timeout(turn("t-1", "go"), wait).await;
+        let [mut late, mut prompt, mut never] =
+            ["t-1", "t-1", "t-x"].map(|id| agent.follow_turn(&TurnId::new(id), Seq::ZERO));
+        for follower in [&mut late, &mut prompt, &mut never] {
+            follower.next().await.unwrap().expect("the turn's records");
+        }
+        let delete = async {
+            clock.sleep(Duration::from_secs(1)).await;
+            agent.delete().await.unwrap();
+        };
+        let in_time = async { futures::join!(rest(&mut prompt, &clock), rest(&mut never, &clock)) };
+        let ((prompt, never), ()) = futures::join!(in_time, delete);
+        assert!(prompt.is_some(), "a follow that kept up ends");
+        assert!(
+            never.is_some(),
+            "a turn that can no longer be accepted ends"
+        );
+        let late = rest(&mut late, &clock).await;
+        assert!(late.is_some(), "a follow that fell behind ends");
     });
 }
