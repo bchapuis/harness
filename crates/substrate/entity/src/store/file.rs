@@ -1271,17 +1271,10 @@ impl EntityStore for FileEntityStore {
     }
 
     fn drop_shard(&self, shard: ShardId) {
+        // The bound first and for good, so that no append lands while the entities go
+        // or after.
+        self.seal_range(shard, KeyBound::at(0));
         self.remove_entities(shard.index, self.entities(shard));
-        self.fences
-            .lock()
-            .expect("entity store fences poisoned")
-            .remove(&shard.index);
-        let _ = fs::remove_file(self.dir.join("fences").join(shard.index.to_string()));
-        self.seals
-            .lock()
-            .expect("entity store seals poisoned")
-            .remove(&shard.index);
-        let _ = fs::remove_file(self.dir.join("seals").join(shard.index.to_string()));
     }
 
     fn shard_bytes(&self, shard: ShardId) -> u64 {
@@ -2821,6 +2814,41 @@ mod tests {
             ),
             "neither a retirement nor the compaction it makes due"
         );
+    }
+
+    /// A leader cut off since before the merge comes back with an append to a shard
+    /// that is gone. Taken, it would be acknowledged and never read (**E15**).
+    #[test]
+    fn a_dropped_shard_refuses_a_late_leaders_append_across_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let entity = entity_id("merged");
+        let late = |store: &dyn EntityStore| {
+            let stamp = Stamp::new(Term::new(5), 1);
+            let records = vec![b"late".to_vec()];
+            store.append_records(
+                shard(1),
+                &entity,
+                Seq::new(7),
+                stamp,
+                records,
+                WriteKind::Append,
+            )
+        };
+        let memory = MemoryEntityStore::new();
+        let file = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        for store in [&memory as &dyn EntityStore, &file] {
+            // Not sealed by the merge: a majority was, and this replica was not in it.
+            assert!(matches!(
+                store.prepare(shard(1), &entity, Term::new(5)),
+                ReadOutcome::Prepared(_)
+            ));
+            store.drop_shard(shard(1));
+            assert_eq!(late(store), StoreAck::Sealed);
+            assert_eq!(store.read(shard(1), &entity), Ok(ReadReply::default()));
+        }
+        drop(file);
+        let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        assert_eq!(late(&reopened), StoreAck::Sealed);
     }
 
     // --- The blob area's directories -----------------------------------------------

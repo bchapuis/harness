@@ -302,7 +302,9 @@ pub trait EntityStore: Send + Sync + 'static {
     /// Drop every entity under `shard` that `from` covers. Idempotent.
     fn remove_range(&self, shard: ShardId, from: KeyBound);
 
-    /// Drop everything under `shard`, its fence and bound included. Idempotent.
+    /// Drop every entity under `shard`, and refuse every later append to it for good.
+    /// Its fence stays. A leader cut off since before the merge may still write to it
+    /// (**E15**). The shard's index MUST NOT be used again. Idempotent.
     fn drop_shard(&self, shard: ShardId);
 
     /// An estimate of the bytes held under `shard`, the split trigger's signal
@@ -774,14 +776,8 @@ impl EntityStore for MemoryEntityStore {
     }
 
     fn drop_shard(&self, shard: ShardId) {
-        self.segments().retain(|(s, _), _| *s != shard);
-        self.blobs().retain(|(s, _), _| *s != shard);
-        self.inner
-            .fences
-            .lock()
-            .expect("entity store fences poisoned")
-            .remove(&shard);
-        self.seals().remove(&shard);
+        self.seal_range(shard, KeyBound::at(0));
+        self.remove_range(shard, KeyBound::at(0));
     }
 
     fn shard_bytes(&self, shard: ShardId) -> u64 {

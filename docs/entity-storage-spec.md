@@ -134,7 +134,9 @@ A shard's entities and its append bound:
 - A `KeyBound` covers every entity whose key hash is at or above one point of the key-hash space.
 - `seal_range` MUST durably refuse every `Append` to an entity the shard's append bound covers, at any term (`Sealed`), while admitting repairs and transfers.
 - A shard's append bound is the least bound it has been sealed at since its last `unseal`.
-- `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge (§7). `remove_range` drops every entity of the shard that its bound covers, and `drop_shard` everything under the shard, its fence and append bound included; both are idempotent.
+- `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge (§7). `remove_range` drops every entity of the shard that its bound covers, and `drop_shard` every entity of the shard; both are idempotent.
+- `drop_shard` MUST first durably bound the whole shard, and MUST leave that bound and the fence in place. A leader that was cut off before the merge can come back and append to the shard. Taken, its write would be acknowledged and never read (**E15**).
+- A caller MUST NOT use the index of a dropped shard again, since every append to it is refused for good.
 - `shard_bytes` estimates the bytes stored under the shard, the size trigger's signal (§7).
 
 Failure and format:
