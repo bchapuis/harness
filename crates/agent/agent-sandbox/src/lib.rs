@@ -40,7 +40,8 @@
 //! returned future, once they hold the workspace: under a microVM they first
 //! wait out a `shell` call in flight, whose end replaces the directory
 //! (machine-host §3.3). A file tool is small and capped. A program is bounded
-//! by fuel, not by the runtime's timeout, which bounds the outcome only.
+//! by fuel, not by the runtime's timeout, which bounds the outcome only, and a
+//! sandbox runs one program at a time, so that its one lease covers it.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -67,6 +68,7 @@ use serde_json::Value;
 mod compute;
 #[cfg(feature = "native")]
 mod container;
+mod files;
 #[cfg(feature = "native")]
 mod microvm;
 #[cfg(feature = "native")]
@@ -288,7 +290,7 @@ impl Tiers {
         match tier {
             // Its compiled runner only: a call's store lasts the call.
             #[cfg(feature = "compute")]
-            Tier::Compute => self.compute.release(),
+            Tier::Compute => self.compute.forget(),
             #[cfg(feature = "native")]
             Tier::Native => {
                 let task = tokio::spawn(async move { self.native.teardown_evicted().await });
@@ -370,8 +372,7 @@ fn bind(
     })
 }
 
-/// A closed tenant is a released sandbox.
-fn released(_: agent::Closed) -> ToolError {
+fn released() -> ToolError {
     ToolError::Sandbox("the sandbox was released".to_string())
 }
 
@@ -383,7 +384,9 @@ impl Sandbox for TieredSandbox {
             if let Some((tenant, weight)) = tiers.lease(tier)
                 && !tiers.evicted.admits_report(tier)
             {
-                tenant.admit(tier, weight).await.map_err(released)?;
+                let admitted = tenant.admit(tier, weight).await;
+                // A closed tenant is a released sandbox.
+                admitted.map_err(|agent::Closed| released())?;
             }
             Ok(())
         })
@@ -404,7 +407,10 @@ impl Sandbox for TieredSandbox {
             // from under it. Taken before the workspace, which a command
             // holds, so no lock is held while waiting for room.
             let _in_use = match tiers.lease(tier) {
-                Some((tenant, weight)) => tenant.enter(tier, weight).await.map_err(released)?,
+                Some((tenant, weight)) => {
+                    let entered = tenant.enter(tier, weight).await;
+                    entered.map_err(|agent::Closed| released())?
+                }
                 None => None,
             };
             #[cfg(feature = "native")]
@@ -415,7 +421,7 @@ impl Sandbox for TieredSandbox {
             let result = match tier {
                 Tier::Workspace => workspace::call(&tiers.dir, &name, &input),
                 #[cfg(feature = "compute")]
-                Tier::Compute => tiers.compute.call(&tiers.dir, &name, &input),
+                Tier::Compute => tiers.compute.call(&tiers.dir, &name, &input).await,
                 #[cfg(feature = "native")]
                 Tier::Native => tiers.native.call(&name, &input).await,
                 other => {
@@ -450,17 +456,17 @@ impl Sandbox for TieredSandbox {
     }
 
     /// The workspace directory stays: it is the caller's (agent-sandbox §3.1).
-    /// Waiting calls fail at once. The room goes back last: until the native
-    /// release returns, which waits out a running command, its environment
-    /// still holds its memory.
+    /// Waiting calls fail at once. The room goes back last: until the tiers'
+    /// releases return, which wait out a running call, its environment still
+    /// holds its memory.
     fn release(&self) -> BoxFuture<'static, ()> {
         if let Some(tenant) = &self.0.tenant {
             tenant.close();
         }
-        #[cfg(feature = "compute")]
-        self.0.compute.release();
         let tiers = Arc::clone(&self.0);
         Box::pin(async move {
+            #[cfg(feature = "compute")]
+            tiers.compute.release().await;
             #[cfg(feature = "native")]
             tiers.native.release().await;
             if let Some(tenant) = &tiers.tenant {
@@ -476,10 +482,10 @@ fn unknown_tool(name: &str) -> ToolError {
     ToolError::Sandbox(format!("tool not provided by this sandbox: {name}"))
 }
 
-/// FNV-1a 64: the agent seed, and the digest in a container's name and a
-/// VM's control directory. All three are visible outside the process, so the
-/// function must not change. Not collision-resistant, and no use needs it to
-/// be.
+/// FNV-1a 64: the agent seed, the digest in a container's name and a VM's
+/// control directory, and the mark of a synchronized workspace. The first
+/// three are visible outside the process, so the function must not change.
+/// Not collision-resistant, and no use needs it to be.
 #[cfg(any(feature = "compute", feature = "native"))]
 fn fnv64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;

@@ -200,11 +200,17 @@ async fn a_killed_vm_is_single_tier_loss() {
     let workspace = root.path().join("stl");
     let sandbox = open(config, &image, &workspace).await;
     shell(&sandbox, "true").await.expect("first");
-    let pids = vm_pids(&control_dir(&workspace));
+    let control = control_dir(&workspace);
+    let pids = vm_pids(&control);
     let killed = std::process::Command::new("kill")
         .args(["-9", &pids[0]])
         .status();
     assert!(killed.expect("kill").success());
+    // Dead before the next call looks, which must report it all the same: a
+    // zombie's command line is empty, so `pgrep -f` no longer finds it.
+    while !vm_pids(&control).is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 
     // An ordinary error while the workspace survives, and no silent
     // replacement within the call that found the loss.

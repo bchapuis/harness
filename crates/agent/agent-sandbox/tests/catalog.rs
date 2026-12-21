@@ -69,7 +69,8 @@ const S_CATALOG: &[CatalogEntry] = &[
         spec: "agent-sandbox §4.3",
         property: "Bounded admission: the leases live on a node never hold more than its admission bound, but for one environment heavier than the bound alone; a waiting call is granted in arrival order once room frees up, and is never passed over; only idle environments are evicted, and none is reused after its eviction",
         verify: &[Verify::SimTest(
-            "agent/agent/tests/admission.rs, admission.rs, agent/agent-sandbox/src/microvm/tests.rs",
+            "agent/agent/tests/admission.rs, admission.rs, agent/agent-sandbox/src/compute/tests.rs, \
+             agent/agent-sandbox/src/microvm/tests.rs",
         )],
     },
 ];

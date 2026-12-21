@@ -1,6 +1,9 @@
 //! The tier against hand-written modules standing in for the runner: S2, the
-//! bounds of agent-sandbox §5.2, and the release half of S5. `tests/compute.rs`
+//! bounds of agent-sandbox §5.2, the one program its lease covers (S6), and the
+//! release half of S5. `tests/compute.rs`
 //! runs the real runner.
+
+use futures::executor::block_on;
 
 use super::*;
 
@@ -88,7 +91,7 @@ fn bench(wat: &str, seed: u64, limits: ComputeLimits) -> Bench {
 
 impl Bench {
     fn run(&self, input: Value) -> Result<Value, ToolError> {
-        self.compute.call(&self.dir, "run_js", &input)
+        block_on(self.compute.call(&self.dir, "run_js", &input))
     }
 }
 
@@ -134,12 +137,12 @@ fn the_runner_receives_the_script_and_the_input() {
         );
     }
     refused(
-        bench.compute.call(&bench.dir, "run_module", &json!({})),
+        block_on(bench.compute.call(&bench.dir, "run_module", &json!({}))),
         "not provided",
     );
     let bare = ComputeTier::new(7, ComputeLimits::default(), None);
     refused(
-        bare.call(&bench.dir, "run_js", &json!({"code": "1"})),
+        block_on(bare.call(&bench.dir, "run_js", &json!({"code": "1"}))),
         "quickjs",
     );
 }
@@ -147,13 +150,18 @@ fn the_runner_receives_the_script_and_the_input() {
 #[test]
 fn the_module_is_built_on_the_first_call_and_dropped_on_release() {
     let bench = bench(&echo(), 7, ComputeLimits::default());
-    let built = || bench.compute.compiled.lock().expect("lock").is_some();
+    let built = || block_on(bench.compute.slot.lock()).compiled.is_some();
     assert!(!built(), "opening provisions nothing (agent-sandbox §4.2)");
     bench.run(json!({"code": ""})).expect("run");
     assert!(built());
-    bench.compute.release();
-    bench.compute.release();
+    bench.compute.forget();
+    assert!(!built(), "evicted");
+    bench.run(json!({"code": ""})).expect("built again");
+    block_on(bench.compute.release());
+    block_on(bench.compute.release());
     assert!(!built(), "S5");
+    refused(bench.run(json!({"code": ""})), "released");
+    assert!(!built(), "a released tier builds nothing");
 }
 
 #[test]
@@ -202,4 +210,92 @@ fn what_a_module_makes_the_host_spend_is_bounded() {
     };
     refused(run(&memory, one_page), "instantiate");
     refused(run(&memory, ComputeLimits::default()), "not JSON");
+}
+
+/// Says whether another call was inside `run` with it. While inside, the
+/// workspace's file `in` holds one byte, and a loop keeps it there. It looks as
+/// it enters and again as it leaves, since two that enter at once see nothing.
+fn overlap_detector() -> String {
+    format!(
+        r#"(module
+  (import "sandbox" "workspace_size" (func $size (param i32 i32) (result i64)))
+  (import "sandbox" "workspace_write" (func $write (param i32 i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "in")
+  (data (i32.const 32) "true")
+  (data (i32.const 40) "false")
+  {ALLOC}
+  (func (export "run") (param i32 i32) (result i64)
+    (local $left i32)
+    ;; (32 << 32) | 4
+    (if (i64.eq (call $size (i32.const 16) (i32.const 2)) (i64.const 1))
+      (then (return (i64.const 137438953476))))
+    (drop (call $write (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 1)))
+    (local.set $left (i32.const 50000000))
+    (loop $spin
+      (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+      (br_if $spin (local.get $left)))
+    (if (i64.ne (call $size (i32.const 16) (i32.const 2)) (i64.const 1))
+      (then (return (i64.const 137438953476))))
+    (drop (call $write (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0)))
+    ;; (40 << 32) | 5
+    i64.const 171798691845))"#
+    )
+}
+
+/// agent-sandbox §4.3: a sandbox holds one lease at `Compute`, the memory
+/// bound of one store, so its calls do not overlap, and its release waits for
+/// the one under way.
+#[test]
+fn one_lease_covers_one_program_at_a_time() {
+    let bench = bench(&overlap_detector(), 7, ComputeLimits::default());
+    let call = || bench.run(json!({"code": ""}));
+    assert_eq!(call(), Ok(json!(false)), "builds the runner");
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let calls = [(); 4].map(|()| {
+            scope.spawn(|| {
+                start.wait();
+                call()
+            })
+        });
+        for ran in calls {
+            assert_eq!(ran.join().expect("join"), Ok(json!(false)));
+        }
+    });
+
+    let inside = || bench.dir.metadata("in").expect("in").len() == 1;
+    std::thread::scope(|scope| {
+        scope.spawn(call);
+        while !inside() {
+            std::hint::spin_loop();
+        }
+        block_on(bench.compute.release());
+        assert!(!inside(), "released under a running program");
+    });
+}
+
+/// agent-sandbox §5.2: a script's size is compared with the cap before it
+/// sizes anything, and a pipe is not waited on.
+#[test]
+fn a_script_file_is_read_no_further_than_its_cap() {
+    let bench = bench(&echo(), 7, ComputeLimits::default());
+    let huge = std::fs::File::create(bench.root.path().join("huge.js")).expect("create");
+    huge.set_len(1 << 42).expect("a sparse file");
+    refused(bench.run(json!({"file": "huge.js"})), "cap");
+    let made = std::process::Command::new("mkfifo")
+        .arg(bench.root.path().join("pipe.js"))
+        .status();
+    assert!(made.expect("mkfifo").success());
+    refused(bench.run(json!({"file": "pipe.js"})), "regular");
+}
+
+/// A file that a command shortens after its length was read.
+#[test]
+fn a_short_read_reports_what_was_copied() {
+    let mut dst = [0u8; 8];
+    assert_eq!(fill(&b"abc"[..], 8, &mut dst).expect("read"), 3);
+    assert_eq!(&dst[..4], b"abc\0");
+    let whole = fill(&b"abcdefgh..."[..], 11, &mut dst).expect("read");
+    assert_eq!(whole, 11, "a full buffer yields the file's length");
 }

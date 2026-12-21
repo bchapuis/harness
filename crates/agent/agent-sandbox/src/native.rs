@@ -24,6 +24,10 @@ use crate::microvm::NativeMicroVm;
 /// Cap on a captured output stream: the journal carries it.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
+/// What the host keeps of each output stream while a command runs. The rest is
+/// read and dropped, so a command that prints without end costs no memory.
+pub(crate) const KEPT_BYTES: usize = 256 * 1024;
+
 /// The mechanism a deployment chose to run `shell` in.
 #[derive(Clone)]
 pub(crate) enum Mechanism {
@@ -46,8 +50,10 @@ pub(crate) fn shell_tool(mechanism: &Mechanism) -> ToolDecl {
         Mechanism::MicroVm(_) => {
             "Run a POSIX shell command (`/bin/sh -c`) inside the agent's microVM. The \
              agent workspace is synchronized to /workspace (the working directory) before \
-             the command and back after it; there is no network. Returns exit_code, stdout, \
-             and stderr."
+             the command and back after it; there is no network. What a background or \
+             timed-out command writes to /workspace comes back with the next command, \
+             unless another tool changed the workspace first: its version then replaces \
+             theirs. Returns exit_code, stdout, and stderr."
         }
     };
     ToolDecl {
@@ -90,7 +96,7 @@ pub(crate) fn warm(
 pub(crate) enum Native {
     /// Every call fails with this reason, and nothing is ever provisioned.
     Unconfigured(&'static str),
-    Container(NativeContainer),
+    Container(Box<NativeContainer>),
     MicroVm(Box<NativeMicroVm>),
 }
 
@@ -116,13 +122,13 @@ impl Native {
                 "native: this provider names neither a container CLI nor a microVM \
                  config, so it has no native mechanism to run the image under",
             ),
-            Some(Mechanism::Container(cli)) => Native::Container(NativeContainer::new(
+            Some(Mechanism::Container(cli)) => Native::Container(Box::new(NativeContainer::new(
                 cli,
                 image,
                 host_workspace,
                 agent,
                 evicted,
-            )),
+            ))),
             Some(Mechanism::MicroVm(config)) => Native::MicroVm(Box::new(NativeMicroVm::new(
                 config,
                 image,
@@ -207,5 +213,10 @@ pub(crate) fn capped(bytes: &[u8]) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}… [truncated {} bytes]", &text[..end], text.len() - end)
+    // Not how much was cut: the host did not keep it all to count.
+    format!(
+        "{}… [truncated at {} KiB]",
+        &text[..end],
+        MAX_OUTPUT_BYTES / 1024
+    )
 }
