@@ -103,7 +103,7 @@ pub(crate) fn decode_payload<T: serde::de::DeserializeOwned>(
 /// The composite snapshot's stamp (entity-storage §11). `postcard` bytes carry no
 /// structure of their own, so the version is read before the body.
 pub(crate) const SNAPSHOT: compatibility::Stamp =
-    compatibility::Stamp::new(b"ENSNAP", compatibility::Format::new("entity.snapshot", 1));
+    compatibility::Stamp::new(b"ENSNAP", compatibility::Format::new("entity.snapshot", 2));
 
 /// Facet 0's encoded state in a snapshot: inline, or past
 /// [`MAX_SNAPSHOT_INLINE_BYTES`] as content-defined chunks in the blob area, so a

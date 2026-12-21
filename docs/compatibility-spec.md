@@ -41,7 +41,7 @@ An owner MUST declare each format once, with one name and one own version. A for
 
 ### 3.2 Positional bodies
 
-Any change to a positional body's layout, a variant appended at the end included, MUST be a new version of the format that carries it. The same holds for a wire vocabulary. A payload inside another format's body takes the carrier's version, unless the carrier versions only an envelope: `entity.shard_map` and `actor.membership` ride `actor.raft.log` entries and carry their own stamps.
+Any change to a positional body's layout, a variant appended at the end included, MUST be a new version of the format that carries it. The same holds for a wire vocabulary. A payload inside another format's body takes the carrier's version, unless the carrier versions only an envelope: `entity.shard_map` and `actor.membership` ride `actor.raft.log` entries, `entity.workspace.record` rides `entity.record`, and all three carry their own stamps.
 
 ### 3.3 Refusal versus corruption
 
@@ -73,7 +73,8 @@ Every durable or wire format MUST appear in this table.
 | `actor.raft.snapshot` | 1 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
 | `actor.raft.voters` | 1 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
 | `entity.record` | 1 | the envelope byte's high bit | entity-storage §11 |
-| `entity.snapshot` | 1 | `ENSNAP`, ahead of the composite | entity-storage §11 |
+| `entity.workspace.record` | 1 | `ENWSPC`, ahead of each payload | entity-facets §5.1 |
+| `entity.snapshot` | 2 | `ENSNAP`, ahead of the composite | entity-storage §11 |
 | `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |
 | `entity.store.manifest` | 2 | log header's record schema | entity-storage §11 |
 | `entity.store.segment` | 2 | log header's record schema | entity-storage §11 |
