@@ -33,7 +33,7 @@ A **facet** is a durable storage feature of one entity, built from records and b
 - **Logical and physical facets:** a logical facet's form changes only by folding its records; a physical facet's form is node-local state a decision changes directly, and a **capture** records its delta.
 - **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the record order.
 - **Accessor:** a declared facet's operations (§5) on a decision's context.
-- **Durable tree, exclusions:** the workspace directory's regular files with a valid UTF-8 path and no component among the facet's exclusions; the names an entity type declares with the facet, by default `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, and `build`.
+- **Durable tree, exclusions:** the workspace directory's subdirectories, regular files, and symbolic links that have a valid UTF-8 path with no component among the facet's exclusions; the names an entity type declares with the facet, by default `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, and `build`.
 - **Deadline, alarm decision, alarm index:** the instant an entity's alarm is due; the decision a due deadline runs (entity §4); the pending deadlines of one hosted type's entities in one shard, held by an entity of type `entity.AlarmIndex` (§6.2).
 - **Step, step id, memo, launch guard:** an external effect whose result returns to its entity as an `entity.StepDone` command (§6.2); the step's name; the committed results by step id; the steps the current activation has launched, never journaled.
 
@@ -116,22 +116,39 @@ A boundary between a consumer and the host.
 
 ### 5.1 Workspace (physical)
 
-A node-local directory whose durable tree is bounded at 64 MiB (2^26 bytes).
+A node-local directory whose durable tree is bounded at 64 MiB (2^26 bytes). The tree's size is the sum of its files' contents and its links' targets.
+
+The facet keeps, for each path of the durable tree:
+
+| Kind | Kept |
+|---|---|
+| directory | the read, write, and execute mode bits, for an empty directory too |
+| regular file | the same mode bits, and the content |
+| symbolic link | the target, byte for byte, wherever it points and whether or not it exists |
+
+It keeps nothing else. The owner, the times, and the set-user-id, set-group-id, and sticky bits are dropped, two hard links to one file come back as two files, and a socket, a pipe, or a device is not captured. The workspace directory's own mode is the host's.
 
 | Operation | Takes | Yields |
 |---|---|---|
 | directory | | the directory's path, valid once rehydration has materialized it |
-| capture | | the count of files written and removed and the durable tree's size, or an error: not materialized, directory lost, tree over the bound, or a local I/O failure |
-| committed tree | | the committed durable tree's size and a digest of its paths and contents, or an error: not materialized |
+| capture | | the count of files and links written and removed and the durable tree's size, or an error: not materialized, directory lost, tree over the bound, or a local I/O failure |
+| committed tree | | the committed durable tree's size and a digest of its paths, kinds, modes, and contents, or an error: not materialized |
 | clear | | nothing, or an error: not materialized, directory lost, or a local I/O failure |
 
-- A capture stages one record per changed file, with its content, and one naming the deleted paths (**E19**).
+- A capture stages one record per path that is new or changed, with all that is kept of it, and one naming the deleted paths (**E19**). A mode or a target that changed alone is a change.
+- A path whose kind changed, a file that became a directory for one, is both deleted and written.
+- A batch MUST delete before it writes. It MUST delete what a directory holds before the directory, and write a directory before what it holds.
 - A capture of an unchanged tree stages nothing.
-- A clear empties the directory, the excluded names included, and stages the deletion of every durable path in place of whatever was staged. It follows no link out of the directory.
+- A capture or a clear replaces whatever the decision staged before it, so the last one decides what commits.
+- A clear empties the directory, the excluded names included, and stages the deletion of every durable path.
 - An entity type's exclusions are fixed: a capture reads a name excluded after its files were captured as their deletion.
-- The contribution and the root set are the blobs of each durable file's content (**F3**).
+- The contribution is every durable path with all that is kept of it. A file's content travels as blobs, which are the root set (**F3**).
 - A snapshot that finds a durable file differing from its committed content MUST fail.
+- A restore MUST start from an empty directory. If it cannot remove what an earlier activation left, it MUST fail (**E20**). A directory whose mode forbids changing it is made writable first.
+- A recorded mode MUST NOT stop a later record from applying: directories take their modes after the last record.
+- No capture, clear, snapshot, restore, or replay follows a symbolic link. A record or a contribution that names a path through a link MUST abort the activation, and a capture that meets a link where it had seen a file or a directory MUST fail.
 - A record path that is empty or has an empty, `.`, or `..` component MUST abort the activation.
+- Each record's payload carries the stamp of `entity.workspace.record` (compatibility §4).
 
 ### 5.2 KV (logical)
 
@@ -254,4 +271,5 @@ This document defines the catalog rows **E19** (§4.1, §4.3), **E20** (§4.2, �
 - The host, its facets, and the consumer's code share one trusted process.
 - A facet reads only what the host wrote under the entity's fence (entity-storage §5), and blob reads are verified (**E17**).
 - Replay stays inside the workspace directory (§5.1), and a SQL statement inside its database (§5.3).
+- The workspace's symbolic links are chosen by whatever wrote them, and a restore puts them back. A link can point at any path of the host, so a consumer that opens workspace paths on the host MUST NOT follow a link out of the directory.
 - Transport security, the deserialization allowlist, and authorization are entity §11's.

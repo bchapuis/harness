@@ -1,11 +1,17 @@
 //! The workspace facet under the cluster fault sweep (entity-facets §5.1, entity
 //! §1.2): delta records on the record quorum and checkpoint chunks on the blob
-//! quorum (entity-storage §9), under the full fault matrix. A read of a client's own path returns a value it may see, or an
-//! error: capture byte-determinism (F1) plus lossless failover (E14).
+//! quorum (entity-storage §9), under the full fault matrix. A client's path turns
+//! from a file into a symlink into a directory and back, each with its mode. A
+//! read of it returns what the client may see there, or an error: capture
+//! byte-determinism (F1) plus lossless failover (E14).
 
 mod support;
 
+use std::fs;
+use std::io;
 use std::marker::PhantomData;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -98,13 +104,96 @@ impl<S: EntitySystem> Entity for Studio<S> {
     }
 }
 
+/// What stands at a client's path. Unlike the facet's own types, it is read and
+/// written as a tool would, by path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Shape {
+    File { mode: u32, bytes: Vec<u8> },
+    Link { target: String },
+    Dir { mode: u32, child: Vec<u8> },
+}
+
+impl Shape {
+    fn draw(n: u64) -> Shape {
+        let of = |modes: [u32; 4]| modes[(n / 4 % 4) as usize];
+        match n % 4 {
+            0 | 1 => Shape::File {
+                mode: of([0o644, 0o755, 0o600, 0o444]),
+                bytes: content(n),
+            },
+            // Some targets lead out of the workspace, and most to nothing.
+            2 => Shape::Link {
+                target: format!("{}f{}.bin", ["", "../../"][(n / 4 % 2) as usize], n / 8 % 3),
+            },
+            _ => Shape::Dir {
+                mode: of([0o755, 0o700, 0o555, 0o750]),
+                child: content(n),
+            },
+        }
+    }
+
+    fn kind(&self) -> usize {
+        match self {
+            Shape::File { .. } => 0,
+            Shape::Link { .. } => 1,
+            Shape::Dir { .. } => 2,
+        }
+    }
+
+    /// Put the shape at `disk`, in place of whatever is there.
+    fn place(&self, disk: &Path) -> io::Result<()> {
+        let chmod = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        fs::create_dir_all(disk.parent().expect("a client's directory"))?;
+        match fs::symlink_metadata(disk) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(meta) if meta.is_dir() => {
+                chmod(disk, 0o700)?;
+                fs::remove_dir_all(disk)?;
+            }
+            Ok(_) => fs::remove_file(disk)?,
+        }
+        match self {
+            Shape::File { mode, bytes } => {
+                fs::write(disk, bytes)?;
+                chmod(disk, *mode)
+            }
+            Shape::Link { target } => std::os::unix::fs::symlink(target, disk),
+            Shape::Dir { mode, child } => {
+                fs::create_dir(disk)?;
+                fs::write(disk.join("child"), child)?;
+                chmod(disk, *mode)
+            }
+        }
+    }
+
+    /// What stands at `disk`, or `None` for nothing.
+    fn observe(disk: &Path) -> io::Result<Option<Shape>> {
+        let meta = match fs::symlink_metadata(disk) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            meta => meta?,
+        };
+        let mode = meta.permissions().mode() & 0o7777;
+        Ok(Some(if meta.is_symlink() {
+            let target = fs::read_link(disk)?.to_string_lossy().into_owned();
+            Shape::Link { target }
+        } else if meta.is_dir() {
+            let child = fs::read(disk.join("child"))?;
+            Shape::Dir { mode, child }
+        } else {
+            let bytes = fs::read(disk)?;
+            Shape::File { mode, bytes }
+        }))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Put {
     path: String,
-    content: Vec<u8>,
+    shape: Shape,
 }
 impl Message for Put {
-    type Reply = Result<u64, WorkspaceError>;
+    type Reply = Result<(), WorkspaceError>;
     const MANIFEST: Manifest = Manifest::new("test.WorkspacePut");
 }
 impl<S: EntitySystem> EntityHandler<Put> for Studio<S> {
@@ -113,24 +202,14 @@ impl<S: EntitySystem> EntityHandler<Put> for Studio<S> {
         _state: &(),
         msg: Put,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<u64, WorkspaceError>) {
-        let dir = match ctx.workspace().dir_path() {
-            Ok(dir) => dir,
-            Err(e) => return (vec![], Err(e)),
-        };
-        let disk = dir.join(&msg.path);
-        if let Some(parent) = disk.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            return (vec![], Err(WorkspaceError::Io(e.to_string())));
-        }
-        if let Err(e) = std::fs::write(&disk, &msg.content) {
-            return (vec![], Err(WorkspaceError::Io(e.to_string())));
-        }
-        match ctx.workspace().capture() {
-            Ok(_) => (vec![], Ok(msg.content.len() as u64)),
-            Err(e) => (vec![], Err(e)),
-        }
+    ) -> (Vec<NoEvent>, Result<(), WorkspaceError>) {
+        let put = ctx.workspace().dir_path().and_then(|dir| {
+            msg.shape
+                .place(&dir.join(&msg.path))
+                .map_err(|e| WorkspaceError::Io(e.to_string()))?;
+            ctx.workspace().capture().map(drop)
+        });
+        (vec![], put)
     }
 }
 
@@ -139,7 +218,7 @@ struct Get {
     path: String,
 }
 impl Message for Get {
-    type Reply = Result<Vec<u8>, WorkspaceError>;
+    type Reply = Result<Option<Shape>, WorkspaceError>;
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceGet");
 }
 impl<S: EntitySystem> EntityHandler<Get> for Studio<S> {
@@ -148,13 +227,10 @@ impl<S: EntitySystem> EntityHandler<Get> for Studio<S> {
         _state: &(),
         msg: Get,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<Vec<u8>, WorkspaceError>) {
-        let dir = match ctx.workspace().dir_path() {
-            Ok(dir) => dir,
-            Err(e) => return (vec![], Err(e)),
-        };
-        let read =
-            std::fs::read(dir.join(&msg.path)).map_err(|e| WorkspaceError::Io(e.to_string()));
+    ) -> (Vec<NoEvent>, Result<Option<Shape>, WorkspaceError>) {
+        let read = ctx.workspace().dir_path().and_then(|dir| {
+            Shape::observe(&dir.join(&msg.path)).map_err(|e| WorkspaceError::Io(e.to_string()))
+        });
         (vec![], read)
     }
 }
@@ -172,29 +248,42 @@ fn content(n: u64) -> Vec<u8> {
 /// deposed leader may serve an older admissible value.
 #[derive(Default)]
 struct PathState {
-    committed: Option<Vec<u8>>,
-    ambiguous: Vec<Vec<u8>>,
+    /// `None` until a write commits: nothing stands at the path.
+    committed: Option<Shape>,
+    ambiguous: Vec<Option<Shape>>,
+    /// The last commit replaced a shape of another kind.
+    swapped: bool,
 }
 
 impl PathState {
     /// A commit orders after every earlier attempt, so it supersedes them.
-    fn committed(&mut self, bytes: Vec<u8>) {
-        self.committed = Some(bytes);
+    fn committed(&mut self, shape: Shape) {
+        let old = self.committed.as_ref();
+        self.swapped = old.is_some_and(|old| old.kind() != shape.kind());
+        self.committed = Some(shape);
         self.ambiguous.clear();
     }
 
-    fn may_have_landed(&mut self, bytes: Vec<u8>) {
-        self.ambiguous.push(bytes);
+    fn may_have_landed(&mut self, shape: Shape) {
+        self.ambiguous.push(Some(shape));
     }
 
-    fn admits(&self, got: &[u8]) -> bool {
-        self.committed.as_deref() == Some(got) || self.ambiguous.iter().any(|v| v == got)
+    fn admits(&self, got: &Option<Shape>) -> bool {
+        self.committed == *got || self.ambiguous.contains(got)
     }
+}
+
+/// How many reads were checked: by the kind of what stood there, and of a path
+/// whose last commit changed its kind.
+#[derive(Default)]
+struct Verified {
+    kinds: [AtomicU64; 3],
+    swaps: AtomicU64,
 }
 
 /// Write, read, and overwrite traffic on a few workspaces. Each client writes
 /// only its own subtree (`c{client}/...`), so no cross-client race; `stale` is
-/// set if a read ever returns bytes its [`PathState`] does not admit.
+/// set if a read ever returns what its [`PathState`] does not admit.
 struct WorkspaceSweep {
     clients: usize,
     ops: u64,
@@ -206,7 +295,7 @@ struct WorkspaceSweep {
     /// Let the nemesis kill and re-launch node processes.
     restarting: bool,
     stale: Arc<AtomicBool>,
-    reads_verified: Arc<AtomicU64>,
+    verified: Arc<Verified>,
     /// Each node's records, which a restart reloads (`DurableStores`).
     stores: DurableStores,
     exercised: Exercised,
@@ -221,7 +310,7 @@ impl WorkspaceSweep {
             hibernating: false,
             restarting: false,
             stale: Arc::new(AtomicBool::new(false)),
-            reads_verified: Arc::new(AtomicU64::new(0)),
+            verified: Arc::default(),
             stores: DurableStores::default(),
             exercised: Exercised::default(),
         }
@@ -253,11 +342,20 @@ impl WorkspaceSweep {
     fn assert_reads_never_stale(&self) {
         assert!(
             !self.stale.load(Ordering::SeqCst),
-            "a read returned bytes other than the last committed write (F1/E14)",
+            "a read returned something other than the last committed write (F1/E14)",
         );
+        for (kind, reads) in ["file", "symlink", "directory"]
+            .iter()
+            .zip(&self.verified.kinds)
+        {
+            assert!(
+                reads.load(Ordering::SeqCst) > 0,
+                "no read ever returned a {kind}: its check never ran",
+            );
+        }
         assert!(
-            self.reads_verified.load(Ordering::SeqCst) > 0,
-            "no read ever returned bytes: the integrity check never ran",
+            self.verified.swaps.load(Ordering::SeqCst) > 0,
+            "no read ever checked a path that had changed kind",
         );
     }
 }
@@ -306,7 +404,7 @@ impl ClusterWorkload for WorkspaceSweep {
         let restarting = self.restarting;
         let config = self.config();
         let stale = Arc::clone(&self.stale);
-        let reads_verified = Arc::clone(&self.reads_verified);
+        let verified = Arc::clone(&self.verified);
         let facets = self.scratch.path().to_path_buf();
         self.stores.clear();
         let stores = self.stores.factory();
@@ -336,7 +434,7 @@ impl ClusterWorkload for WorkspaceSweep {
                 let clock = clock.clone();
                 let entropy = entropy.clone();
                 let stale = Arc::clone(&stale);
-                let reads_verified = Arc::clone(&reads_verified);
+                let verified = Arc::clone(&verified);
                 tasks.push(async move {
                     let mut paths: std::collections::BTreeMap<(String, String), PathState> =
                         std::collections::BTreeMap::new();
@@ -345,28 +443,32 @@ impl ClusterWorkload for WorkspaceSweep {
                         let path = format!("c{c}/f{}.bin", entropy.next_u64() % 3);
                         let entity = entities.entity(&key);
                         if entropy.next_u64().is_multiple_of(2) {
-                            let bytes = content(entropy.next_u64());
+                            let shape = Shape::draw(entropy.next_u64());
                             let outcome = entity
                                 .ask_timeout(
                                     Put {
                                         path: path.clone(),
-                                        content: bytes.clone(),
+                                        shape: shape.clone(),
                                     },
                                     Duration::from_secs(2),
                                 )
                                 .await;
                             let state = paths.entry((key, path)).or_default();
                             match outcome {
-                                Ok(Ok(_)) => state.committed(bytes),
+                                Ok(Ok(())) => state.committed(shape),
                                 // Refused before any store (§6, entity-storage §5).
                                 Err(EntityError::NotLeader(_)) => {}
                                 Err(EntityError::Unavailable(_) | EntityError::Call(_)) => {
-                                    state.may_have_landed(bytes)
+                                    state.may_have_landed(shape)
                                 }
-                                // Nothing committed, but the file was written
-                                // before the capture and stays live until the
+                                // Nothing committed, but the old shape was
+                                // removed and the new one perhaps written before
+                                // the capture, and that stays live until the
                                 // next activation wipes it.
-                                Ok(Err(_)) => state.may_have_landed(bytes),
+                                Ok(Err(_)) => {
+                                    state.ambiguous.push(None);
+                                    state.may_have_landed(shape);
+                                }
                             }
                         } else if let Some(state) = paths.get(&(key.clone(), path.clone()))
                             && let Ok(Ok(got)) = entity
@@ -376,7 +478,12 @@ impl ClusterWorkload for WorkspaceSweep {
                             if !state.admits(&got) {
                                 stale.store(true, Ordering::SeqCst);
                             }
-                            reads_verified.fetch_add(1, Ordering::SeqCst);
+                            if let Some(got) = &got {
+                                verified.kinds[got.kind()].fetch_add(1, Ordering::SeqCst);
+                                if state.swapped {
+                                    verified.swaps.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
                         }
                         if hibernating && op % 2 == 1 {
                             clock.sleep(IDLE_FOR).await;
