@@ -33,4 +33,4 @@ actor-cluster.workspace = true
 actor-simulation.workspace = true
 futures.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "test-util"] }

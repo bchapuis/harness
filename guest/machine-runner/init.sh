@@ -22,7 +22,8 @@ SOCK_DIR=${MACHINE_SOCK_DIR:-/run/guest}
 WORKSPACE=${MACHINE_WORKSPACE:-/machine/workspace}
 # machine_proto::GUEST_PORT.
 GUEST_PORT=62
-ROOT=/machine/root
+# Only the script's test sets this one.
+ROOT=${MACHINE_ROOT:-/machine/root}
 SOCK=$SOCK_DIR/$GUEST_PORT.sock
 
 test -f "$IMAGE" || { echo "machine runner: no image at $IMAGE" >&2; exit 1; }
@@ -62,7 +63,7 @@ mkdir -p "$ROOT"
 mount -t ext4 "$DEV" "$ROOT"
 
 test -x "$ROOT/usr/sbin/machine-guest" || {
-  echo "machine runner: $IMAGE has no /usr/sbin/machine-guest: `machine-guest` is \
+  echo "machine runner: $IMAGE has no /usr/sbin/machine-guest: machine-guest is \
 part of the image (machine-host §3.2); build it with guest/machine-image/build.sh" >&2
   exit 1
 }
@@ -109,6 +110,6 @@ trap stop TERM INT
 # performs host-side, so one `machine-guest` binary serves both mechanisms. The host
 # cannot dial a socket in this namespace, hence `docker exec`.
 chroot "$ROOT" /usr/sbin/machine-guest --uds "$SOCK" &
-AGENT=$!
+GUEST=$!
 echo "machine runner: $IMAGE on $DEV, guest on $ROOT$SOCK"
 wait "$GUEST" || true

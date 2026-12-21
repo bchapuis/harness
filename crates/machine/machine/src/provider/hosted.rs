@@ -3,12 +3,15 @@
 //! (machine-host §3.3).
 //!
 //! The guest's drive is a copy of its base image, made at boot and removed
-//! with the running machine, so a root never outlives its machine. Where the
-//! mechanism copies the workspace, the copy moves through the guest.
+//! with the running machine, so a root never outlives its machine. A node
+//! killed outright leaves both, and the roots it left name the machines its
+//! next process stops before it does anything else. Where the mechanism copies
+//! the workspace, the copy moves through the guest.
 //! `machine-guest` ships in the user's own image, so every exchange with it is
 //! bounded in size and in time: a guest that stops answering costs a capture
 //! its workspace delta, never the alarm that is the session lease.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -54,6 +57,9 @@ const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// needs over a slow channel.
 const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The bound on stopping one machine a killed node left behind.
+const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Firecracker microVMs, from the VMM binary and a guest kernel.
 pub fn microvm_host(
     binary: impl Into<PathBuf>,
@@ -78,6 +84,43 @@ pub struct HostedProvider {
     node: String,
     roots: PathBuf,
     egress: Option<Arc<Egress>>,
+    serving: Serving,
+}
+
+/// The machines this process started and has not stopped, by entity. Only
+/// these are reached: a name alone could also find a machine an earlier
+/// process left.
+type Serving = Arc<Mutex<BTreeMap<EntityId, Arc<dyn LiveMachine>>>>;
+
+/// One machine's place among those being served, given up when dropped.
+struct Served {
+    serving: Serving,
+    machine: EntityId,
+    live: Arc<dyn LiveMachine>,
+}
+
+impl Served {
+    fn new(serving: Serving, machine: EntityId, live: Arc<dyn LiveMachine>) -> Served {
+        let mut machines = serving.lock().expect("serving");
+        machines.insert(machine.clone(), Arc::clone(&live));
+        drop(machines);
+        Served {
+            serving,
+            machine,
+            live,
+        }
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let mut machines = self.serving.lock().expect("serving");
+        // A later machine of the same entity keeps its place.
+        let found = machines.get(&self.machine);
+        if found.is_some_and(|live| Arc::ptr_eq(live, &self.live)) {
+            machines.remove(&self.machine);
+        }
+    }
 }
 
 /// A machine's root: a copy of its base image, removed when dropped.
@@ -94,41 +137,78 @@ impl HostedProvider {
     /// node's own, that holds each running machine's root. One gets a network
     /// device only with an `egress` configuration and a host that accepts a
     /// tap.
-    pub fn new(
+    ///
+    /// The machines an earlier process of this node left running are stopped
+    /// first, and one that might still run fails the call: it could write the
+    /// directory its successor is started over.
+    pub async fn new(
         host: Arc<dyn MachineHost>,
         node: impl Into<String>,
         roots: impl Into<PathBuf>,
         egress: Option<EgressConfig>,
-    ) -> HostedProvider {
+    ) -> Result<HostedProvider, ProviderError> {
         let egress = egress.filter(|_| host.accepts_tap()).map(Egress::new);
         let (node, roots) = (node.into(), roots.into());
-        // No machine of this node runs yet, so a root found here is one a
-        // crashed node left behind.
-        let _ = std::fs::remove_dir_all(&roots);
-        HostedProvider {
+        let failed = |e| ProviderError(format!("roots {}: {e}", roots.display()));
+        std::fs::create_dir_all(&roots).map_err(failed)?;
+        // One spelling, since the machines' names are taken from it.
+        let roots = roots.canonicalize().map_err(failed)?;
+        let provider = HostedProvider {
             host,
             node,
             roots,
             egress,
+            serving: Serving::default(),
+        };
+        provider.stop_leftovers().await?;
+        Ok(provider)
+    }
+
+    /// Stop every machine whose root an earlier process of this node left, and
+    /// remove the root. A root goes only once its machine is known to be gone,
+    /// so a failure leaves it for the next attempt.
+    async fn stop_leftovers(&self) -> Result<(), ProviderError> {
+        let failed = |e| ProviderError(format!("roots {}: {e}", self.roots.display()));
+        for entry in std::fs::read_dir(&self.roots).map_err(failed)? {
+            let root = entry.map_err(failed)?.path();
+            if let Some(id) = root.file_stem().and_then(|stem| stem.to_str()) {
+                let name = MachineName::on_node(&self.node, id);
+                let stop = self.host.stop_by_name(&name);
+                let stopped = tokio::time::timeout(LEFTOVER_TIMEOUT, stop).await;
+                let stopped = stopped.unwrap_or_else(|_| {
+                    let late = format!("not stopped within {LEFTOVER_TIMEOUT:?}");
+                    Err(HostError::Mechanism(late))
+                });
+                stopped.map_err(|e| {
+                    let name = name.as_str();
+                    ProviderError(format!("{name}, left by an earlier process: {e}"))
+                })?;
+            }
+            std::fs::remove_file(&root).map_err(failed)?;
         }
+        Ok(())
     }
 
-    /// A digest of the entity's id, which the machine's name on this node and its
-    /// root file use: the id may hold characters a path or a container name cannot.
-    fn entity_digest(machine: &EntityId) -> String {
-        BlobId::of(machine.to_string().as_bytes()).to_string()
+    /// What the machine's name on this node and its root file use: a digest,
+    /// since an entity's id may hold characters a path or a container name
+    /// cannot. It covers the roots' path, so two clusters on one host can
+    /// number their nodes alike and not stop each other's machines.
+    fn local_id(&self, machine: &EntityId) -> String {
+        let scoped = format!("{}\n{machine}", self.roots.display());
+        BlobId::of(scoped.as_bytes()).to_string()
     }
 
-    fn machine_name(&self, machine: &EntityId) -> MachineName {
-        MachineName::on_node(&self.node, &Self::entity_digest(machine))
-    }
-
-    /// A stream to `machine`'s guest, from the name alone, on which the
-    /// caller opens a channel. [`HostError::Gone`] when no machine of that
-    /// entity runs on this node.
+    /// A stream to `machine`'s guest, on which the caller opens a channel.
+    /// [`HostError::Gone`] unless this process started the machine and it
+    /// still runs. The caller bounds the call in time.
     pub async fn connect_guest(&self, machine: &EntityId) -> Result<Box<dyn Duplex>, HostError> {
-        let name = self.machine_name(machine);
-        self.host.connect_by_name(&name, GUEST_PORT).await
+        let live = self.serving.lock().expect("serving").get(machine).cloned();
+        let live = live.ok_or_else(|| HostError::Gone(format!("{machine}: not run here")))?;
+        match live.connect(GUEST_PORT).await {
+            // A guest that cannot be reached is not a machine that is gone.
+            Err(HostError::Gone(e)) if live.alive().await => Err(HostError::Mechanism(e)),
+            connected => connected,
+        }
     }
 
     /// Open a channel of `kind` to `machine`'s guest.
@@ -179,9 +259,11 @@ impl MachineProvider for HostedProvider {
                 .inspect_err(|e| eprintln!("machine egress: {machine} boots without a NIC: {e}"))
                 .ok()
         });
-        let root = self.roots.join(Self::entity_digest(&machine) + ".img");
+        let id = self.local_id(&machine);
+        let root = self.roots.join(format!("{id}.img"));
+        let serving = Arc::clone(&self.serving);
         let machine_spec = MachineSpec {
-            name: self.machine_name(&machine),
+            name: MachineName::on_node(&self.node, &id),
             image: root.clone(),
             workspace: spec.workspace.clone(),
             vcpus: spec.vcpus,
@@ -216,6 +298,7 @@ impl MachineProvider for HostedProvider {
                 )));
             }
             let running = HostedMachine {
+                served: Mutex::new(None),
                 live,
                 workspace: spec.workspace,
                 egress: Mutex::new(wired),
@@ -227,12 +310,17 @@ impl MachineProvider for HostedProvider {
                 running.stop().await;
                 return Err(ProviderError(format!("{machine}: {e}")));
             }
+            let served = Served::new(serving, machine, Arc::clone(&running.live));
+            *running.served.lock().expect("served") = Some(served);
             Ok(Arc::new(running) as Arc<dyn RunningMachine>)
         })
     }
 }
 
 struct HostedMachine {
+    /// Set once the guest holds the workspace, and given up at stop. First,
+    /// so a machine that is dropped is out of reach before it stops.
+    served: Mutex<Option<Served>>,
     live: Arc<dyn LiveMachine>,
     /// The directory the machine is mounted over.
     workspace: PathBuf,
@@ -267,6 +355,7 @@ impl HostedMachine {
 impl RunningMachine for HostedMachine {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            drop(self.served.lock().expect("served").take());
             self.live.stop().await;
             drop(self.egress.lock().expect("egress").take());
         })
@@ -329,10 +418,21 @@ mod tests {
     }
 
     /// A host whose machines record their root as they find it, then write
-    /// it.
+    /// it. Like a real one, it outlives the node's process, and its machines
+    /// with it.
     #[derive(Default)]
     struct Scribbler {
         found: Mutex<Vec<Vec<u8>>>,
+        /// The machines up, by name.
+        up: Mutex<Vec<String>>,
+        /// Whether a stop fails, as with a daemon that is down.
+        stuck: std::sync::atomic::AtomicBool,
+    }
+
+    impl Scribbler {
+        fn up(&self) -> Vec<String> {
+            self.up.lock().unwrap().clone()
+        }
     }
 
     impl MachineHost for Scribbler {
@@ -347,19 +447,58 @@ mod tests {
             let found = std::fs::read(&spec.image).expect("a root");
             self.found.lock().unwrap().push(found);
             std::fs::write(&spec.image, b"scribbled by the guest").expect("write the root");
+            self.up.lock().unwrap().push(spec.name.as_str().to_owned());
             let (mount, held) = (Mount::Shared, Mutex::new(Vec::new()));
             let reply = None;
             let live = Arc::new(GuestStub { mount, reply, held });
             Box::pin(async move { Ok(live as Arc<dyn LiveMachine>) })
         }
 
+        fn stop_by_name<'a>(
+            &'a self,
+            name: &'a MachineName,
+        ) -> BoxFuture<'a, Result<(), HostError>> {
+            Box::pin(async move {
+                if self.stuck.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(HostError::Mechanism("no daemon".into()));
+                }
+                self.up.lock().unwrap().retain(|up| up != name.as_str());
+                Ok(())
+            })
+        }
+
+        /// Any machine that is up answers to its name, a leftover included.
         fn connect_by_name<'a>(
             &'a self,
-            _name: &'a MachineName,
+            name: &'a MachineName,
             _port: u32,
         ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
-            Box::pin(async { Err(HostError::Gone("no such machine".into())) })
+            let up = self.up().iter().any(|up| up == name.as_str());
+            Box::pin(async move {
+                match up {
+                    true => Ok(Box::new(tokio::io::duplex(1).0) as Box<dyn Duplex>),
+                    false => Err(HostError::Gone("no such machine".into())),
+                }
+            })
         }
+    }
+
+    fn the_box() -> EntityId {
+        EntityId::new(crate::MACHINE_TYPE, "box")
+    }
+
+    async fn provider(host: &Arc<Scribbler>, node: &str, roots: &Path) -> HostedProvider {
+        let host = Arc::clone(host) as Arc<dyn MachineHost>;
+        let made = HostedProvider::new(host, node, roots, None).await;
+        made.expect("provider")
+    }
+
+    /// Boot the box on `node`, then lose the node's process as a SIGKILL
+    /// would: nothing is dropped, so nothing is stopped.
+    async fn killed_node(host: &Arc<Scribbler>, node: &str, roots: &Path, base: &Path) {
+        let provider = provider(host, node, roots).await;
+        let running = provider.start(boot_spec(base)).await.expect("boot");
+        std::mem::forget(running);
     }
 
     fn boot_spec(base_image: &Path) -> BootSpec {
@@ -368,7 +507,7 @@ mod tests {
             workspace: base_image.parent().expect("a directory").to_path_buf(),
             vcpus: 1,
             memory_mib: 64,
-            machine: EntityId::new(crate::MACHINE_TYPE, "box"),
+            machine: the_box(),
             egress: crate::EgressPolicy::None,
         }
     }
@@ -380,7 +519,7 @@ mod tests {
         std::fs::write(&base, b"the base image").expect("base image");
         let roots = scratch.path().join("roots");
         let host = Arc::new(Scribbler::default());
-        let provider = HostedProvider::new(host.clone(), "n1", &roots, None);
+        let provider = provider(&host, "n1", &roots).await;
         let count = || std::fs::read_dir(&roots).expect("roots").count();
 
         for _ in 0..2 {
@@ -406,7 +545,7 @@ mod tests {
         let missing = scratch.path().join("missing.img");
         let roots = scratch.path().join("roots");
         let host = Arc::new(Scribbler::default());
-        let provider = HostedProvider::new(host.clone(), "n1", &roots, None);
+        let provider = provider(&host, "n1", &roots).await;
 
         let refused = provider.check_image(missing.to_str().expect("UTF-8"));
         assert!(refused.expect_err("refused").0.contains("not a file"));
@@ -417,15 +556,58 @@ mod tests {
         assert!(host.found.lock().unwrap().is_empty(), "no machine started");
     }
 
-    #[test]
-    fn a_new_provider_clears_the_roots_a_crashed_node_left() {
+    #[tokio::test]
+    async fn a_restarted_node_stops_the_machines_its_killed_process_left() {
         let scratch = tempfile::tempdir().expect("tempdir");
-        let roots = scratch.path().join("roots");
-        std::fs::create_dir(&roots).expect("roots");
-        std::fs::write(roots.join("stale.img"), b"left behind").expect("stale root");
+        let base = scratch.path().join("base.img");
+        std::fs::write(&base, b"the base image").expect("base image");
         let host = Arc::new(Scribbler::default());
-        let _provider = HostedProvider::new(host, "n1", &roots, None);
-        assert!(!roots.join("stale.img").exists());
+        let (one, two) = (scratch.path().join("1"), scratch.path().join("2"));
+        killed_node(&host, "n1", &one, &base).await;
+        let left = host.up();
+        // On the same host: another node, and a node 1 of another cluster.
+        killed_node(&host, "n2", &two, &base).await;
+        killed_node(&host, "n1", &scratch.path().join("other"), &base).await;
+        assert_eq!(host.up().len(), 3, "each machine has a name of its own");
+
+        // While the leftover might run, the node does not start, and it
+        // tries again the next time.
+        let stuck = |on| host.stuck.store(on, std::sync::atomic::Ordering::Relaxed);
+        stuck(true);
+        let started = HostedProvider::new(host.clone(), "n1", &one, None).await;
+        assert!(started.is_err_and(|e| e.0.contains("no daemon")));
+        stuck(false);
+        provider(&host, "n1", &one).await;
+        assert_eq!(host.up().len(), 2, "the others' machines run on");
+        assert!(!host.up().contains(&left[0]));
+        assert_eq!(std::fs::read_dir(&one).expect("roots").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_node_reaches_only_the_machines_its_process_started() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let base = scratch.path().join("base.img");
+        std::fs::write(&base, b"the base image").expect("base image");
+        let roots = scratch.path().join("roots");
+        let host = Arc::new(Scribbler::default());
+        let provider = provider(&host, "n1", &roots).await;
+        let gone = |reached: Result<_, HostError>| matches!(reached, Err(HostError::Gone(_)));
+
+        // Up under the box's name, and not started by this process.
+        let name = MachineName::on_node("n1", &provider.local_id(&the_box()));
+        host.up.lock().unwrap().push(name.as_str().to_owned());
+        assert!(gone(provider.connect_guest(&the_box()).await.map(drop)));
+
+        let first = provider.start(boot_spec(&base)).await.expect("boot");
+        provider.connect_guest(&the_box()).await.expect("reached");
+        // The end of a replaced machine leaves its successor in reach.
+        let second = provider.start(boot_spec(&base)).await.expect("boot");
+        first.stop().await;
+        drop(first);
+        provider.connect_guest(&the_box()).await.expect("reached");
+        // Discarded without a stop, it is out of reach all the same.
+        drop(second);
+        assert!(gone(provider.connect_guest(&the_box()).await.map(drop)));
     }
 
     /// A workspace holding one file, and a running machine over it whose machine
@@ -439,6 +621,7 @@ mod tests {
         let held = Mutex::new(Vec::new());
         let guest = Arc::new(GuestStub { mount, reply, held });
         let running = HostedMachine {
+            served: Mutex::new(None),
             live: guest.clone(),
             workspace: workspace.path().to_path_buf(),
             egress: Mutex::new(None),

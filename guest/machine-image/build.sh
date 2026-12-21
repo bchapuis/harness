@@ -61,7 +61,7 @@ docker run --rm --platform "$PLATFORM" \
   '
 cp ../machine-guest/target-linux-"$ARCH"/"$ARCH"-unknown-linux-musl/release/machine-guest out/machine-guest
 
-echo "--- machine.ext4: alpine + openrc + the `machine-guest` service + sftp"
+echo "--- machine.ext4: alpine + openrc + the machine-guest service + sftp"
 docker run --rm --platform "$PLATFORM" \
   -v "$(pwd)/out":/out \
   -e MACHINE_IMAGE_MIB="$MACHINE_IMAGE_MIB" \

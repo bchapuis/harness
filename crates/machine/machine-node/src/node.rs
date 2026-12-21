@@ -144,6 +144,18 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
         )),
     };
     let node = NodeId::new(opts.id);
+    // Before the node joins, hosts an entity, or serves its relay: this stops
+    // the machines an earlier process of this node left running.
+    let hosted_provider = match &host {
+        None => None,
+        Some(host) => {
+            let (host, egress) = (Arc::clone(host), opts.egress.clone());
+            // By node, since nodes may share a data directory.
+            let roots = opts.data.join("roots").join(node.to_string());
+            let made = hosted::HostedProvider::new(host, node.to_string(), roots, egress).await;
+            Some(Arc::new(made.map_err(|e| e.to_string())?))
+        }
+    };
     let raft_dir = opts.data.join("raft");
     let system: TcpCluster = actor_runtime::start(actor_runtime::NodeConfig {
         node,
@@ -186,15 +198,6 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     .await?;
 
     // The relay reaches a machine through the provider that boots it.
-    let hosted_provider = host.as_ref().map(|host| {
-        let (host, egress) = (Arc::clone(host), opts.egress.clone());
-        Arc::new(hosted::HostedProvider::new(
-            host,
-            node.to_string(),
-            opts.data.join("roots"),
-            egress,
-        ))
-    });
     let provider: Arc<dyn MachineProvider> = match &hosted_provider {
         None => Arc::new(FakeProvider::new(system.clone(), FAKE_WRITE_INTERVAL)),
         Some(hosted) => Arc::clone(hosted) as Arc<dyn MachineProvider>,

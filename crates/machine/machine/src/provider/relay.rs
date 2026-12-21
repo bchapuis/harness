@@ -50,6 +50,10 @@ const MAX_FIELD_BYTES: usize = 4096;
 /// How long the exchange before the channel may take, at either end.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a guest may take to answer the node's dial: less than
+/// [`TIMEOUT`], so the opener hears why it gets no channel.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(8);
+
 const OPEN: u8 = 0;
 const GONE: u8 = 1;
 const REFUSED: u8 = 2;
@@ -221,10 +225,15 @@ where
         )),
         Ok((_, key)) => {
             let key = String::from_utf8_lossy(&key).into_owned();
-            match connect_guest(EntityId::new(MACHINE_TYPE, key)).await {
-                Ok(guest) => Ok(guest),
-                Err(HostError::Gone(e)) => Err((GONE, e)),
-                Err(HostError::Mechanism(e)) => Err((REFUSED, e)),
+            let dial = connect_guest(EntityId::new(MACHINE_TYPE, key));
+            match tokio::time::timeout(DIAL_TIMEOUT, dial).await {
+                Ok(Ok(guest)) => Ok(guest),
+                Ok(Err(HostError::Gone(e))) => Err((GONE, e)),
+                Ok(Err(HostError::Mechanism(e))) => Err((REFUSED, e)),
+                Err(_) => Err((
+                    REFUSED,
+                    format!("the machine's guest did not answer within {DIAL_TIMEOUT:?}"),
+                )),
             }
         }
     };
@@ -232,11 +241,14 @@ where
         Ok(_) => (OPEN, ""),
         Err((verdict, reason)) => (*verdict, reason.as_str()),
     };
-    stream.write_all(&RELAY.stamp(&[verdict])).await?;
-    // A reason is cut to what the opener reads.
-    let reason = reason.as_bytes();
-    write_field(&mut stream, &reason[..reason.len().min(MAX_FIELD_BYTES)]).await?;
-    stream.flush().await?;
+    let answering = async {
+        stream.write_all(&RELAY.stamp(&[verdict])).await?;
+        // A reason is cut to what the opener reads.
+        let reason = reason.as_bytes();
+        write_field(&mut stream, &reason[..reason.len().min(MAX_FIELD_BYTES)]).await?;
+        stream.flush().await
+    };
+    tokio::time::timeout(TIMEOUT, answering).await??;
     if let Ok(guest) = guest {
         // The channel ends when either end closes: the wire carries its own
         // end of input, so a closed direction is a finished channel.
@@ -367,6 +379,27 @@ mod tests {
         assert!(
             matches!(&wrong, RelayError::Refused(e) if e.contains("secret")),
             "{wrong:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_guest_that_never_answers_is_a_refusal_the_opener_hears() {
+        let (mut opener, served) = tokio::io::duplex(1 << 16);
+        let silent = |_| std::future::pending::<Result<Box<dyn Duplex>, HostError>>();
+        let exchange = async {
+            tokio::join!(
+                answer(served, SECRET, &silent),
+                // The opener's own bound, as `open` sets it.
+                tokio::time::timeout(TIMEOUT, ask(&mut opener, SECRET, "dev-box")),
+            )
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(3600), exchange).await;
+        let (served, asked) = ended.expect("the node bounds the dial");
+        served.expect("served");
+        let refused = asked.expect("before the opener gives up");
+        assert!(
+            matches!(&refused, Err(RelayError::Refused(e)) if e.contains("did not answer")),
+            "{refused:?}"
         );
     }
 
