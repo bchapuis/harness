@@ -4,14 +4,16 @@
 //! [`serve_connection`] is the whole server, one call per connection, over
 //! two halves: a [`MachineAuthority`], which answers from the machine's
 //! journal, and a [`ChannelBackend`], which reaches the guest. The crate's
-//! binary supplies both from the cluster it joins, and a test its own. The gateway authenticates by public key only, and nothing inside the
-//! guest decides what it bridges.
+//! binary supplies both from the cluster it joins, and a test its own. The
+//! gateway authenticates by public key only, and nothing inside the guest
+//! decides what it bridges.
 //!
 //! SSH is the gateway's alone. An authority hands over what the journal holds,
 //! a seed and key lines, and the gateway derives the host key, compares an
 //! offered key, and names a key by its [`fingerprint`]. No `russh` type
 //! crosses this crate's interface.
 
+mod channel;
 mod keys;
 mod ssh;
 
@@ -57,15 +59,17 @@ pub trait MachineAuthority: Send + Sync + 'static {
     ) -> impl Future<Output = Result<GatewayKeys, GatewayError>> + Send;
 
     /// Journal an attachment for `principal`, as given, and return its id.
-    /// An error's message reaches the client as the SSH disconnect reason.
+    /// An error's message reaches the client as the SSH disconnect reason. An
+    /// attach whose outcome is unknown is an error, and the authority ends what
+    /// it may have journaled.
     fn attach(
         &self,
         machine: &EntityId,
         principal: &str,
     ) -> impl Future<Output = Result<u64, GatewayError>> + Send;
 
-    /// Journal the detachment. A lost one is the machine's death watch's to
-    /// repair.
+    /// Journal the attachment's end. Returns once the machine confirms it,
+    /// however often that has to be asked.
     fn detach(&self, machine: &EntityId, attachment: u64) -> impl Future<Output = ()> + Send;
 }
 

@@ -22,9 +22,12 @@ entity.workspace = true
 machine-proto = { workspace = true, features = ["tokio"] }
 machine-host.workspace = true
 russh.workspace = true
+serde.workspace = true
 # `signal`: leave the cluster on SIGTERM and SIGINT.
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "signal", "time"] }
 bytes.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tempfile.workspace = true
+# `test-util`: the tests of a stall and of an idle session skip the wait.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }

@@ -20,7 +20,7 @@ The machine gateway is a persistent machine's gateway: it terminates SSH for one
 
 ## 2. Model
 
-- **Gateway:** a non-voting cluster member that terminates SSH for persistent machines (§4, §5). Its **gateway member** is the actor it names as holder of its attachments.
+- **Gateway:** a non-voting cluster member that terminates SSH for persistent machines (§4, §5). For each attachment it runs one **gateway member**, the actor the attachment names as its holder, and stops it no later than it learns that the attachment ended.
 - **Persistent machine**, **machine**, **guest**, **attachment**, **principal**, **authorized key set**, **fingerprint**, and **host-key seed:** the terms of machine §2.
 - **Authority** and **channel backend:** the cluster half and the guest half of a gateway (§3.1).
 
@@ -45,8 +45,8 @@ pub trait ChannelBackend: Send + Sync + 'static {
 `GatewayKeys` carries a host-key seed and authorized keys; `ChannelRequest` is a channel's kind and fields (machine-host §3.2). The gateway's side is §4. The side of whoever supplies them:
 
 - `keys` MUST return the persistent machine's journaled host-key seed (machine §2) and its current authorized key set, each key an OpenSSH public key line, read per call. It MUST fail when the persistent machine is unreachable.
-- `attach` MUST journal the attachment through `machine.Attach`, with the principal as given and the gateway member as holder, and return its id. A failed `attach` bridges nothing, and its message reaches the client (§4).
-- `detach` journals the attachment's end through `machine.Detach`, best-effort: holder liveness reconciles a lost detach (machine §5.1).
+- `attach` MUST journal the attachment through `machine.Attach`, with the principal as given and a gateway member of its own as holder, and return its id. A failed `attach` bridges nothing, and its message reaches the client (§4). It SHOULD wait longer than a boot takes. An `attach` that gets no answer in time has an unknown outcome: the machine can journal the attachment later, under an id the gateway never learns. On any failure the authority MUST stop the attachment's gateway member, so that holder liveness ends an attachment journaled late (machine §5.1).
+- `detach` MUST ask for the attachment's end through `machine.Detach` until the machine confirms it, and MUST count the attachment as held until then (§5). Asking twice is safe: an id that is not live changes nothing. Once an ask fails, it SHOULD also stop the gateway member, so that a new leader ends the attachment by itself.
 - `open` MUST return a stream to the machine's guest with the channel's header sent, on whichever node runs the machine, and MUST fail when no node does.
 
 ## 4. Ingress
@@ -54,10 +54,15 @@ pub trait ChannelBackend: Send + Sync + 'static {
 Each connection serves one persistent machine, fixed before the SSH handshake.
 
 - **Authentication:** the gateway MUST authenticate by public key only, verifying possession itself. It MUST present the persistent machine's host key (machine §2), the same across hibernation, migration, and failover. It MUST NOT bridge a session unless the offered key equals, in type and key material and whatever its comment, a key of the authorized key set its authority returns after the offer (§3.1). A set the authority cannot return authorizes no key.
-- **Routing:** a gateway MUST serve a persistent machine whichever node leads it: its authority's commands reach the leader, and its channels the node that runs the machine (§3.1). When the attach fails it MUST bridge nothing. It SHOULD refuse distinctly: a key refusal is a public-key failure, a failed attach a disconnect carrying the reason.
+- **Routing:** a gateway MUST serve a persistent machine whichever node leads it: its authority's commands reach the leader, and its channels the node that runs the machine (§3.1). When the attach fails it MUST bridge nothing. It SHOULD refuse distinctly: a key refusal is a public-key failure, a failed attach a disconnect carrying the reason. The disconnect follows a successful authentication, because a client that is refused its last key exits without reading what comes next.
 - **Attribution:** the principal an attachment journals MUST derive from the authenticating key (its fingerprint); a client-asserted name can sit beside it.
-- **Attachments:** the gateway MUST journal the attachment before bridging any channel. It SHOULD journal the attachment's end when the connection closes. It MUST open channels only to its own machine's guest.
-- **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`. The `sftp` subsystem opens `Sftp`; the gateway MUST refuse any other subsystem. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of machine-host §3.2.
+- **Attachments:** the gateway MUST journal the attachment before bridging any channel. It MUST journal the attachment's end when the connection closes (§3.1). It MUST open channels only to its own machine's guest.
+- **Channels:** an SSH `shell` or `exec` request (RFC 4254) opens `Pty` after a `pty-req` and `Exec` otherwise, an `exec` command running under `/bin/sh -c`. The `sftp` subsystem opens `Sftp`; the gateway MUST refuse any other subsystem. Data, end of input, window changes, and signals go to the guest, and output, error output (extended data type 1), and exit status come back, as the frames of machine-host §3.2. A terminal and an environment belong to the channel that requested them. A channel starts one process: the gateway MUST refuse a second `shell`, `exec`, or `subsystem` request on it.
+- **Failed channels:** a channel whose guest cannot be reached, or goes away without an exit status, MUST end alone, with the reason as error output and exit status 255. The connection's other channels go on.
+- **Closed channels:** when the client closes a channel, or its connection ends, the gateway MUST close the channel to the guest, silent or not. It SHOULD send the guest the hang-up signal first, so that the process learns that nobody reads it.
+- **Bounded output:** the gateway MUST NOT read more output from the guest than the client's SSH window has room for, beyond one frame. A slow client so holds back the process, not the gateway's memory.
+- **Bounded input:** the gateway MUST bound the input it holds for a guest that reads slowly. When a channel's queue is full the gateway MAY stop reading the whole connection, since SSH's window is not its to withhold. It MUST then end a channel whose guest has read nothing for 120 seconds, as a failed channel, so that no guest can hold a connection, or its attachment, for longer.
+- **Idle connections:** the gateway MUST NOT end a connection for being idle, since a build can be silent for an hour. It SHOULD ask a silent client whether it is still there, and end the connection when several questions go unanswered.
 
 Another ingress protocol MAY replace SSH where its gateway meets this section's authentication, attribution, and isolation requirements (M4).
 
@@ -67,7 +72,7 @@ Another ingress protocol MAY replace SSH where its gateway meets this section's 
 - The gateway's node id MUST lie outside the voter roster, and each node MUST admit it explicitly.
 - The gateway MUST NOT vote, and MUST NOT host an entity.
 - The gateway MUST NOT serve before the `machine` type has resolved.
-- **Stopping:** a gateway that stops MUST journal the end of every attachment it holds. A stopped gateway's member is not seen to terminate, so nothing else ends them (machine §5.1). A gateway that is killed leaves its attachments live until a gateway joins again under its node id.
+- **Stopping:** a gateway that stops MUST first refuse new connections and new attaches. It MUST then journal the end of every attachment it holds, including one whose attach is still in flight. It asks for all of them at once, and MAY give up after a bounded time, when it MUST report how many are left. The members of a stopped gateway are not seen to terminate, so nothing else ends its attachments (machine §5.1). Those that a gateway leaves, because it was killed, gave up, or stopped before a machine journaled an attach of unknown outcome, stay live until a gateway joins again under its node id.
 
 ## 6. Invariants defined here
 

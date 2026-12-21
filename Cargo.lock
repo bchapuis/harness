@@ -1945,6 +1945,8 @@ dependencies = [
  "machine-host",
  "machine-proto",
  "russh",
+ "serde",
+ "tempfile",
  "tokio",
 ]
 
