@@ -35,6 +35,7 @@ use entity::Seq;
 use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::FileEntityStore;
+use entity::store::Stamp;
 use entity::store::StoreAck;
 use entity::store::Term;
 use entity::store::WriteKind;
@@ -136,7 +137,7 @@ fn append(store: &FileEntityStore, i: usize) -> StoreAck {
         SHARD,
         &entity_id(i),
         Seq::ZERO,
-        Term::new(1),
+        Stamp::new(Term::new(1), 1),
         vec![b"e".to_vec()],
         WriteKind::Append,
     )
@@ -221,7 +222,7 @@ fn write_hot_and_cold(dir: &Path) {
             SHARD,
             &cold_id(i),
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![vec![b'c'; COLD_RECORD_BYTES]; COLD_RECORDS],
             WriteKind::Append,
         );

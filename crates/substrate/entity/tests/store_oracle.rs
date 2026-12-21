@@ -15,6 +15,7 @@ use entity::store::EntityStore;
 use entity::store::FileEntityStore;
 use entity::store::MemoryEntityStore;
 use entity::store::ReadOutcome;
+use entity::store::Stamp;
 use entity::store::StoreAck;
 use entity::store::Term;
 use entity::store::WriteKind;
@@ -80,18 +81,18 @@ fn blob_bytes(i: u64) -> Vec<u8> {
 enum Op {
     AppendRecords {
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         count: usize,
         kind: WriteKind,
     },
     SaveSnapshot {
         at: Seq,
-        term: Term,
+        stamp: Stamp,
         kind: WriteKind,
     },
     Truncate {
         after: Seq,
-        term: Term,
+        stamp: Stamp,
     },
     Prepare {
         term: Term,
@@ -133,6 +134,7 @@ enum Op {
 /// under the compacted base.
 fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
     let term = Term::new(rng.below(4));
+    let stamp = Stamp::new(term, rng.below(3));
     let after = match rng.below(5) {
         0 => head,
         1 => Seq::new(head.value().saturating_sub(1)),
@@ -148,16 +150,16 @@ fn draw(rng: &mut Rng, head: Seq, base: Seq) -> Op {
     match rng.below(100) {
         0..=24 => Op::AppendRecords {
             after,
-            term,
+            stamp,
             count: 1 + rng.below(3) as usize,
             kind,
         },
         25..=34 => Op::SaveSnapshot {
             at: after,
-            term,
+            stamp,
             kind,
         },
-        35..=39 => Op::Truncate { after, term },
+        35..=39 => Op::Truncate { after, stamp },
         40..=47 => Op::Prepare { term },
         48..=53 => Op::Read,
         54..=59 => Op::ReadFrom {
@@ -199,24 +201,24 @@ fn apply(
     match op {
         Op::AppendRecords {
             after,
-            term,
+            stamp,
             count,
             kind,
         } => {
             let records: Vec<Vec<u8>> = (0..*count).map(|i| vec![b'r', i as u8]).collect();
-            let f = file.append_records(shard, g, *after, *term, records.clone(), *kind);
-            let m = mem.append_records(shard, g, *after, *term, records, *kind);
+            let f = file.append_records(shard, g, *after, *stamp, records.clone(), *kind);
+            let m = mem.append_records(shard, g, *after, *stamp, records, *kind);
             assert_eq!(f, m, "{where_}: append_records ack diverged ({op:?})");
         }
-        Op::SaveSnapshot { at, term, kind } => {
+        Op::SaveSnapshot { at, stamp, kind } => {
             let state = vec![b's', at.value() as u8];
-            let f = file.save_snapshot(shard, g, *at, *term, state.clone(), *kind);
-            let m = mem.save_snapshot(shard, g, *at, *term, state, *kind);
+            let f = file.save_snapshot(shard, g, *at, *stamp, state.clone(), *kind);
+            let m = mem.save_snapshot(shard, g, *at, *stamp, state, *kind);
             assert_eq!(f, m, "{where_}: save_snapshot ack diverged ({op:?})");
         }
-        Op::Truncate { after, term } => {
-            file.truncate(shard, g, *after, *term);
-            mem.truncate(shard, g, *after, *term);
+        Op::Truncate { after, stamp } => {
+            file.truncate(shard, g, *after, *stamp);
+            mem.truncate(shard, g, *after, *stamp);
         }
         Op::Prepare { term } => {
             let f = file.prepare(shard, g, *term);
@@ -395,7 +397,7 @@ fn a_read_of_a_removed_entity_does_not_resurrect_it() {
         shard(0),
         &g,
         Seq::ZERO,
-        Term::new(1),
+        Stamp::new(Term::new(1), 1),
         vec![b"a".to_vec()],
         WriteKind::Append,
     );
@@ -428,7 +430,7 @@ fn truncating_an_unseen_entity_does_not_create_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let g = entity(1);
     let store = open(dir.path());
-    store.truncate(shard(0), &g, Seq::ZERO, Term::new(1));
+    store.truncate(shard(0), &g, Seq::ZERO, Stamp::new(Term::new(1), 1));
     assert!(
         store.entities(shard(0)).is_empty(),
         "truncating nothing created an entity: {:?}",

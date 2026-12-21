@@ -68,9 +68,9 @@ A plug point below the journal, one per entity type and node, supplied by the de
 ```rust
 pub trait EntityStore: Send + Sync + 'static {
     // Fenced writes and the recovery read.
-    fn append_records(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term, records: Vec<Vec<u8>>, kind: WriteKind) -> StoreAck;
-    fn save_snapshot(&self, shard: ShardId, entity: &EntityId, at: Seq, term: Term, state: Vec<u8>, kind: WriteKind) -> StoreAck;
-    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term);
+    fn append_records(&self, shard: ShardId, entity: &EntityId, after: Seq, stamp: Stamp, records: Vec<Vec<u8>>, kind: WriteKind) -> StoreAck;
+    fn save_snapshot(&self, shard: ShardId, entity: &EntityId, at: Seq, stamp: Stamp, state: Vec<u8>, kind: WriteKind) -> StoreAck;
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, stamp: Stamp);
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome;
 
     // Unfenced reads.
@@ -107,14 +107,14 @@ Every call:
 
 Fenced writes and the recovery read:
 
-- A store stamps each record with its write's term.
-- A store MUST refuse any record or snapshot write but a `Transfer` stamped below its fence (`Fenced`, carrying the fence).
-- An `Append` MUST be refused as `Stale` when `after` is below the base or a target slot holds anything but a re-delivery of the same append (same term and bytes).
-- A `Repair` fills slots by highest term and never reports `Stale`.
-- No write overwrites a slot holding an equal or higher term.
+- A `Stamp` is a term and an attempt within it, ordered by term first (§5.1). A store keeps each record and snapshot with its write's stamp.
+- A store MUST refuse (`Fenced`, carrying the fence) a write whose stamp's term is below its fence, except a `Transfer` and the `Repair` of a snapshot. A repaired snapshot keeps the stamp it was saved under, and its state is committed under any term.
+- An `Append` MUST be refused as `Stale` when `after` is below the base or a target slot holds anything but a re-delivery of the same append (same stamp and bytes).
+- A `Repair` fills slots by highest stamp, drops every record past its last slot whose stamp is below its own, and never reports `Stale`.
+- No write overwrites a slot holding an equal or higher stamp.
 - A caller MUST NOT use a `Transfer` outside a split or merge (§7).
 - `save_snapshot` keeps a snapshot only if it advances the stored one.
-- `truncate` MUST drop only records past `after` whose term is at most `term`.
+- `truncate` MUST drop only records past `after` whose stamp is `stamp`.
 - `prepare` MUST record its promise not to accept a lower term before returning the replica's slots and snapshot (`Fenced` if its fence is higher).
 
 Unfenced reads:
@@ -200,11 +200,13 @@ pub trait BlockingIo: Send + Sync + 'static {
 ### 5.1 Commit and the term
 
 - The leader assigns each record the next sequence number.
+- The leader MUST write each batch, and each snapshot it saves, under a **stamp** of its term and an attempt number higher than any it used before in that term. A leader that loses an append reuses its sequence numbers under the same term, so the term alone does not tell the failed batch from the one that replaced it.
+- A leader MUST NOT append for an entity in a term before a recovery confirmed in that term (§5.2).
 - Records are ordered per entity only (**E7**).
 - On the quorum level a batch commits once a write quorum has stored it.
 - A write commits only while a quorum still accepts its term. A deposed leader commits nothing, and no record forks (**E1**).
 - An unavailable append can still commit later, but only at its own sequence numbers, never twice.
-- On any append outcome but committed, the leader MUST roll back its own replica's copy of the batch (§3.2). Records a newer term wrote above the same head survive (**E14**).
+- On any append outcome but committed, the leader MUST roll back its own replica's copy of the batch (§3.2). Records of any other batch above the same head survive (**E14**).
 - A persisted fence MUST belong to one shard, identified by its entity type and index.
 - A host whose append is refused for leadership MUST step down and MUST NOT keep serving an entity whose shard it no longer leads.
 
@@ -212,8 +214,12 @@ pub trait BlockingIo: Send + Sync + 'static {
 
 Before serving an entity under its term, a leader MUST recover its head (§3.1):
 
-- A head recovered under a confirmed quorum MUST contain every record any earlier term reported committed, at its original sequence number and bytes (**E14**), and MUST be durable on a write quorum under the recovering term before the first append (the **write-back**). Where replicas disagree, the higher term wins.
-- Short of a confirmed quorum within the recovery timeout (§10), the leader adopts the merged view of the replies it has, without write-back. That view MUST NOT be able to commit a write, and the head MUST be reported unconfirmed: an activation built on it answers no read until a quorum confirms its head (entity §7).
+- A head recovered under a confirmed quorum MUST contain every record any earlier term reported committed, at its original sequence number and bytes (**E14**), and MUST be durable on a write quorum under the recovering term before the first append (the **write-back**).
+- Where replicas disagree on a slot, the higher stamp wins. The recovered log starts above the best snapshot and MUST end at the first slot that no reply fills, or whose stamp is below that of the record before it; the snapshot's stamp stands for the record it covers last. What follows is the rest of a batch that never committed: whoever wrote the higher stamp had recovered every committed record past it and written it back under a stamp at least as high.
+- A leader MUST NOT skip the write-back unless the replies show every recovered record on a write quorum, its own replica included, under the recovering term. An earlier recovery can have failed halfway through its own.
+- The write-back MUST carry one stamp: the highest among the recovered records when that is of the recovering term, and otherwise a new one taken before the read. A record committed while a migration's recovery runs then keeps the higher stamp.
+- A node MUST run one recovery of an entity at a time.
+- Short of a confirmed quorum within the recovery timeout (§10), the leader adopts its own replica's view, without write-back. That view MUST NOT be able to commit a write or save a snapshot, and the head MUST be reported unconfirmed: an activation built on it answers no read until a quorum confirms its log (entity §7). A confirmation MUST compare the records and not only the head, since the same slot can hold a failed record on one replica and the acknowledged one on the others.
 - Recovery MUST fail as unavailable while the shard is electing, when a higher term has fenced the node, when the local store has failed, or when a confirmed recovery's write-back reaches no quorum.
 - A split or merge transfer (§7) and a migration catch-up (§6) MUST use a confirmed quorum.
 - A node stopped deliberately SHOULD first hand each shard it leads to a caught-up replica (actor-cluster §3.5), and MUST NOT block its stop on the handoff.

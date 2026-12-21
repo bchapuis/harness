@@ -103,7 +103,7 @@ const E_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 14,
         spec: "entity-storage §5, §5.2",
-        property: "Lossless failover: a new shard leader recovers each entity's committed head by fence-reading a read quorum, taking the highest-term record per slot, and writing the merged tail back to a quorum under its own term before serving; by quorum intersection no acknowledged write is lost across a leadership change",
+        property: "Lossless failover: a new shard leader recovers each entity's committed head by fence-reading a read quorum, taking the highest-stamped record per slot, and writing the merged tail back to a quorum under its own term before serving; by quorum intersection no acknowledged write is lost across a leadership change",
         verify: &[Verify::SimTest(
             "entity_cluster.rs, cold_restart.rs, entity_sweep.rs, partition_safety.rs, workspace_cluster.rs, workspace_sweep.rs",
         )],

@@ -521,8 +521,9 @@ mod tests {
         let mut peer = hello(9);
         peer.cluster_secret = "wrong".to_string();
         let refusal = shared().meet(&peer, None).unwrap_err().to_string();
+        let own = format!("v{}", WIRE.version());
         assert!(
-            refusal.contains("actor.wire") && refusal.contains("v9") && refusal.contains("v1"),
+            refusal.contains("actor.wire") && refusal.contains("v9") && refusal.contains(&own),
             "{refusal}"
         );
     }

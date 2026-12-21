@@ -21,6 +21,7 @@ use crate::Seq;
 use crate::blob::BlobId;
 use crate::cluster::ShardId;
 use crate::journal::RecordPage;
+use crate::journal::Stamp;
 use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::EntityStore;
@@ -257,7 +258,7 @@ impl EntityStore for StaticEntityStore {
         _shard: ShardId,
         _entity: &EntityId,
         _after: Seq,
-        _term: Term,
+        _stamp: Stamp,
         _records: Vec<Vec<u8>>,
         _kind: WriteKind,
     ) -> StoreAck {
@@ -288,14 +289,14 @@ impl EntityStore for StaticEntityStore {
         _shard: ShardId,
         _entity: &EntityId,
         _at: Seq,
-        _term: Term,
+        _stamp: Stamp,
         _state: Vec<u8>,
         _kind: WriteKind,
     ) -> StoreAck {
         self.refusal.clone()
     }
 
-    fn truncate(&self, _shard: ShardId, _entity: &EntityId, _after: Seq, _term: Term) {}
+    fn truncate(&self, _shard: ShardId, _entity: &EntityId, _after: Seq, _stamp: Stamp) {}
 
     fn entities(&self, _shard: ShardId) -> Vec<EntityId> {
         Vec::new()
@@ -372,12 +373,12 @@ impl EntityStore for SnapshotAheadOfHeadStore {
         shard: ShardId,
         entity: &EntityId,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
         self.inner
-            .append_records(shard, entity, after, term, records, kind)
+            .append_records(shard, entity, after, stamp, records, kind)
     }
 
     /// Honest: `read` feeds the head, which must not move with the snapshot.
@@ -419,16 +420,16 @@ impl EntityStore for SnapshotAheadOfHeadStore {
         shard: ShardId,
         entity: &EntityId,
         at: Seq,
-        term: Term,
+        stamp: Stamp,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> StoreAck {
         self.inner
-            .save_snapshot(shard, entity, at, term, state, kind)
+            .save_snapshot(shard, entity, at, stamp, state, kind)
     }
 
-    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term) {
-        self.inner.truncate(shard, entity, after, term)
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, stamp: Stamp) {
+        self.inner.truncate(shard, entity, after, stamp)
     }
 
     fn entities(&self, shard: ShardId) -> Vec<EntityId> {

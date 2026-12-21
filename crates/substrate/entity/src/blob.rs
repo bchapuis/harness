@@ -171,7 +171,8 @@ impl EntityBlobs {
             return None;
         }
         let before = self.head();
-        let (confirmed, term) = self.journal.confirm_head(&self.entity).await?;
+        let (recovered, term) = self.journal.confirm_head(&self.entity).await?;
+        let confirmed = recovered.head;
         // The activation may commit while the quorum answers, so its head is
         // read on both sides; a stale one cannot commit, and stays below.
         let current = before <= confirmed && confirmed <= self.head();
@@ -376,7 +377,7 @@ mod tests {
             Activation::shard(),
             act.blobs.entity(),
             Seq::ZERO,
-            Term::ZERO,
+            crate::journal::Stamp::ZERO,
             vec![b"e1".to_vec()],
             crate::store::WriteKind::Append,
         );

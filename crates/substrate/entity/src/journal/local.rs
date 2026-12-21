@@ -13,6 +13,7 @@ use crate::journal::EntityJournalError;
 use crate::journal::RecordPage;
 use crate::journal::RecoveredHead;
 use crate::journal::Seq;
+use crate::journal::Stamp;
 use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::StoreAck;
@@ -47,7 +48,7 @@ impl EntityJournal for LocalEntityJournal {
                 self.shard,
                 entity,
                 after,
-                Term::ZERO,
+                Stamp::ZERO,
                 events,
                 WriteKind::Append,
             )
@@ -78,6 +79,8 @@ impl EntityJournal for LocalEntityJournal {
             head,
             confirmed: true,
             unanimous: true,
+            // Nothing to tell it from: this is the only copy.
+            digest: [0; 32],
         })
     }
 
@@ -97,7 +100,14 @@ impl EntityJournal for LocalEntityJournal {
     async fn save_snapshot(&self, entity: &EntityId, at: Seq, state: Vec<u8>) -> AppendOutcome {
         let stored = self
             .store
-            .save_snapshot(self.shard, entity, at, Term::ZERO, state, WriteKind::Append)
+            .save_snapshot(
+                self.shard,
+                entity,
+                at,
+                Stamp::ZERO,
+                state,
+                WriteKind::Append,
+            )
             .await;
         match stored {
             StoreAck::Stored(seq) => AppendOutcome::Committed(seq),
@@ -151,8 +161,8 @@ impl EntityJournal for LocalEntityJournal {
     }
 
     /// One store is its own quorum.
-    async fn confirm_head(&self, entity: &EntityId) -> Option<(Seq, Term)> {
-        let head = self.store.head(self.shard, entity).ok()?;
+    async fn confirm_head(&self, entity: &EntityId) -> Option<(RecoveredHead, Term)> {
+        let head = self.head(entity).await.ok()?;
         Some((head, Term::ZERO))
     }
 

@@ -25,8 +25,8 @@ use entity::Seq;
 use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::FileEntityStore;
+use entity::store::Stamp;
 use entity::store::StoreAck;
-use entity::store::Term;
 use entity::store::WriteKind;
 use support::Add;
 use support::CounterEntity;
@@ -89,7 +89,7 @@ fn a_failed_store_is_unavailable_not_empty() {
         },
         &doomed,
         Seq::ZERO,
-        Term::ZERO,
+        Stamp::ZERO,
         vec![b"x".to_vec()],
         WriteKind::Append,
     );

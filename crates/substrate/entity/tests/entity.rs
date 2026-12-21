@@ -39,7 +39,7 @@ use entity::Seq;
 use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::MemoryEntityStore;
-use entity::store::Term;
+use entity::store::Stamp;
 use entity::store::WriteKind;
 use entity::testing::SnapshotAheadOfHeadStore;
 use serde::Deserialize;
@@ -287,7 +287,7 @@ fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
             shard(0),
             &id,
             Seq::new(round * 2),
-            Term::ZERO,
+            Stamp::ZERO,
             vec![vec![round as u8], vec![round as u8]],
             WriteKind::Append,
         );
@@ -302,7 +302,7 @@ fn a_snapshot_never_outruns_the_head_it_is_measured_against() {
             shard(0),
             &id,
             head,
-            Term::ZERO,
+            Stamp::ZERO,
             vec![round as u8],
             WriteKind::Append,
         );

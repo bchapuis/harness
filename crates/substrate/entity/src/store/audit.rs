@@ -141,6 +141,7 @@ mod tests {
     use crate::blob::BlobId;
     use crate::entity::EntityId;
     use crate::journal::Seq;
+    use crate::journal::Stamp;
     use crate::journal::Term;
     use crate::shard::ShardId;
     use crate::store::EntityStore;
@@ -163,7 +164,7 @@ mod tests {
                 shard,
                 &entity,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e1".to_vec()],
                 WriteKind::Append,
             );

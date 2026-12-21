@@ -14,7 +14,7 @@ use entity::cluster::ShardId;
 use entity::store::EntityStore;
 use entity::store::FileEntityStore;
 use entity::store::MemoryEntityStore;
-use entity::store::Term;
+use entity::store::Stamp;
 use entity::store::WriteKind;
 
 #[global_allocator]
@@ -54,7 +54,7 @@ fn commit(bencher: Bencher, store: impl EntityStore, records: usize) {
                 SHARD,
                 black_box(&entity),
                 head,
-                Term::ZERO,
+                Stamp::ZERO,
                 events,
                 WriteKind::Append,
             ));
@@ -85,7 +85,7 @@ fn seeded(history: usize) -> (MemoryEntityStore, EntityId) {
             SHARD,
             &entity,
             Seq::new(i as u64),
-            Term::ZERO,
+            Stamp::ZERO,
             batch(1),
             WriteKind::Append,
         );

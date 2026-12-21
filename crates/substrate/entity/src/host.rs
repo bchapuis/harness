@@ -255,6 +255,8 @@ pub struct Host<G: Entity> {
     /// Whether a quorum confirmed the rebuild's head (entity-storage §5.2).
     /// Until one does, no read is linearizable here (§7).
     confirmed: bool,
+    /// The hash of the log the state was rebuilt from, which confirming compares.
+    digest: [u8; 32],
     activation: Arc<Activation<G>>,
     /// The shard the activator resolved at activation; it keys the alarm index.
     shard: u32,
@@ -300,6 +302,7 @@ impl<G: Entity> Host<G> {
             last_snapshot: Seq::ZERO,
             term: None,
             confirmed: false,
+            digest: [0; 32],
             activation,
             shard,
             metrics: Arc::clone(capabilities.metrics()),
@@ -357,6 +360,7 @@ impl<G: Entity> Host<G> {
         let recovered = self.activation.journal.head(&self.activation.id).await?;
         let head = recovered.head;
         self.confirmed = recovered.confirmed;
+        self.digest = recovered.digest;
 
         // The restored snapshot's chunks are this activation's only roots of the
         // snapshots stored, so its collections wait until no quorum would
@@ -409,10 +413,11 @@ impl<G: Entity> Host<G> {
                 ))
                 .into());
             }
-            if batch.records.is_empty() {
+            if batch.records.is_empty() || seq >= head {
                 break;
             }
-            for (s, bytes) in batch.records {
+            // Past the head lies only what recovery left out of the log.
+            for (s, bytes) in batch.records.into_iter().take_while(|(s, _)| *s <= head) {
                 // An unknown tag aborts the activation (**E19**).
                 let (tag, payload) = split_record(&bytes)?;
                 if tag == EVENT_TAG {
@@ -424,6 +429,13 @@ impl<G: Entity> Host<G> {
                 seq = s;
                 replayed += 1;
             }
+        }
+
+        if seq != head {
+            return Err(EntityJournalError(format!(
+                "the records end at {seq}, short of the recovered {head}"
+            ))
+            .into());
         }
 
         self.head = head;
@@ -558,6 +570,13 @@ impl<G: Entity> Host<G> {
         if encoded.is_empty() {
             return Ok(false);
         }
+        // An append must follow a recovery its own term confirmed (entity-storage
+        // §5.2): the slot after any other head may hold a committed record, and
+        // the head itself one that never committed. A node that leads no more
+        // has the append below say who does.
+        if self.activation.journal.term().is_some() {
+            self.confirm_rebuild(ctx).await?;
+        }
         let batch_len = encoded.len() as u64;
         let from = self.head;
         let to_deliver = (!self.sinks.is_empty()).then(|| encoded.clone());
@@ -653,8 +672,10 @@ impl<G: Entity> Host<G> {
     }
 
     /// Confirm an unconfirmed rebuild against a quorum (entity-storage §5.2),
-    /// once per activation. A head the quorum does not confirm is behind, so the
-    /// activation ends and the caller re-asks the next one.
+    /// once per activation. A log the quorum does not confirm is behind, or ends
+    /// in records that never committed, so the activation ends and the caller
+    /// re-asks the next one. The head alone does not tell: another record may
+    /// have committed at its slot.
     async fn confirm_rebuild(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
         let leading = self.activation.journal.term();
         if leading.is_none() || leading != self.term {
@@ -670,7 +691,10 @@ impl<G: Entity> Host<G> {
             .confirm_head(&self.activation.id)
             .await
         {
-            Some((head, term)) if head == self.head && Some(term) == self.term => {
+            Some((found, term))
+                if (found.head, found.digest) == (self.head, self.digest)
+                    && Some(term) == self.term =>
+            {
                 self.confirmed = true;
                 self.committed.confirm();
                 Ok(())
@@ -750,6 +774,10 @@ impl<G: Entity> Host<G> {
     async fn snapshot(&mut self, ctx: &Ctx<Host<G>>, again: bool) -> bool {
         if self.last_snapshot == self.head && !again {
             return true;
+        }
+        // A snapshot stands for committed records only (entity-storage §8).
+        if !self.confirmed {
+            return false;
         }
         let codec = ctx.system().codec();
         let Ok(state) = codec.encode(&self.state) else {

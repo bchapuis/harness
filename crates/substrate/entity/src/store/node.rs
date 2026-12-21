@@ -7,6 +7,7 @@ use crate::blob::BlobId;
 use crate::entity::EntityId;
 use crate::journal::RecordPage;
 use crate::journal::Seq;
+use crate::journal::Stamp;
 use crate::journal::Term;
 use crate::shard::ShardId;
 use crate::store::BlobAck;
@@ -71,12 +72,12 @@ impl NodeStore {
         shard: u32,
         entity: &EntityId,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> impl Future<Output = StoreAck> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
-        self.write(move |store| store.append_records(shard, &entity, after, term, records, kind))
+        self.write(move |store| store.append_records(shard, &entity, after, stamp, records, kind))
     }
 
     pub(crate) fn save_snapshot(
@@ -84,12 +85,12 @@ impl NodeStore {
         shard: u32,
         entity: &EntityId,
         at: Seq,
-        term: Term,
+        stamp: Stamp,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> impl Future<Output = StoreAck> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
-        self.write(move |store| store.save_snapshot(shard, &entity, at, term, state, kind))
+        self.write(move |store| store.save_snapshot(shard, &entity, at, stamp, state, kind))
     }
 
     /// A write: it rewrites the fence file whenever the term advances.
@@ -108,10 +109,10 @@ impl NodeStore {
         shard: u32,
         entity: &EntityId,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
     ) -> impl Future<Output = ()> + Send + use<> {
         let (shard, entity) = (self.shard(shard), entity.clone());
-        self.write(move |store| store.truncate(shard, &entity, after, term))
+        self.write(move |store| store.truncate(shard, &entity, after, stamp))
     }
 
     pub(crate) fn put_blob(

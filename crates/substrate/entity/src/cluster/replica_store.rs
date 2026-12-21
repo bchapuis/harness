@@ -29,6 +29,7 @@ use crate::blob::BlobId;
 use crate::blob::BlobSlice;
 use crate::entity::EntityId;
 use crate::journal::Seq;
+use crate::journal::Stamp;
 use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::ReadOutcome;
@@ -50,13 +51,13 @@ pub(crate) fn replica_store_key<S: ActorSystem>(entity_type: &'static str) -> Ke
 }
 
 /// [`EntityStore::append_records`](crate::store::EntityStore::append_records) on a
-/// replica, fenced by the shard `term`.
+/// replica, fenced by the stamp's term.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppendRecords {
     pub shard: u32,
     pub entity: EntityId,
     pub after: Seq,
-    pub term: Term,
+    pub stamp: Stamp,
     #[serde(with = "byte_strings")]
     pub records: Vec<Vec<u8>>,
     pub kind: WriteKind,
@@ -82,13 +83,13 @@ impl Message for Prepare {
 }
 
 /// [`EntityStore::save_snapshot`](crate::store::EntityStore::save_snapshot) on a
-/// replica, fenced by the shard `term` unless it is a transfer.
+/// replica, an append's fenced by the stamp's term.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SaveSnapshot {
     pub shard: u32,
     pub entity: EntityId,
     pub at: Seq,
-    pub term: Term,
+    pub stamp: Stamp,
     #[serde(with = "serde_bytes")]
     pub state: Vec<u8>,
     pub kind: WriteKind,
@@ -289,7 +290,7 @@ impl<S: ActorSystem> Handler<AppendRecords> for ReplicaStore<S> {
                 msg.shard,
                 &msg.entity,
                 msg.after,
-                msg.term,
+                msg.stamp,
                 msg.records,
                 msg.kind,
             )
@@ -310,7 +311,7 @@ impl<S: ActorSystem> Handler<SaveSnapshot> for ReplicaStore<S> {
                 msg.shard,
                 &msg.entity,
                 msg.at,
-                msg.term,
+                msg.stamp,
                 msg.state,
                 msg.kind,
             )
@@ -594,7 +595,7 @@ mod tests {
         shard: u32,
         entity: EntityId,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<ByteBuf>,
         kind: WriteKind,
     }
@@ -667,7 +668,7 @@ mod tests {
                 shard: 3,
                 entity: EntityId::new("agent", "a-0001"),
                 after: Seq::new(41),
-                term: Term::new(2),
+                stamp: Stamp::new(Term::new(2), 7),
                 // Sixteen records of 4 KiB.
                 records: (0..16).map(|_| bytes(N / 16)).collect(),
                 kind: WriteKind::Append,
@@ -707,7 +708,7 @@ mod tests {
             shard: 3,
             entity: EntityId::new("t", "k"),
             after: Seq::new(1),
-            term: Term::new(2),
+            stamp: Stamp::new(Term::new(2), 7),
             records: vec![vec![1, 2, 3], Vec::new(), vec![255]],
             kind: WriteKind::Repair,
         };
@@ -715,7 +716,7 @@ mod tests {
             shard: msg.shard,
             entity: msg.entity.clone(),
             after: msg.after,
-            term: msg.term,
+            stamp: msg.stamp,
             records: msg.records.iter().cloned().map(ByteBuf::from).collect(),
             kind: msg.kind,
         };

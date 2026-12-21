@@ -17,7 +17,7 @@ use crate::raft::RaftMessage;
 
 /// The wire version this build speaks (actor-cluster §4). Frames are encoded by
 /// position, so any change to [`Frame`] is a new version.
-pub const WIRE: compatibility::Format = compatibility::Format::new("actor.wire", 1);
+pub const WIRE: compatibility::Format = compatibility::Format::new("actor.wire", 2);
 
 /// A transport failure, which callers see as `CallError::Unreachable`.
 #[derive(Clone, Debug)]
@@ -299,7 +299,7 @@ mod tests {
     }
 
     /// A registration is defined in `actor`, and these are the bytes it
-    /// takes in the frame at [`WIRE`] version 1. A change there that moves
+    /// has taken in the frame since [`WIRE`] version 1. A change there that moves
     /// them is a new version.
     #[test]
     fn a_registration_keeps_the_bytes_of_wire_version_one() {

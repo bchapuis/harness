@@ -66,7 +66,7 @@ Every durable or wire format MUST appear in this table.
 
 | Format | Version | Stamp | Owner |
 |---|---|---|---|
-| `actor.wire` | 1 | in the association handshake | actor-cluster §8 |
+| `actor.wire` | 2 | in the association handshake | actor-cluster §8 |
 | `actor.membership` | 1 | `ACMEMB`, per committed payload | actor-cluster §5.4.3 |
 | `actor.raft.log` | 1 | log header's record schema | actor-cluster §3.4 |
 | `actor.raft.term` | 1 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |
@@ -76,7 +76,7 @@ Every durable or wire format MUST appear in this table.
 | `entity.snapshot` | 1 | `ENSNAP`, ahead of the composite | entity-storage §11 |
 | `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |
 | `entity.store.manifest` | 2 | log header's record schema | entity-storage §11 |
-| `entity.store.segment` | 1 | log header's record schema | entity-storage §11 |
+| `entity.store.segment` | 2 | log header's record schema | entity-storage §11 |
 | `entity.store.fence` | 1 | `ENFNCE`, per shard | entity-storage §11 |
 | `entity.store.seal` | 1 | `ENSEAL`, per shard | entity-storage §11 |
 | `entity.shard_map` | 1 | `ENSMAP`, per committed command | entity-storage §11 |

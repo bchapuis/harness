@@ -11,6 +11,7 @@ pub(crate) mod file;
 pub(crate) mod node;
 
 pub use crate::journal::RecordPage;
+pub use crate::journal::Stamp;
 pub use crate::journal::Term;
 pub use crate::metrics::AtomicEntityMetrics;
 pub use crate::metrics::CommitOutcome;
@@ -38,10 +39,10 @@ use crate::entity::EntityId;
 use crate::journal::Seq;
 use crate::shard::ShardId;
 
-/// One stored record and the shard term that committed it.
+/// One stored record and the stamp of the batch that wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RecordSlot {
-    term: Term,
+    stamp: Stamp,
     bytes: Vec<u8>,
 }
 
@@ -77,14 +78,14 @@ pub enum BlobAck {
     Failed,
 }
 
-/// Every occupied slot with its committing term, and the latest snapshot, so a
-/// recovering leader can merge a quorum by highest term per slot (**E14**).
+/// Every occupied slot with its batch's stamp, and the latest snapshot, so a
+/// recovering leader can merge a quorum by highest stamp per slot (**E14**).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadReply {
-    /// `(seq, term, bytes)` for each occupied slot, ascending by `seq`.
-    pub slots: Vec<(Seq, Term, Vec<u8>)>,
-    /// The latest snapshot `(seq, term, state)`, if any.
-    pub snapshot: Option<(Seq, Term, Vec<u8>)>,
+    /// `(seq, stamp, bytes)` for each occupied slot, ascending by `seq`.
+    pub slots: Vec<(Seq, Stamp, Vec<u8>)>,
+    /// The latest snapshot `(seq, stamp, state)`, if any.
+    pub snapshot: Option<(Seq, Stamp, Vec<u8>)>,
 }
 
 /// `base` plus the leading gap-free run of `occupied`. A committed prefix is
@@ -174,10 +175,13 @@ impl KeyBound {
 pub enum WriteKind {
     /// A normal append: applies the optimistic head check and may report `Stale`.
     Append,
-    /// A read-repair write-back (entity-storage §5): fills slots by highest term.
+    /// A read-repair write-back (entity-storage §5): fills slots by highest stamp,
+    /// and drops what lies past them under a lower one, the rest of a batch that
+    /// never committed. A snapshot's skips the fence, since it keeps the stamp it
+    /// was saved under and its state is committed under any term.
     Repair,
     /// A split or merge copy under the destination shard's keys (entity-storage §7), stamped
-    /// `Term::ZERO`. Skips the fence: no leader serves those keys yet, and a merge
+    /// `Stamp::ZERO`. Skips the fence: no leader serves those keys yet, and a merge
     /// destination's live fence must not refuse it. Safe only from the transfer
     /// driver, whose source is a completed quorum recovery (E14).
     Transfer,
@@ -216,15 +220,15 @@ pub trait EntityStore: Send + Sync + 'static {
     #[must_use = "the answer is the whole point of the call"]
     fn blob_ids(&self, shard: ShardId, entity: &EntityId) -> Vec<BlobId>;
 
-    /// Store `records` from the slot after `after`, fenced by `term`. A slot already
-    /// holding an equal or higher term is kept.
+    /// Store `records` from the slot after `after`, fenced by the stamp's term. A
+    /// slot already holding an equal or higher stamp is kept.
     #[must_use = "a store call can refuse to write (Fenced/Stale/Sealed/Failed); read the outcome (E14)"]
     fn append_records(
         &self,
         shard: ShardId,
         entity: &EntityId,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck;
@@ -246,7 +250,7 @@ pub trait EntityStore: Send + Sync + 'static {
         entity: &EntityId,
     ) -> Result<Option<(Seq, Vec<u8>)>, StoreError> {
         let snapshot = self.read(shard, entity)?.snapshot;
-        Ok(snapshot.map(|(seq, _term, state)| (seq, state)))
+        Ok(snapshot.map(|(seq, _, state)| (seq, state)))
     }
 
     /// Up to `limit` records after `from`, with the compaction base (entity-storage §3.1).
@@ -264,7 +268,9 @@ pub trait EntityStore: Send + Sync + 'static {
     #[must_use = "a store call can refuse to write (Fenced/Stale/Sealed/Failed); read the outcome (E14)"]
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome;
 
-    /// Persist a snapshot at `at`, fenced by `term` unless a transfer (entity-storage §8).
+    /// Persist a snapshot at `at`, an append's fenced by the stamp's term
+    /// (entity-storage §8). The stamp is above that of every record at or below
+    /// `at`, and below that of any committed past it.
     /// Kept only if it advances the stored one.
     #[must_use = "a store call can refuse to write (Fenced/Stale/Sealed/Failed); read the outcome (E14)"]
     fn save_snapshot(
@@ -272,15 +278,15 @@ pub trait EntityStore: Send + Sync + 'static {
         shard: ShardId,
         entity: &EntityId,
         at: Seq,
-        term: Term,
+        stamp: Stamp,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> StoreAck;
 
-    /// Drop records past `after` whose term is at most `term`: a leader rolling back
-    /// an append that missed its quorum (entity-storage §5.1). The term bound spares a newer
-    /// leader's records, which may be committed (E14).
-    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term);
+    /// Drop the records past `after` stamped `stamp`: a leader rolling back an
+    /// append that missed its quorum (entity-storage §5.1). Any other batch's may be
+    /// committed (E14).
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, stamp: Stamp);
 
     /// Every entity holding records, a snapshot, or blobs under `shard` (entity-storage §6).
     fn entities(&self, shard: ShardId) -> Vec<EntityId>;
@@ -319,7 +325,7 @@ pub type EntityStoreFactory = Arc<dyn Fn(&str, NodeId) -> Arc<dyn EntityStore> +
 pub(crate) struct EntityRecords {
     base: Seq,
     slots: Vec<Option<RecordSlot>>,
-    snapshot: Option<(Seq, Term, Vec<u8>)>,
+    snapshot: Option<(Seq, Stamp, Vec<u8>)>,
 }
 
 impl EntityRecords {
@@ -337,7 +343,7 @@ impl EntityRecords {
     pub(crate) fn snapshot(&self) -> Option<(Seq, Vec<u8>)> {
         self.snapshot
             .as_ref()
-            .map(|(seq, _term, state)| (*seq, state.clone()))
+            .map(|(seq, _, state)| (*seq, state.clone()))
     }
 
     pub(crate) fn read(&self) -> ReadReply {
@@ -348,7 +354,7 @@ impl EntityRecords {
             .enumerate()
             .filter_map(|(i, slot)| {
                 let s = slot.as_ref()?;
-                Some((Seq::new(base + i as u64 + 1), s.term, s.bytes.clone()))
+                Some((Seq::new(base + i as u64 + 1), s.stamp, s.bytes.clone()))
             })
             .collect();
         ReadReply {
@@ -381,14 +387,14 @@ impl EntityRecords {
     pub(crate) fn append_records(
         &mut self,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
         let base = self.base.value();
         // An append may land on an occupied slot only as a re-delivery of the append
         // that filled it (entity-storage §5.1). Bytes alone are no identity, since two clients
-        // can encode the same command, so the term must match too: otherwise a stale
+        // can encode the same command, so the stamp must match too: otherwise a stale
         // leader's different append would be acked over a committed record (**E14**).
         if kind == WriteKind::Append {
             if after.value() < base {
@@ -397,12 +403,13 @@ impl EntityRecords {
             let first = (after.value() - base) as usize;
             let stale = records.iter().enumerate().any(|(offset, incoming)| {
                 matches!(self.slots.get(first + offset),
-                    Some(Some(existing)) if existing.term != term || &existing.bytes != incoming)
+                    Some(Some(existing)) if existing.stamp != stamp || &existing.bytes != incoming)
             });
             if stale {
                 return StoreAck::Stale(self.head());
             }
         }
+        let end = after.value() + records.len() as u64;
         for (offset, bytes) in records.into_iter().enumerate() {
             let seq = after.value() + offset as u64 + 1;
             if seq <= base {
@@ -413,16 +420,21 @@ impl EntityRecords {
                 self.slots.resize_with(idx + 1, || None);
             }
             match &self.slots[idx] {
-                Some(existing) if existing.term >= term => {}
-                _ => self.slots[idx] = Some(RecordSlot { term, bytes }),
+                Some(existing) if existing.stamp >= stamp => {}
+                _ => self.slots[idx] = Some(RecordSlot { stamp, bytes }),
             }
+        }
+        // Stamps never fall along a committed log, so what lies past the repair
+        // under a lower one is dead. Left here, it would refuse the next append.
+        if kind == WriteKind::Repair {
+            self.drop_past(Seq::new(end), |held| held < stamp);
         }
         StoreAck::Stored(self.head())
     }
 
     /// Returns whether the snapshot advanced the base, compacting records, so the
     /// file store knows to rewrite the segment.
-    pub(crate) fn save_snapshot(&mut self, at: Seq, term: Term, state: Vec<u8>) -> bool {
+    pub(crate) fn save_snapshot(&mut self, at: Seq, stamp: Stamp, state: Vec<u8>) -> bool {
         let current = self.snapshot.as_ref().map_or(0, |(s, _, _)| s.value());
         if at.value() <= current {
             return false;
@@ -433,7 +445,7 @@ impl EntityRecords {
             .min(self.slots.len() as u64) as usize;
         self.slots.drain(..drop);
         self.base = at;
-        self.snapshot = Some((at, term, state));
+        self.snapshot = Some((at, stamp, state));
         true
     }
 
@@ -443,10 +455,15 @@ impl EntityRecords {
         (records + snapshot) as u64
     }
 
-    pub(crate) fn truncate(&mut self, after: Seq, term: Term) {
+    pub(crate) fn truncate(&mut self, after: Seq, stamp: Stamp) {
+        self.drop_past(after, |held| held == stamp);
+    }
+
+    /// Empty the slots past `after` whose stamp is `dead`.
+    fn drop_past(&mut self, after: Seq, dead: impl Fn(Stamp) -> bool) {
         let keep = after.value().saturating_sub(self.base.value()) as usize;
         for slot in self.slots.iter_mut().skip(keep) {
-            if slot.as_ref().is_some_and(|s| s.term <= term) {
+            if slot.as_ref().is_some_and(|s| dead(s.stamp)) {
                 *slot = None;
             }
         }
@@ -544,13 +561,20 @@ pub(crate) trait WriteGuard {
         {
             return Err(StoreAck::Sealed);
         }
-        self.guard_snapshot(shard, term, kind)
+        if kind != WriteKind::Transfer {
+            self.guard_term(shard, term)?;
+        }
+        Ok(())
     }
 
     fn guard_snapshot(&self, shard: ShardId, term: Term, kind: WriteKind) -> Result<(), StoreAck> {
-        if kind == WriteKind::Transfer {
-            return Ok(());
+        if kind == WriteKind::Append {
+            self.guard_term(shard, term)?;
         }
+        Ok(())
+    }
+
+    fn guard_term(&self, shard: ShardId, term: Term) -> Result<(), StoreAck> {
         self.bump_fence(shard, term)
             .map_err(|refusal| match refusal {
                 BumpRefusal::Fenced(fence) => StoreAck::Fenced(fence),
@@ -637,16 +661,16 @@ impl EntityStore for MemoryEntityStore {
         shard: ShardId,
         entity: &EntityId,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
         let segment = self.segment(shard, entity);
         let mut segment = segment.lock().expect("entity segment poisoned");
-        if let Err(ack) = self.guard_record(shard, entity, term, kind) {
+        if let Err(ack) = self.guard_record(shard, entity, stamp.term, kind) {
             return ack;
         }
-        segment.append_records(after, term, records, kind)
+        segment.append_records(after, stamp, records, kind)
     }
 
     fn read(&self, shard: ShardId, entity: &EntityId) -> Result<ReadReply, StoreError> {
@@ -694,25 +718,25 @@ impl EntityStore for MemoryEntityStore {
         shard: ShardId,
         entity: &EntityId,
         at: Seq,
-        term: Term,
+        stamp: Stamp,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> StoreAck {
         let segment = self.segment(shard, entity);
         let mut segment = segment.lock().expect("entity segment poisoned");
-        if let Err(ack) = self.guard_snapshot(shard, term, kind) {
+        if let Err(ack) = self.guard_snapshot(shard, stamp.term, kind) {
             return ack;
         }
-        segment.save_snapshot(at, term, state);
+        segment.save_snapshot(at, stamp, state);
         StoreAck::Stored(at)
     }
 
-    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term) {
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, stamp: Stamp) {
         if let Some(segment) = self.existing(shard, entity) {
             segment
                 .lock()
                 .expect("entity segment poisoned")
-                .truncate(after, term);
+                .truncate(after, stamp);
         }
     }
 
@@ -811,7 +835,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::ZERO,
+            Stamp::ZERO,
             vec![vec![1], vec![2]],
             WriteKind::Append,
         ));
@@ -834,7 +858,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e1".to_vec()],
                 WriteKind::Append
             ),
@@ -849,7 +873,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::new(99),
+                Stamp::new(Term::new(99), 1),
                 vec![b"e2".to_vec()],
                 WriteKind::Append
             ),
@@ -862,7 +886,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::new(99),
+                Stamp::new(Term::new(99), 1),
                 vec![b"e2".to_vec()],
                 WriteKind::Append
             ),
@@ -874,7 +898,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"e2".to_vec()],
                 WriteKind::Repair
             ),
@@ -886,7 +910,7 @@ mod tests {
                 shard(1),
                 &n,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"x".to_vec()],
                 WriteKind::Append
             ),
@@ -899,7 +923,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(2),
-                Term::new(99),
+                Stamp::new(Term::new(99), 1),
                 vec![b"e3".to_vec()],
                 WriteKind::Append
             ),
@@ -924,7 +948,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::ZERO,
+                Stamp::ZERO,
                 vec![b"e1".to_vec()],
                 WriteKind::Repair
             ),
@@ -936,7 +960,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::ZERO,
+                Stamp::ZERO,
                 vec![b"e1".to_vec()],
                 WriteKind::Transfer
             ),
@@ -947,7 +971,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::ZERO,
+                Stamp::ZERO,
                 b"snap@1".to_vec(),
                 WriteKind::Transfer
             ),
@@ -959,7 +983,7 @@ mod tests {
                 shard(0),
                 &entity_id("resident"),
                 Seq::ZERO,
-                Term::new(7),
+                Stamp::new(Term::new(7), 1),
                 vec![b"r1".to_vec()],
                 WriteKind::Append
             ),
@@ -976,7 +1000,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![vec![b'x'; 100]],
             WriteKind::Append,
         );
@@ -994,7 +1018,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e1".to_vec(), b"e2".to_vec()],
                 WriteKind::Append
             ),
@@ -1004,8 +1028,8 @@ mod tests {
         assert_eq!(
             reply.slots,
             vec![
-                (Seq::new(1), Term::new(1), b"e1".to_vec()),
-                (Seq::new(2), Term::new(1), b"e2".to_vec())
+                (Seq::new(1), Stamp::new(Term::new(1), 1), b"e1".to_vec()),
+                (Seq::new(2), Stamp::new(Term::new(1), 1), b"e2".to_vec())
             ]
         );
     }
@@ -1018,7 +1042,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"e1".to_vec(), b"e2".to_vec(), b"e3".to_vec()],
             WriteKind::Append,
         );
@@ -1055,7 +1079,7 @@ mod tests {
             shard(0),
             &n,
             Seq::new(2),
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             b"snap@2".to_vec(),
             WriteKind::Append,
         );
@@ -1076,7 +1100,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(5),
+            Stamp::new(Term::new(5), 1),
             vec![b"e1".to_vec()],
             WriteKind::Append,
         );
@@ -1086,7 +1110,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(4),
+                Stamp::new(Term::new(4), 1),
                 vec![b"stale".to_vec()],
                 WriteKind::Repair
             ),
@@ -1108,7 +1132,7 @@ mod tests {
                 shard(0),
                 &entity_id("b"),
                 Seq::ZERO,
-                Term::new(4),
+                Stamp::new(Term::new(4), 1),
                 vec![b"stale".to_vec()],
                 WriteKind::Append
             ),
@@ -1120,7 +1144,7 @@ mod tests {
                 shard(1),
                 &entity_id("b"),
                 Seq::ZERO,
-                Term::new(4),
+                Stamp::new(Term::new(4), 1),
                 vec![b"ok".to_vec()],
                 WriteKind::Append
             ),
@@ -1136,7 +1160,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"e1".to_vec()],
             WriteKind::Append,
         );
@@ -1147,7 +1171,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(3),
+                Stamp::new(Term::new(3), 1),
                 vec![b"other".to_vec()],
                 WriteKind::Append
             ),
@@ -1155,20 +1179,24 @@ mod tests {
         );
         assert_eq!(
             store.read(shard(0), &n).unwrap().slots,
-            vec![(Seq::new(1), Term::new(1), b"e1".to_vec())]
+            vec![(Seq::new(1), Stamp::new(Term::new(1), 1), b"e1".to_vec())]
         );
         // A recovery write-back (repair) read-repairs the slot to the higher term.
         let _ = store.append_records(
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(3),
+            Stamp::new(Term::new(3), 1),
             vec![b"repaired".to_vec()],
             WriteKind::Repair,
         );
         assert_eq!(
             store.read(shard(0), &n).unwrap().slots,
-            vec![(Seq::new(1), Term::new(3), b"repaired".to_vec())]
+            vec![(
+                Seq::new(1),
+                Stamp::new(Term::new(3), 1),
+                b"repaired".to_vec()
+            )]
         );
     }
 
@@ -1183,7 +1211,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"deposit-1".to_vec()],
             WriteKind::Append,
         );
@@ -1192,7 +1220,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"deposit-1".to_vec()],
                 WriteKind::Append
             ),
@@ -1203,7 +1231,11 @@ mod tests {
         // The committed record is untouched, still at the term that committed it.
         assert_eq!(
             store.read(shard(0), &n).unwrap().slots,
-            vec![(Seq::new(1), Term::new(1), b"deposit-1".to_vec())]
+            vec![(
+                Seq::new(1),
+                Stamp::new(Term::new(1), 1),
+                b"deposit-1".to_vec()
+            )]
         );
         // The case this tolerance exists for still works: on a replica that has
         // seen no newer term, the very same append re-delivered (a duplicated
@@ -1213,7 +1245,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"deposit-1".to_vec()],
             WriteKind::Append,
         );
@@ -1222,7 +1254,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"deposit-1".to_vec()],
                 WriteKind::Append
             ),
@@ -1236,7 +1268,7 @@ mod tests {
             shard(0),
             &n,
             Seq::new(2),
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"third".to_vec()],
             WriteKind::Append,
         );
@@ -1245,7 +1277,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"second".to_vec(), b"third".to_vec()],
                 WriteKind::Append
             ),
@@ -1262,7 +1294,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"e1".to_vec(), b"e2".to_vec()],
             WriteKind::Append,
         );
@@ -1272,7 +1304,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(3),
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e4".to_vec()],
                 WriteKind::Append
             ),
@@ -1288,7 +1320,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"e1".to_vec(), b"e2".to_vec(), b"e3".to_vec()],
             WriteKind::Append,
         );
@@ -1299,7 +1331,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(2),
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 b"snap@2".to_vec(),
                 WriteKind::Append
             ),
@@ -1308,11 +1340,11 @@ mod tests {
         let reply = store.read(shard(0), &n).unwrap();
         assert_eq!(
             reply.slots,
-            vec![(Seq::new(3), Term::new(1), b"e3".to_vec())]
+            vec![(Seq::new(3), Stamp::new(Term::new(1), 1), b"e3".to_vec())]
         );
         assert_eq!(
             reply.snapshot,
-            Some((Seq::new(2), Term::new(1), b"snap@2".to_vec()))
+            Some((Seq::new(2), Stamp::new(Term::new(1), 1), b"snap@2".to_vec()))
         );
         // The head still reads 3 (base 2 + the one retained record): compaction
         // never regresses it. The next append lands contiguously at seq 4.
@@ -1321,7 +1353,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(3),
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e4".to_vec()],
                 WriteKind::Append
             ),
@@ -1337,7 +1369,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"e1".to_vec()],
             WriteKind::Append,
         );
@@ -1347,7 +1379,7 @@ mod tests {
             shard(0),
             &n,
             Seq::new(5),
-            Term::new(2),
+            Stamp::new(Term::new(2), 1),
             b"snap@5".to_vec(),
             WriteKind::Append,
         );
@@ -1358,7 +1390,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(5),
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"e6".to_vec()],
                 WriteKind::Repair
             ),
@@ -1375,7 +1407,7 @@ mod tests {
             shard(0),
             &n,
             Seq::new(3),
-            Term::new(2),
+            Stamp::new(Term::new(2), 1),
             b"snap@3".to_vec(),
             WriteKind::Append,
         );
@@ -1385,13 +1417,13 @@ mod tests {
             shard(0),
             &n,
             Seq::new(1),
-            Term::new(2),
+            Stamp::new(Term::new(2), 1),
             vec![b"e2".to_vec(), b"e3".to_vec(), b"e4".to_vec()],
             WriteKind::Repair,
         );
         assert_eq!(
             store.read(shard(0), &n).unwrap().slots,
-            vec![(Seq::new(4), Term::new(2), b"e4".to_vec())]
+            vec![(Seq::new(4), Stamp::new(Term::new(2), 1), b"e4".to_vec())]
         );
     }
 
@@ -1403,7 +1435,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(5),
+            Stamp::new(Term::new(5), 1),
             vec![b"e1".to_vec()],
             WriteKind::Append,
         );
@@ -1412,17 +1444,17 @@ mod tests {
             shard(0),
             &n,
             Seq::new(1),
-            Term::new(5),
+            Stamp::new(Term::new(5), 1),
             vec![b"e2".to_vec()],
             WriteKind::Append,
         );
-        store.truncate(shard(0), &n, Seq::new(1), Term::new(5));
+        store.truncate(shard(0), &n, Seq::new(1), Stamp::new(Term::new(5), 1));
         assert_eq!(
             store.read(shard(0), &n).unwrap().slots,
-            vec![(Seq::new(1), Term::new(5), b"e1".to_vec())]
+            vec![(Seq::new(1), Stamp::new(Term::new(5), 1), b"e1".to_vec())]
         );
         // Idempotent: nothing above the head remains.
-        store.truncate(shard(0), &n, Seq::new(1), Term::new(5));
+        store.truncate(shard(0), &n, Seq::new(1), Stamp::new(Term::new(5), 1));
         assert_eq!(store.read(shard(0), &n).unwrap().slots.len(), 1);
     }
 
@@ -1437,7 +1469,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(5),
+            Stamp::new(Term::new(5), 1),
             vec![b"e1".to_vec()],
             WriteKind::Append,
         );
@@ -1446,18 +1478,18 @@ mod tests {
             shard(0),
             &n,
             Seq::new(1),
-            Term::new(6),
+            Stamp::new(Term::new(6), 1),
             vec![b"e2'".to_vec(), b"e3'".to_vec()],
             WriteKind::Repair,
         );
         // The deposed leader's rollback of its failed term-5 append above head 1.
-        store.truncate(shard(0), &n, Seq::new(1), Term::new(5));
+        store.truncate(shard(0), &n, Seq::new(1), Stamp::new(Term::new(5), 1));
         assert_eq!(
             store.read(shard(0), &n).unwrap().slots,
             vec![
-                (Seq::new(1), Term::new(5), b"e1".to_vec()),
-                (Seq::new(2), Term::new(6), b"e2'".to_vec()),
-                (Seq::new(3), Term::new(6), b"e3'".to_vec()),
+                (Seq::new(1), Stamp::new(Term::new(5), 1), b"e1".to_vec()),
+                (Seq::new(2), Stamp::new(Term::new(6), 1), b"e2'".to_vec()),
+                (Seq::new(3), Stamp::new(Term::new(6), 1), b"e3'".to_vec()),
             ],
             "a higher-term record must survive a lower-term rollback"
         );
@@ -1475,7 +1507,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(5),
+            Stamp::new(Term::new(5), 1),
             vec![b"e1".to_vec()],
             WriteKind::Append,
         );
@@ -1484,7 +1516,7 @@ mod tests {
             shard(0),
             &n,
             Seq::new(1),
-            Term::new(5),
+            Stamp::new(Term::new(5), 1),
             vec![b"mine".to_vec()],
             WriteKind::Append,
         );
@@ -1492,16 +1524,16 @@ mod tests {
             shard(0),
             &n,
             Seq::new(2),
-            Term::new(6),
+            Stamp::new(Term::new(6), 1),
             vec![b"theirs".to_vec()],
             WriteKind::Repair,
         );
-        store.truncate(shard(0), &n, Seq::new(1), Term::new(5));
+        store.truncate(shard(0), &n, Seq::new(1), Stamp::new(Term::new(5), 1));
         assert_eq!(
             store.read(shard(0), &n).unwrap().slots,
             vec![
-                (Seq::new(1), Term::new(5), b"e1".to_vec()),
-                (Seq::new(3), Term::new(6), b"theirs".to_vec()),
+                (Seq::new(1), Stamp::new(Term::new(5), 1), b"e1".to_vec()),
+                (Seq::new(3), Stamp::new(Term::new(6), 1), b"theirs".to_vec()),
             ]
         );
         // The head stops at the gap: slot 3 is above an uncommitted hole.
@@ -1510,7 +1542,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::new(6),
+                Stamp::new(Term::new(6), 1),
                 vec![b"x".to_vec()],
                 WriteKind::Repair
             ),

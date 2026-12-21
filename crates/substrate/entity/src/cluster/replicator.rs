@@ -5,9 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor::BoxFuture;
@@ -39,6 +42,7 @@ use crate::journal::EntityJournalError;
 use crate::journal::RecordPage;
 use crate::journal::RecoveredHead;
 use crate::journal::Seq;
+use crate::journal::Stamp;
 use crate::journal::Term;
 use crate::store::BlobAck;
 use crate::store::ReadOutcome;
@@ -247,8 +251,8 @@ impl<'a> JointCount<'a> {
     }
 }
 
-/// A stored snapshot: its seq, its term, and the state.
-type Snapshot = (Seq, Term, Vec<u8>);
+/// A stored snapshot: its seq, its stamp, and the state.
+type Snapshot = (Seq, Stamp, Vec<u8>);
 
 enum QuorumOutcome {
     Committed,
@@ -274,6 +278,36 @@ pub(crate) struct QuorumEntityJournal<R: RaftConsensus> {
     shard: u32,
     self_node: NodeId,
     timeouts: Timeouts,
+    /// The last attempt stamped. In memory only: a process that restarts leads
+    /// again only under a new term.
+    attempts: AtomicU64,
+    /// Whose recovery is running; see [`Recovering`].
+    recovering: Mutex<HashMap<EntityId, Turn>>,
+}
+
+type Turn = Arc<futures::lock::Mutex<()>>;
+
+/// One entity's turn to recover. An activation, a warm-up, a migration, and a
+/// blob collection each recover it, and two at once could write back different
+/// logs, the later stamp ending the log an activation already serves.
+struct Recovering<'a> {
+    turns: &'a Mutex<HashMap<EntityId, Turn>>,
+    entity: &'a EntityId,
+    turn: Option<futures::lock::OwnedMutexGuard<()>>,
+}
+
+impl Drop for Recovering<'_> {
+    fn drop(&mut self) {
+        self.turn = None;
+        let mut turns = self.turns.lock().expect("recoveries poisoned");
+        // The map's own handle is the last one: nobody waits.
+        if turns
+            .get(self.entity)
+            .is_some_and(|t| Arc::strong_count(t) == 1)
+        {
+            turns.remove(self.entity);
+        }
+    }
 }
 
 impl<R: RaftConsensus> QuorumEntityJournal<R> {
@@ -297,7 +331,26 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             shard,
             self_node,
             timeouts,
+            attempts: AtomicU64::new(0),
+            recovering: Mutex::default(),
         })
+    }
+
+    /// A stamp above every one this journal has given under `term`.
+    fn stamp(&self, term: Term) -> Stamp {
+        Stamp::new(term, self.attempts.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    async fn recovering<'a>(&'a self, entity: &'a EntityId) -> Recovering<'a> {
+        let turn = {
+            let mut turns = self.recovering.lock().expect("recoveries poisoned");
+            Arc::clone(turns.entry(entity.clone()).or_default())
+        };
+        Recovering {
+            turns: &self.recovering,
+            entity,
+            turn: Some(turn.lock_owned().await),
+        }
     }
 
     /// One snapshot per operation, so its ack counting stays coherent if the
@@ -352,6 +405,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             }
             allocation.sets()
         };
+        let stamp = self.stamp(term);
         let events_len = events.len();
         // The peers clone the batch and the local write moves it: R-1 copies, not R.
         let mut replicas = self.fan(self.peers_of(&sets), |node| {
@@ -361,7 +415,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                     shard: self.shard,
                     entity: entity.clone(),
                     after,
-                    term,
+                    stamp,
                     records: events.clone(),
                     kind: WriteKind::Append,
                 },
@@ -371,7 +425,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         let (local, local_write) = local_store_ack(
             self.self_node,
             self.local
-                .append_records(self.shard, entity, after, term, events, WriteKind::Append),
+                .append_records(self.shard, entity, after, stamp, events, WriteKind::Append),
         );
         replicas.push(local);
         let (outcome, pending) = self.collect_store_quorum(&sets, replicas).await;
@@ -382,9 +436,9 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
             self.drain(pending);
         } else {
             // Roll back the local copy, so a recovery short of a quorum never folds an
-            // uncommitted record. Bounded by our term: a newer leader's records above
-            // `after` survive (entity-storage §5.1, **E14**). Awaited, so a retry cannot race it.
-            self.local.truncate(self.shard, entity, after, term).await;
+            // uncommitted record. Only this batch: any other record above `after`
+            // survives (entity-storage §5.1, **E14**). Awaited, so a retry cannot race it.
+            self.local.truncate(self.shard, entity, after, stamp).await;
         }
         match outcome {
             QuorumOutcome::Committed => {
@@ -404,18 +458,21 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
     }
 
     /// Recover an entity's head by read-repair (entity-storage §5.2, **E14**):
-    /// fence-read a quorum, keep the highest-term record per slot, and write the
-    /// merged tail back under this term, leaving it in the local store for `load`.
-    /// Short of a confirmed quorum it serves the merged replies without write-back,
-    /// unless `require_quorum`, which every path that moves data sets.
+    /// fence-read a quorum, merge the replies ([`merge`]), and write the merged
+    /// tail back under this term, leaving it in the local store for `load`.
+    /// Short of a confirmed quorum it answers this node's own replica, without
+    /// write-back, unless `require_quorum`, which every path that moves data sets.
     async fn recover(
         &self,
         entity: &EntityId,
         require_quorum: bool,
     ) -> Result<RecoveredHead, EntityJournalError> {
+        let _turn = self.recovering(entity).await;
         let Some(term) = self.leadership_term() else {
             return Err(EntityJournalError("shard electing".into()));
         };
+        // Taken before the read, so below any append that starts after it.
+        let stamp = self.stamp(term);
         let sets = self.sets();
         let (replies, confirmed) = self.fence_read(entity, term, &sets).await?;
         if require_quorum && !confirmed {
@@ -423,45 +480,68 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                 "recovery did not reach a read quorum".into(),
             ));
         }
-        // The unconfirmed view can be stale but cannot fork: a write still needs a
-        // quorum. It can also serve a record a crash left between a failed append and
-        // its rollback, never acknowledged, until the next confirmed recovery.
-        let local_head = replies[0].head();
-        let unanimous = replies.len() == self.peers_of(&sets).len() + 1 && one_snapshot(&replies);
-        let (records, head, snapshot, any_below) = merge(replies, term);
-        let base = snapshot.as_ref().map_or(Seq::ZERO, |(s, _, _)| *s);
-        // Cached locally before the tail lands above it. Its ack is not read: the
-        // records stay the authority, so a refusal costs a longer replay, no more.
-        if let Some((at, snap_term, state)) = snapshot {
-            let _cached = self
-                .local
-                .save_snapshot(
-                    self.shard,
-                    entity,
-                    at,
-                    snap_term.max(term),
-                    state,
-                    WriteKind::Repair,
-                )
-                .await;
+        if !confirmed {
+            // This node's own replica alone, since that is what `load` reads. It
+            // can be stale, and can end in a record a crash left between a
+            // failed append and its rollback, so the host has the head confirmed
+            // before it reads, commits, or snapshots on it (entity §7).
+            let local = merge(replies.iter().take(1).map(|(_, reply)| reply));
+            return Ok(local.recovered(false, false));
         }
+        let unanimous = replies.len() == self.peers_of(&sets).len() + 1 && one_snapshot(&replies);
+        let merged = merge(replies.iter().map(|(_, reply)| reply));
+        let recovered = merged.recovered(true, unanimous);
+        // Whether the log is on a write quorum, this node included, under our
+        // term. One an earlier recovery adopted and failed to write back is not:
+        // an append above it would commit over a gap.
+        let mut holders = JointCount::new(&sets);
+        for (node, reply) in &replies {
+            if merged.held_by(reply) {
+                holders.ack(*node);
+            }
+        }
+        let written = holders.satisfied()
+            && merged.held_by(&replies[0].1)
+            && merged.tail.iter().all(|(held, _)| held.term == term);
         // Skipped on a stable re-activation, but never during a migration: the
         // write-back is how a target replica receives the records (entity-storage §6).
-        let changed = any_below || local_head.value() < head.value() || sets.target.is_some();
-        if !confirmed || head.value() <= base.value() || !changed {
-            return Ok(RecoveredHead {
-                head,
-                confirmed,
-                unanimous,
-            });
+        let skip =
+            !merged.dead_past && (merged.tail.is_empty() || written && sets.target.is_none());
+        // The whole tail goes back under one stamp, no higher than the last
+        // batch this term wrote: a record that commits past it while this
+        // recovery runs, as during a migration, must keep the higher one.
+        let write_back = match (merged.tail.last(), &merged.snapshot) {
+            (Some((last, _)), _) if last.term == term => *last,
+            (Some(_), _) => stamp,
+            (None, Some((_, saved, _))) if saved.term == term => *saved,
+            (None, _) => Stamp::new(term, 0),
+        };
+        let Merged {
+            base,
+            tail,
+            snapshot,
+            ..
+        } = merged;
+        // Cached locally before the tail lands above it, under its own stamp. Its
+        // ack is not read: the records stay the authority, so a refusal costs a
+        // longer replay, no more.
+        if let Some((at, saved, state)) = snapshot {
+            let _cached = self
+                .local
+                .save_snapshot(self.shard, entity, at, saved, state, WriteKind::Repair)
+                .await;
         }
+        if skip {
+            return Ok(recovered);
+        }
+        let records: Vec<Vec<u8>> = tail.into_iter().map(|(_, bytes)| bytes).collect();
         let local = self
             .local
             .append_records(
                 self.shard,
                 entity,
                 base,
-                term,
+                write_back,
                 records.clone(),
                 WriteKind::Repair,
             )
@@ -473,7 +553,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                     shard: self.shard,
                     entity: entity.clone(),
                     after: base,
-                    term,
+                    stamp: write_back,
                     records: records.clone(),
                     kind: WriteKind::Repair,
                 },
@@ -484,11 +564,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         match self.collect_store_quorum(&sets, replicas).await {
             (QuorumOutcome::Committed, pending) => {
                 self.drain(pending);
-                Ok(RecoveredHead {
-                    head,
-                    confirmed: true,
-                    unanimous,
-                })
+                Ok(recovered)
             }
             (QuorumOutcome::Fenced, _) => Err(EntityJournalError("fenced by a higher term".into())),
             _ => Err(EntityJournalError(
@@ -504,7 +580,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         entity: &EntityId,
         term: Term,
         sets: &ReplicaSets,
-    ) -> Result<(Vec<ReadReply>, bool), EntityJournalError> {
+    ) -> Result<(Vec<(NodeId, ReadReply)>, bool), EntityJournalError> {
         let local_reply = match self.local.prepare(self.shard, entity, term).await {
             ReadOutcome::Prepared(reply) => reply,
             // Our own fence above our term means it outran the shard's group, so no
@@ -537,12 +613,12 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         });
         let mut count = JointCount::new(sets);
         count.ack(self.self_node);
-        let mut replies = vec![local_reply];
+        let mut replies = vec![(self.self_node, local_reply)];
         for (node, result) in peers.iter().copied().zip(join_all(reads).await) {
             match result {
                 Ok(ReadOutcome::Prepared(reply)) => {
                     count.ack(node);
-                    replies.push(reply);
+                    replies.push((node, reply));
                 }
                 Ok(ReadOutcome::Fenced(_)) => {
                     return Err(EntityJournalError("fenced by a higher term".into()));
@@ -644,7 +720,8 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         let _ = join_all(collections).await;
     }
 
-    /// Store a snapshot on a quorum under the shard term (entity-storage §8).
+    /// Store a snapshot of the entity's head on a quorum under the shard term
+    /// (entity-storage §8).
     pub(crate) async fn save_snapshot(
         &self,
         entity: &EntityId,
@@ -654,6 +731,17 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         let Some(term) = self.leadership_term() else {
             return self.not_leader();
         };
+        let snapshot = (at, self.stamp(term), state);
+        self.store_snapshot(entity, snapshot, WriteKind::Append)
+            .await
+    }
+
+    async fn store_snapshot(
+        &self,
+        entity: &EntityId,
+        (at, stamp, state): Snapshot,
+        kind: WriteKind,
+    ) -> AppendOutcome {
         let sets = self.sets();
         let mut replicas = self.fan(self.peers_of(&sets), |node| {
             self.transport.save_snapshot(
@@ -662,9 +750,9 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                     shard: self.shard,
                     entity: entity.clone(),
                     at,
-                    term,
+                    stamp,
                     state: state.clone(),
-                    kind: WriteKind::Append,
+                    kind,
                 },
                 self.timeouts.quorum_timeout,
             )
@@ -672,7 +760,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
         let (local, local_write) = local_store_ack(
             self.self_node,
             self.local
-                .save_snapshot(self.shard, entity, at, term, state, WriteKind::Append),
+                .save_snapshot(self.shard, entity, at, stamp, state, kind),
         );
         replicas.push(local);
         let (outcome, pending) = self.collect_store_quorum(&sets, replicas).await;
@@ -724,10 +812,15 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
     /// snapshot again on the joint quorum, then copy its blob area.
     pub(crate) async fn migrate_entity(&self, entity: &EntityId) -> Result<(), EntityJournalError> {
         self.recover(entity, true).await?;
-        let snapshot = self.local.load_snapshot(self.shard, entity);
-        if let Some((at, state)) = snapshot.map_err(|failed| self.local_unusable(failed))?
-            && let AppendOutcome::NotLeader(_) | AppendOutcome::Unavailable(_) =
-                self.save_snapshot(entity, at, state).await
+        let stored = self.local.read(self.shard, entity);
+        // Under the stamp it was saved with: records past it may have committed
+        // since, and a snapshot's stamp is below theirs.
+        if let Some(snapshot) = stored
+            .map_err(|failed| self.local_unusable(failed))?
+            .snapshot
+            && let AppendOutcome::NotLeader(_) | AppendOutcome::Unavailable(_) = self
+                .store_snapshot(entity, snapshot, WriteKind::Repair)
+                .await
         {
             return Err(EntityJournalError(
                 "snapshot did not reach the joint quorum".into(),
@@ -814,7 +907,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                             dest,
                             entity,
                             at,
-                            Term::ZERO,
+                            Stamp::ZERO,
                             state.clone(),
                             WriteKind::Transfer
                         )
@@ -828,7 +921,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                         shard: dest,
                         entity: entity.clone(),
                         at,
-                        term: Term::ZERO,
+                        stamp: Stamp::ZERO,
                         state: state.clone(),
                         kind: WriteKind::Transfer,
                     },
@@ -852,7 +945,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                             dest,
                             entity,
                             base,
-                            Term::ZERO,
+                            Stamp::ZERO,
                             records.clone(),
                             WriteKind::Transfer
                         )
@@ -866,7 +959,7 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
                         shard: dest,
                         entity: entity.clone(),
                         after: base,
-                        term: Term::ZERO,
+                        stamp: Stamp::ZERO,
                         records: records.clone(),
                         kind: WriteKind::Transfer,
                     },
@@ -1123,9 +1216,9 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
 }
 
 /// Whether the replies hold one snapshot, by position and bytes, or none. The
-/// term is not compared: a recovery caches the snapshot it restores under its
-/// own term, and the bytes, so the blobs they name, are the same.
-fn one_snapshot(replies: &[ReadReply]) -> bool {
+/// stamp is not compared: a compaction saves a snapshot again at one head, and
+/// the bytes, so the blobs they name, are the same.
+fn one_snapshot(replies: &[(NodeId, ReadReply)]) -> bool {
     fn held(reply: &ReadReply) -> Option<(Seq, &[u8])> {
         reply
             .snapshot
@@ -1134,51 +1227,91 @@ fn one_snapshot(replies: &[ReadReply]) -> bool {
     }
     replies
         .windows(2)
-        .all(|pair| held(&pair[0]) == held(&pair[1]))
+        .all(|pair| held(&pair[0].1) == held(&pair[1].1))
 }
 
-/// Merge recovery reads by highest term per slot (entity-storage §5.2). Returns the
-/// contiguous records above the best snapshot, their head, that snapshot, and
-/// whether any kept record is below `our_term`. A gap ends the records: what lies
-/// past it never committed.
-fn merge(replies: Vec<ReadReply>, our_term: Term) -> (Vec<Vec<u8>>, Seq, Option<Snapshot>, bool) {
-    let mut best: BTreeMap<u64, (Term, Vec<u8>)> = BTreeMap::new();
-    let mut snapshot: Option<Snapshot> = None;
+/// The log recovery reads out of its replies (entity-storage §5.2).
+struct Merged {
+    /// The best snapshot's position, which the tail starts above.
+    base: Seq,
+    snapshot: Option<Snapshot>,
+    /// The records above `base`, gap-free, each with its batch's stamp.
+    tail: Vec<(Stamp, Vec<u8>)>,
+    /// Whether a reply holds a dead record past the tail.
+    dead_past: bool,
+}
+
+impl Merged {
+    fn recovered(&self, confirmed: bool, unanimous: bool) -> RecoveredHead {
+        let mut digest = blake3::Hasher::new();
+        digest.update(&self.base.value().to_le_bytes());
+        for (_, bytes) in &self.tail {
+            digest.update(&(bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        }
+        RecoveredHead {
+            head: Seq::new(self.base.value() + self.tail.len() as u64),
+            confirmed,
+            unanimous,
+            digest: *digest.finalize().as_bytes(),
+        }
+    }
+
+    /// Whether `reply` holds every record of the tail, from the same batches.
+    fn held_by(&self, reply: &ReadReply) -> bool {
+        let above = reply.slots.iter().filter(|(seq, _, _)| *seq > self.base);
+        let mut held = (self.base.value() + 1..).zip(above);
+        self.tail.iter().all(|(stamp, _)| {
+            held.next()
+                .is_some_and(|(slot, (seq, s, _))| seq.value() == slot && s == stamp)
+        })
+    }
+}
+
+/// Merge recovery reads: the best snapshot, and above it the highest stamp in
+/// each slot, up to the first slot no reply fills or whose stamp is below the
+/// one before it (entity-storage §5.2).
+///
+/// Neither end cuts a committed record. A gap never commits. And whoever wrote a
+/// slot had recovered every record committed past it, and wrote them back under
+/// a stamp at least as high, so a lower one past it is the rest of a batch that
+/// failed. A replica stores a batch whole and no two share a stamp, so what is
+/// kept never holds part of one.
+fn merge<'a>(replies: impl Iterator<Item = &'a ReadReply>) -> Merged {
+    let mut best: BTreeMap<Seq, (Stamp, &[u8])> = BTreeMap::new();
+    let mut snapshot: Option<&Snapshot> = None;
     for reply in replies {
-        for (seq, term, bytes) in reply.slots {
-            let slot = seq.value();
-            match best.get(&slot) {
-                Some((t, _)) if *t >= term => {}
-                _ => {
-                    best.insert(slot, (term, bytes));
-                }
+        for (seq, stamp, bytes) in &reply.slots {
+            let slot = best.entry(*seq).or_insert((*stamp, bytes));
+            if slot.0 < *stamp {
+                *slot = (*stamp, bytes);
             }
         }
-        if let Some((s, t, state)) = reply.snapshot {
-            let better = match &snapshot {
-                Some((cur_s, cur_t, _)) => (s.value(), t) > (cur_s.value(), *cur_t),
-                None => true,
-            };
-            if better {
-                snapshot = Some((s, t, state));
-            }
+        if let Some(held) = &reply.snapshot
+            && snapshot.is_none_or(|(seq, stamp, _)| (held.0, held.1) > (*seq, *stamp))
+        {
+            snapshot = Some(held);
         }
     }
     // A snapshot is taken only at a committed head, so starting above it never
-    // drops a committed record (entity-storage §8).
-    let base = snapshot.as_ref().map_or(0, |(s, _, _)| s.value());
-    let mut records = Vec::new();
-    let mut any_below = false;
-    let mut expected = base + 1;
-    while let Some((term, bytes)) = best.remove(&expected) {
-        if term < our_term {
-            any_below = true;
-        }
-        records.push(bytes);
-        expected += 1;
+    // drops a committed record (entity-storage §8), and its stamp counts as the
+    // stamp of the record it covers last.
+    let base = snapshot.map_or(Seq::ZERO, |(seq, _, _)| *seq);
+    let mut last = snapshot.map_or(Stamp::ZERO, |(_, stamp, _)| *stamp);
+    let mut tail = Vec::new();
+    let mut past = best.range(Seq::new(base.value() + 1)..).peekable();
+    while let Some((_, (stamp, bytes))) = past.next_if(|(seq, (stamp, _))| {
+        seq.value() == base.value() + tail.len() as u64 + 1 && *stamp >= last
+    }) {
+        tail.push((*stamp, bytes.to_vec()));
+        last = *stamp;
     }
-    let head = Seq::new(base + records.len() as u64);
-    (records, head, snapshot, any_below)
+    Merged {
+        base,
+        dead_past: past.any(|(_, (stamp, _))| *stamp < last),
+        snapshot: snapshot.cloned(),
+        tail,
+    }
 }
 
 /// On `Arc` because a journal clones per activation. On this level `head` is the
@@ -1316,9 +1449,9 @@ impl<R: RaftConsensus> EntityJournal for Arc<QuorumEntityJournal<R>> {
 
     /// A recovery a quorum confirmed, so an activation rebuilt from an
     /// unconfirmed view (entity-storage §5.2) learns it is behind.
-    async fn confirm_head(&self, entity: &EntityId) -> Option<(Seq, Term)> {
+    async fn confirm_head(&self, entity: &EntityId) -> Option<(RecoveredHead, Term)> {
         let term = self.leadership_term()?;
-        let head = self.recover(entity, true).await.ok()?.head;
+        let head = self.recover(entity, true).await.ok()?;
         (self.leadership_term() == Some(term)).then_some((head, term))
     }
 
@@ -1366,7 +1499,7 @@ mod tests {
             0,
             &EntityId::new("t", "k"),
             Seq::new(0),
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![vec![7]],
             WriteKind::Append,
         )
@@ -1435,7 +1568,7 @@ mod tests {
 
     /// A consensus that always leads: placement is not what these tests exercise.
     #[derive(Clone)]
-    struct AlwaysLeading(NodeId);
+    struct AlwaysLeading(NodeId, u64);
 
     impl RaftConsensus for AlwaysLeading {
         fn cluster_voters(&self) -> Vec<NodeId> {
@@ -1461,16 +1594,16 @@ mod tests {
             true
         }
         fn leading_term(&self, _: GroupId) -> Option<u64> {
-            Some(3)
+            Some(self.1)
         }
         fn group_leader(&self, _: GroupId) -> Option<NodeId> {
             Some(self.0)
         }
         fn leased_term(&self, _: GroupId) -> Option<u64> {
-            Some(3)
+            Some(self.1)
         }
         async fn confirm_leadership(&self, _: GroupId) -> Option<u64> {
-            Some(3)
+            Some(self.1)
         }
     }
 
@@ -1603,7 +1736,7 @@ mod tests {
             in_flight: InFlight::Migrating(vec![a, d, e]),
         }));
         QuorumEntityJournal::new(
-            AlwaysLeading(a),
+            AlwaysLeading(a, 3),
             a,
             GroupId::application(7),
             0,
@@ -1668,7 +1801,7 @@ mod tests {
             in_flight: InFlight::Idle,
         }));
         QuorumEntityJournal::new(
-            AlwaysLeading(a),
+            AlwaysLeading(a, 3),
             a,
             GroupId::application(7),
             0,
@@ -1731,6 +1864,369 @@ mod tests {
         }
     }
 
+    // Recovery over what failed appends leave behind (entity-storage §5.2, E14).
+
+    /// How a peer treats what a leader sends it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Link {
+        Up,
+        /// Nothing arrives.
+        Down,
+        /// Everything takes effect, and no reply comes back.
+        Mute,
+        /// Reads are answered, and no write arrives.
+        ReadOnly,
+        /// Everything takes effect, and the replies wait for the link to change.
+        Held,
+    }
+
+    /// One shard on {1, 2, 3}, each replica a memory store of its own, and
+    /// whichever node a test names as its leader.
+    struct Shard {
+        stores: BTreeMap<NodeId, NodeStore>,
+        links: Mutex<BTreeMap<NodeId, Link>>,
+        this: std::sync::Weak<Shard>,
+    }
+
+    impl Shard {
+        fn new() -> Arc<Shard> {
+            let store = || {
+                NodeStore::new(
+                    "t",
+                    Arc::new(crate::store::MemoryEntityStore::new()),
+                    Arc::new(crate::store::blocking::InlineIo),
+                )
+            };
+            Arc::new_cyclic(|this| Shard {
+                stores: [1, 2, 3].map(|n| (NodeId::new(n), store())).into(),
+                links: Mutex::default(),
+                this: this.clone(),
+            })
+        }
+
+        /// The links to nodes 1, 2, and 3 from now on.
+        fn links(&self, links: [Link; 3]) {
+            *self.links.lock().unwrap() = (1..).map(NodeId::new).zip(links).collect();
+        }
+
+        /// The journal of `node` leading the shard under `term`.
+        fn leader(self: &Arc<Shard>, node: u64, term: u64) -> Leader {
+            let node = NodeId::new(node);
+            QuorumEntityJournal::new(
+                AlwaysLeading(node, term),
+                node,
+                GroupId::application(7),
+                0,
+                Arc::new(Mutex::new(Allocation::founding(
+                    crate::shard::KeyRange {
+                        start: 0,
+                        end: u64::MAX,
+                    },
+                    self.stores.keys().copied().collect(),
+                ))),
+                self.stores[&node].clone(),
+                Arc::clone(self) as Arc<dyn ReplicaTransport>,
+                Timeouts {
+                    quorum_timeout: Duration::from_secs(1),
+                    recovery_timeout: Duration::from_secs(1),
+                },
+            )
+        }
+
+        fn link(&self, node: NodeId) -> Link {
+            let link = self.links.lock().unwrap().get(&node).copied();
+            link.unwrap_or(Link::Up)
+        }
+
+        fn deliver<T: Send + 'static>(
+            &self,
+            node: NodeId,
+            write: bool,
+            call: impl FnOnce(&NodeStore) -> BoxFuture<'static, T>,
+        ) -> BoxFuture<'static, Result<T, CallError>> {
+            let link = self.link(node);
+            if link == Link::Down || (write && link == Link::ReadOnly) {
+                return Box::pin(async { Err(CallError::Timeout) });
+            }
+            let done = call(&self.stores[&node]);
+            let shard = self.this.upgrade().expect("the shard");
+            Box::pin(async move {
+                let reply = done.await;
+                if link == Link::Held {
+                    futures::future::poll_fn(|_| match shard.link(node) {
+                        Link::Held => std::task::Poll::Pending,
+                        _ => std::task::Poll::Ready(()),
+                    })
+                    .await;
+                }
+                if link == Link::Mute {
+                    return Err(CallError::Timeout);
+                }
+                Ok(reply)
+            })
+        }
+    }
+
+    impl ReplicaTransport for Shard {
+        fn append_records(
+            &self,
+            node: NodeId,
+            m: AppendRecords,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<StoreAck, CallError>> {
+            self.deliver(node, true, |store| {
+                Box::pin(
+                    store.append_records(m.shard, &m.entity, m.after, m.stamp, m.records, m.kind),
+                )
+            })
+        }
+        fn prepare(
+            &self,
+            node: NodeId,
+            m: Prepare,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<ReadOutcome, CallError>> {
+            self.deliver(node, false, |store| {
+                Box::pin(store.prepare(m.shard, &m.entity, m.term))
+            })
+        }
+        fn save_snapshot(
+            &self,
+            node: NodeId,
+            m: SaveSnapshot,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<StoreAck, CallError>> {
+            self.deliver(node, true, |store| {
+                Box::pin(store.save_snapshot(m.shard, &m.entity, m.at, m.stamp, m.state, m.kind))
+            })
+        }
+        fn seal_range(
+            &self,
+            _: NodeId,
+            _: SealRange,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<(), CallError>> {
+            unimplemented!("no test here seals")
+        }
+        fn put_blob(
+            &self,
+            _: NodeId,
+            _: PutBlob,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<BlobAck, CallError>> {
+            unimplemented!("no test here puts a blob")
+        }
+        fn get_blob(
+            &self,
+            _: NodeId,
+            _: GetBlob,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<Option<BlobSlice>, CallError>> {
+            unimplemented!("no test here gets a blob")
+        }
+        fn has_blob(
+            &self,
+            _: NodeId,
+            _: HasBlob,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<bool, CallError>> {
+            unimplemented!("no test here has a blob")
+        }
+        fn collect_blobs(
+            &self,
+            _: NodeId,
+            _: CollectBlobs,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<(), CallError>> {
+            unimplemented!("no test here collects blobs")
+        }
+        fn entities(
+            &self,
+            _: NodeId,
+            _: ListEntities,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<Vec<EntityId>, CallError>> {
+            unimplemented!("no test here lists entities")
+        }
+        fn blob_ids(
+            &self,
+            _: NodeId,
+            _: ListBlobs,
+            _: Duration,
+        ) -> BoxFuture<'static, Result<Vec<BlobId>, CallError>> {
+            unimplemented!("no test here lists blobs")
+        }
+        fn launch(&self, task: BoxFuture<'static, ()>) {
+            task.now_or_never().expect("a store answers at once");
+        }
+    }
+
+    type Leader = Arc<QuorumEntityJournal<AlwaysLeading>>;
+
+    fn subject() -> EntityId {
+        EntityId::new("t", "k")
+    }
+
+    /// Append `batch` after `after`; whether it committed.
+    fn commits(leader: &Leader, after: u64, batch: &[&str]) -> bool {
+        let records = batch.iter().map(|r| r.as_bytes().to_vec()).collect();
+        let outcome = QuorumEntityJournal::append(leader, &subject(), Seq::new(after), records)
+            .now_or_never()
+            .expect("a store answers at once");
+        matches!(outcome, AppendOutcome::Committed(_))
+    }
+
+    /// The head an activation on `leader` recovers from a quorum.
+    fn recovered(leader: &Leader) -> Result<u64, EntityJournalError> {
+        leader
+            .recover(&subject(), true)
+            .now_or_never()
+            .expect("a store answers at once")
+            .map(|recovered| recovered.head.value())
+    }
+
+    /// What an activation on `leader` replays above its snapshot.
+    fn replayed(leader: &Leader) -> Vec<String> {
+        recovered(leader).expect("a confirmed recovery");
+        let page = leader.local.read_from(0, &subject(), Seq::ZERO, 100);
+        let records = page.expect("the store reads").records;
+        records
+            .into_iter()
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+            .collect()
+    }
+
+    /// Node 1 leads term 3. Its batch `failed` reaches only node 2, whose reply
+    /// is lost; then `kept` commits at the same slot on nodes 1 and 3.
+    fn a_slot_used_twice(failed: &[&str], kept: &[&str]) -> (Arc<Shard>, Leader) {
+        let shard = Shard::new();
+        let one = shard.leader(1, 3);
+        assert_eq!(recovered(&one), Ok(0));
+        shard.links([Link::Up, Link::Mute, Link::Down]);
+        assert!(!commits(&one, 0, failed));
+        shard.links([Link::Up, Link::Down, Link::Up]);
+        assert_eq!(recovered(&one), Ok(0));
+        assert!(commits(&one, 0, kept));
+        (shard, one)
+    }
+
+    #[test]
+    fn a_failed_append_never_replaces_the_one_acknowledged_in_its_slot() {
+        let (shard, _) = a_slot_used_twice(&["failed"], &["kept"]);
+        shard.links([Link::Down, Link::Up, Link::Up]);
+        assert_eq!(replayed(&shard.leader(2, 4)), ["kept"]);
+    }
+
+    #[test]
+    fn a_recovery_never_joins_the_rest_of_a_failed_batch_to_a_newer_record() {
+        let (shard, _) = a_slot_used_twice(&["f1", "f2", "f3"], &["kept"]);
+        shard.links([Link::Down, Link::Up, Link::Up]);
+        assert_eq!(replayed(&shard.leader(2, 4)), ["kept"]);
+    }
+
+    #[test]
+    fn a_later_terms_record_ends_an_earlier_terms_failed_batch() {
+        let shard = Shard::new();
+        shard.links([Link::Up, Link::Mute, Link::Down]);
+        assert!(!commits(&shard.leader(1, 3), 0, &["f1", "f2", "f3"]));
+        shard.links([Link::Up, Link::Down, Link::Up]);
+        let three = shard.leader(3, 4);
+        assert_eq!(recovered(&three), Ok(0));
+        assert!(commits(&three, 0, &["kept"]));
+        shard.links([Link::Down, Link::Up, Link::Up]);
+        assert_eq!(replayed(&shard.leader(2, 5)), ["kept"]);
+    }
+
+    #[test]
+    fn a_snapshot_ends_a_failed_batch_as_its_last_record_does() {
+        let (shard, one) = a_slot_used_twice(&["f1", "f2", "f3"], &["kept"]);
+        let saved = one
+            .save_snapshot(&subject(), Seq::new(1), b"state".to_vec())
+            .now_or_never();
+        assert_eq!(saved, Some(AppendOutcome::Committed(Seq::new(1))));
+        shard.links([Link::Down, Link::Up, Link::Up]);
+        let two = shard.leader(2, 4);
+        assert_eq!(recovered(&two), Ok(1));
+        assert!(replayed(&two).is_empty());
+    }
+
+    /// The dead tail of a failed batch must not refuse appends for good.
+    #[test]
+    fn a_replica_holding_a_failed_batch_serves_the_next_append() {
+        let (shard, one) = a_slot_used_twice(&["f1", "f2", "f3"], &["kept"]);
+        shard.links([Link::Up, Link::Up, Link::Down]);
+        assert_eq!(replayed(&one), ["kept"]);
+        assert!(commits(&one, 1, &["next"]));
+        assert_eq!(replayed(&shard.leader(2, 4)), ["kept", "next"]);
+    }
+
+    /// A write-back that failed leaves the record on the leader alone, stamped
+    /// with its own term. The next recovery must still write it back: an append
+    /// above it would otherwise commit over a gap.
+    #[test]
+    fn a_recovery_finishes_the_write_back_an_earlier_one_did_not() {
+        let shard = Shard::new();
+        shard.links([Link::Mute, Link::Up, Link::Down]);
+        assert!(!commits(&shard.leader(2, 2), 0, &["adopted"]));
+        let one = shard.leader(1, 3);
+        shard.links([Link::Up, Link::Down, Link::ReadOnly]);
+        assert!(recovered(&one).is_err(), "no quorum took the write-back");
+        shard.links([Link::Up, Link::Down, Link::Up]);
+        assert_eq!(recovered(&one), Ok(1));
+        assert!(commits(&one, 1, &["acknowledged"]));
+        shard.links([Link::Down, Link::Up, Link::Up]);
+        assert_eq!(replayed(&shard.leader(3, 4)), ["adopted", "acknowledged"]);
+    }
+
+    /// A migration's recovery runs beside a live activation. What it writes back
+    /// must not end the log below a record committed after its read.
+    #[test]
+    fn a_record_committed_during_a_migrations_recovery_outlives_its_write_back() {
+        let shard = Shard::new();
+        let one = shard.leader(1, 3);
+        assert_eq!(recovered(&one), Ok(0));
+        assert!(commits(&one, 0, &["before"]));
+        let replicas = shard.stores.keys().copied().collect();
+        one.allocation.lock().unwrap().in_flight = InFlight::Migrating(replicas);
+
+        shard.links([Link::Up, Link::Held, Link::Held]);
+        let entity = subject();
+        let mut migration = Box::pin(one.recover(&entity, true));
+        assert!((&mut migration).now_or_never().is_none(), "read, and held");
+        shard.links([Link::Up; 3]);
+        assert!(commits(&one, 1, &["during"]));
+        let head = migration.now_or_never().expect("released").map(|r| r.head);
+        assert_eq!(head, Ok(Seq::new(1)), "it read before the append");
+
+        shard.links([Link::Down, Link::Up, Link::Up]);
+        assert_eq!(replayed(&shard.leader(2, 4)), ["before", "during"]);
+    }
+
+    /// An activation rebuilt from a leader's own replica can hold a failed record
+    /// where a quorum holds the acknowledged one, both at one head.
+    #[test]
+    fn a_confirmation_tells_two_logs_with_one_head_apart() {
+        let (shard, _) = a_slot_used_twice(&["failed"], &["kept"]);
+        let head = |leader: &Leader| {
+            let recovery = EntityJournal::head(leader, &subject()).now_or_never();
+            recovery.expect("a store answers at once").unwrap()
+        };
+        let confirm = |leader: &Leader| {
+            let confirmed = leader.confirm_head(&subject()).now_or_never();
+            confirmed.expect("a store answers at once").unwrap().0
+        };
+        for (node, same) in [(2, false), (3, true)] {
+            let leader = shard.leader(node, 3 + node);
+            shard.links([Link::Down; 3]);
+            let alone = head(&leader);
+            assert!(!alone.confirmed);
+            shard.links([Link::Up; 3]);
+            let confirmed = confirm(&leader);
+            assert_eq!(alone.head, confirmed.head);
+            assert_eq!(alone.digest == confirmed.digest, same, "node {node}");
+        }
+    }
+
     // Ranged blob reads (entity-storage §9, E17).
 
     /// A shard {a, b, c} led by `a`, each replica's store a memory store
@@ -1786,7 +2282,7 @@ mod tests {
             in_flight: InFlight::Idle,
         }));
         let replicator = QuorumEntityJournal::new(
-            AlwaysLeading(nodes[0]),
+            AlwaysLeading(nodes[0], 3),
             nodes[0],
             GroupId::application(7),
             0,

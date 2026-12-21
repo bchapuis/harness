@@ -49,6 +49,7 @@ use crate::blob::BlobId;
 use crate::entity::EntityId;
 use crate::journal::RecordPage;
 use crate::journal::Seq;
+use crate::journal::Stamp;
 use crate::journal::Term;
 use crate::shard::ShardId;
 use crate::store::BlobAck;
@@ -87,7 +88,7 @@ const SEGMENT_STRIPES: usize = 64;
 const MANIFEST_RECORDS: compatibility::Format =
     compatibility::Format::new("entity.store.manifest", 2);
 const SEGMENT_RECORDS: compatibility::Format =
-    compatibility::Format::new("entity.store.segment", 1);
+    compatibility::Format::new("entity.store.segment", 2);
 
 /// One mutating call on a segment. Replaying the ops through a fresh
 /// [`EntityRecords`] reproduces its state, since its methods are deterministic.
@@ -96,18 +97,18 @@ enum SegOp {
     Checkpoint(EntityRecords),
     Record {
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     },
     Snapshot {
         at: Seq,
-        term: Term,
+        stamp: Stamp,
         state: Vec<u8>,
     },
     Truncate {
         after: Seq,
-        term: Term,
+        stamp: Stamp,
     },
 }
 
@@ -915,17 +916,17 @@ fn open_segment(dir: &Path, id: u64) -> io::Result<Segment> {
             SegOp::Checkpoint(checkpoint) => records = checkpoint,
             SegOp::Record {
                 after,
-                term,
+                stamp,
                 records: recs,
                 kind,
             } => {
                 // Replay reaches the outcome the live call already reported.
-                let _ = records.append_records(after, term, recs, kind);
+                let _ = records.append_records(after, stamp, recs, kind);
             }
-            SegOp::Snapshot { at, term, state } => {
-                records.save_snapshot(at, term, state);
+            SegOp::Snapshot { at, stamp, state } => {
+                records.save_snapshot(at, stamp, state);
             }
-            SegOp::Truncate { after, term } => records.truncate(after, term),
+            SegOp::Truncate { after, stamp } => records.truncate(after, stamp),
         }
     }
     Ok(Segment {
@@ -1066,7 +1067,7 @@ impl EntityStore for FileEntityStore {
         shard: ShardId,
         entity: &EntityId,
         after: Seq,
-        term: Term,
+        stamp: Stamp,
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
@@ -1074,7 +1075,7 @@ impl EntityStore for FileEntityStore {
             return StoreAck::Failed;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
-        if let Err(ack) = self.guard_record(shard, entity, term, kind) {
+        if let Err(ack) = self.guard_record(shard, entity, stamp.term, kind) {
             return ack;
         }
         // Durable before applied: acking a record not on disk would shrink a
@@ -1082,7 +1083,7 @@ impl EntityStore for FileEntityStore {
         // apart again so the batch is not cloned.
         let op = SegOp::Record {
             after,
-            term,
+            stamp,
             records,
             kind,
         };
@@ -1097,7 +1098,7 @@ impl EntityStore for FileEntityStore {
         let SegOp::Record { records, .. } = op else {
             unreachable!("built as SegOp::Record immediately above")
         };
-        inner.records.append_records(after, term, records, kind)
+        inner.records.append_records(after, stamp, records, kind)
     }
 
     fn read(&self, shard: ShardId, entity: &EntityId) -> Result<ReadReply, StoreError> {
@@ -1151,7 +1152,7 @@ impl EntityStore for FileEntityStore {
         shard: ShardId,
         entity: &EntityId,
         at: Seq,
-        term: Term,
+        stamp: Stamp,
         state: Vec<u8>,
         kind: WriteKind,
     ) -> StoreAck {
@@ -1159,12 +1160,12 @@ impl EntityStore for FileEntityStore {
             return StoreAck::Failed;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
-        if let Err(ack) = self.guard_snapshot(shard, term, kind) {
+        if let Err(ack) = self.guard_snapshot(shard, stamp.term, kind) {
             return ack;
         }
         // A snapshot that does not advance the base writes nothing, so repeated
         // activations never grow the segment. The rewrite is atomic.
-        if inner.records.save_snapshot(at, term, state) {
+        if inner.records.save_snapshot(at, stamp, state) {
             let checkpoint = SegOp::Checkpoint(inner.records.clone());
             if let Err(err) = inner.log.rewrite(&[checkpoint]) {
                 self.fail(format!(
@@ -1177,20 +1178,20 @@ impl EntityStore for FileEntityStore {
         StoreAck::Stored(at)
     }
 
-    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, term: Term) {
+    fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, stamp: Stamp) {
         let Some(segment) = self.segment(shard.index, entity, false) else {
             return;
         };
         let mut inner = segment.inner.lock().expect("entity segment poisoned");
         // Dropped only in memory, the record would come back on restart.
-        if let Err(err) = inner.log.append(&[SegOp::Truncate { after, term }]) {
+        if let Err(err) = inner.log.append(&[SegOp::Truncate { after, stamp }]) {
             self.fail(format!(
                 "entity store persistence failed at {}: {err}",
                 segment.path.display()
             ));
             return;
         }
-        inner.records.truncate(after, term);
+        inner.records.truncate(after, stamp);
     }
 
     fn entities(&self, shard: ShardId) -> Vec<EntityId> {
@@ -1325,7 +1326,7 @@ mod tests {
                     shard(0),
                     &n,
                     Seq::ZERO,
-                    Term::new(1),
+                    Stamp::new(Term::new(1), 1),
                     vec![b"e1".to_vec()],
                     WriteKind::Append
                 ),
@@ -1502,7 +1503,7 @@ mod tests {
                     shard(0),
                     &n,
                     Seq::ZERO,
-                    Term::new(1),
+                    Stamp::new(Term::new(1), 1),
                     vec![b"e1".to_vec(), b"e2".to_vec()],
                     WriteKind::Append
                 ),
@@ -1514,7 +1515,7 @@ mod tests {
                     shard(0),
                     &n,
                     Seq::new(1),
-                    Term::new(1),
+                    Stamp::new(Term::new(1), 1),
                     b"snap".to_vec(),
                     WriteKind::Append
                 ),
@@ -1527,11 +1528,11 @@ mod tests {
         let reply = reopened.read(shard(0), &n).unwrap();
         assert_eq!(
             reply.slots,
-            vec![(Seq::new(2), Term::new(1), b"e2".to_vec())]
+            vec![(Seq::new(2), Stamp::new(Term::new(1), 1), b"e2".to_vec())]
         );
         assert_eq!(
             reply.snapshot,
-            Some((Seq::new(1), Term::new(1), b"snap".to_vec()))
+            Some((Seq::new(1), Stamp::new(Term::new(1), 1), b"snap".to_vec()))
         );
     }
 
@@ -1546,7 +1547,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(i),
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![vec![b'x'; 1000]],
                 WriteKind::Append,
             );
@@ -1561,7 +1562,7 @@ mod tests {
             shard(0),
             &n,
             Seq::new(50),
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             b"snap@50".to_vec(),
             WriteKind::Append,
         );
@@ -1578,7 +1579,11 @@ mod tests {
         assert!(reply.slots.is_empty());
         assert_eq!(
             reply.snapshot,
-            Some((Seq::new(50), Term::new(1), b"snap@50".to_vec()))
+            Some((
+                Seq::new(50),
+                Stamp::new(Term::new(1), 1),
+                b"snap@50".to_vec()
+            ))
         );
         // The next append continues contiguously from the recovered head.
         assert_eq!(
@@ -1586,7 +1591,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(50),
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e51".to_vec()],
                 WriteKind::Append
             ),
@@ -1603,7 +1608,7 @@ mod tests {
             shard(0),
             &a,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"a1".to_vec()],
             WriteKind::Append,
         );
@@ -1611,7 +1616,7 @@ mod tests {
             shard(0),
             &b,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"b1".to_vec(), b"b2".to_vec()],
             WriteKind::Append,
         );
@@ -1623,7 +1628,7 @@ mod tests {
             shard(0),
             &a,
             Seq::new(1),
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             b"snap-a".to_vec(),
             WriteKind::Append,
         );
@@ -1643,7 +1648,7 @@ mod tests {
             shard(0),
             &n,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"e1".to_vec(), b"e2".to_vec()],
             WriteKind::Append,
         );
@@ -1652,7 +1657,7 @@ mod tests {
             shard(0),
             &n,
             Seq::new(2),
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             b"snap@2".to_vec(),
             WriteKind::Append,
         );
@@ -1667,7 +1672,7 @@ mod tests {
                     shard(0),
                     &n,
                     Seq::new(2),
-                    Term::new(1),
+                    Stamp::new(Term::new(1), 1),
                     b"snap@2".to_vec(),
                     WriteKind::Append
                 ),
@@ -1684,7 +1689,7 @@ mod tests {
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert_eq!(
             reopened.read(shard(0), &n).unwrap().snapshot,
-            Some((Seq::new(2), Term::new(1), b"snap@2".to_vec()))
+            Some((Seq::new(2), Stamp::new(Term::new(1), 1), b"snap@2".to_vec()))
         );
     }
 
@@ -1705,7 +1710,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(9),
+                Stamp::new(Term::new(9), 1),
                 vec![b"e".to_vec()],
                 WriteKind::Append
             ),
@@ -1717,7 +1722,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(9),
+                Stamp::new(Term::new(9), 1),
                 vec![b"e".to_vec()],
                 WriteKind::Repair
             ),
@@ -1732,7 +1737,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::new(9),
+                Stamp::new(Term::new(9), 1),
                 vec![b"e2".to_vec()],
                 WriteKind::Append
             ),
@@ -1812,7 +1817,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e1".to_vec()],
                 WriteKind::Append,
             );
@@ -1897,7 +1902,7 @@ mod tests {
                 shard(0),
                 entity,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e1".to_vec(), b"e2".to_vec()],
                 WriteKind::Append,
             );
@@ -1911,7 +1916,7 @@ mod tests {
             shard(0),
             &kept,
             Seq::new(2),
-            Term::new(2),
+            Stamp::new(Term::new(2), 1),
             b"state".to_vec(),
             WriteKind::Append,
         );
@@ -1985,7 +1990,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(4),
+                Stamp::new(Term::new(4), 1),
                 vec![b"stale".to_vec()],
                 WriteKind::Append
             ),
@@ -2018,7 +2023,7 @@ mod tests {
                 shard(0),
                 &EntityId::new("quiet.Type", "a"),
                 Seq::ZERO,
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"mine".to_vec()],
                 WriteKind::Append
             ),
@@ -2066,7 +2071,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"late".to_vec()],
                 WriteKind::Append
             ),
@@ -2097,7 +2102,7 @@ mod tests {
                     shard(0),
                     &n1,
                     Seq::ZERO,
-                    Term::new(1),
+                    Stamp::new(Term::new(1), 1),
                     vec![b"e1".to_vec()],
                     WriteKind::Append,
                 )
@@ -2137,7 +2142,7 @@ mod tests {
                 shard(0),
                 &entity_id("other"),
                 Seq::ZERO,
-                Term::new(6),
+                Stamp::new(Term::new(6), 1),
                 vec![b"x".to_vec()],
                 WriteKind::Append
             ),
@@ -2155,7 +2160,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e1".to_vec()],
                 WriteKind::Append,
             );
@@ -2173,7 +2178,7 @@ mod tests {
         let reopened = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
         assert_eq!(
             reopened.read(shard(0), &n).unwrap().slots,
-            vec![(Seq::new(1), Term::new(1), b"e1".to_vec())]
+            vec![(Seq::new(1), Stamp::new(Term::new(1), 1), b"e1".to_vec())]
         );
         // The recovery truncated the garbage; appends land cleanly after it.
         assert_eq!(
@@ -2181,7 +2186,7 @@ mod tests {
                 shard(0),
                 &n,
                 Seq::new(1),
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"e2".to_vec()],
                 WriteKind::Append
             ),
@@ -2198,37 +2203,37 @@ mod tests {
     #[test]
     fn file_store_matches_memory_store_across_reopens() {
         enum Op {
-            Record(Seq, Term, Vec<Vec<u8>>, WriteKind),
-            Snapshot(Seq, Term, Vec<u8>),
+            Record(Seq, Stamp, Vec<Vec<u8>>, WriteKind),
+            Snapshot(Seq, Stamp, Vec<u8>),
             Prepare(Term),
-            Truncate(Seq, Term),
+            Truncate(Seq, Stamp),
         }
         let n = entity_id("acct");
         let ops = [
             Op::Record(
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"a".to_vec(), b"b".to_vec()],
                 WriteKind::Append,
             ),
             Op::Prepare(Term::new(2)),
             Op::Record(
                 Seq::new(2),
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"c".to_vec()],
                 WriteKind::Append,
             ),
-            Op::Snapshot(Seq::new(2), Term::new(2), b"snap@2".to_vec()),
+            Op::Snapshot(Seq::new(2), Stamp::new(Term::new(2), 1), b"snap@2".to_vec()),
             Op::Record(
                 Seq::new(3),
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"d".to_vec()],
                 WriteKind::Append,
             ),
-            Op::Truncate(Seq::new(3), Term::new(2)),
+            Op::Truncate(Seq::new(3), Stamp::new(Term::new(2), 1)),
             Op::Record(
                 Seq::new(3),
-                Term::new(2),
+                Stamp::new(Term::new(2), 1),
                 vec![b"d2".to_vec()],
                 WriteKind::Append,
             ),
@@ -2302,7 +2307,7 @@ mod tests {
                 shard(0),
                 &entity,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"x".to_vec()],
                 WriteKind::Append,
             );
@@ -2327,7 +2332,7 @@ mod tests {
             shard(0),
             &held,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"a".to_vec()],
             WriteKind::Append,
         );
@@ -2339,7 +2344,7 @@ mod tests {
                 shard(0),
                 &entity,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"y".to_vec()],
                 WriteKind::Append,
             );
@@ -2359,7 +2364,7 @@ mod tests {
                 shard(0),
                 &entity,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"z".to_vec()],
                 WriteKind::Append,
             );
@@ -2382,7 +2387,7 @@ mod tests {
             shard(0),
             &entity,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"one".to_vec(), b"two".to_vec()],
             WriteKind::Append,
         );
@@ -2392,7 +2397,7 @@ mod tests {
                 shard(0),
                 &entity_id(&format!("filler-{i}")),
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"f".to_vec()],
                 WriteKind::Append,
             );
@@ -2420,7 +2425,7 @@ mod tests {
                 shard(0),
                 &healthy,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"a".to_vec()],
                 WriteKind::Append
             ),
@@ -2438,7 +2443,7 @@ mod tests {
                 shard(0),
                 &doomed,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"b".to_vec()],
                 WriteKind::Append
             ),
@@ -2459,7 +2464,7 @@ mod tests {
             shard(0),
             &entity,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"a".to_vec()],
             WriteKind::Append,
         );
@@ -2468,7 +2473,7 @@ mod tests {
             shard(0),
             &entity_id("other"),
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"b".to_vec()],
             WriteKind::Append,
         );
@@ -2479,7 +2484,7 @@ mod tests {
                 shard(0),
                 &entity,
                 Seq::new(1),
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"c".to_vec()],
                 WriteKind::Append
             ),
@@ -2515,7 +2520,7 @@ mod tests {
             shard(0),
             entity,
             Seq::ZERO,
-            Term::new(1),
+            Stamp::new(Term::new(1), 1),
             vec![b"r".to_vec()],
             WriteKind::Append,
         );
@@ -2557,7 +2562,7 @@ mod tests {
                 shard(0),
                 &entity,
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![vec![b'x'; 4096]; 512],
                 WriteKind::Append,
             );
@@ -2639,7 +2644,7 @@ mod tests {
                 shard(0),
                 &entity_id("healthy"),
                 Seq::ZERO,
-                Term::new(1),
+                Stamp::new(Term::new(1), 1),
                 vec![b"a".to_vec()],
                 WriteKind::Append
             ),

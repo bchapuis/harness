@@ -65,6 +65,29 @@ impl std::fmt::Display for Term {
     }
 }
 
+/// What names one batch a leader writes (entity-storage §5.1): its term, and the
+/// attempt within it. No two batches share a stamp and a later one's is higher,
+/// so recovery tells the batch that replaced a failed one from the failed one,
+/// and the records of one batch from another's. A term alone tells neither: a
+/// leader that lost an append reuses its slots under the same term.
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize,
+)]
+pub struct Stamp {
+    // Compared in this order.
+    pub term: Term,
+    pub attempt: u64,
+}
+
+impl Stamp {
+    /// The local level's, and a transfer's.
+    pub const ZERO: Stamp = Stamp::new(Term::ZERO, 0);
+
+    pub const fn new(term: Term, attempt: u64) -> Stamp {
+        Stamp { term, attempt }
+    }
+}
+
 /// How an append or snapshot ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppendOutcome {
@@ -87,9 +110,9 @@ pub struct RecordPage {
 }
 
 /// A recovered head (entity-storage §5.2), and whether a quorum confirmed it.
-/// An unconfirmed head is the merged view of fewer replies: it can be behind
-/// what an earlier term committed, so no linearizable read is served from it
-/// (entity §7).
+/// An unconfirmed head is this node's own replica's: it can be behind what an
+/// earlier term committed, or end in records that never did, so an activation
+/// built on it serves no linearizable read (entity §7) and commits nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecoveredHead {
     pub head: Seq,
@@ -98,6 +121,10 @@ pub struct RecoveredHead {
     /// quorum then restores the snapshot this recovery found, so its blobs are
     /// all a collection must keep of the snapshots stored (entity-storage §9).
     pub unanimous: bool,
+    /// The log's compaction base and the records above it, hashed. Two logs can
+    /// have one head and differ below it, where one holds a failed append and
+    /// the other the append that replaced it.
+    pub digest: [u8; 32],
 }
 
 /// A local journal read that failed: I/O or corruption.
@@ -193,8 +220,12 @@ pub trait EntityJournal: Clone + Send + Sync + 'static {
 
     /// The entity's head as a quorum confirms it, and the term it was
     /// confirmed under; `None` short of one. What an activation checks itself
-    /// against before it drops a blob (entity-storage §9).
-    fn confirm_head(&self, entity: &EntityId) -> impl Future<Output = Option<(Seq, Term)>> + Send;
+    /// against before it drops a blob (entity-storage §9), and one rebuilt
+    /// without a quorum before it serves (entity-storage §5.2).
+    fn confirm_head(
+        &self,
+        entity: &EntityId,
+    ) -> impl Future<Output = Option<(RecoveredHead, Term)>> + Send;
 
     /// Keep only `retain` of the entity's blobs, under a term
     /// [`confirm_head`](EntityJournal::confirm_head) gave. Best-effort, and a
@@ -272,7 +303,7 @@ pub trait DynEntityJournal: Send + Sync + 'static {
         id: BlobId,
     ) -> BoxFuture<'static, Result<bool, EntityJournalError>>;
 
-    fn confirm_head(&self, entity: &EntityId) -> BoxFuture<'static, Option<(Seq, Term)>>;
+    fn confirm_head(&self, entity: &EntityId) -> BoxFuture<'static, Option<(RecoveredHead, Term)>>;
 
     fn retain_blobs(
         &self,
@@ -370,7 +401,7 @@ impl<J: EntityJournal> DynEntityJournal for J {
         Box::pin(async move { journal.has_blob(&entity, id).await })
     }
 
-    fn confirm_head(&self, entity: &EntityId) -> BoxFuture<'static, Option<(Seq, Term)>> {
+    fn confirm_head(&self, entity: &EntityId) -> BoxFuture<'static, Option<(RecoveredHead, Term)>> {
         let (journal, entity) = (self.clone(), entity.clone());
         Box::pin(async move { journal.confirm_head(&entity).await })
     }
