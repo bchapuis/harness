@@ -25,6 +25,7 @@ use actor::Fault;
 use actor::Handler;
 use actor::HandlerRegistry;
 use actor::Instant;
+use actor::Jitter;
 use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
@@ -87,11 +88,13 @@ fn a_panic_answers_a_remote_ask_with_a_system_error() {
 
 // --- Backoff delays the restart (actor §8) ---------------------------------
 
-struct Backed {
+/// Restarts on every fault after a 100 ms backoff, with the default jitter
+/// unless `EXACT`.
+struct Backed<const EXACT: bool> {
     clock: SimClock,
     starts: Arc<Mutex<Vec<Instant>>>,
 }
-impl Actor for Backed {
+impl<const EXACT: bool> Actor for Backed<EXACT> {
     type System = SimSystem;
     async fn started(&mut self, _ctx: &Ctx<Self>) -> Result<(), BoxError> {
         self.starts.lock().unwrap().push(self.clock.now());
@@ -105,26 +108,31 @@ impl Actor for Backed {
                 base: Duration::from_millis(100),
                 max: Duration::from_secs(1),
             },
+            jitter: if EXACT {
+                Jitter::None
+            } else {
+                Jitter::default()
+            },
         }
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Boom>();
     }
 }
-impl Handler<Boom> for Backed {
+impl<const EXACT: bool> Handler<Boom> for Backed<EXACT> {
     async fn handle(&mut self, _msg: Boom, _ctx: &Ctx<Self>) {
         panic!("boom");
     }
 }
 
-#[test]
-fn restart_waits_for_the_backoff_before_re_creating() {
+/// Fault a fresh `Backed<EXACT>` once, and return how long its restart waited.
+fn restart_wait<const EXACT: bool>() -> Duration {
     let (sim, system) = support::local(1);
     let starts = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&starts);
     sim.block_on(async move {
         let clock = system.clock().clone();
-        let actor = system.spawn_with(move || Backed {
+        let actor = system.spawn_with(move || Backed::<EXACT> {
             clock: clock.clone(),
             starts: Arc::clone(&observed),
         });
@@ -138,13 +146,24 @@ fn restart_waits_for_the_backoff_before_re_creating() {
     });
     let times = starts.lock().unwrap();
     assert_eq!(times.len(), 2, "started once, then once more after restart");
-    let waited = times[1].duration_since(times[0]);
+    times[1].duration_since(times[0])
+}
+
+#[test]
+fn restart_waits_for_the_backoff_before_re_creating() {
+    let waited = restart_wait::<false>();
     // Backoff is jittered (equal-jitter, actor §8): the restart waits between
     // half and all of the 100ms base, so it is delayed but desynchronized.
     assert!(
         waited >= Duration::from_millis(50) && waited <= Duration::from_millis(100),
         "the restart waited a jittered fraction of the base backoff, got {waited:?}",
     );
+}
+
+#[test]
+fn without_jitter_a_restart_waits_its_backoff_exactly() {
+    // actor §8 recommends jitter; a directive may turn it off.
+    assert_eq!(restart_wait::<true>(), Duration::from_millis(100));
 }
 
 // --- A custom decider drives the directive (actor §8) ----------------------
@@ -199,11 +218,7 @@ impl Actor for NeverStarts {
         Err("nope".into())
     }
     fn supervise(_fault: Fault) -> SupervisionDirective {
-        SupervisionDirective::Restart {
-            max: 2,
-            within: Duration::from_secs(3600),
-            backoff: Backoff::None,
-        }
+        SupervisionDirective::restart(2, Duration::from_secs(3600), Backoff::None)
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Ping>();
@@ -350,11 +365,7 @@ struct RestartByValue;
 impl Actor for RestartByValue {
     type System = SimSystem;
     fn supervise(_fault: Fault) -> SupervisionDirective {
-        SupervisionDirective::Restart {
-            max: 5,
-            within: Duration::from_secs(3600),
-            backoff: Backoff::None,
-        }
+        SupervisionDirective::restart(5, Duration::from_secs(3600), Backoff::None)
     }
     fn register(r: &mut HandlerRegistry<Self>) {
         r.accept::<Boom>();
@@ -548,11 +559,7 @@ mod restart_and_resume {
         }
 
         fn supervise(_fault: Fault) -> SupervisionDirective {
-            SupervisionDirective::Restart {
-                max: 5,
-                within: Duration::from_secs(10),
-                backoff: Backoff::None,
-            }
+            SupervisionDirective::restart(5, Duration::from_secs(10), Backoff::None)
         }
     }
 
@@ -625,11 +632,7 @@ mod restart_and_resume {
             Ok(())
         }
         fn supervise(_fault: Fault) -> SupervisionDirective {
-            SupervisionDirective::Restart {
-                max: 2,
-                within: Duration::from_secs(10),
-                backoff: Backoff::None,
-            }
+            SupervisionDirective::restart(2, Duration::from_secs(10), Backoff::None)
         }
     }
     impl Handler<Boom> for Bounded {
@@ -807,14 +810,14 @@ mod restart_and_resume {
             Ok(())
         }
         fn supervise(_fault: Fault) -> SupervisionDirective {
-            SupervisionDirective::Restart {
-                max: 5,
-                within: Duration::from_secs(10),
-                backoff: Backoff::Exponential {
+            SupervisionDirective::restart(
+                5,
+                Duration::from_secs(10),
+                Backoff::Exponential {
                     base: Duration::from_millis(50),
                     max: Duration::from_secs(1),
                 },
-            }
+            )
         }
     }
     impl Handler<Boom> for Backed {
@@ -960,11 +963,7 @@ mod escalation {
             Ok(())
         }
         fn supervise(_fault: Fault) -> SupervisionDirective {
-            SupervisionDirective::Restart {
-                max: 5,
-                within: Duration::from_secs(10),
-                backoff: Backoff::None,
-            }
+            SupervisionDirective::restart(5, Duration::from_secs(10), Backoff::None)
         }
     }
     impl Handler<SpawnChild> for RestartParent {

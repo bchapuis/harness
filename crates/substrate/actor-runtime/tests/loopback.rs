@@ -22,6 +22,7 @@ use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
 use actor::Path;
+use actor::StopReason;
 use actor::Terminated;
 use actor_cluster::ClusterConfig;
 use actor_cluster::ClusterSystem;
@@ -321,7 +322,7 @@ async fn a_node_reaches_a_peer_it_learns_only_through_gossip() {
     panic!("B never learned where C listens");
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Stop;
 impl Message for Stop {
     type Reply = ();
@@ -479,6 +480,46 @@ async fn a_malformed_frame_ends_its_association_and_not_the_node() {
 }
 
 // --- Stopping and restarting ---
+
+/// A singleton instance that reports its end.
+struct Hosted(mpsc::UnboundedSender<StopReason>);
+impl Actor for Hosted {
+    type System = TcpCluster;
+    fn register(r: &mut HandlerRegistry<Self>) {
+        r.accept::<Stop>();
+    }
+    async fn stopped(self, reason: StopReason) {
+        let _ = self.0.send(reason);
+    }
+}
+impl Handler<Stop> for Hosted {
+    async fn handle(&mut self, _msg: Stop, ctx: &Ctx<Self>) {
+        ctx.stop();
+    }
+}
+
+/// cluster-utilities §5 item 5: the runtime's stop returns only once the
+/// singleton instance this node hosts has ended through its stop message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_returns_after_the_hosted_singleton_ends() {
+    let (listener, addr) = bind().await;
+    let node = start(config(A, &BTreeMap::from([(A, addr)])), listener, fixed());
+    let (ended, mut seen) = mpsc::unbounded_channel();
+    let proxy = node.singleton("rt-singleton", move || Hosted(ended.clone()), Stop);
+    wait_until("the singleton to activate", || proxy.resolve().is_some()).await;
+
+    timeout(
+        Duration::from_secs(20),
+        actor_runtime::stop(&node, async { 0 }),
+    )
+    .await
+    .expect("stop returns");
+    assert_eq!(
+        seen.try_recv().ok(),
+        Some(StopReason::Stopped),
+        "the instance ended through its stop message before stop returned"
+    );
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stopped_node_frees_its_port_and_is_seen_unreachable_not_down() {

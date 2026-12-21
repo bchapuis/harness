@@ -45,11 +45,7 @@ struct Restartable;
 impl Actor for Restartable {
     type System = SimSystem;
     fn supervise(_fault: Fault) -> SupervisionDirective {
-        SupervisionDirective::Restart {
-            max: 5,
-            within: Duration::from_secs(10),
-            backoff: Backoff::None,
-        }
+        SupervisionDirective::restart(5, Duration::from_secs(10), Backoff::None)
     }
 }
 impl Handler<Boom> for Restartable {

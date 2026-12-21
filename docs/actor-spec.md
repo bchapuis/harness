@@ -54,7 +54,7 @@ The terms:
 - **Environment:** the clock, entropy source, and task spawner a system runs on.
 - **Event stream:** one node's ordered record of what its system did.
 - **Receptionist:** a system's directory of services, found by key and not by a hard-coded actor id. A **registration** is one actor under one **key**, tagged with the node that registered it; a **listing** is the references registered under one key.
-- **Fault:** a failed `started`, a handler panic, or a child's escalation. A **directive** answers it: stop; restart, with a maximum count, a window, and a backoff; escalate; or resume.
+- **Fault:** a failed `started`, a handler panic, or a child's escalation. A **directive** answers it: stop; restart, with a maximum count, a window, and a backoff and its jitter; escalate; or resume.
 - **Termination signal:** what a watcher receives when a watched actor terminates: the target's id and a reason (stopped, failed, or node down).
 - **Node-down decision:** a system's terminal judgment that a node and every actor on it are gone; the cluster decides who makes it and when (actor-cluster §5).
 - **Rotation:** a system's per-node judgment of whether a node takes new work; a node out of rotation stays reachable.

@@ -50,5 +50,5 @@ pub use message::{Manifest, Message};
 pub use receptionist::{Key, Receptionist, Registration};
 pub use registry::HandlerRegistry;
 pub use reply::ReplyResult;
-pub use supervision::{Backoff, Fault, SupervisionDirective};
+pub use supervision::{Backoff, Fault, Jitter, SupervisionDirective};
 pub use system::{ActorSystem, LocalConfig, LocalSystem};
