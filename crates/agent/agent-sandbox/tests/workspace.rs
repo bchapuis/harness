@@ -110,11 +110,11 @@ fn the_file_tools_round_trip() {
 
     assert_eq!(
         ok("list_dir", json!({})),
-        json!({"entries": [{"name": "notes", "kind": "dir", "size": 0}]})
+        json!({"entries": [{"name": "notes", "kind": "dir", "size": 0}], "truncated": false})
     );
     assert_eq!(
         ok("list_dir", json!({"path": "notes"})),
-        json!({"entries": [{"name": "plan.md", "kind": "file", "size": 14}]})
+        json!({"entries": [{"name": "plan.md", "kind": "file", "size": 14}], "truncated": false})
     );
 
     // A second removal finds nothing and succeeds: the tools are declared
@@ -122,7 +122,10 @@ fn the_file_tools_round_trip() {
     for _ in 0..2 {
         ok("remove_path", json!({"path": "notes", "recursive": true}));
     }
-    assert_eq!(ok("list_dir", json!({})), json!({"entries": []}));
+    assert_eq!(
+        ok("list_dir", json!({})),
+        json!({"entries": [], "truncated": false})
+    );
 }
 
 #[test]
@@ -249,4 +252,91 @@ fn a_provider_declares_the_tools_it_can_execute() {
         let told = |provider: &TieredSandboxes| provider.tools().pop().expect("shell").description;
         assert_ne!(told(&container), told(&vm));
     }
+}
+
+/// Past any memory, and past every cap of the file tools.
+const HUGE: u64 = 1 << 42;
+
+/// A file of `HUGE` bytes that holds no data, as `truncate -s 4T` leaves.
+fn plant_sparse(path: &Path) {
+    let file = std::fs::File::create(path).expect("create");
+    file.set_len(HUGE).expect("a sparse file");
+}
+
+/// agent-sandbox §5.1: a file's size, which a command chooses, sizes nothing
+/// on the host.
+#[test]
+fn a_sparse_file_costs_the_node_no_more_than_a_cap() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let sandbox = open(root.path());
+    plant_sparse(&root.path().join("huge"));
+
+    let read = call(&sandbox, "read_file", json!({"path": "huge"})).expect("its first bytes");
+    assert_eq!(read["truncated"], true);
+    assert_eq!(read["content"].as_str().map(str::len), Some(256 * 1024));
+    // One line without an end: looking for the second stops at a bound.
+    let paged = call(&sandbox, "read_file", json!({"path": "huge", "offset": 2}));
+    sandbox_error(paged, "a line past the bound");
+    let edit = json!({"path": "huge", "old_string": "a", "new_string": "b"});
+    sandbox_error(call(&sandbox, "edit_file", edit), "an edit past the bound");
+}
+
+/// agent-sandbox §5.1: opening a pipe waits for its other end, inside one
+/// poll, where no timeout can cut it.
+#[test]
+fn a_pipe_is_refused_and_never_waited_on() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let sandbox = open(root.path());
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.path().join("pipe"))
+        .status();
+    assert!(made.expect("mkfifo").success());
+
+    for (name, input) in [
+        ("read_file", json!({"path": "pipe"})),
+        (
+            "edit_file",
+            json!({"path": "pipe", "old_string": "a", "new_string": "b"}),
+        ),
+        ("write_file", json!({"path": "pipe", "content": "x"})),
+    ] {
+        let (done, answer) = std::sync::mpsc::channel();
+        let sandbox = Arc::clone(&sandbox);
+        // A thread of its own, so that a call that blocks fails the test.
+        #[allow(clippy::disallowed_methods)]
+        std::thread::spawn(move || done.send(call(&sandbox, name, input)));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(10));
+        sandbox_error(answer.unwrap_or_else(|_| panic!("{name} blocked")), name);
+    }
+    let listed = call(&sandbox, "list_dir", json!({})).expect("list");
+    assert_eq!(listed["entries"][0]["kind"], "other", "{listed}");
+    call(&sandbox, "remove_path", json!({"path": "pipe"})).expect("removable");
+}
+
+/// agent-sandbox §5.1: the call names the replacement, and the file how often
+/// it lands.
+#[test]
+fn an_edit_that_multiplies_a_file_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let sandbox = open(root.path());
+    std::fs::write(root.path().join("f"), "a".repeat(1024 * 1024)).expect("seed");
+    let edit = json!({
+        "path": "f", "old_string": "a", "new_string": "b".repeat(1024), "replace_all": true
+    });
+    sandbox_error(call(&sandbox, "edit_file", edit), "a result of 1 GiB");
+    let kept = std::fs::read(root.path().join("f")).expect("read");
+    assert_eq!(kept.len(), 1024 * 1024, "and the file is as it was");
+}
+
+#[test]
+fn a_listing_is_cut_at_its_cap_in_name_order() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let sandbox = open(root.path());
+    for n in 0..1100 {
+        std::fs::write(root.path().join(format!("{n:04}")), "").expect("seed");
+    }
+    let listed = call(&sandbox, "list_dir", json!({})).expect("list");
+    let entries = listed["entries"].as_array().expect("entries");
+    assert_eq!((entries.len(), &listed["truncated"]), (1000, &json!(true)));
+    assert_eq!(entries[999]["name"], "0999", "the first by name");
 }

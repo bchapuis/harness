@@ -9,27 +9,36 @@
 //! mounted as a copy (machine-host §3.3) and every call is a bracket:
 //!
 //! 1. **push**: the workspace is packed through its capability handle (S1) and
-//!    replaces the guest's `/workspace`;
+//!    replaces the guest's `/workspace`, unless it is still as the last bracket
+//!    left it;
 //! 2. **exec**: `/bin/sh -c <command>` runs in `/workspace`, its home directory;
 //! 3. **pull**: the guest's `/workspace` comes back and replaces the
 //!    workspace's contents.
 //!
-//! The guest's other state lasts for the activation. What a background
-//! process writes after its command returns is pulled by a later call. Both
-//! directions are capped at [`machine_proto::MAX_TAR_BYTES`]. Files, directories,
-//! relative symlinks, and the executable bit make the round trip; absolute
-//! symlinks, hard links, device and fifo nodes, and the `suid`, `sgid`, and
-//! sticky bits do not (`machine_proto::workspace_tar`).
+//! The guest's other state lasts for the activation. What a command writes
+//! after its outcome, in the background or past its timeout, is pulled by the
+//! next call, because that call pushes nothing: the guest already holds all
+//! the host has. Only when a file tool or a script changed the workspace
+//! meanwhile does the push replace the guest's copy, late writes included. The
+//! host tells the two apart by a digest of the packed tree
+//! ([`Booted::synced`]).
+//!
+//! Both directions are capped at [`machine_proto::MAX_TAR_BYTES`]. Files,
+//! directories, relative symlinks, and the executable bit make the round trip;
+//! absolute symlinks, hard links, device and fifo nodes, and the `suid`,
+//! `sgid`, and sticky bits do not (`machine_proto::workspace_tar`).
 //!
 //! # The guest
 //!
 //! The guest is a machine like any other (machine-host §3.2): the image's
 //! init starts `guest/machine-guest`, and each step of the bracket is one
-//! channel of [`machine_proto`]. A push or a pull `machine-guest` refuses fails
-//! the call, and the VM is kept. A transport failure (a refused connection, a
-//! short read, a frame over its cap) is single-tier loss (agent-sandbox §6): the VM
-//! is killed and forgotten, the call fails, and the next call boots another
-//! under the acquisition already journaled.
+//! channel of [`machine_proto`]. A push or a pull `machine-guest` refuses, and a
+//! tree the host cannot pack or restore, fail the call, and the VM is kept. A
+//! transport failure (a refused connection, a short read, a frame over its cap)
+//! is single-tier loss (agent-sandbox §6): the VM is killed and forgotten, the
+//! call fails, and the next call boots another under the acquisition already
+//! journaled. So is a VM found dead when a call starts: that call fails and
+//! runs nothing, since its command may count on what the VM held.
 //!
 //! As in a container, the runtime's timeout bounds the outcome, not the
 //! effect: the guest's process runs on until release.
@@ -73,6 +82,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::microvm::roots::RootPool;
+use crate::native::KEPT_BYTES;
 use crate::native::capped;
 
 mod roots;
@@ -85,10 +95,6 @@ const NAME_PREFIX: &str = "agent-sandbox";
 /// distribution's init is slow.
 const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const GUEST_READY_POLL: Duration = Duration::from_millis(100);
-
-/// What the host keeps of each output stream, well past what a result
-/// reports ([`capped`]).
-const KEPT_BYTES: usize = 256 * 1024;
 
 const VCPUS: u32 = 1;
 /// The guest's memory, and so its weight against the node's admission bound
@@ -180,6 +186,9 @@ pub(crate) struct NativeMicroVm {
     /// Set before the first boot. While unset, release touches no `tokio`
     /// runtime.
     attempted: AtomicBool,
+    /// A VM was lost and no call has said so yet. Set before the VM is removed,
+    /// so that a call dropped meanwhile leaves the report to the next.
+    lost: AtomicBool,
     /// As the container's (`crate::container`): its `teardown` is set by an
     /// eviction, and cleared under `vm` by whoever then kills the VM.
     evicted: Arc<crate::Evicted>,
@@ -204,6 +213,7 @@ impl NativeMicroVm {
             copy: tokio::sync::RwLock::new(()),
             restoring: std::sync::Mutex::new(()),
             attempted: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
             evicted,
         }
     }
@@ -226,30 +236,42 @@ impl NativeMicroVm {
         // A VM that exited is single-tier loss now, not a connect timeout
         // later.
         if slot.as_mut().is_some_and(Booted::exited) {
-            self.remove(&mut slot).await;
+            self.lose(&mut slot).await;
         }
-        let vsock = match &*slot {
-            Some(booted) => booted.vsock.clone(),
-            None => match self.provision().await {
-                Ok(booted) => slot.insert(booted).vsock.clone(),
+        if self.lost.swap(false, Ordering::SeqCst) {
+            return Err(ToolError::Sandbox(format!(
+                "native: this command did not run: {LOST}"
+            )));
+        }
+        let booted = match &mut *slot {
+            Some(booted) => booted,
+            empty => match self.provision().await {
+                Ok(booted) => empty.insert(booted),
                 Err(e) => {
-                    self.remove(&mut slot).await;
+                    self.remove(empty).await;
                     return Err(e);
                 }
             },
         };
         let outcome = {
             let _copied = self.copy.write().await;
-            bracket(&self.dir, &self.workspace, &self.restoring, &vsock, command).await
+            bracket(&self.dir, &self.workspace, &self.restoring, booted, command).await
         };
         match outcome {
             Ok(outcome) => Ok(outcome),
-            Err(e @ ExchangeError::Refused(_)) => Err(ToolError::Sandbox(format!("native: {e}"))),
-            Err(e @ ExchangeError::Transport(_)) => {
-                self.remove(&mut slot).await;
-                Err(ToolError::Sandbox(format!("native: {e}")))
+            Err(Fault::Kept(why)) => Err(ToolError::Sandbox(format!("native: {why}"))),
+            Err(Fault::Lost(e)) => {
+                self.lose(&mut slot).await;
+                self.lost.store(false, Ordering::SeqCst);
+                Err(ToolError::Sandbox(format!("native: {e}: {LOST}")))
             }
         }
+    }
+
+    /// Remove a VM that was lost, and owe the report.
+    async fn lose(&self, slot: &mut Option<Booted>) {
+        self.lost.store(true, Ordering::SeqCst);
+        self.remove(slot).await;
     }
 
     /// Boot a VM. One that fails, or is dropped, leaves files that
@@ -297,6 +319,7 @@ impl NativeMicroVm {
         Ok(Booted {
             vsock,
             vmm: Some(vm),
+            synced: None,
         })
     }
 
@@ -321,6 +344,8 @@ impl NativeMicroVm {
 
     async fn remove_evicted(&self, slot: &mut Option<Booted>) {
         if self.evicted.teardown.swap(false, Ordering::SeqCst) {
+            // The eviction's report stands for this one too.
+            self.lost.store(false, Ordering::SeqCst);
             self.remove(slot).await;
         }
     }
@@ -354,6 +379,40 @@ struct Booted {
     vsock: PathBuf,
     /// The VMM behind it. A test attaches a fake guest's socket with none.
     vmm: Option<MicroVm>,
+    /// The digest of the host's packed workspace when the guest last held all
+    /// of it: after a push, and after a pull. While the host's still has it,
+    /// the guest's copy is the newer one. `None` when that is not known.
+    synced: Option<u64>,
+}
+
+/// What a call answers once its VM is lost (agent-sandbox §6).
+const LOST: &str = "the microVM is gone, with its processes and its files outside the \
+                    workspace; the next call starts a fresh one";
+
+/// Why a bracket failed, and so whether its VM lives on.
+#[derive(Debug)]
+enum Fault {
+    /// The guest refused a copy, or the host could not make one. The guest and
+    /// the host are each as they were before it.
+    Kept(String),
+    /// The guest did not answer as the protocol has it: single-tier loss.
+    Lost(std::io::Error),
+}
+
+impl Fault {
+    /// An exchange that failed; `refused` tells the model what a refusal means.
+    fn of(e: ExchangeError, refused: &str) -> Fault {
+        match e {
+            ExchangeError::Refused(_) => Fault::Kept(format!("{refused}: {e}")),
+            ExchangeError::Transport(e) => Fault::Lost(e),
+        }
+    }
+}
+
+impl From<std::io::Error> for Fault {
+    fn from(e: std::io::Error) -> Fault {
+        Fault::Lost(e)
+    }
 }
 
 impl Booted {
@@ -363,31 +422,45 @@ impl Booted {
     }
 }
 
-/// One call's push, exec, and pull, a channel each. Only a
-/// [`ExchangeError::Transport`] is single-tier loss.
+/// One call's push, exec, and pull, a channel each.
 async fn bracket(
     dir: &Dir,
     workspace: &Path,
     restoring: &std::sync::Mutex<()>,
-    vsock: &Path,
+    guest: &mut Booted,
     command: &str,
-) -> Result<Value, ExchangeError> {
-    let transport = |what: &str, e: std::io::Error| {
-        ExchangeError::Transport(std::io::Error::other(format!("{what}: {e}")))
-    };
-    let tar = workspace_tar::pack(dir).map_err(|e| transport("pack", e))?;
-    let channel = || microvm::connect(vsock, GUEST_PORT);
-    aio::workspace_push(channel().await?, &tar).await?;
+) -> Result<Value, Fault> {
+    const NOT_RUN: &str = "the command did not run, and the microVM is as it was; the workspace \
+                           could not be copied in";
+    const NOT_BACK: &str = "the command ran, but what it did to /workspace could not be copied \
+                            back, and is still in the microVM";
+    let vsock = guest.vsock.clone();
+    let channel = || microvm::connect(&vsock, GUEST_PORT);
+    {
+        let tar = workspace_tar::pack(dir).map_err(|e| Fault::Kept(format!("{NOT_RUN}: {e}")))?;
+        let digest = Some(crate::fnv64(&tar));
+        if guest.synced != digest {
+            // Unknown while the push is under way, which a timeout can cut.
+            guest.synced = None;
+            let pushed = aio::workspace_push(channel().await?, &tar).await;
+            pushed.map_err(|e| Fault::of(e, NOT_RUN))?;
+            guest.synced = digest;
+        }
+    }
     let argv = ["/bin/sh", "-c", command].map(String::from).to_vec();
     let output = aio::exec(channel().await?, argv, KEPT_BYTES).await?;
-    let tar = aio::workspace_pull(channel().await?).await?;
+    let pulled = aio::workspace_pull(channel().await?).await;
+    let tar = pulled.map_err(|e| Fault::of(e, NOT_BACK))?;
     // Staged: the workspace is captured after every call, so a truncated tar
     // must leave it untouched, never half replaced. And no capture reads it
     // while the staged tree moves in.
     {
         let _alone = hold(restoring);
-        mount::restore(workspace, &tar).map_err(|e| transport("unpack", e))?;
+        mount::restore(workspace, &tar).map_err(|e| Fault::Kept(format!("{NOT_BACK}: {e}")))?;
     }
+    // Of the restored tree and not of `tar`, which can hold what a restore
+    // drops. No file tool has run since: the caller holds them out.
+    guest.synced = workspace_tar::pack(dir).ok().map(|tar| crate::fnv64(&tar));
     // A nonzero exit is an outcome for the model, not an error.
     Ok(json!({
         "exit_code": output.status,

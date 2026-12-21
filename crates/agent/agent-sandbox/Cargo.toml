@@ -11,23 +11,25 @@ rust-version.workspace = true
 [features]
 # The Compute tier (agent-sandbox §5.2): `run_js` over the committed QuickJS
 # runner, in a `wasmtime` instance. Optional because `wasmtime` is heavy.
-compute = ["dep:wasmtime"]
+compute = ["dep:wasmtime", "dep:tokio"]
 # The Native tier (agent-sandbox §5.4): `shell` in an OCI container or a
 # Firecracker microVM, both through `machine-host`. Optional because its calls
-# need a `tokio` runtime, which the other tiers do not.
-native = ["dep:tokio", "dep:rustix", "dep:machine-host", "dep:machine-proto"]
+# need a `tokio` runtime, which the other tiers do not: `compute` takes only
+# `tokio`'s lock, which works under any executor.
+native = ["dep:tokio", "tokio/fs", "tokio/process", "dep:machine-host", "dep:machine-proto"]
 
 [dependencies]
 agent.workspace = true
 serde_json.workspace = true
 cap-std.workspace = true
 wasmtime = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = ["fs"] }
+tokio = { workspace = true, optional = true }
 machine-host = { workspace = true, optional = true, features = ["workspace"] }
 # The guest wire, to the microVM.
 machine-proto = { workspace = true, optional = true, features = ["tokio", "workspace"] }
-# uid/gid for the container's `--user`, and a reflinked root for the microVM.
-rustix = { workspace = true, optional = true, features = ["fs"] }
+# The flags of an open that never waits, uid/gid for the container's `--user`,
+# and a reflinked root for the microVM.
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 spec.workspace = true

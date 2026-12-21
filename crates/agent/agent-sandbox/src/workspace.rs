@@ -6,7 +6,14 @@
 //! nothing (S1). No path is sanitized here, on purpose: filtering leaves the
 //! escape representable. No output carries a clock or an iteration order, so
 //! each tool is a function of the call and the files (actor §10).
+//!
+//! What a tool makes the host spend is bounded by the caps below, never by a
+//! file's size or kind, which a command chooses ([`crate::files`]).
 
+use std::collections::BTreeMap;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
 use std::path::Path;
 
 use agent::OnOrphan;
@@ -19,6 +26,18 @@ use serde_json::json;
 
 /// Cap on `read_file` content: the journal and the model's context carry it.
 const MAX_READ_BYTES: usize = 256 * 1024;
+
+/// How far into a file `read_file` looks for its first line: the durable
+/// workspace's own cap (entity-facets §5.1).
+const MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Cap on the file `edit_file` reads, and on the one it writes: both are held
+/// whole.
+const MAX_EDIT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Cap on the entries `list_dir` returns: at the longest names, about what
+/// `read_file` returns.
+const MAX_ENTRIES: usize = 1000;
 
 /// The tier's declarations. Every tool is idempotent, so an orphaned call is
 /// re-executed (agent §5.3).
@@ -36,7 +55,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
             "read_file",
             "Read a UTF-8 file from the agent workspace. Returns its content, \
              truncated past 256 KiB. To page a large file, pass `offset` (1-based \
-             line) and `limit` (line count).",
+             line, within the first 64 MiB) and `limit` (line count).",
             json!({
                 "type": "object",
                 "properties": {
@@ -79,7 +98,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
         decl(
             "list_dir",
             "List a workspace directory: name, kind, and size per entry, sorted \
-             by name. Defaults to the workspace root.",
+             by name, truncated past 1000 entries. Defaults to the workspace root.",
             json!({
                 "type": "object",
                 "properties": {
@@ -148,21 +167,55 @@ fn count(input: &Value, key: &str) -> Result<Option<usize>, ToolError> {
 fn read_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
     let path = string(input, "path")?;
     let (offset, limit) = (count(input, "offset")?, count(input, "limit")?);
-    let bytes = dir.read(path).map_err(failed("read_file", path))?;
+    let (bytes, cut) = window(
+        dir,
+        path,
+        offset.unwrap_or(1).saturating_sub(1),
+        limit.unwrap_or(usize::MAX),
+    )
+    .map_err(failed("read_file", path))?;
     let text = String::from_utf8_lossy(&bytes);
-    // The line window first, then the cap. `split_inclusive` keeps each
-    // line's newline, so the window is the file's own bytes.
-    let content: String = text
-        .split_inclusive('\n')
-        .skip(offset.unwrap_or(1).saturating_sub(1))
-        .take(limit.unwrap_or(usize::MAX))
-        .collect();
-    let truncated = content.len() > MAX_READ_BYTES;
-    let mut end = content.len().min(MAX_READ_BYTES);
-    while !content.is_char_boundary(end) {
+    let mut end = text.len().min(MAX_READ_BYTES);
+    while !text.is_char_boundary(end) {
         end -= 1;
     }
-    Ok(json!({ "content": content[..end], "truncated": truncated }))
+    let truncated = cut || text.len() > MAX_READ_BYTES;
+    Ok(json!({ "content": text[..end], "truncated": truncated }))
+}
+
+/// The bytes of `limit` lines after the first `skip`, newlines kept, and
+/// whether a cap cut them short. Cut a character past [`MAX_READ_BYTES`], so
+/// that every character within it is whole.
+fn window(dir: &Dir, path: &str, skip: usize, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    const KEPT: usize = MAX_READ_BYTES + '\u{10FFFF}'.len_utf8();
+    let (file, _) = crate::files::open(dir, path)?;
+    let mut scan = BufReader::new(file.take(MAX_SCAN_BYTES));
+    let mut bytes = Vec::new();
+    let mut ended = false;
+    for _ in 0..skip {
+        if scan.skip_until(b'\n')? == 0 {
+            ended = true;
+            break;
+        }
+    }
+    for _ in 0..limit {
+        let room = (KEPT - bytes.len()) as u64;
+        if ended || room == 0 {
+            break;
+        }
+        ended = scan.by_ref().take(room).read_until(b'\n', &mut bytes)? == 0;
+    }
+    // Cut short by the scan's bound: its bytes are spent before the window
+    // ended, and the file goes on.
+    let short = ended || !bytes.ends_with(b"\n");
+    let spent = scan.buffer().is_empty() && scan.get_ref().limit() == 0;
+    let past_scan = short && spent && scan.into_inner().into_inner().read(&mut [0])? > 0;
+    if past_scan && bytes.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "the first line asked for lies past the first {MAX_SCAN_BYTES} bytes"
+        )));
+    }
+    Ok((bytes, past_scan))
 }
 
 fn write_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
@@ -174,8 +227,7 @@ fn write_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
         dir.create_dir_all(parent)
             .map_err(failed("write_file", parent))?;
     }
-    dir.write(path, content)
-        .map_err(failed("write_file", path))?;
+    crate::files::write(dir, path, content.as_bytes()).map_err(failed("write_file", path))?;
     Ok(json!({ "bytes": content.len() }))
 }
 
@@ -183,7 +235,7 @@ fn write_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
 /// and occur once unless `replace_all` is set.
 fn edit_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
     let path = string(input, "path")?;
-    let bytes = dir.read(path).map_err(failed("edit_file", path))?;
+    let bytes = crate::files::read(dir, path, MAX_EDIT_BYTES).map_err(failed("edit_file", path))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| ToolError::Sandbox(format!("edit_file: {path}: not a UTF-8 text file")))?;
     let old = string(input, "old_string")?;
@@ -206,7 +258,16 @@ fn edit_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
              surrounding context to make it unique"
         )));
     }
-    dir.write(path, text.replace(old, new))
+    // The call chose `new_string`, and the file how often it lands: compared
+    // with the cap before the result is built.
+    let edited =
+        (text.len() - replaced * old.len()).saturating_add(replaced.saturating_mul(new.len()));
+    if edited > MAX_EDIT_BYTES {
+        return Err(ToolError::Sandbox(format!(
+            "edit_file: {path}: the result is {edited} bytes, over the {MAX_EDIT_BYTES}-byte cap"
+        )));
+    }
+    crate::files::write(dir, path, text.replace(old, new).as_bytes())
         .map_err(failed("edit_file", path))?;
     Ok(json!({ "replaced": replaced }))
 }
@@ -216,32 +277,35 @@ fn list_dir(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
         None | Some(Value::Null) => ".",
         Some(_) => string(input, "path")?,
     };
-    let mut entries = Vec::new();
+    // Sorted by name, because the directory's own order is OS state, and cut
+    // as it is read, so that a directory's size sizes nothing here.
+    let mut entries = BTreeMap::new();
+    let mut truncated = false;
     for entry in dir.read_dir(path).map_err(failed("list_dir", path))? {
         let entry = entry.map_err(failed("list_dir", path))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let kind = entry.file_type().map_err(failed("list_dir", &name))?;
-        let size = if kind.is_file() {
-            entry.metadata().map_err(failed("list_dir", &name))?.len()
-        } else {
-            0
-        };
-        let kind = if kind.is_dir() {
-            "dir"
-        } else if kind.is_symlink() {
-            "symlink"
-        } else {
-            "file"
-        };
-        entries.push((name, kind, size));
+        entries.insert(entry.file_name(), entry);
+        if entries.len() > MAX_ENTRIES {
+            entries.pop_last();
+            truncated = true;
+        }
     }
-    // Sorted by name: the directory's own order is OS state.
-    entries.sort();
-    let entries: Vec<Value> = entries
-        .into_iter()
-        .map(|(name, kind, size)| json!({ "name": name, "kind": kind, "size": size }))
-        .collect();
-    Ok(json!({ "entries": entries }))
+    let mut listed = Vec::new();
+    for (name, entry) in entries {
+        let name = name.to_string_lossy();
+        let kind = entry.file_type().map_err(failed("list_dir", &name))?;
+        let (kind, size) = if kind.is_file() {
+            let meta = entry.metadata().map_err(failed("list_dir", &name))?;
+            ("file", meta.len())
+        } else if kind.is_dir() {
+            ("dir", 0)
+        } else if kind.is_symlink() {
+            ("symlink", 0)
+        } else {
+            ("other", 0)
+        };
+        listed.push(json!({ "name": name, "kind": kind, "size": size }));
+    }
+    Ok(json!({ "entries": listed, "truncated": truncated }))
 }
 
 fn remove_path(dir: &Dir, input: &Value) -> Result<Value, ToolError> {

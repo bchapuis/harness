@@ -97,6 +97,7 @@ A node runs the tier environments of every agent it leads, so a burst of activat
 
 - **Bounded:** the weight the live leases hold together MUST NOT exceed the admission bound. One environment heavier than the whole bound MAY run alone.
 - **Weighed by what it bounds:** a provider MUST state each tier environment's weight, and the weight MUST be a bound the environment cannot outgrow: a weight it can outgrow bounds nothing. A tier whose calls run in the runtime's own process, through a handle, MAY weigh nothing.
+- **One lease, one environment's memory:** a sandbox holds one lease for a tier, however many calls the runtime overlaps on it. Where each call takes memory of its own, as a compute program does, the provider MUST run one of the sandbox's calls at a time, and a release MUST wait for the call under way before it gives the lease back.
 - **Queued in arrival order:** a call at a tier for which its sandbox holds no lease MUST wait for room in one queue for the node. Only the queue's head is granted, so no waiter is passed over by a later one, however light. A call at a tier whose lease exists needs no room and MUST NOT queue.
 - **Idle environments make room:** when the head does not fit, the provider MUST evict idle leases, the least recently used first and no more than make room. It MUST evict none when every idle lease together would not make room, and MUST NOT evict a busy or pinned lease.
 - **Evicted before reused:** a provider MUST tear an evicted environment down before the environment that took its room is provisioned, and MUST NOT serve a call from it. Until it is gone, its weight MUST count against the bound, also when the call it made room for gives up or that call's sandbox is released.
@@ -113,6 +114,8 @@ The reference provider weighs an environment by its memory bound in MiB: the `Co
 - A provider MUST make every path outside the workspace unrepresentable to a workspace tool: the tool reaches files only through the capability handle, and no relative component, absolute path, or symbolic link names an outside file.
 - Filtering a representable path (sanitizing the string, or canonicalizing then checking) does not conform.
 - A workspace tool MUST take no ambient clock or entropy: its result is a function of the call and the workspace's contents (actor §10).
+- What stands under a name in the workspace is hostile: a command can leave a pipe there, a device node, or a file that claims terabytes and holds nothing. A provider MUST open only regular files for a call, MUST refuse anything else, and MUST NOT wait for an open to complete: opening a pipe waits for its other end.
+- A provider MUST bound what one call reads, holds, and returns, by a cap of its own. The size of a file or a directory MUST NOT size anything on the host before it is compared with that cap (§5.5).
 
 ### 5.2 `Compute`: hermetic programs
 
@@ -122,6 +125,7 @@ The reference provider weighs an environment by its memory bound in MiB: the `Co
 - A provider MUST bound each call's memory and CPU at the sandbox config's values.
 - The bounds MUST cover what a program can make the host spend: bytes handed to a compiler, allocations instantiation performs on the host, and any buffer a host function or the call's output materializes outside the guest.
 - A size the program controls (a length passed to a host function, the size of an output) MUST be bounded, or resolved as a view into the program's bounded memory, before it sizes anything on the host.
+- Every file a compute call reads or writes, the script itself included, is opened and bounded as in §5.1. A read that finds fewer bytes than the file's length said MUST report the bytes it copied, not that length.
 
 ### 5.3 `Network`: granted egress only
 
@@ -134,16 +138,33 @@ The reference provider weighs an environment by its memory bound in MiB: the `Co
 - A native environment MUST start each command in the workspace, as the command's home directory. One that runs in a machine MUST hold the workspace as the machine's mount (machine-host §3.3).
 - A native environment that boots a machine image (machine-host §2) MUST reach it over the guest wire (machine-host §3.2), so that one image serves an agent's commands and a persistent machine alike.
 - Where the mount is copied, the provider MUST keep every other tier's call out of the interval from a command's push to its pull (machine-host §3.3): such a call waits for the command.
+- A command can print without end. A provider MUST read each output stream to its end, MUST keep no more of it than a cap, and MUST say in the result that it cut one.
+- Only a failure of the environment is its loss (§6). When the host cannot copy the workspace in or out, or the guest refuses a copy, the provider MUST fail the call and keep the environment, and the error MUST say whether the command ran.
+- A command can write after its outcome: in the background, or past its timeout (agent §5.2). Where the mount is copied, such writes are in the guest's copy alone. If nothing on the host changed the workspace since the last copy, the provider MUST keep them: the next command runs over the guest's copy as it stands, and its pull brings them back. If another tier's call did change it, the provider MAY push the host's workspace over them, and the tool's declaration MUST then say so.
 - A native tool's effects MUST be confined to its environment: host files outside the workspace, processes beyond the environment's lifetime, and network beyond the held tiers' grants are unreachable from it (agent A7).
 - A production deployment SHOULD confine native environments by shared-kernel confinement or by hardware isolation.
 - A multi-tenant deployment SHOULD NOT rely on shared-kernel confinement alone.
 - A provider for development or for a single tenant MAY run native environments unconfined, and MUST then document itself as fit for trusted input only.
 
+### 5.5 The reference provider's bounds
+
+| What | Bound |
+|---|---|
+| Content `read_file` returns | 256 KiB, then marked truncated |
+| How far into a file `read_file` looks for its first line | 64 MiB, the workspace facet's own bound (entity-facets §5.1) |
+| The file `edit_file` reads, and the one it writes | 8 MiB each |
+| Entries `list_dir` returns | 1000, the first by name, then marked truncated |
+| A `run_js` script file, and a `run_js` result | 256 KiB each |
+| One output stream of `shell`: held while it runs, and returned | 256 KiB, and 16 KiB |
+
+A call past a bound that does not truncate fails as a `ToolError`, and changes no file.
+
 ## 6. Loss
 
 A provider MUST report a loss, never absorb it:
 
-- It MUST NOT answer a call that needed a lost environment from a silently rebuilt one.
+- It MUST NOT answer a call that needed a lost environment from a silently rebuilt one. An environment that kept state between calls and is found dead when a call starts is lost: that call MUST fail, executing nothing, and only the call after it gets a fresh one. A call cut short before it reported the loss leaves the report to the next.
+- The error MUST tell the model what is gone: the processes, and the files outside the workspace.
 - It MUST NOT grant or re-grant a tier the activation did not journal.
 
 The faults a sandbox can show at this seam are closed:
@@ -173,6 +194,7 @@ Programs and the paths a workspace tool receives are hostile input: a model writ
 |---|---|
 | Escape from the workspace by path | S1 |
 | Host resources a program makes the host spend | §5.2 |
+| Host resources a command makes the host spend, by what it prints or leaves in the workspace | §5.1, §5.4 |
 | Egress that is not granted or not attributable | S3 |
 | The host kernel beneath a native environment | §5.4 |
 | Working state passing between agents through pooled environments | §4.2 |

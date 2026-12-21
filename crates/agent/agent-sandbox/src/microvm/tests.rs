@@ -95,6 +95,15 @@ fn exec(mut stream: UnixStream, workspace: &Path, argv: &[String]) -> std::io::R
     machine_proto::send(&mut stream, &Frame::ExitStatus(status))
 }
 
+/// A VM whose guest answers at `sock`, holding none of the host's workspace.
+fn booted(sock: &Path) -> Booted {
+    Booted {
+        vsock: sock.to_path_buf(),
+        vmm: None,
+        synced: None,
+    }
+}
+
 /// A host workspace, and one bracket on it against `guest`.
 struct Host {
     root: tempfile::TempDir,
@@ -108,12 +117,12 @@ impl Host {
         Host { root, dir }
     }
 
-    async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, ExchangeError> {
+    async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, Fault> {
         bracket(
             &self.dir,
             self.root.path(),
             &std::sync::Mutex::new(()),
-            &guest.sock,
+            &mut booted(&guest.sock),
             command,
         )
         .await
@@ -182,10 +191,7 @@ fn bounded(
     let config = MicroVmConfig::new("/no/firecracker", "/no/kernel");
     let sandbox = unbooted(host, config, "/no/base.ext4", admission);
     microvm(&sandbox).attempted.store(true, Ordering::SeqCst);
-    *microvm(&sandbox).vm.try_lock().expect("unshared") = Some(Booted {
-        vsock: guest.sock.clone(),
-        vmm: None,
-    });
+    *microvm(&sandbox).vm.try_lock().expect("unshared") = Some(booted(&guest.sock));
     sandbox
 }
 
@@ -599,20 +605,27 @@ async fn only_a_transport_failure_is_loss() {
         .run(&guest, &format!("touch {REFUSE}; rm kept.txt"))
         .await;
     assert!(
-        matches!(&refused, Err(ExchangeError::Refused(e)) if e.contains("refused")),
+        matches!(&refused, Err(Fault::Kept(e)) if e.contains("refused")),
         "{refused:?}"
     );
     assert_eq!(host.dir.read_to_string("kept.txt").expect("kept"), "kept");
     // Refused by the cap, before anything is allocated.
     let huge = host.run(&guest, "@hugeframe").await;
     assert!(
-        matches!(&huge, Err(ExchangeError::Transport(e)) if e.to_string().contains("cap")),
+        matches!(&huge, Err(Fault::Lost(e)) if e.to_string().contains("cap")),
         "{huge:?}"
     );
     let no_socket = host.root.path().join("no-such.sock");
     let alone = std::sync::Mutex::new(());
-    let dead = bracket(&host.dir, host.root.path(), &alone, &no_socket, "true").await;
-    assert!(matches!(dead, Err(ExchangeError::Transport(_))), "{dead:?}");
+    let dead = bracket(
+        &host.dir,
+        host.root.path(),
+        &alone,
+        &mut booted(&no_socket),
+        "true",
+    )
+    .await;
+    assert!(matches!(dead, Err(Fault::Lost(_))), "{dead:?}");
 }
 
 /// A command that cannot start, or that a signal ends, is an outcome with the
@@ -647,4 +660,102 @@ fn the_boot_document_names_the_root_and_no_network() {
         document.get("network-interfaces").is_none(),
         "no network device (agent-sandbox §1.1)"
     );
+}
+
+/// A `shell` call.
+async fn shell(sandbox: &crate::TieredSandbox, command: &str) -> Result<Value, ToolError> {
+    let input = json!({ "command": command });
+    sandbox.call(Tier::Native, "shell", input).await
+}
+
+/// The reason of a call the sandbox failed.
+fn refusal(result: Result<Value, ToolError>) -> String {
+    match result {
+        Err(ToolError::Sandbox(why)) => why,
+        other => panic!("expected a sandbox error, got {other:?}"),
+    }
+}
+
+/// agent-sandbox §6: a VM that died between two calls took its processes and
+/// its files with it, so the next call says so, and only the one after boots
+/// another (here it cannot: there is no Firecracker).
+#[tokio::test]
+async fn a_vm_found_dead_is_reported_before_it_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let (guest, host) = (FakeGuest::spawn(), Host::new());
+    let sandbox = sandbox(&host, &guest);
+    shell(&sandbox, "true").await.expect("shell");
+
+    // Give the slot a VMM that ends at once, and see it end.
+    let control = tempfile::tempdir().expect("control");
+    let vmm = control.path().join("firecracker");
+    std::fs::write(&vmm, "#!/bin/sh\n").expect("vmm");
+    std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let boot = MicroVmConfig::new(vmm, "/no/kernel").boot_config(Path::new("/no/root"));
+    let mut dead = MicroVm::start(&boot, control.path()).await.expect("start");
+    while dead.try_exited().is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut slot = microvm(&sandbox).vm.lock().await;
+    slot.as_mut().expect("booted").vmm = Some(dead);
+    drop(slot);
+
+    let why = refusal(shell(&sandbox, "touch ran").await);
+    assert!(why.contains("gone"), "the loss went unreported: {why}");
+    assert!(!host.root.path().join("ran").exists(), "nothing ran");
+    let why = refusal(shell(&sandbox, "true").await);
+    assert!(why.contains("provision"), "one report, then a boot: {why}");
+}
+
+/// agent-sandbox §5.4: a workspace the host cannot pack is no fault of the VM,
+/// which keeps its state for when the model has made room.
+#[tokio::test]
+async fn a_workspace_too_large_to_push_keeps_the_vm() {
+    let (guest, host) = (FakeGuest::spawn(), Host::new());
+    let sandbox = sandbox(&host, &guest);
+    let big = std::fs::File::create(host.root.path().join("big")).expect("create");
+    big.set_len(machine_proto::MAX_TAR_BYTES as u64 + 1)
+        .expect("a sparse file");
+
+    let why = refusal(shell(&sandbox, "true").await);
+    assert!(why.contains("did not run"), "{why}");
+    let remove = json!({ "path": "big" });
+    let removed = sandbox.call(Tier::Workspace, "remove_path", remove).await;
+    removed.expect("remove_path");
+    let ran = shell(&sandbox, "echo ran").await.expect("the same VM");
+    assert_eq!(ran["stdout"], "ran\n");
+}
+
+/// agent-sandbox §5.4, agent §5.2: what a command wrote after its outcome, in
+/// the background or past its timeout, comes back with a later command.
+#[tokio::test]
+async fn a_late_write_comes_back_with_the_next_command() {
+    let (guest, host) = (FakeGuest::spawn(), Host::new());
+    let sandbox = sandbox(&host, &guest);
+    let read = |name: &str| host.dir.read_to_string(name);
+
+    let late = "(sleep 0.3; echo late > late.txt) >/dev/null 2>&1 &";
+    shell(&sandbox, late).await.expect("shell");
+    let written = guest.workspace.path().join("late.txt");
+    while !written.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // A symlink no pull carries does not pass for a change of the host's.
+    let link = shell(&sandbox, "ln -s /etc/passwd abs").await;
+    link.expect("shell");
+    assert_eq!(read("late.txt").expect("the background write"), "late\n");
+
+    // Dropped as the runtime's timeout drops it.
+    let slow = shell(&sandbox, "sleep 0.5; echo slow > slow.txt");
+    let cut = tokio::time::timeout(Duration::from_millis(200), slow).await;
+    assert!(cut.is_err(), "the command outlasts its timeout");
+    shell(&sandbox, "true").await.expect("shell");
+    assert_eq!(read("slow.txt").expect("the late write"), "slow\n");
+
+    // A file tool's write reaches the guest, and wins over its late ones.
+    let note = json!({ "path": "note.txt", "content": "host" });
+    let wrote = sandbox.call(Tier::Workspace, "write_file", note).await;
+    wrote.expect("write_file");
+    let seen = shell(&sandbox, "cat note.txt").await.expect("shell");
+    assert_eq!(seen["stdout"], "host");
 }

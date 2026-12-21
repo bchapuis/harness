@@ -8,7 +8,9 @@
 //! CPU bound, and it is deterministic: a runaway module traps at the same
 //! instruction on every run. There is no epoch interruption, whose ticking
 //! needs an ambient timer thread (actor §10). Each call gets a fresh store, so
-//! no module state outlives a call except through the workspace.
+//! no module state outlives a call except through the workspace. An agent's
+//! calls run one at a time, so that its one lease (agent-sandbox §4.3) covers
+//! the only store it has.
 //!
 //! The runner ABI, whose other half is `wasm/qjs-runner`:
 //!
@@ -20,7 +22,9 @@
 //!   - `seed() -> i64`: the agent's seed;
 //!   - `workspace_size(path_ptr, path_len) -> i64`: a file's length, or -1;
 //!   - `workspace_read(path_ptr, path_len, dst_ptr, dst_cap) -> i64`: copies up to
-//!     `dst_cap` bytes and returns the file's length, or -1;
+//!     `dst_cap` bytes and returns the file's length, or -1. A file that ends
+//!     before its length says, because a command shortened it, yields the bytes
+//!     copied;
 //!   - `workspace_write(path_ptr, path_len, src_ptr, src_len) -> i64`: writes the
 //!     file, creating its parents, and returns `src_len`, or -1.
 //! - imports, module `wasi_snapshot_preview1`, for `wasi-libc`: `random_get`
@@ -33,8 +37,6 @@
 //! not UTF-8 traps, and the trap is the call's `ToolError`.
 
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 
 use agent::ComputeLimits;
 use agent::OnOrphan;
@@ -122,7 +124,15 @@ pub(crate) struct ComputeTier {
     seed: u64,
     limits: ComputeLimits,
     runner: Option<Arc<[u8]>>,
-    compiled: Mutex<Option<Arc<Compiled>>>,
+    /// Held for the whole of a call. `tokio`'s mutex, so that a waiting call
+    /// holds no thread; it needs no runtime.
+    slot: tokio::sync::Mutex<Slot>,
+}
+
+#[derive(Default)]
+struct Slot {
+    compiled: Option<Compiled>,
+    released: bool,
 }
 
 /// The host surface and the compiled runner.
@@ -134,13 +144,13 @@ impl ComputeTier {
             seed,
             limits,
             runner,
-            compiled: Mutex::new(None),
+            slot: tokio::sync::Mutex::default(),
         }
     }
 
-    /// Run one call to completion. Fuel bounds a runaway module, not the
-    /// runtime's timeout.
-    pub(crate) fn call(
+    /// Run one call to completion, after those before it. Fuel bounds a
+    /// runaway module, not the runtime's timeout.
+    pub(crate) async fn call(
         &self,
         dir: &Arc<Dir>,
         name: &str,
@@ -157,19 +167,20 @@ impl ComputeTier {
                     .to_string(),
             ));
         };
-        let compiled = {
-            // A panic in an earlier call must not fail every later one.
-            let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
-            match &*compiled {
-                Some(built) => Arc::clone(built),
-                None => Arc::clone(compiled.insert(Arc::new(build(runner)?))),
-            }
+        let mut slot = self.slot.lock().await;
+        // A call that waited out the release has no lease left to run under.
+        if slot.released {
+            return Err(crate::released());
+        }
+        let compiled = match &mut slot.compiled {
+            Some(built) => built,
+            empty => empty.insert(build(runner)?),
         };
         let request = json!({
             "script": script,
             "input": input.get("input").cloned().unwrap_or(Value::Null),
         });
-        self.run(dir, &compiled, &request)
+        self.run(dir, compiled, &request)
     }
 
     /// The environment's weight against the node's admission bound
@@ -182,8 +193,21 @@ impl ComputeTier {
         }
     }
 
-    pub(crate) fn release(&self) {
-        *self.compiled.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    /// Drop the compiled runner after an eviction. The next call builds it
+    /// again. Never waits, since an eviction's teardown may be abandoned while
+    /// it does (`agent::Evict`), nor needs to: only an idle lease is evicted.
+    pub(crate) fn forget(&self) {
+        if let Ok(mut slot) = self.slot.try_lock() {
+            slot.compiled = None;
+        }
+    }
+
+    /// Wait out a running call, drop the runner, and refuse later calls.
+    pub(crate) async fn release(&self) {
+        *self.slot.lock().await = Slot {
+            compiled: None,
+            released: true,
+        };
     }
 
     /// One execution: a fresh store, a fresh instance, the ABI round trip.
@@ -268,15 +292,8 @@ fn script(dir: &Dir, input: &Value) -> Result<String, ToolError> {
     match (code, file) {
         (Some(code), None) => Ok(code.to_string()),
         (None, Some(file)) => {
-            let bytes = dir
-                .read(file)
+            let bytes = crate::files::read(dir, file, MAX_SCRIPT_BYTES)
                 .map_err(|e| ToolError::Sandbox(format!("run_js: {file}: {e}")))?;
-            if bytes.len() > MAX_SCRIPT_BYTES {
-                return Err(ToolError::Sandbox(format!(
-                    "run_js: {file}: script is {} bytes, over the {MAX_SCRIPT_BYTES}-byte cap",
-                    bytes.len()
-                )));
-            }
             String::from_utf8(bytes)
                 .map_err(|_| ToolError::InvalidArguments("script is not UTF-8".to_string()))
         }
@@ -337,30 +354,14 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
          -> wasmtime::Result<i64> {
             let path = module_path(&mut caller, path_ptr, path_len)?;
             let (data, state) = module_memory(&mut caller)?;
-            let Ok(mut file) = state.dir.open(&path) else {
-                return Ok(-1);
-            };
-            let Some(size) = file
-                .metadata()
-                .ok()
-                .filter(|m| m.is_file())
-                .map(|m| m.len())
-            else {
+            let Ok((file, size)) = crate::files::open(&state.dir, &path) else {
                 return Ok(-1);
             };
             // The file streams into the module's own memory: neither its size
             // nor `dst_cap` sizes anything on the host.
             let copy = size.min(dst_cap.max(0) as u64) as i32;
             let dst = module_slice(data, dst_ptr, copy, "workspace_read")?;
-            let mut filled = 0;
-            while filled < dst.len() {
-                match std::io::Read::read(&mut file, &mut dst[filled..]) {
-                    Ok(0) => break,
-                    Ok(n) => filled += n,
-                    Err(_) => return Ok(-1),
-                }
-            }
-            Ok(size as i64)
+            Ok(fill(file, size, dst).map_or(-1, |len| len as i64))
         },
     )?;
     linker.func_wrap(
@@ -381,13 +382,27 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
             {
                 return Ok(-1);
             }
-            Ok(match state.dir.write(&path, bytes) {
+            Ok(match crate::files::write(&state.dir, &path, bytes) {
                 Ok(()) => src_len.max(0) as i64,
                 Err(_) => -1,
             })
         },
     )?;
     Ok(())
+}
+
+/// Fill `dst` from a file of `size` bytes, and return the file's length: `size`,
+/// or fewer when the file ended first, so that no byte is claimed that was not
+/// copied.
+fn fill(mut file: impl std::io::Read, size: u64, dst: &mut [u8]) -> std::io::Result<u64> {
+    let mut filled = 0;
+    while filled < dst.len() {
+        match file.read(&mut dst[filled..])? {
+            0 => return Ok(filled as u64),
+            n => filled += n,
+        }
+    }
+    Ok(size)
 }
 
 /// The `wasi_snapshot_preview1` stubs: what `wasi-libc` needs to start, each a
