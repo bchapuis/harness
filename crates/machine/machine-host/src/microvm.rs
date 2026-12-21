@@ -25,6 +25,7 @@ use crate::MachineHost;
 use crate::MachineName;
 use crate::MachineSpec;
 use crate::Mount;
+use crate::PROBE_TIMEOUT;
 use crate::Tap;
 
 /// What one boot needs: one writable root drive, a vsock device, and at most
@@ -166,7 +167,7 @@ impl MicroVm {
 
     /// Poll `probe` until it reports the machine ready. A VMM that exits, or a
     /// `timeout` that passes (which kills the VMM), fails with the console
-    /// tail.
+    /// tail. A probe that does not end is given up and sent again.
     pub async fn wait_ready<F, Fut>(
         &mut self,
         timeout: Duration,
@@ -185,7 +186,9 @@ impl MicroVm {
                     console_tail(&self.control)
                 )));
             }
-            if probe().await {
+            let now = tokio::time::Instant::now();
+            let bound = deadline.min(now + PROBE_TIMEOUT);
+            if tokio::time::timeout_at(bound, probe()).await == Ok(true) {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -217,29 +220,46 @@ fn console_tail(control: &Path) -> String {
     String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(2048)..]).into_owned()
 }
 
-/// Kill the VM a killed host process left running. The PID file names the
-/// candidate, and its `/proc` command line must name this control directory:
-/// a recycled PID belongs to someone else. Without `/proc` there is no
-/// Firecracker either.
-fn kill_stale_vm(control: &Path) {
-    let Some(pid) = std::fs::read_to_string(control.join("fc.pid"))
-        .ok()
-        .and_then(|pid| pid.trim().parse::<u32>().ok())
-    else {
-        return;
-    };
-    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-        return;
-    };
+/// The PID of the VM a killed host process left running over `control`. The
+/// PID file names the candidate, and its `/proc` command line must name this
+/// control directory: a recycled PID belongs to someone else. Without `/proc`
+/// there is no Firecracker either.
+fn stale_vm(control: &Path) -> Option<u32> {
+    let pid = std::fs::read_to_string(control.join("fc.pid")).ok()?;
+    let pid = pid.trim().parse::<u32>().ok()?;
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     let control = control.display().to_string();
-    if cmdline
+    cmdline
         .windows(control.len())
         .any(|window| window == control.as_bytes())
-    {
+        .then_some(pid)
+}
+
+/// Kill the VM a killed host process left running, if one is.
+fn kill_stale_vm(control: &Path) {
+    if let Some(pid) = stale_vm(control) {
         let _ = std::process::Command::new("kill")
             .args(["-9", &pid.to_string()])
             .status();
     }
+}
+
+/// Stop the VM a killed host process left running over `control`, and remove
+/// the directory once the VM is gone.
+async fn stop_stale_vm(control: &Path) -> Result<(), HostError> {
+    kill_stale_vm(control);
+    // A killed process takes a moment to end.
+    for _ in 0..50 {
+        if stale_vm(control).is_none() {
+            let _ = tokio::fs::remove_dir_all(control).await;
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(host(format!(
+        "the VM of {} outlived its kill",
+        control.display()
+    )))
 }
 
 /// A node's Firecracker mechanism: the assets every machine boots with.
@@ -297,6 +317,10 @@ impl MachineHost for MicroVmHost {
                 control,
             }) as Arc<dyn LiveMachine>)
         })
+    }
+
+    fn stop_by_name<'a>(&'a self, name: &'a MachineName) -> BoxFuture<'a, Result<(), HostError>> {
+        Box::pin(async move { stop_stale_vm(&control_path(&self.prefix, name.as_str())).await })
     }
 
     fn connect_by_name<'a>(
@@ -399,5 +423,48 @@ mod tests {
             document["boot-source"]["boot_args"],
             "root=/dev/vda ip=10.0.0.2"
         );
+    }
+
+    /// A VMM that boots nothing and stays up, over `control`.
+    #[cfg(unix)]
+    async fn idle_vm(control: &Path) -> MicroVm {
+        use std::os::unix::fs::PermissionsExt;
+
+        let vmm = control.join("vmm");
+        // A builtin waits, so the shell and its command line stay.
+        std::fs::write(&vmm, "#!/bin/sh\nsleep 20 & wait\n").expect("write");
+        std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let config = BootConfig::new(&vmm, "/k", "", "/i");
+        MicroVm::start(&config, control).await.expect("spawn")
+    }
+
+    /// Needs `/proc`, as Firecracker does.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_vm_whose_host_was_killed_is_stopped_by_its_name() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let control = scratch.path().join("control");
+        std::fs::create_dir(&control).expect("mkdir");
+        let mut vm = idle_vm(&control).await;
+        assert!(stale_vm(&control).is_some());
+        // Reaped as `init` reaps an orphan, or the kill leaves a zombie.
+        let (stopped, _) = tokio::join!(stop_stale_vm(&control), vm.child.wait());
+        stopped.expect("stopped");
+        assert!(!control.exists());
+        stop_stale_vm(&control).await.expect("one that is absent");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_probe_that_never_answers_ends_the_boot_at_its_timeout() {
+        let control = tempfile::tempdir().expect("tempdir");
+        let mut vm = idle_vm(control.path()).await;
+
+        let (timeout, poll) = (Duration::from_millis(100), Duration::from_millis(10));
+        let waiting = vm.wait_ready(timeout, poll, std::future::pending::<bool>);
+        let waited = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+        let failed = waited.expect("the wait has a bound").expect_err("silent");
+        assert!(failed.to_string().contains("not ready"), "{failed}");
+        vm.stop().await;
     }
 }

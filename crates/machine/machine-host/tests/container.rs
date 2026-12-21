@@ -89,6 +89,25 @@ async fn an_absent_agent_or_container_is_gone() {
 }
 
 #[tokio::test]
+async fn a_container_left_by_another_process_is_stopped_by_its_name() {
+    let Some(host) = docker().await else { return };
+    let left = host.start_container(idle("left")).await.expect("start");
+    let beside = host.start_container(idle("left-2")).await.expect("start");
+
+    // As a restarted node would: from the name, with no hold on the machine.
+    let name = MachineName::unscoped("left");
+    host.stop_by_name(&name).await.expect("stopped");
+    assert!(!left.running().await);
+    assert!(beside.running().await, "only the one named");
+    host.stop_by_name(&name).await.expect("one that is absent");
+    beside.stop().await;
+
+    // A daemon that cannot be asked has not stopped anything.
+    let unreachable = ContainerHost::new("/nonexistent/docker", "machine-host-test");
+    assert!(unreachable.stop_by_name(&name).await.is_err());
+}
+
+#[tokio::test]
 async fn a_tap_is_refused_not_ignored() {
     let host = ContainerHost::new("docker", "machine-host-test").runner_image("unused:1");
     let started = host

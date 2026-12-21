@@ -159,6 +159,12 @@ pub trait MachineHost: Send + Sync + 'static {
         spec: MachineSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>>;
 
+    /// Stop the machine named `name`, if this host holds one: a killed node
+    /// leaves its machines running, and holds no [`LiveMachine`] to stop them
+    /// with. It resolves once the machine is gone, and fails when it might
+    /// not be.
+    fn stop_by_name<'a>(&'a self, name: &'a MachineName) -> BoxFuture<'a, Result<(), HostError>>;
+
     /// A stream to listener `port` of the machine named `name`, or
     /// [`HostError::Gone`] when this node holds no such machine.
     fn connect_by_name<'a>(
@@ -188,9 +194,14 @@ pub trait LiveMachine: Send + Sync + 'static {
     fn console_tail(&self) -> BoxFuture<'_, String>;
 }
 
-/// Wait until `machine`'s guest answers on `port`. A machine that died fails at
-/// once as [`HostError::Gone`]; the poll backs off from 50 ms to 1 s because
-/// a container's probe spawns a process.
+/// How long one probe of a booting guest may take. A guest can accept a dial
+/// and never answer it, so a probe is given up and sent again.
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Wait until `machine`'s guest answers on `port`, for `timeout` at most,
+/// whatever the guest does. A machine that died fails at once as
+/// [`HostError::Gone`]; the poll backs off from 50 ms to 1 s because a
+/// container's probe spawns a process.
 pub async fn wait_ready(
     machine: &dyn LiveMachine,
     port: u32,
@@ -199,10 +210,18 @@ pub async fn wait_ready(
     let deadline = tokio::time::Instant::now() + timeout;
     let mut poll = Duration::from_millis(50);
     loop {
-        let Err(last) = machine.connect(port).await else {
-            return Ok(());
+        let now = tokio::time::Instant::now();
+        let probe = tokio::time::timeout_at(deadline.min(now + PROBE_TIMEOUT), async {
+            machine.connect(port).await.map(drop)
+        });
+        let last = match probe.await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "the guest did not answer the dial".to_string(),
         };
-        if !machine.alive().await {
+        // A mechanism that cannot say in time has not said the machine died.
+        let alive = tokio::time::timeout_at(deadline, machine.alive()).await;
+        if !alive.unwrap_or(true) {
             return Err(HostError::Gone(format!(
                 "machine exited before its guest answered on port {port}: {last}"
             )));
@@ -221,3 +240,68 @@ pub async fn wait_ready(
 pub trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    /// A live machine whose guest leaves the first `silent` dials unanswered.
+    struct Guest {
+        silent: usize,
+        dials: AtomicUsize,
+    }
+
+    impl LiveMachine for Guest {
+        fn alive(&self) -> BoxFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+
+        fn connect(&self, _port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, HostError>> {
+            Box::pin(async {
+                if self.dials.fetch_add(1, Ordering::Relaxed) < self.silent {
+                    std::future::pending::<()>().await;
+                }
+                Ok(Box::new(tokio::io::duplex(1).0) as Box<dyn Duplex>)
+            })
+        }
+
+        fn mount(&self) -> Mount {
+            Mount::Shared
+        }
+
+        fn stop(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+
+        fn console_tail(&self) -> BoxFuture<'_, String> {
+            Box::pin(async { String::new() })
+        }
+    }
+
+    /// Wait `timeout` for a guest silent for its first `silent` dials. The
+    /// clock is the test's, so a wait without a bound ends at the outer one.
+    async fn wait(silent: usize, timeout: Duration) -> Result<(), HostError> {
+        let dials = AtomicUsize::new(0);
+        let guest = Guest { silent, dials };
+        tokio::time::timeout(Duration::from_secs(3600), wait_ready(&guest, 62, timeout))
+            .await
+            .expect("the wait has a bound")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_guest_fails_the_wait_within_its_timeout() {
+        let waited = wait(usize::MAX, Duration::from_secs(60)).await;
+        assert!(
+            matches!(&waited, Err(HostError::Mechanism(e)) if e.contains("not serving")),
+            "{waited:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_guest_that_ignores_one_dial_is_dialed_again() {
+        wait(1, Duration::from_secs(60)).await.expect("ready");
+    }
+}

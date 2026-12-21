@@ -89,8 +89,10 @@ The provider's side:
 - `start` MUST run the machine on a root that holds the base image's contents and that no earlier machine wrote. It MUST NOT write the base image, and the root MUST NOT outlive the machine (§6).
 - `start` MUST realize the egress policy as §5.2 requires.
 - `start` MUST mount the directory as the machine's workspace (machine-host §3.3), and MUST resolve only once the guest's workspace holds the directory's contents. If it cannot, it MUST stop the machine and fail.
+- `start` MUST bound in time every wait on the guest. A guest that accepts a connection and never answers fails the boot, as one that never starts does.
 - `stop` MUST be idempotent. A running machine discarded without `stop` MUST still stop its machine and release its egress path.
 - `pull_workspace` MUST leave the directory holding the guest's workspace: under a shared mount it already does, and under a copied one this is the pull. A failed pull MUST leave the directory unchanged.
+- A node process that is killed outright stops nothing, so its machines run on without it. Before a node hosts an entity or serves its relay, its provider MUST stop every machine an earlier process of the same node left, and MUST fail if one might still run: that machine could write the directory its successor is started over. It MUST NOT stop another node's machine on the same host.
 
 The persistent machine's side:
 
@@ -119,12 +121,12 @@ The opener writes the stamp of `machine.relay` (compatibility §4), the cluster 
 Both ends:
 
 - Each end MUST read the other's stamp before any other byte, and MUST refuse another version by name (compatibility §3.1).
-- Each end MUST bound the exchange up to the verdict in time.
+- Each end MUST bound the exchange up to the verdict in time. The node's bound covers its wait on the guest, and SHOULD be the shorter one, so the opener hears why it gets no channel.
 
 The node's side:
 
 - It MUST refuse an opener whose secret is not the cluster's, and MUST reach no guest for it.
-- It MUST answer absent for a machine it does not run, and refused for one it runs and cannot reach.
+- It MUST answer absent for a machine it does not run, and refused for one it runs and cannot reach. The machines a node runs are those its present process started and has not stopped. One that an earlier process left is absent, whatever its name: no capture reads its workspace, so a session in it would lose every write.
 - It MUST copy an open channel in both directions without interpreting it, and MUST end the channel when either end closes.
 
 The opener's side:
@@ -188,6 +190,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 
 - A capture is a command the persistent machine's alarm delivers (entity-facets §5.4), staged through the ordinary barrier (entity §6).
 - **Sequence:** with a machine running, a capture pulls the workspace (§3.1), then stages the directory's delta in one batch (E19). The final capture stops the machine between the two, so it stages a directory nothing writes. Under a shared mount any other capture stages a directory the guest is writing.
+- **A workspace in use:** under a copied mount the guest packs the workspace while its processes write it. A file that changes meanwhile MAY arrive torn, and the next capture corrects it. It MUST NOT cost the archive any other file, and an archive that does not end cleanly after its last entry MUST be refused, as a failed pull.
 - A capture whose pull or staging fails journals `WorkspaceCaptureSkipped`, once. A failed pull leaves the directory as the last pull left it, and the capture stages the directory all the same.
 - Workspace state MUST be staged only by captures and workspace file commands (§4), and never at deactivation (entity-facets §3.2).
 - **The final capture:** when the last attachment ends, a capture runs at once and stops the machine. If its pull fails, the writes since the last pull are lost with the machine. If its staging fails, the directory keeps them, and the persistent machine cannot hibernate until a capture or a workspace file command stages the directory (§7).
@@ -209,7 +212,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 
 | Name | Value |
 |---|---|
-| Entity type | `machine` |
+| Entity type | `machine.Machine` |
 | Command manifests | the twelve of §4 |
 | Command errors | the five of §4 |
 | Journal events | `Provisioned`, `KeyAdded`, `KeyRevoked`, `EgressChanged`, `Attached`, `Detached` (reason `Closed` or `GatewayLost`), `WorkspaceCaptured`, `WorkspaceCaptureSkipped` |

@@ -93,7 +93,7 @@ impl ContainerHost {
 
     /// Remove `name`'s container if there is one.
     pub async fn stop_container(&self, name: &MachineName) {
-        let _ = run(&self.cli, &["rm", "-f", &self.container_name(name)]).await;
+        let _ = remove(&self.cli, &self.container_name(name)).await;
     }
 
     /// Pull `image` unless the daemon already holds it, so that no start
@@ -183,6 +183,10 @@ impl MachineHost for ContainerHost {
                 .mount(workspace, GUEST_WORKSPACE, false);
             Ok(Arc::new(host.start_container(container).await?) as Arc<dyn LiveMachine>)
         })
+    }
+
+    fn stop_by_name<'a>(&'a self, name: &'a MachineName) -> BoxFuture<'a, Result<(), HostError>> {
+        Box::pin(async move { remove(&self.cli, &self.container_name(name)).await })
     }
 
     fn connect_by_name<'a>(
@@ -437,6 +441,17 @@ impl AsyncWrite for ExecChannel {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.stdin).poll_shutdown(cx)
     }
+}
+
+/// Remove the container `name`. One that is already absent is a success.
+async fn remove(cli: &str, name: &str) -> Result<(), HostError> {
+    let output = run(cli, &["rm", "-f", name]).await?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    // Some versions of the CLI fail for an absent container, others do not.
+    if output.status.success() || said.to_lowercase().contains("no such container") {
+        return Ok(());
+    }
+    Err(HostError::Mechanism(format!("rm {name}: {}", said.trim())))
 }
 
 async fn running(cli: &str, name: &str) -> bool {

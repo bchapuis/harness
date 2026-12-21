@@ -83,7 +83,8 @@ async fn round_trip(host: Arc<dyn MachineHost>, assets: &Path, name: &str) {
     std::fs::create_dir(&workspace).expect("workspace dir");
     std::fs::write(workspace.join("hello.txt"), b"through the guest").expect("seed");
 
-    let provider = hosted::HostedProvider::new(host, "e2e", &roots, None);
+    let provider = hosted::HostedProvider::new(host, "e2e", &roots, None).await;
+    let provider = provider.expect("provider");
     let base_image = base_image.to_str().expect("a UTF-8 path");
     provider.check_image(base_image).expect("the base image");
     let machine = entity::EntityId::new(machine::MACHINE_TYPE, name);
