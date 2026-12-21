@@ -8,10 +8,8 @@ mod cluster;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
-use actor::ActorSystem;
 use actor::Codec;
 use actor::Event;
 use actor::EventSink;
@@ -27,7 +25,6 @@ use machine_gateway::serve_connection;
 
 use crate::cluster::ClusterGateway;
 use crate::cluster::GatewayMachine;
-use crate::cluster::GatewayMember;
 
 const USAGE: &str = "\
 usage:
@@ -170,12 +167,9 @@ async fn run(args: &[String]) -> Result<(), String> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
 
-    let gateway = Arc::new(ClusterGateway {
-        machines,
-        member: system.spawn(GatewayMember).id().clone(),
-        relays: Relays::new(relays, secret),
-        attachments: Mutex::default(),
-    });
+    let relays = Relays::new(relays, secret);
+    let gateway = Arc::new(ClusterGateway::new(system.clone(), machines, relays));
+    let mut listeners = Vec::new();
     for (port, name) in &ports {
         let addr: SocketAddr = format!("{ssh_host}:{port}")
             .parse()
@@ -184,16 +178,25 @@ async fn run(args: &[String]) -> Result<(), String> {
         let listener = listener.map_err(|e| format!("bind ssh {addr}: {e}"))?;
         let machine = EntityId::new(MACHINE_TYPE, name.clone());
         eprintln!("[gateway {node}] ssh gateway for {machine} on {addr}");
-        tokio::spawn(serve_ssh(listener, machine, Arc::clone(&gateway), node));
+        let serving = serve_ssh(listener, machine, Arc::clone(&gateway), node);
+        listeners.push(tokio::spawn(serving));
     }
 
     actor_runtime::stop_signal().await;
-    // A machine watches a gateway's member, and a member of a stopped client
-    // never terminates in the nodes' view, so the gateway ends its attachments
-    // itself. One that is killed leaves them until it runs again under the
-    // same node id, when its old member is seen dead.
+    // A member of a stopped client never terminates in the nodes' view, so the
+    // gateway ends its attachments itself. One that is killed leaves them until
+    // it runs again under the same node id, when its old members are seen dead.
     eprintln!("[gateway {node}] stop signal received; ending this gateway's attachments");
-    gateway.detach_all().await;
+    for listener in listeners {
+        listener.abort();
+    }
+    match gateway.stop().await {
+        0 => eprintln!("[gateway {node}] every attachment has ended; stopping"),
+        left => eprintln!(
+            "[gateway {node}] {left} attachment(s) not confirmed ended; stopping. They end when \
+             a gateway next joins under this node id"
+        ),
+    }
     // No leave: an id that left never rejoins (actor-cluster §5.3), and this
     // gateway comes back under the same one.
     system.stop();
@@ -216,6 +219,8 @@ async fn serve_ssh(
                 continue;
             }
         };
+        // A session's keystrokes are small writes.
+        let _ = stream.set_nodelay(true);
         let (machine, gateway) = (machine.clone(), Arc::clone(&gateway));
         tokio::spawn(async move {
             let served =

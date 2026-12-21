@@ -297,9 +297,11 @@ async fn an_attach_refusal_reaches_the_client_as_the_disconnect_reason() {
         refusal: Some(refusal),
         ..Authority::default()
     });
+    // The key is authorized, and the client is told so: one that is refused its
+    // key stops reading before the reason comes.
     let (client, _session, authenticated) =
         connect(&authority, Guest { dead: false }, AUTHORIZED_KEY).await;
-    assert!(!authenticated);
+    assert!(authenticated);
     let told = || {
         client
             .disconnect
@@ -335,12 +337,12 @@ async fn a_session_reaches_its_guest_through_a_nodes_relay() {
     assert_eq!(status, Some(0));
 
     // A gateway with another secret reaches no guest. Its client's channel
-    // ends with no output and no status, and is never left waiting.
+    // ends as a failed connection, and is never left waiting.
     let relays = Relays::new(vec![node("the cluster's").await], "another");
     let (_client, session, authenticated) =
         connect(&authority, Relayed(relays), AUTHORIZED_KEY).await;
     assert!(authenticated);
     let refused = tokio::time::timeout(Duration::from_secs(10), exec(&session)).await;
     let (stdout, status) = refused.expect("the client is not left waiting");
-    assert_eq!((stdout.as_str(), status), ("", None));
+    assert_eq!((stdout.as_str(), status), ("", Some(255)));
 }
