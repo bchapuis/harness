@@ -46,8 +46,9 @@ pub trait Transport: Clone + Send + Sync + 'static {
 }
 ```
 
-- `send` MUST establish the association to `peer` when none exists (§4), and MUST NOT retransmit (actor §7).
-- `send` MUST answer `TransportError::Unreachable` for a peer it cannot reach, which a caller sees as `Unreachable`.
+- `send` hands the frame over and MUST NOT wait on the network. The transport establishes the association to `peer` on its own (§4). One dead peer would otherwise hold up its sender's frames to every other, a leader's heartbeats among them.
+- `send` MUST answer `TransportError::Unreachable`, which a caller sees as `Unreachable`, for a peer with no known address, for one whose last attempt to associate failed, until an attempt succeeds, and for one with too many frames already waiting. A transport MUST keep attempting a peer it cannot reach, at a bounded interval.
+- `Ok` means that the frame was accepted, not that it was delivered. A frame accepted before the first attempt has ended, or as an association breaks, can be lost, and its sender then sees `Timeout`. A transport MUST NOT retransmit (actor §7).
 - A transport MUST deliver each inbound frame to the system tagged with the node identity its association authenticated, in the order that peer sent it.
 - `stop` MUST release the transport's resources; a system calls it on a graceful stop (§5.3).
 - A transport MAY carry traffic of its own, such as address discovery, and MUST NOT deliver it to the system.
@@ -102,6 +103,8 @@ pub trait RaftStorage: Send + Sync + 'static {
 - `StorageAck::Persisted` MUST mean the write is on stable storage when the call returns: after any later crash, `load` returns a state that includes it.
 - A voter MUST announce what a write records (a vote, an append, a snapshot, a voter set) only after `Persisted`.
 - A write that did not reach stable storage MUST answer `StorageAck::Failed` and MUST NOT panic. After one `Failed` the store MUST refuse every later write, and `failure` MUST report the reason from then on.
+- What `Persisted` promises covers the directories a store creates to hold its state.
+- A store MUST accept a command of up to 1 MiB, the longest a leader appends (§3.5).
 - `load` MUST return the fold of every write acknowledged `Persisted`. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes; `save_voters` replaces the applied voter set (§3.5).
 - A deployment MUST supply the same durable state for one group and node on every request, across restarts.
 - Its at-rest formats are `actor.raft.log`, `actor.raft.term`, `actor.raft.snapshot`, and `actor.raft.voters` (compatibility §4).
@@ -126,14 +129,15 @@ A boundary between a clustered system and the layers above, which run consensus 
 
 - Each group MUST provide election safety (at most one leader per term), log matching, and leader completeness. A group's term MUST NOT decrease on a node.
 - The clustered system opens the control group itself.
-- Opening a group MUST start it on this node from the state its store holds. Its committed stream MUST yield the snapshot the store held, if any, then every entry committed past it, exactly once and in commit order.
+- Opening a group MUST start it on this node from the state its store holds. Its committed stream MUST yield the snapshot the store held, if any, then every entry committed past it, exactly once and in commit order, whichever of the node's tasks brought each commit.
 - A snapshot installed later MUST arrive on the same stream, in its place in commit order. The stream offers no replay from an index.
 - A group has one committed stream per opening. Opening a group again restarts it from its store and ends the earlier stream; removing it ends the stream; where no group can run, the stream ends at once.
-- A proposal goes to the group's leader: a non-leader forwards it and MUST NOT apply it. A proposer learns of the commit from the committed stream and bounds its own wait.
+- A proposal goes to the group's leader: a non-leader forwards it and MUST NOT apply it. A proposer learns of the commit from the committed stream and bounds its own wait. A leader MUST refuse a command longer than 1 MiB.
 - The founding voter set (§5.4.3 item 2) seeds every new group.
 - A voter MUST persist (§3.4) each voter set it applies, with the index of the entry that made it and whether the node has applied its own removal, before it votes or campaigns under that set. A group opened over a store that holds a voter set MUST start from it and not from the voters it is opened with, and a replay of the log MUST skip the voter changes that set already holds. Otherwise a restarted voter counts the founding set, which can be many changes behind the current one and need not share a quorum with it.
 - A group leader SHOULD be able to hand leadership to a named voter without waiting out an election timeout. It MUST offer the transfer only to a voter that has replicated its last entry. A voter MUST accept the invitation only from the leader of its current term. The transfer starts an ordinary election: it moves leadership and never splits it.
 - A voter that has applied its own removal from the voter set MUST grant no vote until it applies its own addition. Voters apply a voter change on commit, so a voter that holds the removal uncommitted still counts the old set, and the removed voter's log is no shorter than its own: the grant would elect it beside the new set's leader.
+- A leader that applies its own removal leads nothing more: it holds no lease, takes no proposal, and does not count itself. It MUST keep replicating until a quorum of the new voter set has accepted an append sent after the removal, and only then stop. If it meets a higher term first, with no leader known in it, it MUST stand for election on the new set's votes alone to finish. Otherwise the voters left can hold the removal uncommitted, need the vote of the one node that grants none, and never elect. A crash in that interval ends the effort, so an operator SHOULD transfer leadership before removing a leader.
 - A leader MUST NOT append a voter change while another is uncommitted in its log, nor before an entry of its own term has committed. Voters apply a voter change on commit, so with two in flight a follower can count a set two changes behind the leader's. Two such sets need not share a quorum, and each could elect a leader in the same term; adjacent sets always share one.
 - Consensus traffic MUST travel over the ordinary associations, in the consensus frames of §8.
 
@@ -177,11 +181,14 @@ pub trait Authorizer: Send + Sync + 'static {
 ## 4. Associations
 
 1. **Handshake.** Two nodes MUST complete a handshake before any frame crosses between them: a wire-version check, a node-identity exchange, codec agreement (actor §3.4), and optional authentication (§10). The handshake MUST be encoded independently of the codec it negotiates.
-2. **Version first.** A node MUST refuse a peer at a wire version other than its own, naming both versions (compatibility V2), before it examines the peer's codec, secret, or identity. A node MUST NOT report a version skew as an authentication failure.
+2. **Version first.** A node MUST refuse a peer at a wire version other than its own, naming both versions (compatibility V2), before it examines the peer's codec, secret, or identity. A node MUST NOT report a version skew as an authentication failure. Every version's handshake message carries its version in the same place, and a node MUST read it alone first: the rest can have another shape.
 3. **Vocabulary.** Every node of a cluster MUST speak the frame vocabulary of §8 at one wire version, the format `actor.wire` (compatibility §4). The handshake carries the version, and no frame carries a stamp.
-4. **Multiplexing.** Many conversations share one association; each request carries a correlation that its response references.
+4. **Multiplexing.** Many conversations share one association; each request carries a correlation that its response references. A correlation, a probe's sequence number included, MUST differ from those of earlier processes under the same node id, or a late answer to one of them completes the wrong request after a restart. A reply MUST complete only an ask made to the node that sent it.
 5. **Framing.** A malformed frame MUST tear down its association, not the node, and an oversized frame does the same. A transport that encodes frames onto a byte stream MUST refuse a frame longer than a bound every node of the cluster shares, before allocating for it.
 6. **No liveness decisions.** The detector probes independently of association state (§6). A transport MAY surface association loss as a hint, which MUST feed only the detector's refutable suspect state, never down.
+7. **Refusals are reported.** The end that refuses a handshake MUST tell the other why before it closes, without its secret or its address, and both ends MUST report the refusal to their operator with its wording intact (compatibility §3.3). A node SHOULD NOT repeat the same report more than once a minute. To a caller, a refused peer is `Unreachable` like a dead one, so the report is the only sign of a wrong version, codec, or secret.
+8. **Dead associations end.** A transport MUST end an association whose peer has shown no sign of life for a bounded time, or has itself given another address. A host that died closes nothing, and a send to it would succeed until the operating system gave up.
+9. **Accepting never ends.** A failure to accept one connection MUST NOT stop a node from accepting the next.
 
 ## 5. Membership
 
@@ -200,7 +207,7 @@ reachability: reachable ⇄ unreachable             (orthogonal to every state a
 - **draining:** a reversible cordon (registry-based and leader-based modes). The node stays a full member, out of rotation (actor §3.7), and resuming returns it to up. Its transitions are ordered by authority stamp, not rank (§5.2).
 - **leaving:** the node is departing for good; it drains its mailboxes.
 - **down:** declared dead by the mode's down authority, or reached by completing a leave. Terminal: a node that was down MUST NOT rejoin under the same incarnation; it MUST rejoin as a new member with a new node id, discarding any identity its mode persists across ordinary restarts.
-- **removed:** the tombstone of a down member, eventually pruned from the view.
+- **removed:** the tombstone of a down member, eventually pruned from the view. Pruning forgets the entry, not the down (§5.2).
 
 ### 5.2 Views and the merge rule
 
@@ -208,7 +215,7 @@ A node MUST merge views entry by entry, by the same rule in every mode:
 
 1. **Authority stamp wins.** An entry with a higher authority stamp replaces one with a lower or absent stamp.
 2. **Otherwise, the ladder.** At equal stamp, the higher state on the ladder `joining < up < leaving < down < removed` wins; incarnation plays no part.
-3. **Down is absorbing.** No merge result, stamped or not, returns a down member to a live state under the same incarnation.
+3. **Down is absorbing.** No merge result, stamped or not, returns a down member to a live state under the same incarnation. A node MUST remember the id of each member it pruned for as long as its process runs, and treat that member as down: its process can still be running, cut off, and count itself up. A node whose probe carries a view that holds a pruned member live, the member's own view included, MUST be answered with the tombstone.
 
 Reachability is outside this merge: between two claims about a member the higher incarnation wins and, within one incarnation, the more severe claim (§6). Static and gossip-based modes issue no stamps.
 
@@ -232,6 +239,7 @@ Every node reads the full topology from its configuration and starts up. A topol
 
 - Node identity MUST be stable across restarts and derivable from configuration.
 - Nothing declares a member down. A node that stops answering remains a member: sends to it fail with `Unreachable` or `Timeout`, no termination signal is produced for its actors, and the node-down consequences (§5.5) never run.
+- A node that leaves stays leaving in its peers' views, out of the serving set, until the redeploy that drops it from the roster. A restart under its id does not undo the leave; a node that will return only stops (§5.3).
 - A deployment MAY enable the detector observe-only: it declares nothing down, adds suspect and unreachable events, drops a confirmed-unreachable member from the serving set (§2), and runs anti-entropy (§7). Without it, no membership traffic flows.
 
 #### 5.4.2 Registry-based
@@ -252,11 +260,11 @@ The member set is the log of the control group, a consensus group (§3.5): its l
 1. **Single writer, total order.** Every membership transition (admission, drain and resume, a leave committed at the departing node's request, anything to down) MUST be a log entry committed through the current leader. Members MUST apply committed entries in log order, each stamped with its commit index. A non-leader MUST redirect or reject a command offered to it, never apply it.
 
    **Undecodable entries.** A member that cannot decode a committed entry MUST stop applying transitions, permanently. It MUST NOT skip the entry or proceed as though it had applied it: its view stays a prefix of the log. Each payload carries its own format stamp (`actor.membership`, compatibility §4). The stopped member SHOULD keep replicating and gossiping, SHOULD hand off leadership if it leads (§3.5), and SHOULD expose its condition through the membership view (§3.2).
-2. **Voters.** A configured subset of members are the voters. The founding voter set MUST be identical on every node. A voter MUST persist its Raft state (§3.4) and MUST keep a stable identity across restarts, so a restart MUST NOT leave (§5.3). A voter-set change MUST be a committed configuration entry. A voter declared down MUST be removed from the voter set by a committed change, which the leader proposes once it has applied the down. A leader declared down removes itself the same way, then steps down.
+2. **Voters.** A configured subset of members are the voters. The founding voter set MUST be identical on every node. A voter MUST persist its Raft state (§3.4) and MUST keep a stable identity across restarts, so a restart MUST NOT leave (§5.3). A voter-set change MUST be a committed configuration entry. A voter declared down MUST be removed from the voter set by a committed change, which the leader proposes once it has applied the down. A leader declared down removes itself the same way, then stops leading (§3.5).
 
    **Failed persistence.** A voter whose store reports a failed write (§3.4) MUST stop voting, permanently: it steps down, grants no vote, starts no election, acknowledges no append, and MUST NOT resume on a later success. It SHOULD stay reachable and refuse explicitly, SHOULD expose its condition, and SHOULD NOT be expressed as a panic unless the panic halts the whole node.
 3. **Dissemination.** Voters learn committed state by log replication. Non-voting members learn it by gossip stamped with the commit index (§5.2).
-4. **Downing.** On a confirmed unreachable, the leader MUST commit down when the downing policy calls for it, and MUST NOT otherwise. A side without a voter quorum downs no member. A group's heartbeats are not evidence of member reachability.
+4. **Downing.** On a confirmed unreachable, the leader MUST commit down when the downing policy calls for it, and MUST NOT otherwise. A side without a voter quorum downs no member, then or after the partition heals: a member's time unreachable MUST count only while the leader has been in unbroken contact with a quorum of voters, each heard within the last election timeout. A group's heartbeats are not evidence of member reachability.
 5. **Quorum loss** pauses the control plane only; members keep exchanging actor traffic on the last committed view.
 
 #### 5.4.4 Gossip-based
@@ -267,7 +275,7 @@ The coordinator admits joining to up, finalizes leaving to down, and applies the
 
 ### 5.5 Node down
 
-When a node's own view marks a node N down, the node-down consequences follow on that node: every pending ask to an actor on N completes with `Unreachable` (actor §7), every locally watched actor on N yields a node-down termination signal (actor §9), and the registrations of actors hosted on N are pruned (actor §3.7). Resolving an id on N still yields a remote reference, and sends to it fail with `Unreachable` without waiting.
+When a node's own view marks a node N down, or first shows it as removed, the node-down consequences follow on that node: every pending ask to an actor on N completes with `Unreachable` (actor §7), every locally watched actor on N yields a node-down termination signal (actor §9), and the registrations of actors hosted on N are pruned (actor §3.7). Resolving an id on N still yields a remote reference, and sends to it fail with `Unreachable` without waiting.
 
 A graceful leave (§5.3) and an operator's decommission reach down and these consequences without suspicion. A drain has none of them.
 
