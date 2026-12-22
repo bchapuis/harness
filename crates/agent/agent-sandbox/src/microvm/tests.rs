@@ -191,6 +191,8 @@ fn bounded(
     let config = MicroVmConfig::new("/no/firecracker", "/no/kernel");
     let sandbox = unbooted(host, config, "/no/base.ext4", admission);
     microvm(&sandbox).attempted.store(true, Ordering::SeqCst);
+    let evicted = &microvm(&sandbox).evicted;
+    evicted.holds_state.store(true, Ordering::SeqCst);
     *microvm(&sandbox).vm.try_lock().expect("unshared") = Some(booted(&guest.sock));
     sandbox
 }
@@ -350,6 +352,23 @@ fn the_root_pool_serves_only_the_current_image() {
     pool.reset().expect("reset");
     assert!(!pool_dir.join("live").exists());
     assert_eq!(ready(&pool_dir), 1);
+}
+
+/// Two kinds on two images share a node's pool, and neither empties the
+/// other's shelf.
+#[test]
+fn the_root_pool_keeps_the_copies_of_every_image() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let pool = roots::RootPool::new(scratch.path().join("roots"), 1);
+    let images = ["a.ext4", "b.ext4"].map(|name| scratch.path().join(name));
+    for image in &images {
+        std::fs::write(image, b"image").expect("base");
+        pool.fill(image).expect("fill");
+    }
+    for image in &images {
+        let claimed = pool.take(image, "vm").expect("take");
+        assert!(claimed.is_some(), "no copy of {}", image.display());
+    }
 }
 
 /// agent-sandbox §4.2: boots that start together each get a root of their own
@@ -705,6 +724,23 @@ async fn a_vm_found_dead_is_reported_before_it_is_replaced() {
     assert!(!host.root.path().join("ran").exists(), "nothing ran");
     let why = refusal(shell(&sandbox, "true").await);
     assert!(why.contains("provision"), "one report, then a boot: {why}");
+}
+
+/// machine-host §3.2: a guest that takes a dial and never answers it is lost
+/// after a bound of the host's own, not kept to cost every later call the
+/// runtime's timeout. The clock is the test's.
+#[tokio::test(start_paused = true)]
+async fn a_guest_that_stops_answering_is_lost() {
+    let socket = tempfile::tempdir().expect("tempdir");
+    let socket = socket.path().join("v.sock");
+    let _silent = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+    let host = Host::new();
+    let alone = std::sync::Mutex::new(());
+    let mut guest = booted(&socket);
+    let call = bracket(&host.dir, host.root.path(), &alone, &mut guest, "true");
+    let outcome = tokio::time::timeout(Duration::from_secs(3600), call).await;
+    let outcome = outcome.expect("the bracket has a bound");
+    assert!(matches!(outcome, Err(Fault::Lost(_))), "{outcome:?}");
 }
 
 /// agent-sandbox §5.4: a workspace the host cannot pack is no fault of the VM,

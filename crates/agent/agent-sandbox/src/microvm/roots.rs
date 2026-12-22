@@ -13,14 +13,16 @@
 //! blocks, and a whole copy elsewhere.
 //!
 //! ```text
-//! <dir>/ready/<version>/<n>.ext4   copies of one version of the base image
-//! <dir>/ready/<version>/<n>.part   a copy in progress
-//! <dir>/live/<vm>.ext4             a claimed root, removed with its VM
+//! <dir>/ready/<image>-<version>/<n>.ext4   copies of one version of a base image
+//! <dir>/ready/<image>-<version>/<n>.part   a copy in progress
+//! <dir>/live/<vm>.ext4                     a claimed root, removed with its VM
 //! ```
 //!
-//! A version names the base image's path, length, and modification time, so
-//! a rebuilt image is never served from an older copy: a fill drops every
-//! other version's copies.
+//! An image is a base image's path, and a version its length and modification
+//! time, so a rebuilt image is never served from an older copy: a fill drops
+//! the copies of its image's other versions, and leaves other images' alone.
+//! The copies of an image the deployment no longer names stay until its
+//! operator removes them.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -92,7 +94,7 @@ impl RootPool {
     }
 
     /// Copy `base` until `depth` copies of its current version are ready,
-    /// and drop every other version's. Blocking: run it off the async path.
+    /// and drop its other versions'. Blocking: run it off the async path.
     pub(crate) fn fill(&self, base: &Path) -> io::Result<()> {
         if !self.filling_lock().insert(base.to_path_buf()) {
             return Ok(());
@@ -105,8 +107,10 @@ impl RootPool {
     fn fill_alone(&self, base: &Path) -> io::Result<()> {
         let shelf = self.shelf(base)?;
         let ready = self.dir.join("ready");
+        let image = shelf_prefix(base);
         for other in entries(&ready)? {
-            if other != shelf {
+            let name = other.file_name().unwrap_or_default().to_string_lossy();
+            if other != shelf && name.starts_with(&image) {
                 remove_dir(&other)?;
             }
         }
@@ -134,14 +138,22 @@ impl RootPool {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let version = format!("{}|{}|{modified}", base.display(), meta.len());
-        let version = crate::fnv64(version.as_bytes());
-        Ok(self.dir.join("ready").join(format!("{version:016x}")))
+        let version = crate::fnv64(format!("{}|{modified}", meta.len()).as_bytes());
+        let shelf = format!("{}{version:016x}", shelf_prefix(base));
+        Ok(self.dir.join("ready").join(shelf))
     }
 
     fn filling_lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {
         self.filling.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// How the shelves of every version of `base` start.
+fn shelf_prefix(base: &Path) -> String {
+    format!(
+        "{:016x}-",
+        crate::fnv64(base.display().to_string().as_bytes())
+    )
 }
 
 /// `to`, a private copy of `from`: a reflink where the filesystem has one,

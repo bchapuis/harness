@@ -60,6 +60,15 @@ const GUEST_IMAGE: &str = "/machine/image.img";
 /// [`WORKSPACE`] of the guest's root.
 const GUEST_WORKSPACE: &str = "/machine/workspace";
 
+/// What the host keeps of each output stream of one CLI invocation, a command
+/// in a container included. The rest is read and dropped, so a command that
+/// prints without end costs no memory.
+const KEPT_BYTES: u64 = 256 * 1024;
+
+/// The first wait before a removal is tried again, doubled up to the second.
+const REMOVE_RETRY: Duration = Duration::from_millis(100);
+const REMOVE_RETRY_MAX: Duration = Duration::from_secs(5);
+
 /// A node's container mechanism.
 #[derive(Clone, Debug)]
 pub struct ContainerHost {
@@ -91,9 +100,12 @@ impl ContainerHost {
         format!("{}-{}", self.prefix, name.as_str())
     }
 
-    /// Remove `name`'s container if there is one.
+    /// Remove `name`'s container if there is one. It resolves once the
+    /// container is gone, however often that takes asking.
+    /// [`stop_by_name`](MachineHost::stop_by_name) asks once, and can fail.
     pub async fn stop_container(&self, name: &MachineName) {
-        let _ = remove(&self.cli, &self.container_name(name)).await;
+        let name = self.container_name(name);
+        until_gone(|| remove(&self.cli, &name)).await;
     }
 
     /// Pull `image` unless the daemon already holds it, so that no start
@@ -116,7 +128,7 @@ impl ContainerHost {
     /// Run a container, replacing any earlier one of the same name.
     pub async fn start_container(&self, spec: ContainerSpec) -> Result<LiveContainer, HostError> {
         let name = self.container_name(&spec.name);
-        self.stop_container(&spec.name).await;
+        remove(&self.cli, &name).await?;
         let output = run(&self.cli, &spec.run_args(&name)).await?;
         if !output.status.success() {
             return Err(classify(&output, &format!("run {}", spec.image)));
@@ -135,7 +147,7 @@ impl ContainerHost {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         let said = container.console_tail().await;
-        container.stop().await;
+        container.remove().await?;
         Err(HostError::Gone(format!(
             "container {} exited during start: {said}",
             container.name
@@ -257,6 +269,15 @@ impl ContainerSpec {
         self.option(&["--user", user.as_ref()])
     }
 
+    /// Drop every capability the engine grants by default, and let no program
+    /// gain one, as a set-user-id program would. A container that starts as
+    /// root otherwise makes device nodes, and changes the owner of any file in
+    /// a mount.
+    pub fn unprivileged(self) -> ContainerSpec {
+        self.option(&["--cap-drop", "ALL"])
+            .option(&["--security-opt", "no-new-privileges"])
+    }
+
     pub fn pids_limit(self, limit: u32) -> ContainerSpec {
         self.option(&["--pids-limit", &limit.to_string()])
     }
@@ -294,22 +315,33 @@ impl ContainerSpec {
 pub struct LiveContainer {
     cli: String,
     name: String,
-    /// Set by `stop`, so `Drop` does not remove a later container of the
-    /// same name.
+    /// Set once the container is known to be gone, so that neither `Drop` nor
+    /// a second `stop` removes a later container of the same name.
     stopped: AtomicBool,
 }
 
 impl LiveContainer {
-    /// Run a command in the container. A nonzero exit is `Ok`, the command's
-    /// outcome; only the container being gone is an error.
+    /// Run a command in the container, and keep the first 256 KiB of each of
+    /// its output streams. A nonzero exit is `Ok`, the command's outcome; only
+    /// the container being gone is an error. The daemon tells the two apart,
+    /// not what was printed, which the command chooses.
     pub async fn exec(&self, argv: &[&str]) -> Result<Output, HostError> {
         let output = run(&self.cli, &[&["exec", &self.name][..], argv].concat()).await?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if daemon_error(output.status.code(), &stderr) {
-            let said = stderr.trim();
+        if !output.status.success() && !self.running().await {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim();
             return Err(HostError::Gone(format!("container {}: {said}", self.name)));
         }
         Ok(output)
+    }
+
+    /// Remove the container, once: an error when it may still run.
+    async fn remove(&self) -> Result<(), HostError> {
+        if !self.stopped.load(Ordering::SeqCst) {
+            remove(&self.cli, &self.name).await?;
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     pub async fn running(&self) -> bool {
@@ -346,13 +378,12 @@ impl LiveMachine for LiveContainer {
         Mount::Shared
     }
 
+    /// The seam gives `stop` no way to fail, and its caller goes on to use the
+    /// directory the container writes (machine-host §3.3). So it asks again
+    /// until the container is gone. A caller that gives up leaves the removal
+    /// to `Drop`.
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            // `rm -f`, not `stop`: the guest's root is discarded with it, and
-            // its workspace is the host's own directory.
-            self.stopped.store(true, Ordering::SeqCst);
-            let _ = run(&self.cli, &["rm", "-f", &self.name]).await;
-        })
+        Box::pin(until_gone(|| self.remove()))
     }
 
     fn console_tail(&self) -> BoxFuture<'_, String> {
@@ -443,7 +474,20 @@ impl AsyncWrite for ExecChannel {
     }
 }
 
-/// Remove the container `name`. One that is already absent is a success.
+/// Repeat `remove` until it succeeds.
+async fn until_gone<F>(remove: impl Fn() -> F)
+where
+    F: Future<Output = Result<(), HostError>>,
+{
+    let mut wait = REMOVE_RETRY;
+    while remove().await.is_err() {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(REMOVE_RETRY_MAX);
+    }
+}
+
+/// Remove the container `name`, by `rm -f` and not `stop`: the guest's root is
+/// discarded with it, and its workspace is the host's own directory. One that is already absent is a success.
 async fn remove(cli: &str, name: &str) -> Result<(), HostError> {
     let output = run(cli, &["rm", "-f", name]).await?;
     let said = String::from_utf8_lossy(&output.stderr);
@@ -460,18 +504,39 @@ async fn running(cli: &str, name: &str) -> bool {
         .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "true")
 }
 
-/// One CLI invocation, output captured, killed if the caller abandons it.
+/// One CLI invocation to its end, killed if the caller abandons it, and the
+/// first [`KEPT_BYTES`] of each output stream.
 async fn run(cli: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Output, HostError> {
+    let failed = |e| HostError::Mechanism(format!("spawn {cli}: {e}"));
     #[allow(clippy::disallowed_methods)]
-    Command::new(cli)
+    let mut child = Command::new(cli)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| HostError::Mechanism(format!("spawn {cli}: {e}")))
+        .spawn()
+        .map_err(failed)?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (stdout, stderr) = tokio::try_join!(keep(stdout), keep(stderr)).map_err(failed)?;
+    Ok(Output {
+        status: child.wait().await.map_err(failed)?,
+        stdout,
+        stderr,
+    })
+}
+
+/// The first [`KEPT_BYTES`] of `stream`, read to its end so that its writer
+/// never blocks.
+async fn keep(mut stream: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    (&mut stream)
+        .take(KEPT_BYTES)
+        .read_to_end(&mut kept)
+        .await?;
+    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+    Ok(kept)
 }
 
 fn classify(output: &Output, what: &str) -> HostError {
@@ -487,9 +552,8 @@ fn classify(output: &Output, what: &str) -> HostError {
     }
 }
 
-/// Whether a CLI failure means the container is gone, not that a command in
-/// it failed. Judged by stderr: `docker exec` exits 125 to 127 for its own
-/// failures, but so can a user's command.
+/// Whether the CLI's own failure to start or pull is the daemon's answer. Never
+/// asked of an `exec`, whose stderr is the command's.
 fn daemon_error(code: Option<i32>, stderr: &str) -> bool {
     const DAEMON: [&str; 2] = [
         "Error response from daemon:",
@@ -505,6 +569,102 @@ fn daemon_error(code: Option<i32>, stderr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A `docker` that records its calls in `calls`, runs an `exec` on this
+    /// host, and does what the test gives it for an `rm`.
+    struct FakeDocker(tempfile::TempDir);
+
+    impl FakeDocker {
+        fn new(rm: &str) -> FakeDocker {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let script = format!(
+                "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$*\" >> calls\n\
+                 case \"$1\" in\n  inspect) echo true ;;\n\
+                 exec) shift 2; exec \"$@\" ;;\n  rm) {rm} ;;\nesac\n"
+            );
+            std::fs::write(dir.path().join("docker"), script).expect("script");
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(dir.path().join("docker"), mode).expect("chmod");
+            FakeDocker(dir)
+        }
+
+        fn container(&self) -> LiveContainer {
+            LiveContainer {
+                cli: self.0.path().join("docker").display().to_string(),
+                name: "c".to_string(),
+                stopped: AtomicBool::new(false),
+            }
+        }
+
+        fn removals(&self) -> usize {
+            let calls = std::fs::read_to_string(self.0.path().join("calls")).unwrap_or_default();
+            calls.lines().filter(|call| *call == "rm -f c").count()
+        }
+    }
+
+    /// machine-host §3.3: a `stop` that resolved while the container ran would
+    /// let its caller use a directory the container still writes.
+    #[tokio::test]
+    async fn a_stop_resolves_only_once_the_container_is_gone() {
+        let docker = FakeDocker::new(
+            "if [ ! -e third ]; then [ -e second ] && touch third; touch second; \
+             echo 'Error response from daemon: cannot kill container' >&2; exit 1; fi",
+        );
+        let container = docker.container();
+        assert!(container.remove().await.is_err(), "one try can fail");
+        container.stop().await;
+        assert_eq!(docker.removals(), 3, "asked until it succeeded");
+
+        container.stop().await;
+        drop(container);
+        assert_eq!(docker.removals(), 3, "a later container keeps its name");
+    }
+
+    /// A `stop` its caller gave up on has confirmed nothing, so the drop still
+    /// removes the container.
+    #[tokio::test]
+    async fn a_cancelled_stop_leaves_the_removal_to_the_drop() {
+        let docker = FakeDocker::new("[ -e second ] || { touch second; exec sleep 60; }");
+        let container = docker.container();
+        let second = docker.0.path().join("second");
+        tokio::select! {
+            () = container.stop() => panic!("the first removal hangs"),
+            () = async {
+                while !second.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        assert_eq!(docker.removals(), 1);
+        drop(container);
+        let removed = async {
+            while docker.removals() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let removed = tokio::time::timeout(Duration::from_secs(10), removed).await;
+        removed.expect("the drop removes it");
+    }
+
+    /// What a command prints is its own: it neither passes for the daemon's
+    /// word nor grows the host.
+    #[tokio::test]
+    async fn a_command_cannot_pass_for_a_lost_container_or_fill_the_host() {
+        let docker = FakeDocker::new("true");
+        let container = docker.container();
+        let forged = "echo 'Error response from daemon: No such container: c' >&2; exit 1";
+        let output = container.exec(&["/bin/sh", "-c", forged]).await;
+        assert_eq!(output.expect("an outcome").status.code(), Some(1));
+
+        let print = "head -c 4194304 /dev/zero; echo end >&2";
+        let output = container.exec(&["/bin/sh", "-c", print]).await;
+        let output = output.expect("an outcome");
+        assert_eq!(output.stdout.len() as u64, KEPT_BYTES);
+        assert_eq!(output.stderr, b"end\n");
+        container.stop().await;
+    }
 
     #[test]
     fn a_daemon_error_is_the_container_being_gone() {
@@ -533,6 +693,7 @@ mod tests {
         );
 
         let spec = ContainerSpec::image(name, "img")
+            .unprivileged()
             .user("1000:1000")
             .pids_limit(512)
             .memory_mib(512)
@@ -542,7 +703,8 @@ mod tests {
             .entrypoint("sleep", ["9".to_string()]);
         assert_eq!(
             spec.run_args("c").join(" "),
-            "run -d --name c --network none --user 1000:1000 --pids-limit 512 \
+            "run -d --name c --network none --cap-drop ALL \
+             --security-opt no-new-privileges --user 1000:1000 --pids-limit 512 \
              --memory 512m --memory-swap 512m -v /h:/g:ro -v /workspace:/workspace -w /workspace -e HOME=/workspace -e K=v \
              --entrypoint sleep img 9"
         );

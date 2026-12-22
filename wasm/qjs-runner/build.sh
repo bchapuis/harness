@@ -27,11 +27,17 @@ export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SDK_PATH/share/wasi-sysroot"
 # rquickjs-sys reads WASI_SDK; unset, it downloads an unpinned SDK of its own.
 export WASI_SDK="$WASI_SDK_PATH"
 
-cargo build --release --target "$TARGET"
+# The locked dependencies, and no path of this machine in the artifact.
+CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTFLAGS="--remap-path-prefix=$PWD=qjs-runner --remap-path-prefix=$CARGO_DIR=cargo"
+cargo build --release --locked --target "$TARGET"
 
 mkdir -p "$(dirname "$OUT")"
 cp "target/$TARGET/release/qjs_runner.wasm" "$OUT"
 
 SIZE=$(wc -c < "$OUT" | tr -d ' ')
 echo "wrote $OUT ($SIZE bytes)"
+echo "record its provenance in README.md:"
+rustc --version
+shasum -a 256 "$OUT"
 echo "now run: cargo test -p agent-sandbox --features compute"

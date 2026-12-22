@@ -17,18 +17,18 @@
 //!   provisions again under the acquisition already journaled. A failed
 //!   command is told from that case by asking the daemon whether the container
 //!   runs, and not by what the command printed, which it chooses.
-//! - The `exec` is this module's own, because `LiveContainer::exec` holds all a
-//!   command prints: here each stream is kept to a cap and read on past it.
+//! - A command holds no capability and can gain none, so not even a node that
+//!   runs as root, whose containers do too, gives one the means to make a
+//!   device node in the workspace.
 
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::ExitStatus;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use agent::ToolError;
+use machine_host::HostError;
 use machine_host::LiveMachine;
 use machine_host::MachineName;
 use machine_host::container::ContainerHost;
@@ -36,10 +36,7 @@ use machine_host::container::ContainerSpec;
 use machine_host::container::LiveContainer;
 use serde_json::Value;
 use serde_json::json;
-use tokio::io::AsyncRead;
-use tokio::io::AsyncReadExt;
 
-use crate::native::KEPT_BYTES;
 use crate::native::capped;
 
 /// Fork-bomb guard on the container.
@@ -65,7 +62,6 @@ pub(crate) async fn warm(cli: String, image: &str) -> Result<(), String> {
 }
 
 pub(crate) struct NativeContainer {
-    cli: String,
     host: ContainerHost,
     /// The sandbox config's image reference.
     image: String,
@@ -85,7 +81,7 @@ pub(crate) struct NativeContainer {
     attempted: AtomicBool,
     /// Its `teardown` is set when the node evicts the container
     /// (agent-sandbox §4.3), and cleared by whoever, under the slot's lock,
-    /// then removes it: the eviction's teardown, or this agent's next call,
+    /// has removed it: the eviction's teardown, or this agent's next call,
     /// which must not reuse it.
     evicted: Arc<crate::Evicted>,
 }
@@ -101,8 +97,7 @@ impl NativeContainer {
         let readable: String = agent.chars().take(AGENT_ID_CHARS).collect();
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
         NativeContainer {
-            host: ContainerHost::new(cli.clone(), NAME_PREFIX),
-            cli,
+            host: ContainerHost::new(cli, NAME_PREFIX),
             image,
             workspace: workspace.to_path_buf(),
             // No node scope: the workspace path is already local to the node.
@@ -119,54 +114,43 @@ impl NativeContainer {
             self.remove_evicted(&mut slot).await;
             match &*slot {
                 Some(held) => Arc::clone(held),
-                None => Arc::clone(slot.insert(Arc::new(self.provision().await?))),
+                None => {
+                    let started = self.provision().await?;
+                    self.evicted.holds_state.store(true, Ordering::SeqCst);
+                    Arc::clone(slot.insert(Arc::new(started)))
+                }
             }
         };
-        let (status, stdout, stderr) = self
-            .exec(command)
-            .await
-            .map_err(|e| ToolError::Sandbox(format!("native: exec: {e}")))?;
-        if !status.success() && !container.running().await {
-            // Forget the container only if the slot still holds this one: a
-            // concurrent call may already have provisioned its successor, under
-            // the same name.
-            let mut slot = self.container.lock().await;
-            if slot
-                .as_ref()
-                .is_some_and(|held| Arc::ptr_eq(held, &container))
-            {
-                *slot = None;
+        let output = match container.exec(&["/bin/sh", "-c", command]).await {
+            Ok(output) => output,
+            Err(HostError::Mechanism(e)) => {
+                return Err(ToolError::Sandbox(format!("native: exec: {e}")));
             }
-            return Err(ToolError::Sandbox(format!(
-                "native: the container is gone, with its processes and its files outside the \
-                 workspace; the next call starts a fresh one: {}",
-                capped(&stderr).trim()
-            )));
-        }
+            Err(HostError::Gone(e)) => {
+                // Forget the container only if the slot still holds this one: a
+                // concurrent call may already have provisioned its successor,
+                // under the same name.
+                let mut slot = self.container.lock().await;
+                if slot
+                    .as_ref()
+                    .is_some_and(|held| Arc::ptr_eq(held, &container))
+                {
+                    *slot = None;
+                    self.evicted.holds_state.store(false, Ordering::SeqCst);
+                }
+                return Err(ToolError::Sandbox(format!(
+                    "native: the container is gone, with its processes and its files outside the \
+                     workspace; the next call starts a fresh one: {}",
+                    capped(e.as_bytes())
+                )));
+            }
+        };
         // A nonzero exit is an outcome for the model, not an error.
         Ok(json!({
-            "exit_code": status.code(),
-            "stdout": capped(&stdout),
-            "stderr": capped(&stderr),
+            "exit_code": output.status.code(),
+            "stdout": capped(&output.stdout),
+            "stderr": capped(&output.stderr),
         }))
-    }
-
-    /// Run `command` in the container to its end: its status, and the start of
-    /// its two output streams (module docs).
-    async fn exec(&self, command: &str) -> std::io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-        // As `ContainerHost` names it.
-        let name = format!("{NAME_PREFIX}-{}", self.name.as_str());
-        let mut client = tokio::process::Command::new(&self.cli)
-            .args(["exec", &name, "/bin/sh", "-c", command])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let stdout = client.stdout.take().expect("piped");
-        let stderr = client.stderr.take().expect("piped");
-        let (stdout, stderr) = tokio::try_join!(keep(stdout), keep(stderr))?;
-        Ok((client.wait().await?, stdout, stderr))
     }
 
     async fn provision(&self) -> Result<LiveContainer, ToolError> {
@@ -176,6 +160,7 @@ impl NativeContainer {
             // it, where this process's user can write and no capture reads.
             .workspace(&self.workspace)
             .env("XDG_CACHE_HOME", "/tmp/.cache")
+            .unprivileged()
             .pids_limit(PIDS_LIMIT)
             .memory_mib(MEMORY_MIB)
             // Not the image's own command. 2147483647 seconds, because
@@ -201,44 +186,29 @@ impl NativeContainer {
         self.remove_evicted(&mut slot).await;
     }
 
+    /// The mark goes last, so that a call dropped part-way leaves the removal
+    /// to the next. Nothing marks the tier again meanwhile, but over an empty
+    /// slot: the lock is held, and a container starts under it.
     async fn remove_evicted(&self, slot: &mut Option<Arc<LiveContainer>>) {
-        if self.evicted.teardown.swap(false, Ordering::SeqCst)
-            && let Some(container) = slot.take()
-        {
-            container.stop().await;
+        if self.evicted.teardown.load(Ordering::SeqCst) {
+            self.remove(slot).await;
+            self.evicted.teardown.store(false, Ordering::SeqCst);
         }
     }
 
-    /// Stops the machine it holds, which latches the handle so that its `Drop`
-    /// starts no second removal still in flight when this returns. The cleanup
-    /// by name is for a provision dropped before it recorded its machine.
-    pub(crate) async fn release(&self) {
-        if let Some(container) = self.container.lock().await.take() {
+    /// Resolves once the container is gone. By name where no call recorded
+    /// one: a provision dropped part-way may have started it.
+    async fn remove(&self, slot: &mut Option<Arc<LiveContainer>>) {
+        if let Some(container) = &*slot {
             container.stop().await;
+            *slot = None;
         } else if self.attempted.load(Ordering::SeqCst) {
             self.host.stop_container(&self.name).await;
         }
     }
-}
 
-/// The first [`KEPT_BYTES`] of `stream`, read to its end so that its writer
-/// never blocks.
-async fn keep(mut stream: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
-    let mut kept = Vec::new();
-    let mut start = (&mut stream).take(KEPT_BYTES as u64);
-    start.read_to_end(&mut kept).await?;
-    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
-    Ok(kept)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_stream_is_kept_to_a_cap_and_read_to_its_end() {
-        let mut stream = tokio::io::repeat(b'a').take(64 * KEPT_BYTES as u64);
-        let kept = keep(&mut stream).await.expect("read");
-        assert_eq!((kept.len(), stream.limit()), (KEPT_BYTES, 0));
+    /// Idempotent.
+    pub(crate) async fn release(&self) {
+        self.remove(&mut *self.container.lock().await).await;
     }
 }

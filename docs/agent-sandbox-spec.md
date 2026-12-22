@@ -59,7 +59,7 @@ A plug point the agent runtime owns. Its signature and the runtime's side are ag
 | `capture` | MUST run `read` exactly once before it returns. MUST NOT let a call replace the workspace's contents while `read` runs, nor start `read` while one does (machine-host §3.3). It MUST wait for such a replacement only, never for a whole call. |
 | `call` | MUST resolve the call as `ToolError::EnvironmentLost` when the environment itself is gone (§6), and any other failure as another `ToolError`. |
 | `call` | MUST answer a call naming a tool it does not implement at the call's tier with a `ToolError`, executing nothing. |
-| `release` | MUST tear down every provisioned tier environment. MUST be idempotent (S5). |
+| `release` | MUST tear down every provisioned tier environment, and MUST resolve only once each is gone: the runtime then empties the workspace, or hands it on. MUST be idempotent (S5). |
 | every operation | MUST NOT delete or truncate the workspace. |
 | the toolset | Publishes it as tool declarations for kinds to declare (agent §6.1). SHOULD publish only the tools it can execute as configured. |
 
@@ -125,6 +125,8 @@ The reference provider weighs an environment by its memory bound in MiB: the `Co
 - A provider MUST bound each call's memory and CPU at the sandbox config's values.
 - The bounds MUST cover what a program can make the host spend: bytes handed to a compiler, allocations instantiation performs on the host, and any buffer a host function or the call's output materializes outside the guest.
 - A size the program controls (a length passed to a host function, the size of an output) MUST be bounded, or resolved as a view into the program's bounded memory, before it sizes anything on the host.
+- The outcome of a call MUST cover all the work its program started: a provider MUST run what the program left pending before it reads the outcome. A program that fails after it suspended, that never finishes, or whose result cannot be written as JSON MUST answer with an error, never with an empty result.
+- A program that reads a file MUST be able to tell one that is missing from one it cannot have whole, by its size or its encoding: a program takes a file it reads as missing for one it can create, and writes over it.
 - Every file a compute call reads or writes, the script itself included, is opened and bounded as in §5.1. A read that finds fewer bytes than the file's length said MUST report the bytes it copied, not that length.
 
 ### 5.3 `Network`: granted egress only
@@ -142,6 +144,7 @@ The reference provider weighs an environment by its memory bound in MiB: the `Co
 - Only a failure of the environment is its loss (§6). When the host cannot copy the workspace in or out, or the guest refuses a copy, the provider MUST fail the call and keep the environment, and the error MUST say whether the command ran.
 - A command can write after its outcome: in the background, or past its timeout (agent §5.2). Where the mount is copied, such writes are in the guest's copy alone. If nothing on the host changed the workspace since the last copy, the provider MUST keep them: the next command runs over the guest's copy as it stands, and its pull brings them back. If another tier's call did change it, the provider MAY push the host's workspace over them, and the tool's declaration MUST then say so.
 - A native tool's effects MUST be confined to its environment: host files outside the workspace, processes beyond the environment's lifetime, and network beyond the held tiers' grants are unreachable from it (agent A7).
+- A container that runs an agent's commands MUST hold no kernel capability and MUST be unable to gain one, whichever user the node runs as.
 - A production deployment SHOULD confine native environments by shared-kernel confinement or by hardware isolation.
 - A multi-tenant deployment SHOULD NOT rely on shared-kernel confinement alone.
 - A provider for development or for a single tenant MAY run native environments unconfined, and MUST then document itself as fit for trusted input only.
@@ -155,6 +158,8 @@ The reference provider weighs an environment by its memory bound in MiB: the `Co
 | The file `edit_file` reads, and the one it writes | 8 MiB each |
 | Entries `list_dir` returns | 1000, the first by name, then marked truncated |
 | A `run_js` script file, and a `run_js` result | 256 KiB each |
+| A file a script's `workspace.read` returns | 256 KiB, past which it throws |
+| How long a microVM's guest can take to answer a dial, a push, or a pull before it counts as lost | 30 seconds |
 | One output stream of `shell`: held while it runs, and returned | 256 KiB, and 16 KiB |
 
 A call past a bound that does not truncate fails as a `ToolError`, and changes no file.

@@ -290,6 +290,70 @@ fn a_script_file_is_read_no_further_than_its_cap() {
     refused(bench.run(json!({"file": "pipe.js"})), "regular");
 }
 
+/// A path longer than the host takes names no file, as one that is missing.
+#[test]
+fn a_path_over_the_cap_is_a_missing_file() {
+    let probe = module(
+        r#"(import "sandbox" "workspace_size" (func $size (param i32 i32) (result i64)))
+           (memory (export "memory") 1)
+           (data (i32.const 528) "true")"#,
+        // (528 << 32) | 4, past the request the host writes at 0, once the size is -1
+        "(if (i64.ne (call $size (i32.const 0) (i32.const 4097)) (i64.const -1))
+           (then unreachable))
+         i64.const 2267742732292",
+    );
+    let out = bench(&probe, 7, ComputeLimits::default()).run(json!({"code": ""}));
+    assert_eq!(out, Ok(json!(true)));
+}
+
+/// Seeds that differ in their last bit alone give different streams.
+#[test]
+fn neighboring_seeds_give_different_entropy() {
+    let draw = module(
+        r#"(import "wasi_snapshot_preview1" "random_get" (func $random (param i32 i32) (result i32)))
+           (import "sandbox" "workspace_write"
+             (func $write (param i32 i32 i32 i32) (result i64)))
+           (memory (export "memory") 1)
+           (data (i32.const 528) "r")
+           (data (i32.const 544) "true")"#,
+        "(drop (call $random (i32.const 600) (i32.const 8)))
+         (drop (call $write (i32.const 528) (i32.const 1) (i32.const 600) (i32.const 8)))
+         i64.const 2336462209028",
+    );
+    let stream = |seed: u64| {
+        let bench = bench(&draw, seed, ComputeLimits::default());
+        bench.run(json!({"code": ""})).expect("run");
+        std::fs::read(bench.root.path().join("r")).expect("r")
+    };
+    assert_ne!(stream(100), stream(101));
+    assert_ne!(
+        stream(0),
+        [0; 8],
+        "a generator that starts at zero stays there"
+    );
+}
+
+/// Half a surrogate pair is a JavaScript string, not an error of the runner.
+#[test]
+fn an_unpaired_surrogate_reads_as_the_replacement_character() {
+    let parsed = |json: &str| parse_output(json.as_bytes());
+    for (json, text) in [
+        (r#""a\ud83d""#, "a\u{FFFD}"),
+        (r#""\ude00b""#, "\u{FFFD}b"),
+        (r#""\ud83d\ud83d\ude00""#, "\u{FFFD}\u{1F600}"),
+        (r#""\\ud83d \ud83d\n""#, "\\ud83d \u{FFFD}\n"),
+    ] {
+        assert_eq!(parsed(json).expect(json), json!(text), "{json}");
+    }
+    assert_eq!(
+        parsed(r#"{"\ud83d": 1}"#).expect("a key"),
+        json!({"\u{FFFD}": 1})
+    );
+    for broken in [r#""\ud83d"#, r#""\"#, "", r#""\ud8"#] {
+        assert!(parsed(broken).is_err(), "{broken}");
+    }
+}
+
 /// A file that a command shortens after its length was read.
 #[test]
 fn a_short_read_reports_what_was_copied() {
