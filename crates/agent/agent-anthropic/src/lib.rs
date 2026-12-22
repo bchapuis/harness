@@ -838,6 +838,13 @@ mod tests {
         let (outcome, posts, _) = complete(vec![down(), down(), down(), down()]);
         let expected = Err(ModelError::Other("api_error: down".to_string()));
         assert_eq!((outcome, posts), (expected, 4));
+
+        // A conflict and a timeout are the server's too, though they are 4xx.
+        for status in [408, 409] {
+            let (outcome, posts, _) = complete(vec![error(status, "conflict", "busy"), done()]);
+            assert!(outcome.is_ok(), "{status}: {outcome:?}");
+            assert_eq!(posts, 2);
+        }
     }
 
     #[test]
