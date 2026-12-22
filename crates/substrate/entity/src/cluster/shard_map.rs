@@ -983,7 +983,7 @@ async fn stand_down<R: RaftConsensus + ActorSystem>(
         )
         .await;
         consensus.sleep(ALLOCATE_INTERVAL).await;
-        // Unapplied, and drained so that the stream does not fill.
+        // Not applied, and drained so that the stream does not fill.
         loop {
             match commits.try_recv() {
                 Ok(_) => {}
