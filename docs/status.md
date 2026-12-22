@@ -116,7 +116,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Permission gating:** the tier cap is the only gate, and it is static; no hook authorizes a single call.
 - **Trace interop:** root and parent links (agent §7) are not mapped onto W3C trace-context ids.
 - **A node's bound, not a tenant's:** a node bounds its live sandbox environments by memory (agent-sandbox §4.3), and a call that finds no room within the admission timeout answers `Overloaded` (agent §3.3). The queue is first come, first served across every agent on the node, so one tenant's burst can fill it and push another tenant's calls into `Overloaded`. Nothing bounds the number of active agents itself, only what their environments reserve.
-- **Default budgets:** a delegation's carved budget is never given back (agent §8.1), and two children on the defaults of `agent-node` take the whole budget of an `assistant`, which then ends before it reads their answers.
+- **Carved budgets:** a delegation's carved budget is never given back, however little of it the child spends (agent §8.1). Each response that delegates leaves the parent at most as large a share as each child's, so one that delegates step after step on small tasks halves its budget each time.
 - **Not built:** tools that run in the loop other than `delegate`; a toolset the model programs against at the `Compute` tier; quotas and fair share across tenants (agent §1.1); coordination above the single-agent boundary.
 
 ## 13. Sandbox

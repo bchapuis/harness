@@ -61,6 +61,8 @@ pub enum Outcome {
     /// Never returns, which holds a claim open.
     Hang,
     Panic,
+    /// Panics in the call to `perform`, before there is a future.
+    PanicAtLaunch,
 }
 
 /// What each key does, and a ledger of what ran. A key with no script answers
@@ -192,6 +194,7 @@ impl<S: EntitySystem> Entity for Fanout<S> {
         r.accept::<RequestAndCheck>();
         r.accept::<Retract>();
         r.accept::<Status>();
+        r.accept::<Crash>();
     }
 
     async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
@@ -228,6 +231,10 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
         cx: Perform<S>,
     ) -> impl Future<Output = Result<Answer, EffectError>> + Send + 'static {
         let seam = Arc::clone(&self.seam);
+        let scripted = read_script(&seam, |s| s.per_key.get(&task.id).cloned());
+        if scripted == Some(Outcome::PanicAtLaunch) {
+            panic!("task {} panicked at its launch", task.id);
+        }
         async move {
             let outcome = {
                 let mut script = lock(&seam);
@@ -242,7 +249,9 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
                     Err(EffectError::Failed(format!("task {} failed", task.id))),
                 ),
                 Some(Outcome::Hang) => std::future::pending().await,
-                Some(Outcome::Panic) => panic!("task {} panicked", task.id),
+                Some(Outcome::Panic | Outcome::PanicAtLaunch) => {
+                    panic!("task {} panicked", task.id)
+                }
             };
             cx.system().sleep(delay).await;
             lock(&seam).completed.push(task.id);
@@ -381,6 +390,27 @@ impl<S: EntitySystem> EntityHandler<Status> for Fanout<S> {
     ) -> (Vec<FanoutRecord>, StatusReply) {
         let outstanding = self.pending(state).into_iter().map(|p| p.key).collect();
         (vec![], (state.done.clone(), state.finished, outstanding))
+    }
+}
+
+/// Panic in the handler, which ends the activation on a node that goes on
+/// leading: its effects run on, and their outcomes find the next activation.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Crash;
+
+impl Message for Crash {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("test.FanoutCrash");
+}
+
+impl<S: EntitySystem> EntityHandler<Crash> for Fanout<S> {
+    async fn handle(
+        &self,
+        _: &FanoutState,
+        _: Crash,
+        _: &EntityCtx<Self>,
+    ) -> (Vec<FanoutRecord>, ()) {
+        panic!("scripted crash")
     }
 }
 

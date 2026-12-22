@@ -21,7 +21,7 @@ A workflow is there so that work left unfinished resumes: what is left to do is 
 
 | Step | Does | Why |
 |---|---|---|
-| `workflow.Tick` | Starts a pass: after every commit, after rehydration, and when a backoff elapses | So the entity drives itself, and no caller has to wake it |
+| `workflow.Tick` | Starts a pass: after a commit that calls for work, after rehydration, and when a backoff elapses | So the entity drives itself, and no caller has to wake it |
 | `pending` | Computes the desired set: the effects that committed state calls for | So what is left to do is read from what is committed |
 | `perform` | Runs one effect outside the activation, once the records that call for it are committed | So intent is durable before any effect runs |
 | `settle` | Folds the effect's outcome, which returns to the mailbox as a command, into records | So the outcome is a record, and the next tick reads it |
@@ -41,6 +41,7 @@ The terms:
 - **Claim:** an activation's note that it launched a key or resolved it as an orphan. The key is **in flight** until its outcome is settled or discarded or its claim is released (§4.2), and **at rest** once its backoff reaches the cap (§4.3).
 - **Orphan:** an effect whose launch a crash or migration separated from its settled record; hibernation never orphans one (§6). An activation's **orphan set** is the desired set over the committed state it first sees: the state given to whichever of Advance, Accept an outcome, and Request a tick (§3.2) it invokes first.
 - **Straggler:** an outcome that arrives after its key has left the desired set (§5).
+- **Foreign outcome:** an outcome of an effect that an earlier activation launched (§5).
 - **Quiescent:** an activation in which nothing is in flight and every member of the desired set is at rest, and not before its first tick (§6).
 - **Pre-tick gate:** the part of a consumer's `workflow.Tick` handler that runs before Advance (§3.2).
 - **Activation-scoped resource:** an external resource a consumer holds for one activation (§7).
@@ -108,7 +109,7 @@ A boundary inside one workflow entity: five operations the consumer's hooks and 
 | Activate | the activation hook (entity §3.1) | queues the activation's first tick (§4.2) |
 | Quiescence | the hibernation check (entity §8) | answers whether the activation is quiescent (§6) |
 | Advance | the `workflow.Tick` handler, after the pre-tick gate | runs one tick (§4.2); decides no records |
-| Accept an outcome | the `workflow.Settled` handler | discards a straggler, or yields the records the consumer's settle decided (§5) |
+| Accept an outcome | the `workflow.Settled` handler | discards a straggler or a foreign outcome, or yields the records the consumer's settle decided (§5) |
 | Request a tick | every handler of the consumer's own whose records call for work | queues a tick (§4.2), handled after the handler's records commit (entity §6) |
 
 Advance, Accept an outcome, and Request a tick take the state their handler was given; Accept an outcome also takes the command.
@@ -132,7 +133,7 @@ The desired set MUST be a pure, deterministic function of committed state: compu
 
 ### 4.2 The cycle
 
-A tick MUST run after every commit of records, once after rehydration, when a key's backoff elapses (§4.3), and when the consumer requests one (§3.2). A requested tick MUST also wake every at-rest key, clearing its backoff.
+A tick MUST run after every commit of an outcome's records (§5), once after rehydration, when a key's backoff elapses (§4.3), and when the consumer requests one (§3.2). A requested tick MUST also wake every at-rest key, clearing its backoff.
 
 At each tick the engine MUST claim and launch every member of the desired set over committed state that this activation has not claimed and whose backoff has elapsed. It MUST release the claim and backoff count of every key absent from that set. It MUST NOT await a launch; the outcome returns later (§5).
 
@@ -146,13 +147,17 @@ The engine MUST NOT relaunch a key whose settle was empty before a positive dela
 
 ## 5. Outcomes and orphans
 
-The engine MUST return an outcome as a `workflow.Settled` command, a tell (actor §3.2) from the entity to itself, ordered like any other command (entity §6). The engine MUST discard a straggler without handing it to the consumer's settle and without writing a record (W5). It MUST hand every other outcome to the consumer's settle. The outcome is durable once the settle's records commit.
+The engine MUST return an outcome as a `workflow.Settled` command, a tell (actor §3.2) from the entity to itself, ordered like any other command (entity §6). The engine MUST discard a straggler without handing it to the consumer's settle and without writing a record (W5). The outcome is durable once the settle's records commit.
+
+An outcome belongs to the activation that launched its effect. The engine MUST discard a foreign outcome in the same way, whether or not its key is still in the desired set: the activation it reaches has resolved that key as an orphan and launched it again or interrupted it. Settling it would close a claim it did not open. It can also report on an environment that ended with its activation (§7), or report success for effects that the successor's resources do not hold.
+
+The engine MUST hand every other outcome to the consumer's settle.
 
 The engine MUST resolve every member of the orphan set exactly once, by its declared policy (§3.1). An `Interrupt` resolution MUST reach the consumer's settle as an ordinary `workflow.Settled` command, and its key stays claimed until then.
 
 ## 6. Quiescence and hibernation
 
-The engine's Quiescence operation (§3.2) MUST answer yes only when the activation is quiescent. It answers from its ticks: yes once a tick has found the activation quiescent and no tick has been requested since, and no otherwise. A request for a tick withdraws the answer until that tick runs, because the commit behind the request can add work that no tick has seen. At every deactivation the engine abandons its in-flight launches; a later activation handles their outcomes like any other (§5).
+The engine's Quiescence operation (§3.2) MUST answer yes only when the activation is quiescent. It answers from its ticks: yes once a tick has found the activation quiescent and no tick has been requested since, and no otherwise. A request for a tick withdraws the answer until that tick runs, because the commit behind the request can add work that no tick has seen. At every deactivation the engine abandons its in-flight launches; a later activation discards their outcomes as foreign (§5).
 
 ## 7. Activation-scoped resources
 
@@ -178,11 +183,11 @@ A consumer that acknowledges a request whose work outlives it and later notifies
 | Manifest | Carries | Sent by |
 |---|---|---|
 | `workflow.Tick` | nothing: re-enters the cycle (§4.2) | the entity to itself only (§3.2) |
-| `workflow.Settled` | an effect's key and outcome (§5) | the entity to itself only (§3.2) |
+| `workflow.Settled` | an effect's key and outcome, and which activation launched it (§5) | the entity to itself only (§3.2) |
 
 ### 9.2 Event kinds
 
-The engine MUST emit these events as application events (actor §3.6), with no effect or outcome content. It MUST emit `Settled` for every outcome it hands to the consumer's settle. When the settle decided records, it MUST NOT emit `Settled` before they commit; a settle whose append fails emits none.
+The engine MUST emit these events as application events (actor §3.6), with no effect or outcome content. It MUST emit `Settled` for every outcome it hands to the consumer's settle. When the settle decided records, it MUST NOT emit `Settled` before they commit; a settle whose append fails emits none, and one whose activation ends between that commit and the next tick can go unannounced. A foreign outcome (§5) emits nothing: its claim ended with its activation.
 
 In every kind, `entity` is the entity id, `node` the node hosting the activation, and `key` the key's debug rendering.
 
@@ -202,7 +207,7 @@ In every kind, `entity` is the entity id, `node` the node hosting the activation
 | W2 | **Launch coverage.** Once faults cease, every member of a live activation's desired set is in flight, settled, or backing off; a member at the cap rests until a tick the consumer requests. | §4.2, §4.3, §6 | (none) |
 | W3 | **Launch-once per claim.** An activation launches each key at most once per claim; across activations re-launch is permitted. | §4.2 | E6 |
 | W4 | **Intent before effect.** An effect is launched only after the records that placed it in the desired set have committed. | §4.2 | E5 (output gate) |
-| W5 | **Straggler rejection.** An outcome whose key is absent from the desired set is discarded, never settled, and writes no record. | §5, §4.1 | E1 |
+| W5 | **Straggler rejection.** An outcome whose key is absent from the desired set, or whose effect an earlier activation launched, is discarded, never settled, and writes no record. | §5, §4.1 | E1 |
 | W6 | **Orphan resolution.** After rehydration, every orphan is relaunched or settled `Interrupted` per its policy, exactly once. | §5 | E14 |
 | W7 | **Quiescence.** An activation permits hibernation only when it is quiescent, and a quiescent one once the ticks requested of it have run; its entity re-derives the same set on activation and drives it. | §6, §4.3 | E6, entity §8 |
 

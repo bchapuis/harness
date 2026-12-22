@@ -11,7 +11,9 @@ use agent::AgentId;
 use agent::AgentSystemConfig;
 use agent::Budget;
 use agent::DELEGATE;
+use agent::Kind;
 use agent::KindId;
+use agent::Kinds;
 use agent::ModelError;
 use agent::ModelResponse;
 use agent::RecordBody;
@@ -137,19 +139,24 @@ fn a_delegation_is_a_agent_of_its_own_under_a_carved_budget() {
     assert!(within(&child, carved));
 }
 
-/// A3, §8.1 item 3: delegations of one response share what the parent has
-/// left, first come first served in the order the model asked (the ids sort the
-/// other way). The parent has 99,870 tokens and 9 steps after its call, and
-/// each child's kind asks for 50,000 and 10.
+/// A3, §8.1 item 3: delegations of one response, and the parent itself, each
+/// have an equal share of what the parent has left, 99,870 tokens and 9 steps
+/// after its call. `d-c` states less than its share, which the ones after it
+/// divide, in the order the model asked (the ids sort the other way). The
+/// others' kind asks for 50,000 and 10.
 #[test]
-fn delegations_of_one_response_share_the_remaining_budget() {
+fn delegations_of_one_response_and_their_parent_share_the_remaining_budget() {
     let parent = scenario(33, |system| async move {
+        let small = json!({ "tokens": 9_870, "steps": 1 });
+        let small = json!({ "kind": "child", "prompt": "sub-task", "budget": small });
         let task = json!({ "kind": "child", "prompt": "sub-task" });
-        let asked = ["d-c", "d-b", "d-a"].map(|id| (id, DELEGATE, task.clone()));
+        let asked = [("d-c", small), ("d-b", task.clone()), ("d-a", task)];
+        let asked = asked.map(|(id, input)| (id, DELEGATE, input));
         let model = ScriptedModel::new(move |req| {
-            Ok(match req.system_prompt == CHILD_PROMPT {
-                true => final_message("child-answer"),
-                false => tool_calls(&asked),
+            Ok(match (req.system_prompt == CHILD_PROMPT, step(req)) {
+                (true, _) => final_message("child-answer"),
+                (false, 0) => tool_calls(&asked),
+                (false, _) => final_message("parent-answer"),
             })
         });
         let kinds = tree_kinds(|| idle(BRISK));
@@ -158,12 +165,8 @@ fn delegations_of_one_response_share_the_remaining_budget() {
         let agent = agent_system
             .agent(KindId::new("parent"), AgentId::new("root"))
             .unwrap();
-        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap();
-        assert_eq!(
-            outcome,
-            Err(RunError::BudgetExhausted),
-            "all of it is carved"
-        );
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        assert_eq!(outcome.content(), "parent-answer");
         journal(&agent).await
     });
 
@@ -174,15 +177,91 @@ fn delegations_of_one_response_share_the_remaining_budget() {
             _ => None,
         })
         .collect();
-    assert_eq!(spend(&parent), (100_000, 10), "{carves:?}");
     assert_eq!(
         carves,
         [
-            ("d-c", Budget::new(50_000, 9)),
-            ("d-b", Budget::new(49_870, 0)),
-            ("d-a", Budget::new(0, 0)),
+            ("d-c", Budget::new(9_870, 1)),
+            ("d-b", Budget::new(30_000, 2)),
+            ("d-a", Budget::new(30_000, 3)),
         ]
     );
+}
+
+/// §8.1 item 3: on the budgets `agent-node` gives its kinds, and the default
+/// floor, an assistant whose every delegation names the largest budget it can,
+/// or none, reads all their answers: three asked for together, then two more
+/// one after the other.
+#[test]
+fn a_parent_on_default_budgets_reads_what_its_delegations_answer() {
+    for stated in [None, Some(json!({ "tokens": u64::MAX, "steps": u32::MAX }))] {
+        let parent = scenario(35, move |system| async move {
+            let mut task = json!({ "kind": "worker", "prompt": "sub-task" });
+            if let Some(budget) = stated {
+                task["budget"] = budget;
+            }
+            let model = ScriptedModel::new(move |req| {
+                if req.system_prompt == CHILD_PROMPT {
+                    return Ok(final_message("child-answer"));
+                }
+                let delegate = |ids: &[&'static str]| {
+                    let calls: Vec<_> =
+                        ids.iter().map(|id| (*id, DELEGATE, task.clone())).collect();
+                    tool_calls(&calls)
+                };
+                Ok(match step(req) {
+                    0 => delegate(&["d1", "d2", "d3"]),
+                    1 => delegate(&["d4"]),
+                    2 => delegate(&["d5"]),
+                    _ => final_message("parent-answer"),
+                })
+            });
+            let assistant = Kind::new("parent agent")
+                .delegates_to([KindId::new("worker")])
+                .budget(Budget::new(200_000, 50));
+            let worker = Kind::new(CHILD_PROMPT).budget(Budget::new(100_000, 25));
+            let kinds = Kinds::new()
+                .register(KindId::new("assistant"), assistant)
+                .register(KindId::new("worker"), worker);
+            let sandboxes = ScriptedSandboxes::echo();
+            let agent_system = agent_system(&system, &kinds, model, sandboxes);
+            let agent = agent_system
+                .agent(KindId::new("assistant"), AgentId::new("root"))
+                .unwrap();
+            let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+            assert_eq!(outcome.content(), "parent-answer");
+            journal(&agent).await
+        });
+        let answers = outcomes(&parent);
+        assert_eq!(answers.len(), 5);
+        assert!(
+            answers.values().all(|a| *a == Ok(json!("child-answer"))),
+            "{answers:?}"
+        );
+        let (tokens, steps) = spend(&parent);
+        assert!(tokens <= 200_000 && steps <= 50, "A3: {tokens}, {steps}");
+    }
+}
+
+/// §8.1 item 1: a usage no provider reports still leaves the run exhausted,
+/// where a sum that wrapped would leave it with a budget again.
+#[test]
+fn a_spend_past_the_largest_count_stays_exhausted() {
+    let records = scenario(39, |system| async move {
+        let model = ScriptedModel::new(|req| {
+            let mut response = tool_call(&format!("c{}", step(req)), "shell", json!({}));
+            response.usage.input_tokens = u64::MAX;
+            Ok(response)
+        });
+        let kinds = solo(worker());
+        let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap();
+        assert_eq!(outcome, Err(RunError::BudgetExhausted));
+        journal(&agent).await
+    });
+    assert_eq!(count(&records, "model"), 1);
 }
 
 /// §7: a child's run error is the delegation's outcome, for the parent's

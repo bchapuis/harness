@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor::ActorSystem;
@@ -54,6 +56,8 @@ enum Phase<K> {
 }
 
 struct Scope<K> {
+    /// Which activation this is, carried by every outcome it launches (§5).
+    activation: u64,
     claims: BTreeSet<K>,
     /// Per key: consecutive empty settles, and when it may relaunch; `None`
     /// is at rest.
@@ -72,7 +76,12 @@ struct Scope<K> {
 
 impl<K: Ord + Clone> Scope<K> {
     fn new() -> Self {
+        // A number never used before in this process. An outcome never leaves
+        // its process (§3.2), so that is as far as it has to be unique, and it
+        // is only ever compared for equality.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Scope {
+            activation: NEXT.fetch_add(1, Ordering::Relaxed),
             claims: BTreeSet::new(),
             backoff: BTreeMap::new(),
             phase: Phase::Fresh,
@@ -184,6 +193,7 @@ impl<D: Workflow> WorkflowEngine<D> {
         // Every tick runs after the commits of the handlers that queued one,
         // so this conclusion covers them all.
         scope.tick_owed = false;
+        let activation = scope.activation;
         let staged = std::mem::take(&mut scope.staged);
         drop(scope);
 
@@ -214,13 +224,23 @@ impl<D: Workflow> WorkflowEngine<D> {
                         None => "effect panicked".to_string(),
                     }))
                 });
-                let _ = this.tell(Settled::<D> { key, outcome }).await;
+                let settled = Settled::<D> {
+                    activation,
+                    key,
+                    outcome,
+                };
+                let _ = this.tell(settled).await;
             }));
         }
         for key in interrupted {
             emit(ctx, event(ctx, &key, EventKind::Interrupted));
             let outcome = Err(EffectError::Interrupted);
-            tell(ctx, Settled::<D> { key, outcome });
+            let settled = Settled::<D> {
+                activation,
+                key,
+                outcome,
+            };
+            tell(ctx, settled);
         }
         if announce {
             let (entity, node) = (ctx.id().clone(), ctx.system().node());
@@ -228,9 +248,9 @@ impl<D: Workflow> WorkflowEngine<D> {
         }
     }
 
-    /// Discard a straggler, or fold the outcome through the consumer's settle
-    /// and re-enter the cycle (§5): the body of the consumer's
-    /// [`Settled`] handler.
+    /// Discard a straggler or an earlier activation's outcome, or fold the
+    /// outcome through the consumer's settle and re-enter the cycle (§5): the
+    /// body of the consumer's [`Settled`] handler.
     pub async fn settled(
         &self,
         workflow: &D,
@@ -238,7 +258,17 @@ impl<D: Workflow> WorkflowEngine<D> {
         msg: Settled<D>,
         ctx: &EntityCtx<D>,
     ) -> Vec<D::Event> {
-        let Settled { key, outcome } = msg;
+        let Settled {
+            activation,
+            key,
+            outcome,
+        } = msg;
+        // An activation that ended abandoned its launches, and this one
+        // relaunches or interrupts each of them. The outcome would close a
+        // claim it did not open, and can describe an environment that is gone.
+        if activation != self.lock().activation {
+            return Vec::new();
+        }
         let desired = workflow.pending(state);
         let straggler = !desired.iter().any(|p| p.key == key);
         {

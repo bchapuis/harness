@@ -10,6 +10,12 @@ Documentation=file:///usr/share/doc/agent/standalone-deployment.md
 RequiresMountsFor=/var/lib/agent
 After=network-online.target
 Wants=network-online.target
+# A node that cannot open its store, or whose Raft log failed a write
+# (actor-cluster §5.4.3), fails the same way every time, so systemd gives up on
+# it. systemd reads both lines in this section only. The window has to hold five
+# starts, each RestartSec and a failed start apart.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=exec
@@ -36,12 +42,9 @@ ExecStart=/usr/local/bin/agent-node node \
 KillSignal=SIGTERM
 TimeoutStopSec=120
 
-# A node that cannot open its store, or whose Raft log failed a write (actor-cluster
-# §5.4.3), fails the same way every time: do not restart it in a tight loop.
+# Up to the start limit above.
 Restart=on-failure
 RestartSec=10s
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 # The entity store keeps up to 65536 segment files open, beside connections and
 # blobs (docs/standalone-deployment.md, "Descriptors").

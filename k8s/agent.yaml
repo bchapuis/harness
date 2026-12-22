@@ -38,7 +38,10 @@ spec:
       labels:
         app: agent-node
     spec:
-      terminationGracePeriodSeconds: 10
+      # On SIGTERM a node hands off its shards for up to 30 s and ends its
+      # singletons for up to 10 (entity-storage §5.2). A kill before that
+      # leaves each shard to an election timeout.
+      terminationGracePeriodSeconds: 60
       containers:
         - name: node
           image: agent-node:latest
