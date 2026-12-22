@@ -1,5 +1,5 @@
 //! The cycle on one node, through the real entity host and journal (workflow
-//! workflow §4 to §6): W1, W2, W4, W5, W7.
+//! §4 to §6): W1, W2, W4, W5, W7.
 
 mod support;
 
@@ -248,4 +248,95 @@ fn a_reused_key_settles_one_occurrences_outcome_as_the_others() {
         ["0"],
         "and the second is dropped"
     );
+}
+
+/// End `key`'s activation with a panic, and bring up the next with a read.
+fn crash(sim: &Simulation, fanouts: &Fanouts, key: &str) {
+    let entity = fanouts.entity(key);
+    let crashed = sim.block_on(async move { entity.ask(Crash).await });
+    assert!(crashed.is_err(), "the handler panicked");
+    ask(sim, fanouts, key, Status);
+}
+
+#[test]
+fn an_outcome_of_an_ended_activation_is_dropped_by_the_next() {
+    // §5. Both activations run on one node, so the first one's outcomes do
+    // arrive. Task 0 is settled by its own relaunch, and task 1 as interrupted;
+    // task 2's empty settle must not close the claim of its relaunch.
+    let (sim, recorder, script, fanouts) = setup(59, Duration::from_secs(300));
+    let answer = |secs| Outcome::Answer {
+        delay: Duration::from_secs(secs),
+    };
+    with_script(&script, |s| (0..3).for_each(|k| s.set(k, answer(10))));
+    let tasks = vec![task(0), interrupting_task(1), task(2)];
+    let silent = vec![2];
+    ask(&sim, &fanouts, "job/4", Request { tasks, silent });
+    sim.run_for(Duration::from_secs(2));
+
+    with_script(&script, |s| (0..3).for_each(|k| s.set(k, answer(30))));
+    crash(&sim, &fanouts, "job/4");
+    sim.run_for(Duration::from_secs(20));
+    let completions = read_script(&script, |s| [0, 1, 2].map(|k| s.completions(k)));
+    assert_eq!(completions, [1, 1, 1], "only the first activation's");
+    let (done, _, outstanding) = ask(&sim, &fanouts, "job/4", Status);
+    assert_eq!(
+        outstanding,
+        [0, 2],
+        "its answer to task 0 is no outcome here"
+    );
+    assert!(matches!(&done[&1], Answer::Failed(why) if why.contains("interrupted")));
+    assert_eq!(keys(&recorder.events(), "settled", None), ["1"]);
+    assert_eq!(read_script(&script, |s| s.runs(2)), 2, "claimed throughout");
+
+    sim.run_for(Duration::from_secs(20));
+    let (done, _, _) = ask(&sim, &fanouts, "job/4", Status);
+    assert!(matches!(done[&0], Answer::Ok));
+    assert_eq!(read_script(&script, |s| s.runs(0)), 2);
+    assert_grammar(recorder.events());
+}
+
+#[test]
+fn a_panic_in_the_call_to_perform_is_the_handlers_and_the_next_activation_relaunches() {
+    // §3.1.
+    let (sim, _, script, fanouts) = setup(61, Duration::from_secs(300));
+    with_script(&script, |s| s.set(0, Outcome::PanicAtLaunch));
+    ask(&sim, &fanouts, "job/5", request(vec![task(0)]));
+    sim.run_for(Duration::from_secs(5));
+    assert_eq!(read_script(&script, |s| s.runs(0)), 0);
+
+    with_script(&script, |s| s.set(0, answer_now()));
+    let (_, _, outstanding) = ask(&sim, &fanouts, "job/5", Status);
+    assert_eq!(outstanding, [0], "nothing was settled");
+    sim.run_for(Duration::from_secs(5));
+    let (done, finished, _) = ask(&sim, &fanouts, "job/5", Status);
+    assert!(finished && matches!(done[&0], Answer::Ok));
+}
+
+fn answer_now() -> Outcome {
+    Outcome::Answer {
+        delay: Duration::ZERO,
+    }
+}
+
+#[test]
+fn a_requested_tick_wakes_a_key_at_rest_and_restarts_its_count() {
+    // §4.2, §4.3.
+    let (sim, _, script, fanouts) = setup(67, Duration::from_secs(300));
+    let (tasks, silent) = (vec![task(0)], vec![0]);
+    ask(&sim, &fanouts, "job/7", Request { tasks, silent });
+    sim.run_for(SETTLE);
+    assert_eq!(read_script(&script, |s| s.runs(0)), 5, "at rest");
+    ask(&sim, &fanouts, "job/7", request(vec![task(1)]));
+    sim.run_for(SETTLE);
+    assert_eq!(read_script(&script, |s| s.runs(0)), 10, "and at rest again");
+}
+
+#[test]
+fn work_the_first_message_creates_is_launched_not_interrupted() {
+    // §2: the orphan set comes from the state before the message's records.
+    let (sim, recorder, script, fanouts) = setup(71, IDLE);
+    ask(&sim, &fanouts, "job/8", request(vec![interrupting_task(0)]));
+    sim.run_for(SETTLE);
+    assert_eq!(read_script(&script, |s| s.runs(0)), 1);
+    assert!(keys(&recorder.events(), "interrupted", None).is_empty());
 }

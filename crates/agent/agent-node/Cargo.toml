@@ -17,6 +17,7 @@ agent.workspace = true
 agent-anthropic.workspace = true
 agent-http.workspace = true
 agent-sandbox = { workspace = true, features = ["compute", "native"] }
+rustix.workspace = true
 tokio.workspace = true
 
 [lints]

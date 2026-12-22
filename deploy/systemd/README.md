@@ -25,11 +25,13 @@ One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes s
 │   ├── log                          framed, checksummed entries
 │   ├── snapshot                     the compacted prefix
 │   └── voters                       the voter set applied, once it has changed
-└── facets/<node-id>/                per-agent workspace directories, and any SQL
-                                     database files or disk images beside them
+├── facets/<node-id>/                per-agent workspace directories, and any SQL
+│                                    database files or disk images beside them
+└── roots/                           `--mechanism microvm` only: base image copies
+                                     ready to boot
 ```
 
-`entities/` and `raft/` are the source of truth. `facets/` is a cache: a node that lost only it rematerializes it from committed state on the next activation. A node that lost `entities/` or `raft/` has lost its replica: do not restart it on the empty directory. Restore the directory from the machine's own backup, or follow "Replacing a node".
+`entities/` and `raft/` are the source of truth. `facets/` and `roots/` are caches: a node that lost only them makes them again, the first from committed state on the next activation. A node that lost `entities/` or `raft/` has lost its replica: do not restart it on the empty directory, nor on a backup. Follow "Replacing a node".
 
 Do not put `/var/lib/agent` on network-attached block storage (hardware-envelope §6).
 
@@ -87,7 +89,9 @@ A stop does not leave the cluster (actor-cluster §5.3): the node keeps its memb
 The voter roster is fixed at boot: the binary accepts `--id` only in `1..=AGENT_NODES`, and nothing adds or removes a voter at runtime. So a replacement machine keeps the dead node's id:
 
 1. Stop the old machine for good. The cluster runs on the remaining quorum: the node never auto-downs a peer, so an absent voter stays unreachable until something answers under its id again.
-2. Restore `/var/lib/agent/node` on the replacement from the old machine's backup. That directory holds the id's Raft term and vote, which is what makes reusing the id safe (actor-cluster §5.4.3). Starting the id on an empty directory forfeits that state: the node can vote again in a term it already voted in. Accept that only with the cluster quiescent and the alternative being no third voter at all.
+2. Copy `/var/lib/agent/node` to the replacement as the old machine left it: the final state, taken after the process stopped, from its disk. That directory holds the id's Raft term and vote and every record the replica acknowledged, which is what makes reusing the id safe (actor-cluster §3.4, §5.4.3).
+
+   A backup taken while the node ran is not that state, however recent. The node can have voted since, and then votes twice in one term, so two leaders can win it. It can have acknowledged records since, which a quorum then counts on and this replica no longer has. An empty directory is the same case at its worst. Start the id on either only when the old disk is lost, with the cluster quiescent, and with no third voter as the alternative.
 3. If the replacement has another address, point the id's entry in every `AGENT_PEERS` at it and restart the peers one at a time.
 
 The same procedure applies to a node whose Raft log store failed a write: it stopped voting (actor-cluster §5.4.3) and will not recover on its own. `journalctl -u agent-node | grep '\[raft\]'` shows the reason.

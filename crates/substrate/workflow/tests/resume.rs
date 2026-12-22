@@ -1,7 +1,8 @@
 //! Resume on a three-node cluster (workflow §4.1, §4.2, §5, §6):
 //! W1, W3 across activations, and W6. A crash is a process death, which takes
 //! the effect's task with it; a migration is a hand-off, under which the
-//! deposed activation's effect runs on and its outcome reaches the successor.
+//! deposed activation's effect runs on, and its outcome is refused at the new
+//! leader's node, which admits no outcome from the network (§3.2).
 
 mod support;
 
@@ -124,8 +125,8 @@ fn an_interrupt_orphan_is_settled_without_a_launch() {
 
 #[test]
 fn a_migration_under_an_effect_in_flight_yields_one_record() {
-    // The successor relaunches the abandoned key; of the two outcomes the
-    // straggler test or the fence drops one (§5).
+    // The successor relaunches the abandoned key, and only its own outcome
+    // reaches it (§5).
     const SLOW: Duration = Duration::from_secs(20);
     let (sim, recorder, seam, cluster, key) = setup(107, &[(0, answer(SLOW))]);
     let key = key.as_str();
@@ -160,8 +161,8 @@ fn a_migration_under_an_effect_in_flight_yields_one_record() {
         .into_iter()
         .filter(|r| matches!(r, FanoutRecord::Answered { task: 0, .. }))
         .count();
-    assert_eq!(answered, 1, "two outcomes, one record (W5)");
-    assert!(keys(&recorder.events(), "discarded", None).len() <= 1);
+    assert_eq!(answered, 1, "two outcomes, one record");
+    assert!(keys(&recorder.events(), "discarded", None).is_empty());
     assert_grammar(recorder.events());
 }
 
@@ -194,4 +195,31 @@ fn a_second_crash_re_derives_from_the_longer_journal() {
         (2, 3),
         "W1, W6"
     );
+}
+
+#[test]
+fn a_settle_whose_append_fails_is_never_announced() {
+    // §9.2: a leader cut off from its replicas settles the outcome and cannot
+    // commit it. The work is still outstanding once the network heals (§4.2).
+    let call = answer(Duration::from_secs(5));
+    let (sim, recorder, seam, cluster, key) = setup(109, &[(0, call)]);
+    let key = key.as_str();
+    let leader = cluster.leader_of(key);
+    cluster.ask(&sim, key, request(vec![task(0)]));
+    let rest: Vec<_> = cluster.nodes.iter().map(|n| n.node()).collect();
+    let rest: Vec<_> = rest.into_iter().filter(|n| *n != leader).collect();
+    cluster.net.partition(&[leader], &rest);
+    sim.run_for(Duration::from_secs(30));
+    assert_eq!(read_script(&seam, |s| s.completions(0)), 1);
+    let settled = |on| keys(&recorder.events(), "settled", on);
+    assert!(settled(Some(leader)).is_empty(), "nothing committed there");
+
+    cluster.net.heal();
+    sim.run_for(Duration::from_secs(5));
+    cluster.ask(&sim, key, Status);
+    sim.run_for(Duration::from_secs(10));
+    let (done, finished, _) = cluster.ask(&sim, key, Status);
+    assert!(finished && matches!(done[&0], Answer::Ok));
+    assert_eq!(settled(None), ["0"]);
+    assert_grammar(recorder.events());
 }

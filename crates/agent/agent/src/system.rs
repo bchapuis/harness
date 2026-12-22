@@ -72,6 +72,9 @@ pub struct AgentSystemConfig {
     /// resolves as `ToolError::Overloaded`, executing nothing (§3.3). Apart
     /// from the call's timeout, which starts when the wait ends.
     pub admission_timeout: Duration,
+    /// How long a sandbox may take to open before the open counts as failed
+    /// (§3.3).
+    pub open_timeout: Duration,
     /// No model call is issued with this many tokens or fewer left (§8.1
     /// item 2): a call that can fit no answer still pays its full input.
     pub budget_floor: u64,
@@ -93,6 +96,9 @@ impl Default for AgentSystemConfig {
             // that long is saturated, and the model is better told so than
             // kept waiting, since it can do something else meanwhile.
             admission_timeout: Duration::from_secs(30),
+            // Several times what a provider that boots its environment at the
+            // open needs, so only one that is stuck runs into it.
+            open_timeout: Duration::from_secs(120),
             budget_floor: ModelConfig::default().max_tokens,
             child_wait_floor: Duration::from_secs(600),
             child_wait_per_step: Duration::from_secs(330),
@@ -600,7 +606,7 @@ fn left<S: EntitySystem>(system: &S, started: Instant, timeout: Duration) -> Opt
 }
 
 /// One submit carrying a new reply mailbox, and the wait for the run's
-/// outcome, each bounded by `timeout` (§4.3). `None` when the wait lapsed or
+/// outcome, together bounded by `timeout` (§4.3). `None` when the wait lapsed or
 /// the mailbox dropped: submitting the same turn again attaches again (A6).
 async fn attach<S: EntitySystem>(
     system: &S,
@@ -610,6 +616,7 @@ async fn attach<S: EntitySystem>(
     parent: Option<&Lineage>,
     timeout: Duration,
 ) -> Result<Option<RunOutcome>, PromptError> {
+    let started = system.now();
     let (tx, rx) = oneshot::channel();
     let mailbox = system.spawn(ReplyMailbox {
         tx: Some(tx),
@@ -629,7 +636,10 @@ async fn attach<S: EntitySystem>(
     accepted
         .map_err(PromptError::Entity)?
         .map_err(PromptError::Rejected)?;
-    match select(rx, system.sleep(timeout)).await {
+    let Some(left) = left(system, started, timeout) else {
+        return Ok(None);
+    };
+    match select(rx, system.sleep(left)).await {
         Either::Left((Ok(outcome), _)) => {
             // Delivered, so the mailbox has stopped itself.
             guard.mailbox = None;

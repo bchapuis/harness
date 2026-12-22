@@ -162,7 +162,8 @@ pub trait Sandbox: Send + Sync + 'static {
 pub trait SandboxProvider: Send + Sync + 'static {
     /// Open over `workspace`, the agent's materialized workspace directory.
     /// The directory is the caller's: create it if missing, and never delete
-    /// it on release.
+    /// it on release. The runtime drops the future when its open timeout
+    /// elapses, and then nothing else releases what a half-done open holds.
     fn open(
         &self,
         agent: &AgentId,

@@ -18,7 +18,7 @@ pub const W_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 2,
         spec: "workflow §4.2, §4.3, §6",
-        property: "Launch coverage: once faults cease and an activation is live, every member of the desired set is in flight, settled, or waiting out its backoff; a member at the cap is at rest until a caller next reaches the entity",
+        property: "Launch coverage: once faults cease and an activation is live, every member of the desired set is in flight, settled, or waiting out its backoff; a member at the cap is at rest until a tick the consumer requests",
         verify: &[
             Verify::Checker("workflow-cycle"),
             Verify::SimTest("cycle.rs, workflow_sweep.rs"),
@@ -42,7 +42,7 @@ pub const W_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 5,
         spec: "workflow §5, §4.1",
-        property: "Straggler rejection: an outcome whose key is absent from the current desired set is discarded, never settled, and writes no record; exact because keys are unique over the journal",
+        property: "Straggler rejection: an outcome whose key is absent from the current desired set, or whose effect an earlier activation launched, is discarded, never settled, and writes no record; exact because keys are unique over the journal",
         verify: &[
             Verify::Checker("workflow-cycle"),
             Verify::SimTest("cycle.rs, workflow_sweep.rs"),
@@ -51,7 +51,7 @@ pub const W_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 6,
         spec: "workflow §5",
-        property: "Orphan resolution: after rehydration every member of the first tick's desired set is re-launched or settled Interrupted per its declared policy; none is dropped and none is resolved twice",
+        property: "Orphan resolution: after rehydration every member of the desired set over the state first seen is re-launched or settled Interrupted per its declared policy; none is dropped and none is resolved twice",
         verify: &[
             Verify::SimTest("resume.rs, workflow_sweep.rs"),
             Verify::Differential("resume.rs"),

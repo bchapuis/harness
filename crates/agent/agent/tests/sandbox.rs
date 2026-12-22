@@ -66,6 +66,34 @@ fn a_failed_open_fails_the_call_and_the_next_call_reopens() {
     assert_eq!(provider.seen().opened, 1);
 }
 
+/// §3.3: an open that never answers, or that panics, is a failed open, so the
+/// call that needed it is answered and the run goes on.
+#[test]
+fn an_open_that_hangs_or_panics_fails_the_call() {
+    for (panics, why) in [(false, "longer than 120s"), (true, "panicked")] {
+        let records = scenario(61, move |system| async move {
+            let sandboxes = ScriptedSandboxes::echo();
+            sandboxes.set_panic_open(panics);
+            let clock = system.clock().clone();
+            let sandboxes = sandboxes.open_delay(clock, Duration::from_secs(100_000));
+            let model = ScriptedModel::steps(vec![tool_call("c1", "shell", json!({}))]);
+            let agent_system = agent_system(&system, &solo(worker()), model, sandboxes);
+            let agent = agent_system
+                .agent(KindId::new("worker"), AgentId::new("s"))
+                .unwrap();
+            let wait = Duration::from_secs(200);
+            let outcome = agent.prompt_timeout(turn("t-1", "go"), wait).await;
+            assert_eq!(outcome.unwrap().unwrap().content(), "done");
+            journal(&agent).await
+        });
+        let outcome = &outcomes(&records)["c1"];
+        assert!(
+            matches!(outcome, Err(ToolError::Sandbox(e)) if e.contains(why)),
+            "{outcome:?}"
+        );
+    }
+}
+
 /// §3.3, §5.2: a call's declared timeout bounds its outcome, here 1 s on a
 /// tool that takes 60 s. The tool's own answer arrives later and is discarded.
 #[test]

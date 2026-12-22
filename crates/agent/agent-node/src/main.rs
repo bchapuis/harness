@@ -65,16 +65,22 @@ const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 /// open log descriptor per replica; one fsync per replica per election; and
 /// one heartbeat of about 100 bytes as JSON per follower every 250 ms, batched
 /// with every other group's into one frame per peer, and a reply of about 70.
-/// At 64 shards and two kinds that is 128 groups, about 170 KB/s of beats and
-/// replies for the whole cluster, near 0.05% of one node's 125 MB/s port (I1).
-/// On a cluster of three every node replicates every shard and holds all 128
-/// groups: 128 descriptors, under the 256 a macOS shell allows by default.
+/// The alarm index the agents share is sharded as a kind is (entity-facets
+/// §5.4), so 64 shards and two kinds are 192 groups, about 255 KB/s of beats
+/// and replies for the whole cluster, near 0.07% of one node's 125 MB/s port
+/// (I1). On a cluster of three every node replicates every shard and holds all
+/// 192, and with a shard-map group for each of the three types and the control
+/// group it keeps 196 logs open. That leaves too few of the 256 descriptors a
+/// macOS shell allows by default, so the node raises its limit at its start
+/// ([`raise_descriptor_limit`]).
 /// The benefit is spread: at 64, each node of six leads 10 or 11 shards of a
 /// kind, within 6% of an even share, and a node of 32 still leads two on
 /// average. More shards buy little evenness at these sizes and cost
 /// descriptors on small clusters; a larger cluster founds more, or splits
 /// (entity-storage §7). The count is fixed at founding: every node passes the
-/// same value, and changing it later moves names to other shards.
+/// same value for good. The ranges committed then place every name, so another
+/// count moves nothing, and a higher one would add shards over ranges that are
+/// taken.
 const DEFAULT_SHARDS: usize = 64;
 
 /// How often a node that leads more than its share of a kind's shards hands one
@@ -86,6 +92,16 @@ const DEFAULT_SHARDS: usize = 64;
 /// itself takes three intervals.
 const BALANCE_INTERVAL: Duration = Duration::from_secs(10);
 
+/// The descriptors a node asks for, as its service unit does
+/// (`deploy/systemd/agent-node.service`): the entity store keeps up to 65536
+/// segment files open, beside the group logs, connections, and blobs.
+const DESCRIPTORS: u64 = 131_072;
+
+/// The cluster secret of a loopback cluster that names none. A fixed wire
+/// default, older than the node crate's rename: nodes and gateways that rely on
+/// it must keep agreeing. It is public, so it guards nothing.
+const DEFAULT_SECRET: &str = "agent-standalone";
+
 const USAGE: &str = "\
 usage:
   agent-node node --id <n> [options]   run one cluster node
@@ -94,14 +110,16 @@ usage:
                                        points to; deletes nothing
 
 node options (defaults in parentheses; every node must agree on all of them
-but --id, --data, and --sandbox-memory):
+but --id, --data, --bind-host, --container-cli, --firecracker, --kernel, and
+--sandbox-memory):
   --id <n>             this node's id, 1..=--nodes        (required)
   --nodes <n>          roster size                        (3)
   --data <dir>         this node's data directory         (./agent-data)
   --bind-host <addr>   interface the transport binds; 0.0.0.0 in a container
-                                                          (127.0.0.1)
-  --peer <id>=<host>   a node's reachable host; repeat for the roster. Omit for
-                       a single-host loopback cluster.    (all 127.0.0.1)
+                       (then --secret is required)        (127.0.0.1)
+  --peer <id>=<host>   a node's reachable host; repeat for the whole roster,
+                       this node included. Omit all of them for a single-host
+                       loopback cluster.                  (all 127.0.0.1)
   --client <id>=<host> admit a non-voting cluster client (the gateway): an id
                        OUTSIDE 1..=--nodes, reachable at <host>. Repeatable.
   --port-base <p>      node/client i's transport port = p+i-1 (7401)
@@ -132,14 +150,15 @@ environment:
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let help = |arg: Option<&String>| arg.is_some_and(|a| a == "--help" || a == "-h");
+    if args.is_empty() || help(args.first()) || help(args.get(1)) {
+        println!("{USAGE}");
+        return;
+    }
     let result = match args.first().map(String::as_str) {
         Some("node") => node(&args[1..]).await,
         Some("audit") => audit(&args[1..]),
-        Some("--help") | Some("-h") | None => {
-            println!("{USAGE}");
-            return;
-        }
-        Some(other) => Err(format!("unknown command: {other}")),
+        other => Err(format!("unknown command: {}", other.unwrap_or_default())),
     };
     if let Err(message) = result {
         eprintln!("error: {message}\n\n{USAGE}");
@@ -189,8 +208,43 @@ fn audit(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Run one node until SIGTERM or SIGINT, then stop gracefully.
-async fn node(args: &[String]) -> Result<(), String> {
+/// What `node`'s command line and environment say, checked.
+struct NodeOptions {
+    id: u64,
+    nodes: u64,
+    data: PathBuf,
+    bind_host: String,
+    peer_hosts: BTreeMap<NodeId, String>,
+    clients: BTreeMap<NodeId, String>,
+    port_base: u16,
+    shards: usize,
+    model_id: String,
+    secret: String,
+    api_url: String,
+    api_key: String,
+    mechanism: Mechanism,
+    /// In MiB; half the machine's memory when absent.
+    sandbox_memory: Option<u64>,
+}
+
+/// The `Native` tier's mechanism, with the assets only it uses.
+#[derive(Debug, PartialEq)]
+enum Mechanism {
+    Container {
+        image: String,
+        cli: String,
+    },
+    MicroVm {
+        base_image: String,
+        kernel: String,
+        firecracker: String,
+    },
+    None,
+}
+
+/// Read `node`'s options. A configuration that would start a node other than
+/// the one its operator described is refused here, before anything is opened.
+fn node_options(args: &[String], api_key: Option<String>) -> Result<NodeOptions, String> {
     let mut id = 0u64;
     let mut nodes = 3u64;
     let mut data = PathBuf::from("./agent-data");
@@ -200,16 +254,11 @@ async fn node(args: &[String]) -> Result<(), String> {
     let mut port_base = 7401u16;
     let mut shards = DEFAULT_SHARDS;
     let mut model_id = "claude-sonnet-4-6".to_string();
-    // A fixed wire default, older than the node crate's rename: nodes and
-    // gateways that rely on it must keep agreeing.
-    let mut secret = "agent-standalone".to_string();
+    let mut secret = DEFAULT_SECRET.to_string();
     let mut api_url = "https://api.anthropic.com".to_string();
     let mut mechanism = None;
-    let mut container_image = None;
-    let mut container_cli = "docker".to_string();
-    let mut firecracker = "firecracker".to_string();
-    let mut kernel = None;
-    let mut base_image = None;
+    // The flags that belong to one mechanism, as given.
+    let mut assets: BTreeMap<&str, String> = BTreeMap::new();
     let mut sandbox_memory = None;
     for pair in args.chunks(2) {
         let flag = pair[0].as_str();
@@ -236,19 +285,9 @@ async fn node(args: &[String]) -> Result<(), String> {
             "--model" => model_id = value.clone(),
             "--secret" => secret = value.clone(),
             "--api-url" => api_url = value.clone(),
-            "--mechanism" => match value.as_str() {
-                "container" | "microvm" | "none" => mechanism = Some(value.as_str()),
-                other => {
-                    return Err(format!(
-                        "--mechanism must be `container`, `microvm`, or `none`, got {other}"
-                    ));
-                }
-            },
-            "--container-image" => container_image = Some(value),
-            "--container-cli" => container_cli = value.clone(),
-            "--firecracker" => firecracker = value.clone(),
-            "--kernel" => kernel = Some(value),
-            "--base-image" => base_image = Some(value),
+            "--mechanism" => mechanism = Some(value.as_str()),
+            "--container-image" | "--container-cli" | "--firecracker" | "--kernel"
+            | "--base-image" => drop(assets.insert(flag, value.clone())),
             "--sandbox-memory" => sandbox_memory = Some(parse::<u64>(flag, value)?),
             other => return Err(format!("unknown flag: {other}")),
         }
@@ -256,62 +295,173 @@ async fn node(args: &[String]) -> Result<(), String> {
     if id == 0 {
         return Err("--id is required".to_string());
     }
+    if id > nodes {
+        return Err(format!("--id must be in 1..={nodes}, got {id}"));
+    }
     if shards == 0 {
         return Err("--shards must be at least 1".to_string());
     }
+    // A voter left out would be dialed at loopback, this node's own advertised
+    // address included, and one outside the roster would never be dialed.
+    let roster: Vec<NodeId> = (1..=nodes).map(NodeId::new).collect();
+    if !peer_hosts.is_empty() && !peer_hosts.keys().eq(&roster) {
+        return Err(format!(
+            "--peer must name every node in 1..={nodes}, this one included, and no other"
+        ));
+    }
+    if secret.is_empty() {
+        return Err("--secret is empty".to_string());
+    }
+    if secret == DEFAULT_SECRET && !is_loopback(&bind_host) {
+        return Err(format!(
+            "--bind-host {bind_host} needs a --secret of its own: the default is public, and \
+             whoever presents it joins the cluster"
+        ));
+    }
+    let api_key = api_key
+        .filter(|key| !key.trim().is_empty())
+        .ok_or("ANTHROPIC_API_KEY is not set; the node needs it for the model seam")?;
+    Ok(NodeOptions {
+        id,
+        nodes,
+        data,
+        bind_host,
+        peer_hosts,
+        clients,
+        port_base,
+        shards,
+        model_id,
+        secret,
+        api_url,
+        api_key,
+        mechanism: read_mechanism(mechanism, assets)?,
+        sandbox_memory,
+    })
+}
+
+/// The mechanism `name` with its assets. A flag of another mechanism is an
+/// error, not ignored: it would change nothing while looking like it did.
+fn read_mechanism(
+    name: Option<&str>,
+    mut assets: BTreeMap<&str, String>,
+) -> Result<Mechanism, String> {
+    let microvm_assets = "--mechanism microvm requires --kernel and --base-image \
+                          (guest/machine-image/build.sh produces both)";
+    let mechanism = match name {
+        Some("container") => Mechanism::Container {
+            image: assets
+                .remove("--container-image")
+                .ok_or("--mechanism container requires --container-image")?,
+            cli: assets
+                .remove("--container-cli")
+                .unwrap_or_else(|| "docker".to_string()),
+        },
+        Some("microvm") => Mechanism::MicroVm {
+            base_image: assets.remove("--base-image").ok_or(microvm_assets)?,
+            kernel: assets.remove("--kernel").ok_or(microvm_assets)?,
+            firecracker: assets
+                .remove("--firecracker")
+                .unwrap_or_else(|| "firecracker".to_string()),
+        },
+        Some("none") => Mechanism::None,
+        Some(other) => {
+            return Err(format!(
+                "--mechanism must be `container`, `microvm`, or `none`, got {other}"
+            ));
+        }
+        // No default: a deployment names its confinement grade.
+        None => {
+            return Err(
+                "--mechanism is required: `container` or `microvm` (confined shell, durable \
+                 workspace), or `none` (typed file tools, no shell)"
+                    .to_string(),
+            );
+        }
+    };
+    match assets.keys().next() {
+        Some(flag) => Err(format!(
+            "{flag} does not apply to --mechanism {}",
+            name.unwrap_or_default()
+        )),
+        None => Ok(mechanism),
+    }
+}
+
+fn is_loopback(host: &str) -> bool {
+    let ip = host.parse::<std::net::IpAddr>();
+    host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Raise this process's descriptor limit to [`DESCRIPTORS`], or as near as the
+/// system allows, and return where it stands. A file the node cannot open for
+/// want of a descriptor can cost it a store for good (actor-cluster §5.4.3).
+fn raise_descriptor_limit() -> Option<u64> {
+    use rustix::process::Resource;
+    use rustix::process::getrlimit;
+    use rustix::process::setrlimit;
+    // The second is macOS's `OPEN_MAX`, which it can refuse to exceed whatever
+    // the hard limit says.
+    for wanted in [DESCRIPTORS, 10_240] {
+        let mut limit = getrlimit(Resource::Nofile);
+        let allowed = limit.maximum.map_or(wanted, |hard| hard.min(wanted));
+        if limit.current.is_none_or(|soft| soft >= allowed) {
+            break;
+        }
+        limit.current = Some(allowed);
+        if setrlimit(Resource::Nofile, limit).is_ok() {
+            break;
+        }
+    }
+    getrlimit(Resource::Nofile).current
+}
+
+/// Run one node until SIGTERM or SIGINT, then stop gracefully.
+async fn node(args: &[String]) -> Result<(), String> {
+    let NodeOptions {
+        id,
+        nodes,
+        data,
+        bind_host,
+        peer_hosts,
+        clients,
+        port_base,
+        shards,
+        model_id,
+        secret,
+        api_url,
+        api_key,
+        mechanism,
+        sandbox_memory,
+    } = node_options(args, std::env::var("ANTHROPIC_API_KEY").ok())?;
+    let descriptors = raise_descriptor_limit();
     // The sandbox provider, and the image its kinds' sandbox config names. Every
     // mechanism keeps the workspace in the agent entity (entity-facets §5.1); the
-    // shell-capable ones add `run_js` on QuickJS (agent-sandbox §5.2). A flag for
-    // another mechanism is an error, not ignored: it would change nothing while
-    // looking like it did.
-    let microvm_assets = "--mechanism microvm requires --kernel and --base-image \
-                     (guest/machine-image/build.sh produces both)";
-    let sandbox = match mechanism {
-        Some("container") => {
-            if kernel.is_some() || base_image.is_some() {
-                return Err("--kernel/--base-image apply only to --mechanism microvm".into());
-            }
-            let image =
-                container_image.ok_or("--mechanism container requires --container-image")?;
-            let sandboxes = TieredSandboxes::new().container(container_cli);
-            Some((sandboxes.quickjs(), Some(SandboxConfig::image(image))))
+    // shell-capable ones add `run_js` on QuickJS (agent-sandbox §5.2).
+    let (sandboxes, sandbox_config) = match mechanism {
+        Mechanism::Container { image, cli } => {
+            let sandboxes = TieredSandboxes::new().container(cli);
+            (sandboxes.quickjs(), Some(SandboxConfig::image(image)))
         }
-        Some("microvm") => {
-            if container_image.is_some() {
-                return Err("--container-image applies only to --mechanism container".into());
-            }
+        Mechanism::MicroVm {
+            base_image,
+            kernel,
+            firecracker,
+        } => {
             // The base image is the sandbox config's image, so the kind digest covers it.
             // The kernel is a node-local asset, and it does not.
             // Two roots ready per image, on the data directory's disk: a pair
             // of activations that arrive together boots without a copy.
-            let config = MicroVmConfig::new(firecracker, kernel.ok_or(microvm_assets)?)
-                .warm_roots(data.join("roots"), 2);
-            let base_image = base_image.ok_or(microvm_assets)?;
+            let config = MicroVmConfig::new(firecracker, kernel).warm_roots(data.join("roots"), 2);
             let sandboxes = TieredSandboxes::new().microvm(config);
-            Some((sandboxes.quickjs(), Some(SandboxConfig::image(base_image))))
+            (sandboxes.quickjs(), Some(SandboxConfig::image(base_image)))
         }
-        Some(_) => {
-            if container_image.is_some() || kernel.is_some() || base_image.is_some() {
-                return Err(
-                    "--mechanism none takes no --container-image/--kernel/--base-image".into(),
-                );
-            }
-            Some((TieredSandboxes::new(), None))
-        }
-        None => None,
+        Mechanism::None => (TieredSandboxes::new(), None),
     };
-    let api_key = std::env::var("ANTHROPIC_API_KEY")
-        .map_err(|_| "ANTHROPIC_API_KEY is not set; the node needs it for the model seam")?;
-    if id > nodes {
-        return Err(format!("--id must be in 1..={nodes}, got {id}"));
-    }
-    // No default: a deployment names its confinement grade.
-    let (sandboxes, sandbox_config) = sandbox.ok_or(
-        "--mechanism is required: `container` or `microvm` (confined shell, durable \
-         workspace), or `none` (typed file tools, no shell)",
-    )?;
 
     let node = NodeId::new(id);
+    if let Some(limit) = descriptors.filter(|limit| *limit < DESCRIPTORS) {
+        eprintln!("[{node}] descriptor limit {limit}, under the {DESCRIPTORS} a node asks for");
+    }
     let events: Arc<dyn EventSink> = Arc::new(StderrEvents(node));
     // The node's bound on live environments (agent-sandbox §4.3).
     let sandbox_memory = match sandbox_memory {
@@ -510,5 +660,114 @@ impl EventSink for StderrEvents {
         } else if event.is_membership() {
             eprintln!("[{}] {event:?}", self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The options of `flags`, a command line without its quoting, after an id
+    /// and `--mechanism none` unless it names one.
+    fn options(flags: &str) -> Result<NodeOptions, String> {
+        let mut args = vec!["--id", "1"];
+        if !flags.contains("--mechanism") {
+            args.extend(["--mechanism", "none"]);
+        }
+        args.extend(flags.split_whitespace());
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
+        node_options(&args, Some("sk-test".into()))
+    }
+
+    fn refused(flags: &str, why: &str) {
+        match options(flags) {
+            Ok(_) => panic!("{flags}: accepted"),
+            Err(e) => assert!(e.contains(why), "{flags}: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_roster_is_named_whole_or_not_at_all() {
+        assert!(options("").unwrap().peer_hosts.is_empty());
+        let whole = options("--peer 1=a --peer 2=b --peer 3=c").unwrap();
+        assert_eq!(whole.peer_hosts.len(), 3);
+        refused("--peer 1=a --peer 2=b", "every node");
+        refused("--peer 2=b --peer 3=c", "this one included");
+        refused("--peer 1=a --peer 2=b --peer 3=c --peer 4=d", "no other");
+        refused("--nodes 0", "--id must be in");
+    }
+
+    #[test]
+    fn the_public_secret_stays_on_loopback() {
+        for host in ["127.0.0.1", "::1", "localhost"] {
+            assert!(options(&format!("--bind-host {host}")).is_ok(), "{host}");
+        }
+        for host in ["0.0.0.0", "10.0.0.1", "::", "node-1"] {
+            refused(&format!("--bind-host {host}"), "needs a --secret");
+            assert!(options(&format!("--bind-host {host} --secret s")).is_ok());
+        }
+    }
+
+    #[test]
+    fn an_empty_credential_is_refused() {
+        let args = ["--id", "1", "--mechanism", "none", "--secret", ""].map(String::from);
+        let key = || Some("sk-test".to_string());
+        assert!(node_options(&args, key()).is_err_and(|e| e.contains("--secret is empty")));
+        assert!(node_options(&args[..4], key()).is_ok());
+        for key in [None, Some(String::new()), Some(" ".to_string())] {
+            let refused = node_options(&args[..4], key);
+            assert!(refused.is_err_and(|e| e.contains("ANTHROPIC_API_KEY")));
+        }
+    }
+
+    #[test]
+    fn a_flag_of_another_mechanism_is_refused() {
+        let container = "--mechanism container --container-image i";
+        assert_eq!(
+            options(container).unwrap().mechanism,
+            Mechanism::Container {
+                image: "i".into(),
+                cli: "docker".into()
+            }
+        );
+        let microvm = "--mechanism microvm --kernel k --base-image b";
+        assert!(options(&format!("{microvm} --firecracker f")).is_ok());
+        for flag in ["--firecracker", "--kernel", "--base-image"] {
+            refused(&format!("{container} {flag} x"), flag);
+            refused(&format!("--mechanism none {flag} x"), flag);
+        }
+        for flag in ["--container-image", "--container-cli"] {
+            refused(&format!("{microvm} {flag} x"), flag);
+            refused(&format!("--mechanism none {flag} x"), flag);
+        }
+        refused("--mechanism container", "requires --container-image");
+        refused("--mechanism microvm --kernel k", "requires --kernel and");
+        refused("--mechanism vm", "must be");
+    }
+
+    /// The registry a node hosts, in which only the assistant delegates.
+    #[test]
+    fn the_kinds_are_the_assistant_and_its_worker() {
+        let kinds = kinds("m", &TieredSandboxes::new(), None, 4);
+        let kind = |name| kinds.get(&KindId::new(name)).unwrap();
+        assert_eq!(kind("assistant").delegates, [KindId::new("worker")]);
+        assert!(kind("worker").delegates.is_empty());
+        for name in ["assistant", "worker"] {
+            assert_eq!(kind(name).entity.shards, 4);
+            assert!(kind(name).tools.iter().count() > 0);
+        }
+    }
+
+    /// The groups of [`DEFAULT_SHARDS`] and the sockets beside them do not fit
+    /// under a macOS shell's 256.
+    #[test]
+    fn a_low_descriptor_limit_is_raised() {
+        use rustix::process::Resource;
+        let mut limit = rustix::process::getrlimit(Resource::Nofile);
+        limit.current = Some(256);
+        rustix::process::setrlimit(Resource::Nofile, limit).unwrap();
+        let raised = raise_descriptor_limit().unwrap_or(u64::MAX);
+        let hard = limit.maximum.unwrap_or(u64::MAX);
+        assert!(raised >= hard.min(10_240), "{raised} of {hard}");
     }
 }

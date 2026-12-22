@@ -152,6 +152,8 @@ impl Message for Tick {
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
 pub struct Settled<D: Workflow> {
+    /// The activation that launched the effect, the only one to accept this.
+    pub(crate) activation: u64,
     pub(crate) key: D::Key,
     pub(crate) outcome: Result<D::Outcome, EffectError>,
 }
@@ -160,6 +162,7 @@ pub struct Settled<D: Workflow> {
 impl<D: Workflow> Clone for Settled<D> {
     fn clone(&self) -> Self {
         Settled {
+            activation: self.activation,
             key: self.key.clone(),
             outcome: self.outcome.clone(),
         }

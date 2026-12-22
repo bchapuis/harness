@@ -407,6 +407,8 @@ pub struct ScriptedSandboxes {
     fail_open: Arc<AtomicBool>,
     call_delay: Option<(SimClock, Duration, Option<&'static str>)>,
     open_delay: Option<(SimClock, Duration)>,
+    release_delay: Option<(SimClock, Duration)>,
+    panic_open: Arc<AtomicBool>,
     seen: Arc<Mutex<Seen>>,
     workspace: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -420,6 +422,8 @@ impl ScriptedSandboxes {
             fail_open: Arc::default(),
             call_delay: None,
             open_delay: None,
+            release_delay: None,
+            panic_open: Arc::default(),
             seen: Arc::default(),
             workspace: Arc::default(),
         }
@@ -455,6 +459,16 @@ impl ScriptedSandboxes {
         self
     }
 
+    /// Every release takes `delay`, which holds up whatever awaits it.
+    pub fn release_delay(mut self, clock: SimClock, delay: Duration) -> ScriptedSandboxes {
+        self.release_delay = Some((clock, delay));
+        self
+    }
+
+    pub fn set_panic_open(&self, panic: bool) {
+        self.panic_open.store(panic, Ordering::SeqCst);
+    }
+
     pub fn set_fail_open(&self, fail: bool) {
         self.fail_open.store(fail, Ordering::SeqCst);
     }
@@ -476,6 +490,7 @@ impl SandboxProvider for ScriptedSandboxes {
         _config: &SandboxConfig,
         workspace: &Path,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
+        assert!(!self.panic_open.load(Ordering::SeqCst), "scripted panic");
         let result: Result<Arc<dyn Sandbox>, SandboxError> =
             if self.fail_open.load(Ordering::SeqCst) {
                 Err(SandboxError("scripted open failure".to_string()))
@@ -521,7 +536,12 @@ impl Sandbox for ScriptedSandboxes {
 
     fn release(&self) -> BoxFuture<'static, ()> {
         self.seen.lock().unwrap().released += 1;
-        Box::pin(async {})
+        let delay = self.release_delay.clone();
+        Box::pin(async move {
+            if let Some((clock, delay)) = delay {
+                clock.sleep(delay).await;
+            }
+        })
     }
 }
 

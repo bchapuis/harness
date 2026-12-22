@@ -193,6 +193,7 @@ dependencies = [
  "agent-http",
  "agent-sandbox",
  "entity",
+ "rustix 1.1.4",
  "tokio",
 ]
 

@@ -44,8 +44,13 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-    /// Panics on a duplicate name (§6.1).
+    /// Panics on a duplicate name, or on the built-in delegation tool's, which
+    /// dispatch would never reach (§6.1).
     pub fn declare(&mut self, decl: ToolDecl) {
+        assert!(
+            decl.name != DELEGATE,
+            "'{DELEGATE}' is the built-in delegation tool, not one to declare"
+        );
         assert!(
             self.get(&decl.name).is_none(),
             "duplicate tool declaration: {}",
@@ -292,5 +297,12 @@ mod tests {
             ..EntityConfig::default()
         });
         assert_eq!(placed.digest(), kind().digest());
+    }
+
+    /// §6.1.
+    #[test]
+    #[should_panic(expected = "built-in delegation tool")]
+    fn a_tool_named_delegate_is_refused() {
+        let _ = Kind::new("p").tool(DELEGATE, "d", &Value::Null, Tier::Workspace);
     }
 }

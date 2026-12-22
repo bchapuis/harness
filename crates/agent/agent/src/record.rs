@@ -83,7 +83,7 @@ pub struct Usage {
 
 impl Usage {
     pub fn total(&self) -> u64 {
-        self.input_tokens + self.output_tokens
+        self.input_tokens.saturating_add(self.output_tokens)
     }
 }
 
@@ -99,7 +99,7 @@ pub(crate) struct Spend {
 
 impl Spend {
     pub fn tokens(&self) -> u64 {
-        self.own_tokens + self.carved_tokens
+        self.own_tokens.saturating_add(self.carved_tokens)
     }
 
     pub fn remaining_tokens(&self, budget: &Budget) -> u64 {
@@ -109,7 +109,7 @@ impl Spend {
     fn remaining_steps(&self, budget: &Budget) -> u32 {
         budget
             .steps
-            .saturating_sub(self.own_steps + self.carved_steps)
+            .saturating_sub(self.own_steps.saturating_add(self.carved_steps))
     }
 
     /// Whether another model call may be issued (§8.1 item 2). The floor
@@ -118,20 +118,25 @@ impl Spend {
         self.remaining_tokens(budget) > floor && self.remaining_steps(budget) > 0
     }
 
-    /// Take a child's budget out of what the parent has left, clamped to it
-    /// (§8.1 item 3).
-    pub fn carve(&mut self, budget: &Budget, requested: Budget) -> Budget {
+    /// Take a child's budget out of what the parent has left (§8.1 item 3).
+    /// `delegations` counts the ones still to carve, this one included: each
+    /// gets at most an equal share, and one more share stays with the parent,
+    /// which has yet to read their answers.
+    pub fn carve(&mut self, budget: &Budget, requested: Budget, delegations: u32) -> Budget {
+        let shares = delegations.saturating_add(1);
         let carved = Budget {
-            tokens: requested.tokens.min(self.remaining_tokens(budget)),
-            steps: requested.steps.min(self.remaining_steps(budget)),
+            tokens: requested
+                .tokens
+                .min(self.remaining_tokens(budget) / u64::from(shares)),
+            steps: requested.steps.min(self.remaining_steps(budget) / shares),
         };
         self.reserve(&carved);
         carved
     }
 
     fn reserve(&mut self, carved: &Budget) {
-        self.carved_tokens += carved.tokens;
-        self.carved_steps += carved.steps;
+        self.carved_tokens = self.carved_tokens.saturating_add(carved.tokens);
+        self.carved_steps = self.carved_steps.saturating_add(carved.steps);
     }
 }
 
@@ -517,8 +522,9 @@ impl AgentState {
                 let Some(live) = self.live_run(turn) else {
                     return;
                 };
-                live.spend.own_tokens += usage.total();
-                live.spend.own_steps += 1;
+                let spend = &mut live.spend;
+                spend.own_tokens = spend.own_tokens.saturating_add(usage.total());
+                spend.own_steps = spend.own_steps.saturating_add(1);
                 for call in calls {
                     live.unanswered.insert(
                         call.id.clone(),
@@ -894,8 +900,13 @@ mod tests {
             carved_steps: 4,
         };
         assert_eq!(
-            spend.clone().carve(&budget, Budget::new(500, 5)),
-            Budget::new(100, 2)
+            spend.clone().carve(&budget, Budget::new(500, 5), 1),
+            Budget::new(50, 1),
+            "a share each for the child and the parent"
+        );
+        assert_eq!(
+            spend.clone().carve(&budget, Budget::new(500, 5), 4),
+            Budget::new(20, 0)
         );
         assert!(spend.allows_call(&budget, 99));
         assert!(

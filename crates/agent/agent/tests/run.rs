@@ -6,6 +6,8 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use actor::ActorSystem;
+use actor::CallError;
 use actor::Clock;
 use actor_simulation::Simulation;
 use agent::AgentId;
@@ -24,6 +26,7 @@ use agent::Tier;
 use agent::ToolError;
 use agent::TranscriptEntry;
 use agent::TurnId;
+use entity::EntityError;
 use serde_json::json;
 
 use support::*;
@@ -231,6 +234,99 @@ fn an_undispatchable_call_is_a_synthesized_outcome() {
     }
     assert_eq!(count(&records, "child"), 0, "no delegation was journaled");
     assert_eq!(provider.seen(), Seen::default(), "nothing executed");
+}
+
+/// §4.3, §5.1: a turn that says nothing is refused before it is journaled, and
+/// so creates no agent; a delegation that says nothing is refused as malformed
+/// and creates no child. Either would stay in a transcript for good.
+#[test]
+fn an_empty_prompt_is_refused_at_its_submit() {
+    let records = scenario(21, |system| async move {
+        let delegate = |prompt: &str| json!({ "kind": "child", "prompt": prompt });
+        let model = ScriptedModel::steps(vec![
+            tool_call("empty", "delegate", delegate("")),
+            tool_call("blank", "delegate", delegate(" \n\t")),
+        ]);
+        let kinds = tree_kinds(|| idle(BRISK));
+        let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
+        let agent = agent_system
+            .agent(KindId::new("parent"), AgentId::new("s"))
+            .unwrap();
+        for content in ["", " \n\t"] {
+            let refused = agent.prompt(turn("t-1", content)).await;
+            assert_eq!(
+                refused,
+                Err(PromptError::Rejected(SubmitError::EmptyContent)),
+                "{content:?}"
+            );
+        }
+        assert!(journal(&agent).await.is_empty());
+        // The refusal left the turn id free.
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        assert_eq!(outcome.content(), "done");
+        journal(&agent).await
+    });
+    assert_eq!(count(&records, "child"), 0);
+    for (call, outcome) in outcomes(&records) {
+        assert!(
+            matches!(&outcome, Err(ToolError::InvalidArguments(e)) if e.contains("empty")),
+            "{call}: {outcome:?}"
+        );
+    }
+}
+
+/// §3.1, §7: the toolset tells the model what a delegation has to state. A
+/// budget with one of its two limits does not parse.
+#[test]
+fn the_delegate_schema_requires_what_a_delegation_must_state() {
+    scenario(25, |system| async move {
+        let model = ScriptedModel::new(|req| {
+            let delegate = req.tools.iter().find(|t| t.name == "delegate").unwrap();
+            let schema = &delegate.input_schema;
+            assert_eq!(schema["required"], json!(["kind", "prompt"]));
+            let budget = &schema["properties"]["budget"];
+            assert_eq!(budget["required"], json!(["tokens", "steps"]));
+            Ok(final_message("done"))
+        });
+        let kinds = tree_kinds(|| idle(BRISK));
+        let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
+        let agent = agent_system
+            .agent(KindId::new("parent"), AgentId::new("s"))
+            .unwrap();
+        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
+        assert_eq!(outcome.content(), "done");
+    });
+}
+
+/// §3.4: a prompt's timeout bounds the submit and the wait together. The
+/// second prompt meets an agent whose sandbox takes 8 s to release, so its
+/// submit is accepted late, and its run outlasts it.
+#[test]
+fn a_prompts_timeout_covers_its_submit_and_its_wait() {
+    scenario(27, |system| async move {
+        let clock = system.clock().clone();
+        let secs = Duration::from_secs;
+        let sandboxes = ScriptedSandboxes::echo().release_delay(clock.clone(), secs(8));
+        let provider = sandboxes.clone();
+        let model = one_call_per_turn().slow(clock.clone(), secs(60));
+        let agent_system = agent_system(&system, &solo(worker()), model, sandboxes);
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        let first = agent.prompt_timeout(turn("t-1", "go"), secs(200)).await;
+        first.unwrap().unwrap();
+        while provider.seen().released == 0 {
+            clock.sleep(Duration::from_millis(10)).await;
+        }
+        let asked = clock.now();
+        let lapsed = agent.prompt_timeout(turn("t-2", "go"), secs(10)).await;
+        let took = clock.now().duration_since(asked);
+        let timeout = EntityError::Call(CallError::Timeout);
+        assert_eq!(lapsed, Err(PromptError::Entity(timeout)));
+        assert!(took <= secs(10), "{took:?}");
+        // Accepted, so the wait did follow a submit that took its time.
+        assert_eq!(count(&journal(&agent).await, "turn"), 2);
+    });
 }
 
 /// §3.4: a kind the node neither hosts nor routes is an error value. Kind

@@ -8,6 +8,7 @@
 //! state, which a gate settles ahead of every launch.
 
 use std::collections::BTreeSet;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -29,6 +30,7 @@ use entity::HookCtx;
 use entity::facet::Alarm;
 use entity::facet::Workspace;
 use entity::facet::WorkspaceError;
+use futures::FutureExt;
 use futures::future::Either;
 use futures::future::select;
 use serde::Deserialize;
@@ -69,13 +71,13 @@ use crate::record::Record;
 use crate::record::RecordBody;
 use crate::record::RunError;
 use crate::record::RunOutcome;
-use crate::record::Spend;
 use crate::record::Turn;
 use crate::record::TurnId;
 use crate::record::UnansweredCall;
 use crate::record::derive_child;
 use crate::record::turn_digest;
 use crate::sandbox::Sandbox;
+use crate::sandbox::SandboxError;
 use crate::sandbox::SandboxProvider;
 use crate::sandbox::Tier;
 use crate::sandbox::ToolError;
@@ -133,6 +135,9 @@ pub enum SubmitError {
     },
     /// The turn id was already used for other content or another budget.
     ContentConflict { turn: TurnId },
+    /// The turn's content is empty or only white space, which a model's
+    /// provider can refuse on every later request of the agent.
+    EmptyContent,
     /// The agent accepts no new turn until it is unarchived (§4.5).
     Archived,
     /// The agent was deleted (§4.5).
@@ -156,6 +161,7 @@ impl std::fmt::Display for SubmitError {
                     "turn {turn} re-submitted with different content or budget"
                 )
             }
+            SubmitError::EmptyContent => f.write_str("turn content is empty"),
             SubmitError::Archived => f.write_str("agent archived"),
             SubmitError::Deleted => f.write_str("agent deleted"),
         }
@@ -341,6 +347,11 @@ pub enum StepOutcome {
     Canceled,
     /// The child acknowledged the delete.
     Deleted,
+}
+
+/// Whether a turn's content says nothing, so that no turn may carry it (§4.3).
+fn is_blank(content: &str) -> bool {
+    content.trim().is_empty()
 }
 
 /// The `delegate` tool's input (§7).
@@ -654,13 +665,16 @@ impl<S: EntitySystem> Agent<S> {
             .iter()
             .filter(|(_, unanswered)| unanswered.name == DELEGATE && unanswered.child.is_none())
             .collect();
-        // Each takes its budget from what the ones before it left, in the order
-        // the model asked for them (§8.1 item 3).
+        // Each takes at most an equal share of what the ones before it left, in
+        // the order the model asked for them (§8.1 item 3).
         let requested = state.requested();
         delegations.sort_by_key(|(call, _)| requested.iter().position(|r| &r.id == *call));
         let mut spend = live.spend.clone();
+        let mut left = delegations.len() as u32;
         for (call, unanswered) in delegations {
-            let child_run = self.child_run(ctx, live, &mut spend, call, &unanswered.input);
+            let carve = |requested| spend.carve(&live.budget, requested, left);
+            let child_run = self.child_run(ctx, live, carve, call, &unanswered.input);
+            left -= 1;
             records
                 .push(child_run.unwrap_or_else(|e| Self::end_call(act, ctx, turn, call, Err(e))));
         }
@@ -714,12 +728,12 @@ impl<S: EntitySystem> Agent<S> {
     }
 
     /// A new delegation's `ChildRun` (§7 step 1), or why its input is
-    /// refused (§5.1). Its budget comes out of `spend`.
+    /// refused (§5.1). `carve` takes its budget out of the parent's.
     fn child_run(
         &self,
         ctx: &EntityCtx<Self>,
         live: &LiveRun,
-        spend: &mut Spend,
+        carve: impl FnOnce(Budget) -> Budget,
         call: &CallId,
         input: &Value,
     ) -> Result<Record, ToolError> {
@@ -736,6 +750,10 @@ impl<S: EntitySystem> Agent<S> {
                 "delegated kind '{child_kind}' is not registered"
             )));
         };
+        // The child would reject the submit (§4.3).
+        if is_blank(&input.prompt) {
+            return Err(ToolError::InvalidArguments("the prompt is empty".into()));
+        }
         let (child_agent, child_turn) = derive_child(&Self::id(ctx), &live.turn, call);
         let requested = input.budget.unwrap_or(definition.budget);
         Ok(record(
@@ -746,7 +764,7 @@ impl<S: EntitySystem> Agent<S> {
                 child_kind,
                 child_agent,
                 child_turn,
-                budget: spend.carve(&live.budget, requested),
+                budget: carve(requested),
             },
         ))
     }
@@ -757,8 +775,21 @@ impl<S: EntitySystem> Agent<S> {
         let (sandboxes, sandbox_config) = (Arc::clone(&self.sandboxes), self.kind.sandbox.clone());
         let act = Arc::clone(&self.act);
         let agent = Self::id(ctx);
+        let open_timeout = self.shared.config.open_timeout;
         ctx.system().launch(Box::pin(async move {
-            let opened = sandboxes.open(&agent, &sandbox_config, &workspace).await;
+            // A provider that panics or never answers would leave the binding
+            // opening, and every call that needs it waiting, for as long as the
+            // activation lives.
+            let open = async { sandboxes.open(&agent, &sandbox_config, &workspace).await };
+            let open = Box::pin(AssertUnwindSafe(open).catch_unwind());
+            let opened = match select(open, system.sleep(open_timeout)).await {
+                Either::Left((Ok(opened), _)) => opened,
+                Either::Left((Err(_), _)) => Err(SandboxError("the open panicked".into())),
+                Either::Right(((), _)) => Err(SandboxError(format!(
+                    "the open took longer than {}s",
+                    open_timeout.as_secs()
+                ))),
+            };
             let bound = {
                 let mut act = act.lock().expect("agent activation mutex poisoned");
                 match opened {
@@ -804,13 +835,14 @@ impl<S: EntitySystem> Agent<S> {
                     "type": "object",
                     "properties": {
                         "kind": { "type": "string", "enum": kinds },
-                        "prompt": { "type": "string" },
+                        "prompt": { "type": "string", "minLength": 1 },
                         "budget": {
                             "type": "object",
                             "properties": {
                                 "tokens": { "type": "integer" },
                                 "steps": { "type": "integer" }
-                            }
+                            },
+                            "required": ["tokens", "steps"]
                         }
                     },
                     "required": ["kind", "prompt"]
@@ -876,7 +908,7 @@ impl<S: EntitySystem> Agent<S> {
         // A response that requests no call ends the run, in the same batch:
         // no journal prefix ends between the two records (§4.2).
         let ended = calls.is_empty().then(|| {
-            let tokens = live.spend.tokens() + usage.total();
+            let tokens = live.spend.tokens().saturating_add(usage.total());
             let completion = Completion::new(content.clone(), tokens);
             Self::end_run(&mut act, ctx, turn.clone(), Ok(completion))
         });
@@ -1053,6 +1085,9 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
         }
         if state.deleted {
             return (Vec::new(), Err(SubmitError::Deleted));
+        }
+        if is_blank(&msg.turn.content) {
+            return (Vec::new(), Err(SubmitError::EmptyContent));
         }
         let Turn {
             id: turn,

@@ -135,7 +135,7 @@ The runtime:
 - MUST await `admit` at the call's tier before each sandboxed call, and MUST bound that wait by an admission timeout of its own. A wait that runs out MUST resolve the call as `ToolError::Overloaded`, executing nothing. The wait is an effect's, after the call's `TierAcquired` commits (§5.4), so it holds up no other message to the agent; and since `Overloaded` says the call never ran, the model can make it again.
 - MUST bound each call's outcome by its declared timeout, else by a runtime default (§5.2). The timeout starts when `admit` resolves.
 - MUST read the workspace for a capture (§5.2) inside `capture`, as its `read`, while the activation holds a sandbox: only the provider knows when one of its calls replaces the directory (agent-sandbox §3.1). `capture` is synchronous, as the capture is.
-- MUST, when an open fails, resolve every call needing the sandbox as `ToolError::Sandbox` and retry the open at the next sandboxed call. An open failure MUST NOT fail the run. An orphan about to resolve as `Interrupted` (§5.3) needs no sandbox: the runtime opens none for it, and no open failure is its outcome.
+- MUST, when an open fails, resolve every call needing the sandbox as `ToolError::Sandbox` and retry the open at the next sandboxed call. An open failure MUST NOT fail the run. The runtime MUST bound an open by a timeout of its own, and MUST count one that outlasts it, or that panics, as failed: while an open is in flight, nothing launches and the agent cannot hibernate. An orphan about to resolve as `Interrupted` (§5.3) needs no sandbox: the runtime opens none for it, and no open failure is its outcome.
 
 ### 3.4 The agent system (`AgentSystem`, `AgentRef`)
 
@@ -155,7 +155,7 @@ A boundary between the runtime and its callers: applications, the agent gateway 
 | Follow a turn | a turn id, a cursor | the committed records after the cursor, or a truncation where compaction outran it (entity §7.2), until the turn has ended |
 
 - **Open** MUST return the unknown-kind error as a value for a kind the node neither hosts nor routes.
-- **Prompt** submits with a reply-to (§4.3). A lapsed timeout MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §7); the run continues. Prompt MUST NOT transparently retry a failed submit (actor §1). When its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
+- **Prompt** submits with a reply-to (§4.3). Its timeout bounds the submit and the wait together. A lapsed timeout MUST surface as the entity's call error carrying a timeout (entity §3.2, actor §7); the run continues. Prompt MUST NOT transparently retry a failed submit (actor §1). When its reply-to stops before delivering an outcome, it MUST re-submit the same turn id.
 - **Outcome** yields none while the turn is queued or running, or was never accepted. It commits nothing, activates the agent, and answers even after compaction removed the turn's `RunEnded`.
 - **Follow a turn** MUST end after the batch holding the turn's `RunEnded`, or the agent's `AgentDeleted` (§4.5). When the turn's recorded outcome exists and neither record is committed after the cursor, it MUST end at once, yielding nothing more. This holds when it opens and again after each truncation, since compaction can remove the turn's `RunEnded` before a slow follower reads it. A turn not yet accepted keeps it open. At those two points it reads the turn's outcome, which activates the agent; otherwise it only reads the journal.
 - **Tail**, and a follow between those points, read the leader's journal (entity §7.1, §7.2). Such a read MUST NOT write, activate a hibernated agent, or refresh an active one's idle clock. A page's sequence numbers are journal slots, with the records of the agent's facets, its workspace and its alarm, in the gaps (entity-facets §5.1, §5.4). Reads are linearizable (entity §7, E22): a page holds every record committed before the read began, and a leader that cannot confirm its term answers no page. Outcome is a read command and is linearizable too.
@@ -185,7 +185,7 @@ Each step of a run:
 
 - A run MUST end in exactly one run outcome, its `RunEnded` record (A2).
 - A run error is an application outcome, carried in `RunEnded`. A transport or durability failure is an entity error on the submit (entity §3.2).
-- The agent MUST discard an outcome its live run does not wait for: one that arrives after its run ended, or for a call that already has an outcome (workflow §5). An outcome a call still waits for counts, even one launched by an earlier activation.
+- The agent MUST discard an outcome its live run does not wait for: one that arrives after its run ended, for a call that already has an outcome, or from an effect an earlier activation launched (workflow §5). The files of that activation's calls went with its workspace, so the call resolves by its orphan policy instead (§5.3).
 - Each record commits before the effect it precedes, held by the entity's output gate (entity §6, E5): `RunStarted` before the run's first model call, `ModelResponse` before any call it requested executes, `ChildRun` before its child submit, and `ToolOutcome` before the next step presents the outcome to the model. A model call has no intent record. The orders of `TurnSubmitted` and `RunEnded` are stated in §4.3, and that of `TierAcquired` in §5.4.
 - As a workflow, the agent has a desired set (workflow §4) that holds every owed cancel, every owed delete (§4.5), and, for a live run, either the current step's model call or every journaled call lacking an outcome, each under its orphan policy (§5.3). Its pre-tick gate (workflow §3.2) is the sandbox open (§3.3), tier acquisition (§5.4), and a lost workspace's reset (§5.3).
 
@@ -200,6 +200,7 @@ A caller submits a turn with `Submit` (§9.1). The first accepted submit creates
 - **Re-submission:** a submit whose turn id is already journaled MUST NOT start a second run (A6). A queued or live turn registers the new reply-to (`Attached`). An ended one answers `Ended` and at once tells the recorded outcome to the new reply-to, if any, in a `RunEnded`, without registering it (workflow §8). Deduplication MUST be exact across a resume.
 - **Race:** a re-submission racing the run's `RunEnded` MUST be either registered on the live run or told the outcome, never neither or both (entity §6).
 - **Rejection:** a submit whose kind is not the addressed entity's type (`SubmitError::KindMismatch`), or a re-submission whose content or budget differs from the journaled `TurnSubmitted` (`SubmitError::ContentConflict`), MUST be rejected as a value, journaling nothing. The budget is compared literally: a turn stating no budget differs from one stating the kind's default. The rejection is permanent; a caller MUST NOT retry it.
+- **Empty content:** a submit whose content is empty or only white space MUST be rejected with `SubmitError::EmptyContent`, as a value, journaling nothing. The rejection is permanent. A model's provider can refuse such an entry, and once in the transcript it would fail every later run of the agent.
 - **Closed agent:** a new turn submitted to an archived agent MUST be rejected with `SubmitError::Archived`, and any submit to a deleted agent with `SubmitError::Deleted`, each as a value, journaling nothing (§4.5). The first lasts until the agent is unarchived; the second is permanent.
 
 ### 4.4 Activation and resume
@@ -247,7 +248,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 
 - A failing tool MUST NOT fail the run: its `ToolError` is journaled as the call's outcome and presented to the model as the tool result.
 - A call naming a tool outside the kind's registry MUST resolve as `ToolError::UnknownTool`.
-- An input that is not a JSON object, or a `delegate` input that does not parse or names a kind outside the delegation allowlist, MUST resolve as `ToolError::InvalidArguments`.
+- An input that is not a JSON object, or a `delegate` input that does not parse, names a kind outside the delegation allowlist, or has a prompt the child would reject as empty (§4.3), MUST resolve as `ToolError::InvalidArguments`.
 - The runtime checks an input's structure only, never its schema: validation beyond shape is the executing tool's.
 
 ### 5.2 The workspace and its capture
@@ -255,7 +256,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 - After every sandboxed call, success or failure, the runtime MUST capture the workspace, and the call's file delta MUST commit atomically with its `ToolOutcome` (entity E19).
 - A delegation captures nothing, nor does a call refused before it runs (§5.1), nor a call that resolved as `ToolError::Overloaded` (§3.3), nor a call that reported `ToolError::EnvironmentLost`.
 - A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted. A later capture persists every change since the last committed one.
-- A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.3).
+- A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.3). A root already gone when the outcome reaches the agent ends the activation before any capture, as a facet that cannot begin does: the call is then an orphan and resolves by its policy (§5.3), with no `WorkspaceReset`.
 - A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and a later capture what the call wrote afterwards. Under a copied workspace those writes can be lost if another call changes the workspace before the next command (agent-sandbox §5.4).
 
 ### 5.3 Crash and environment loss
@@ -285,7 +286,7 @@ The runtime's side of the tier model (agent-sandbox §4):
 
 ### 6.1 Kind definitions
 
-- The runtime MUST refuse a registry that declares a name twice.
+- The runtime MUST refuse a registry that declares a name twice, or that declares `delegate` (§9.3).
 - Every declared tool is sandboxed. The built-in `delegate` (§7) is not, and is in the model's toolset if and only if the delegation allowlist is non-empty.
 - The tier cap is a set, checked by membership (agent-sandbox §4.1). The runtime MUST refuse to register a kind that declares a tool whose tier the cap excludes. Dispatch reaches declared tools only (§5.1), so every call's tier lies within the cap (sandbox S4).
 - A kind that states no cap has exactly the tiers its declared tools require.
@@ -317,12 +318,12 @@ The built-in `delegate` takes a child kind from the parent kind's delegation all
 
 1. Every run has a budget: the turn's own, else the kind's default, resolved when `TurnSubmitted` commits. Spend MUST be a function of the journal alone.
 2. The runtime MUST issue a model call only while spend is below the token limit and the step count below the step limit, and only if the remaining tokens exceed a deployment-chosen floor (zero or more). It MUST clamp the call's output ceiling (§3.1) to the remaining tokens: output overshoot is zero, and total overshoot at most one call's input.
-3. A delegation carves the requested budget, else the child kind's default, clamped to the parent's remaining tokens and steps. Delegations of one response MUST be carved one after another, in the order the response requests them, each from what the ones before it left; one that finds nothing left gets an empty budget, and its run ends `BudgetExhausted`. The child enforces its carve-out as its own budget. Own spend plus carve-outs exceeds the budget by at most one model call's input (item 2), at every node of the tree (A3).
+3. A delegation carves the requested budget, else the child kind's default, clamped to a **share** of the parent's remaining tokens and steps. Delegations of one response MUST be carved one after another, in the order the response requests them, each from what the ones before it left. The share of each is what is left divided by one more than the number of delegations still to carve, rounded down, so siblings that ask for more than there is get equal parts, and the parent keeps a part as large. A parent spends that part on reading the answers: without it, two children on their kind's default could take a whole budget, and the run would end before it used what it paid for. A share of zero is an empty budget, and the child's run ends `BudgetExhausted`. The child enforces its carve-out as its own budget. Own spend plus carve-outs exceeds the budget by at most one model call's input (item 2), at every node of the tree (A3).
 4. The bound is on journaled usage: a response that never commits (from a leader deposed mid-step) goes uncounted, though the provider bills it.
 
 ### 8.2 Cancellation
 
-1. A `Cancel` names its run by turn id and takes effect at the next command boundary (entity §6). Naming an ended run MUST be a no-op, and so MUST naming an unknown one, unless a delegating parent sends the cancel. Naming a still-queued turn MUST journal its `RunEnded` with `RunError::Canceled` directly: the turn leaves the queue, its reply-tos are notified, and no run begins. A parent's cancel can arrive before the submit of the same turn (§7 step 2), whose sender keeps trying. Naming an unknown turn, it MUST therefore journal that turn's `RunEnded` with `RunError::Canceled`, unless the agent is deleted. The turn is then an ended one: a later submit of it, whatever its content, is answered `Ended` with that outcome (§4.3) and starts no run.
+1. A `Cancel` names its run by turn id and takes effect at the next command boundary (entity §6). Naming an ended run MUST be a no-op, and so MUST naming an unknown one, unless a delegating parent sends the cancel. Naming a still-queued turn MUST journal its `RunEnded` with `RunError::Canceled` directly: the turn leaves the queue, its reply-tos are notified, and no run begins. A parent's cancel can arrive before the submit of the same turn (§7 step 2), whose sender keeps trying. Naming an unknown turn, it MUST therefore journal that turn's `RunEnded` with `RunError::Canceled`, unless the agent is deleted. The turn is then an ended one: a later submit of it, whatever its content unless empty (§4.3), is answered `Ended` with that outcome (§4.3) and starts no run.
 2. Canceling the live run journals its `RunEnded` with `RunError::Canceled` and notifies every registered reply-to. Each call lacking an outcome is answered in the transcript with `ToolError::Interrupted`, derived from that record with nothing more journaled. Each child whose `ChildRun` lacks an outcome is owed a cancel. A child whose delegation already resolved is owed none, one that outlasted its wait (§7 step 2) included. Owed cancels MUST derive from the journal alone: a crash after the terminal commit loses none. Each is re-sent under the workflow's backoff (workflow §4.3) until the child acknowledges.
 3. A child acknowledges a cancel only after its own commit. The parent then journals `CancelDelivered`, which clears that owed cancel. An owed cancel at rest (workflow §4.3) does not hold off the parent's hibernation (workflow §6), and the parent's alarm re-drives it (§4.4). Once faults cease, propagation completes within bounded logical time (A4). Under faults that never heal, the child's budget bounds the child.
 4. In-flight effects of a canceled run are not undone and can complete.
@@ -374,7 +375,7 @@ Every node MUST agree on these manifests.
 | Run errors, in `RunEnded` | `RunError::BudgetExhausted` (§8.1), `RunError::Canceled` (§8.2), `RunError::Deleted` (§4.5), and `RunError::Model`, which carries a `ModelError` (§3.1) |
 | Model errors (§3.1) | `RateLimited`, `Overloaded`, `ContextOverflow`, `InvalidRequest`, and `Other` (any other failure) |
 | Tool errors, in `ToolOutcome` | the `ToolError` values of §3.3 |
-| Submit rejections (§4.3) | `SubmitError::KindMismatch`, `SubmitError::ContentConflict`, `SubmitError::Archived`, `SubmitError::Deleted` |
+| Submit rejections (§4.3) | `SubmitError::KindMismatch`, `SubmitError::ContentConflict`, `SubmitError::EmptyContent`, `SubmitError::Archived`, `SubmitError::Deleted` |
 | Archive rejections (§4.5) | `ArchiveError::Absent`, `ArchiveError::Deleted` |
 
 ### 9.4 Event kinds

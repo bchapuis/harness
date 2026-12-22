@@ -1,6 +1,6 @@
 # Standalone deployment: a three-node agent runtime
 
-Install `agent-node`, run a three-node cluster (one OS process and data directory per node, agents backed by the Anthropic API), and walk the failure drill: kill a node, watch its agents resume on a survivor. It starts on one host; two flags span machines ("Across machines"). [agent-architecture](agent-architecture.md) §3.3 draws the topology, and [agent-architecture](agent-architecture.md) §6 states it.
+Install `agent-node`, run a three-node cluster (one OS process and data directory per node, agents backed by the Anthropic API), and walk the failure drill: kill a node, watch its agents resume on a survivor. It starts on one host; three flags span machines ("Across machines"). [agent-architecture](agent-architecture.md) §3.3 draws the topology, and [agent-architecture](agent-architecture.md) §6 states it.
 
 ## What runs
 
@@ -18,6 +18,8 @@ Two agent kinds are registered on every node:
 |-------------|-----------------------------------------------|--------------|-----------------------|
 | `assistant` | the file tools, `shell`, `run_js`, `delegate` | `worker`     | 200k tokens, 50 steps |
 | `worker`    | the file tools, `shell`, `run_js`             | none         | 100k tokens, 25 steps |
+
+A `worker` the assistant delegates to gets its default budget or an equal share of what the assistant has left, whichever is less (agent §8.1): about 49k tokens and 12 steps each for three at once, with as much left to the assistant.
 
 Every mechanism carries the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove_path`) over the agent's workspace facet (entity-facets §5.1), so its files survive hibernation, migration, and node loss. The `container` and `microvm` mechanisms add `shell` (the Native tier) and `run_js` (the hermetic QuickJS Compute tier, agent-sandbox §5.2). `--mechanism none` has the file tools alone.
 
@@ -55,16 +57,18 @@ On one host the nodes find each other on loopback (the default). `--client 100=1
 
 ### Across machines
 
-Two flags span hosts, the same on every node except `--id`:
+Three flags span hosts, the same on every node:
 
 - `--bind-host 0.0.0.0`: bind every interface, not just loopback.
-- `--peer <id>=<host>`: the reachable host of each node; repeat for the whole roster. A node advertises its own entry to the others and dials them at theirs.
+- `--peer <id>=<host>`: the reachable host of each node; repeat for the whole roster, which a node refuses to start without. A node advertises its own entry to the others and dials them at theirs.
+- `--secret <s>`: the cluster secret, which the gateway needs too. The default is public, so a node that binds anything but loopback refuses to start on it. Generate one with `openssl rand -hex 32`.
 
 ```sh
 # on host-a (the others are identical but for --id):
 agent-node node --id 1 --data ./agent-data \
   --bind-host 0.0.0.0 \
   --peer 1=host-a --peer 2=host-b --peer 3=host-c \
+  --secret "$AGENT_SECRET" \
   --mechanism container --container-image python:3.12-slim
 ```
 
@@ -120,7 +124,7 @@ A node that is not dead (a partition, a pause) cannot fork the transcript: its n
 
 ## What a node keeps on disk
 
-Everything a node holds is under its `--data` directory: the agents' journals and blobs under `entities/`, the workspaces of the agents it is running under `facets/`, and the cluster's election logs under `raft/`. To see what a stopped node's directory holds, without changing it:
+Everything a node holds is under its `--data` directory: the agents' journals and blobs under `entities/`, the workspaces of the agents it is running under `facets/`, and the cluster's election logs under `raft/`. Under `--mechanism microvm`, `roots/` holds the copies of the base image it keeps ready to boot, which a start makes again. To see what a stopped node's directory holds, without changing it:
 
 ```sh
 agent-node audit --data ./agent-data/node1
@@ -134,7 +138,7 @@ The tree's defaults target the machine in [hardware-envelope](hardware-envelope.
 
 **Per node.** Eight or more cores, 32 GB and up, and local NVMe. Memory scales with entity count, not concurrency. Replication rides the uplink, so a node's sustainable ingest is roughly `link ÷ (replication_factor − 1)`, about 60 MB/s at 1 Gbps and R=3.
 
-**Descriptors.** The entity store keeps up to 65536 segment files open by default, plus transport connections and transient blob opens. Raise the limit to at least **70000**:
+**Descriptors.** The entity store keeps up to 65536 segment files open by default, plus transport connections, transient blob opens, and one log for each shard's election group. A node raises its soft limit to 131072 at its start, or as near as the hard limit and the system allow, and says so when it falls short. So the hard limit is what to raise, to at least **70000**:
 
 ```ini
 # /etc/systemd/system/agent-node.service
@@ -177,11 +181,11 @@ let config = EntityConfig {
 
 `agent-node node --help` and `agent-gateway --help` list every flag with its default. Beyond the flags the walkthrough uses:
 
-- `--model`, `--mechanism`, `--container-image`, and `--base-image` shape the kind digest every agent pins. Every node flag but `--id`, `--data`, and `--sandbox-memory` is deployment configuration (agent §6.2): start all nodes with the same values.
+- `--model`, `--mechanism`, `--container-image`, and `--base-image` shape the kind digest every agent pins. Every node flag but `--id`, `--data`, `--bind-host`, `--container-cli`, `--firecracker`, `--kernel`, and `--sandbox-memory` is deployment configuration (agent §6.2): start all nodes with the same values.
 - `--sandbox-memory <MiB>` is the node's admission bound (agent-sandbox §4.3): the memory its live sandbox environments may reserve together, each its own bound, 64 MiB for a `run_js` store, 512 MiB for a container (`--memory` and `--memory-swap`), and 256 MiB for a microVM. It defaults to half the machine's memory, read from `/proc/meminfo` or `sysctl hw.memsize`; under Docker Desktop the containers' memory is the Docker VM's, so set it to what that VM has. A call that finds no room waits up to 30 s and then answers `Overloaded`, having run nothing. The node prints every change to the bound as an `AdmissionEvent` on stderr: the leases per tier, the MiB they hold, and the queue's length.
 - At its start a node warms its sandbox image (agent-sandbox §4.2): `--mechanism container` pulls the image unless the daemon holds it, and `--mechanism microvm` copies two roots of `--base-image` into `--data/roots/`, a reflink where the filesystem has one, so that a boot claims a copy instead of making one.
 - `--secret` is the cluster association secret; the gateway's must match the nodes'.
-- `--shards` is each agent kind's founding shard count, 64 by default. A shard's leader runs its agents and their sandboxes, so a kind spreads over at most that many nodes, and each node leads about `shards / nodes` of them; found several per node. Every node must pass the same value, and it cannot change once agents exist: a different count hashes names to other shards. Each shard costs one Raft group directory and one open file per replica under `--data/raft`, so on a three-node cluster each node holds 128 groups for the two kinds.
+- `--shards` is each agent kind's founding shard count, 64 by default. A shard's leader runs its agents and their sandboxes, so a kind spreads over at most that many nodes, and each node leads about `shards / nodes` of them; found several per node. Every node must pass the same value, and it must not change once the cluster has data: the ranges committed at founding place every name, so another count moves nothing, and a higher one adds shards over ranges that are taken. Each shard costs one Raft group directory and one open file per replica under `--data/raft`. The two kinds and the index of their alarms (entity-facets §5.4) have 64 shards each, so on a three-node cluster each node holds 192 groups, and 196 with the ones that place shards and run the cluster.
 - `--api-url` points the nodes at a fake Messages API for offline testing.
 - `--tokens` gives the gateway a token file (`<principal> <token>` per line, reloaded on SIGHUP), required unless `--http` is loopback.
 
