@@ -8,8 +8,8 @@
 //!   lanes and marks are the ones every other figure draws with.
 //! - [`crates`]: a flat figure of each product's crates.
 //! - [`replica_set`]: one entity across its replica set, and its failover.
-//! - [`consensus`], [`gateway`], [`run_loop`], [`wal`], [`actor`], and
-//!   [`steps`]: one figure each, or one per spec for `steps`.
+//! - [`crash`], [`consensus`], [`gateway`], [`run_loop`], [`wal`], [`actor`],
+//!   and [`steps`]: one figure each, or one per spec for `steps`.
 //!
 //! `draw` holds what they all draw with: the sheet, its rows and legend, the
 //! palette, and the shapes.
@@ -18,6 +18,7 @@ mod draw;
 
 pub mod actor;
 pub mod consensus;
+pub mod crash;
 pub mod crates;
 pub mod gateway;
 pub mod ladder;
@@ -37,6 +38,7 @@ use crate::architecture::LayerRow;
 use crate::architecture::Message;
 use crate::architecture::Part;
 use crate::architecture::Process;
+use crate::architecture::Record;
 use crate::architecture::Role;
 use crate::architecture::Rung;
 use crate::architecture::Seam;
@@ -63,9 +65,9 @@ pub const PRODUCTS: &[(&str, &str)] = &[("Agent", "agent-"), ("Machine", "machin
 /// end is named here; the owner is read from the table.
 pub const JOINTS: &[(&str, &str)] = &[("mount", "entity")];
 
-/// The product whose tool calls climb the execution ladder and whose loop is
-/// drawn: the figures are `<name>-execution-ladder.svg` and
-/// `<name>-loop.svg`.
+/// The product whose tool calls climb the execution ladder, and whose loop
+/// and crash are drawn: the figures are `<name>-execution-ladder.svg`,
+/// `<name>-run-loop.svg`, and `<name>-crash.svg`.
 pub const EXECUTION: &str = "Agent";
 
 /// The specs that hold the tables of their own figure.
@@ -94,6 +96,9 @@ pub struct Tables {
     pub steps: Vec<(String, Vec<Step>)>,
     /// The rows of the rung table, the lowest rung first.
     pub rungs: Vec<Rung>,
+    /// The rows of the journal table and of the moment table.
+    pub records: Vec<Record>,
+    pub moments: Vec<Call>,
     /// The rows of the message table and of the effect table.
     pub messages: Vec<Message>,
     pub effects: Vec<Effect>,
@@ -139,6 +144,8 @@ impl Tables {
                 .map(|(name, _)| (name.to_string(), architecture::steps(name)))
                 .collect(),
             rungs: architecture::rungs(),
+            records: architecture::records(),
+            moments: architecture::moments(),
             messages: architecture::messages(),
             effects: architecture::effects(),
             roles: architecture::roles(),
@@ -168,6 +175,7 @@ pub fn figures(tables: &Tables) -> Vec<(String, String)> {
         .iter()
         .map(|(name, prefix)| (of(name, "crates"), crates::figure(tables, prefix)));
     let rest = [
+        (of(EXECUTION, "crash"), crash::crash(tables)),
         (of(EXECUTION, "execution-ladder"), ladder::execution(tables)),
         (of(EXECUTION, "run-loop"), run_loop::run_loop(tables)),
         ("replica-set".to_string(), replica_set::replica_set(tables)),

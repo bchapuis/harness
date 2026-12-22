@@ -280,6 +280,55 @@ fn the_rungs_are_the_tiers_and_the_figure_can_draw_them() {
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }
 
+/// The crash figure can draw every moment, in order, and each says what
+/// happens and why. The journal it draws is numbered from one, its records
+/// are ones the agent declares, and the page stops the example where the
+/// figure cuts the journal: a model has asked for a tool, and the next record
+/// is the outcome that is missing.
+#[test]
+fn the_moments_of_a_crash_are_the_ones_its_figure_draws() {
+    use spec::architecture::bare;
+    use spec::architecture::moments;
+    use spec::architecture::page;
+    use spec::architecture::records;
+    use spec::figures::EXECUTION;
+    use spec::figures::crash::CUT;
+    use spec::figures::crash::MOMENTS;
+    let moments = moments();
+    let named: Vec<&str> = moments.iter().map(|moment| moment.name.as_str()).collect();
+    let known: Vec<&str> = MOMENTS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(named, known, "the moments and the figure's differ");
+    for moment in &moments {
+        let says = !moment.does.is_empty() && moment.why.starts_with("So ");
+        assert!(says, "the moment {} says too little", moment.name);
+    }
+
+    let records = records();
+    let source = spec::read("crates/agent/agent/src/record.rs");
+    let declared: Vec<&str> = source
+        .lines()
+        .skip_while(|line| !line.starts_with("pub enum RecordBody {"))
+        .skip(1)
+        .take_while(|line| !line.starts_with('}'))
+        .filter(|line| line.starts_with("    ") && !line.starts_with("     "))
+        .filter_map(|line| line.trim().split([' ', '{', '(', ',']).next())
+        .collect();
+    for (i, record) in records.iter().enumerate() {
+        assert_eq!(record.number, (i + 1).to_string(), "the journal's numbers");
+        let name = bare(&record.name);
+        assert!(
+            declared.contains(&name),
+            "the agent declares no record {name}"
+        );
+    }
+    let at = |place: usize| records.get(place).map(|record| bare(&record.name));
+    assert_eq!(at(CUT - 1), Some("ModelResponse"), "the last record kept");
+    assert_eq!(at(CUT), Some("ToolOutcome"), "the record that is missing");
+    let stops = format!("stops just after row {CUT}");
+    let page = spec::read(&page(EXECUTION));
+    assert!(page.contains(&stops), "the page no longer {stops}");
+}
+
 /// The loop figure's messages are ones the agent and its workflow declare,
 /// each from a sender the figure can draw, and its effects are the agent's.
 #[test]

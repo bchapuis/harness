@@ -63,6 +63,19 @@ The state is only the fold of the journal, so nothing in memory has to survive. 
 
 Suppose the example's node stops just after row 6: the model has asked for an edit, and the edit has no result. Folding rows 1 to 6 gives exactly that: a tool call is asked for, and its outcome is missing. Each view says what follows: how the agent redoes the edit (§2.6), on which node (§3.2), and over which files (§4.2).
 
+The example at four moments:
+
+| Moment | What happens | Why |
+|---|---|---|
+| Running | The node writes six records, and folds each into the state it holds | So the state says nothing the journal does not |
+| Stopped | The node is gone, and the state with it | So only what was written down is left |
+| Rebuilt | Another node folds the six records, and finds the edit's result missing | So what is still owed needs no one to remember it |
+| Finished | The new node settles the edit, and the run goes on to its answer | So the caller sees only a pause |
+
+Figure 1 draws the four moments over the journal of §1.3. The state stands over the records it is folded from, and an arrow is a record being folded. The figure draws one journal and does not say where it is kept: §3.1 does.
+
+![Figure 1, a run whose node stops: four rows, each with what happens at that moment, why, and the same drawing of the state over the journal. In the first row six records are written, and an arrow leads from each into the state. In the second the six records are held and the state is dashed, missing. In the third an arrow leads from each of the six records into the state again, and the record after them is dashed, missing. In the fourth three more records are written and folded, and the state stands over all nine.](figures/agent-crash.svg)
+
 ## 2. The stack: what an agent is made of
 
 An agent is built in steps, each on the one after it. This is its **build ladder**:
@@ -82,9 +95,9 @@ A step is the step under it and what it adds, and its why is what the steps unde
 | Agent | A workflow whose effects are model calls and tool calls | the alarm, the transcript, the model, the sandbox | So a loop of model and tool calls survives its node |
 | Gateway | The public entry, which an HTTP caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
 
-Figure 1 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
+Figure 2 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
 
-![Figure 1, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentences that say what the step is and why it is there, and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox and an alarm over the mailbox, and the caller.](figures/agent-build-ladder.svg)
+![Figure 2, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentences that say what the step is and why it is there, and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox and an alarm over the mailbox, and the caller.](figures/agent-build-ladder.svg)
 
 The sections below take the steps from the foot.
 
@@ -92,17 +105,17 @@ The sections below take the steps from the foot.
 
 On disk a journal is kept in a **log**: a file that only takes appends, also called a write-ahead log or WAL ([wal](wal-spec.md) §2). A header says what kind of file it is. Frames follow, one for each record: its length, its bytes, and a checksum. A write that a crash cut short shows: its frame runs past the end of the file or fails its checksum.
 
-Four calls change the file. `open` keeps the whole frames and cuts the file where they end. `append` adds records and forces them to disk before it returns. `truncate` drops the records past a given one. `rewrite` replaces the file, and leaves the old file or the new, never a mix. So a crash costs only what no append acknowledged. Figure 2 draws the file, then what each call leaves of it.
+Four calls change the file. `open` keeps the whole frames and cuts the file where they end. `append` adds records and forces them to disk before it returns. `truncate` drops the records past a given one. `rewrite` replaces the file, and leaves the old file or the new, never a mix. So a crash costs only what no append acknowledged. Figure 3 draws the file, then what each call leaves of it.
 
-![Figure 2, the write-ahead log: at the top the file, a header of three cells named the magic, the frame version, and the record schema, then three frames, the first with its cells named the length, the payload, and the checksum. Under it four rows, one for each call, with what the call does, why, and a drawing of the file after it. Open keeps the header and three frames and drops a torn frame after them. Append keeps three frames and writes two after them. Truncate keeps two frames and drops three. Rewrite writes the header and two frames anew and drops three.](figures/wal.svg)
+![Figure 3, the write-ahead log: at the top the file, a header of three cells named the magic, the frame version, and the record schema, then three frames, the first with its cells named the length, the payload, and the checksum. Under it four rows, one for each call, with what the call does, why, and a drawing of the file after it. Open keeps the header and three frames and drops a torn frame after them. Append keeps three frames and writes two after them. Truncate keeps two frames and drops three. Rewrite writes the header and two frames anew and drops three.](figures/wal.svg)
 
 ### 2.2 The actor
 
 An **actor** is state that nothing else can touch. A **message** is the only way in. Messages wait in the actor's **mailbox**, and the actor handles them one at a time, each to its end. So two things never happen at once inside an actor ([actor](actor-spec.md) §2).
 
-A sender holds an `ActorRef`, which names the actor and holds none of its state. On the actor's node a message goes straight into the `Mailbox`. From another node it crosses in an `Envelope`, the only time a message is encoded. Both ends encode it in Postcard, a compact binary format: a run of bytes costs about its own length on the wire, where JSON, which writes each byte as a number, would cost more than ten times that. The `Actor` handles it, and a `Reply` returns: an answer, or the reason there is none. Figure 3 draws the five parts over two nodes.
+A sender holds an `ActorRef`, which names the actor and holds none of its state. On the actor's node a message goes straight into the `Mailbox`. From another node it crosses in an `Envelope`, the only time a message is encoded. Both ends encode it in Postcard, a compact binary format: a run of bytes costs about its own length on the wire, where JSON, which writes each byte as a number, would cost more than ten times that. The `Actor` handles it, and a `Reply` returns: an answer, or the reason there is none. Figure 4 draws the five parts over two nodes.
 
-![Figure 3, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](figures/actor.svg)
+![Figure 4, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](figures/actor.svg)
 
 An actor uses no log. The two lowest steps stand side by side and meet in the step above them.
 
@@ -115,9 +128,9 @@ An **entity** is an actor with a name and a journal, and the actor is the journa
 3. It folds the committed records into its state.
 4. It replies. Only now does the caller hear that its prompt was accepted.
 
-So a caller never hears of a change that can still be lost, and the state holds only what the journal holds ([entity](entity-spec.md) §2, §6). Figure 4 draws the four steps over the same four marks: the caller, the mailbox, the state, and the journal.
+So a caller never hears of a change that can still be lost, and the state holds only what the journal holds ([entity](entity-spec.md) §2, §6). Figure 5 draws the four steps over the same four marks: the caller, the mailbox, the state, and the journal.
 
-![Figure 4, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](figures/entity.svg)
+![Figure 5, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](figures/entity.svg)
 
 The entity spec calls what a command decides an event. An event is journaled as a record, and this page says record.
 
@@ -129,9 +142,9 @@ An entity's journal is on disk. Its mailbox and state are in memory, and form it
 - Idleness drops it. The journal stays, so an unused entity holds no memory. An entity that comes back soon after it was dropped is kept twice as long the next time, so a caller that returns at a steady pace does not pay for a rebuild on every message.
 - A stopped node takes it, with any message on its way. The journal stays.
 
-Each time, the next message makes a new activation in the state the last committed record gives, as §1.4 promised. The journal is the entity, and an activation can be thrown away ([entity](entity-spec.md) §8). Figure 5 draws the three changes. Its rows also say on which node the journal and the activation sit, which §3.1 explains.
+Each time, the next message makes a new activation in the state the last committed record gives, as §1.4 promised. The journal is the entity, and an activation can be thrown away ([entity](entity-spec.md) §8). Figure 6 draws the three changes. Its rows also say on which node the journal and the activation sit, which §3.1 explains.
 
-![Figure 5, the activation of one entity: three rows, each with what the change does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row a message goes from the caller to the mailbox, an arrow leads from the journal to the state, and the mailbox and the state are made. In the second the mailbox and the state are dashed, dropped, and the journal is kept. In the third a message goes from the caller to a dashed mailbox, the mailbox and the state are dropped, and the journal is kept.](figures/entity-activation.svg)
+![Figure 6, the activation of one entity: three rows, each with what the change does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row a message goes from the caller to the mailbox, an arrow leads from the journal to the state, and the mailbox and the state are made. In the second the mailbox and the state are dashed, dropped, and the journal is kept. In the third a message goes from the caller to a dashed mailbox, the mailbox and the state are dropped, and the journal is kept.](figures/entity-activation.svg)
 
 ### 2.5 The workflow
 
@@ -142,9 +155,9 @@ An entity only answers messages. A model call is work of another kind: it takes 
 3. It launches each outside the activation, so a slow call holds up no message.
 4. The effect's outcome returns to the mailbox as a message and is journaled as a record, which the next tick reads.
 
-Step 2 reads only the journal, so an activation made after a crash finds the unfinished work unprompted ([workflow](workflow-spec.md) §2). Figure 6 draws one pass.
+Step 2 reads only the journal, so an activation made after a crash finds the unfinished work unprompted ([workflow](workflow-spec.md) §2). Figure 7 draws one pass.
 
-![Figure 6, one pass of a workflow's cycle: four rows, each with what the step does, why, and the same drawing of a mailbox, the state, the journal, and an effect. In the first row a tick goes from the journal over the row into the mailbox. In the second an arrow leads from the mailbox to the state. In the third an arrow leads from the journal to the effect. In the fourth the outcome returns from the effect over the row into the mailbox, then through the state to the journal, whose last cell is written.](figures/workflow.svg)
+![Figure 7, one pass of a workflow's cycle: four rows, each with what the step does, why, and the same drawing of a mailbox, the state, the journal, and an effect. In the first row a tick goes from the journal over the row into the mailbox. In the second an arrow leads from the mailbox to the state. In the third an arrow leads from the journal to the effect. In the fourth the outcome returns from the effect over the row into the mailbox, then through the state to the journal, whose last cell is written.](figures/workflow.svg)
 
 ### 2.6 The agent
 
@@ -177,13 +190,13 @@ A tick launches five kinds of effect. Three concern a child: an agent can hand p
 | `Cancel` | a child agent |
 | `Delete` | a child agent |
 
-`Fail` is the one effect that reaches nothing: it answers a call the agent refused. Figure 7 draws the loop from the two tables, with the alarm over the mailbox it reaches. It draws the sandbox apart from the node, though part of it runs in the node's process (§4.2), and a child agent apart, though a child is an agent like this one.
+`Fail` is the one effect that reaches nothing: it answers a call the agent refused. Figure 8 draws the loop from the two tables, with the alarm over the mailbox it reaches. It draws the sandbox apart from the node, though part of it runs in the node's process (§4.2), and a child agent apart, though a child is an agent like this one.
 
-![Figure 7, the run loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox, and an alarm over the mailbox reaches it too. The journal sends a tick back to the mailbox and launches five effects inside the frame, which reach the model, the sandbox, and a child agent outside it; the last three reach the one box of a child agent. An effect's outcome comes back to the mailbox as a message.](figures/agent-run-loop.svg)
+![Figure 8, the run loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox, and an alarm over the mailbox reaches it too. The journal sends a tick back to the mailbox and launches five effects inside the frame, which reach the model, the sandbox, and a child agent outside it; the last three reach the one box of a child agent. An effect's outcome comes back to the mailbox as a message.](figures/agent-run-loop.svg)
 
 After the crash of §1.4 the new activation ticks and finds what rows 1 to 6 owe: the edit. Each tool declares what happens then: the agent runs it again, or reports it as interrupted and lets the model decide ([agent](agent-spec.md) §5.3). A model call cut short is made again, since no record answers it. An agent with unfinished work resumes with nobody asking, when its alarm is due. A message that reaches it first, such as its caller asking again, resumes it sooner ([agent](agent-spec.md) §4.4).
 
-An agent nobody needs any more still holds its journal and its files. A caller has three more messages for that, outside the loop Figure 7 draws:
+An agent nobody needs any more still holds its journal and its files. A caller has three more messages for that, outside the loop Figure 8 draws:
 
 - **Archiving** an agent (`agent.Archive`) ends its runs and closes it to new turns. Its journal stays, so the conversation can still be read, and `agent.Unarchive` opens the agent again.
 - **Deleting** an agent (`agent.Delete`) gives its storage back. The agent writes one last record, the **tombstone**, drops every record before it, and deletes its files. The tombstone stays, and the agent's name is never used again.
@@ -215,9 +228,9 @@ In a cluster a record is committed once a majority of the set, the leader counte
 
 A caller need not know which node leads. It holds a **reference**, a handle made from the agent's name. The name alone places the agent: its hash lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). So a reference finds the leader from any node and sends to it.
 
-Figure 8 draws one entity across a set of three, from the table.
+Figure 9 draws one entity across a set of three, from the table.
 
-![Figure 8, a replica set: three nodes, each in its own frame, each with what its role does and why it is there. The leader, in the middle, holds a mailbox, the state, and the journal, and a caller reaches its mailbox. A replica above and a replica below each hold a journal, and the leader's journal reaches both.](figures/replica-set.svg)
+![Figure 9, a replica set: three nodes, each in its own frame, each with what its role does and why it is there. The leader, in the middle, holds a mailbox, the state, and the journal, and a caller reaches its mailbox. A replica above and a replica below each hold a journal, and the leader's journal reaches both.](figures/replica-set.svg)
 
 Nothing in §1 and §2 changes: the journal has three copies, and committed means stored on two.
 
@@ -230,7 +243,7 @@ Two things could go wrong: the new leader could miss a record, and the old leade
 - Each election has a **term**, a number that only grows.
 - A store's **fence** is the highest term it has accepted, and it refuses an append under a lower one.
 
-So a leader that is only cut off commits nothing: the replicas refuse its term. This change of leader is a **failover**. From the top of Figure 8:
+So a leader that is only cut off commits nothing: the replicas refuse its term. This change of leader is a **failover**. From the top of Figure 9:
 
 | Was | Becomes | Because | Why |
 |---|---|---|---|
@@ -242,9 +255,9 @@ The recovered journal holds every record ever reported committed ([entity-storag
 
 In the example, the node is switched off after row 6. One of the other two is elected and recovers rows 1 to 6. The agent activates there, settles the edit, and goes on to row 9. The caller sees a pause.
 
-A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([entity-storage](entity-storage-spec.md) §10). Figure 9 draws the set of Figure 8 after its leader failed.
+A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([entity-storage](entity-storage-spec.md) §10). Figure 10 draws the set of Figure 9 after its leader failed.
 
-![Figure 9, a failover: the three nodes of Figure 8, each with what became of it, how, and why. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](figures/failover.svg)
+![Figure 10, a failover: the three nodes of Figure 9, each with what became of it, how, and why. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](figures/failover.svg)
 
 ### 3.3 A prompt's way
 
@@ -268,9 +281,9 @@ A **principal** is the tenant that a bearer token proves, and the gateway keeps 
 
 SSE, server-sent events, is a stream over HTTP. The caller reads the journal itself, record by record, as it is committed. A failover changes which node the two middle hops reach, and a caller sees only a pause ([agent-gateway](agent-gateway-spec.md) §6, [entity](entity-spec.md) §7.2).
 
-A node also runs the tools of each agent it leads, in a sandbox on that node: an agent's journal is on three nodes, and its tools run on one. Figure 10 draws the hops over the replica set of Figure 8, each tier over what runs in it.
+A node also runs the tools of each agent it leads, in a sandbox on that node: an agent's journal is on three nodes, and its tools run on one. Figure 11 draws the hops over the replica set of Figure 9, each tier over what runs in it.
 
-![Figure 10, a request's way through a gateway: a caller, a gateway, the three nodes of Figure 8, and the model in a line, under the names of the caller, gateway, cluster, and provider processes with what runs in each and how many. An HTTP request goes from the caller to the gateway, and a command from the gateway to the mailbox of the leader. Committed records come back from the leader's journal to the gateway, and events over SSE from the gateway to the caller. The leader's journal reaches the two replicas, and the leader reaches the model. Under the drawing, a row for each of the four hops says what it carries, the two ends it joins, and what follows from it.](figures/agent-gateway.svg)
+![Figure 11, a request's way through a gateway: a caller, a gateway, the three nodes of Figure 9, and the model in a line, under the names of the caller, gateway, cluster, and provider processes with what runs in each and how many. An HTTP request goes from the caller to the gateway, and a command from the gateway to the mailbox of the leader. Committed records come back from the leader's journal to the gateway, and events over SSE from the gateway to the caller. The leader's journal reaches the two replicas, and the leader reaches the model. Under the drawing, a row for each of the four hops says what it carries, the two ends it joins, and what follows from it.](figures/agent-gateway.svg)
 
 ### 3.4 How a cluster agrees on a leader
 
@@ -287,9 +300,9 @@ This section can wait on a first reading. A replica set elects its leader (§3.2
 
 Each decision is the input of the next: the replica set is chosen among the members, the leader among the set, and only the leader appends a record, under a term the stores check ([actor-cluster](actor-cluster-spec.md) §3.5, §5.4.3; [entity-storage](entity-storage-spec.md) §4, §6). So a write waits on no election, and a failover is the third decision made again.
 
-Figure 11 draws the four decisions over a cluster of five nodes, the first at the top.
+Figure 12 draws the four decisions over a cluster of five nodes, the first at the top.
 
-![Figure 11, the decisions of consensus: four rows over the same five nodes, each with what the decision settles, by what, and why. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](figures/consensus.svg)
+![Figure 12, the decisions of consensus: four rows over the same five nodes, each with what the decision settles, by what, and why. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](figures/consensus.svg)
 
 The specs hold three details more. A system of one node commits a journal on its one store, with no majority ([entity-storage](entity-storage-spec.md) §2, §3.1). A shard can move from one replica set to another ([entity-storage](entity-storage-spec.md) §6). Replicated storage requires the leader-based control plane the table describes, and the cluster's other modes keep the members some other way ([actor-cluster](actor-cluster-spec.md) §5.4).
 
@@ -317,9 +330,9 @@ The sandbox offers these as the rungs of the **execution ladder**. A call climbs
 | `Network` | Not offered yet | | | |
 | `Native` | As a command in a machine that mounts the workspace as its home | a machine, when a call first needs it | the mount, the machine | So only a call that needs a machine starts one |
 
-A wasm module is a sealed compartment in the node's own process that runs a script over the workspace. Figure 12 draws the ladder from this table, the lowest rung at the foot. In the example the edit of row 6 stops at the first rung, and the tests of row 4 climb to the last.
+A wasm module is a sealed compartment in the node's own process that runs a script over the workspace. Figure 13 draws the ladder from this table, the lowest rung at the foot. In the example the edit of row 6 stops at the first rung, and the tests of row 4 climb to the last.
 
-![Figure 12, the Agent execution ladder: four rows from the workspace rung at the foot to the native rung, each with the sentence that says how a call runs there, what the rung starts, and why the rung is there. At the foot a call reaches the workspace itself; at the compute rung it reaches a wasm module, which reaches the workspace; the network rung adds nothing yet; at the native rung it reaches a machine that the mount joins to the workspace.](figures/agent-execution-ladder.svg)
+![Figure 13, the Agent execution ladder: four rows from the workspace rung at the foot to the native rung, each with the sentence that says how a call runs there, what the rung starts, and why the rung is there. At the foot a call reaches the workspace itself; at the compute rung it reaches a wasm module, which reaches the workspace; the network rung adds nothing yet; at the native rung it reaches a machine that the mount joins to the workspace.](figures/agent-execution-ladder.svg)
 
 An entity has one writer at a time, so a mount lasts no longer than the activation that made it: when the activation ends, its machine stops ([machine-host](machine-host-spec.md) §3.3). After the crash of §1.4 the new activation opens a fresh sandbox over the rebuilt workspace. The files are back, and what was running is not ([agent](agent-spec.md) §5.3).
 
@@ -335,7 +348,7 @@ Starting a machine is the slow part of the first call that needs one. A containe
 
 ## 5. Crates
 
-This section is for a reader of the code. Figure 13 draws the product's crates from the layer, dependency, and seam tables of the architecture page ([architecture](architecture.md) §1.2, §2, §3):
+This section is for a reader of the code. Figure 14 draws the product's crates from the layer, dependency, and seam tables of the architecture page ([architecture](architecture.md) §1.2, §2, §3):
 
 - A band is a layer, and holds one crate for each specification: the first crate of the specification's row that depends on another crate of the workspace.
 - The layers built on the write-ahead log stand in one column, and the machine host, built on none of them, in a second.
@@ -343,7 +356,7 @@ This section is for a reader of the code. Figure 13 draws the product's crates f
 - Under a crate's name stand the first plug point and the first boundary its specification's seams table lists for it. A hollow dot marks the plug point, which the crate asks someone to supply, and a full dot the boundary, which it offers.
 - The mount is the one line between the columns: it joins the entity to the machine host, and no dependency does.
 
-![Figure 13, the Agent product: the layers from the write-ahead log to the workflow in one column, the machine host in a second, the mount joining the entity to the machine host, and above them the agent layer, whose sandbox stands over the machine host, and the gateway, each crate with the first plug point and the first boundary of its specification.](figures/agent-crates.svg)
+![Figure 14, the Agent product: the layers from the write-ahead log to the workflow in one column, the machine host in a second, the mount joining the entity to the machine host, and above them the agent layer, whose sandbox stands over the machine host, and the gateway, each crate with the first plug point and the first boundary of its specification.](figures/agent-crates.svg)
 
 ## 6. Deployment
 
@@ -351,6 +364,6 @@ This section is for an operator. Three or more `agent-node` nodes form the clust
 
 One or more `agent-gateway` processes join the same transport as non-voting members that host nothing: each authenticates bearer tokens and addresses agent entities directly. Clients (`agent-tui`, `curl`) speak HTTP and Server-Sent Events to a gateway and never join the cluster.
 
-The nodes and the gateways speak over the actor transport, TCP with optional mutual TLS. Figure 10 draws these processes and a request's way across them (§3.3).
+The nodes and the gateways speak over the actor transport, TCP with optional mutual TLS. Figure 11 draws these processes and a request's way across them (§3.3).
 
 An operator has three guides: [standalone-deployment](standalone-deployment.md) for the agent cluster on one host, [k8s](../k8s/README.md) for a Kubernetes StatefulSet, and [systemd](../deploy/systemd/README.md) for bare metal.

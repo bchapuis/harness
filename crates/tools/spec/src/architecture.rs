@@ -7,8 +7,9 @@
 //! The architecture page is the map of the crates. A product has a page of
 //! its own ([`page`]), which stands alone and holds the tables of its
 //! figures: its build ladder and its steps, the roles, the failover, and the
-//! decisions, and for the Agent the messages, the effects, the rungs, the
-//! processes, and the hops. A table of what the products share stands on every
+//! decisions, and for the Agent the records of its example, the moments of
+//! its crash, the messages, the effects, the rungs, the processes, and the
+//! hops. A table of what the products share stands on every
 //! page with the same rows ([`SHARED`]), and its figure is drawn from the
 //! first product's page. A page shows its figures ([`shown`]) where it
 //! teaches them.
@@ -417,24 +418,54 @@ pub struct Call {
 /// The rows of the first table in `document` headed `Call` and `Does`, in
 /// page order.
 pub fn calls(document: &str) -> Vec<Call> {
-    done(document, "Call")
+    done(document, "Call", "Does")
 }
 
 /// The rows of the first table in `document` headed `Step` and `Does`, in
 /// page order: the steps of a layer's own figure.
 pub fn stages(document: &str) -> Vec<Call> {
-    done(document, "Step")
+    done(document, "Step", "Does")
 }
 
 /// The rows of the first table in `document` headed `Change` and `Does`, in
 /// page order: what happens to an activation, in a layer's second figure.
 pub fn changes(document: &str) -> Vec<Call> {
-    done(document, "Change")
+    done(document, "Change", "Does")
 }
 
-/// The rows of the first table in `document` headed `first` and `Does`.
-fn done(document: &str, first: &str) -> Vec<Call> {
-    rows_of(document, first, "Does")
+/// The rows of the first table in the Agent's page headed `Moment` and
+/// `What happens`, in page order: a run before its node stops and after.
+pub fn moments() -> Vec<Call> {
+    done(&page(EXECUTION), "Moment", "What happens")
+}
+
+/// One row of the journal table of the Agent's page.
+#[derive(Debug, Clone, Default)]
+pub struct Record {
+    /// The record's place in the journal, as the page numbers it.
+    pub number: String,
+    /// The record's name, as the page writes it, in backticks.
+    pub name: String,
+}
+
+/// The rows of the first table in the Agent's page headed `#` and `Record`,
+/// in page order: the journal of the page's example.
+pub fn records() -> Vec<Record> {
+    agent("#", "Record")
+        .into_iter()
+        .map(|cells| {
+            let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
+            Record {
+                number: cell(0),
+                name: cell(1),
+            }
+        })
+        .collect()
+}
+
+/// The rows of the first table in `document` headed `first` and `second`.
+fn done(document: &str, first: &str, second: &str) -> Vec<Call> {
+    rows_of(document, first, second)
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();

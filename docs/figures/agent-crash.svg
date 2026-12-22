@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="620" viewBox="0 0 1040 620" font-family="'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace" stroke-width="1" stroke-linejoin="round" letter-spacing="0.6"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ffffff"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9b6f3"/></pattern></defs>
+<rect width="1040" height="620" fill="#ffffff" stroke="none"/>
+<path d="M60.0 402.0L980.0 402.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">FINISHED</text>
+<text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE NEW NODE SETTLES THE EDIT,</text>
+<text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AND THE RUN GOES ON TO ITS ANSWER</text>
+<text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE CALLER SEES ONLY A PAUSE</text>
+<rect x="440.0" y="420.0" width="482.0" height="24.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="440.0" y="455.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="494.0" y="455.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="548.0" y="455.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="602.0" y="455.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="656.0" y="455.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="710.0" y="455.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="764.0" y="455.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="818.0" y="455.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="872.0" y="455.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<path d="M789.0 455.0L789.0 445.0" fill="none" stroke="#4a43e0"/>
+<path d="M792.5 451.0L789.0 445.0L785.5 451.0" fill="none" stroke="#4a43e0"/>
+<path d="M843.0 455.0L843.0 445.0" fill="none" stroke="#4a43e0"/>
+<path d="M846.5 451.0L843.0 445.0L839.5 451.0" fill="none" stroke="#4a43e0"/>
+<path d="M897.0 455.0L897.0 445.0" fill="none" stroke="#4a43e0"/>
+<path d="M900.5 451.0L897.0 445.0L893.5 451.0" fill="none" stroke="#4a43e0"/>
+<path d="M843.0 473.0L843.0 491.0" fill="none" stroke="#b9b6f3"/>
+<text x="843.0" y="500.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ModelResponse</text>
+<text x="897.0" y="486.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">RunEnded</text>
+<path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">REBUILT</text>
+<text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ANOTHER NODE FOLDS THE SIX RECORDS,</text>
+<text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AND FINDS THE EDIT'S RESULT MISSING</text>
+<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO WHAT IS STILL OWED NEEDS NO ONE TO REMEMBER IT</text>
+<rect x="440.0" y="296.0" width="320.0" height="24.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="440.0" y="331.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="494.0" y="331.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="548.0" y="331.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="602.0" y="331.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="656.0" y="331.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="710.0" y="331.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="764.0" y="331.0" width="50.0" height="18.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<path d="M465.0 331.0L465.0 321.0" fill="none" stroke="#4a43e0"/>
+<path d="M468.5 327.0L465.0 321.0L461.5 327.0" fill="none" stroke="#4a43e0"/>
+<path d="M519.0 331.0L519.0 321.0" fill="none" stroke="#4a43e0"/>
+<path d="M522.5 327.0L519.0 321.0L515.5 327.0" fill="none" stroke="#4a43e0"/>
+<path d="M573.0 331.0L573.0 321.0" fill="none" stroke="#4a43e0"/>
+<path d="M576.5 327.0L573.0 321.0L569.5 327.0" fill="none" stroke="#4a43e0"/>
+<path d="M627.0 331.0L627.0 321.0" fill="none" stroke="#4a43e0"/>
+<path d="M630.5 327.0L627.0 321.0L623.5 327.0" fill="none" stroke="#4a43e0"/>
+<path d="M681.0 331.0L681.0 321.0" fill="none" stroke="#4a43e0"/>
+<path d="M684.5 327.0L681.0 321.0L677.5 327.0" fill="none" stroke="#4a43e0"/>
+<path d="M735.0 331.0L735.0 321.0" fill="none" stroke="#4a43e0"/>
+<path d="M738.5 327.0L735.0 321.0L731.5 327.0" fill="none" stroke="#4a43e0"/>
+<text x="789.0" y="362.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ToolOutcome</text>
+<path d="M60.0 154.0L980.0 154.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">STOPPED</text>
+<text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE NODE IS GONE, AND THE STATE WITH IT</text>
+<text x="60.0" y="240.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO ONLY WHAT WAS WRITTEN DOWN IS LEFT</text>
+<rect x="440.0" y="172.0" width="320.0" height="24.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<rect x="440.0" y="207.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="494.0" y="207.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="548.0" y="207.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="602.0" y="207.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="656.0" y="207.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="710.0" y="207.0" width="50.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">RUNNING</text>
+<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE NODE WRITES SIX RECORDS, AND</text>
+<text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FOLDS EACH INTO THE STATE IT HOLDS</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE STATE SAYS NOTHING THE JOURNAL DOES NOT</text>
+<rect x="440.0" y="48.0" width="320.0" height="24.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<rect x="440.0" y="83.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="494.0" y="83.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="548.0" y="83.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="602.0" y="83.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="656.0" y="83.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<rect x="710.0" y="83.0" width="50.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
+<path d="M465.0 83.0L465.0 73.0" fill="none" stroke="#4a43e0"/>
+<path d="M468.5 79.0L465.0 73.0L461.5 79.0" fill="none" stroke="#4a43e0"/>
+<path d="M519.0 83.0L519.0 73.0" fill="none" stroke="#4a43e0"/>
+<path d="M522.5 79.0L519.0 73.0L515.5 79.0" fill="none" stroke="#4a43e0"/>
+<path d="M573.0 83.0L573.0 73.0" fill="none" stroke="#4a43e0"/>
+<path d="M576.5 79.0L573.0 73.0L569.5 79.0" fill="none" stroke="#4a43e0"/>
+<path d="M627.0 83.0L627.0 73.0" fill="none" stroke="#4a43e0"/>
+<path d="M630.5 79.0L627.0 73.0L623.5 79.0" fill="none" stroke="#4a43e0"/>
+<path d="M681.0 83.0L681.0 73.0" fill="none" stroke="#4a43e0"/>
+<path d="M684.5 79.0L681.0 73.0L677.5 79.0" fill="none" stroke="#4a43e0"/>
+<path d="M735.0 83.0L735.0 73.0" fill="none" stroke="#4a43e0"/>
+<path d="M738.5 79.0L735.0 73.0L731.5 79.0" fill="none" stroke="#4a43e0"/>
+<text x="465.0" y="114.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">AgentCreated</text>
+<path d="M519.0 101.0L519.0 119.0" fill="none" stroke="#b9b6f3"/>
+<text x="519.0" y="128.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">TurnSubmitted</text>
+<text x="573.0" y="114.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">RunStarted</text>
+<path d="M627.0 101.0L627.0 119.0" fill="none" stroke="#b9b6f3"/>
+<text x="627.0" y="128.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ModelResponse</text>
+<text x="681.0" y="114.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ToolOutcome</text>
+<path d="M735.0 101.0L735.0 119.0" fill="none" stroke="#b9b6f3"/>
+<text x="735.0" y="128.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">ModelResponse</text>
+<text x="774.0" y="63.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">STATE</text>
+<text x="774.0" y="95.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">JOURNAL</text>
+<rect x="60.0" y="560.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
+<text x="116.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">HELD</text>
+<rect x="310.0" y="560.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="366.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">WRITTEN AT THIS MOMENT</text>
+<rect x="560.0" y="560.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="616.0" y="574.0" font-size="10" fill="#4a43e0" text-anchor="start">MISSING</text>
+</svg>
