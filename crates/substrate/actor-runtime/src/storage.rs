@@ -11,6 +11,10 @@
 //! - `voters`: the stamped JSON record `{index, voters, removed}`, the voter set
 //!   applied, replaced atomically. Absent until a voter change applies.
 //!
+//! The three stamped files hold a checksum between the stamp and the record: a
+//! flipped digit in `term` is still a term, and a voter that loaded it could
+//! vote twice. The log checksums each of its own records.
+//!
 //! Every write is on disk when it returns. A snapshot is written before the log
 //! drops the entries it covers, so a crash between the two leaves a log that
 //! reaches below the snapshot, and opening drops those records.
@@ -52,6 +56,7 @@ use actor_cluster::StorageAck;
 use serde::Deserialize;
 use serde::Serialize;
 use wal::Wal;
+use xxhash_rust::xxh3::xxh3_64;
 
 /// The longest log record written or read back: the longest command a leader
 /// takes, and room for the index, the term, and the tags around it. A longer
@@ -61,14 +66,14 @@ const MAX_RECORD_BYTES: u32 = MAX_COMMAND_BYTES as u32 + 64;
 // The four formats of compatibility §4.
 const LOG: compatibility::Format = compatibility::Format::new("actor.raft.log", 1);
 const TERM: compatibility::Stamp =
-    compatibility::Stamp::new(b"ACTERM", compatibility::Format::new("actor.raft.term", 1));
+    compatibility::Stamp::new(b"ACTERM", compatibility::Format::new("actor.raft.term", 2));
 const SNAPSHOT: compatibility::Stamp = compatibility::Stamp::new(
     b"ACSNAP",
-    compatibility::Format::new("actor.raft.snapshot", 1),
+    compatibility::Format::new("actor.raft.snapshot", 2),
 );
 const VOTERS: compatibility::Stamp = compatibility::Stamp::new(
     b"ACVOTR",
-    compatibility::Format::new("actor.raft.voters", 1),
+    compatibility::Format::new("actor.raft.voters", 2),
 );
 
 /// The term and the vote cast in it: one decision, so one record.
@@ -209,7 +214,7 @@ impl RaftStorage for FileRaftStorage {
     fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck {
         self.write("term", |inner| {
             let body = serde_json::to_vec(&TermRecord { term, voted_for }).map_err(invalid)?;
-            wal::atomic_replace(&self.dir.join("term"), &TERM.stamp(&body))?;
+            wal::atomic_replace(&self.dir.join("term"), &seal(&TERM, &body))?;
             inner.state.apply_term_and_vote(term, voted_for);
             Ok(())
         })
@@ -249,7 +254,7 @@ impl RaftStorage for FileRaftStorage {
             };
             let body = postcard::to_allocvec(&record).map_err(invalid)?;
             // The snapshot first: `open` repairs a crash before the log is cut.
-            wal::atomic_replace(&self.dir.join("snapshot"), &SNAPSHOT.stamp(&body))?;
+            wal::atomic_replace(&self.dir.join("snapshot"), &seal(&SNAPSHOT, &body))?;
             inner.state.apply_snapshot(index, term, data);
             let kept: Vec<(u64, RaftEntry)> =
                 (index + 1..).zip(inner.state.log.iter().cloned()).collect();
@@ -260,7 +265,7 @@ impl RaftStorage for FileRaftStorage {
     fn save_voters(&self, voters: &AppliedVoters) -> StorageAck {
         self.write("voter set", |inner| {
             let body = serde_json::to_vec(voters).map_err(invalid)?;
-            wal::atomic_replace(&self.dir.join("voters"), &VOTERS.stamp(&body))?;
+            wal::atomic_replace(&self.dir.join("voters"), &seal(&VOTERS, &body))?;
             inner.state.apply_voters(voters);
             Ok(())
         })
@@ -300,6 +305,24 @@ fn create_dir(dir: &Path, sync: &mut impl FnMut(&Path) -> io::Result<()>) -> io:
     sync(parent)
 }
 
+/// A file's bytes: the stamp, the record's XXH3-64 as a little-endian `u64`, and
+/// the record.
+fn seal(stamp: &compatibility::Stamp, record: &[u8]) -> Vec<u8> {
+    let checksum = xxh3_64(record).to_le_bytes();
+    stamp.stamp(&[&checksum, record].concat())
+}
+
+/// The record behind a checksum, if the two agree.
+fn verify(body: &[u8]) -> Result<&[u8], String> {
+    let Some((checksum, record)) = body.split_first_chunk() else {
+        return Err("it ends inside its checksum".to_string());
+    };
+    if u64::from_le_bytes(*checksum) != xxh3_64(record) {
+        return Err("its checksum does not match".to_string());
+    }
+    Ok(record)
+}
+
 /// Read the stamped file at `path`, or `None` when there is none.
 fn read_stamped<T, E: Display>(
     path: &Path,
@@ -318,7 +341,8 @@ fn read_stamped<T, E: Display>(
             path.display()
         ))
     })?;
-    decode(body).map(Some).map_err(|err| {
+    let record = verify(body).and_then(|record| decode(record).map_err(|err| err.to_string()));
+    record.map(Some).map_err(|err| {
         invalid(format!(
             "{} is corrupt ({err}): restore it, or remove the node's state and rejoin the \
              node as a new member",
@@ -421,7 +445,7 @@ mod tests {
             data: b"state".to_vec(),
         };
         let body = postcard::to_allocvec(&record).unwrap();
-        fs::write(dir.path().join("snapshot"), SNAPSHOT.stamp(&body)).unwrap();
+        fs::write(dir.path().join("snapshot"), seal(&SNAPSHOT, &body)).unwrap();
 
         let storage = open(dir.path());
         let state = storage.load();
@@ -430,6 +454,108 @@ mod tests {
         assert!(storage.append(3, &[entry(2, 4)]).persisted());
         drop(storage);
         assert_eq!(open(dir.path()).load().log, vec![entry(2, 3), entry(2, 4)]);
+    }
+
+    /// An append over a conflict truncates, then writes. The entries it drops
+    /// were never committed, so a crash between the two leaves a sound log.
+    #[test]
+    fn a_crash_between_an_appends_truncate_and_its_write_loses_only_the_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(dir.path());
+        let entries = [entry(1, 1), entry(1, 2), entry(1, 3)];
+        assert!(storage.append(0, &entries).persisted());
+        storage.lock().log.truncate(1).unwrap();
+        drop(storage);
+
+        let storage = open(dir.path());
+        assert_eq!(storage.load().log, vec![entry(1, 1)]);
+        assert!(storage.append(1, &[entry(2, 2)]).persisted());
+        drop(storage);
+        assert_eq!(open(dir.path()).load().log, vec![entry(1, 1), entry(2, 2)]);
+    }
+
+    /// One flipped bit anywhere past the stamp, the checksum included, is
+    /// refused as corruption. In a term it would otherwise read as another term.
+    #[test]
+    fn a_flipped_bit_in_a_stamped_file_is_refused_as_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(dir.path());
+        assert!(storage.save_term_and_vote(41, None).persisted());
+        assert!(storage.save_snapshot(0, 1, b"state").persisted());
+        let applied = AppliedVoters {
+            index: 1,
+            voters: vec![NodeId::new(1)],
+            removed: false,
+        };
+        assert!(storage.save_voters(&applied).persisted());
+        drop(storage);
+        for (file, stamp) in [("term", TERM), ("snapshot", SNAPSHOT), ("voters", VOTERS)] {
+            let path = dir.path().join(file);
+            let sound = fs::read(&path).unwrap();
+            for at in stamp.magic().len() + 2..sound.len() {
+                let mut damaged = sound.clone();
+                damaged[at] ^= 1;
+                fs::write(&path, damaged).unwrap();
+                let err = FileRaftStorage::open(dir.path()).err().expect("refused");
+                assert!(err.to_string().contains("corrupt"), "{file} at {at}: {err}");
+            }
+            fs::write(&path, sound).unwrap();
+        }
+        assert_eq!(open(dir.path()).load().term, 41);
+    }
+
+    /// A change to these bytes is a new version of the format (compatibility
+    /// §3.2).
+    #[test]
+    fn each_stamped_file_keeps_the_bytes_of_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(dir.path());
+        let vote = Some(NodeId::new(2));
+        assert!(storage.save_term_and_vote(7, vote).persisted());
+        assert!(storage.save_snapshot(3, 2, b"st").persisted());
+        let applied = AppliedVoters {
+            index: 9,
+            voters: vec![NodeId::new(1), NodeId::new(2)],
+            removed: true,
+        };
+        assert!(storage.save_voters(&applied).persisted());
+        let pinned: [(&str, &[u8], &[u8]); 3] = [
+            ("term", b"ACTERM\x02\x00", br#"{"term":7,"voted_for":2}"#),
+            ("snapshot", b"ACSNAP\x02\x00", &[3, 2, 2, b's', b't']),
+            (
+                "voters",
+                b"ACVOTR\x02\x00",
+                br#"{"index":9,"voters":[1,2],"removed":true}"#,
+            ),
+        ];
+        for (file, stamp, record) in pinned {
+            let bytes = fs::read(dir.path().join(file)).unwrap();
+            let checksum = xxh3_64(record).to_le_bytes();
+            assert_eq!(bytes, [stamp, &checksum, record].concat(), "{file}");
+        }
+        assert_eq!(
+            xxh3_64(b"abc"),
+            0x78af_5f94_892f_3950,
+            "the checksum itself"
+        );
+    }
+
+    /// As above, for the log. `wal` pins the header and the frame around each
+    /// record.
+    #[test]
+    fn a_log_record_keeps_the_bytes_of_its_version() {
+        assert_eq!((LOG.name(), LOG.version()), ("actor.raft.log", 1));
+        let node = NodeId::new(5);
+        for (payload, tail) in [
+            (EntryPayload::Noop, &[0][..]),
+            (EntryPayload::AddVoter(node), &[1, 5]),
+            (EntryPayload::RemoveVoter(node), &[2, 5]),
+            (EntryPayload::App(vec![8, 9]), &[3, 2, 8, 9]),
+        ] {
+            let record = (300u64, RaftEntry { term: 4, payload });
+            let bytes = postcard::to_allocvec(&record).unwrap();
+            assert_eq!(bytes, [&[0xac, 0x02, 4], tail].concat());
+        }
     }
 
     #[test]
@@ -528,7 +654,7 @@ mod tests {
         let bare = serde_json::to_vec(&TermRecord::default()).unwrap();
         is_skew(&refusal("term", bare), "actor.raft.term");
 
-        let damaged = refusal("term", TERM.stamp(b"not a term"));
+        let damaged = refusal("term", seal(&TERM, b"not a term"));
         assert!(
             damaged.contains("corrupt") && damaged.contains("remove"),
             "{damaged}"

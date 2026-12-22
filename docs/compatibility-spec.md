@@ -58,6 +58,7 @@ An owner stamps at the coarsest grain that still identifies everything it writes
 
 - **Content-addressed blobs**, each named by the digest of its bytes and verified on every read (entity-storage §9).
 - **Node-local materializations** (facet scratch files, a machine's root), rebuilt on each activation or boot.
+- **Public HTTP APIs**, whose clients are not builds of this tree alone. The path names the version (`/v1`), and the body is JSON, whose fields carry names (agent-gateway §7.1).
 - **Process control files** (a microVM's configuration, PID, and console files), which one process owns.
 
 ## 4. The registry
@@ -69,9 +70,9 @@ Every durable or wire format MUST appear in this table.
 | `actor.wire` | 2 | in the association handshake | actor-cluster §8 |
 | `actor.membership` | 1 | `ACMEMB`, per committed payload | actor-cluster §5.4.3 |
 | `actor.raft.log` | 1 | log header's record schema | actor-cluster §3.4 |
-| `actor.raft.term` | 1 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |
-| `actor.raft.snapshot` | 1 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
-| `actor.raft.voters` | 1 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
+| `actor.raft.term` | 2 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |
+| `actor.raft.snapshot` | 2 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
+| `actor.raft.voters` | 2 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
 | `entity.record` | 1 | the envelope byte's high bit | entity-storage §11 |
 | `entity.workspace.record` | 2 | `ENWSPC`, ahead of each payload | entity-facets §5.1 |
 | `entity.snapshot` | 2 | `ENSNAP`, ahead of the composite | entity-storage §11 |

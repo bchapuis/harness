@@ -106,6 +106,7 @@ pub trait RaftStorage: Send + Sync + 'static {
 - What `Persisted` promises covers the directories a store creates to hold its state.
 - A store MUST accept a command of up to 1 MiB, the longest a leader appends (§3.5).
 - `load` MUST return the fold of every write acknowledged `Persisted`. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes; `save_voters` replaces the applied voter set (§3.5).
+- A store MUST keep a checksum with the term and vote, with the snapshot, and with the voter set, and MUST refuse to open over one that does not match: a flipped digit in a term is still a term, and a voter that loads it can vote twice.
 - A deployment MUST supply the same durable state for one group and node on every request, across restarts.
 - Its at-rest formats are `actor.raft.log`, `actor.raft.term`, `actor.raft.snapshot`, and `actor.raft.voters` (compatibility §4).
 
@@ -131,6 +132,7 @@ A boundary between a clustered system and the layers above, which run consensus 
 - The clustered system opens the control group itself.
 - Opening a group MUST start it on this node from the state its store holds. Its committed stream MUST yield the snapshot the store held, if any, then every entry committed past it, exactly once and in commit order, whichever of the node's tasks brought each commit.
 - A snapshot installed later MUST arrive on the same stream, in its place in commit order. The stream offers no replay from an index.
+- A follower that answers a snapshot MUST acknowledge the snapshot's index and nothing past it. An entry it holds beyond the snapshot was matched against no leader of this term, and counting it could commit an entry the follower does not hold.
 - A group has one committed stream per opening. Opening a group again restarts it from its store and ends the earlier stream; removing it ends the stream; where no group can run, the stream ends at once.
 - A proposal goes to the group's leader: a non-leader forwards it and MUST NOT apply it. A proposer learns of the commit from the committed stream and bounds its own wait. A leader MUST refuse a command longer than 1 MiB.
 - The founding voter set (§5.4.3 item 2) seeds every new group.
@@ -275,7 +277,7 @@ The coordinator admits joining to up, finalizes leaving to down, and applies the
 
 ### 5.5 Node down
 
-When a node's own view marks a node N down, or first shows it as removed, the node-down consequences follow on that node: every pending ask to an actor on N completes with `Unreachable` (actor §7), every locally watched actor on N yields a node-down termination signal (actor §9), and the registrations of actors hosted on N are pruned (actor §3.7). Resolving an id on N still yields a remote reference, and sends to it fail with `Unreachable` without waiting.
+When a node's own view marks a node N down, or first shows it as removed, the node-down consequences follow on that node: every pending ask to an actor on N completes with `Unreachable` (actor §7), every locally watched actor on N yields a node-down termination signal (actor §9), and the registrations of actors hosted on N are pruned (actor §3.7). Resolving an id on N still yields a remote reference, and sends to it fail with `Unreachable` without waiting. An ask or a watch made while N goes down MUST NOT fall between the two: it ends as one made just before or just after.
 
 A graceful leave (§5.3) and an operator's decommission reach down and these consequences without suspicion. A drain has none of them.
 
@@ -322,5 +324,5 @@ The actor catalog (actor §12) holds these rows, defined in this specification: 
 ## 10. Security considerations
 
 1. **Transport security.** Associations SHOULD support mutual TLS, and node identity SHOULD bind to a verified certificate.
-2. **Authentication and authorization.** The handshake SHOULD authenticate the peer and MAY enforce an allowlist of node identities. A cluster secret guards against accidental association across clusters, not an on-path adversary: on an unencrypted association anyone who sees one handshake can join. Per-envelope authorization is the authorizer's (§3.6).
+2. **Authentication and authorization.** The handshake SHOULD authenticate the peer and MAY enforce an allowlist of node identities. A cluster secret guards against accidental association across clusters, not an on-path adversary: on an unencrypted association anyone who sees one handshake can join. Per-envelope authorization is the authorizer's (§3.6). A transport MUST bound the handshakes it leaves unfinished at once and the time each can take, because anyone who reaches the port can start one.
 3. **Encryption is a stated choice.** A deployment's configuration MUST make a plaintext association an explicit choice, never the result of omitting TLS material.

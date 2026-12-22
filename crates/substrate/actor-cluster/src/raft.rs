@@ -1440,8 +1440,9 @@ impl RaftGroup {
                 snapshot: data,
             });
         }
-        let last = state.last_index();
-        append_reply(state, from, true, last, sent)
+        // Through the snapshot and no further: an entry held past it was
+        // matched against no leader of this term.
+        append_reply(state, from, true, index, sent)
     }
 
     fn handle_append_reply<E: Entropy>(
@@ -2177,6 +2178,54 @@ mod tests {
             Some(&(commit, b"shard-snapshot".to_vec()))
         );
         assert_eq!(net.group(G, N3).lock().commit, leader.lock().commit);
+    }
+
+    /// A follower's entries past the snapshot can conflict with the leader's:
+    /// acknowledging them would commit what it does not hold.
+    #[test]
+    fn a_snapshot_reply_acknowledges_only_the_snapshot() {
+        let wal = Arc::new(MemoryRaftStorage::new());
+        let stale = |tag| RaftEntry {
+            term: 1,
+            payload: EntryPayload::App(vec![tag]),
+        };
+        assert!(wal.save_term_and_vote(1, None).persisted());
+        assert!(wal.append(0, &[stale(1), stale(2), stale(3)]).persisted());
+        let follower = group_on(N2, G, &[N1, N2, N3], &[], TIMEOUT, wal);
+        let entropy = entropy(1);
+        // Committed through 1, so a snapshot of index 1 has nothing to install.
+        let commit = RaftMessage::Append {
+            term: 1,
+            leader: N1,
+            prev_index: 1,
+            prev_term: 1,
+            entries: Vec::new(),
+            commit: 1,
+            sent: 1,
+        };
+        follower.handle(N1, commit, Instant::ZERO, &entropy);
+        let install = RaftMessage::InstallSnapshot {
+            term: 2,
+            leader: N3,
+            snapshot_index: 1,
+            snapshot_term: 1,
+            voters: vec![N1, N2, N3],
+            learners: Vec::new(),
+            data: b"state".to_vec(),
+            sent: 2,
+        };
+        let out = follower.handle(N3, install, Instant::ZERO, &entropy);
+        assert!(matches!(
+            out.messages[..],
+            [(
+                N3,
+                RaftMessage::AppendReply {
+                    ok: true,
+                    match_index: 1,
+                    ..
+                }
+            )]
+        ));
     }
 
     #[test]

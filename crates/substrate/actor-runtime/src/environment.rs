@@ -32,6 +32,12 @@ fn saturating_nanos(nanos: u128) -> u64 {
 /// on two nodes, or before and after a restart, compare to within the skew of
 /// their wall clocks: a deadline journaled on one node is due at the same
 /// moment on the next (actor §3.5).
+///
+/// That skew is the one at the first reading. A wall clock corrected later, as
+/// when a node starts before its time is synchronized, or a host suspended
+/// while the process runs, leaves this clock off by the difference until the
+/// process restarts. It does not follow the correction, because the leader lease
+/// needs a clock that never steps (actor-cluster §3.5.1).
 #[derive(Clone, Copy)]
 pub struct TokioClock;
 

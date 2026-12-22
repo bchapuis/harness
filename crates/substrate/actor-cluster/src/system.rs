@@ -34,7 +34,6 @@ use actor::Registration;
 use actor::ReplyResult;
 use actor::Spawner;
 use actor::Terminated;
-use actor::TerminationReason;
 use actor::host::ActorFactory;
 use actor::host::LocalHost;
 use actor::host::ReceptionistState;
@@ -745,11 +744,14 @@ where
         payload: Vec<u8>,
         timeout: Duration,
     ) -> Result<Vec<u8>, CallError> {
-        if self.inner.membership.is_down(recipient.node()) {
-            return Err(CallError::Unreachable);
-        }
         let (tx, rx) = oneshot::channel();
         let id = self.inner.calls.register((recipient.node(), tx));
+        // Checked once registered: a down after the check finds the waiter in
+        // its cascade, and one before it is seen here.
+        if self.inner.membership.is_down(recipient.node()) {
+            self.inner.calls.take(id);
+            return Err(CallError::Unreachable);
+        }
         let frame = Frame::Envelope {
             recipient: recipient.clone(),
             manifest: manifest.to_string(),
@@ -808,19 +810,21 @@ where
             self.inner.host.watch(self, target, watcher, deliver);
             return;
         }
-        if self.inner.membership.is_down(target.node()) {
-            self.inner.spawner.launch(deliver(Terminated {
-                id: target,
-                reason: TerminationReason::NodeDown,
-            }));
-            return;
-        }
         // Held here for the cascade, and registered with the target's node for an
         // ordinary stop.
         self.inner
             .host
             .add_watch(target.clone(), watcher.clone(), deliver);
         let node = target.node();
+        // Checked once registered, as in `remote_ask`. The cascade takes each
+        // watch it reports, so running it twice signals once.
+        if self.inner.membership.is_down(node) {
+            let system = self.clone();
+            self.inner.spawner.launch(Box::pin(
+                async move { system.node_down_cascade(node).await },
+            ));
+            return;
+        }
         self.send_later(node, Frame::Watch { target, watcher });
     }
 
@@ -1567,8 +1571,8 @@ mod tests {
     const B: NodeId = NodeId::new(2);
     const C: NodeId = NodeId::new(3);
 
-    /// A node whose clock stands still, whose tasks never run, and whose frames
-    /// go nowhere: each test drives the steps itself.
+    /// A node whose clock stands still, whose tasks run until they first wait,
+    /// and whose frames go nowhere: each test drives the steps itself.
     #[derive(Clone)]
     struct Still;
 
@@ -1589,7 +1593,9 @@ mod tests {
     }
 
     impl Spawner for Still {
-        fn launch(&self, _task: BoxFuture<'static, ()>) {}
+        fn launch(&self, task: BoxFuture<'static, ()>) {
+            let _ = task.now_or_never();
+        }
     }
 
     impl Transport for Still {
@@ -1660,6 +1666,78 @@ mod tests {
         assert_eq!(answer.try_recv(), Ok(None));
         step(after.dispatch(B, ack(probed)));
         assert_eq!(answer.try_recv(), Ok(Some(3)));
+    }
+
+    /// Run `register` against B's down and its cascade on another thread, their
+    /// starts shifted a little more each round to cover every interleaving.
+    fn race_a_down<R>(register: impl Fn(&StillNode) -> R, check: impl Fn(R)) {
+        for round in 0..64 * 64u32 {
+            let node = node(MembershipMode::Static { detector: None }, 1);
+            node.add_member(B);
+            let go = AtomicBool::new(false);
+            let wait = |shift: u32| {
+                while !go.load(Ordering::Acquire) {
+                    std::hint::spin_loop();
+                }
+                (0..shift).for_each(|_| std::hint::spin_loop());
+            };
+            let registered = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    wait(round % 64);
+                    let membership = node.membership();
+                    membership.apply_stamped(B, MemberStatus::Down, 1, Instant::ZERO);
+                    step(node.node_down_cascade(B));
+                });
+                go.store(true, Ordering::Release);
+                wait(round / 64 % 64);
+                register(&node)
+            });
+            check(registered);
+        }
+    }
+
+    fn on_b() -> ActorId {
+        ActorId::new(B, actor::Path::new("/user/b"), 1)
+    }
+
+    #[test]
+    fn an_ask_that_races_a_down_does_not_wait_out_its_timeout() {
+        race_a_down(
+            |node| {
+                let node = node.clone();
+                let mut ask = Box::pin(async move {
+                    let hour = Duration::from_secs(3600);
+                    node.remote_ask(&on_b(), Manifest::new("test"), Vec::new(), hour)
+                        .await
+                });
+                // Registered now, or refused.
+                let first = ask.as_mut().now_or_never();
+                (ask, first)
+            },
+            |(ask, first)| {
+                let outcome = first.or_else(|| ask.now_or_never());
+                assert_eq!(outcome, Some(Err(CallError::Unreachable)));
+            },
+        );
+    }
+
+    #[test]
+    fn a_watch_that_races_a_down_signals_once() {
+        race_a_down(
+            |node| {
+                let signals = Arc::new(AtomicU64::new(0));
+                let count = Arc::clone(&signals);
+                let deliver: WatchDelivery = Arc::new(move |signal: Terminated| {
+                    assert_eq!(signal.reason, actor::TerminationReason::NodeDown);
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Box::pin(async {})
+                });
+                let watcher = ActorId::new(A, actor::Path::new("/user/a"), 1);
+                node.watch(on_b(), watcher, deliver);
+                signals
+            },
+            |signals| assert_eq!(signals.load(Ordering::Relaxed), 1),
+        );
     }
 
     /// Two tasks each ran a step that committed, and the later one delivers

@@ -50,7 +50,9 @@ pub struct NodeConfig {
     /// How many voters there are. Their ids are `1..=voters`, on every node
     /// alike.
     pub voters: u64,
-    /// The host each voter is dialed at. Loopback when absent.
+    /// The host each voter is dialed at. Loopback when absent. A voter whose
+    /// host does not resolve yet is looked up again until it does, so one that
+    /// is gone does not keep another from restarting.
     pub peer_hosts: BTreeMap<NodeId, String>,
     /// The clients this node admits, by id and host. A client whose host does
     /// not resolve yet is admitted anyway, since it dials in.
@@ -86,14 +88,24 @@ pub async fn start(config: NodeConfig) -> Result<TcpCluster, String> {
         ));
     }
     let addr = |host: &str, id: NodeId| node_addr(host, config.port_base, id);
+    let peer_host = |id: &NodeId| {
+        config
+            .peer_hosts
+            .get(id)
+            .map_or("127.0.0.1", String::as_str)
+    };
 
     let mut peers = BTreeMap::new();
-    for &id in &roster {
-        let host = config
-            .peer_hosts
-            .get(&id)
-            .map_or("127.0.0.1", String::as_str);
-        peers.insert(id, addr(host, id)?);
+    let mut unresolved = Vec::new();
+    for id in roster.iter().copied().filter(|id| *id != node) {
+        let (host, port) = (peer_host(&id), node_port(config.port_base, id)?);
+        match resolve(host, port) {
+            Ok(addr) => drop(peers.insert(id, addr)),
+            Err(err) => {
+                eprintln!("[{node}] voter {id} is not dialed yet: {err}; still looking");
+                unresolved.push((id, host.to_string(), port));
+            }
+        }
     }
     let mut admitted: BTreeSet<NodeId> = roster.iter().copied().collect();
     for (&id, host) in &config.clients {
@@ -105,7 +117,7 @@ pub async fn start(config: NodeConfig) -> Result<TcpCluster, String> {
     }
     let advertise_addr = match &config.advertise_host {
         Some(host) => addr(host, node)?,
-        None if roster.contains(&node) => peers[&node],
+        None if roster.contains(&node) => addr(peer_host(&node), node)?,
         None => addr(&config.bind_host, node)?,
     };
 
@@ -125,6 +137,9 @@ pub async fn start(config: NodeConfig) -> Result<TcpCluster, String> {
         },
         listener,
     );
+    for (id, host, port) in unresolved {
+        transport.resolve_later(id, host, port);
+    }
     let system: TcpCluster = ClusterSystem::start(
         node,
         TokioClock,
@@ -136,9 +151,10 @@ pub async fn start(config: NodeConfig) -> Result<TcpCluster, String> {
             codec: config.codec,
             events: config.events,
             membership: (config.membership)(&roster),
-            // No earlier process under this node id read the clock this late,
-            // so its ids fail as `DeadLetter` here and never reach whatever
-            // now holds their paths (actor §3.2).
+            // It need only differ from an earlier process's, and two processes
+            // do not start in the same nanosecond, even after the clock was set
+            // back. So the ids of an earlier one fail as `DeadLetter` here and
+            // never reach whatever now holds their paths (actor §3.2).
             incarnation: TokioClock.now().as_nanos(),
             ..ClusterConfig::default()
         },
@@ -149,19 +165,49 @@ pub async fn start(config: NodeConfig) -> Result<TcpCluster, String> {
             system.add_member(peer);
         }
     }
+    tokio::spawn(report_failure(system.clone()));
     Ok(system)
 }
 
+/// Print why this node stopped applying membership transitions, if it ever does
+/// (actor-cluster §5.4.3 item 1): from outside it looks healthy, and a refused
+/// format is the operator's to hear of (compatibility §3.3). Ends at the stop.
+async fn report_failure(system: TcpCluster) {
+    let node = system.node();
+    tokio::select! {
+        why = membership_failure(&system) => eprintln!("[{node}] {why}"),
+        () = system.wait_stopped() => {}
+    }
+}
+
+/// Resolve once the membership view reports a failure, with its reason.
+async fn membership_failure(system: &TcpCluster) -> String {
+    const POLL: Duration = Duration::from_secs(1);
+    loop {
+        if let Some(why) = system.membership().failure() {
+            return why;
+        }
+        system.sleep(POLL).await;
+    }
+}
+
 /// Node `id`'s transport address: `host`, a literal or a name to resolve, at
-/// port `port_base + id - 1`. Ids come from an operator's flags, so one with
-/// no port is an error.
+/// the node's port.
 fn node_addr(host: &str, port_base: u16, id: NodeId) -> Result<SocketAddr, String> {
-    let port = id
-        .uid()
+    resolve(host, node_port(port_base, id)?)
+}
+
+/// Node `id`'s port, `port_base + id - 1`. Ids come from an operator's flags, so
+/// one with no port is an error.
+fn node_port(port_base: u16, id: NodeId) -> Result<u16, String> {
+    id.uid()
         .checked_sub(1)
         .and_then(|offset| u16::try_from(offset).ok())
         .and_then(|offset| port_base.checked_add(offset))
-        .ok_or_else(|| format!("{id} has no port above base {port_base}"))?;
+        .ok_or_else(|| format!("{id} has no port above base {port_base}"))
+}
+
+fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
     (host, port)
         .to_socket_addrs()
         .map_err(|err| format!("{host}:{port} does not resolve: {err}"))?
@@ -258,9 +304,83 @@ pub async fn stop(system: &TcpCluster, handoff: impl Future<Output = usize>) {
 
 #[cfg(test)]
 mod tests {
-    use actor::NodeId;
+    use actor_cluster::DowningPolicy;
+    use actor_cluster::GroupId;
+    use actor_cluster::LeaderMode;
+    use actor_cluster::RaftConfig;
+    use actor_cluster::RaftConsensus;
+    use actor_cluster::SwimConfig;
 
-    use super::node_addr;
+    use super::*;
+
+    const ME: NodeId = NodeId::new(1);
+
+    /// Node 1 of `voters`, in leader mode, on a free port of the loopback.
+    async fn start_one(voters: u64, peer_hosts: &[(u64, &str)]) -> Result<TcpCluster, String> {
+        let free = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let port_base = free.local_addr().expect("an address").port();
+        drop(free);
+        start(NodeConfig {
+            node: ME,
+            voters,
+            peer_hosts: peer_hosts
+                .iter()
+                .map(|&(id, host)| (NodeId::new(id), host.to_string()))
+                .collect(),
+            clients: BTreeMap::new(),
+            bind_host: "127.0.0.1".to_string(),
+            advertise_host: None,
+            port_base,
+            cluster_secret: "test".to_string(),
+            codec: Codec::Json,
+            events: Arc::new(()),
+            encryption: Encryption::PlaintextTrusted,
+            membership: Box::new(|roster| {
+                MembershipMode::Leader(LeaderMode {
+                    swim: SwimConfig::default(),
+                    raft: RaftConfig::new(roster.to_vec()),
+                    downing: DowningPolicy::Conservative,
+                })
+            }),
+        })
+        .await
+    }
+
+    /// No resolver takes a name with a space in it, so none is asked.
+    const NOWHERE: &str = "no such host";
+
+    #[tokio::test]
+    async fn a_peer_whose_host_does_not_resolve_does_not_keep_a_voter_from_starting() {
+        let system = start_one(3, &[(2, NOWHERE)]).await.expect("started");
+        let voters = [ME, NodeId::new(2), NodeId::new(3)];
+        assert_eq!(system.configured_voters(), voters);
+        assert_eq!(system.membership().members(), voters[1..]);
+        system.stop();
+        // Its own address is what the others dial.
+        assert!(start_one(1, &[(1, NOWHERE)]).await.is_err());
+    }
+
+    /// A transition from another build stops this node's view, and the reason
+    /// it reports keeps the refusal's wording.
+    #[tokio::test]
+    async fn a_refused_transition_is_reported_with_its_wording() {
+        let system = start_one(1, &[]).await.expect("started");
+        let mut later = b"ACMEMB".to_vec();
+        later.extend_from_slice(&9u16.to_le_bytes());
+        let reported = tokio::time::timeout(Duration::from_secs(20), async {
+            while !system.group_is_leader(GroupId::CONTROL) {
+                system.sleep(Duration::from_millis(20)).await;
+            }
+            system.propose_to(GroupId::CONTROL, later).await;
+            membership_failure(&system).await
+        });
+        let why = reported.await.expect("reported");
+        assert!(
+            why.contains("actor.membership: found v9, this build reads v1"),
+            "{why}"
+        );
+        system.stop();
+    }
 
     #[test]
     fn node_one_listens_on_the_base_and_each_next_id_one_port_higher() {
