@@ -10,6 +10,7 @@
 //! columns, each row's label in its first cell.
 
 use crate::DOCUMENTS;
+use crate::citations::named;
 use crate::markdown;
 use crate::markdown::Fence;
 use crate::read;
@@ -28,13 +29,33 @@ pub const CATALOGS: &[(&str, &str, &str)] = &[
     ("machine", "9", "M"),
 ];
 
+/// Each table of labeled obligations that has no Rust copy, as in
+/// [`CATALOGS`], with the reason. A range that names one is bounded by its
+/// rows all the same.
+pub const UNCOPIED: &[(&str, &str, &str, &str)] = &[
+    (
+        "entity-facets",
+        "7",
+        "F",
+        "what every facet owes, whose tests are each facet's own",
+    ),
+    (
+        "compatibility",
+        "5",
+        "V",
+        "each format's own tests hold V1 to V3 for it, and the registry test \
+         holds §4 to the formats the code declares",
+    ),
+];
+
 /// One row of a spec's catalog.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Row {
     /// Its number within the catalog: `7` for `E7`.
     pub number: u8,
-    /// The sections its `Defined in` cell names: `["6", "8"]` for `§6, §8`.
-    pub sections: Vec<String>,
+    /// The sections its `Defined in` cell names, each with the id of its
+    /// document: `entity §6` and `entity §8` for `§6, §8` in the entity spec.
+    pub sections: Vec<(String, String)>,
 }
 
 /// The rows of the catalog the spec `doc` carries.
@@ -44,6 +65,25 @@ pub struct Row {
 /// If `doc` carries no catalog, or the catalog's section is gone.
 pub fn documented(doc: &str) -> Vec<Row> {
     let (section, label) = site(doc);
+    table_rows(&lines_of(doc, section), label, doc)
+}
+
+/// The numbers of the rows labeled `label` in the section `section` of the
+/// spec `doc`, whatever the columns of their table.
+///
+/// # Panics
+///
+/// If `doc` has no such section.
+pub fn labeled(doc: &str, section: &str, label: &str) -> Vec<u8> {
+    lines_of(doc, section)
+        .iter()
+        .filter(|line| line.starts_with('|'))
+        .filter_map(|line| row_number(cells(line).first()?, label))
+        .collect()
+}
+
+/// The lines of the section `section` of the spec `doc`.
+fn lines_of(doc: &str, section: &str) -> Vec<String> {
     let path = DOCUMENTS
         .iter()
         .find(|d| d.id == doc)
@@ -51,13 +91,13 @@ pub fn documented(doc: &str) -> Vec<Row> {
         .path;
     let text = read(path);
     let body = section_body(&text, section).unwrap_or_else(|| panic!("{path} has no §{section}"));
-    table_rows(&body, label)
+    body.into_iter().map(String::from).collect()
 }
 
 /// Where the catalog in the spec `doc` and its Rust copy disagree, one
 /// message each. `implemented` gives each Rust entry's number and its section
 /// list, in any form the Rust tables use (`§6, §8`, `entity §6, §8`,
-/// `§3.2-§3.4`): only the numbers after each `§` are compared.
+/// `§3.2-§3.4`): each is read as a citation the spec itself would make.
 pub fn disagreements<'a>(
     doc: &str,
     implemented: impl IntoIterator<Item = (u8, &'a str)>,
@@ -66,7 +106,7 @@ pub fn disagreements<'a>(
         .into_iter()
         .map(|(number, sections)| Row {
             number,
-            sections: section_numbers(sections),
+            sections: named(sections, doc),
         })
         .collect();
     compare(site(doc).1, &documented(doc), &implemented)
@@ -100,11 +140,17 @@ fn compare(label: &str, documented: &[Row], implemented: &[Row]) -> Vec<String> 
             continue;
         };
         if row.sections != twin.sections {
+            let written = |sections: &[(String, String)]| {
+                let each = sections
+                    .iter()
+                    .map(|(doc, number)| format!("{doc} §{number}"));
+                each.collect::<Vec<_>>().join(", ")
+            };
             out.push(format!(
-                "{label}{}: defined in §{} per the spec, §{} per the Rust catalog",
+                "{label}{}: defined in {} per the spec, {} per the Rust catalog",
                 row.number,
-                row.sections.join(", §"),
-                twin.sections.join(", §"),
+                written(&row.sections),
+                written(&twin.sections),
             ));
         }
     }
@@ -136,8 +182,8 @@ fn section_body<'a>(text: &'a str, number: &str) -> Option<Vec<&'a str>> {
 
 /// The rows of the first table in `body` with `Invariant` and `Defined in`
 /// columns. The second is found by its header, so a table may carry others.
-fn table_rows(body: &[&str], label: &str) -> Vec<Row> {
-    let mut lines = body.iter().skip_while(|l| {
+fn table_rows<L: AsRef<str>>(body: &[L], label: &str, doc: &str) -> Vec<Row> {
+    let mut lines = body.iter().map(AsRef::as_ref).skip_while(|l| {
         !(l.starts_with('|') && l.contains("Invariant") && l.contains("Defined in"))
     });
     let Some(defined) = lines
@@ -151,14 +197,19 @@ fn table_rows(body: &[&str], label: &str) -> Vec<Row> {
         .take_while(|l| l.starts_with('|'))
         .filter_map(|line| {
             let cells = cells(line);
-            // `**E7**` with label `E` is 7; `1` with no label is 1.
-            let number = cells.first()?.trim_matches(['*', '`', ' ']);
             Some(Row {
-                number: number.strip_prefix(label)?.parse().ok()?,
-                sections: section_numbers(cells.get(defined)?),
+                number: row_number(cells.first()?, label)?,
+                sections: named(cells.get(defined)?, doc),
             })
         })
         .collect()
+}
+
+/// The number in a row's first cell: `**E7**` with label `E` is 7, and `1` with
+/// no label is 1.
+fn row_number(cell: &str, label: &str) -> Option<u8> {
+    let number = cell.trim_matches(['*', '`', ' ']);
+    number.strip_prefix(label)?.parse().ok()
 }
 
 /// The cells of a markdown table row, trimmed, outer pipes dropped.
@@ -171,16 +222,6 @@ fn cells(line: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Every number after a `§` in `text`, in order: `entity §6, §8` gives
-/// `["6", "8"]`.
-fn section_numbers(text: &str) -> Vec<String> {
-    text.split('§')
-        .skip(1)
-        .map(|after| markdown::dotted_number(after).0.to_string())
-        .filter(|number| !number.is_empty())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,7 +229,7 @@ mod tests {
     fn row(number: u8, sections: &str) -> Row {
         Row {
             number,
-            sections: section_numbers(sections),
+            sections: named(sections, "entity"),
         }
     }
 
@@ -216,8 +257,8 @@ mod tests {
             "| E3 | past the table | | §9 |",
         ];
         assert_eq!(
-            table_rows(&body, "E"),
-            [row(1, "§6, §5.4"), row(2, "§3.2-§3.4")]
+            table_rows(&body, "E", "entity"),
+            [row(1, "§6, actor-cluster §5.4"), row(2, "§3.2-§3.4")]
         );
     }
 
@@ -228,19 +269,25 @@ mod tests {
             "|---|---|---|",
             "| 1 | **No silent loss.** | §8 |",
         ];
-        assert_eq!(table_rows(&body, ""), [row(1, "§8")]);
+        assert_eq!(table_rows(&body, "", "entity"), [row(1, "§8")]);
     }
 
     #[test]
     fn compare_reports_each_kind_of_disagreement() {
-        let documented = [row(1, "§6"), row(2, "§7"), row(3, "§8")];
-        let implemented = [row(1, "entity §6"), row(2, "§9"), row(4, "§9")];
+        let documented = [row(1, "§6"), row(2, "§7"), row(3, "§8"), row(5, "§8")];
+        let implemented = [
+            row(1, "entity §6"),
+            row(2, "§9"),
+            row(4, "§9"),
+            row(5, "actor §8"),
+        ];
         assert_eq!(
             compare("E", &documented, &implemented),
             [
                 "E4: in the Rust catalog, missing from the spec's table",
-                "E2: defined in §7 per the spec, §9 per the Rust catalog",
+                "E2: defined in entity §7 per the spec, entity §9 per the Rust catalog",
                 "E3: in the spec's table, missing from the Rust catalog",
+                "E5: defined in entity §8 per the spec, actor §8 per the Rust catalog",
             ],
         );
     }

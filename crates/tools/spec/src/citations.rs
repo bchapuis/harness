@@ -13,10 +13,13 @@
 //!   alias ([`Document::aliases`](crate::Document::aliases)), which is the
 //!   document's id: `cluster-utilities §2.3`. Only an alias, so the `in` of
 //!   `in §4.1` is prose. The search crosses a line break, not a blank line.
-//!   The word `spec` right before the `§` is refused: a spec is cited by its
-//!   id, and a citation of the citing document's own spec has no prefix.
-//! - A markdown link or a backticked path to a registered file:
-//!   `[entity](entity-spec.md) §7.12`.
+//!   A word right before the `§` that comes close to an alias is refused, since
+//!   the citation would resolve against another document: a part of an alias
+//!   (`storage §6`, `the pre-machine §3`), a misspelled one, and `spec`. A spec
+//!   is cited by its id, and a citation of the citing document's own spec has
+//!   no prefix.
+//! - A markdown link or a path to a registered file:
+//!   `[entity](entity-spec.md) §7.12`, `docs/hardware-envelope.md §1`.
 //! - The citation before it, when only separators lie between: `actor
 //!   §18.5/§18.6` cites the actor spec twice. A list that changes document
 //!   has to say so.
@@ -24,22 +27,30 @@
 //!   [`Document::bare`](crate::Document::bare), or the citing crate's list in
 //!   [`CRATES`].
 //!
+//! - A file that is neither, such as a script or a manifest, has no spec of its
+//!   own, so a citation in it needs a prefix.
+//!
 //! Not checked: a citation of a document outside the tree (`Raft §3.10`); a
-//! misspelled prefix, which reads as prose and resolves against the citing
-//! document; and whether the cited section says what the sentence claims.
+//! prefix that is a word of its own and near no alias; and whether the cited
+//! section says what the sentence claims.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::process::Command;
 
 use crate::CRATES;
 use crate::DOCUMENTS;
 use crate::markdown;
 use crate::markdown::Fence;
 use crate::read;
+use crate::root;
 use crate::rust_files;
 
 /// Prefixes that name a document outside this tree. Their citations are skipped.
 const EXTERNAL_PREFIXES: &[&str] = &["Raft"];
+
+/// The directories of a crate whose Rust sources are read.
+const SOURCE_DIRS: &[&str] = &["src", "tests", "benches", "examples"];
 
 /// The citations the [`DOCUMENTS`] make: how many there are, and one message
 /// for each that names no section.
@@ -67,7 +78,7 @@ pub fn in_code() -> (usize, Vec<String>) {
     let mut unresolved = Vec::new();
     let mut found = 0;
     for (krate, bare) in CRATES {
-        for (path, text) in rust_files(krate, &["src", "tests", "benches", "examples"]) {
+        for (path, text) in rust_files(krate, SOURCE_DIRS) {
             found += check(
                 &path,
                 &rust_comments(&text),
@@ -78,6 +89,62 @@ pub fn in_code() -> (usize, Vec<String>) {
         }
     }
     (found, unresolved)
+}
+
+/// The same for every other tracked text file: scripts, manifests, units, the
+/// workspaces outside `crates/`, and Markdown outside [`DOCUMENTS`]. The
+/// figures are drawn from the documents, and the `spec` crate quotes citations
+/// as examples, so both are left out.
+///
+/// # Panics
+///
+/// If `git` cannot list the files.
+pub fn in_other_files() -> (usize, Vec<String>) {
+    let listed = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root())
+        .output()
+        .expect("git runs");
+    assert!(listed.status.success(), "git ls-files failed: {listed:?}");
+    let listed = String::from_utf8(listed.stdout).expect("UTF-8 paths");
+    let read_elsewhere: BTreeSet<String> = CRATES
+        .iter()
+        .flat_map(|(krate, _)| rust_files(krate, SOURCE_DIRS))
+        .map(|(path, _)| path)
+        .chain(DOCUMENTS.iter().map(|doc| doc.path.to_string()))
+        .collect();
+
+    let offered = offered();
+    let mut unresolved = Vec::new();
+    let mut found = 0;
+    for path in listed.split_terminator('\0') {
+        if read_elsewhere.contains(path)
+            || path.starts_with("crates/tools/spec/")
+            || path.starts_with("docs/figures/")
+        {
+            continue;
+        }
+        // A binary file, or one deleted and not yet committed, cites nothing.
+        let Ok(text) = std::fs::read_to_string(root().join(path)) else {
+            continue;
+        };
+        let text = match path.rsplit('.').next() {
+            Some("rs") => rust_comments(&text),
+            Some("md") => text,
+            _ => without_comment_marks(&text),
+        };
+        found += check(path, &text, &[], &offered, &mut unresolved);
+    }
+    (found, unresolved)
+}
+
+/// The sections `text` cites, each with the document it names: its prefix,
+/// written or inherited, or else `bare`.
+pub(crate) fn named(text: &str, bare: &str) -> Vec<(String, String)> {
+    citations(text)
+        .into_iter()
+        .map(|cite| (cite.target.unwrap_or(bare).to_string(), cite.number))
+        .collect()
 }
 
 /// A citation a document makes, with the document it names.
@@ -147,9 +214,16 @@ fn check(
 ) -> usize {
     let found = citations(text);
     for cite in &found {
-        if cite.spec_word {
+        if let Some(word) = &cite.near {
             unresolved.push(format!(
-                "{from}:{}: `spec §{}`: cite a spec by its id, or with no prefix for the citing document's own\n    {}",
+                "{from}:{}: `{word} §{}` names no document: cite a spec by its id, or with no prefix for the citing document's own\n    {}",
+                cite.line, cite.number, cite.quote,
+            ));
+            continue;
+        }
+        if cite.target.is_none() && bare.is_empty() {
+            unresolved.push(format!(
+                "{from}:{}: §{} has no prefix, and this file has no spec of its own\n    {}",
                 cite.line, cite.number, cite.quote,
             ));
             continue;
@@ -186,8 +260,9 @@ struct Citation {
     number: String,
     /// The text around it, for the failure message.
     quote: String,
-    /// Whether the word right before the `§` is `spec`.
-    spec_word: bool,
+    /// The word right before the `§`, when it comes close to an alias and is
+    /// none.
+    near: Option<String>,
 }
 
 /// Every `§` citation in `text`, in source order.
@@ -221,18 +296,16 @@ fn citations(text: &str) -> Vec<Citation> {
         let line_start = before.rfind('\n').map_or(0, |i| i + 1);
         let line_end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
         let at = pos - line_start;
-        let word_end = before.trim_end_matches([' ', '\t']);
-        let word_start = word_end
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '-'))
-            .map_or(0, |(i, c)| i + c.len_utf8());
+        let near = trim_gap(before)
+            .filter(|head| link_before(head).is_none())
+            .and_then(trailing_word)
+            .filter(|word| near_alias(word));
         out.push(Citation {
             line,
             target,
             number: number.to_string(),
             quote: markdown::excerpt(&text[line_start..line_end], at, at, 48),
-            spec_word: word_end[word_start..].eq_ignore_ascii_case("spec"),
+            near: near.map(String::from),
         });
     }
     out
@@ -264,6 +337,54 @@ fn rust_comments(source: &str) -> String {
         out.push_str(&raw[body.len()..]);
     }
     out
+}
+
+/// A script, a manifest or a unit with the comment marks that open its lines
+/// blanked, so that a prefix reaches a citation on the next line.
+fn without_comment_marks(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let body = line.trim_start_matches([' ', '\t']);
+        let marks = body.len() - body.trim_start_matches(['#', '/', '*', ';']).len();
+        out.push_str(&line[..line.len() - body.len()]);
+        out.push_str(&" ".repeat(marks));
+        out.push_str(&body[marks..]);
+    }
+    out
+}
+
+/// Whether `word`, right before a `§`, reads as a document's name and is none:
+/// `spec`, a word that shares a part with an alias (`storage`,
+/// `machine-hosted`), or one a slip away from an alias (`entty`, `actors`).
+fn near_alias(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    let aliases = || DOCUMENTS.iter().flat_map(|doc| doc.aliases).copied();
+    if aliases().any(|alias| alias == word) {
+        return false;
+    }
+    word == "spec"
+        || word
+            .split('-')
+            .any(|part| aliases().any(|alias| alias.split('-').any(|p| p == part)))
+        // A short alias is a slip away from ordinary words: `wal`, `was`.
+        || aliases().any(|alias| alias.len() > 4 && one_slip(alias, &word))
+}
+
+/// Whether one letter added, dropped, or changed, or two neighbors swapped,
+/// turns `a` into `b`. Both are ASCII.
+fn one_slip(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    let end = a.iter().rev().zip(b.iter().rev());
+    let end = end.take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[..a.len() - end], &b[..b.len() - end]);
+    match (a, b) {
+        ([], []) => false,
+        ([_] | [], [_] | []) => true,
+        ([x, y], [p, q]) => x == q && y == p,
+        _ => false,
+    }
 }
 
 /// `**hardware-envelope §3.1: Amortize round trips.**` gives `3.1`. The colon separates a
@@ -326,11 +447,15 @@ fn trim_gap(head: &str) -> Option<&str> {
     (!gap.is_empty() && gap.matches('\n').count() < 2).then_some(trimmed)
 }
 
-/// The document whose file a markdown link or a backticked path ending `head`
-/// names: `[entity](entity-spec.md)`, `` `docs/hardware-envelope.md` ``.
+/// The document whose file a markdown link or a path ending `head` names:
+/// `[entity](entity-spec.md)`, `` `docs/hardware-envelope.md` ``, or the path
+/// with no backticks.
 fn link_before(head: &str) -> Option<&'static str> {
     let target = if let Some(inner) = head.strip_suffix('`') {
         &inner[inner.rfind('`')? + 1..]
+    } else if head.ends_with(".md") {
+        let start = head.rfind(|c: char| c.is_whitespace() || c == '(');
+        &head[start.map_or(0, |at| at + 1)..]
     } else {
         let inner = head.strip_suffix(')')?;
         let open = inner.rfind("](")?;
@@ -452,7 +577,8 @@ mod tests {
         }
         assert!(checked >= 2, "only {checked} hyphenated aliases");
         assert_eq!(targets("a machine-host §3"), [Some("machine-host")]);
-        // A hyphenated word that is no alias names nothing, whatever its parts.
+        // A hyphenated word that is no alias names nothing, whatever its
+        // parts, and is refused.
         assert_eq!(targets("the pre-machine §3 is"), [None]);
         assert_eq!(targets("the machine-hosted §3 is"), [None]);
     }
@@ -470,6 +596,10 @@ mod tests {
             ),
             (
                 "see `docs/hardware-envelope.md` §3.9",
+                Some("hardware-envelope"),
+            ),
+            (
+                "(docs/hardware-envelope.md §3.9)",
                 Some("hardware-envelope"),
             ),
             ("see [the paper](https://example.com/x.pdf) §4", None),
@@ -494,6 +624,66 @@ mod tests {
     fn a_citation_of_a_document_outside_the_tree_is_skipped() {
         assert!(numbers("an election timeout (Raft §3.10)").is_empty());
         assert!(numbers("the Raft dissertation §4.2.2").is_empty());
+    }
+
+    /// Read as prose, such a word would leave the citation to resolve against
+    /// the citing document.
+    #[test]
+    fn a_word_close_to_an_alias_is_refused() {
+        let near = |text: &str| citations(text).pop().expect("a citation").near;
+        for (text, word) in [
+            ("kept in the log (storage §6)", "storage"),
+            ("a blob the root covers (storage\n§3.1)", "storage"),
+            ("the facets §5.3", "facets"),
+            ("the entity storage §6", "storage"),
+            ("the pre-machine §3 is", "pre-machine"),
+            ("the machine-hosted §3 is", "machine-hosted"),
+            ("(entty §5)", "entty"),
+            ("(enttiy §5)", "enttiy"),
+            ("(entity-storag §5)", "entity-storag"),
+            ("the actors §5", "actors"),
+            ("(Spec §5)", "Spec"),
+            ("(agent-sandbox spec §5)", "spec"),
+        ] {
+            assert_eq!(near(text).as_deref(), Some(word), "{text:?}");
+        }
+        for text in [
+            "entity §5",
+            "Entity-Storage §5",
+            "the fold in §4.1",
+            "was §5",
+            "in storage (§5)",
+            "in storage\n\n§5 says",
+            "actor §18.5/§18.6",
+            "[storage](entity-storage-spec.md) §5",
+            "see `docs/hardware-envelope.md` §5",
+            "see docs/hardware-envelope.md §5",
+        ] {
+            assert_eq!(near(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_citation_with_no_prefix_needs_a_spec_of_its_own() {
+        let offered = BTreeMap::from([("entity", BTreeSet::from(["5".to_string()]))]);
+        let mut wrong = Vec::new();
+        for (text, bare, refused) in [
+            ("see §5", &["entity"][..], false),
+            ("see §5", &[], true),
+            ("see entity §5", &[], false),
+            ("see entity §6", &[], true),
+            ("see storage §5", &["entity"], true),
+        ] {
+            check("a.sh", text, bare, &offered, &mut wrong);
+            assert_eq!(wrong.pop().is_some(), refused, "{text:?} {bare:?}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_reaches_the_next_line_of_a_script() {
+        let text = without_comment_marks("  # stops (entity-storage\n  # §5.2). A kill\n");
+        assert_eq!(targets(&text), [Some("entity-storage")]);
+        assert_eq!(text.lines().count(), 2);
     }
 
     #[test]
