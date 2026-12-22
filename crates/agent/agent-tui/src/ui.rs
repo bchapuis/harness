@@ -34,13 +34,17 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     }
     // The rows are wrapped here, not by the widget, so that the scroll offset
     // counts the rows drawn and the tail is never clipped.
-    let rows = wrap(&text, transcript.width.saturating_sub(2) as usize);
+    let rows = wrap(
+        &printable(&text),
+        transcript.width.saturating_sub(2) as usize,
+    );
     let height = transcript.height.saturating_sub(2) as usize;
     let tail = rows.len().saturating_sub(height);
     app.scroll_back = app.scroll_back.min(tail);
+    let agent = one_line(&app.agent);
     let title = match app.scroll_back {
-        0 => app.agent.clone(),
-        back => format!("{} · ↑{back}", app.agent),
+        0 => agent,
+        back => format!("{agent} · ↑{back}"),
     };
     let visible = rows[tail - app.scroll_back..].iter().take(height);
     let visible = visible.map(|row| row.as_str().into()).collect::<Vec<_>>();
@@ -51,15 +55,41 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     // The end of a prompt longer than the box, with a cell left for the cursor.
     let width = prompt.width.saturating_sub(3) as usize;
-    let hidden = app.input.chars().count().saturating_sub(width);
-    let shown: String = app.input.chars().skip(hidden).collect();
+    let input = one_line(&app.input);
+    let hidden = input.chars().count().saturating_sub(width);
+    let shown: String = input.chars().skip(hidden).collect();
     frame.set_cursor_position((prompt.x + 1 + shown.chars().count() as u16, prompt.y + 1));
     frame.render_widget(
         Paragraph::new(shown).block(Block::bordered().title("prompt")),
         prompt,
     );
 
-    frame.render_widget(Paragraph::new(format!(" {} · {KEYS}", app.status)), status);
+    let state = one_line(&app.status);
+    frame.render_widget(Paragraph::new(format!(" {state} · {KEYS}")), status);
+}
+
+/// `text` as it is safe to draw. The model writes most of it, often quoting
+/// files and pages nobody here vouches for, and the terminal obeys what the
+/// widgets pass through: an escape sequence can set the clipboard or clear the
+/// screen, and a direction override can show a command as another one. So every
+/// control character but the line break is replaced, a tab by spaces.
+fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.replace("\r\n", "\n").chars() {
+        match c {
+            '\n' => out.push(c),
+            '\t' => out.push_str("    "),
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => out.push('\u{fffd}'),
+            c if c.is_control() => out.push('\u{fffd}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// [`printable`] text for a place that holds one line.
+fn one_line(text: &str) -> String {
+    printable(text).replace('\n', " ")
 }
 
 /// One record as transcript text: the conversation in full, a tool's input and
@@ -172,6 +202,55 @@ mod tests {
             .chunks(width as usize)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect())
             .collect()
+    }
+
+    /// Every string a gateway or a model can put on the screen, holding every
+    /// control character there is.
+    #[tokio::test]
+    async fn no_control_character_reaches_the_terminal() {
+        let hostile: String = ('\0'..='\u{9f}')
+            .chain(['\u{202e}', '\u{2066}'])
+            .filter(|c| !c.is_ascii_graphic())
+            .collect();
+        let hostile = format!("\u{1b}]52;c;cHduZWQ=\u{7}{hostile}end");
+        let (mut app, _calls) = offline();
+        let bodies = [
+            json!({"TurnSubmitted": {
+                "turn": "t-1", "content": hostile, "explicit": false,
+                "budget": {"tokens": 1, "steps": 1},
+            }}),
+            json!({"ModelResponse": {
+                "turn": "t-1", "content": hostile,
+                "calls": [{"id": "c-1", "name": hostile, "input": hostile}],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }}),
+            json!({"ToolOutcome": {"turn": "t-1", "call": "c-1", "outcome": {"Ok": hostile}}}),
+            json!({"ToolOutcome": {
+                "turn": "t-1", "call": "c-1", "outcome": {"Err": {"Sandbox": hostile}},
+            }}),
+            json!({"RunEnded": {
+                "turn": "t-1", "outcome": {"Err": {"Model": {"Other": hostile}}},
+            }}),
+            json!({"RunStarted": {"turn": hostile}}),
+        ];
+        let records = (1..).zip(bodies).map(|(seq, body)| record(seq, body));
+        app.apply(Update::Loaded {
+            base: Seq::ZERO,
+            records: records.collect(),
+        });
+        app.status = hostile.clone();
+        app.agent = hostile.clone();
+        app.input = hostile;
+        let screen = screen(&mut app, 120, 60).concat();
+        assert!(screen.contains("]52;c;"), "the text around them stays");
+        let bad = |c: char| c.is_control() || ('\u{202a}'..='\u{2069}').contains(&c);
+        assert!(!screen.contains(bad), "{screen:?}");
+    }
+
+    #[test]
+    fn a_tab_is_spaces_and_a_line_break_stays() {
+        assert_eq!(printable("a\tb\r\nc\rd"), "a    b\nc\u{fffd}d");
+        assert_eq!(one_line("a\nb"), "a b");
     }
 
     #[tokio::test]

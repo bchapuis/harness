@@ -59,9 +59,11 @@ use axum::routing::delete;
 use axum::routing::get;
 use axum::routing::post;
 use entity::EntitySystem;
-use futures::future::Either;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::task::JoinError;
 use tokio::task::JoinHandle;
 
@@ -69,12 +71,19 @@ use crate::auth::PrincipalId;
 use crate::auth::TokenVerifier;
 use crate::wire::StreamEvent;
 
-/// What one request may hold (agent-gateway §6).
+/// What one request may hold, and how long a stop takes (agent-gateway §6).
 pub struct GatewayConfig {
     /// The ceiling on a prompt's wait: a larger `timeout_secs` is clamped to it.
     pub max_timeout_secs: u64,
     /// The largest request body accepted, in bytes.
     pub max_body_bytes: usize,
+    /// How long a stopping gateway still accepts requests while `/readyz`
+    /// fails, for a load balancer to notice.
+    pub stop_notice: Duration,
+    /// How long after that the open requests have to end by themselves. The
+    /// defaults of both, and the second a cut stream has for its last event,
+    /// fit in the 10 seconds of grace that `k8s/agent.yaml` gives a pod.
+    pub stop_drain: Duration,
 }
 
 impl Default for GatewayConfig {
@@ -82,6 +91,8 @@ impl Default for GatewayConfig {
         GatewayConfig {
             max_timeout_secs: 3600,
             max_body_bytes: 1 << 20,
+            stop_notice: Duration::from_secs(3),
+            stop_drain: Duration::from_secs(4),
         }
     }
 }
@@ -92,6 +103,9 @@ pub struct Gateway<S: EntitySystem> {
     tokens: RwLock<Arc<dyn TokenVerifier>>,
     config: GatewayConfig,
     ready: AtomicBool,
+    /// Whether a stop has ended its drain: every prompt and stream still open
+    /// ends now.
+    closing: watch::Sender<bool>,
 }
 
 impl<S: EntitySystem> Gateway<S> {
@@ -127,6 +141,7 @@ pub async fn connect<S: EntitySystem>(
                 tokens: RwLock::new(tokens),
                 config,
                 ready: AtomicBool::new(true),
+                closing: watch::Sender::new(false),
             }));
         }
         if system.now() >= deadline {
@@ -139,6 +154,56 @@ pub async fn connect<S: EntitySystem>(
         }
         system.sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// How long the streams a stop cuts have to send their last event.
+const LAST_EVENTS: Duration = Duration::from_secs(1);
+
+/// Serve [`router`] on `listener` until `stop` resolves and the drain after it
+/// ends, within the bounds of [`GatewayConfig`] (agent-gateway §6): a stream can
+/// follow a turn that never comes, and a prompt can wait for an hour.
+pub async fn serve<S: EntitySystem>(
+    listener: TcpListener,
+    gateway: Arc<Gateway<S>>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let (accepted_last, draining) = oneshot::channel();
+    let stopping = gateway.clone();
+    let noticed = async move {
+        stop.await;
+        stopping.drain();
+        tokio::time::sleep(stopping.config.stop_notice).await;
+        let _ = accepted_last.send(());
+    };
+    let server = axum::serve(listener, router(gateway.clone())).with_graceful_shutdown(noticed);
+    let cut = async {
+        if draining.await.is_err() {
+            // The server ended without a stop, and says why.
+            return std::future::pending().await;
+        }
+        tokio::time::sleep(gateway.config.stop_drain).await;
+        gateway.closing.send_replace(true);
+        tokio::time::sleep(LAST_EVENTS).await;
+    };
+    tokio::select! {
+        served = server.into_future() => served,
+        () = cut => Ok(()),
+    }
+}
+
+/// Resolves once the gateway ends the requests still open.
+async fn closed(closing: &mut watch::Receiver<bool>) {
+    if closing.wait_for(|closing| *closing).await.is_err() {
+        // The gateway is gone without a stop, which cuts nothing.
+        std::future::pending().await
+    }
+}
+
+/// What a request a stop cut answers. Its run goes on, and a re-submit
+/// through any gateway re-attaches (agent §4.3).
+fn stopping() -> GatewayError {
+    let message = "the gateway is stopping; the run continues";
+    GatewayError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message)
 }
 
 /// The routes of agent-gateway §7.1 over a connected gateway.
@@ -425,26 +490,34 @@ async fn prompt<S: EntitySystem>(
         .get(ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
+    let mut closing = gw.closing.subscribe();
     if !wants_stream {
-        let outcome = agent.prompt_timeout(turn, wait).await?;
+        let outcome = tokio::select! {
+            outcome = agent.prompt_timeout(turn, wait) => outcome?,
+            () = closed(&mut closing) => return Err(stopping()),
+        };
         return Ok(Json(wire::Outcome { outcome }).into_response());
     }
     let cursor = resume_from(&headers, q.from);
-    let submit = agent.clone();
     Ok(sse(Live {
         records: agent.follow_turn(&turn.id, cursor),
-        agent,
         cursor,
         turn: turn.id.clone(),
-        last: Last::Prompt(tokio::spawn(async move {
-            submit.prompt_timeout(turn, wait).await
-        })),
+        last: Last::Prompt(Submit::new(agent.clone(), turn, wait)),
+        agent,
+        closing,
     }))
 }
 
 async fn records<S: EntitySystem>(
     Addressed { agent, query: q }: Addressed<S, RecordsQuery>,
 ) -> Result<Response, GatewayError> {
+    // A page cut to the maximum in silence would read as the journal's end, and
+    // an empty one would not carry the base.
+    if !(1..=wire::MAX_LIMIT).contains(&q.limit) {
+        let message = format!("limit must be from 1 to {}", wire::MAX_LIMIT);
+        return Err(GatewayError::bad_request(message));
+    }
     let page = agent.records(Seq::new(q.from), q.limit).await?;
     let page = wire::Records {
         base: page.base,
@@ -482,6 +555,7 @@ async fn delete_agent<S: EntitySystem>(
 }
 
 async fn stream<S: EntitySystem>(
+    State(gw): State<Arc<Gateway<S>>>,
     Addressed { agent, query: q }: Addressed<S, StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, GatewayError> {
@@ -492,6 +566,7 @@ async fn stream<S: EntitySystem>(
         cursor,
         turn: q.turn,
         last: Last::Event(StreamEvent::End),
+        closing: gw.closing.subscribe(),
     }))
 }
 
@@ -503,15 +578,68 @@ struct Live<S: EntitySystem> {
     records: TurnFollower<S>,
     /// The last sequence number delivered, or the cursor the stream began at.
     cursor: Seq,
-    last: Last,
+    last: Last<S>,
+    closing: watch::Receiver<bool>,
 }
 
 /// A stream's last event.
-enum Last {
+enum Last<S: EntitySystem> {
     /// Known: `end` on a follow stream, a settled prompt's `outcome`.
     Event(StreamEvent),
     /// A streamed prompt's submit, still awaited.
-    Prompt(JoinHandle<Result<RunOutcome, PromptError>>),
+    Prompt(Submit<S>),
+}
+
+type Submitted = Result<Result<RunOutcome, PromptError>, JoinError>;
+
+/// A streamed prompt's submit, awaited in a task of its own so that a slow
+/// client does not hold it up, and given up with the stream.
+struct Submit<S: EntitySystem> {
+    agent: AgentRef<S>,
+    turn: Turn,
+    wait: Duration,
+    task: JoinHandle<Result<RunOutcome, PromptError>>,
+}
+
+impl<S: EntitySystem> Submit<S> {
+    fn new(agent: AgentRef<S>, turn: Turn, wait: Duration) -> Submit<S> {
+        let task = {
+            let (agent, turn) = (agent.clone(), turn.clone());
+            tokio::spawn(async move { agent.prompt_timeout(turn, wait).await })
+        };
+        Submit {
+            agent,
+            turn,
+            wait,
+            task,
+        }
+    }
+
+    /// The submit's result once the turn has ended. The reply to the first
+    /// submit can be lost, as when the agent's shard moved during the run
+    /// (agent §4.3). Submitting the turn again answers at once: with the recorded
+    /// outcome, or with the refusal the first one drew.
+    async fn settle(mut self) -> Submitted {
+        let again = self.agent.prompt_timeout(self.turn.clone(), self.wait);
+        tokio::select! {
+            biased;
+            joined = &mut self.task => joined,
+            again = again => Ok(again),
+        }
+    }
+}
+
+impl<S: EntitySystem> Drop for Submit<S> {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// What a stream waits for.
+enum Woke {
+    Followed(Result<Option<Followed>, EntityError>),
+    Submitted(Submitted),
+    Closing,
 }
 
 fn sse<S: EntitySystem>(live: Live<S>) -> Response {
@@ -533,35 +661,41 @@ async fn next_event<S: EntitySystem>(
             Last::Prompt(prompt) => tokio::select! {
                 // A batch that is ready wins a tie.
                 biased;
-                followed = live.records.next() => Either::Left(followed),
-                joined = prompt => Either::Right(joined),
+                followed = live.records.next() => Woke::Followed(followed),
+                joined = &mut prompt.task => Woke::Submitted(joined),
+                () = closed(&mut live.closing) => Woke::Closing,
             },
-            Last::Event(_) => Either::Left(live.records.next().await),
+            Last::Event(_) => tokio::select! {
+                biased;
+                followed = live.records.next() => Woke::Followed(followed),
+                () = closed(&mut live.closing) => Woke::Closing,
+            },
         };
         let event = match woke {
-            Either::Left(Ok(Some(Followed::Batch(records)))) => {
+            Woke::Followed(Ok(Some(Followed::Batch(records)))) => {
                 StreamEvent::Records(wire::served(records))
             }
-            Either::Left(Ok(Some(Followed::Truncated { base }))) => StreamEvent::Truncated { base },
-            Either::Left(Ok(None)) => {
+            Woke::Followed(Ok(Some(Followed::Truncated { base }))) => {
+                StreamEvent::Truncated { base }
+            }
+            Woke::Followed(Ok(None)) => {
                 return match live.last {
                     Last::Event(event) => closing(&event),
-                    Last::Prompt(prompt) => closing(&prompt_event(prompt.await)),
+                    Last::Prompt(prompt) => closing(&prompt_event(prompt.settle().await)),
                 };
             }
-            Either::Left(Err(e)) => {
-                return closing(&StreamEvent::Error(GatewayError::from(e).failure()));
-            }
+            Woke::Followed(Err(e)) => return closing(&cut_short(live.last, e.into())),
+            Woke::Closing => return closing(&cut_short(live.last, stopping())),
             // The outcome is in before the stream delivered the turn's
             // `RunEnded`. The turn has ended, so following it anew from the
             // cursor ends: after that record when it is ahead, and at once
             // when it is behind, where nothing more of the run arrives.
-            Either::Right(Ok(Ok(outcome))) => {
+            Woke::Submitted(Ok(Ok(outcome))) => {
                 live.records = live.agent.follow_turn(&live.turn, live.cursor);
                 live.last = Last::Event(StreamEvent::Outcome(outcome));
                 continue;
             }
-            Either::Right(joined) => return closing(&prompt_event(joined)),
+            Woke::Submitted(joined) => return closing(&prompt_event(joined)),
         };
         // The id is the cursor a reconnect resumes after: past a batch, and
         // past a compaction gap too.
@@ -578,8 +712,18 @@ fn sse_event(event: &StreamEvent) -> Event {
     }
 }
 
+/// The last event of a stream that `error` ends before its turn's records do.
+/// An outcome already in is worth more to the client than the error: the
+/// records can be read later.
+fn cut_short<S: EntitySystem>(last: Last<S>, error: GatewayError) -> StreamEvent {
+    match last {
+        Last::Event(outcome @ StreamEvent::Outcome(_)) => outcome,
+        _ => StreamEvent::Error(error.failure()),
+    }
+}
+
 /// A streamed prompt's last event, from its submit's result.
-fn prompt_event(joined: Result<Result<RunOutcome, PromptError>, JoinError>) -> StreamEvent {
+fn prompt_event(joined: Submitted) -> StreamEvent {
     let error = match joined {
         Ok(Ok(outcome)) => return StreamEvent::Outcome(outcome),
         Ok(Err(e)) => GatewayError::from(e),
@@ -593,6 +737,25 @@ fn prompt_event(joined: Result<Result<RunOutcome, PromptError>, JoinError>) -> S
 
 #[cfg(test)]
 mod tests {
+    use actor::BoxFuture;
+    use actor::LocalConfig;
+    use actor::LocalSystem;
+    use actor_runtime::OsEntropy;
+    use actor_runtime::TokioClock;
+    use actor_runtime::TokioSpawner;
+    use agent::Kind;
+    use agent::Kinds;
+    use agent::Model;
+    use agent::ModelConfig;
+    use agent::ModelError;
+    use agent::ModelRequest;
+    use agent::ModelResponse;
+    use agent::Sandbox;
+    use agent::SandboxConfig;
+    use agent::SandboxError;
+    use agent::SandboxProvider;
+    use agent::Usage;
+
     use super::*;
 
     fn row(e: impl Into<GatewayError>) -> (u16, &'static str) {
@@ -615,6 +778,7 @@ mod tests {
             assert_eq!(row(transient), (503, "unavailable"));
         }
         assert_eq!(row(call(CallError::Unhandled)), (502, "upstream"));
+        assert_eq!(row(stopping()), (503, "unavailable"));
         let kind = || KindId::new("assistant");
         let mismatch = SubmitError::KindMismatch {
             addressed: kind(),
@@ -622,5 +786,132 @@ mod tests {
         };
         assert_eq!(row(PromptError::Rejected(mismatch)), (409, "kind_mismatch"));
         assert_eq!(row(ArchiveError::Deleted), (410, "deleted"));
+    }
+
+    type Sys = LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
+
+    struct DoneModel;
+    impl Model for DoneModel {
+        fn complete(
+            &self,
+            _: ModelRequest,
+        ) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
+            Box::pin(async {
+                Ok(ModelResponse {
+                    content: "done".to_string(),
+                    calls: Vec::new(),
+                    usage: Usage {
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    },
+                })
+            })
+        }
+    }
+
+    struct NoSandbox;
+    impl SandboxProvider for NoSandbox {
+        fn open(
+            &self,
+            _: &AgentId,
+            _: &SandboxConfig,
+            _: &std::path::Path,
+        ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
+            Box::pin(async { unreachable!("the model calls no tool") })
+        }
+    }
+
+    fn agent() -> AgentRef<Sys> {
+        let system = LocalSystem::start(
+            TokioClock,
+            OsEntropy,
+            TokioSpawner::current(),
+            LocalConfig::default(),
+        );
+        let kind = Kind::new("a prompt").model(ModelConfig {
+            id: "test-model".to_string(),
+            max_tokens: 64,
+        });
+        let kinds = Kinds::new().register(KindId::new("assistant"), kind);
+        AgentSystem::cluster(system, &kinds, Arc::new(DoneModel), Arc::new(NoSandbox))
+            .agent(KindId::new("assistant"), AgentId::new("alice/demo"))
+            .expect("the kind is hosted")
+    }
+
+    /// A streamed prompt of `turn` whose submit is `task`.
+    fn streamed(
+        agent: &AgentRef<Sys>,
+        turn: &Turn,
+        task: JoinHandle<Result<RunOutcome, PromptError>>,
+        closing: watch::Receiver<bool>,
+    ) -> Live<Sys> {
+        Live {
+            records: agent.follow_turn(&turn.id, Seq::ZERO),
+            cursor: Seq::ZERO,
+            turn: turn.id.clone(),
+            last: Last::Prompt(Submit {
+                agent: agent.clone(),
+                turn: turn.clone(),
+                wait: Duration::from_secs(600),
+                task,
+            }),
+            agent: agent.clone(),
+            closing,
+        }
+    }
+
+    /// The whole body a stream sends, which must end by itself.
+    async fn body(live: Live<Sys>) -> String {
+        let body = axum::body::to_bytes(sse(live).into_body(), usize::MAX);
+        let body = tokio::time::timeout(Duration::from_secs(10), body).await;
+        String::from_utf8(body.expect("the stream ends").unwrap().to_vec()).unwrap()
+    }
+
+    /// Agent-gateway §6: a run whose reply was lost, as when its shard moved, still
+    /// ends its stream with the outcome, or with the refusal of a reused id.
+    #[tokio::test]
+    async fn a_streamed_prompt_ends_though_its_submit_never_answers() {
+        let agent = agent();
+        let turn = Turn::new(TurnId::new("t-1"), "hi");
+        agent.prompt(turn.clone()).await.unwrap().unwrap();
+        let (_open, closing) = watch::channel(false);
+        let lost = || tokio::spawn(std::future::pending());
+
+        let sent = body(streamed(&agent, &turn, lost(), closing.clone())).await;
+        let ended = sent.find("RunEnded").expect("the run's records");
+        let outcome = sent.find("event: outcome").expect("the last event");
+        assert!(ended < outcome, "{sent}");
+
+        let reused = Turn::new(TurnId::new("t-1"), "something else");
+        let sent = body(streamed(&agent, &reused, lost(), closing)).await;
+        assert!(sent.contains("event: error"), "{sent}");
+        assert!(sent.contains("turn_conflict"), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_stream_gives_its_submit_up() {
+        let (held, given_up) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending().await
+        });
+        let (_open, closing) = watch::channel(false);
+        let turn = Turn::new(TurnId::new("t-1"), "hi");
+        drop(streamed(&agent(), &turn, task, closing));
+        let given_up = tokio::time::timeout(Duration::from_secs(10), given_up).await;
+        assert!(given_up.expect("the task ends").is_err());
+    }
+
+    /// What ends a stream early does not lose an outcome already in.
+    #[test]
+    fn an_outcome_already_in_outlives_an_error() {
+        let outcome = StreamEvent::Outcome(Err(agent::RunError::Canceled));
+        let last = Last::<Sys>::Event(outcome.clone());
+        assert_eq!(cut_short(last, stopping()), outcome);
+        let last = Last::<Sys>::Event(StreamEvent::End);
+        let StreamEvent::Error(failure) = cut_short(last, stopping()) else {
+            panic!("a follow stream has no outcome");
+        };
+        assert_eq!(failure.code, "unavailable");
     }
 }

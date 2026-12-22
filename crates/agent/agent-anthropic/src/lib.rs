@@ -30,14 +30,16 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    fn header(&self, name: &str) -> Option<&str> {
+        let named = |(n, _): &&(String, String)| n.eq_ignore_ascii_case(name);
+        self.headers.iter().find(named).map(|(_, v)| v.trim())
+    }
+
     /// The seconds a server asks its caller to wait. The header's other form,
     /// a date, reads as absent: this API sends seconds.
     fn retry_after(&self) -> Option<Duration> {
-        let (_, value) = self
-            .headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
-        value.trim().parse().ok().map(Duration::from_secs)
+        let seconds = self.header("retry-after")?.parse().ok()?;
+        Some(Duration::from_secs(seconds))
     }
 }
 
@@ -57,7 +59,7 @@ pub trait HttpPost: Send + Sync + 'static {
 }
 
 const PATH: &str = "/v1/messages";
-const VERSION: &str = "2023-06-01";
+const VERSION: &str = "2026-10-21";
 
 /// The first retry's backoff. Each later one doubles it, up to `MAX_BACKOFF`.
 const BACKOFF: Duration = Duration::from_millis(500);
@@ -75,6 +77,14 @@ const FAULT_RETRIES: u32 = 3;
 /// a longer shortage is better reported than waited out.
 const MAX_WAIT: Duration = Duration::from_secs(120);
 
+/// What stands in for a user entry without text: the API refuses a blank text
+/// block, and a transcript that held one would fail every later call.
+const EMPTY_PROMPT: &str = "(The user sent an empty message.)";
+
+/// The most of an error's message kept, in characters. It is journaled with
+/// the run's end, and a proxy's error page can be long.
+const MAX_MESSAGE: usize = 1024;
+
 /// Why a call failed, and whether the same request can fare better.
 struct Failure {
     error: ModelError,
@@ -85,9 +95,10 @@ struct Failure {
 enum Retry {
     /// The same request fails again.
     Never,
-    Fault,
-    /// The API is limiting this caller or is overloaded. It can say how long
-    /// to wait.
+    /// The exchange or the server failed. The API can say how long to wait,
+    /// here and under pressure.
+    Fault(Option<Duration>),
+    /// The API is limiting this caller or is overloaded.
     Pressure(Option<Duration>),
 }
 
@@ -101,7 +112,7 @@ fn never(error: ModelError) -> Failure {
 fn fault(error: String) -> Failure {
     Failure {
         error: ModelError::Other(error),
-        retry: Retry::Fault,
+        retry: Retry::Fault(None),
     }
 }
 
@@ -160,10 +171,10 @@ impl<C: Clock, E: Entropy> Model for AnthropicModel<C, E> {
                 };
                 let asked = match failure.retry {
                     Retry::Never => return Err(failure.error),
-                    Retry::Fault if faults == FAULT_RETRIES => return Err(failure.error),
-                    Retry::Fault => {
+                    Retry::Fault(_) if faults == FAULT_RETRIES => return Err(failure.error),
+                    Retry::Fault(asked) => {
                         faults += 1;
-                        None
+                        asked
                     }
                     Retry::Pressure(asked) => asked,
                 };
@@ -205,9 +216,15 @@ fn encode(req: &ModelRequest) -> Value {
     };
     for entry in req.transcript.iter() {
         match entry {
-            TranscriptEntry::User(text) => push("user", json!({"type": "text", "text": text})),
+            TranscriptEntry::User(text) => {
+                let text = match text.trim() {
+                    "" => EMPTY_PROMPT,
+                    _ => text,
+                };
+                push("user", json!({"type": "text", "text": text}));
+            }
             TranscriptEntry::Assistant { content, calls } => {
-                if !content.is_empty() {
+                if !content.trim().is_empty() {
                     push("assistant", json!({"type": "text", "text": content}));
                 }
                 for call in calls {
@@ -343,14 +360,31 @@ struct ApiErrorBody {
     details: Value,
 }
 
+/// The start of `message`, at most [`MAX_MESSAGE`] characters of it.
+fn brief(message: String) -> String {
+    match message.char_indices().nth(MAX_MESSAGE) {
+        Some((cut, _)) => format!("{}…", &message[..cut]),
+        None => message,
+    }
+}
+
 /// Map a completed exchange onto a response or the `ModelError` taxonomy
-/// (§3.1).
+/// (§3.1). A response that says it must not be retried is not, whatever it is.
 fn classify(response: &HttpResponse) -> Result<ModelResponse, Failure> {
     if response.status == 200 {
         let parsed: ApiResponse = serde_json::from_slice(&response.body)
             .map_err(|e| fault(format!("malformed response body: {e}")))?;
         return finished(parsed).map_err(never);
     }
+    let mut failure = refused(response);
+    if response.header("x-should-retry") == Some("false") {
+        failure.retry = Retry::Never;
+    }
+    Err(failure)
+}
+
+/// The failure an error response reports.
+fn refused(response: &HttpResponse) -> Failure {
     let detail = serde_json::from_slice::<ApiError>(&response.body)
         .map(|e| e.error)
         .unwrap_or(ApiErrorBody {
@@ -358,31 +392,32 @@ fn classify(response: &HttpResponse) -> Result<ModelResponse, Failure> {
             message: String::from_utf8_lossy(&response.body).into_owned(),
             details: Value::Null,
         });
+    // The API reports an over-long prompt as an invalid request, and a body over
+    // its limit by the status alone.
+    let too_long = response.status == 413
+        || (response.status == 400 && detail.message.contains("prompt is too long"));
+    let message = brief(detail.message);
+    let other = || ModelError::Other(format!("{}: {message}", detail.kind));
     let pressure = |error| Failure {
         error,
         retry: Retry::Pressure(response.retry_after()),
     };
-    Err(match (response.status, detail.kind.as_str()) {
+    match (response.status, detail.kind.as_str()) {
+        _ if too_long => never(ModelError::ContextOverflow),
         // The monthly spend cap: access resumes next month, not in a minute.
-        (429, _) if detail.details["error_code"] == "enforced_spend_limit_reached" => never(
-            ModelError::Other(format!("{}: {}", detail.kind, detail.message)),
-        ),
+        (429, _) if detail.details["error_code"] == "enforced_spend_limit_reached" => {
+            never(other())
+        }
         (429, _) => pressure(ModelError::RateLimited),
         (529, _) | (_, "overloaded_error") => pressure(ModelError::Overloaded),
-        // The API reports an over-long prompt as an invalid request.
-        (400, _) if detail.message.contains("prompt is too long") => {
-            never(ModelError::ContextOverflow)
-        }
-        (400, _) | (_, "invalid_request_error") => {
-            never(ModelError::InvalidRequest(detail.message))
-        }
-        (408 | 500.., _) => fault(format!("{}: {}", detail.kind, detail.message)),
+        (400, _) | (_, "invalid_request_error") => never(ModelError::InvalidRequest(message)),
+        (408 | 409 | 500.., _) => Failure {
+            error: other(),
+            retry: Retry::Fault(response.retry_after()),
+        },
         // A bad key or an unknown model, which no retry mends.
-        _ => never(ModelError::Other(format!(
-            "{}: {}",
-            detail.kind, detail.message
-        ))),
-    })
+        _ => never(other()),
+    }
 }
 
 /// The response, if the model finished it (§3.1). One cut short is an error,
@@ -497,10 +532,18 @@ mod tests {
     }
 
     fn limited(retry_after: &str) -> Result<HttpResponse, HttpError> {
-        let mut limited = error(429, "rate_limit_error", "slow down")?;
-        let header = ("Retry-After".to_string(), retry_after.to_string());
-        limited.headers.push(header);
-        Ok(limited)
+        let limited = error(429, "rate_limit_error", "slow down");
+        with_header(limited, "Retry-After", retry_after)
+    }
+
+    fn with_header(
+        reply: Result<HttpResponse, HttpError>,
+        name: &str,
+        value: &str,
+    ) -> Result<HttpResponse, HttpError> {
+        let mut reply = reply?;
+        reply.headers.push((name.to_string(), value.to_string()));
+        Ok(reply)
     }
 
     fn done() -> Result<HttpResponse, HttpError> {
@@ -599,6 +642,78 @@ mod tests {
                 "tools": [{"name": "shell", "description": "run", "input_schema": {"type": "object"}}],
                 "cache_control": {"type": "ephemeral"},
             })
+        );
+    }
+
+    /// The messages `encode` makes of a transcript.
+    fn messages(transcript: Vec<TranscriptEntry>) -> Value {
+        let transcript = Arc::new(transcript);
+        encode(&ModelRequest {
+            transcript,
+            ..request()
+        })["messages"]
+            .take()
+    }
+
+    /// The API refuses a blank text block, and the entry stays in the
+    /// transcript for good.
+    #[test]
+    fn a_blank_entry_is_never_sent_as_blank_text() {
+        let user = |text: &str| TranscriptEntry::User(text.to_string());
+        let assistant = |content: &str| TranscriptEntry::Assistant {
+            content: content.to_string(),
+            calls: Vec::new(),
+        };
+        let placeholder = json!({"type": "text", "text": EMPTY_PROMPT});
+        for blank in ["", " \n\t"] {
+            assert_eq!(
+                messages(vec![user(blank), assistant(blank), user("hello")]),
+                json!([{"role": "user", "content": [
+                    placeholder, {"type": "text", "text": "hello"},
+                ]}])
+            );
+        }
+    }
+
+    /// Every entry is presented in transcript order, with the results of
+    /// parallel calls in one message.
+    #[test]
+    fn parallel_results_and_consecutive_prompts_keep_their_order() {
+        let call = |id: &str| ToolCall {
+            id: CallId::new(id),
+            name: "shell".to_string(),
+            input: json!({}),
+        };
+        let result = |id: &str, value: Value| TranscriptEntry::ToolOutcome {
+            call: CallId::new(id),
+            outcome: Ok(value),
+        };
+        let sent = messages(vec![
+            TranscriptEntry::User("failed run".to_string()),
+            TranscriptEntry::User("again".to_string()),
+            TranscriptEntry::Assistant {
+                content: String::new(),
+                calls: vec![call("a"), call("b")],
+            },
+            result("a", json!("text")),
+            result("b", json!({"n": 1})),
+        ]);
+        assert_eq!(
+            sent,
+            json!([
+                {"role": "user", "content": [
+                    {"type": "text", "text": "failed run"},
+                    {"type": "text", "text": "again"},
+                ]},
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "a", "name": "shell", "input": {}},
+                    {"type": "tool_use", "id": "b", "name": "shell", "input": {}},
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "a", "content": "text", "is_error": false},
+                    {"type": "tool_result", "tool_use_id": "b", "content": "{\"n\":1}", "is_error": false},
+                ]},
+            ])
         );
     }
 
@@ -732,6 +847,13 @@ mod tests {
         assert_eq!(posts, 2);
         assert!(took >= Duration::from_secs(20) && took < Duration::from_secs(21));
 
+        // After a server error too, as long as it asks.
+        let down = with_header(error(503, "api_error", "down"), "retry-after", "20");
+        let (outcome, posts, took) = complete(vec![down, done()]);
+        assert!(outcome.is_ok());
+        assert_eq!(posts, 2);
+        assert!(took >= Duration::from_secs(20) && took < Duration::from_secs(21));
+
         // Longer than a call waits at all: it fails now, not after the wait.
         for long in ["600", "18446744073709551615"] {
             let (outcome, posts, took) = complete(vec![limited(long)]);
@@ -744,8 +866,49 @@ mod tests {
         assert!(outcome.is_ok() && took < Duration::from_secs(1));
     }
 
+    /// The jitter of each wait comes from the seed alone.
+    #[test]
+    fn one_seed_gives_one_retry_schedule() {
+        let took = || {
+            let busy = || error(529, "overloaded_error", "busy");
+            complete(vec![busy(), busy(), busy(), done()]).2
+        };
+        assert_eq!(took(), took());
+    }
+
+    #[test]
+    fn a_body_over_the_apis_limit_is_an_overflow() {
+        // A proxy ahead of the API answers it, and not always in JSON.
+        for too_large in [
+            error(413, "request_too_large", "Request exceeds the maximum size"),
+            reply(413, json!("<html>413</html>")),
+        ] {
+            let (outcome, posts, _) = complete(vec![too_large]);
+            assert_eq!((outcome, posts), (Err(ModelError::ContextOverflow), 1));
+        }
+    }
+
+    #[test]
+    fn a_long_error_page_is_cut() {
+        let page = Ok(HttpResponse {
+            status: 403,
+            headers: Vec::new(),
+            body: "é".repeat(100_000).into_bytes(),
+        });
+        let Err(ModelError::Other(message)) = complete(vec![page]).0 else {
+            panic!("an error page is an error");
+        };
+        let kept = "é".repeat(MAX_MESSAGE);
+        assert_eq!(message, format!("http_403: {kept}…"));
+    }
+
     #[test]
     fn what_no_retry_mends_is_not_retried() {
+        let down = error(500, "api_error", "down");
+        let (outcome, posts, _) = complete(vec![with_header(down, "X-Should-Retry", "false")]);
+        let expected = "api_error: down".to_string();
+        assert_eq!((outcome, posts), (Err(ModelError::Other(expected)), 1));
+
         let (outcome, posts, _) = complete(vec![error(
             401,
             "authentication_error",

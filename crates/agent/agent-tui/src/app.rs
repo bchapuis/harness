@@ -21,6 +21,9 @@ const ARCHIVE: &str = "/archive";
 const UNARCHIVE: &str = "/unarchive";
 const DELETE: &str = "/delete";
 
+/// Ends the status of a run whose stream was lost and is being taken up again.
+const REATTACHING: &str = "re-attaching…";
+
 /// What a gateway call reports back.
 pub enum Update {
     Loaded {
@@ -45,6 +48,8 @@ pub struct App {
     pub base: Seq,
     /// The turn id of the run in flight.
     pub running: Option<String>,
+    /// Sets this client's turn ids apart from those of every other one.
+    session: u64,
     turns: u64,
     pub status: String,
     /// Rows the transcript is scrolled back from its tail.
@@ -57,7 +62,7 @@ impl App {
     /// Open `agent`.
     pub fn new(gateway: GatewayClient, updates: Sender<Update>, agent: String) -> App {
         let app = App {
-            status: format!("loading {agent}…"),
+            status: loading(&agent),
             gateway,
             updates,
             agent,
@@ -65,6 +70,7 @@ impl App {
             records: Vec::new(),
             base: Seq::ZERO,
             running: None,
+            session: crate::random(),
             turns: 0,
             scroll_back: 0,
             confirming_delete: false,
@@ -96,20 +102,30 @@ impl App {
 
     pub fn apply(&mut self, update: Update) {
         match update {
-            // A load that lands during a run would overwrite what the run has
-            // streamed, and is not needed: a run submitted before its agent
-            // loaded streams the agent from the start.
+            // A load and a stream can land in either order, so what reaches
+            // further into the journal is kept. A load after a delete reaches
+            // past every record.
             Update::Loaded { base, records } => {
-                if self.running.is_none() {
+                if head(base, &records) >= self.head() {
                     (self.base, self.records) = (base, records);
+                }
+                if self.status == loading(&self.agent) {
                     self.status.clear();
                 }
             }
-            Update::Stream(StreamUpdate::Records(records)) => self.records.extend(records),
-            // What the transcript held is at or below the new base too.
+            Update::Stream(StreamUpdate::Records(records)) => {
+                self.resumed();
+                let head = self.head();
+                let new = records.into_iter().filter(|(seq, _)| *seq > head);
+                self.records.extend(new);
+            }
             Update::Stream(StreamUpdate::Truncated(base)) => {
-                self.base = base;
-                self.records.clear();
+                self.resumed();
+                self.base = self.base.max(base);
+                self.records.retain(|(seq, _)| *seq > base);
+            }
+            Update::Stream(StreamUpdate::Lost(why)) => {
+                self.status = format!("{why} · {REATTACHING}");
             }
             Update::Ended(outcome) => {
                 self.running = None;
@@ -120,6 +136,20 @@ impl App {
                 };
             }
             Update::Status(status) => self.status = status,
+        }
+    }
+
+    /// The last record held, or the base when there is none after it.
+    fn head(&self) -> Seq {
+        head(self.base, &self.records)
+    }
+
+    /// The stream is heard again.
+    fn resumed(&mut self) {
+        if let Some(turn) = &self.running
+            && self.status.ends_with(REATTACHING)
+        {
+            self.status = running(turn);
         }
     }
 
@@ -157,12 +187,10 @@ impl App {
         }
         self.input.clear();
         // A turn id is the run's idempotency key (agent §4.3), so a new prompt
-        // needs one no earlier run of the agent holds. The process id sets
-        // this process apart from earlier ones: the tree's lints keep the wall
-        // clock out of reach.
+        // needs one no earlier run of the agent holds, from any host.
         self.turns += 1;
-        let turn = format!("t-{}-{}", std::process::id(), self.turns);
-        self.status = format!("running {turn}…");
+        let turn = format!("t-{:016x}-{}", self.session, self.turns);
+        self.status = running(&turn);
         self.scroll_back = 0;
         self.running = Some(turn.clone());
         let (gateway, updates) = (self.gateway.clone(), self.updates.clone());
@@ -230,6 +258,19 @@ impl App {
     }
 }
 
+fn loading(agent: &str) -> String {
+    format!("loading {agent}…")
+}
+
+fn running(turn: &str) -> String {
+    format!("running {turn}…")
+}
+
+/// How far into the journal `records` after `base` reach.
+fn head(base: Seq, records: &[(Seq, Record)]) -> Seq {
+    records.last().map_or(base, |(seq, _)| *seq)
+}
+
 #[cfg(test)]
 pub mod tests {
     use std::sync::mpsc::Receiver;
@@ -278,22 +319,23 @@ pub mod tests {
         "hi ".chars().for_each(|c| app.key(KeyCode::Char(c)));
         app.key(KeyCode::Enter);
         let first = app.running.clone().expect("a run is in flight");
-        assert_eq!(first, format!("t-{}-1", std::process::id()));
+        assert!(first.starts_with("t-") && first.ends_with("-1"), "{first}");
         assert_eq!(app.input, "");
 
         app.apply(Update::Loaded {
             base: Seq::ZERO,
             records: vec![record(1, "WorkspaceReset".into())],
         });
-        assert!(
-            app.records.is_empty(),
-            "the stream replays what a load holds"
-        );
+        assert_eq!(app.status, format!("running {first}…"));
         app.apply(Update::Stream(StreamUpdate::Records(vec![
             record(1, "WorkspaceReset".into()),
             record(2, "WorkspaceReset".into()),
         ])));
+        assert_eq!(seqs(&app), [1, 2], "the stream replays what the load held");
+        app.apply(Update::Stream(StreamUpdate::Lost("timed out".to_string())));
+        assert_eq!(app.status, "timed out · re-attaching…");
         app.apply(Update::Stream(StreamUpdate::Truncated(Seq::new(5))));
+        assert_eq!(app.status, format!("running {first}…"));
         app.apply(Update::Stream(StreamUpdate::Records(vec![record(
             6,
             "WorkspaceReset".into(),
@@ -315,6 +357,50 @@ pub mod tests {
         assert_ne!(app.running, Some(first), "a new turn takes a new id");
         app.apply(Update::Ended(Err("the stream closed".to_string())));
         assert_eq!(app.status, "error: the stream closed");
+    }
+
+    /// An agent keeps its turn ids, and another client may have named them.
+    #[tokio::test]
+    async fn two_clients_never_share_a_turn_id() {
+        let turn = || {
+            let (mut app, _calls) = offline();
+            enter(&mut app, "continue");
+            app.running.expect("a run is in flight")
+        };
+        assert_ne!(turn(), turn());
+    }
+
+    fn loaded(base: u64, seqs: &[u64]) -> Update {
+        let records = seqs.iter().map(|seq| record(*seq, "WorkspaceReset".into()));
+        Update::Loaded {
+            base: Seq::new(base),
+            records: records.collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_load_that_lands_late_replaces_nothing_newer() {
+        let (mut app, _calls) = offline();
+        enter(&mut app, "hi");
+        let streamed = [1, 2, 3].map(|seq| record(seq, "WorkspaceReset".into()));
+        app.apply(Update::Stream(StreamUpdate::Records(streamed.into())));
+        app.apply(Update::Ended(Ok(Ok(Completion::new("ok", 15)))));
+        app.apply(loaded(0, &[1]));
+        assert_eq!(seqs(&app), [1, 2, 3]);
+        assert_eq!(app.status, "done: 15 tokens");
+    }
+
+    #[tokio::test]
+    async fn a_delete_during_a_run_clears_the_transcript() {
+        let (mut app, _calls) = offline();
+        app.apply(loaded(0, &[1, 2]));
+        enter(&mut app, "hi");
+        app.apply(loaded(5, &[]));
+        assert_eq!((app.base, seqs(&app)), (Seq::new(5), vec![]));
+        // What the run's stream still held is gone too.
+        let late = vec![record(3, "WorkspaceReset".into())];
+        app.apply(Update::Stream(StreamUpdate::Records(late)));
+        assert!(app.records.is_empty());
     }
 
     fn enter(app: &mut App, line: &str) {
