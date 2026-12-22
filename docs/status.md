@@ -27,6 +27,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Downing default:** the leader-based and gossip-based modes require a deployment to name a downing policy and offer no default (actor-cluster §5.4).
 - **Control-group snapshots:** no build installs a snapshot of the control group; a member that met one on the committed stream would stop applying transitions for good (actor-cluster §5.4.3 item 1).
 - **Clock drift under test:** the simulator gives every node the same clock, so the lease's drift assumption (actor-cluster §3.5.1) holds in every sweep, and no test shows what a node whose clock runs fast beyond the bound does to a read.
+- **A clock read once:** a node reads its wall clock when it starts and counts from there, so a clock corrected later, or a host suspended meanwhile, leaves the node's readings off by the difference until it restarts (actor §3.5). Following a correction would step the clock the leader lease counts on (actor-cluster §3.5.1).
 - **A lease after a failed handoff:** a leader whose handoff invitation was lost holds no lease for the rest of its term (actor-cluster §3.5.1), so every read it serves takes a quorum round until the next election.
 
 ## 5. Cluster utilities

@@ -24,6 +24,7 @@ postcard.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 rand.workspace = true
 tokio-rustls.workspace = true
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true

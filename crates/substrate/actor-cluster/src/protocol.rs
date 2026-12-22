@@ -16,7 +16,9 @@ use crate::raft::GroupId;
 use crate::raft::RaftMessage;
 
 /// The wire version this build speaks (actor-cluster §4). Frames are encoded by
-/// position, so any change to [`Frame`] is a new version.
+/// position, so any change to [`Frame`] is a new version, and so is one to any
+/// message or reply an envelope carries, in whatever crate: a payload takes its
+/// carrier's version (compatibility §3.2).
 pub const WIRE: compatibility::Format = compatibility::Format::new("actor.wire", 2);
 
 /// A transport failure, which callers see as `CallError::Unreachable`.
@@ -273,6 +275,10 @@ mod reply_bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::membership::MemberStatus;
+    use crate::membership::Reachability;
+    use crate::raft::EntryPayload;
+    use crate::raft::RaftEntry;
     use actor::CallError;
     use actor_serialization::Codec;
 
@@ -299,28 +305,183 @@ mod tests {
         }
     }
 
-    /// A registration is defined in `actor`, and these are the bytes it
-    /// has taken in the frame since [`WIRE`] version 1. A change there that moves
-    /// them is a new version.
-    #[test]
-    fn a_registration_keeps_the_bytes_of_wire_version_one() {
-        let registration =
-            r#"{"key":"greeters","origin":1,"actor":{"node":2,"path":"/user/7","incarnation":9}}"#;
-        let one = format!(r#"{{"Receptionist":{registration}}}"#);
-        let sync = format!(r#"{{"ReceptionistSync":{{"entries":[{registration}]}}}}"#);
-        let fields = [
-            8, 103, 114, 101, 101, 116, 101, 114, 115, 1, 2, 7, 47, 117, 115, 101, 114, 47, 55, 9,
+    /// Every kind of frame, and every kind of consensus message.
+    fn one_of_each() -> Vec<Frame> {
+        let node = NodeId::new;
+        let actor = |uid, path: &str| ActorId::new(node(uid), actor::Path::new(path), 9);
+        let (target, watcher) = (actor(2, "/user/t"), actor(1, "/user/w"));
+        let digest = vec![MemberDigest {
+            node: node(3),
+            status: MemberStatus::Draining,
+            reachability: Reachability::Suspect,
+            incarnation: 4,
+            stamp: 5,
+        }];
+        // Defined in `actor`, whose crate does not know this format.
+        let registration: Registration = Codec::Json
+            .decode(
+                br#"{"key":"greeters","origin":1,"actor":{"node":2,"path":"/user/7","incarnation":9}}"#,
+            )
+            .expect("a registration");
+        let entries = [
+            EntryPayload::Noop,
+            EntryPayload::AddVoter(node(4)),
+            EntryPayload::RemoveVoter(node(5)),
+            EntryPayload::App(vec![8, 9]),
+        ]
+        .map(|payload| RaftEntry { term: 6, payload })
+        .to_vec();
+        let raft = [
+            RaftMessage::Vote {
+                term: 1,
+                candidate: node(2),
+                last_index: 3,
+                last_term: 4,
+                transfer: true,
+            },
+            RaftMessage::VoteReply {
+                term: 1,
+                granted: true,
+            },
+            RaftMessage::Append {
+                term: 1,
+                leader: node(2),
+                prev_index: 3,
+                prev_term: 4,
+                entries,
+                commit: 5,
+                sent: 6,
+            },
+            RaftMessage::AppendReply {
+                term: 1,
+                ok: true,
+                match_index: 2,
+                sent: 3,
+            },
+            RaftMessage::InstallSnapshot {
+                term: 1,
+                leader: node(2),
+                snapshot_index: 3,
+                snapshot_term: 4,
+                voters: vec![node(5)],
+                learners: vec![node(6)],
+                data: vec![7, 8],
+                sent: 9,
+            },
+            RaftMessage::TimeoutNow {
+                term: 1,
+                leader: node(2),
+            },
         ];
-        for (json, postcard) in [
-            (one, [&[9u8][..], &fields].concat()),
-            (sync, [&[10, 1][..], &fields].concat()),
-        ] {
-            let frame: Frame = Codec::Json.decode(json.as_bytes()).expect("decodes");
-            assert_eq!(
-                Codec::Json.encode(&frame).expect("encodes"),
-                json.as_bytes()
-            );
-            assert_eq!(Codec::Postcard.encode(&frame).expect("encodes"), postcard);
+        let group = GroupId::application(7);
+        let outcomes = [
+            Ok(vec![7, 8]),
+            Err(CallError::Unreachable),
+            Err(CallError::System("no".into())),
+        ];
+        let mut frames = vec![Frame::Envelope {
+            recipient: target.clone(),
+            manifest: "m".into(),
+            correlation: Some(CallId(300)),
+            payload: vec![1, 2],
+        }];
+        frames.extend(outcomes.map(|outcome| Frame::Reply {
+            correlation: CallId(3),
+            outcome,
+        }));
+        frames.extend([
+            Frame::Ping {
+                seq: 1,
+                incarnation: 2,
+                digest: digest.clone(),
+            },
+            Frame::Ack {
+                seq: 1,
+                incarnation: 2,
+                digest: digest.clone(),
+            },
+            Frame::PingReq {
+                seq: 1,
+                target: node(2),
+                incarnation: 3,
+                digest: digest.clone(),
+            },
+            Frame::IndirectAck {
+                seq: 1,
+                target: node(2),
+                incarnation: 3,
+                digest,
+            },
+            Frame::Watch {
+                target: target.clone(),
+                watcher: watcher.clone(),
+            },
+            Frame::Unwatch {
+                target: target.clone(),
+                watcher: watcher.clone(),
+            },
+            Frame::Terminated {
+                target,
+                watcher,
+                reason: TerminationReason::NodeDown,
+            },
+            Frame::Receptionist(registration.clone()),
+            Frame::ReceptionistSync {
+                entries: vec![registration],
+            },
+        ]);
+        frames.extend(raft.map(|message| Frame::Raft { group, message }));
+        frames.extend([
+            Frame::RaftHeartbeats {
+                beats: vec![RaftBeat {
+                    group,
+                    term: 1,
+                    leader: node(2),
+                    prev_index: 3,
+                    prev_term: 4,
+                    commit: 5,
+                    sent: 6,
+                }],
+            },
+            Frame::RaftHeartbeatReplies {
+                replies: vec![RaftBeatReply {
+                    group,
+                    term: 1,
+                    ok: true,
+                    match_index: 2,
+                    sent: 3,
+                }],
+            },
+            Frame::RaftPropose {
+                group,
+                command: vec![1, 2],
+                forwarded: true,
+            },
+        ]);
+        frames
+    }
+
+    /// The bytes of every frame at the version [`WIRE`] names. When this fails,
+    /// raise the version, then replace the file with what the failure prints
+    /// (compatibility §3.2). Postcard pins each position, and JSON each name.
+    #[test]
+    fn every_frame_keeps_the_bytes_of_its_wire_version() {
+        let mut lines = vec![format!("{} v{}", WIRE.name(), WIRE.version())];
+        for frame in one_of_each() {
+            let postcard = Codec::Postcard.encode(&frame).expect("encodes");
+            let hex: String = postcard.iter().map(|byte| format!("{byte:02x}")).collect();
+            let json = Codec::Json.encode(&frame).expect("encodes");
+            for (codec, bytes) in [(Codec::Postcard, &postcard), (Codec::Json, &json)] {
+                let read: Frame = codec.decode(bytes).expect("decodes");
+                assert_eq!(&codec.encode(&read).expect("encodes"), bytes);
+            }
+            lines.push(hex);
+            lines.push(String::from_utf8(json).expect("JSON is text"));
         }
+        let bytes = lines.join("\n") + "\n";
+        assert!(
+            bytes == include_str!("wire.txt"),
+            "the wire now is:\n{bytes}"
+        );
     }
 }

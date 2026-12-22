@@ -45,6 +45,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -66,6 +68,14 @@ const MAX_HELLO_BYTES: u32 = 16 * 1024;
 /// The most a dial (connect and handshake) or an accepted handshake may take,
 /// so a silent peer holds no task.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The accepted connections whose handshake may be unfinished at once. Anyone who
+/// can reach the port can open one, so past this many the rest wait in the
+/// listener's backlog, holding no descriptor and no task (actor-cluster §10).
+const MAX_HANDSHAKES: usize = 64;
+
+/// The pause between two lookups of a peer whose name does not resolve.
+const RESOLVE_RETRY: Duration = Duration::from_secs(1);
 
 /// How often a link pushes the addresses this node knows, and the accepting end
 /// of a connection shows it is alive.
@@ -219,6 +229,8 @@ struct Shared {
     peers: Mutex<BTreeMap<NodeId, Peer>>,
     /// When each report was last printed.
     reports: Mutex<BTreeMap<String, Instant>>,
+    /// One permit for each accepted connection still in its handshake.
+    handshakes: Arc<Semaphore>,
     /// True once the transport has shut down.
     stopped: watch::Sender<bool>,
 }
@@ -229,6 +241,7 @@ impl Shared {
             inbound,
             peers: Mutex::default(),
             reports: Mutex::default(),
+            handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             stopped: watch::Sender::new(false),
             config,
         });
@@ -486,6 +499,33 @@ impl TcpTransport {
         shared.spawn(accept(listener, Arc::clone(&shared)));
         (TcpTransport(shared), frames)
     }
+
+    /// Look `host` up until it resolves, and take it as where `peer` listens,
+    /// unless `peer` has said so itself by then.
+    pub(crate) fn resolve_later(&self, peer: NodeId, host: String, port: u16) {
+        let lookup = move || {
+            let host = host.clone();
+            async move {
+                let found = tokio::net::lookup_host((host, port)).await;
+                found.ok().and_then(|mut addrs| addrs.next())
+            }
+        };
+        self.0
+            .spawn(learn_once_found(Arc::clone(&self.0), peer, lookup));
+    }
+}
+
+async fn learn_once_found<L>(shared: Arc<Shared>, peer: NodeId, lookup: impl Fn() -> L)
+where
+    L: Future<Output = Option<SocketAddr>>,
+{
+    loop {
+        tokio::time::sleep(RESOLVE_RETRY).await;
+        if let Some(addr) = lookup().await {
+            shared.learn(peer, addr, false);
+            return;
+        }
+    }
 }
 
 impl Transport for TcpTransport {
@@ -522,10 +562,12 @@ impl Listen for TcpListener {
 /// or a shortage that passes, so it never ends the loop.
 async fn accept(listener: impl Listen, shared: Arc<Shared>) {
     loop {
+        let permit = Arc::clone(&shared.handshakes).acquire_owned().await;
+        let handshake = permit.expect("the semaphore is never closed");
         match listener.accept().await {
             Ok(tcp) => {
                 let _ = tcp.set_nodelay(true);
-                shared.spawn(serve(tcp, Arc::clone(&shared)));
+                shared.spawn(serve(tcp, handshake, Arc::clone(&shared)));
             }
             Err(err) => {
                 shared.report(format!("cannot accept a connection: {err}; retrying"));
@@ -537,8 +579,9 @@ async fn accept(listener: impl Listen, shared: Arc<Shared>) {
 
 /// Serve one accepted connection: handshake, then read until it closes or
 /// sends something malformed, which ends this association and nothing else
-/// (actor-cluster §4).
-async fn serve(tcp: TcpStream, shared: Arc<Shared>) {
+/// (actor-cluster §4). `handshake` is given back once the peer is admitted or
+/// refused.
+async fn serve(tcp: TcpStream, handshake: OwnedSemaphorePermit, shared: Arc<Shared>) {
     let from = tcp.peer_addr().map(|addr| addr.ip());
     let (stream, peer) = match timeout(HANDSHAKE_TIMEOUT, shared.admit(tcp)).await {
         Ok(Ok(admitted)) => admitted,
@@ -552,6 +595,7 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) {
         }
         Err(_) => return,
     };
+    drop(handshake);
     let (mut reader, mut writer) = tokio::io::split(stream);
     tokio::select! {
         () = read_messages(&mut reader, peer, &shared) => {}
@@ -885,6 +929,51 @@ mod tests {
         let answer = soon("an answer", read_hello(&mut stream)).await;
         assert_eq!(answer.expect("a hello").node, ME);
         assert!(reports(&shared)[0].contains("too many open files"));
+    }
+
+    /// A stranger that opens connections and says nothing costs a bounded number
+    /// of them, and an admitted peer counts for none.
+    #[tokio::test]
+    async fn unfinished_handshakes_are_bounded_and_the_next_peer_waits() {
+        let (listener, at) = listen().await;
+        let shared = shared(&[]);
+        let all = Arc::clone(&shared.handshakes)
+            .acquire_many_owned(MAX_HANDSHAKES as u32)
+            .await
+            .unwrap();
+        shared.spawn(accept(listener, Arc::clone(&shared)));
+        let mut stream: Stream = Box::new(TcpStream::connect(at).await.unwrap());
+        write_json(&mut stream, &hello(B, addr(1))).await.unwrap();
+        let early = timeout(Duration::from_millis(100), read_hello(&mut stream)).await;
+        assert!(early.is_err(), "served past the bound");
+
+        drop(all);
+        let answer = soon("an answer", read_hello(&mut stream)).await;
+        assert_eq!(answer.expect("a hello").node, ME);
+        // The one permit out is the accept loop's, for the next connection.
+        wait_until("the permit back", || {
+            shared.handshakes.available_permits() == MAX_HANDSHAKES - 1
+        })
+        .await;
+        let _silent = TcpStream::connect(at).await.unwrap();
+        wait_until("the silent peer to hold one", || {
+            shared.handshakes.available_permits() == MAX_HANDSHAKES - 2
+        })
+        .await;
+    }
+
+    /// No address is known, so nothing is dialed until the name resolves.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_whose_name_resolves_late_is_learned_then() {
+        let shared = shared(&[]);
+        let lookups = std::sync::atomic::AtomicU32::new(0);
+        let lookup = || {
+            let nth = lookups.fetch_add(1, Ordering::Relaxed);
+            async move { (nth == 2).then_some(addr(7402)) }
+        };
+        learn_once_found(Arc::clone(&shared), B, lookup).await;
+        assert_eq!(lookups.load(Ordering::Relaxed), 3);
+        assert_eq!(shared.addr(B), Some(addr(7402)));
     }
 
     // --- The handshake ---

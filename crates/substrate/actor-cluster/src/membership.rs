@@ -994,6 +994,13 @@ mod tests {
             assert!(bytes.starts_with(MEMBERSHIP.magic()));
             assert_eq!(MembershipCommand::decode(&bytes), Ok(command));
         }
+        // The bytes of version 1: a change to them is a new version
+        // (compatibility §3.2).
+        let tagged = |tag| [b"ACMEMB\x01\x00", &[tag][..], &[2, 0, 0, 0, 0, 0, 0, 0]].concat();
+        assert_eq!(
+            ALL.map(MembershipCommand::encode),
+            [0, 1, 2, 3, 4].map(tagged)
+        );
     }
 
     #[test]
