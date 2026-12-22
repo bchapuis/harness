@@ -361,7 +361,8 @@ impl<G: Entity> EntityRef<G> {
     }
 
     /// Up to `limit` committed events after `from`, read from the leader's journal
-    /// without activating the entity (§7.1). Fewer come back only at the head.
+    /// without activating the entity (§7.1). Fewer come back only at the head. A
+    /// `limit` of 0 reads the base alone.
     pub async fn events(
         &self,
         from: Seq,
@@ -376,7 +377,7 @@ impl<G: Entity> EntityRef<G> {
         // Kept across the pages: a round that began after this read did
         // confirms each of them.
         let mut round = None;
-        while events.len() < limit {
+        loop {
             let want = (limit - events.len())
                 .max(EVENT_SCAN_FLOOR)
                 .min(u32::MAX as usize) as u32;
@@ -416,7 +417,7 @@ impl<G: Entity> EntityRef<G> {
                 events.push((seq, event));
             }
             cursor = page.cursor;
-            if page.at_head {
+            if page.at_head || events.len() >= limit {
                 break;
             }
         }

@@ -6,20 +6,30 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor::ActorSystem;
+use actor::BoxError;
 use actor::LocalConfig;
 use actor::LocalSystem;
 use actor_simulation::Recorder;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
+use entity::Entity;
 use entity::EntityConfig;
+use entity::EntityCtx;
 use entity::EntityEvent;
 use entity::EntityExt;
+use entity::EntityHandler;
+use entity::HookCtx;
+use entity::Seq;
 
 use support::Add;
 use support::CounterEntity;
+use support::CounterEvent;
+use support::CounterState;
 
 fn local(seed: u64) -> (Simulation, Recorder, SimSystem) {
     let sim = Simulation::new(seed);
@@ -202,4 +212,96 @@ fn a_batch_activated_together_spreads_its_evictions() {
         busiest <= BATCH / 4 && ticks >= 10,
         "evictions spread: at most {busiest} per step over {ticks} steps ({per_step:?})",
     );
+}
+
+/// How many more times `Flaky` refuses to activate. One test uses it.
+static REFUSALS: AtomicUsize = AtomicUsize::new(5);
+
+/// A counter whose first activations fail.
+#[derive(Default)]
+struct Flaky;
+
+impl Entity for Flaky {
+    type System = SimSystem;
+    type State = CounterState;
+    type Event = CounterEvent;
+    type Facets = ();
+    const ENTITY_TYPE: &'static str = "test.Flaky";
+
+    fn apply(state: &mut CounterState, event: &CounterEvent) {
+        let CounterEvent::Added(d) = event;
+        state.value += *d;
+    }
+
+    async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), BoxError> {
+        let left = REFUSALS.load(Ordering::Relaxed);
+        if left > 0 {
+            REFUSALS.store(left - 1, Ordering::Relaxed);
+            return Err("not yet".into());
+        }
+        Ok(())
+    }
+}
+
+impl EntityHandler<Add> for Flaky {
+    async fn handle(
+        &self,
+        state: &CounterState,
+        msg: Add,
+        _ctx: &EntityCtx<Self>,
+    ) -> (Vec<CounterEvent>, i64) {
+        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+    }
+}
+
+/// §8: the window grows from an activation that ended too early, and one that
+/// never began did not end. A caller retrying a failing hook must not leave the
+/// entity resident for `idle_after_max` once it works.
+#[test]
+fn an_activation_that_failed_does_not_grow_the_window() {
+    let idle_after = Duration::from_secs(10);
+    let config = EntityConfig {
+        idle_after,
+        idle_jitter: 0.0,
+        ..EntityConfig::default()
+    };
+    let (sim, recorder, system) = local(5);
+    let flaky = system.entities::<Flaky>(config);
+    sim.block_on(async move { while flaky.entity("f/0").ask(Add(1)).await.is_err() {} });
+    assert_eq!(REFUSALS.load(Ordering::Relaxed), 0);
+    assert_eq!(count(&recorder, activated), 1);
+    sim.run_for(idle_after + Duration::from_millis(100));
+    assert_eq!(count(&recorder, deactivated), 1);
+}
+
+/// The floors kept for reads of hibernated names are bounded, and which one goes
+/// is the same on every run: a simulation that replays a seed must meet the same
+/// waits.
+#[test]
+fn a_full_table_of_read_floors_drops_the_same_ones_on_every_run() {
+    let waits = || {
+        let config = EntityConfig {
+            host_cache_capacity: 16,
+            ..EntityConfig::default()
+        };
+        let (sim, _, system) = local(6);
+        let counters = system.entities::<CounterEntity>(config);
+        let clock = system.clone();
+        sim.block_on(async move {
+            let mut waits = Vec::new();
+            for key in (0..32).chain(0..32) {
+                let started = clock.now();
+                let entity = counters.entity(format!("c/{key}"));
+                entity.events(Seq::ZERO, 1).await.expect("an empty history");
+                waits.push(clock.now().duration_since(started));
+            }
+            waits
+        })
+    };
+    let first = waits();
+    assert!(
+        first[32..].iter().any(Duration::is_zero) && first[32..].iter().any(|w| !w.is_zero()),
+        "some floors were kept and some dropped: {first:?}",
+    );
+    assert_eq!(first, waits());
 }

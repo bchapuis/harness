@@ -5,7 +5,7 @@
 //! truncation:
 //!
 //! 1. **Prefix.** Recovery returns a prefix of the appended records.
-//! 2. **Monotone.** A shorter file never recovers more records.
+//! 2. **Longest.** It returns every record whose frame is whole.
 //! 3. **Durable.** A second open returns the same records: the torn tail is gone
 //!    from the disk.
 //! 4. **Usable.** The recovered log takes an append, after the prefix.
@@ -52,11 +52,16 @@ fn written(dir: &Path, records: &[Entry]) -> Vec<u8> {
     fs::read(&path).expect("read back")
 }
 
-/// A log's header width: the length of a log that holds no record.
-fn header_len(dir: &Path) -> usize {
-    let path = dir.join("empty.log");
-    drop(Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS).expect("open"));
-    fs::read(&path).expect("read back").len()
+/// Where each frame ends in the log of `records`, after the header's own end: the
+/// length of the log of each shorter prefix.
+fn frame_ends(dir: &Path, records: &[Entry]) -> Vec<usize> {
+    (0..=records.len())
+        .map(|n| {
+            let dir = dir.join(format!("prefix{n}"));
+            fs::create_dir(&dir).expect("create case");
+            written(&dir, &records[..n]).len()
+        })
+        .collect()
 }
 
 /// Writes `bytes` as a log file and opens it. Returns what recovery found, and the path.
@@ -72,8 +77,8 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
     let dir = tempfile::tempdir().expect("tempdir");
     let records = entries(6);
     let full = written(dir.path(), &records);
+    let ends = frame_ends(dir.path(), &records);
 
-    let mut previous = 0usize;
     for cut in 0..=full.len() {
         let (recovered, path) = recover(dir.path(), &format!("cut{cut}.log"), &full[..cut]);
 
@@ -85,16 +90,13 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
              appended records",
         );
 
-        // 2. Monotone.
-        assert!(
-            recovered.len() >= previous,
-            "truncating at {cut} recovered {} records, fewer than the {previous} \
-             recovered at {}: recovery is not monotone in how much of the file \
-             survived",
+        // 2. Longest.
+        let whole = ends[1..].iter().filter(|&&end| end <= cut).count();
+        assert_eq!(
             recovered.len(),
-            cut - 1,
+            whole,
+            "truncating at {cut} left {whole} whole frames",
         );
-        previous = recovered.len();
 
         // 3. Durable.
         let again = Wal::<Entry>::open(&path, MAX_RECORD_BYTES, &RECORDS)
@@ -128,12 +130,7 @@ fn every_truncation_recovers_a_prefix_and_stays_recovered() {
         );
     }
 
-    // The loop saw the log grow from empty to whole.
-    assert_eq!(
-        previous,
-        records.len(),
-        "the untruncated file did not recover every record",
-    );
+    assert_eq!(ends[records.len()], full.len());
     assert!(full.len() > 50, "the corpus of crash points was too small");
 }
 
@@ -143,7 +140,8 @@ fn every_single_byte_corruption_drops_that_record_and_the_rest() {
     let records = entries(5);
     let full = written(dir.path(), &records);
 
-    let header = header_len(dir.path());
+    let ends = frame_ends(dir.path(), &records);
+    let header = ends[0];
     for pos in 0..full.len() {
         let mut corrupt = full.clone();
         // Flip the low bit.
@@ -163,9 +161,11 @@ fn every_single_byte_corruption_drops_that_record_and_the_rest() {
 
         let (recovered, _) = recover(dir.path(), &format!("bit{pos}.log"), &corrupt);
 
-        assert!(
-            recovered.len() <= records.len(),
-            "corrupting byte {pos} recovered more records than were ever written",
+        let before = ends[1..].iter().filter(|&&end| end <= pos).count();
+        assert_eq!(
+            recovered.len(),
+            before,
+            "corrupting byte {pos} must keep the {before} records before it, and no more",
         );
         assert_eq!(
             recovered[..],
@@ -184,7 +184,7 @@ fn a_length_header_claiming_more_than_the_file_holds_is_refused() {
 
     // Set the first frame's length to `MAX_RECORD_BYTES + 1`. The scan must stop there,
     // not trust the length.
-    let header = header_len(dir.path());
+    let header = frame_ends(dir.path(), &records)[0];
     full[header..header + 4].copy_from_slice(&(MAX_RECORD_BYTES + 1).to_le_bytes());
     let (recovered, _) = recover(dir.path(), "oversized.log", &full);
     assert!(

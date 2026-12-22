@@ -134,13 +134,15 @@ A shard's entities and its append bound:
 - A `KeyBound` covers every entity whose key hash is at or above one point of the key-hash space.
 - `seal_range` MUST durably refuse every `Append` to an entity the shard's append bound covers, at any term (`Sealed`), while admitting repairs and transfers.
 - A shard's append bound is the least bound it has been sealed at since its last `unseal`.
-- `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge (§7). `remove_range` drops every entity of the shard that its bound covers, and `drop_shard` every entity of the shard; both are idempotent.
+- `unseal`, `remove_range`, and `drop_shard` apply a committed split or merge (§7). `remove_range` drops every entity of the shard that its bound covers, and `drop_shard` every entity of the shard; both are idempotent. A crash can stop either partway, so doing it again MUST finish it, and an entity's files MUST be durably gone before the store forgets which files were its.
+- `unseal` MUST be durable when it returns: the merge it applies is not applied again, and a bound that came back would refuse the absorbed range for good.
 - `drop_shard` MUST first durably bound the whole shard, and MUST leave that bound and the fence in place. A leader that was cut off before the merge can come back and append to the shard. Taken, its write would be acknowledged and never read (**E15**).
 - A caller MUST NOT use the index of a dropped shard again, since every append to it is refused for good.
 - `shard_bytes` estimates the bytes stored under the shard, the size trigger's signal (§7).
 
 Failure and format:
 
+- A store MUST NOT read a disk's error as an absence. Only a file or a blob area that does not exist is absent; any other error on a read, a listing, or a removal fails the store as a failed write does.
 - A store that cannot make a write durable MUST answer `Failed`, and MUST from then on refuse `read`, `head`, `load_snapshot`, and `read_from` with `StoreError`. The condition SHOULD be one-way and store-wide.
 - A write MUST NOT go ahead on a file that a failed write left in doubt, even if it was already waiting for that file. The failed call MUST record the failure before it releases its lock, and a waiting call MUST look for one once it has the lock. Otherwise two entities can be given one id, or a record can be answered `Stored` and be gone at the next open.
 - A deployment MUST NOT share a store across entity types.
@@ -155,13 +157,13 @@ A boundary between a shard's leader and each replica's store over actor messagin
 | `entity.AppendRecords` | `append_records` | its `StoreAck` |
 | `entity.Prepare` | `prepare` | its `ReadOutcome` |
 | `entity.SaveSnapshot` | `save_snapshot` | its `StoreAck` |
-| `entity.SealRange` | `seal_range` | empty, once the bound is durable |
+| `entity.SealRange` | `seal_range` | sealed, once the bound is durable, or refused by a store that has failed |
 | `entity.PutBlob` | `put_blob` | its `BlobAck` |
 | `entity.GetBlob` | `get_blob`, cut to the message's range if it has one (§9) | the slice covering the whole blob or the range, or none |
 | `entity.HasBlob` | `has_blob` | presence |
 | `entity.CollectBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given, unless the replica is fenced above the message's term (§9) | empty |
-| `entity.ListEntities` | `entities` | the entity ids |
-| `entity.ListBlobs` | `blob_ids` | the blob ids |
+| `entity.ListEntities` | `entities` | the entity ids, or none from a store that has failed |
+| `entity.ListBlobs` | `blob_ids` | the blob ids, or none from a store that has failed |
 
 - Both ends MUST use these manifests.
 - A replica registers its store in the receptionist (actor §3.7) under `entity.replica/` followed by the type name.
@@ -239,7 +241,7 @@ Before serving an entity under its term, a leader MUST recover its head (§3.1):
 - A node replays the map's log from its first entry at every start. A replayed entry changes the map again and MUST NOT change the store again: a removal repeated then would take what was written since. The store therefore records, durably, the last split or merge entry whose effects it holds, and a later entry's effects MUST be stored before that record moves to it.
 - Until its replay reaches that record, a node MUST NOT lead a shard, take a replica message that carries a last move (§7), or propose a map change: its map is older than its own store.
 - A command that ends a migration, a split, or a merge can commit twice, so it MUST name the operation it ends, and a copy of one that has ended does nothing.
-- A committed map command a node cannot decode MUST stop that node's map and MUST NOT be skipped (compatibility **V2**). The node freezes its map there, hands off its shards, stops proposing, keeps acknowledging map-group appends, and reports the reason to its operator.
+- A committed map command a node cannot decode MUST stop that node's map and MUST NOT be skipped (compatibility **V2**). The node freezes its map there, stops proposing, and reports the reason to its operator. The entry can have changed who holds a key or a shard, so from then on the node MUST NOT serve an entity or write as a shard's leader, and it hands off every shard, and the map group, whenever it leads one. It stays a replica: it keeps acknowledging map-group appends, and takes the messages of a leader that names the same last move (§7).
 
 Leadership is the second half of placement. Elections put a shard's leader wherever a candidate won, so after joins, restarts, and failovers the shards pile onto the nodes that stayed up, and the entities with them:
 

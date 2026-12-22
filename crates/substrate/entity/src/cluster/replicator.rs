@@ -387,9 +387,10 @@ impl<R: RaftConsensus> QuorumEntityJournal<R> {
     }
 
     /// `None` too until the map's replay reaches what this node's store holds:
-    /// before that the shard's range is an old one.
+    /// before that the shard's range is an old one. And `None` for good once the
+    /// map met an entry it cannot read ([`Moves::serves`]).
     pub(crate) fn leadership_term(&self) -> Option<Term> {
-        if !self.moves.caught_up() {
+        if !self.moves.serves() {
             return None;
         }
         self.consensus.leading_term(self.group).map(Term::new)

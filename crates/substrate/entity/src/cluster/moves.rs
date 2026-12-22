@@ -63,6 +63,8 @@ struct State {
     /// The store's progress when this process opened it.
     stored: u64,
     applied: u64,
+    /// The apply loop met an entry it cannot read, and applies nothing more.
+    stopped: bool,
     /// The entry that last moved each key, by the start of each run of keys that
     /// share one. A key below the first start has never moved.
     moved: BTreeMap<u64, u64>,
@@ -114,6 +116,20 @@ impl Moves {
         self.state().caught_up()
     }
 
+    /// Nothing more will be applied: the log holds an entry this build cannot read.
+    pub(crate) fn stop(&self) {
+        self.state().stopped = true;
+    }
+
+    /// Whether this node may lead a shard or serve a key. Not once stopped: the
+    /// entry it could not read may have changed who holds either. It still admits
+    /// the messages of a leader that agrees with it on who moved the key last, as
+    /// any replica behind the log does.
+    pub(crate) fn serves(&self) -> bool {
+        let state = self.state();
+        state.caught_up() && !state.stopped
+    }
+
     /// The entry that last moved the key at `hash`, 0 for none.
     pub(crate) fn moved(&self, hash: u64) -> u64 {
         self.state().moved(hash)
@@ -161,5 +177,9 @@ mod tests {
         assert!(moves.admits(1, 2));
         assert!(!moves.admits(1, 0), "the sender missed the move");
         assert!(!moves.admits(1, 4), "this node missed one");
+        assert!(moves.serves());
+        moves.stop();
+        assert!(!moves.serves(), "the next entry may have moved the key");
+        assert!(moves.admits(1, 2), "a replica behind the log still counts");
     }
 }

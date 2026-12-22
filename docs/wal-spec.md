@@ -99,7 +99,7 @@ frame:  [u32 length][payload: the postcard encoding of one T][u64 checksum]
 - `length` counts the payload alone.
 - The checksum is XXH3-64 over the payload. It detects a torn write, not tampering.
 - The frame version is the `wal.frame` format (compatibility §4).
-- The record schema is the version of the caller's format. Postcard is positional, so any change to the record type MUST be a new record-schema version (compatibility §3.2). Without one, an older build reads the new record as a torn tail and drops it.
+- The record schema is the version of the caller's format. Postcard is positional, so any change to the record type MUST be a new record-schema version (compatibility §3.2). Without one, an older build reads the new record as another value, or refuses the whole log (§5).
 
 ## 5. Opening and recovery
 
@@ -107,7 +107,9 @@ frame:  [u32 length][payload: the postcard encoding of one T][u64 checksum]
 
 A missing file, an empty file, and a prefix of the header hold no records. `open` MUST write the header. It MUST refuse any other file shorter than a header, so it never overwrites a foreign file.
 
-Past the header, the log is the longest run of valid frames. The scan stops at the first frame that is incomplete, longer than the record bound, checksum-failing, or not a record. No returned append acknowledged anything from there on, so `open` MUST truncate the file there.
+Past the header, the log is the longest run of valid frames. The scan stops at the first frame that is incomplete or fails its checksum, and `open` MUST truncate the file there. After a crash, no returned append acknowledged anything from there on. A disk that damages a frame in the middle of the log looks the same, and then costs that record and every one after it. The caller has to hold them elsewhere, as a replicated store does.
+
+A frame that is complete and whose checksum holds, but whose payload is longer than the record bound or is not exactly one record, is no torn write: another build wrote it, and can have acknowledged it. `open` MUST refuse such a log with an invalid-data error and leave the file as it found it.
 
 Before it returns, `open` MUST fsync the file and its directory, even when it changed nothing. A process killed between a write and its fsync leaves whole frames that only the operating system's memory holds, and `open` reads them like any other. The caller trusts every record it is given, so a later power loss would take back a record it has already acted on.
 
@@ -121,7 +123,7 @@ Every call MUST fsync before it returns.
 
 ## 7. The record bound
 
-The record bound bounds a frame's payload at both ends. Recovery ends the log at a longer frame, so an append of a longer record MUST panic: written, the next `open` would drop it.
+The record bound bounds a frame's payload at both ends. `open` refuses a log that holds a longer frame (§5), so an append or a rewrite with a longer record MUST panic: written, it would leave a log that never opens again.
 
 The record bound MUST stay below `0x4C41_5789`, the magic's first four bytes read as an unsigned 32-bit integer. A file with no header begins with a frame length, which is at most the record bound, so it never begins with the magic.
 
@@ -129,19 +131,19 @@ The record bound MUST stay below `0x4C41_5789`, the magic's first four bytes rea
 
 `atomic_replace` writes a scratch file beside the target. A reader MUST see the old file or the new one. Concurrent calls on one path MUST all succeed, and one caller's bytes MUST land whole.
 
-A crash can leave a scratch file behind. A caller that lists the directory MUST skip the names it does not know, and MUST delete none while a call might be running there.
+A call that fails before its rename MUST remove its scratch file. A crash can leave one behind. A caller that lists the directory MUST skip the names it does not know, and MUST delete none while a call might be running there.
 
 A sidecar holds one unsigned 64-bit value and its checksum behind a stamp (compatibility §2). A read MUST return none for an absent file only, and an invalid-data error for any other file it cannot read: a fence read back as no fence would lose a safety property silently.
 
 ## 9. Failure policy
 
-Every fallible call returns an I/O result. The log MUST NOT retry or hide an I/O error. Corruption is never an error. It shortens the valid prefix.
+Every fallible call returns an I/O result. The log MUST NOT retry or hide an I/O error. A torn or damaged frame is never an error. It shortens the valid prefix.
 
 A failed write leaves the file in doubt. It can end in part of a frame, and a record written after that would be acknowledged, then dropped by the next `open`. It can also hold the whole of a record whose append failed. So after a write that failed, the log MUST refuse every later `append`, `truncate`, and `rewrite` with an error. Only a new `open` clears this.
 
 A caller that keeps other files beside the log (§3.2) MUST stop writing those too. A caller whose threads share a log MUST record the failure before it releases the lock that guards the log, and each thread MUST look for a failure after it takes that lock.
 
-An fsync that failed can leave bytes in memory that the disk never took, and a later fsync can then succeed without writing them. `open` cannot detect this. Until the machine restarts, such a record reads as whole.
+An fsync that failed can leave bytes in memory that the disk never took, and a later fsync can then succeed without writing them. So a failed `append` MUST try to truncate its records from the file before it returns, or the next `open` would read them as whole. Two cases remain that `open` cannot detect: the truncation fails too, or the fsync that failed is the one `open` makes over what a killed process left (§5). Until the machine restarts, such a record reads as whole.
 
 ## 10. Registries
 
@@ -154,10 +156,10 @@ An fsync that failed can leave bytes in memory that the disk never took, and a l
 
 | # | Invariant | Defined in |
 |---|---|---|
-| L1 | **Prefix recovery.** `open` returns the longest prefix of valid frames, drops the first invalid frame and everything after it, and truncates the file there before any append. | §5 |
+| L1 | **Prefix recovery.** `open` returns the longest prefix of valid frames, drops the first torn or damaged frame and everything after it, and truncates the file there before any append. It refuses a log with a whole frame it cannot read, and changes nothing. | §5 |
 | L2 | **Durability.** A record that a returned `append` or `rewrite` wrote, or that `open` returned, survives a reopen byte for byte, until a `truncate` or `rewrite` removes it. No write follows one that failed. | §5, §6, §9 |
 | L3 | **Atomic replacement.** After a crash, `rewrite` and `atomic_replace` leave the whole old file or the whole new one. Concurrent `atomic_replace` calls on one path all succeed, and one caller's bytes land whole. | §6, §8 |
-| L4 | **Bound agreement.** A payload that recovery would reject for its size cannot be written. | §7 |
+| L4 | **Bound agreement.** A payload that `open` would refuse for its size cannot be written. | §7 |
 
 ## 12. Security considerations
 

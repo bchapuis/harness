@@ -23,11 +23,12 @@ const L_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 1,
         spec: "§5",
-        property: "Prefix recovery: open returns the longest prefix of valid frames, drops the first invalid frame and everything after it, and truncates the file there before any append",
+        property: "Prefix recovery: open returns the longest prefix of valid frames, drops the first torn or damaged frame and everything after it, and truncates the file there before any append; it refuses a log with a whole frame it cannot read, and changes nothing",
         tests: &[
             "every_truncation_recovers_a_prefix_and_stays_recovered",
             "every_single_byte_corruption_drops_that_record_and_the_rest",
             "a_length_header_claiming_more_than_the_file_holds_is_refused",
+            "a_whole_frame_this_build_cannot_read_is_refused_rather_than_cut",
         ],
     },
     CatalogEntry {
@@ -40,6 +41,7 @@ const L_CATALOG: &[CatalogEntry] = &[
             "rewrite_replaces_the_whole_file_and_reopens",
             "open_syncs_the_file_and_its_directory_before_it_returns_a_record",
             "a_log_refuses_every_write_after_its_first_failed_one",
+            "an_append_whose_fsync_failed_leaves_no_record_to_reopen",
             "every_truncation_recovers_a_prefix_and_stays_recovered",
         ],
     },
@@ -57,8 +59,12 @@ const L_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 4,
         spec: "§7",
-        property: "Bound agreement: a payload that recovery would reject for its size cannot be written",
-        tests: &["appending_a_record_past_the_limit_panics_instead_of_losing_it"],
+        property: "Bound agreement: a payload that open would refuse for its size cannot be written",
+        tests: &[
+            "appending_a_record_past_the_limit_panics_instead_of_losing_it",
+            "rewriting_a_record_past_the_limit_panics_instead_of_losing_it",
+            "a_record_exactly_at_the_limit_round_trips",
+        ],
     },
 ];
 

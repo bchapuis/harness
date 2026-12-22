@@ -21,6 +21,7 @@ use actor_cluster::Committed;
 use actor_cluster::GroupId;
 use actor_cluster::RaftConsensus;
 use async_channel::Receiver;
+use async_channel::TryRecvError;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -272,7 +273,7 @@ struct Inner {
     /// neither this nor the voters moved.
     allocation_generation: u64,
     /// Why [`apply_loop`] stopped. Set once and never cleared: a poisoned map
-    /// answers from the prefix it applied.
+    /// routes by the prefix it applied, and serves nothing itself.
     poison: Option<String>,
 }
 
@@ -280,6 +281,7 @@ impl Inner {
     /// The first reason wins: it is the cause, later ones are symptoms.
     fn poison(&mut self, why: String) {
         self.poison.get_or_insert(why);
+        self.moves.stop();
     }
 
     fn poisoned(&self) -> bool {
@@ -553,7 +555,7 @@ impl ShardMapSource for RaftShardMap {
 
     fn tenure(&self, shard: u32, hash: u64) -> Option<u64> {
         let inner = lock(&self.inner);
-        let serves = inner.moves.caught_up() && inner.alloc_guard(shard)?.accepts(hash);
+        let serves = inner.moves.serves() && inner.alloc_guard(shard)?.accepts(hash);
         serves.then(|| inner.moves.moved(hash))
     }
 
@@ -910,26 +912,55 @@ async fn apply_loop<R: RaftConsensus + ActorSystem>(
             Ok(Some(admitted)) => admitted,
             Ok(None) => continue,
             Err(why) => {
-                // Stop for good (compatibility **V2**). A frozen prefix is a node
-                // merely behind, which every path tolerates, and the peers' seals,
-                // not this map, fence a moved range (entity-storage §7). Panicking would
-                // kill this task and leave the node leading shards, so it hands
-                // them off instead. It stays in the map group: the entries are
-                // durable, and a build that reads them will apply them.
+                // Stop for good (compatibility **V2**). As a replica, a frozen
+                // prefix is a node merely behind. As a leader it is not: this node
+                // would write to a set the entry may have changed, so it serves
+                // nothing from here on. Panicking would kill this task and leave
+                // the node leading its shards. It stays in the map group: the
+                // entries are durable, and a build that reads them will apply them.
                 lock(&apply.inner).poison(why);
-                transfer_all(
-                    apply.consensus.clone(),
-                    apply.entity_type,
-                    Arc::clone(&apply.inner),
-                )
-                .await;
-                return;
+                return stand_down(apply, commits).await;
             }
         };
         // Over-counting costs the allocator one pass; under-counting would hide
         // a drift.
         lock(&apply.inner).allocation_generation += 1;
         apply.apply(index, command).await;
+    }
+}
+
+/// Keep a poisoned node out of the lead until its stream closes: it can win an
+/// election at any time, and no one would serve the shard, or drive the map, while
+/// it held on.
+async fn stand_down<R: RaftConsensus + ActorSystem>(
+    apply: ShardApply<R>,
+    commits: Receiver<Committed>,
+) {
+    let consensus = &apply.consensus;
+    let map = shard_group_id(apply.entity_type, MAP_SHARD_INDEX);
+    loop {
+        if consensus.group_is_leader(map) {
+            for target in consensus.serving_members() {
+                if target != apply.self_node && consensus.transfer_leadership(map, target).await {
+                    break;
+                }
+            }
+        }
+        transfer_all(
+            consensus.clone(),
+            apply.entity_type,
+            Arc::clone(&apply.inner),
+        )
+        .await;
+        consensus.sleep(ALLOCATE_INTERVAL).await;
+        // Unapplied, and drained so that the stream does not fill.
+        loop {
+            match commits.try_recv() {
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Closed) => return,
+            }
+        }
     }
 }
 
@@ -1706,12 +1737,20 @@ mod tests {
     /// What node 1, the only replica, does as the map's log is applied to
     /// `store`: a process over a disk, so a second one is a restart.
     fn node_over(store: &NodeStore) -> ShardApply<AlwaysLeading> {
+        node_on(AlwaysLeading(NodeId::new(1), 1), NodeId::new(1), store)
+    }
+
+    fn node_on<R: RaftConsensus>(
+        consensus: R,
+        self_node: NodeId,
+        store: &NodeStore,
+    ) -> ShardApply<R> {
         let stored = stored_progress(store).expect("the store reads");
         let moves = Arc::new(Moves::new(stored));
         ShardApply {
-            consensus: AlwaysLeading(NodeId::new(1), 1),
+            consensus,
             entity_type: "t",
-            self_node: NodeId::new(1),
+            self_node,
             inner: Arc::new(Mutex::new(Inner {
                 moves: Arc::clone(&moves),
                 ..Inner::default()
@@ -1850,6 +1889,86 @@ mod tests {
         );
         apply(&node, 15, &[done(13)]);
         assert_eq!(current(), [NodeId::new(3)]);
+    }
+
+    /// compatibility **V2**: the entry it could not read may have changed who holds
+    /// the key, so the node neither serves it nor leads its shard, and stays a
+    /// replica.
+    #[test]
+    fn a_node_that_met_an_unreadable_entry_serves_nothing_and_still_replicates() {
+        let node = node_over(&memory_store());
+        apply(&node, 1, &[found()]);
+        let map = RaftShardMap {
+            inner: Arc::clone(&node.inner),
+            ..map_over(Inner::default())
+        };
+        let leads = || lock(&node.handles)[&0].leadership_term().is_some();
+        assert!(leads() && map.tenure(0, 7).is_some());
+        lock(&node.inner).poison("entry 2".into());
+        assert!(!leads() && map.tenure(0, 7).is_none());
+        assert!(node.moves.admits(7, 0));
+    }
+
+    /// The shard and map groups elect whom they will, and a poisoned node that
+    /// wins once more would hold a lead it cannot use.
+    #[test]
+    fn a_node_that_met_an_unreadable_entry_hands_back_every_lead_it_wins() {
+        use actor::Spawner;
+        use actor_cluster::DowningPolicy;
+        use actor_simulation::SimNetwork;
+        use actor_simulation::Simulation;
+
+        let sim = Simulation::new(11);
+        let voters = [1, 2, 3].map(NodeId::new);
+        let net = SimNetwork::new(&sim).leader(
+            actor_simulation::swim_config(),
+            actor_simulation::raft_config(voters.to_vec()),
+            DowningPolicy::Conservative,
+        );
+        let systems = voters.map(|node| net.join(node));
+        sim.run_for(Duration::from_secs(2));
+        let founded = ShardMapCommand::Assign {
+            shard: 0,
+            replicas: voters.to_vec(),
+            range: KeyRange {
+                start: 0,
+                end: u64::MAX,
+            },
+        };
+        let map = shard_group_id("t", MAP_SHARD_INDEX);
+        let shard = shard_group_id("t", 0);
+        let logs = systems.each_ref().map(|system| {
+            drop(system.open_group(map, voters.to_vec()));
+            let (log, commits) = async_channel::unbounded();
+            log.try_send(applied(1, encode(&founded))).unwrap();
+            let node = node_on(system.clone(), system.node(), &memory_store());
+            system.launch(Box::pin(apply_loop(node, commits)));
+            log
+        });
+        sim.run_for(Duration::from_secs(3));
+        let leader = |group| systems.iter().position(|s| s.group_is_leader(group));
+
+        let at = leader(shard).expect("the shard elected a leader");
+        logs[at]
+            .try_send(applied(2, b"unreadable".to_vec()))
+            .unwrap();
+        sim.run_for(Duration::from_secs(3));
+        for group in [shard, map] {
+            let holder = leader(group).expect("the group has a leader");
+            assert_ne!(holder, at, "{group:?} stayed with the poisoned node");
+            let (from, to) = (systems[holder].clone(), systems[at].node());
+            let won = Arc::new(Mutex::new(false));
+            let took = Arc::clone(&won);
+            sim.spawner().launch(Box::pin(async move {
+                *lock(&took) = from.transfer_leadership(group, to).await;
+            }));
+            sim.run_for(Duration::from_secs(4));
+            assert!(*lock(&won), "the test handed {group:?} back");
+            assert!(
+                leader(group).is_some_and(|holder| holder != at),
+                "{group:?}"
+            );
+        }
     }
 
     fn three_shards_on(nodes: &[u64]) -> Vec<(u32, Allocation)> {

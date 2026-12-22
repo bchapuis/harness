@@ -117,6 +117,8 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
 
 /// Fsyncs the file open at `path`.
 fn sync_file(file: &File, path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    synced::refuse()?;
     file.sync_all()?;
     #[cfg(test)]
     synced::record(path);
@@ -149,11 +151,14 @@ fn scratch_path(path: &Path) -> PathBuf {
 /// would fail.
 pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let scratch = scratch_path(path);
-    let mut file = File::create(&scratch)?;
-    file.write_all(bytes)?;
-    sync_file(&file, &scratch)?;
-    // Leave no scratch file behind a failed rename.
-    if let Err(err) = fs::rename(&scratch, path) {
+    let replaced = File::create(&scratch).and_then(|mut file| {
+        file.write_all(bytes)?;
+        sync_file(&file, &scratch)?;
+        fs::rename(&scratch, path)
+    });
+    // Nothing else removes the scratch file of a call that failed, on a full disk
+    // least of all.
+    if let Err(err) = replaced {
         let _ = fs::remove_file(&scratch);
         return Err(err);
     }
@@ -299,20 +304,40 @@ fn frame_onto<T: Serialize>(mut buf: Vec<u8>, record: &T, max_record_bytes: u32)
 }
 
 /// The record framed at the head of `bytes` and its frame's width, or `None` if
-/// the bytes are not one whole valid frame. The inverse of [`frame_onto`].
-fn unframe<T: DeserializeOwned>(bytes: &[u8], max_record_bytes: u32) -> Option<(T, usize)> {
+/// the bytes are not one whole frame. The inverse of [`frame_onto`].
+///
+/// # Errors
+///
+/// Why a whole frame cannot be read. Its checksum holds, so no crash cut it short:
+/// this build cannot read what another wrote, and an append may have acknowledged it.
+fn unframe<T: DeserializeOwned>(
+    bytes: &[u8],
+    max_record_bytes: u32,
+) -> Result<Option<(T, usize)>, String> {
+    let Some(payload) = whole_payload(bytes) else {
+        return Ok(None);
+    };
+    if payload.len() as u64 > u64::from(max_record_bytes) {
+        return Err(format!(
+            "it holds {} bytes, over the {max_record_bytes}-byte limit",
+            payload.len()
+        ));
+    }
+    // `take_from_bytes`, not `from_bytes`, which ignores trailing bytes.
+    let (record, rest) = postcard::take_from_bytes(payload).map_err(|err| err.to_string())?;
+    if !rest.is_empty() {
+        return Err(format!("it has {} trailing bytes", rest.len()));
+    }
+    Ok(Some((record, LEN_BYTES + payload.len() + CHECKSUM_BYTES)))
+}
+
+/// The payload of the frame at the head of `bytes`, if the frame is all there and
+/// its checksum holds.
+fn whole_payload(bytes: &[u8]) -> Option<&[u8]> {
     let (len, rest) = bytes.split_first_chunk::<LEN_BYTES>()?;
-    let len = u32::from_le_bytes(*len);
-    if len > max_record_bytes {
-        return None;
-    }
-    let (payload, rest) = rest.split_at_checked(len as usize)?;
+    let (payload, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
     let check = rest.first_chunk::<CHECKSUM_BYTES>()?;
-    if u64::from_le_bytes(*check) != checksum(payload) {
-        return None;
-    }
-    let record = postcard::from_bytes(payload).ok()?;
-    Some((record, LEN_BYTES + payload.len() + CHECKSUM_BYTES))
+    (u64::from_le_bytes(*check) == checksum(payload)).then_some(payload)
 }
 
 /// An append-only log of `postcard`-encoded `T` records in one file. The WAL
@@ -344,7 +369,8 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     ///
     /// Any filesystem error. `InvalidData`, naming the format and the version found,
     /// for a file this build cannot read: a foreign file, another frame version, or
-    /// another record schema.
+    /// another record schema. `InvalidData` too for a whole frame that is over
+    /// `max_record_bytes` or holds no `T`: it is no torn tail, so it is not cut.
     ///
     /// # Panics
     ///
@@ -377,7 +403,17 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
             // Any other short file is refused here, not overwritten.
             admit_header(&bytes, records)
                 .map_err(|refusal| io::Error::new(io::ErrorKind::InvalidData, refusal))?;
-            while let Some((record, width)) = unframe(&bytes[end..], max_record_bytes) {
+            let next = |end: usize| {
+                unframe(&bytes[end..], max_record_bytes).map_err(|why| {
+                    let message = format!(
+                        "{} at {}: cannot read the record at byte {end}: {why}",
+                        records.name(),
+                        path.display()
+                    );
+                    io::Error::new(io::ErrorKind::InvalidData, message)
+                })
+            };
+            while let Some((record, width)) = next(end)? {
                 if recovered.is_empty() {
                     // The first frame's width estimates the record count. Capped: it is a guess.
                     let estimate = (bytes.len() / width).min(1 << 16);
@@ -456,8 +492,14 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
                 offsets.push(log.end + frames.len() as u64);
                 frames = frame_onto(frames, record, log.max_record_bytes);
             }
-            log.file.write_all(&frames)?;
-            sync_file(&log.file, &log.path)?;
+            let written = log.file.write_all(&frames);
+            if let Err(err) = written.and_then(|()| sync_file(&log.file, &log.path)) {
+                // A failed fsync can leave the frames whole in memory and not on the
+                // disk, with nothing left to say so: the next `open` would read them,
+                // and its fsync succeed. Cut off, they are gone from both.
+                let _ = log.file.set_len(log.end);
+                return Err(err);
+            }
             log.offsets.append(&mut offsets);
             log.end += frames.len() as u64;
             Ok(())
@@ -511,15 +553,31 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
 }
 
 /// The paths this thread has fsynced. No test can cut the power, so the tests
-/// check that the fsyncs a crash would need were made.
+/// check that the fsyncs a crash would need were made, and fail one in place of
+/// the disk.
 #[cfg(test)]
 mod synced {
+    use std::cell::Cell;
     use std::cell::RefCell;
+    use std::io;
     use std::path::Path;
     use std::path::PathBuf;
 
     thread_local! {
         static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static REFUSE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Fail this thread's next file fsync.
+    pub(super) fn refuse_next() {
+        REFUSE.set(true);
+    }
+
+    pub(super) fn refuse() -> io::Result<()> {
+        if REFUSE.take() {
+            return Err(io::Error::other("the disk refuses"));
+        }
+        Ok(())
     }
 
     pub(super) fn record(path: &Path) {
@@ -801,6 +859,97 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), before, "nothing was written");
             assert_eq!(reopened(&path), [rec(1, b"a")], "a reopen starts afresh");
         }
+    }
+
+    /// Its frames are whole in memory, and the disk may never have taken them. An
+    /// `open` that read them would vouch for records a power loss takes back.
+    #[test]
+    fn an_append_whose_fsync_failed_leaves_no_record_to_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let (mut wal, _) = open(&path);
+        wal.append(&[rec(1, b"a")]).unwrap();
+        synced::refuse_next();
+        wal.append(&[rec(2, b"b"), rec(3, b"c")])
+            .expect_err("the disk refuses the fsync");
+        drop(wal);
+        assert_eq!(reopened(&path), [rec(1, b"a")]);
+    }
+
+    /// A whole frame that does not read was not cut short by a crash: another build
+    /// wrote it, and may have acknowledged it. Cutting it would lose it and every
+    /// record after it without a word.
+    #[test]
+    fn a_whole_frame_this_build_cannot_read_is_refused_rather_than_cut() {
+        #[derive(Serialize, Deserialize)]
+        struct Wider {
+            index: u64,
+            data: Vec<u8>,
+            added: u8,
+        }
+        let wider = Wider {
+            index: 1,
+            data: vec![7],
+            added: 9,
+        };
+        let long = frame_onto(Vec::new(), &rec(1, &[0; 64]), MAX);
+        let cases = [
+            (frame_onto(Vec::new(), &wider, MAX), MAX, "trailing"),
+            // A `Rec` runs past the end of one byte.
+            (frame_onto(Vec::new(), &1u8, MAX), MAX, "wal.test"),
+            (long, 32, "over the 32-byte limit"),
+        ];
+        for (frame, max, why) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("log");
+            let mut bytes = frame_onto(header(RECORDS.version()), &rec(0, b"a"), MAX);
+            bytes.extend(frame);
+            fs::write(&path, &bytes).unwrap();
+            let err = Wal::<Rec>::open(&path, max, &RECORDS)
+                .err()
+                .expect("the frame must not be dropped");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains(why), "{err}");
+            assert_eq!(fs::read(&path).unwrap(), bytes, "and the file left alone");
+        }
+    }
+
+    /// Both ends agree on the bound: a payload exactly at it is written and read.
+    #[test]
+    fn a_record_exactly_at_the_limit_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let record = rec(1, &[7; 40]);
+        let max = postcard::to_allocvec(&record).unwrap().len() as u32;
+        let (mut wal, _) = Wal::<Rec>::open(&path, max, &RECORDS).unwrap();
+        wal.append(std::slice::from_ref(&record)).unwrap();
+        wal.rewrite(std::slice::from_ref(&record)).unwrap();
+        let (_, recovered) = Wal::<Rec>::open(&path, max, &RECORDS).unwrap();
+        assert_eq!(recovered, [record]);
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds")]
+    fn rewriting_a_record_past_the_limit_panics_instead_of_losing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut wal, _) = Wal::<Rec>::open(dir.path().join("log"), 8, &RECORDS).unwrap();
+        wal.rewrite(&[rec(1, &[0u8; 64])]).unwrap();
+    }
+
+    /// Nothing else would remove it, and a full disk is where writes fail.
+    #[test]
+    fn a_replace_that_fails_leaves_no_scratch_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state");
+        atomic_replace(&path, b"old").unwrap();
+        synced::refuse_next();
+        atomic_replace(&path, b"new").expect_err("the disk refuses the fsync");
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["state"]);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
     }
 
     #[test]
