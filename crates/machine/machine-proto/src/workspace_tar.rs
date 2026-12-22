@@ -14,18 +14,20 @@
 //! grow, shrink, or vanish under the walk. That may tear the file, never the
 //! archive: each file fills exactly the size its header gives.
 //!
-//! The format is all this module decides. Where a peer puts what it unpacks is
-//! the peer's: a host stages it beside its workspace and swaps it in
-//! (`machine_host::mount`), and a guest, whose workspace is a mount point with
-//! nothing beside it, [`overwrite`]s in place.
+//! Either end replaces its workspace with [`restore`], which stages the tree
+//! beside the workspace and swaps it in, so a tar it cannot unpack changes
+//! nothing.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::io::Read;
 use std::io::Write;
 use std::path::Component;
 use std::path::Path;
+use std::path::PathBuf;
 
+use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use cap_std::fs::Permissions;
 use cap_std::fs::PermissionsExt;
@@ -35,6 +37,19 @@ use crate::MAX_TAR_BYTES;
 /// One block of an archive. A header is one, and an archive ends in two blocks
 /// of zeros.
 const BLOCK_BYTES: usize = 512;
+
+/// The most directories an entry may lie in. A walk recurses once per level, and
+/// one without a bound would overflow its thread's stack, which ends the
+/// process.
+const MAX_DEPTH: usize = 256;
+
+fn too_deep(path: &Path) -> io::Error {
+    let start: PathBuf = path.components().take(3).collect();
+    io::Error::other(format!(
+        "workspace nests deeper than {MAX_DEPTH} directories, under {}",
+        start.display()
+    ))
+}
 
 /// The archive so far, which refuses to grow past `cap`. Every byte counts:
 /// headers, long paths, and padding included.
@@ -68,7 +83,7 @@ pub fn pack(dir: &Dir) -> io::Result<Vec<u8>> {
 fn pack_within(dir: &Dir, cap: usize) -> io::Result<Vec<u8>> {
     let tar = Vec::new();
     let mut builder = tar::Builder::new(Capped { tar, cap });
-    append_dir(&mut builder, dir, Path::new(""))?;
+    append_dir(&mut builder, dir, Path::new(""), 0)?;
     Ok(builder.into_inner()?.tar)
 }
 
@@ -95,12 +110,24 @@ fn check_end(tar: &[u8]) -> io::Result<()> {
 /// that is not root packs the tree again, and later replaces it.
 pub fn unpack(dir: &Dir, tar: &[u8]) -> io::Result<()> {
     check_end(tar)?;
+    let mut links = BTreeSet::new();
     for entry in tar::Archive::new(tar).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
         let confined = path.components().all(|c| matches!(c, Component::Normal(_)));
         if path.as_os_str().is_empty() || !confined {
             continue;
+        }
+        // A walk follows no link, so no archive of one has an entry behind a
+        // link. Followed, a chain of them would nest past any depth.
+        if path.ancestors().any(|above| links.contains(above)) {
+            return Err(io::Error::other(format!(
+                "the workspace archive has an entry behind the link {}",
+                path.display()
+            )));
+        }
+        if path.components().count() > MAX_DEPTH + 1 {
+            return Err(too_deep(&path));
         }
         match entry.header().entry_type() {
             tar::EntryType::Directory => {
@@ -121,6 +148,7 @@ pub fn unpack(dir: &Dir, tar: &[u8]) -> io::Result<()> {
             tar::EntryType::Symlink => {
                 if let Some(target) = entry.link_name()?.filter(|target| !target.is_absolute()) {
                     dir.symlink(&target, &path)?;
+                    links.insert(path);
                 }
             }
             _ => {}
@@ -129,8 +157,74 @@ pub fn unpack(dir: &Dir, tar: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Replace `dir`'s entries with `tar`'s, in place. The directory itself stays,
-/// since it may be a mount point. A caller receives the whole tar first, and
+/// Replace the workspace at `workspace` with `tar`, or leave it as it was. The
+/// tar unpacks into a sibling `<workspace>.incoming`; then the old entries move
+/// to a sibling `<workspace>.outgoing` and the new ones move in. The directory
+/// itself stays, because a container's mount holds it.
+pub fn restore(workspace: &Path, tar: &[u8]) -> io::Result<()> {
+    let sibling = |suffix: &str| {
+        let mut path = workspace.as_os_str().to_owned();
+        path.push(suffix);
+        PathBuf::from(path)
+    };
+    let (incoming, outgoing) = (sibling(".incoming"), sibling(".outgoing"));
+    let replaced = (|| {
+        let (staged, aside) = (emptied(&incoming)?, emptied(&outgoing)?);
+        unpack(&staged, tar)?;
+        let workspace = Dir::open_ambient_dir(workspace, ambient_authority())?;
+        swap(&workspace, &staged, &aside, &mut |from, name, to| {
+            from.rename(name, to, name)
+        })
+    })();
+    let _ = std::fs::remove_dir_all(incoming);
+    let _ = match &replaced {
+        Ok(()) => std::fs::remove_dir_all(outgoing),
+        // Only if it is empty: a swap that could not be undone leaves the old
+        // entries there.
+        Err(_) => std::fs::remove_dir(outgoing),
+    };
+    replaced
+}
+
+/// The directory `path`, new and empty.
+fn emptied(path: &Path) -> io::Result<Dir> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => std::fs::create_dir_all(path)?,
+    }
+    Dir::open_ambient_dir(path, ambient_authority())
+}
+
+/// Move the entry `name` from one directory to another.
+type Rename<'a> = dyn FnMut(&Dir, &OsString, &Dir) -> io::Result<()> + 'a;
+
+/// Replace `workspace`'s entries with `staged`'s. A rename that fails sends every
+/// moved entry back. Undoing can fail in turn; that double fault reports the
+/// first error, and the caller's durable copy is the backstop.
+fn swap(workspace: &Dir, staged: &Dir, aside: &Dir, rename: &mut Rename<'_>) -> io::Result<()> {
+    if let Err(e) = move_all(workspace, aside, rename) {
+        let _ = move_all(aside, workspace, rename);
+        return Err(e);
+    }
+    if let Err(e) = move_all(staged, workspace, rename) {
+        let _ = move_all(workspace, staged, rename);
+        let _ = move_all(aside, workspace, rename);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn move_all(from: &Dir, to: &Dir, rename: &mut Rename<'_>) -> io::Result<()> {
+    let mut names = from
+        .entries()?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
+    names.sort();
+    names.iter().try_for_each(|name| rename(from, name, to))
+}
+
+/// Replace `dir`'s entries with `tar`'s, in place, for a caller with nothing
+/// beside the directory to stage them in. A caller receives the whole tar first, and
 /// one without a clean end is refused here, so neither clears the workspace;
 /// an unpack that fails midway leaves it partial.
 pub fn overwrite(dir: &Dir, tar: &[u8]) -> io::Result<()> {
@@ -173,7 +267,15 @@ fn unless_removed<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn append_dir(builder: &mut tar::Builder<Capped>, dir: &Dir, prefix: &Path) -> io::Result<()> {
+fn append_dir(
+    builder: &mut tar::Builder<Capped>,
+    dir: &Dir,
+    prefix: &Path,
+    depth: usize,
+) -> io::Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(too_deep(prefix));
+    }
     for name in names(dir)? {
         let path = prefix.join(&name);
         let Some(meta) = unless_removed(dir.symlink_metadata(&name))? else {
@@ -186,7 +288,7 @@ fn append_dir(builder: &mut tar::Builder<Capped>, dir: &Dir, prefix: &Path) -> i
             let mode = child.dir_metadata()?.permissions().mode() & 0o777;
             let mut header = header(tar::EntryType::Directory, mode, 0);
             builder.append_data(&mut header, &path, io::empty())?;
-            append_dir(builder, &child, &path)?;
+            append_dir(builder, &child, &path, depth + 1)?;
         } else if meta.is_symlink() {
             let Some(target) = unless_removed(dir.read_link_contents(&name))? else {
                 continue;
@@ -211,8 +313,6 @@ fn append_dir(builder: &mut tar::Builder<Capped>, dir: &Dir, prefix: &Path) -> i
 
 #[cfg(test)]
 mod tests {
-    use cap_std::ambient_authority;
-
     use super::*;
 
     fn open(dir: &tempfile::TempDir) -> Dir {
@@ -265,6 +365,129 @@ mod tests {
             names(&target).expect("list"),
             vec![OsString::from("new.txt")]
         );
+    }
+
+    #[test]
+    fn a_restore_replaces_the_workspace() {
+        let source_tmp = tempfile::tempdir().expect("tempdir");
+        let source = open(&source_tmp);
+        source.create_dir("d").expect("mkdir");
+        source.write("d/file.txt", b"contents").expect("write");
+        let tar = pack(&source).expect("pack");
+
+        let target_tmp = tempfile::tempdir().expect("tempdir");
+        let target = open(&target_tmp);
+        target.write("stale.txt", b"gone").expect("write");
+        restore(target_tmp.path(), &tar).expect("restore");
+        assert_eq!(target.read("d/file.txt").expect("read"), b"contents");
+        assert!(!target.exists("stale.txt"), "a restore replaces");
+        assert_eq!(pack(&target).expect("pack"), tar);
+    }
+
+    #[test]
+    fn a_swap_failing_at_any_rename_leaves_the_workspace_as_it_was() {
+        // Two old entries move aside and two new ones move in: four renames.
+        // The fifth pass fails none of them.
+        for fail_at in 1..=5 {
+            let tmps = [(); 3].map(|()| tempfile::tempdir().expect("tempdir"));
+            let [workspace, staged, aside] = [&tmps[0], &tmps[1], &tmps[2]].map(open);
+            workspace.write("a.txt", b"old a").expect("write");
+            workspace.create_dir("d").expect("mkdir");
+            workspace.write("d/b.txt", b"old b").expect("write");
+            staged.write("a.txt", b"new a").expect("write");
+            staged.write("c.txt", b"new c").expect("write");
+            let (before, after) = (
+                pack(&workspace).expect("pack"),
+                pack(&staged).expect("pack"),
+            );
+            let mut calls = 0;
+            let swapped = swap(&workspace, &staged, &aside, &mut |from, name, to| {
+                calls += 1;
+                if calls == fail_at {
+                    return Err(io::Error::other("injected"));
+                }
+                from.rename(name, to, name)
+            });
+            let now = pack(&workspace).expect("pack");
+            if fail_at == 5 {
+                swapped.expect("no rename failed");
+                assert_eq!(now, after);
+            } else {
+                assert!(swapped.is_err());
+                assert_eq!(now, before, "failing at rename {fail_at}");
+                assert_eq!(aside.entries().expect("list").count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_restore_that_fails_leaves_the_workspace_and_nothing_beside_it() {
+        // A file where the next entry needs a directory.
+        let mut builder = tar::Builder::new(Vec::new());
+        for path in ["a", "a/b"] {
+            let mut header = header(tar::EntryType::Regular, 0o644, 1);
+            let appended = builder.append_data(&mut header, path, &b"x"[..]);
+            appended.expect("append");
+        }
+        let tar = builder.into_inner().expect("finish");
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir(&workspace).expect("mkdir");
+        std::fs::write(workspace.join("kept.txt"), b"kept").expect("write");
+        restore(&workspace, &tar).expect_err("cannot unpack");
+        assert_eq!(
+            std::fs::read(workspace.join("kept.txt")).expect("read"),
+            b"kept"
+        );
+        let beside = std::fs::read_dir(tmp.path()).expect("list").count();
+        assert_eq!(beside, 1, "only the workspace is left");
+    }
+
+    #[test]
+    fn an_entry_behind_a_link_is_refused() {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut link = header(tar::EntryType::Symlink, 0o777, 0);
+        builder.append_link(&mut link, "l", ".").expect("link");
+        let mut file = header(tar::EntryType::Regular, 0o644, 1);
+        let appended = builder.append_data(&mut file, "l/f", &b"x"[..]);
+        appended.expect("append");
+        let tar = builder.into_inner().expect("finish");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let refused = unpack(&open(&tmp), &tar).expect_err("behind a link");
+        assert!(refused.to_string().contains("behind the link"), "{refused}");
+    }
+
+    /// On a thread with a node worker's 2 MiB of stack, where an unbounded walk
+    /// overflows.
+    #[test]
+    fn a_tree_too_deep_is_refused_either_way() {
+        let on_a_worker = || {
+            let nested = |levels: usize| {
+                let tmp = tempfile::tempdir().expect("tempdir");
+                let mut dir = open(&tmp);
+                for _ in 0..levels {
+                    dir.create_dir("d").expect("mkdir");
+                    dir = dir.open_dir("d").expect("open");
+                }
+                tmp
+            };
+            pack(&open(&nested(MAX_DEPTH))).expect("the deepest allowed");
+            let refused = pack(&open(&nested(MAX_DEPTH + 1))).expect_err("too deep");
+            assert!(refused.to_string().contains("deeper"), "{refused}");
+
+            let mut builder = tar::Builder::new(Vec::new());
+            let mut header = header(tar::EntryType::Directory, 0o755, 0);
+            let path = "d/".repeat(MAX_DEPTH + 2);
+            let appended = builder.append_data(&mut header, path, io::empty());
+            appended.expect("append");
+            let tar = builder.into_inner().expect("finish");
+            let tmp = tempfile::tempdir().expect("tempdir");
+            unpack(&open(&tmp), &tar).expect_err("too deep");
+        };
+        let worker = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+        let worker = worker.spawn(on_a_worker).expect("spawn");
+        worker.join().expect("no overflow and no panic");
     }
 
     #[test]

@@ -7,7 +7,6 @@
 //! (machine §3.5).
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -110,7 +109,7 @@ impl Default for NodeConfig {
 
 /// How long the node waits for the cluster before serving anyway: several
 /// probe intervals and elections.
-const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(10);
+const CLUSTER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How often the fake machine writes: enough for captures to hold something.
 const FAKE_WRITE_INTERVAL: Duration = Duration::from_millis(50);
@@ -142,6 +141,17 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
             &opts.container_cli,
             &opts.runner_image,
         )),
+    };
+    // Bound before the node joins, and served once it has: an address in use or
+    // a host that does not resolve must not take a node out of its cluster.
+    let relay_port = relay_port(opts.relay_base, opts.id)?;
+    let relay_listener = bind("relay", &opts.bind_host, relay_port).await?;
+    let admin_listener = match &opts.admin {
+        None => None,
+        Some(addr) => {
+            let listener = tokio::net::TcpListener::bind(addr).await;
+            Some(listener.map_err(|e| format!("bind admin {addr}: {e}"))?)
+        }
     };
     let node = NodeId::new(opts.id);
     // Before the node joins, hosts an entity, or serves its relay: this stops
@@ -234,19 +244,19 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     }
     actor_runtime::wait_for_cluster(&system, CLUSTER_READY_TIMEOUT).await;
 
-    if let Some(addr) = &opts.admin {
-        let listener = tokio::net::TcpListener::bind(addr).await;
-        let listener = listener.map_err(|e| format!("bind admin {addr}: {e}"))?;
+    if let Some(listener) = admin_listener {
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
         eprintln!("[{node}] admin socket on {addr}");
+        if !addr.ip().is_loopback() {
+            eprintln!(
+                "[{node}] WARNING: the admin socket asks for no credentials, and {addr} is not \
+                 loopback: whoever reaches it commands every machine"
+            );
+        }
         tokio::spawn(crate::admin::serve(listener, machines.clone()));
     }
 
-    let relay_port = opts.relay_base + (opts.id - 1) as u16;
-    let addr: SocketAddr = format!("{}:{relay_port}", opts.bind_host)
-        .parse()
-        .map_err(|e| format!("relay {}:{relay_port}: {e}", opts.bind_host))?;
-    let listener = tokio::net::TcpListener::bind(addr).await;
-    let listener = listener.map_err(|e| format!("bind relay {addr}: {e}"))?;
+    let addr = relay_listener.local_addr().map_err(|e| e.to_string())?;
     eprintln!("[{node}] relay for gateways on {addr}");
     let connect_guest = move |machine: EntityId| {
         let hosted_provider = hosted_provider.clone();
@@ -261,7 +271,7 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
         }
     };
     tokio::spawn(relay::serve(
-        listener,
+        relay_listener,
         opts.cluster_secret.clone(),
         connect_guest,
     ));
@@ -275,6 +285,22 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Node `id`'s relay port. Both come from an operator's flags, so one with no
+/// port is an error.
+fn relay_port(relay_base: u16, id: u64) -> Result<u16, String> {
+    let port = u64::from(relay_base).checked_add(id - 1);
+    port.and_then(|port| u16::try_from(port).ok())
+        .ok_or_else(|| format!("--id {id} has no relay port above --relay-base {relay_base}"))
+}
+
+/// Listen on `host`: a name, or an address with or without an IPv6 one's
+/// brackets.
+async fn bind(what: &str, host: &str, port: u16) -> Result<tokio::net::TcpListener, String> {
+    let inner = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let listener = tokio::net::TcpListener::bind((inner.unwrap_or(host), port)).await;
+    listener.map_err(|e| format!("bind {what} {host} port {port}: {e}"))
+}
+
 /// The observability stream on stderr: membership and reachability
 /// transitions. Dispatch-level actor events are swallowed as noise.
 struct StderrEvents {
@@ -286,5 +312,38 @@ impl EventSink for StderrEvents {
         if event.is_membership() || std::env::var_os("MACHINE_TRACE").is_some() {
             eprintln!("[{}] {event:?}", self.node);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_relay_binds_a_host_name_and_an_address() {
+        for host in ["localhost", "127.0.0.1"] {
+            bind("relay", host, 0).await.expect(host);
+        }
+        assert_eq!(relay_port(7651, 3), Ok(7653));
+        assert!(relay_port(u16::MAX, 2).is_err());
+        assert!(relay_port(7651, u64::MAX).is_err());
+    }
+
+    /// Nothing else has started when it fails, so the error comes at once.
+    #[tokio::test]
+    async fn a_relay_port_in_use_fails_the_node_before_it_joins() {
+        let data = tempfile::tempdir().expect("tempdir");
+        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let taken = taken.expect("bind");
+        let opts = NodeConfig {
+            id: 1,
+            data: data.path().join("node"),
+            mechanism: Some(Mechanism::Fake),
+            relay_base: taken.local_addr().expect("address").port(),
+            ..NodeConfig::default()
+        };
+        let failed = run(opts).await.expect_err("the port is taken");
+        assert!(failed.contains("bind relay"), "{failed}");
+        assert!(!data.path().join("node").exists(), "nothing was started");
     }
 }

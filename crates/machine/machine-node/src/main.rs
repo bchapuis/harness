@@ -38,8 +38,8 @@ machine-node: persistent lightweight VMs as entities (machine spec)
           [--container-cli docker] [--runner-image machine-runner:1]
           [--client <id>=<host>]… [--relay-base 7651]
           [--egress-uplink IFACE --egress-pool CIDR [--cluster-cidr CIDR]…]
-          [--admin ADDR] [--peer <id>=<host>]… [--bind-host H]
-          [--port-base 7601] [--secret S] [--shards N]
+          [--admin ADDR] [--peer <id>=<host>]… [--bind-host 127.0.0.1]
+          [--port-base 7601] [--secret machine-standalone] [--shards SHARDS]
 
   provision <machine> --base-image PATH [--key PUBKEY]… [--owner WHO]
           [--vcpus 1] [--memory-mib 512] [--checkpoint-secs 30] [--lease-secs 10]
@@ -50,16 +50,27 @@ machine-node: persistent lightweight VMs as entities (machine spec)
 Every client subcommand takes one or more --admin ADDR (a node's admin socket);
 they are tried in turn, so a command still works after one node is killed.
 
+--nodes, --port-base, --relay-base, --secret, and --shards must be the same on
+every node. A flag of another mechanism is an error. Set --secret to one of
+your own on any network you share: who knows it joins the cluster.
+
+The admin socket asks for no credentials: whoever reaches ADDR commands every
+machine. Keep it on loopback.
+
 A node serves no SSH. Each --client admits one machine-gateway, by the --id
 and host it runs with, and the gateway reaches a node's guests through the
 node's relay, on port --relay-base + id - 1.
 
 Egress (Linux with CAP_NET_ADMIN; microvm only) NATs each machine's tap out
 IFACE, giving each running machine one /30 of the pool. No guest reaches its
-node, another guest, a private range, or a --peer's address; --cluster-cidr adds
-the cluster's other public ranges to that. A machine's `egress` policy takes
+node, another guest, a private range, or a --peer's or --client's address;
+--cluster-cidr adds the cluster's other public ranges to that. A machine's `egress` policy takes
 effect at its next boot.
 ";
+
+fn usage() -> String {
+    USAGE.replace("SHARDS", &NodeConfig::default().shards.to_string())
+}
 
 #[tokio::main]
 async fn main() {
@@ -71,10 +82,10 @@ async fn main() {
         Some("key") => run_key(&args[1..]).await,
         Some("egress") => run_egress(&args[1..]).await,
         Some("--help") | Some("-h") | None => {
-            print!("{USAGE}");
+            print!("{}", usage());
             return;
         }
-        Some(other) => Err(format!("unknown command: {other}\n\n{USAGE}")),
+        Some(other) => Err(format!("unknown command: {other}\n\n{}", usage())),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");
@@ -83,12 +94,43 @@ async fn main() {
 }
 
 async fn run_node(args: &[String]) -> Result<(), String> {
+    node::run(node_config(args)?).await
+}
+
+/// The flags only one mechanism reads.
+const MICROVM_FLAGS: &[&str] = &[
+    "--firecracker",
+    "--kernel",
+    "--egress-uplink",
+    "--egress-pool",
+    "--cluster-cidr",
+];
+const CONTAINER_FLAGS: &[&str] = &["--container-cli", "--runner-image"];
+
+/// Refuse a flag of another mechanism than `mechanism`: it would change
+/// nothing, while the operator reads it as in force.
+fn check_flags(mechanism: Mechanism, given: &[String]) -> Result<(), String> {
+    for (owner, name, flags) in [
+        (Mechanism::MicroVm, "microvm", MICROVM_FLAGS),
+        (Mechanism::Container, "container", CONTAINER_FLAGS),
+    ] {
+        let stray = given.iter().find(|flag| flags.contains(&flag.as_str()));
+        if let Some(flag) = stray.filter(|_| owner != mechanism) {
+            return Err(format!("{flag} applies only to --mechanism {name}"));
+        }
+    }
+    Ok(())
+}
+
+fn node_config(args: &[String]) -> Result<NodeConfig, String> {
+    let mut given = Vec::new();
     let mut opts = NodeConfig::default();
     let mut egress_uplink = None;
     let mut egress_pool = None;
     let mut cluster_cidrs = Vec::new();
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
+        given.push(flag.clone());
         match flag.as_str() {
             "--id" => opts.id = parse(flag, &next(&mut rest, flag)?)?,
             "--nodes" => opts.nodes = parse(flag, &next(&mut rest, flag)?)?,
@@ -127,22 +169,30 @@ async fn run_node(args: &[String]) -> Result<(), String> {
                 opts.clients.insert(NodeId::new(parse(flag, &id)?), host);
             }
             "--relay-base" => opts.relay_base = parse(flag, &next(&mut rest, flag)?)?,
-            other => return Err(format!("unknown flag: {other}\n\n{USAGE}")),
+            other => return Err(format!("unknown flag: {other}\n\n{}", usage())),
         }
     }
-    opts.egress = egress_config(egress_uplink, egress_pool, cluster_cidrs, &opts.peer_hosts)?;
-    node::run(opts).await
+    if let Some(mechanism) = opts.mechanism {
+        check_flags(mechanism, &given)?;
+    }
+    if opts.shards == 0 {
+        return Err("--shards must be at least 1".to_string());
+    }
+    let hosts = [("--peer", &opts.peer_hosts), ("--client", &opts.clients)];
+    opts.egress = egress_config(egress_uplink, egress_pool, cluster_cidrs, &hosts)?;
+    Ok(opts)
 }
 
 /// The node's egress configuration from its three flags; `None` without
 /// them. The pool has no default, because nodes sharing a host must not share
-/// one. The peers' addresses join the cluster's ranges, so a guest reaches no
-/// other node even where the nodes hold public addresses and no flag says so.
+/// one. The addresses of `hosts`, the peers and the gateways, join the
+/// cluster's ranges, so a guest reaches none of them even where they are public
+/// and no flag says so.
 fn egress_config(
     uplink: Option<String>,
     pool: Option<String>,
     cluster_cidrs: Vec<String>,
-    peer_hosts: &BTreeMap<NodeId, String>,
+    hosts: &[Hosts<'_>],
 ) -> Result<Option<EgressConfig>, String> {
     let (uplink, pool) = match (uplink, pool) {
         (None, None) if cluster_cidrs.is_empty() => return Ok(None),
@@ -159,23 +209,28 @@ fn egress_config(
         .iter()
         .map(|cidr| parse("--cluster-cidr", cidr))
         .collect::<Result<Vec<Cidr>, String>>()?;
-    cluster.extend(peer_addresses(peer_hosts)?);
+    cluster.extend(addresses(hosts)?);
     let pool: Cidr = parse("--egress-pool", &pool)?;
     EgressConfig::new(&uplink, pool, cluster).map(Some)
 }
 
-/// Every IPv4 address the peers' hosts resolve to. A host that does not
-/// resolve is an error: a peer no rule names is a peer a guest could reach.
-/// IPv6 addresses are left out, because a guest's egress carries no IPv6.
-fn peer_addresses(peer_hosts: &BTreeMap<NodeId, String>) -> Result<Vec<Cidr>, String> {
+/// The hosts one flag gave, by node id.
+type Hosts<'a> = (&'static str, &'a BTreeMap<NodeId, String>);
+
+/// Every IPv4 address `hosts` resolve to. A host that does not resolve is an
+/// error: one no rule names is one a guest could reach. IPv6 addresses are
+/// left out, because a guest's egress carries no IPv6.
+fn addresses(hosts: &[Hosts<'_>]) -> Result<Vec<Cidr>, String> {
     let mut addresses = Vec::new();
-    for (id, host) in peer_hosts {
-        let resolved = (host.as_str(), 0).to_socket_addrs();
-        let resolved = resolved.map_err(|e| format!("--peer {id}={host}: {e}"))?;
-        addresses.extend(resolved.filter_map(|addr| match addr.ip() {
-            IpAddr::V4(v4) => Some(Cidr::from(v4)),
-            IpAddr::V6(_) => None,
-        }));
+    for (flag, hosts) in hosts {
+        for (id, host) in *hosts {
+            let resolved = (host.as_str(), 0).to_socket_addrs();
+            let resolved = resolved.map_err(|e| format!("{flag} {id}={host}: {e}"))?;
+            addresses.extend(resolved.filter_map(|addr| match addr.ip() {
+                IpAddr::V4(v4) => Some(Cidr::from(v4)),
+                IpAddr::V6(_) => None,
+            }));
+        }
     }
     Ok(addresses)
 }
@@ -203,7 +258,7 @@ impl Common {
     fn failed(&self, what: &str, reply: AdminReply) -> String {
         let why = match reply {
             AdminReply::Refused(reason) => format!("refused: {reason}"),
-            AdminReply::Unavailable(why) => why,
+            AdminReply::Unavailable(why) | AdminReply::Malformed(why) => why,
             AdminReply::Done | AdminReply::Status(_) => "unexpected reply".to_string(),
         };
         format!("{what} {}: {why}", self.machine)
@@ -333,7 +388,7 @@ async fn run_status(args: &[String]) -> Result<(), String> {
         println!("attachments      none");
     } else {
         for (id, principal) in &status.attachments {
-            println!("attachment       {id:<3} {principal}");
+            println!("attachment       {principal} ({id})");
         }
     }
     Ok(())
@@ -453,7 +508,7 @@ mod tests {
             uplink.map(str::to_string),
             pool.map(str::to_string),
             cidrs.iter().map(|c| c.to_string()).collect(),
-            &BTreeMap::new(),
+            &[],
         )
     }
 
@@ -465,29 +520,57 @@ mod tests {
     /// M6: a guest reaches no other node, whether or not a `--cluster-cidr`
     /// covers the nodes' addresses.
     #[test]
-    fn every_peers_address_joins_what_no_guest_reaches() {
-        let addresses = peer_addresses(&peers(&["203.0.113.7", "::1", "10.0.0.2"]));
-        let addresses: Vec<String> = addresses.unwrap().iter().map(Cidr::to_string).collect();
-        assert_eq!(addresses, ["203.0.113.7/32", "10.0.0.2/32"]);
+    fn every_peers_and_gateways_address_joins_what_no_guest_reaches() {
+        let (nodes, gateways) = (
+            peers(&["203.0.113.7", "::1", "10.0.0.2"]),
+            peers(&["198.51.100.4"]),
+        );
+        let found = addresses(&[("--peer", &nodes), ("--client", &gateways)]);
+        let found: Vec<String> = found.unwrap().iter().map(Cidr::to_string).collect();
+        assert_eq!(found, ["203.0.113.7/32", "10.0.0.2/32", "198.51.100.4/32"]);
     }
 
     #[test]
     fn a_peer_that_does_not_resolve_refuses_egress() {
         // A NUL is never looked up, so this fails without a resolver.
         let unresolved = peers(&["203.0.113.7", "node\0two"]);
-        assert!(peer_addresses(&unresolved).is_err());
-        let egress = |peers| {
+        assert!(addresses(&[("--peer", &unresolved)]).is_err());
+        let egress = |peers: &BTreeMap<NodeId, String>| {
             let (uplink, pool) = (Some("eth0".to_string()), Some("172.31.0.0/24".to_string()));
-            egress_config(uplink, pool, Vec::new(), peers)
+            egress_config(uplink, pool, Vec::new(), &[("--client", peers)])
         };
         assert!(egress(&unresolved).is_err());
         assert!(egress(&peers(&["203.0.113.7"])).unwrap().is_some());
         // Without egress no guest has a path, so the peers are not resolved.
         assert!(
-            egress_config(None, None, Vec::new(), &unresolved)
+            egress_config(None, None, Vec::new(), &[("--peer", &unresolved)])
                 .unwrap()
                 .is_none()
         );
+    }
+
+    fn node(line: &str) -> Result<NodeConfig, String> {
+        let args: Vec<String> = line.split(' ').map(str::to_string).collect();
+        node_config(&args)
+    }
+
+    #[test]
+    fn a_flag_of_another_mechanism_is_refused() {
+        for (line, taken) in [
+            ("--kernel k --mechanism microvm", true),
+            ("--kernel k --mechanism container", false),
+            ("--runner-image r --mechanism container", true),
+            ("--runner-image r --mechanism fake", false),
+            ("--mechanism container --cluster-cidr 10.0.0.0/8", false),
+        ] {
+            assert_eq!(node(line).is_ok(), taken, "{line}");
+        }
+    }
+
+    #[test]
+    fn no_shards_is_refused() {
+        assert!(node("--shards 1").is_ok());
+        assert!(node("--shards 0").is_err());
     }
 
     #[test]

@@ -21,5 +21,8 @@ machine = { workspace = true, features = ["host"] }
 machine-gateway.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

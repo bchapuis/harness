@@ -3,7 +3,6 @@
 //! nodes' relays.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -12,6 +11,7 @@ use std::time::Duration;
 use actor::ActorRef;
 use actor::ActorSystem;
 use actor::Ctx;
+use actor::Entropy;
 use actor::Handler;
 use actor::HandlerRegistry;
 use actor::Manifest;
@@ -33,6 +33,7 @@ use machine_gateway::MachineAuthority;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::Notify;
+use tokio::sync::watch;
 
 pub type GatewayMachine = Machine<TcpCluster>;
 
@@ -81,8 +82,7 @@ impl Handler<Leave> for GatewayMember {
 }
 
 /// A running [`GatewayMember`], stopped when this drops. The machine then ends
-/// the attachment that names it, even one it journals later and whose id never
-/// reached this gateway.
+/// the attachment that names it, even one it journals later.
 struct Member(ActorRef<GatewayMember>);
 
 impl Member {
@@ -98,27 +98,127 @@ impl Drop for Member {
     }
 }
 
-#[derive(Default)]
-struct Attachments {
-    /// Attachments whose end the machine has not confirmed.
-    held: BTreeMap<(EntityId, u64), Member>,
-    /// Attaches still waiting for their answer.
-    attaching: usize,
-    /// Set for good when the gateway stops: no attach begins after it.
-    stopping: bool,
+/// An attachment as this gateway names it: its machine, and the id the gateway
+/// drew for it.
+type Key = (EntityId, u64);
+
+/// An attachment whose end the machine has not confirmed.
+struct Held {
+    member: Member,
+    phase: Phase,
+}
+
+#[derive(PartialEq)]
+enum Phase {
+    /// The machine has not answered the attach.
+    Attaching,
+    Live,
+    /// A detach is being asked, until the machine confirms it.
+    Ending,
+}
+
+/// The attachments of this gateway.
+struct Ledger {
+    machines: Entities<GatewayMachine>,
+    timeout: Duration,
+    held: Mutex<BTreeMap<Key, Held>>,
+    /// Whether the gateway stops, set for good: no attach begins after it, and
+    /// one in flight is given up.
+    stopping: watch::Sender<bool>,
+    /// Signaled when an attachment leaves `held`, for
+    /// [`stop`](ClusterGateway::stop), the one waiter.
+    left: Notify,
+}
+
+impl Ledger {
+    fn held(&self) -> MutexGuard<'_, BTreeMap<Key, Held>> {
+        self.held.lock().expect("attachments lock")
+    }
+
+    fn set_phase(&self, key: &Key, phase: Phase) {
+        if let Some(held) = self.held().get_mut(key) {
+            held.phase = phase;
+        }
+    }
+
+    /// Forget an attachment the machine does not hold.
+    fn remove(&self, key: &Key) {
+        self.held().remove(key);
+        self.left.notify_one();
+    }
+
+    /// Ask for the attachment's end until the machine confirms it. A machine
+    /// that never had the attachment confirms at once.
+    async fn detach(&self, key: &Key) {
+        self.set_phase(key, Phase::Ending);
+        let (machine, attachment) = key;
+        let entity = self.machines.entity(machine.key());
+        let mut wait = RETRY_FIRST;
+        loop {
+            let detach = Detach {
+                attachment: *attachment,
+            };
+            let Err(e) = entity.ask_timeout(detach, self.timeout).await else {
+                break;
+            };
+            eprintln!("[gateway] {machine}: detach {attachment}: {e}; asking again in {wait:?}");
+            // A second way to the same end: whichever node leads the machine
+            // next watches the member, and finds it stopped.
+            if let Some(held) = self.held().get(key) {
+                held.member.stop();
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(RETRY_LONGEST);
+        }
+        self.remove(key);
+    }
+
+    /// [`detach`](Ledger::detach), without waiting for it.
+    fn end(self: &Arc<Self>, key: Key) {
+        self.set_phase(&key, Phase::Ending);
+        let ledger = Arc::clone(self);
+        // Without a runtime this process is ending, and its members with it.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { ledger.detach(&key).await });
+        }
+    }
+}
+
+/// An attach whose outcome is unknown until [`settled`](Attaching::settled).
+/// Dropped before that, by a caller that gave up included, it ends the
+/// attachment: the machine may journal it still. The detach is sent after the
+/// attach, so a machine that is booting for the attach answers it next.
+struct Attaching<'a> {
+    ledger: &'a Arc<Ledger>,
+    key: Option<Key>,
+}
+
+impl Attaching<'_> {
+    /// The machine answered: it holds the attachment, or it does not.
+    fn settled(mut self, attached: bool) {
+        let key = self.key.take().expect("settled once");
+        match attached {
+            true => self.ledger.set_phase(&key, Phase::Live),
+            false => self.ledger.remove(&key),
+        }
+    }
+}
+
+impl Drop for Attaching<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.ledger.end(key);
+        }
+    }
 }
 
 /// The gateway's two halves over the cluster.
 pub struct ClusterGateway {
     system: TcpCluster,
-    machines: Entities<GatewayMachine>,
     relays: Relays,
-    timeout: Duration,
     attach_timeout: Duration,
-    attachments: Mutex<Attachments>,
-    /// Signaled when an attach is answered and when a detach is confirmed, for
-    /// [`stop`](ClusterGateway::stop), the one waiter.
-    changed: Notify,
+    stop_timeout: Duration,
+    ledger: Arc<Ledger>,
 }
 
 impl ClusterGateway {
@@ -127,58 +227,65 @@ impl ClusterGateway {
         machines: Entities<GatewayMachine>,
         relays: Relays,
     ) -> ClusterGateway {
+        ClusterGateway::with_timeouts(system, machines, relays, TIMEOUT, ATTACH_TIMEOUT)
+    }
+
+    fn with_timeouts(
+        system: TcpCluster,
+        machines: Entities<GatewayMachine>,
+        relays: Relays,
+        timeout: Duration,
+        attach_timeout: Duration,
+    ) -> ClusterGateway {
         ClusterGateway {
             system,
-            machines,
             relays,
-            timeout: TIMEOUT,
-            attach_timeout: ATTACH_TIMEOUT,
-            attachments: Mutex::default(),
-            changed: Notify::new(),
+            attach_timeout,
+            stop_timeout: STOP_TIMEOUT,
+            ledger: Arc::new(Ledger {
+                machines,
+                timeout,
+                held: Mutex::default(),
+                stopping: watch::Sender::new(false),
+                left: Notify::new(),
+            }),
         }
     }
 
-    fn attachments(&self) -> MutexGuard<'_, Attachments> {
-        self.attachments.lock().expect("attachments lock")
-    }
-
-    /// Refuse new attaches, and end every attachment this gateway holds, one
-    /// whose attach is in flight included: a machine learns of a stopped
-    /// gateway from nothing else (machine §5.1). Returns how many were left
-    /// when the time ran out.
-    pub async fn stop(self: &Arc<Self>) -> usize {
-        self.attachments().stopping = true;
-        let mut ending = BTreeSet::new();
+    /// Refuse new attaches, give up the ones in flight, and end every
+    /// attachment this gateway may hold: a machine learns of a stopped gateway
+    /// from nothing else (machine §5.1). Returns how many the machines had not
+    /// confirmed ended when the time ran out. A machine still booting for an
+    /// attach is among them, and answers the detach once it has booted.
+    pub async fn stop(&self) -> usize {
+        let ledger = &self.ledger;
+        ledger.stopping.send_replace(true);
+        let live: Vec<Key> = {
+            let held = ledger.held();
+            let live = held.iter().filter(|(_, held)| held.phase == Phase::Live);
+            live.map(|(key, _)| key.clone()).collect()
+        };
+        for key in live {
+            ledger.end(key);
+        }
+        // An attach in flight ends its own.
         let ended = async {
-            loop {
-                let (held, attaching) = {
-                    let attachments = self.attachments();
-                    let held: Vec<_> = attachments.held.keys().cloned().collect();
-                    (held, attachments.attaching)
-                };
-                if held.is_empty() && attaching == 0 {
-                    return;
-                }
-                for key in held {
-                    if ending.insert(key.clone()) {
-                        let gateway = Arc::clone(self);
-                        tokio::spawn(async move { gateway.detach(&key.0, key.1).await });
-                    }
-                }
-                self.changed.notified().await;
+            while !ledger.held().is_empty() {
+                ledger.left.notified().await;
             }
         };
-        let _ = tokio::time::timeout(STOP_TIMEOUT, ended).await;
-        let attachments = self.attachments();
-        attachments.held.len() + attachments.attaching
+        let _ = tokio::time::timeout(self.stop_timeout, ended).await;
+        ledger.held().len()
     }
 }
 
 impl MachineAuthority for ClusterGateway {
     async fn keys(&self, machine: &EntityId) -> Result<GatewayKeys, GatewayError> {
         let refused = |e: String| GatewayError(format!("{machine}: {e}"));
-        let entity = self.machines.entity(machine.key());
-        let asked = entity.ask_timeout(ReadGatewayPolicy, self.timeout).await;
+        let entity = self.ledger.machines.entity(machine.key());
+        let asked = entity
+            .ask_timeout(ReadGatewayPolicy, self.ledger.timeout)
+            .await;
         let policy = asked
             .map_err(|e| refused(e.to_string()))?
             .map_err(|e| refused(e.to_string()))?;
@@ -190,57 +297,49 @@ impl MachineAuthority for ClusterGateway {
 
     async fn attach(&self, machine: &EntityId, principal: &str) -> Result<u64, GatewayError> {
         let refused = |e: String| GatewayError(format!("{machine}: attach: {e}"));
-        {
-            let mut attachments = self.attachments();
-            if attachments.stopping {
-                return Err(refused("this gateway is stopping".to_string()));
-            }
-            attachments.attaching += 1;
-        }
+        let ledger = &self.ledger;
+        let attachment = self.system.entropy().next_u64();
+        let key = (machine.clone(), attachment);
         let member = Member(self.system.spawn(GatewayMember));
         let attach = Attach {
+            attachment,
             principal: principal.to_string(),
             gateway: member.0.id().clone(),
         };
-        let entity = self.machines.entity(machine.key());
-        let asked = entity.ask_timeout(attach, self.attach_timeout).await;
-        let attached = match asked {
-            Ok(Ok(attachment)) => Ok(attachment),
-            Ok(Err(e)) => Err(refused(e.to_string())),
-            // The machine may still journal it: dropping the member ends it.
-            Err(e) => Err(refused(e.to_string())),
-        };
+        let mut stopping = ledger.stopping.subscribe();
         {
-            let mut attachments = self.attachments();
-            attachments.attaching -= 1;
-            if let Ok(attachment) = attached {
-                let key = (machine.clone(), attachment);
-                attachments.held.insert(key, member);
+            // Under the lock, so a stop either refuses this or finds it.
+            let mut held = ledger.held();
+            if *stopping.borrow() {
+                return Err(refused("this gateway is stopping".to_string()));
             }
+            let phase = Phase::Attaching;
+            held.insert(key.clone(), Held { member, phase });
         }
-        self.changed.notify_one();
-        attached
+        let attaching = Attaching {
+            ledger,
+            key: Some(key),
+        };
+        let entity = ledger.machines.entity(machine.key());
+        let asked = tokio::select! {
+            asked = entity.ask_timeout(attach, self.attach_timeout) => asked,
+            _ = stopping.wait_for(|stopping| *stopping) => {
+                return Err(refused("this gateway is stopping".to_string()));
+            }
+        };
+        let answer = asked.map_err(|e| refused(e.to_string()))?;
+        attaching.settled(answer.is_ok());
+        answer.map_err(|e| refused(e.to_string()))?;
+        // A stop that began since looked for this one while it was attaching.
+        if *stopping.borrow() {
+            ledger.end((machine.clone(), attachment));
+            return Err(refused("this gateway is stopping".to_string()));
+        }
+        Ok(attachment)
     }
 
     async fn detach(&self, machine: &EntityId, attachment: u64) {
-        let key = (machine.clone(), attachment);
-        let entity = self.machines.entity(machine.key());
-        let mut wait = RETRY_FIRST;
-        while let Err(e) = entity
-            .ask_timeout(Detach { attachment }, self.timeout)
-            .await
-        {
-            eprintln!("[gateway] {machine}: detach {attachment}: {e}; asking again in {wait:?}");
-            // A second way to the same end: whichever node leads the machine
-            // next watches the member, and finds it stopped.
-            if let Some(member) = self.attachments().held.get(&key) {
-                member.stop();
-            }
-            tokio::time::sleep(wait).await;
-            wait = (wait * 2).min(RETRY_LONGEST);
-        }
-        self.attachments().held.remove(&key);
-        self.changed.notify_one();
+        self.ledger.detach(&(machine.clone(), attachment)).await;
     }
 }
 

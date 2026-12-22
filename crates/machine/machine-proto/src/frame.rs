@@ -11,29 +11,35 @@ use std::io;
 use std::io::Read;
 use std::io::Write;
 
+use crate::MAX_FRAME_BYTES;
+
 /// The longest handshake line either side reads.
 pub(crate) const MAX_LINE_BYTES: usize = 64;
 
 /// What a listener standing in for the muxer answers.
 pub(crate) const DIAL_ANSWER: &[u8] = b"OK 1024\n";
 
-/// The length prefix of `body`.
+/// The length prefix of `body`, refused over the cap the other end reads to:
+/// it would end the channel there, with nothing to say why.
 pub(crate) fn prefix(body: &[u8]) -> io::Result<[u8; 4]> {
-    let len =
-        u32::try_from(body.len()).map_err(|_| io::Error::other("a frame body is at most 4 GiB"))?;
-    Ok(len.to_le_bytes())
+    check_len(body.len(), MAX_FRAME_BYTES)?;
+    Ok((body.len() as u32).to_le_bytes())
+}
+
+fn check_len(len: usize, cap: usize) -> io::Result<()> {
+    match len > cap {
+        true => Err(io::Error::other(format!(
+            "frame of {len} bytes exceeds the {cap}-byte cap"
+        ))),
+        false => Ok(()),
+    }
 }
 
 /// The body length `prefix` announces, refused over `cap` so that a prefix
 /// cannot size an allocation.
 pub(crate) fn body_len(prefix: [u8; 4], cap: usize) -> io::Result<usize> {
     let len = u32::from_le_bytes(prefix) as usize;
-    if len > cap {
-        return Err(io::Error::other(format!(
-            "frame of {len} bytes exceeds the {cap}-byte cap"
-        )));
-    }
-    Ok(len)
+    check_len(len, cap).map(|()| len)
 }
 
 /// The line a host dials listener `port` with.
@@ -116,6 +122,8 @@ mod tests {
         assert_eq!(wire, b"\x07\0\0\0payload", "the bytes built images read");
         assert_eq!(read(&mut &wire[..], 1024).expect("read"), b"payload");
         assert!(read(&mut &wire[..], 3).is_err());
+        let refused = write(&mut Vec::new(), &vec![0; MAX_FRAME_BYTES + 1]);
+        assert!(refused.is_err(), "a sender refuses what no receiver takes");
         // Refused from the prefix alone: no body follows it here.
         let lying = u32::MAX.to_le_bytes();
         let refused = read(&mut &lying[..], 1024).expect_err("over the cap");

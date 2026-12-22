@@ -76,6 +76,7 @@ pub trait MachineProvider: Send + Sync + 'static {
 }
 
 pub trait RunningMachine: Send + Sync + 'static {
+    async fn alive(&self) -> bool;
     async fn stop(&self);
     async fn pull_workspace(&self) -> Result<(), ProviderError>;
 }
@@ -90,13 +91,14 @@ The provider's side:
 - `start` MUST realize the egress policy as §5.2 requires.
 - `start` MUST mount the directory as the machine's workspace (machine-host §3.3), and MUST resolve only once the guest's workspace holds the directory's contents. If it cannot, it MUST stop the machine and fail.
 - `start` MUST bound in time every wait on the guest. A guest that accepts a connection and never answers fails the boot, as one that never starts does.
+- `alive` MUST answer in bounded time, and false only for a machine that no longer runs: a guest can panic or power itself off.
 - `stop` MUST be idempotent. A running machine discarded without `stop` MUST still stop its machine and release its egress path.
 - `pull_workspace` MUST leave the directory holding the guest's workspace: under a shared mount it already does, and under a copied one this is the pull. A failed pull MUST leave the directory unchanged.
-- A node process that is killed outright stops nothing, so its machines run on without it. Before a node hosts an entity or serves its relay, its provider MUST stop every machine an earlier process of the same node left, and MUST fail if one might still run: that machine could write the directory its successor is started over. It MUST NOT stop another node's machine on the same host.
+- A node process that is killed outright stops nothing, so its machines run on without it. Before a node hosts an entity or serves its relay, its provider MUST stop every machine an earlier process of the same node left, and MUST fail if one might still run: that machine could write the directory its successor is started over. It MUST also remove the network devices and rules of those machines. It MUST NOT touch another node's machine on the same host, nor that machine's devices and rules.
 
 The persistent machine's side:
 
-- It MUST boot over the workspace facet's directory, before it answers the first attach.
+- It MUST boot over the workspace facet's directory, before it answers the first attach. An attach and a capture MUST find out whether the machine is alive, and take one that is not for a machine that has stopped.
 - While a machine runs it MUST NOT write the directory itself (machine-host §3.3): the workspace file commands answer `Running` (§4).
 - It MUST pull only while the machine runs.
 
@@ -126,7 +128,7 @@ Both ends:
 The node's side:
 
 - It MUST refuse an opener whose secret is not the cluster's, and MUST reach no guest for it.
-- It MUST answer absent for a machine it does not run, and refused for one it runs and cannot reach. The machines a node runs are those its present process started and has not stopped. One that an earlier process left is absent, whatever its name: no capture reads its workspace, so a session in it would lose every write.
+- It MUST answer absent for a machine it does not run, and refused for one it runs and cannot reach. A node with no mechanism, which hosts machines without guests for a test or a demonstration, MAY answer refused for every name, to say why. The machines a node runs are those its present process started and has not stopped. One that an earlier process left is absent, whatever its name: no capture reads its workspace, so a session in it would lose every write.
 - It MUST copy an open channel in both directions without interpreting it, and MUST end the channel when either end closes.
 
 The opener's side:
@@ -140,13 +142,13 @@ A persistent machine accepts these commands from the network (entity §5.2): gat
 | Command | Takes | Effect |
 |---|---|---|
 | `machine.Provision` | owner, base image, sizing, checkpoint and lease intervals, authorized keys | journals `Provisioned` |
-| `machine.Attach` | principal, gateway member | journals `Attached`, replies its id (§5.1) |
+| `machine.Attach` | attachment id, principal, gateway member | journals `Attached` unless the attachment is live (§5.1) |
 | `machine.Detach` | attachment id | journals `Detached` with reason `Closed` if the attachment is live |
 | `machine.ReadGatewayPolicy` | nothing | replies the host-key seed and the authorized key set |
 | `machine.AddKey` | fingerprint, public key | journals `KeyAdded` |
 | `machine.RevokeKey` | fingerprint | journals `KeyRevoked` |
 | `machine.SetEgress` | egress policy | journals `EgressChanged` (§5.2) |
-| `machine.ReadStatus` | nothing | replies the owner, base image, egress policy, live attachments, capture counts, the committed workspace's size and digest, and whether it is provisioned and a machine runs |
+| `machine.ReadStatus` | nothing | replies the owner, base image, egress policy, live attachments, the counts of attachments and captures so far, the committed workspace's size and digest, and whether it is provisioned and a machine runs |
 | `machine.WriteWorkspaceFile` | path, bytes | writes a workspace file |
 | `machine.ReadWorkspaceFile` | path | replies a workspace file's bytes |
 | `machine.ListWorkspace` | path, empty for the root | replies one directory level: name, length, and kind |
@@ -160,11 +162,12 @@ Every command but `machine.Detach` and `machine.ReadStatus` can answer an error 
 | `AlreadyProvisioned` | to a second provisioning |
 | `Running` | to a workspace file command while a machine runs |
 | `Provider`, `Workspace` | with a message, when the provider or a workspace file operation fails |
+| `Invalid` | with a message, to a provisioning whose checkpoint or lease interval is zero, and to an attach whose id is live for another principal or gateway member |
 
-- **State is metadata:** a persistent machine's state holds its owner, base image's name, authorized key set, host-key seed, egress policy, sizing, checkpoint and lease intervals, live attachments, and capture counts, never workspace bytes.
+- **State is metadata:** a persistent machine's state holds its owner, base image's name, authorized key set, host-key seed, egress policy, sizing, checkpoint and lease intervals, live attachments, and the counts of attachments and captures, never workspace bytes.
 - **Provisioning:** `machine.Provision` checks the base image with its node's provider (§3.1) and journals `Provisioned` with the image's name and a fresh host-key seed. The seed MUST be drawn from the actor system's randomness (actor §10.1).
 - **Access policy:** a key revocation takes effect at the next authentication (§5.1) and does not end a live connection.
-- **Workspace file commands:** the four act on the workspace facet's directory and need no machine; a running machine owns `/workspace`. A write or removal commits its delta in the command's batch (entity-facets §5.1). A command's path MUST be confined to the workspace by capability handle (machine-host §3.3). One command carries at most `MAX_WORKSPACE_FILE_BYTES` bytes either way.
+- **Workspace file commands:** the four act on the workspace facet's directory and need no machine; a running machine owns `/workspace`. A write or removal commits its delta in the command's batch (entity-facets §5.1). One that fails after it changed the directory leaves writes no capture has staged (§7). A read or a write MUST refuse a path that is there and is not a regular file, since opening a named pipe waits for its other end. A command's path MUST be confined to the workspace by capability handle (machine-host §3.3). One command carries at most `MAX_WORKSPACE_FILE_BYTES` bytes either way.
 
 ## 5. The network seam
 
@@ -172,7 +175,7 @@ Every command but `machine.Detach` and `machine.ReadStatus` can answer an error 
 
 The gateway, how it authenticates a client, and how it bridges channels are specified by the [machine gateway spec](machine-gateway-spec.md). The persistent machine's side:
 
-- **Attachments:** `machine.Attach` MUST journal `Attached` (id, principal, gateway member, time), boot the machine if none runs, and start the capture cadence (§6).
+- **Attachments:** `machine.Attach` MUST journal `Attached` (id, principal, gateway member, time), boot the machine if none runs, and start the capture cadence (§6). The gateway chooses the id, so that it can end an attachment whose reply it never got. An attach whose id is live for the same principal and gateway member MUST succeed and journal nothing.
 - **Holder liveness:** the persistent machine MUST death-watch the gateway member of every live attachment (actor §9) and journal `Detached` with reason `GatewayLost` for one that terminates without detaching. A member whose process stops is reported terminated only once its node is declared down or joins again (actor-cluster §5.4), so a gateway ends its own attachments when it stops.
 - **Host-key material** MUST stay inside the cluster's trust boundary, never reaching the guest; only `machine.ReadGatewayPolicy` returns it.
 
@@ -182,7 +185,7 @@ The gateway, how it authenticates a client, and how it bridges channels are spec
 - **Attributable:** the provider MUST be able to attribute egress flows to their persistent machine, in a form that can be joined with the attachment journal.
 - **Isolated:** whatever the policy grants, the path MUST NOT reach another machine's guest, an agent-sandbox environment, the host's services, or the cluster's control-plane and node-internal addresses, link-local and metadata endpoints included.
 - A policy change MUST apply no later than the machine's next boot; a provider MAY apply it sooner.
-- A node that cannot realize egress, whatever the cause, MUST boot the machine with no network device rather than fail the boot.
+- A node that cannot realize egress, whatever the cause, MUST boot the machine with no network device rather than fail the boot. A machine that ends while it boots with a device MUST be booted once more without one, since the mechanism can refuse the device only then.
 
 ## 6. Durability
 
@@ -199,9 +202,9 @@ A persistent machine's workspace is durable to its last committed capture, and n
 ## 7. Lifecycle and failure
 
 - **Activation:** activating a persistent machine MUST NOT boot a machine.
-- **Hibernation:** the persistent machine MUST refuse idle hibernation while an attachment is live or the workspace directory might hold writes no capture has staged (§6).
+- **Hibernation:** the persistent machine MUST refuse idle hibernation while an attachment is live or the workspace directory might hold writes no capture has staged (§6). A boot that fails can leave such writes under a shared mount, and so can a workspace file command that fails.
 - **Deactivation:** every end of an activation MUST stop the machine.
-- **The session lease:** while attached, the activation MUST commit a fenced append at least once per lease interval. Any outcome but a contiguous commit ends the activation (entity §6).
+- **The session lease:** while attached, the activation MUST commit a fenced append at least once per lease interval, or once per capture where a capture takes longer: the alarm that appends is the one that captures (§6). Any outcome but a contiguous commit ends the activation (entity §6).
 - **The deposed side:** a deposed activation MUST stop its machine and sever its attachments within the lease interval plus one bounded capture and the quorum timeout (entity-storage §10; M5). Until then its machine can run beside the new leader's, unable to commit, and its workspace directory is discarded (E20).
 - **Crash and failover:** the new leader boots the base image on the next attach, with the workspace as last captured (entity-storage §5, E14); later writes are lost and the connection dropped, and the workspace never forks or corrupts (entity-storage §10, E11).
 - **Planned migration:** a cooperative handoff (entity-storage §5.2) is a forced step-down, which stages nothing (entity-facets §3.2): lossless for a persistent machine already captured, M3's window for an attached persistent machine with uncaptured writes.
@@ -214,7 +217,7 @@ A persistent machine's workspace is durable to its last committed capture, and n
 |---|---|
 | Entity type | `machine.Machine` |
 | Command manifests | the twelve of §4 |
-| Command errors | the five of §4 |
+| Command errors | the six of §4 |
 | Journal events | `Provisioned`, `KeyAdded`, `KeyRevoked`, `EgressChanged`, `Attached`, `Detached` (reason `Closed` or `GatewayLost`), `WorkspaceCaptured`, `WorkspaceCaptureSkipped` |
 | Workspace file cap | `MAX_WORKSPACE_FILE_BYTES`, 1 MiB (1,048,576 bytes) |
 | Guest wire | the machine host's (machine-host §5) |
@@ -230,7 +233,7 @@ These add to E1–E22 and F1–F4.
 | **M2** | **Lossless across idle hibernation.** The final capture, run when the last attachment goes, pulls the workspace before it stops the machine, and a persistent machine hibernates only once its directory is staged, so it re-activates with the workspace as the final capture pulled it (E12, E14). A final capture whose pull fails loses the writes since the last pull, and journals the loss. A cooperative handoff runs no capture, so it is lossless only for a persistent machine already captured. | §6, §7 |
 | **M3** | **Bounded crash window.** On node loss mid-session the workspace rewinds to the last committed capture, never a fork or a torn tree (E19, F4, E11); the window is the capture cadence. The root is the base image's at every boot. | §6, §7 |
 | **M4** | **Authenticated, attributable, isolated ingress.** A session is bridged only for a key the current journaled policy authorizes; every attachment and detachment is journaled with a principal derived from that key; a session reaches only its own machine's guest. | §5.1 |
-| **M5** | **A deposed activation self-fences within the lease.** While attached it commits a fenced append at least once per lease interval, or stops its machine and severs its attachments; the deposed machine never commits (M1). | §6, §7 |
+| **M5** | **A deposed activation self-fences within the lease.** While attached it commits a fenced append at least once per lease interval plus one bounded capture, or stops its machine and severs its attachments; the deposed machine never commits (M1). | §6, §7 |
 | **M6** | **Policy-bound, attributable, isolated egress.** A guest's outbound path is at most what its policy grants, attributable per persistent machine, and never reaches another guest, a sandbox, the host's services, or cluster-internal addresses. | §5.2 |
 
 ## 10. Security considerations
@@ -238,5 +241,5 @@ These add to E1–E22 and F1–F4.
 - **Untrusted guests:** the base image and `machine-guest` are the owner's code. A compromise of a root ends when its machine stops; one written into the workspace, a shell startup file for one, returns at every boot. The host defends as machine-host §3.2 requires. The shared-kernel grade is a development mechanism, not a boundary for untrusted guests (machine-host §2).
 - **Gateways** are cluster members inside the cluster's trust boundary, as the agent gateway is ([agent gateway](agent-gateway-spec.md)): they read the host-key seed and journal attachments, and clients reach them only over SSH (§5.1, M4).
 - **The relay** is as trusted as the cluster's plaintext transport (actor-cluster §10): the secret that opens it crosses it in the clear, and so does every session byte between a gateway and a node. Both belong on a network the operator controls (§3.5).
-- **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a persistent machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (actor-cluster §3.6) bound who that is.
+- **No caller identity on commands:** the entity layer consults no authorizer (entity §11), so any cluster member that can address a persistent machine can provision it, change its keys or egress policy, or read its host-key seed; the cluster's transport security and authorizer (actor-cluster §3.6) bound who that is. A node's admin socket, which operator tools use, issues commands as the node itself and asks for no credentials, so it MUST be opt-in and belongs on loopback: whoever reaches it commands every persistent machine.
 - **The host-key seed at rest** sits in the clear in the persistent machine's journal and snapshots on every replica of its shard, as confidential as the cluster's storage.

@@ -1,20 +1,26 @@
 //! The Firecracker mechanism (machine-host §3.1, agent-sandbox §5).
 //!
 //! [`MicroVm`] is one VMM process and its control directory, which holds the
-//! boot document, the API and vsock sockets, the console log, and a PID file.
+//! boot document, the API and vsock sockets, and a PID file. What the process
+//! prints goes to a console log there, which is cut back as it grows.
 //! The process is spawned `kill_on_drop`; the PID file lets the next launch
 //! kill the one leak that leaves, a VM whose host process was killed.
 //! [`MicroVmHost`] wraps it as a [`MachineHost`]. The module builds everywhere;
 //! a launch without Linux and `/dev/kvm` fails as an ordinary error.
 
 use std::io::ErrorKind;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::time::Duration;
 
 use serde_json::Value;
 use serde_json::json;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncReadExt;
 
 use crate::BoxFuture;
 use crate::Duplex;
@@ -122,9 +128,96 @@ pub fn config_json(config: &BootConfig, control: &Path) -> Value {
     document
 }
 
+/// How much of a console's end an error quotes.
+const CONSOLE_BYTES: usize = 2048;
+
+/// The size at which `console.log` starts again from the console's end.
+const CONSOLE_LOG_BYTES: usize = 1024 * 1024;
+
+/// How long a reader waits for the last of a VMM's output.
+const CONSOLE_DRAIN: Duration = Duration::from_millis(500);
+
+/// The end of what a VMM printed, the guest's console included. The guest
+/// chooses how much that is, so what is kept has a bound, on disk too.
+#[derive(Clone)]
+struct Console(Arc<Mutex<Printed>>);
+
+struct Printed {
+    end: Vec<u8>,
+    /// `console.log`, for whoever watches a live machine, and its size.
+    log: std::fs::File,
+    logged: usize,
+    /// The outputs that have not ended.
+    open: usize,
+}
+
+impl Printed {
+    fn push(&mut self, bytes: &[u8]) {
+        self.end.extend_from_slice(bytes);
+        let surplus = self.end.len().saturating_sub(CONSOLE_BYTES);
+        self.end.drain(..surplus);
+        // The log is an aid: one that cannot be written costs nothing else.
+        let mut bytes = bytes;
+        if self.logged + bytes.len() > CONSOLE_LOG_BYTES {
+            let _ = self.log.set_len(0);
+            (self.logged, bytes) = (0, &self.end);
+        }
+        let _ = self.log.write_all(bytes);
+        self.logged += bytes.len();
+    }
+}
+
+impl Console {
+    /// A console logged to `console.log` in `control`.
+    fn new(control: &Path) -> std::io::Result<Console> {
+        let path = control.join("console.log");
+        let _ = std::fs::remove_file(&path);
+        // Appending, so that a write after a cut lands at the start.
+        let log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        let (end, logged, open) = (Vec::new(), 0, 0);
+        let printed = Printed {
+            end,
+            log,
+            logged,
+            open,
+        };
+        Ok(Console(Arc::new(Mutex::new(printed))))
+    }
+
+    /// Collect `output` until it ends.
+    fn collect(&self, mut output: impl AsyncRead + Unpin + Send + 'static) {
+        let console = self.clone();
+        console.printed().open += 1;
+        tokio::spawn(async move {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = output.read(&mut buf).await {
+                console.printed().push(&buf[..n]);
+            }
+            console.printed().open -= 1;
+        });
+    }
+
+    /// What is kept once the output has ended, or once that takes too long.
+    async fn tail(&self) -> String {
+        let deadline = tokio::time::Instant::now() + CONSOLE_DRAIN;
+        while self.printed().open > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        String::from_utf8_lossy(&self.printed().end).into_owned()
+    }
+
+    fn printed(&self) -> MutexGuard<'_, Printed> {
+        self.0.lock().expect("console")
+    }
+}
+
 /// One VMM process and its control directory.
 pub struct MicroVm {
     child: tokio::process::Child,
+    console: Console,
     control: PathBuf,
 }
 
@@ -137,25 +230,27 @@ impl MicroVm {
         tokio::fs::write(&config_path, config_json(config, control).to_string())
             .await
             .map_err(|e| host(format!("launch: config: {e}")))?;
-        let console = std::fs::File::create(control.join("console.log"))
-            .and_then(|out| Ok((out.try_clone()?, out)))
-            .map_err(|e| host(format!("launch: console log: {e}")))?;
-        let child = tokio::process::Command::new(&config.binary)
+        let console =
+            Console::new(control).map_err(|e| host(format!("launch: console log: {e}")))?;
+        let mut child = tokio::process::Command::new(&config.binary)
             .arg("--api-sock")
             .arg(control.join("api.sock"))
             .arg("--config-file")
             .arg(&config_path)
             .stdin(std::process::Stdio::null())
-            .stdout(console.0)
-            .stderr(console.1)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| host(format!("launch: spawn {}: {e}", config.binary.display())))?;
         if let Some(pid) = child.id() {
             let _ = std::fs::write(control.join("fc.pid"), pid.to_string());
         }
+        console.collect(child.stdout.take().expect("piped"));
+        console.collect(child.stderr.take().expect("piped"));
         Ok(MicroVm {
             child,
+            console,
             control: control.to_path_buf(),
         })
     }
@@ -183,7 +278,7 @@ impl MicroVm {
             if let Some(status) = self.try_exited() {
                 return Err(HostError::Gone(format!(
                     "firecracker exited during boot ({status}): {}",
-                    console_tail(&self.control)
+                    self.console.tail().await
                 )));
             }
             let now = tokio::time::Instant::now();
@@ -195,7 +290,7 @@ impl MicroVm {
                 let _ = self.child.start_kill();
                 return Err(host(format!(
                     "guest not ready within {timeout:?}: {}",
-                    console_tail(&self.control)
+                    self.console.tail().await
                 )));
             }
             tokio::time::sleep(poll).await;
@@ -212,12 +307,6 @@ impl MicroVm {
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
-}
-
-/// The last 2 KiB of `control/console.log`.
-fn console_tail(control: &Path) -> String {
-    let bytes = std::fs::read(control.join("console.log")).unwrap_or_default();
-    String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(2048)..]).into_owned()
 }
 
 /// The PID of the VM a killed host process left running over `control`. The
@@ -313,6 +402,7 @@ impl MachineHost for MicroVmHost {
             let control = control_dir(&prefix, key.as_str()).await?;
             let vm = MicroVm::start(&config, &control).await?;
             Ok(Arc::new(LiveMicroVm {
+                console: vm.console.clone(),
                 vm: tokio::sync::Mutex::new(vm),
                 control,
             }) as Arc<dyn LiveMachine>)
@@ -339,9 +429,10 @@ impl MachineHost for MicroVmHost {
 struct LiveMicroVm {
     /// One lifecycle call at a time.
     vm: tokio::sync::Mutex<MicroVm>,
-    /// Held beside the lock: a channel opens, and the console reads, while a
-    /// lifecycle call holds it.
+    /// Held beside the lock, like the console: a channel opens, and the
+    /// console reads, while a lifecycle call holds it.
     control: PathBuf,
+    console: Console,
 }
 
 impl LiveMachine for LiveMicroVm {
@@ -363,7 +454,7 @@ impl LiveMachine for LiveMicroVm {
     }
 
     fn console_tail(&self) -> BoxFuture<'_, String> {
-        Box::pin(async move { console_tail(&self.control) })
+        Box::pin(self.console.tail())
     }
 }
 
@@ -428,11 +519,17 @@ mod tests {
     /// A VMM that boots nothing and stays up, over `control`.
     #[cfg(unix)]
     async fn idle_vm(control: &Path) -> MicroVm {
+        // A builtin waits, so the shell and its command line stay.
+        scripted_vm(control, "sleep 20 & wait").await
+    }
+
+    /// A VMM that runs the shell's `script`.
+    #[cfg(unix)]
+    async fn scripted_vm(control: &Path, script: &str) -> MicroVm {
         use std::os::unix::fs::PermissionsExt;
 
         let vmm = control.join("vmm");
-        // A builtin waits, so the shell and its command line stay.
-        std::fs::write(&vmm, "#!/bin/sh\nsleep 20 & wait\n").expect("write");
+        std::fs::write(&vmm, format!("#!/bin/sh\n{script}\n")).expect("write");
         std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let config = BootConfig::new(&vmm, "/k", "", "/i");
         MicroVm::start(&config, control).await.expect("spawn")
@@ -452,6 +549,22 @@ mod tests {
         stopped.expect("stopped");
         assert!(!control.exists());
         stop_stale_vm(&control).await.expect("one that is absent");
+    }
+
+    /// The guest decides how much its console prints.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_console_without_end_is_kept_to_a_bound() {
+        let control = tempfile::tempdir().expect("tempdir");
+        let script = "head -c 3000000 /dev/zero | tr '\\0' x; echo panic";
+        let mut vm = scripted_vm(control.path(), script).await;
+        vm.child.wait().await.expect("it ends");
+        let tail = vm.console.tail().await;
+        assert!(tail.len() <= CONSOLE_BYTES, "{} bytes", tail.len());
+        assert!(tail.ends_with("xpanic\n"), "{tail}");
+        let log = std::fs::read(control.path().join("console.log")).expect("log");
+        assert!(log.len() <= CONSOLE_LOG_BYTES, "{} bytes", log.len());
+        assert!(log.ends_with(b"xpanic\n"));
     }
 
     #[cfg(unix)]

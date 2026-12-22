@@ -6,7 +6,6 @@
 mod cluster;
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -124,9 +123,9 @@ async fn run(args: &[String]) -> Result<(), String> {
     let relays = (1..=nodes).map(|id| {
         let host = peer_hosts.get(&NodeId::new(id));
         let host = host.map_or("127.0.0.1", String::as_str);
-        format!("{host}:{}", u64::from(relay_base) + id - 1)
+        relay_address(host, relay_base, id)
     });
-    let relays: Vec<String> = relays.collect();
+    let relays = relays.collect::<Result<Vec<String>, String>>()?;
 
     let node = NodeId::new(node_id);
     let system: TcpCluster = actor_runtime::start(actor_runtime::NodeConfig {
@@ -171,11 +170,10 @@ async fn run(args: &[String]) -> Result<(), String> {
     let gateway = Arc::new(ClusterGateway::new(system.clone(), machines, relays));
     let mut listeners = Vec::new();
     for (port, name) in &ports {
-        let addr: SocketAddr = format!("{ssh_host}:{port}")
-            .parse()
-            .map_err(|e| format!("--ssh {port}={name}: {e}"))?;
-        let listener = tokio::net::TcpListener::bind(addr).await;
-        let listener = listener.map_err(|e| format!("bind ssh {addr}: {e}"))?;
+        let bare = bare_host(&ssh_host);
+        let listener = tokio::net::TcpListener::bind((bare, *port)).await;
+        let listener = listener.map_err(|e| format!("--ssh {port}={name}: bind {bare}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
         let machine = EntityId::new(MACHINE_TYPE, name.clone());
         eprintln!("[gateway {node}] ssh gateway for {machine} on {addr}");
         let serving = serve_ssh(listener, machine, Arc::clone(&gateway), node);
@@ -193,8 +191,9 @@ async fn run(args: &[String]) -> Result<(), String> {
     match gateway.stop().await {
         0 => eprintln!("[gateway {node}] every attachment has ended; stopping"),
         left => eprintln!(
-            "[gateway {node}] {left} attachment(s) not confirmed ended; stopping. They end when \
-             a gateway next joins under this node id"
+            "[gateway {node}] {left} attachment(s) not confirmed ended; stopping. One whose machine \
+             still boots ends once it has booted; any other when a gateway next joins under this \
+             node id"
         ),
     }
     // No leave: an id that left never rejoins (actor-cluster §5.3), and this
@@ -232,6 +231,23 @@ async fn serve_ssh(
     }
 }
 
+/// A host without the brackets an IPv6 address may be written in.
+fn bare_host(host: &str) -> &str {
+    let inner = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    inner.unwrap_or(host)
+}
+
+/// Where node `id`'s relay listens on `host`, as a dial takes it.
+fn relay_address(host: &str, relay_base: u16, id: u64) -> Result<String, String> {
+    let port = u16::try_from(u64::from(relay_base) + id - 1)
+        .map_err(|_| format!("node {id} has no relay port above --relay-base {relay_base}"))?;
+    let host = bare_host(host);
+    Ok(match host.contains(':') {
+        true => format!("[{host}]:{port}"),
+        false => format!("{host}:{port}"),
+    })
+}
+
 fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String>
 where
     T::Err: std::fmt::Display,
@@ -247,5 +263,19 @@ impl EventSink for MembershipLog {
         if event.is_membership() {
             eprintln!("[gateway {}] {event:?}", self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relay_address_can_be_dialed_whatever_the_hosts_form() {
+        let at = |host| relay_address(host, 7651, 2);
+        assert_eq!(at("node-2").unwrap(), "node-2:7652");
+        assert_eq!(at("fd00::2").unwrap(), "[fd00::2]:7652");
+        assert_eq!(at("[fd00::2]").unwrap(), "[fd00::2]:7652");
+        assert!(relay_address("node-2", u16::MAX, 2).is_err());
     }
 }

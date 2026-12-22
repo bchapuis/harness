@@ -5,7 +5,7 @@
 //! The guest's drive is a copy of its base image, made at boot and removed
 //! with the running machine, so a root never outlives its machine. A node
 //! killed outright leaves both, and the roots it left name the machines its
-//! next process stops before it does anything else. Where the mechanism copies
+//! next process stops, and whose egress it removes, before anything else. Where the mechanism copies
 //! the workspace, the copy moves through the guest.
 //! `machine-guest` ships in the user's own image, so every exchange with it is
 //! bounded in size and in time: a guest that stops answering costs a capture
@@ -40,6 +40,7 @@ use super::BootSpec;
 use super::MachineProvider;
 use super::ProviderError;
 use super::RunningMachine;
+use crate::egress;
 use crate::egress::Egress;
 use crate::egress::EgressConfig;
 use crate::egress::Wired;
@@ -56,6 +57,9 @@ const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The bound on one copy of the workspace, several times what a full one
 /// needs over a slow channel.
 const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The bound on asking the mechanism whether a machine still runs.
+const ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The bound on stopping one machine a killed node left behind.
 const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -139,15 +143,28 @@ impl HostedProvider {
     /// tap.
     ///
     /// The machines an earlier process of this node left running are stopped
-    /// first, and one that might still run fails the call: it could write the
-    /// directory its successor is started over.
+    /// first and their egress removed. One that might still run fails the
+    /// call: it could write the directory its successor is started over.
     pub async fn new(
         host: Arc<dyn MachineHost>,
         node: impl Into<String>,
         roots: impl Into<PathBuf>,
         egress: Option<EgressConfig>,
     ) -> Result<HostedProvider, ProviderError> {
-        let egress = egress.filter(|_| host.accepts_tap()).map(Egress::new);
+        HostedProvider::with_runner(host, node, roots, egress, Arc::new(egress::run)).await
+    }
+
+    /// [`new`](HostedProvider::new), with `run` in place of the host's
+    /// programs.
+    async fn with_runner(
+        host: Arc<dyn MachineHost>,
+        node: impl Into<String>,
+        roots: impl Into<PathBuf>,
+        egress: Option<EgressConfig>,
+        run: egress::Run,
+    ) -> Result<HostedProvider, ProviderError> {
+        let egress = egress.filter(|_| host.accepts_tap());
+        let egress = egress.map(|config| Egress::new(config, Arc::clone(&run)));
         let (node, roots) = (node.into(), roots.into());
         let failed = |e| ProviderError(format!("roots {}: {e}", roots.display()));
         std::fs::create_dir_all(&roots).map_err(failed)?;
@@ -160,14 +177,15 @@ impl HostedProvider {
             egress,
             serving: Serving::default(),
         };
-        provider.stop_leftovers().await?;
+        provider.stop_leftovers(&run).await?;
         Ok(provider)
     }
 
     /// Stop every machine whose root an earlier process of this node left, and
-    /// remove the root. A root goes only once its machine is known to be gone,
-    /// so a failure leaves it for the next attempt.
-    async fn stop_leftovers(&self) -> Result<(), ProviderError> {
+    /// remove its egress and the root. A root goes only once its machine is
+    /// known to be gone, so a failure leaves it for the next attempt. The
+    /// egress goes even if this process gives its machines none.
+    async fn stop_leftovers(&self, run: &egress::Run) -> Result<(), ProviderError> {
         let failed = |e| ProviderError(format!("roots {}: {e}", self.roots.display()));
         for entry in std::fs::read_dir(&self.roots).map_err(failed)? {
             let root = entry.map_err(failed)?.path();
@@ -183,6 +201,11 @@ impl HostedProvider {
                     let name = name.as_str();
                     ProviderError(format!("{name}, left by an earlier process: {e}"))
                 })?;
+                if self.host.accepts_tap()
+                    && let Err(e) = egress::remove(run, id)
+                {
+                    eprintln!("machine egress: {id}, left by an earlier process: {e}");
+                }
             }
             std::fs::remove_file(&root).map_err(failed)?;
         }
@@ -235,6 +258,28 @@ async fn fresh_root(base_image: PathBuf, root: PathBuf) -> io::Result<Root> {
     tokio::task::spawn_blocking(copy).await?
 }
 
+/// Start a machine on `spec` and wait until its guest answers. A failed boot
+/// leaves no machine.
+async fn boot(
+    host: &dyn MachineHost,
+    spec: MachineSpec,
+) -> Result<Arc<dyn LiveMachine>, HostError> {
+    let live = host.start(spec).await?;
+    let ready = machine_host::wait_ready(&*live, GUEST_PORT, GUEST_READY_TIMEOUT).await;
+    let Err(e) = ready else {
+        return Ok(live);
+    };
+    // The console is the guest's own account of why: a kernel panic, a root
+    // that would not mount, an image with no `machine-guest`.
+    let console = live.console_tail().await;
+    live.stop().await;
+    let told = |e| format!("{e}; guest said: {console}");
+    Err(match e {
+        HostError::Gone(e) => HostError::Gone(told(e)),
+        HostError::Mechanism(e) => HostError::Mechanism(told(e)),
+    })
+}
+
 impl MachineProvider for HostedProvider {
     fn check_image(&self, base_image: &str) -> Result<(), ProviderError> {
         match Path::new(base_image).is_file() {
@@ -251,52 +296,59 @@ impl MachineProvider for HostedProvider {
     ) -> BoxFuture<'static, Result<Arc<dyn RunningMachine>, ProviderError>> {
         let host = Arc::clone(&self.host);
         let machine = spec.machine;
-        // A machine whose egress cannot be installed boots without a network
-        // device: egress never fails a boot.
-        let wired = self.egress.as_ref().and_then(|egress| {
-            let wired = egress.wire(&machine, &spec.egress);
-            wired
-                .inspect_err(|e| eprintln!("machine egress: {machine} boots without a NIC: {e}"))
-                .ok()
-        });
         let id = self.local_id(&machine);
         let root = self.roots.join(format!("{id}.img"));
         let serving = Arc::clone(&self.serving);
-        let machine_spec = MachineSpec {
+        let mut egress = self.egress.clone();
+        let mut machine_spec = MachineSpec {
             name: MachineName::on_node(&self.node, &id),
             image: root.clone(),
             workspace: spec.workspace.clone(),
             vcpus: spec.vcpus,
             memory_mib: spec.memory_mib,
-            tap: wired.as_ref().map(|wired| Tap {
-                device: wired.tap.clone(),
-                guest_mac: wired.guest_mac.clone(),
-                boot_arg: wired.boot_arg.clone(),
-            }),
+            tap: None,
         };
-        // `wired` moves into the future and from there into the running machine, so
-        // a failed boot removes the egress it installed, and its root with it.
         Box::pin(async move {
             let base_image = PathBuf::from(spec.base_image);
-            let copied = fresh_root(base_image.clone(), root).await;
-            let root = copied.map_err(|e| {
-                ProviderError(format!(
-                    "{machine}: root from base image {}: {e}",
-                    base_image.display()
-                ))
-            })?;
-            let started = host.start(machine_spec).await;
-            let live = started.map_err(|e| ProviderError(format!("{machine}: boot: {e}")))?;
-            if let Err(e) = machine_host::wait_ready(&*live, GUEST_PORT, GUEST_READY_TIMEOUT).await
-            {
-                // The console is the guest's own account of why: a kernel
-                // panic, a root that would not mount, an image with no `machine-guest`.
-                let console = live.console_tail().await;
-                live.stop().await;
-                return Err(ProviderError(format!(
-                    "{machine}: {e}; guest said: {console}"
-                )));
-            }
+            let (root, wired, live) = loop {
+                let copied = fresh_root(base_image.clone(), root.clone()).await;
+                let root = copied.map_err(|e| {
+                    ProviderError(format!(
+                        "{machine}: root from base image {}: {e}",
+                        base_image.display()
+                    ))
+                })?;
+                // After the root, which names the egress: a node killed in
+                // between leaves nothing its next process cannot find. A boot
+                // that fails drops both. Egress never fails a boot, so a
+                // machine whose egress cannot be installed has no network
+                // device.
+                let wired = egress.as_ref().and_then(|egress| {
+                    let wired = egress.wire(&id, &machine, &spec.egress);
+                    wired
+                        .inspect(|w| {
+                            eprintln!("machine egress: {machine} is {} on {}", w.guest, w.tap())
+                        })
+                        .inspect_err(|e| {
+                            eprintln!("machine egress: {machine} boots without a NIC: {e}")
+                        })
+                        .ok()
+                });
+                machine_spec.tap = wired.as_ref().map(|wired| Tap {
+                    device: wired.tap().to_owned(),
+                    guest_mac: wired.guest_mac.clone(),
+                    boot_arg: wired.boot_arg.clone(),
+                });
+                match boot(&*host, machine_spec.clone()).await {
+                    Ok(live) => break (root, wired, live),
+                    // A VMM that cannot open its tap exits.
+                    Err(HostError::Gone(e)) if wired.is_some() => {
+                        eprintln!("machine egress: {machine} boots again without a NIC: {e}");
+                        egress = None;
+                    }
+                    Err(e) => return Err(ProviderError(format!("{machine}: boot: {e}"))),
+                }
+            };
             let running = HostedMachine {
                 served: Mutex::new(None),
                 live,
@@ -353,6 +405,13 @@ impl HostedMachine {
 }
 
 impl RunningMachine for HostedMachine {
+    fn alive(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async {
+            let alive = tokio::time::timeout(ALIVE_TIMEOUT, self.live.alive()).await;
+            alive.unwrap_or(true)
+        })
+    }
+
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             drop(self.served.lock().expect("served").take());
@@ -427,6 +486,10 @@ mod tests {
         up: Mutex<Vec<String>>,
         /// Whether a stop fails, as with a daemon that is down.
         stuck: std::sync::atomic::AtomicBool,
+        /// The tap each machine was started with.
+        taps: Mutex<Vec<Option<String>>>,
+        /// Whether a machine with a tap exits at once.
+        refuses_taps: std::sync::atomic::AtomicBool,
     }
 
     impl Scribbler {
@@ -440,13 +503,24 @@ mod tests {
             Grade::SharedKernel
         }
 
+        fn accepts_tap(&self) -> bool {
+            true
+        }
+
         fn start(
             &self,
             spec: MachineSpec,
         ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
+            let refuses = self.refuses_taps.load(std::sync::atomic::Ordering::Relaxed);
+            let tap = spec.tap.map(|tap| tap.device);
+            let refused = refuses && tap.is_some();
+            self.taps.lock().unwrap().push(tap);
             let found = std::fs::read(&spec.image).expect("a root");
             self.found.lock().unwrap().push(found);
             std::fs::write(&spec.image, b"scribbled by the guest").expect("write the root");
+            if refused {
+                return Box::pin(async { Err(HostError::Gone("no such tap".into())) });
+            }
             self.up.lock().unwrap().push(spec.name.as_str().to_owned());
             let (mount, held) = (Mount::Shared, Mutex::new(Vec::new()));
             let reply = None;
@@ -491,6 +565,30 @@ mod tests {
         let host = Arc::clone(host) as Arc<dyn MachineHost>;
         let made = HostedProvider::new(host, node, roots, None).await;
         made.expect("provider")
+    }
+
+    /// Each command a provider ran, as one line.
+    type Commands = Arc<Mutex<Vec<String>>>;
+
+    /// A provider that gives its machines egress, and records its commands
+    /// instead of running them.
+    async fn wired_provider(
+        host: &Arc<Scribbler>,
+        node: &str,
+        roots: &Path,
+    ) -> (HostedProvider, Commands) {
+        let commands = Commands::default();
+        let record = Arc::clone(&commands);
+        let run = move |program: &str, args: &[&str], _stdin: &str| {
+            let line = format!("{program} {}", args.join(" "));
+            record.lock().unwrap().push(line);
+            Ok(())
+        };
+        let pool = "172.31.0.0/24".parse().expect("a pool");
+        let config = EgressConfig::new("wan0", pool, Vec::new()).expect("a config");
+        let host = Arc::clone(host) as Arc<dyn MachineHost>;
+        let made = HostedProvider::with_runner(host, node, roots, Some(config), Arc::new(run));
+        (made.await.expect("provider"), commands)
     }
 
     /// Boot the box on `node`, then lose the node's process as a SIGKILL
@@ -581,6 +679,58 @@ mod tests {
         assert_eq!(host.up().len(), 2, "the others' machines run on");
         assert!(!host.up().contains(&left[0]));
         assert_eq!(std::fs::read_dir(&one).expect("roots").count(), 0);
+    }
+
+    /// Machine §3.1: a tap that stays would keep the machine's next boot from
+    /// a network, and one of another node is in use.
+    #[tokio::test]
+    async fn a_restarted_node_removes_the_egress_its_killed_process_left() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let base = scratch.path().join("base.img");
+        std::fs::write(&base, b"the base image").expect("base image");
+        let host = Arc::new(Scribbler::default());
+        let (one, two) = (scratch.path().join("1"), scratch.path().join("2"));
+        for (node, roots) in [("n1", &one), ("n2", &two)] {
+            let (provider, _) = wired_provider(&host, node, roots).await;
+            let running = provider.start(boot_spec(&base)).await.expect("boot");
+            std::mem::forget(running);
+        }
+        let taps = host.taps.lock().unwrap().clone();
+        let tap = taps[0].as_ref().expect("a tap");
+        assert_ne!(taps[0], taps[1], "each node has names of its own");
+
+        let (_provider, commands) = wired_provider(&host, "n1", &one).await;
+        let table = format!("egress_{}", tap.replace('-', "_"));
+        assert_eq!(
+            *commands.lock().unwrap(),
+            [
+                format!("nft delete table inet {table}"),
+                format!("ip link del {tap}")
+            ]
+        );
+    }
+
+    /// Machine §5.2: egress never fails a boot, the VMM's own refusal of the
+    /// tap included.
+    #[tokio::test]
+    async fn a_machine_whose_tap_is_refused_boots_without_one() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let base = scratch.path().join("base.img");
+        std::fs::write(&base, b"the base image").expect("base image");
+        let host = Arc::new(Scribbler::default());
+        host.refuses_taps
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (provider, commands) = wired_provider(&host, "n1", &scratch.path().join("1")).await;
+
+        let running = provider.start(boot_spec(&base)).await.expect("boot");
+        let tap = host.taps.lock().unwrap()[0].clone().expect("a tap");
+        assert_eq!(host.taps.lock().unwrap()[1..], [None]);
+        let found = host.found.lock().unwrap().clone();
+        assert_eq!(found[1], b"the base image", "on a fresh root");
+        let removed = format!("ip link del {tap}");
+        assert!(commands.lock().unwrap().contains(&removed));
+        assert_eq!(host.up().len(), 1);
+        running.stop().await;
     }
 
     #[tokio::test]

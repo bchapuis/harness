@@ -32,7 +32,7 @@ The machine host runs a machine for either product. A node's mechanism starts an
 - **Mechanism:** what a node holds machines with (§3.1).
 - **Grade:** a mechanism's confinement, hardware-virtualized or shared-kernel:
   - **Hardware isolation:** a guest's processes run in a virtual machine and reach the host only through the virtual machine monitor.
-  - **Shared-kernel confinement:** a guest's processes run on the host's kernel, restricted by it; an escape takes a kernel privilege escalation.
+  - **Shared-kernel confinement:** a guest's processes run on the host's kernel, restricted by it; an escape takes a kernel privilege escalation, or none where the container is privileged (§6).
 
 ## 3. Seams
 
@@ -94,26 +94,31 @@ A header's payload is the kind's JSON encoding: the JSON string of its name for 
 | `WorkspacePush` | none | the host sends a tar as `Data` frames then `Eof`, and the guest replaces the contents of `/workspace` with it |
 | `WorkspacePull` | none | the guest sends a tar of `/workspace` as `Data` frames then `Eof` |
 
-A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. Both ends pack and unpack it with one codec, `machine_proto::workspace_tar`, and an unpack drops every other entry and the set-user-id, set-group-id, and sticky bits.
+A workspace tar holds regular files, directories, and relative symbolic links under relative paths, with their read, write, and execute mode bits. It is a GNU tar, whose long-name entries carry a path or a link target too long for a header. Both ends pack and unpack it with one codec, `machine_proto::workspace_tar`, and an unpack drops every other entry and the set-user-id, set-group-id, and sticky bits. Either end MUST refuse a tree whose directories nest deeper than 256, and an unpack MUST refuse an entry whose path passes through a link of the same tar: a guest can otherwise nest a tree past what the host can walk.
 
-`Pty`, `Exec`, and `Sftp` channels start a process for the host: a gateway's session, or a command a consumer runs to its end. `WorkspacePush` and `WorkspacePull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data). That status is `machine-guest`'s refusal, and the guest is as it was. A channel that ends without a status says the guest is gone.
+`Pty`, `Exec`, and `Sftp` channels start a process for the host: a gateway's session, or a command a consumer runs to its end. `WorkspacePush` and `WorkspacePull` move a copied workspace (§3.3); they end with `ExitStatus` 0, or on failure with `Stderr` then `ExitStatus` 1 (a failed pull sends no data). That status is `machine-guest`'s refusal, and the guest is as it was: a push is unpacked beside the workspace and moved in whole. A host MUST refuse a pull whose status 0 comes before its `Eof`. A channel that ends without a status says the guest is gone.
 
 | Tag | Frame | Body |
 |---|---|---|
 | 0 | `Data` | bytes, either direction |
 | 1 | `Stderr` | bytes from the guest; never on a `Pty` channel |
 | 2 | `WindowChange` | columns then rows, each 16-bit little-endian; `Pty` only |
-| 3 | `Signal` | a signal name in UTF-8, for the channel's processes |
+| 3 | `Signal` | a signal's name in UTF-8 as RFC 4254 spells it, `TERM` for terminate, for the channel's processes |
 | 4 | `Eof` | empty, either direction: no more data follows |
 | 5 | `ExitStatus` | a 32-bit little-endian signed exit code from the guest, 255 when a signal ended the process and 127 when it could not start; ends the channel |
 
-A receiver MUST skip a frame whose tag is not in this table, or whose body is shorter than its row gives, and read on.
+A sender MUST NOT send a frame whose payload is over `MAX_FRAME_BYTES`. A receiver MUST skip a frame whose tag is not in this table, or whose body is shorter than its row gives, and read on.
 
 The machine image's side:
 
 - It MUST serve the protocol on `GUEST_PORT`, and under the container mechanism MUST answer the host's dial before any frame.
 - It MUST keep the workspace out of the image: `/workspace` ships as an empty directory, which a copied mount fills and a shared mount covers (§3.3).
-- A process a `Pty`, `Exec`, or `Sftp` channel starts MUST start in `/workspace`, and its environment MUST name `/workspace` as its home directory unless the channel's `env` names another.
+- A process a `Pty`, `Exec`, or `Sftp` channel starts MUST start in `/workspace`, and its environment MUST name `/workspace` as its home directory unless the channel's `env` names another. The environment SHOULD name a cache directory outside the workspace (`XDG_CACHE_HOME`), so that a copied mount does not carry caches.
+- A login shell is `$SHELL`, else the user's shell in `/etc/passwd`, else `/bin/sh`, and is started so that it reads the profile.
+- `ExitStatus` follows the exit of the process the channel started, once what that process wrote has been sent. It MUST NOT wait for a process left in the background that still holds the output.
+- `Signal` MUST reach a process that does not read its input. Input behind a bounded queue MAY hold back the frames that follow it.
+- When the host goes away before the process ends, a `Pty` channel's terminal MUST be hung up on. A process with piped streams sees its input end, and runs on.
+- A process MUST NOT inherit a descriptor of another channel.
 
 The host's side, treating the guest as untrusted (§6):
 
@@ -143,7 +148,7 @@ Both copies travel as one tar archive:
 
 The mechanism's side:
 
-- Under `Shared`, `start` MUST mount the directory at `/workspace`, writable, and MUST give the guest no other path of the host's filesystem but its image.
+- Under `Shared`, `start` MUST mount the directory at `/workspace`, writable, and MUST mount no other path of the host's filesystem but its image.
 - Once `stop` resolves, nothing of the machine writes the directory: a mount ends with its machine.
 
 The consumer's side:
@@ -168,3 +173,4 @@ A deployment MUST choose each node's mechanism, and so its grade (§2), explicit
 
 - **Untrusted guests:** a guest, `machine-guest` included, is not the host's code; the host defends as §3.2 requires.
 - **The shared-kernel grade:** a machine under it runs on the host's kernel, and an escape takes a kernel privilege escalation (§2).
+- **A container that runs a machine image** is weaker still. It mounts the image itself, so it runs `--privileged`: root in the guest reaches the host's devices, its disks included, with no kernel exploit. It is for development with images the operator trusts.

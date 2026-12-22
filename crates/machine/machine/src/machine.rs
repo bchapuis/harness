@@ -77,6 +77,9 @@ pub enum MachineError {
     /// `/workspace`, and the next pull would overwrite a host write.
     Running,
     Workspace(String),
+    /// A field no machine can act on: an interval of zero, or an attachment id
+    /// that is live for another holder.
+    Invalid(String),
 }
 
 impl std::fmt::Display for MachineError {
@@ -92,6 +95,7 @@ impl std::fmt::Display for MachineError {
                 )
             }
             MachineError::Workspace(e) => write!(f, "machine workspace: {e}"),
+            MachineError::Invalid(e) => write!(f, "machine command: {e}"),
         }
     }
 }
@@ -142,16 +146,18 @@ pub struct MachineState {
     pub memory_mib: u32,
     pub checkpoint_nanos: u64,
     pub lease_nanos: u64,
+    /// Live attachments, by the id each one's gateway chose.
     pub attachments: BTreeMap<u64, Attachment>,
-    pub next_attachment: u64,
-    /// Counts of the two capture events folded.
+    /// Counts of the events folded: attachments, live or ended, and the two
+    /// capture events.
+    pub attached: u64,
     pub workspace_captures: u64,
     pub workspace_capture_skips: u64,
 }
 
 impl MachineState {
     fn alarm_cadence(&self) -> Duration {
-        Duration::from_nanos(self.checkpoint_nanos.min(self.lease_nanos).max(1))
+        Duration::from_nanos(self.checkpoint_nanos.min(self.lease_nanos))
     }
 }
 
@@ -207,10 +213,11 @@ pub enum MachineEvent {
 #[derive(Default)]
 struct Activation {
     running: Option<Arc<dyn RunningMachine>>,
-    /// The workspace directory might hold writes no capture has staged: a
-    /// machine has run since the last capture that staged it with none
-    /// running. The host cannot see guest writes, so "has run" stands in for
-    /// "has written".
+    /// The workspace directory might hold writes no capture has staged: since
+    /// the last capture that staged it with no machine running, a machine was
+    /// started over it or a workspace file command began to change it. The
+    /// host cannot see guest writes, so "was started" stands in for "has
+    /// written".
     dirty: bool,
     last_capture: Option<Instant>,
 }
@@ -235,14 +242,19 @@ impl<S: EntitySystem> Machine<S> {
         self.act.lock().expect("machine activation lock")
     }
 
-    /// Boot a machine over the workspace directory if none runs.
+    /// Boot a machine over the workspace directory if none runs. One whose
+    /// guest died, by a panic or a power-off, no longer runs.
     async fn ensure_running(
         &self,
         state: &MachineState,
         ctx: &EntityCtx<Self>,
     ) -> Result<(), MachineError> {
-        if self.lock().running.is_some() {
-            return Ok(());
+        let running = self.lock().running.clone();
+        if let Some(running) = running {
+            if running.alive().await {
+                return Ok(());
+            }
+            self.stop_running().await;
         }
         let spec = BootSpec {
             base_image: state.base_image.clone(),
@@ -252,12 +264,20 @@ impl<S: EntitySystem> Machine<S> {
             machine: ctx.id().clone(),
             egress: state.egress.clone(),
         };
-        let booted = self.provider.start(spec).await;
-        let running = booted.map_err(|e| MachineError::Provider(e.to_string()))?;
-        let mut act = self.lock();
-        act.running = Some(running);
-        act.dirty = true;
-        Ok(())
+        // Before the start: under a shared mount, a guest whose boot fails can
+        // have written the directory.
+        self.lock().dirty = true;
+        match self.provider.start(spec).await {
+            Ok(running) => {
+                self.lock().running = Some(running);
+                Ok(())
+            }
+            Err(e) => {
+                // Capture what it wrote, or the machine never hibernates.
+                ctx.alarm().set_after(Duration::ZERO);
+                Err(MachineError::Provider(e.to_string()))
+            }
+        }
     }
 
     async fn stop_running(&self) {
@@ -288,7 +308,8 @@ impl<S: EntitySystem> Machine<S> {
     }
 
     /// One capture (machine §6): pull the guest's workspace, stop the machine
-    /// if this is the final capture (`stop`), and stage the directory's delta.
+    /// if this is the final capture (`stop`) or its guest died, and stage the
+    /// directory's delta.
     /// A failed pull or staging is journaled, once, and costs this capture
     /// its delta. The directory is staged even after a failed pull, since it
     /// can hold an earlier pull that no capture staged.
@@ -299,7 +320,11 @@ impl<S: EntitySystem> Machine<S> {
             None => Ok(()),
             Some(running) => running.pull_workspace().await.map_err(|e| e.to_string()),
         };
-        if stop {
+        let died = match &running {
+            None => false,
+            Some(running) => !running.alive().await,
+        };
+        if stop || died {
             self.stop_running().await;
         }
         let staged = self.stage_delta(ctx);
@@ -346,6 +371,29 @@ impl<S: EntitySystem> Machine<S> {
         Dir::open_ambient_dir(&root, cap_std::ambient_authority())
             .map_err(|e| MachineError::Workspace(format!("open workspace: {e}")))
     }
+
+    /// Make `change` to `path` in the workspace, and commit it in this
+    /// command's own batch. One that fails part-way leaves what it did in the
+    /// directory, so a capture follows at once, and until one stages the
+    /// directory the machine does not hibernate.
+    fn change_workspace(
+        &self,
+        state: &MachineState,
+        ctx: &EntityCtx<Self>,
+        path: &str,
+        change: impl FnOnce(&Dir, &Path) -> std::io::Result<()>,
+    ) -> Result<(), MachineError> {
+        self.workspace_guard(state)?;
+        let path = workspace_path(path)?;
+        let dir = self.workspace_dir(ctx)?;
+        self.lock().dirty = true;
+        let changed = change(&dir, path).map_err(workspace_err);
+        let staged = changed.and_then(|()| self.stage_delta(ctx).map_err(workspace_err));
+        if staged.is_err() {
+            ctx.alarm().set_after(Duration::ZERO);
+        }
+        staged.map(drop)
+    }
 }
 
 /// A workspace-relative path: non-empty, with no root, `.`, or `..`.
@@ -367,6 +415,25 @@ fn check_file_size(len: u64) -> Result<(), MachineError> {
         )));
     }
     Ok(())
+}
+
+/// Refuse a path that is there and is not a regular file: opening a named pipe
+/// that a guest left waits for its other end.
+fn check_regular(dir: &Dir, path: &Path) -> std::io::Result<()> {
+    match dir.metadata(path) {
+        Ok(meta) if !meta.is_file() => Err(std::io::Error::other("not a regular file")),
+        _ => Ok(()),
+    }
+}
+
+/// An interval in nanoseconds. Zero would make the alarm fire without end.
+fn interval(name: &str, interval: Duration) -> Result<u64, MachineError> {
+    match u64::try_from(interval.as_nanos()) {
+        Ok(nanos @ 1..) => Ok(nanos),
+        _ => Err(MachineError::Invalid(format!(
+            "a {name} interval of {interval:?}"
+        ))),
+    }
 }
 
 /// A policy command's outcome: `event`, once the machine is provisioned.
@@ -424,7 +491,7 @@ impl<S: EntitySystem> Entity for Machine<S> {
             } => {
                 let attachment = Attachment { principal, gateway };
                 state.attachments.insert(id, attachment);
-                state.next_attachment = state.next_attachment.max(id + 1);
+                state.attached += 1;
             }
             MachineEvent::Detached { id, .. } => {
                 state.attachments.remove(&id);
@@ -546,6 +613,12 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
         if state.provisioned {
             return (vec![], Err(MachineError::AlreadyProvisioned));
         }
+        let intervals = interval("checkpoint", msg.checkpoint)
+            .and_then(|checkpoint| Ok((checkpoint, interval("lease", msg.lease)?)));
+        let (checkpoint_nanos, lease_nanos) = match intervals {
+            Ok(intervals) => intervals,
+            Err(e) => return (vec![], Err(e)),
+        };
         // Checked on this node only: a typo fails here, not at every boot.
         if let Err(e) = self.provider.check_image(&msg.base_image) {
             return (vec![], Err(MachineError::Provider(e.to_string())));
@@ -560,8 +633,8 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
             base_image: msg.base_image,
             vcpus: msg.vcpus,
             memory_mib: msg.memory_mib,
-            checkpoint_nanos: msg.checkpoint.as_nanos() as u64,
-            lease_nanos: msg.lease.as_nanos() as u64,
+            checkpoint_nanos,
+            lease_nanos,
             host_key_seed,
             authorized_keys: msg.authorized_keys,
         };
@@ -569,17 +642,21 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
     }
 }
 
-/// Journal an attachment, booting the machine if none runs. The reply is the
-/// attachment's id.
+/// Journal an attachment, booting the machine if none runs. Asking twice is
+/// asking once.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Attach {
+    /// The attachment's id, which the gateway draws at random and never uses
+    /// again. It can so end, with a [`Detach`], an attachment whose reply it
+    /// never got.
+    pub attachment: u64,
     pub principal: String,
     /// The gateway member holding the connection.
     pub gateway: ActorId,
 }
 
 impl Message for Attach {
-    type Reply = Result<u64, MachineError>;
+    type Reply = Result<(), MachineError>;
     const MANIFEST: Manifest = Manifest::new("machine.Attach");
 }
 
@@ -589,24 +666,34 @@ impl<S: EntitySystem> EntityHandler<Attach> for Machine<S> {
         state: &MachineState,
         msg: Attach,
         ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<u64, MachineError>) {
+    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
         if !state.provisioned {
             return (vec![], Err(MachineError::NotProvisioned));
+        }
+        let id = msg.attachment;
+        let live = state.attachments.get(&id);
+        if live
+            .is_some_and(|live| (&live.principal, &live.gateway) != (&msg.principal, &msg.gateway))
+        {
+            let taken = format!("attachment {id} is live for another holder");
+            return (vec![], Err(MachineError::Invalid(taken)));
         }
         if let Err(e) = self.ensure_running(state, ctx).await {
             return (vec![], Err(e));
         }
         self.watch_attachments(state, ctx);
-        ctx.watch(msg.gateway.clone());
         ctx.alarm().set_after(state.alarm_cadence());
-        let id = state.next_attachment;
+        if live.is_some() {
+            return (vec![], Ok(()));
+        }
+        ctx.watch(msg.gateway.clone());
         let attached = MachineEvent::Attached {
             id,
             principal: msg.principal,
             gateway: msg.gateway,
             at_nanos: ctx.system().now().as_nanos(),
         };
-        (vec![attached], Ok(id))
+        (vec![attached], Ok(()))
     }
 }
 
@@ -758,6 +845,8 @@ pub struct StatusReply {
     pub egress: EgressPolicy,
     /// Live attachments: id and principal.
     pub attachments: Vec<(u64, String)>,
+    /// How many attachments the machine has journaled, live or ended.
+    pub attached: u64,
     pub workspace_captures: u64,
     pub workspace_capture_skips: u64,
     /// The committed workspace's size.
@@ -790,6 +879,7 @@ impl<S: EntitySystem> EntityHandler<ReadStatus> for Machine<S> {
             attachments: attachments
                 .map(|(id, a)| (*id, a.principal.clone()))
                 .collect(),
+            attached: state.attached,
             workspace_captures: state.workspace_captures,
             workspace_capture_skips: state.workspace_capture_skips,
             workspace_bytes: committed.map_or(0, |tree| tree.bytes),
@@ -820,19 +910,17 @@ impl<S: EntitySystem> EntityHandler<WriteWorkspaceFile> for Machine<S> {
         msg: WriteWorkspaceFile,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        let outcome = (|| {
-            self.workspace_guard(state)?;
-            check_file_size(msg.bytes.len() as u64)?;
-            let path = workspace_path(&msg.path)?;
-            let dir = self.workspace_dir(ctx)?;
+        if let Err(e) = check_file_size(msg.bytes.len() as u64) {
+            return (vec![], Err(e));
+        }
+        let written = self.change_workspace(state, ctx, &msg.path, |dir, path| {
+            check_regular(dir, path)?;
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                dir.create_dir_all(parent).map_err(workspace_err)?;
+                dir.create_dir_all(parent)?;
             }
-            dir.write(path, &msg.bytes).map_err(workspace_err)?;
-            // The change commits in this command's own batch.
-            self.stage_delta(ctx).map(drop).map_err(workspace_err)
-        })();
-        (vec![], outcome)
+            dir.write(path, &msg.bytes)
+        });
+        (vec![], written)
     }
 }
 
@@ -857,6 +945,7 @@ impl<S: EntitySystem> EntityHandler<ReadWorkspaceFile> for Machine<S> {
             self.workspace_guard(state)?;
             let path = workspace_path(&msg.path)?;
             let dir = self.workspace_dir(ctx)?;
+            check_regular(&dir, path).map_err(workspace_err)?;
             check_file_size(dir.metadata(path).map_err(workspace_err)?.len())?;
             dir.read(path).map_err(workspace_err)
         })();
@@ -936,18 +1025,12 @@ impl<S: EntitySystem> EntityHandler<RemoveWorkspacePath> for Machine<S> {
         msg: RemoveWorkspacePath,
         ctx: &EntityCtx<Self>,
     ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        let outcome = (|| {
-            self.workspace_guard(state)?;
-            let path = workspace_path(&msg.path)?;
-            let dir = self.workspace_dir(ctx)?;
-            if dir.metadata(path).map_err(workspace_err)?.is_dir() {
-                dir.remove_dir_all(path).map_err(workspace_err)?;
-            } else {
-                dir.remove_file(path).map_err(workspace_err)?;
+        let removed = self.change_workspace(state, ctx, &msg.path, |dir, path| {
+            match dir.symlink_metadata(path)?.is_dir() {
+                true => dir.remove_dir_all(path),
+                false => dir.remove_file(path),
             }
-            // The change commits in this command's own batch.
-            self.stage_delta(ctx).map(drop).map_err(workspace_err)
-        })();
-        (vec![], outcome)
+        });
+        (vec![], removed)
     }
 }

@@ -16,6 +16,7 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -149,18 +150,22 @@ const FORBIDDEN_V4: &[&str] = &[
     "127.0.0.0/8",
 ];
 
-fn name_hash(machine: &EntityId) -> BlobId {
-    BlobId::of(machine.to_string().as_bytes())
+/// The names one machine's egress has on its host, both taken from `id`, the
+/// machine's id on its node. The node finds them again after a crash, and
+/// another node of the same host has others.
+struct Names {
+    tap: String,
+    table: String,
 }
 
-/// The machine's tap device: stable, so its counters attribute traffic to the
-/// machine, and within Linux's 15-character interface names.
-fn tap_name(machine: &EntityId) -> String {
-    format!("hm-{:.8}", name_hash(machine).to_string())
-}
-
-fn table_name(machine: &EntityId) -> String {
-    format!("egress_{}", tap_name(machine).replace('-', "_"))
+impl Names {
+    /// `id` is a hexadecimal digest. Its first 12 digits fill Linux's 15
+    /// characters for an interface name.
+    fn of(id: &str) -> Names {
+        let tap = format!("hm-{id:.12}");
+        let table = format!("egress_{}", tap.replace('-', "_"));
+        Names { tap, table }
+    }
 }
 
 /// The machine's nftables table, which judges every IP packet its tap
@@ -175,14 +180,8 @@ fn table_name(machine: &EntityId) -> String {
 /// then IPv6, which no policy, pool, or cluster range speaks, then the
 /// forbidden destinations, and last applies the policy. It always ends in a
 /// verdict.
-fn nft_ruleset(
-    machine: &EntityId,
-    policy: &EgressPolicy,
-    cluster: &[Cidr],
-    uplink: &str,
-) -> String {
-    let tap = tap_name(machine);
-    let table = table_name(machine);
+fn nft_ruleset(names: &Names, policy: &EgressPolicy, cluster: &[Cidr], uplink: &str) -> String {
+    let Names { tap, table } = names;
     let mut rules =
         format!("    oifname != \"{uplink}\" counter drop comment \"not the uplink\"\n");
     rules += "    meta nfproto ipv6 counter drop comment \"ipv6\"\n";
@@ -235,36 +234,43 @@ fn addresses(pool_base: Ipv4Addr, slot: u32) -> (Ipv4Addr, Ipv4Addr) {
     )
 }
 
+/// Runs a program with arguments and standard input: [`run`], or a test's
+/// record of what would have run.
+pub(crate) type Run = Arc<dyn Fn(&str, &[&str], &str) -> std::io::Result<()> + Send + Sync>;
+
 /// A node's egress: its configuration and the subnets in use.
 pub(crate) struct Egress {
     config: EgressConfig,
+    run: Run,
     used: Mutex<BTreeSet<u32>>,
 }
 
 /// One machine's installed egress. Dropping it removes the tap and the table
 /// and frees the subnet.
 pub(crate) struct Wired {
-    /// The tap device's name.
-    pub tap: String,
+    names: Names,
+    /// The guest's address, which its traffic carries up to the masquerade.
+    pub guest: Ipv4Addr,
     /// The guest's MAC: locally administered, stable per machine.
     pub guest_mac: String,
     /// The kernel argument that configures the guest's `eth0`, so the image
     /// needs no DHCP client.
     pub boot_arg: String,
-    table: String,
     slot: u32,
     egress: Arc<Egress>,
 }
 
 impl Egress {
-    pub(crate) fn new(config: EgressConfig) -> Arc<Egress> {
+    pub(crate) fn new(config: EgressConfig, run: Run) -> Arc<Egress> {
         let used = Mutex::new(BTreeSet::new());
-        Arc::new(Egress { config, used })
+        Arc::new(Egress { config, run, used })
     }
 
-    /// Install `machine`'s tap and ruleset on a free subnet.
+    /// Install the tap and ruleset of `machine`, whose id on this node is
+    /// `id`, on a free subnet.
     pub(crate) fn wire(
         self: &Arc<Egress>,
+        id: &str,
         machine: &EntityId,
         policy: &EgressPolicy,
     ) -> std::io::Result<Wired> {
@@ -277,22 +283,22 @@ impl Egress {
             slot
         };
         let (host, guest) = addresses(config.pool_base, slot);
-        let mac = name_hash(machine);
+        let mac = BlobId::of(machine.to_string().as_bytes());
         let mac = mac.as_bytes();
         // Built before the install, so a failed install is removed like any
         // other.
         let wired = Wired {
-            tap: tap_name(machine),
+            names: Names::of(id),
+            guest,
             guest_mac: format!(
                 "02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                 mac[0], mac[1], mac[2], mac[3], mac[4]
             ),
             boot_arg: format!("ip={guest}::{host}:255.255.255.252::eth0:off"),
-            table: table_name(machine),
             slot,
             egress: Arc::clone(self),
         };
-        let tap = wired.tap.as_str();
+        let (run, tap) = (&self.run, wired.tap());
         run("ip", &["tuntap", "add", "dev", tap, "mode", "tap"], "")?;
         run(
             "ip",
@@ -302,16 +308,40 @@ impl Egress {
         run("ip", &["link", "set", tap, "up"], "")?;
         // Without forwarding the kernel never consults the forward hook.
         run("sysctl", &["-w", "net.ipv4.ip_forward=1"], "")?;
-        let ruleset = nft_ruleset(machine, policy, &config.cluster, &config.uplink);
+        let ruleset = nft_ruleset(&wired.names, policy, &config.cluster, &config.uplink);
         run("nft", &["-f", "-"], &ruleset)?;
         Ok(wired)
     }
 }
 
+impl Wired {
+    /// The tap device's name.
+    pub(crate) fn tap(&self) -> &str {
+        &self.names.tap
+    }
+}
+
+/// Remove the tap and the table of the machine whose id on this node is `id`.
+/// Either may be absent. An error is the tap's, which would keep the machine's
+/// next boot from a network.
+pub(crate) fn remove(run: &Run, id: &str) -> std::io::Result<()> {
+    remove_names(run, &Names::of(id))
+}
+
+fn remove_names(run: &Run, Names { tap, table }: &Names) -> std::io::Result<()> {
+    let _ = run("nft", &["delete", "table", "inet", table], "");
+    let removed = run("ip", &["link", "del", tap], "");
+    match Path::new("/sys/class/net").join(tap).exists() {
+        true => removed,
+        false => Ok(()),
+    }
+}
+
 impl Drop for Wired {
     fn drop(&mut self) {
-        let _ = run("nft", &["delete", "table", "inet", &self.table], "");
-        let _ = run("ip", &["link", "del", &self.tap], "");
+        if let Err(e) = remove_names(&self.egress.run, &self.names) {
+            eprintln!("machine egress: {} stays: {e}", self.tap());
+        }
         self.egress
             .used
             .lock()
@@ -320,37 +350,42 @@ impl Drop for Wired {
     }
 }
 
-/// Run `program` to completion with `stdin`, failing unless it succeeds.
-fn run(program: &str, args: &[&str], stdin: &str) -> std::io::Result<()> {
+/// Run `program` to completion with `stdin`, failing with what it said unless
+/// it succeeds.
+pub(crate) fn run(program: &str, args: &[&str], stdin: &str) -> std::io::Result<()> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
     let written = child
         .stdin
         .take()
         .expect("piped")
         .write_all(stdin.as_bytes());
-    let status = child.wait()?;
-    written?;
-    if !status.success() {
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
         return Err(std::io::Error::other(format!(
-            "{program} {args:?}: {status}"
+            "{program} {args:?}: {}: {}",
+            output.status,
+            said.trim()
         )));
     }
-    Ok(())
+    written
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn machine() -> EntityId {
-        EntityId::new("machine.Machine", "dev-box")
+    fn names() -> Names {
+        Names::of(&BlobId::of(b"dev-box").to_string())
     }
 
     fn rules(policy: EgressPolicy) -> String {
-        nft_ruleset(&machine(), &policy, &[cidr("10.100.0.0/16")], "wan0")
+        nft_ruleset(&names(), &policy, &[cidr("10.100.0.0/16")], "wan0")
     }
 
     fn cidr(text: &str) -> Cidr {
@@ -414,7 +449,7 @@ mod tests {
     }
 
     fn taps_chain(rules: &str) -> Vec<&str> {
-        chain(rules, &format!("{}_out", table_name(&machine())))
+        chain(rules, &format!("{}_out", names().table))
     }
 
     #[test]
@@ -443,7 +478,7 @@ mod tests {
     /// what the tap sends to an address of the node, and accepts nothing.
     #[test]
     fn a_guest_reaches_no_address_of_its_node() {
-        let tap = tap_name(&machine());
+        let tap = names().tap;
         for policy in [EgressPolicy::Open, allowlist(), EgressPolicy::None] {
             let rules = rules(policy);
             let drop = format!("iifname \"{tap}\" counter drop comment \"to the node\"");
@@ -457,14 +492,14 @@ mod tests {
     /// bridge's do not matter.
     #[test]
     fn a_guest_leaves_only_by_the_uplink() {
-        let tap = tap_name(&machine());
+        let tap = names().tap;
         for policy in [EgressPolicy::Open, allowlist(), EgressPolicy::None] {
             let rules = rules(policy);
             assert_eq!(
                 taps_chain(&rules)[0],
                 "oifname != \"wan0\" counter drop comment \"not the uplink\""
             );
-            let jump = format!("iifname \"{tap}\" jump {}_out", table_name(&machine()));
+            let jump = format!("iifname \"{tap}\" jump {}_out", names().table);
             let hook = "type filter hook forward priority 0; policy accept;";
             assert_eq!(chain(&rules, "forward"), [hook, jump.as_str()]);
         }
@@ -479,7 +514,7 @@ mod tests {
             let config = EgressConfig::new("wan0", cidr(pool), vec![cidr("198.51.100.7")]);
             let config = config.expect("a pool");
             nft_ruleset(
-                &machine(),
+                &names(),
                 &EgressPolicy::Open,
                 &config.cluster,
                 &config.uplink,
@@ -527,9 +562,9 @@ mod tests {
 
     #[test]
     fn the_masquerade_counter_attributes_flows_per_machine() {
-        let tap = tap_name(&machine());
-        assert_eq!(tap.len(), 11);
-        assert_ne!(tap, tap_name(&EntityId::new("machine.Machine", "other")));
+        let tap = names().tap;
+        assert_eq!(tap.len(), 15, "an interface name's most");
+        assert_ne!(tap, Names::of(&BlobId::of(b"other").to_string()).tap);
         let masquerade = format!("iifname \"{tap}\" oifname \"wan0\" counter masquerade");
         assert!(rules(EgressPolicy::Open).contains(&masquerade));
     }

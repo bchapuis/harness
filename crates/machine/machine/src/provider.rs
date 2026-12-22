@@ -50,6 +50,10 @@ pub struct BootSpec {
 /// A machine a provider runs for a persistent machine (machine §3.1), on its
 /// own root. Dropping it stops the machine.
 pub trait RunningMachine: Send + Sync + 'static {
+    /// Whether the machine still runs: a guest can panic or power itself off.
+    /// Bounded in time, and `true` when nobody can say.
+    fn alive(&self) -> BoxFuture<'_, bool>;
+
     /// Idempotent.
     fn stop(&self) -> BoxFuture<'_, ()>;
 
