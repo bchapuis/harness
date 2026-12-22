@@ -129,7 +129,7 @@ impl Invariant for ActivationSingletonPerNode {
 /// promises (simulation-testing, what a run varies). A node's default store
 /// dies with its process, which no deployment's does: a restart then wipes a
 /// replica that keeps its identity and its votes, and two such restarts lose a
-/// majority's copy of a commit, past what the quorum level promises (storage
+/// majority's copy of a commit, past what the quorum level promises (entity-storage
 /// §3.1). Per type, since a shard index names a different group under each
 /// type and its fence cannot be shared (entity-storage §4). Clones share the stores.
 #[derive(Clone, Default)]

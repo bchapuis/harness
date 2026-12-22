@@ -380,6 +380,9 @@ pub struct Agent<S: EntitySystem> {
     sandboxes: Arc<dyn SandboxProvider>,
     engine: WorkflowEngine<Agent<S>>,
     act: Arc<Mutex<Activation<S>>>,
+    /// Shared with each reclamation in flight, which hibernation waits for: an
+    /// activation that has ended may drop no blob (entity-storage §9).
+    reclaiming: Arc<()>,
 }
 
 fn record<S: EntitySystem>(ctx: &EntityCtx<Agent<S>>, body: RecordBody) -> Record {
@@ -411,6 +414,7 @@ impl<S: EntitySystem> Agent<S> {
                 events: Vec::new(),
                 subscribers: Subscribers::default(),
             })),
+            reclaiming: Arc::new(()),
         }
     }
 
@@ -570,7 +574,7 @@ impl<S: EntitySystem> Agent<S> {
     ///
     /// The alarm goes with the last child, so that no later record follows the
     /// tombstone's compaction, and stays while a delete is owed (§4.4).
-    fn reclaim(ctx: &EntityCtx<Self>, last: bool) {
+    fn reclaim(&self, ctx: &EntityCtx<Self>, last: bool) {
         if !last {
             Self::keep_awake(ctx);
         } else if ctx.alarm().pending().is_some() {
@@ -582,7 +586,9 @@ impl<S: EntitySystem> Agent<S> {
         let compacted = ctx.compact();
         if last {
             let blobs = ctx.blobs();
+            let reclaiming = Arc::clone(&self.reclaiming);
             ctx.system().launch(Box::pin(async move {
+                let _reclaiming = reclaiming;
                 if compacted.await {
                     blobs.destroy().await;
                 }
@@ -1017,11 +1023,15 @@ impl<S: EntitySystem> Entity for Agent<S> {
         }
     }
 
-    /// The engine answers for every effect. Two things it cannot see also
+    /// The engine answers for every effect. Three things it cannot see also
     /// keep an agent awake: a queued turn, which no effect represents
-    /// (§4.4), and a sandbox open in flight (§3.3).
+    /// (§4.4), a sandbox open in flight (§3.3), and a deleted agent's
+    /// reclamation (§4.5).
     fn can_hibernate(&self, state: &AgentState) -> bool {
-        state.queue.is_empty() && self.engine.quiescent() && !self.lock().sandbox.is_opening()
+        state.queue.is_empty()
+            && self.engine.quiescent()
+            && !self.lock().sandbox.is_opening()
+            && Arc::strong_count(&self.reclaiming) == 1
     }
 }
 
@@ -1209,7 +1219,7 @@ impl<S: EntitySystem> EntityHandler<Delete> for Agent<S> {
             records = Self::end_turns(&mut self.lock(), state, ctx, RunError::Deleted);
             records.push(record(ctx, RecordBody::AgentDeleted));
         }
-        Self::reclaim(ctx, state.children.is_empty());
+        self.reclaim(ctx, state.children.is_empty());
         self.engine.tick(self, state, ctx);
         (records, ())
     }
@@ -1511,7 +1521,7 @@ impl<S: EntitySystem> Workflow for Agent<S> {
             // agent can give back its blobs (§4.5).
             StepKey::Delete(child) => match outcome {
                 Ok(StepOutcome::Deleted) => {
-                    Self::reclaim(ctx, state.children.keys().all(|c| c == child));
+                    self.reclaim(ctx, state.children.keys().all(|c| c == child));
                     let child = child.clone();
                     vec![record(ctx, RecordBody::DeleteDelivered { child })]
                 }

@@ -783,7 +783,7 @@ impl<G: Entity> Host<G> {
         self.step_down(ctx);
     }
 
-    /// Snapshot once `snapshot_every` records have passed the last one (storage
+    /// Snapshot once `snapshot_every` records have passed the last one (entity-storage
     /// §8). A snapshot is an optimization, so a failure is dropped.
     async fn maybe_snapshot(&mut self, ctx: &Ctx<Host<G>>) {
         if self.config.snapshot_every == 0

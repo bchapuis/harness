@@ -972,7 +972,7 @@ async fn driver_loop<R, D, Fut>(
 }
 
 /// On the map leader, propose an `Assign` for each shard whose committed set
-/// differs from its rendezvous choice over the current voters (spec storage
+/// differs from its rendezvous choice over the current voters (entity-storage
 /// §6, §7), so shards follow membership changes.
 async fn allocator_loop<R: RaftConsensus + ActorSystem>(
     consensus: R,

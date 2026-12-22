@@ -199,7 +199,7 @@ In every kind, `entity` is the entity id, `node` the node hosting the activation
 | # | Invariant | Defined in | Entity basis |
 |---|---|---|---|
 | W1 | **Desired-set purity.** Activations folding the same journal prefix compute the same desired set, and no activation state reaches it. | §4.1 | E2, E3 |
-| W2 | **Launch coverage.** Once faults cease, every member of a live activation's desired set is in flight, settled, or backing off; a member at the cap rests until a caller next reaches the entity. | §4.2, §4.3, §6 | (none) |
+| W2 | **Launch coverage.** Once faults cease, every member of a live activation's desired set is in flight, settled, or backing off; a member at the cap rests until a tick the consumer requests. | §4.2, §4.3, §6 | (none) |
 | W3 | **Launch-once per claim.** An activation launches each key at most once per claim; across activations re-launch is permitted. | §4.2 | E6 |
 | W4 | **Intent before effect.** An effect is launched only after the records that placed it in the desired set have committed. | §4.2 | E5 (output gate) |
 | W5 | **Straggler rejection.** An outcome whose key is absent from the desired set is discarded, never settled, and writes no record. | §5, §4.1 | E1 |

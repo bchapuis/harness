@@ -208,7 +208,7 @@ fn a_commit_survives_a_restart_of_the_only_replicas_holding_it() {
 #[test]
 fn stores_that_die_with_their_process_lose_a_commit_two_restarts_wipe() {
     // The contrast, and what a sweep whose restarts wiped stores reported: two
-    // restarts wipe a majority's copy, past the quorum level's promise (storage
+    // restarts wipe a majority's copy, past the quorum level's promise (entity-storage
     // §3.1). Recovery finds only the 10, and the 5 commits again at the 20's
     // sequence number, which a commit-order check reads as two writers (E3/E5).
     let (third, order) = restart_the_two_holders(4, None);

@@ -33,7 +33,7 @@ fn wire_types_round_trip() {
     ]);
 }
 
-/// The SQL facet's results and errors ride inside a handler's reply (facets
+/// The SQL facet's results and errors ride inside a handler's reply (entity-facets
 /// §5.3).
 #[cfg(feature = "sql")]
 #[test]

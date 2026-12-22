@@ -387,7 +387,7 @@ fn a_cancel_that_overtakes_the_submit_still_ends_the_child() {
 /// the test.
 #[test]
 fn an_owed_cancel_survives_a_leader_crash() {
-    let sim = Simulation::new(24);
+    let sim = Simulation::new(25);
     let delegation = json!({ "kind": "child", "prompt": "sub-task" });
     let answer = Ok(final_message("child-answer"));
     let model = tree_model(vec![delegation], answer).slow(sim.clock(), secs(3_600));

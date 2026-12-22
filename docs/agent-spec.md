@@ -185,7 +185,7 @@ Each step of a run:
 
 - A run MUST end in exactly one run outcome, its `RunEnded` record (A2).
 - A run error is an application outcome, carried in `RunEnded`. A transport or durability failure is an entity error on the submit (entity §3.2).
-- The agent MUST discard an outcome that arrives after its run ended or its activation stepped down (workflow §5).
+- The agent MUST discard an outcome its live run does not wait for: one that arrives after its run ended, or for a call that already has an outcome (workflow §5). An outcome a call still waits for counts, even one launched by an earlier activation.
 - Each record commits before the effect it precedes, held by the entity's output gate (entity §6, E5): `RunStarted` before the run's first model call, `ModelResponse` before any call it requested executes, `ChildRun` before its child submit, and `ToolOutcome` before the next step presents the outcome to the model. A model call has no intent record. The orders of `TurnSubmitted` and `RunEnded` are stated in §4.3, and that of `TierAcquired` in §5.4.
 - As a workflow, the agent has a desired set (workflow §4) that holds every owed cancel, every owed delete (§4.5), and, for a live run, either the current step's model call or every journaled call lacking an outcome, each under its orphan policy (§5.3). Its pre-tick gate (workflow §3.2) is the sandbox open (§3.3), tier acquisition (§5.4), and a lost workspace's reset (§5.3).
 
@@ -236,7 +236,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 - `Delete` MUST end the live run and every queued turn with `RunError::Deleted` and journal `AgentDeleted` in the same batch. From that record on, the agent's state is its tombstone.
 - A deleted agent MUST reject every submit (§4.3) and MUST report `RunError::Deleted` as the outcome of every turn id, the ones it never accepted included. A deletion is not undone, and the agent id never names a new agent.
 - `Delete` of a deleted agent MUST succeed and journal nothing. `Delete` of an agent no turn created MUST journal the tombstone all the same: a delegation's submit still in flight then cannot create a child after its parent's delete reached it.
-- The deleting activation MUST release its sandbox before it clears the workspace (entity-facets §5.1). With the tombstone it asks for a compaction of the journal (entity §3.1), and it destroys the blob area (entity-storage §9) only once that compaction is durable and no delete is owed. What then remains of the agent is the snapshot of its tombstone.
+- The deleting activation MUST release its sandbox before it clears the workspace (entity-facets §5.1). With the tombstone it asks for a compaction of the journal (entity §3.1), and it destroys the blob area (entity-storage §9) only once that compaction is durable and no delete is owed. It MUST NOT hibernate before that is done. What then remains of the agent is the snapshot of its tombstone.
 - A deletion MUST NOT drop the entity's journal outright. A replica that missed the drop would restore the agent on the next recovery (entity-storage §5.2); a tombstone is recovered like any record.
 - Each child a delegation of the agent created (§7) is owed a delete, so a deletion reaches the whole delegation tree under it. Owed deletes MUST derive from the tombstone alone. Each is re-sent under the workflow's backoff (workflow §4.3) until the child acknowledges, which it does only after its own commit, and the parent then journals `DeleteDelivered`. An owed delete at rest does not hold off hibernation (workflow §6), and the agent's alarm re-drives it (§4.4), as for an owed cancel (§8.2).
 - A reclamation step that fails (the clear, the compaction, the destroy) is attempted again by the next `Delete` to reach the agent.
@@ -256,7 +256,7 @@ A caller archives an agent to close it and deletes it to give back what it store
 - A delegation captures nothing, nor does a call refused before it runs (§5.1), nor a call that resolved as `ToolError::Overloaded` (§3.3), nor a call that reported `ToolError::EnvironmentLost`.
 - A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted. A later capture persists every change since the last committed one.
 - A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.3).
-- A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and a later capture what the call wrote afterwards.
+- A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and a later capture what the call wrote afterwards. Under a copied workspace those writes can be lost if another call changes the workspace before the next command (agent-sandbox §5.4).
 
 ### 5.3 Crash and environment loss
 

@@ -45,6 +45,7 @@ pub trait MachineHost: Send + Sync + 'static {
     fn grade(&self) -> Grade;
     fn accepts_tap(&self) -> bool;
     async fn start(&self, spec: MachineSpec) -> Result<Arc<dyn LiveMachine>, HostError>;
+    async fn stop_by_name(&self, name: &MachineName) -> Result<(), HostError>;
     async fn connect_by_name(&self, name: &MachineName, port: u32) -> Result<Box<dyn Duplex>, HostError>;
 }
 
@@ -64,6 +65,7 @@ The mechanism's side:
 - `grade` yields the mechanism's grade: `Hardware`, hardware-virtualized, or `SharedKernel`, shared-kernel.
 - `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its guest serves.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one `machine-guest` serves them all.
+- `stop_by_name` stops a machine whose `LiveMachine` is lost, as a killed node leaves them. It MUST resolve only once the machine is gone, or was never there, and MUST fail when the machine might still run.
 - `connect_by_name` MUST answer `HostError::Gone` for a machine this node does not hold.
 - `HostError::Gone` means the machine is absent, `HostError::Mechanism` that the mechanism failed and the machine might be live.
 - `accepts_tap` MUST be true only where a machine can take a host network device.
@@ -131,6 +133,13 @@ A boundary between a machine's consumer and its mechanism. A machine starts over
 | `Copied` | a copy | the guest with a push, the host with a pull |
 
 A **push** sends the directory's tree to the guest on a `WorkspacePush` channel, and a **pull** replaces the directory's contents with the guest's workspace, read on a `WorkspacePull` channel (§3.2). Under `Shared` both are empty. The container mechanism shares the directory. The microVM mechanism copies it, since its virtual machine monitor shares no filesystem with the host.
+
+Both copies travel as one tar archive:
+
+- It holds the regular files, directories, and symbolic links of the tree, with their `rwx` mode bits.
+- A receiver drops a link with an absolute target, and every set-user-id, set-group-id, and sticky bit. It leaves every file readable and every directory open to its owner, whatever the mode says, so that a host that is not root can pack and replace the tree again.
+- A sender MUST fill exactly the size it gave each file, so that a file changing during the copy can arrive torn but costs no other file.
+- A receiver MUST refuse an archive that does not end in its end marker, before it changes the directory.
 
 The mechanism's side:
 

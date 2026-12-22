@@ -125,28 +125,6 @@ fn sync_file(file: &File, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The paths this thread has fsynced. No test can cut the power, so the tests
-/// check that the fsyncs a crash would need were made.
-#[cfg(test)]
-mod synced {
-    use std::cell::RefCell;
-    use std::path::Path;
-    use std::path::PathBuf;
-
-    thread_local! {
-        static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
-    }
-
-    pub(super) fn record(path: &Path) {
-        PATHS.with_borrow_mut(|paths| paths.push(path.to_owned()));
-    }
-
-    /// The paths fsynced since the last call.
-    pub(super) fn take() -> Vec<PathBuf> {
-        PATHS.take()
-    }
-}
-
 /// The scratch path of one [`atomic_replace`] call: `<path>.<pid>.<n>.tmp`.
 ///
 /// Unique per call, because callers replace one path concurrently: entity's blob
@@ -532,6 +510,28 @@ impl<T: Serialize + DeserializeOwned> Wal<T> {
     }
 }
 
+/// The paths this thread has fsynced. No test can cut the power, so the tests
+/// check that the fsyncs a crash would need were made.
+#[cfg(test)]
+mod synced {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::path::PathBuf;
+
+    thread_local! {
+        static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(path: &Path) {
+        PATHS.with_borrow_mut(|paths| paths.push(path.to_owned()));
+    }
+
+    /// The paths fsynced since the last call.
+    pub(super) fn take() -> Vec<PathBuf> {
+        PATHS.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,7 +746,7 @@ mod tests {
     }
 
     /// Every name on the way down is durable: the ones created, and the deepest one
-    /// already there, which a killed process may have left unsynced.
+    /// already there, which a killed process may have left not synced.
     #[test]
     fn create_dir_all_syncs_the_parent_of_every_directory_it_creates() {
         let dir = tempfile::tempdir().unwrap();

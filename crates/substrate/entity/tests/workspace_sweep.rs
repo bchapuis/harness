@@ -506,7 +506,7 @@ impl ClusterWorkload for WorkspaceSweep {
 #[test]
 fn workspace_reads_never_go_stale_under_the_cluster_sweep() {
     let workload = WorkspaceSweep::new(3, 8);
-    run_cluster_sweep(&workload, sweep_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
+    run_cluster_sweep(&workload, coverage_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
     workload.assert_reads_never_stale();
 }
 
@@ -515,7 +515,7 @@ fn workspace_reads_never_go_stale_under_the_cluster_sweep() {
 #[test]
 fn workspace_reads_never_go_stale_across_hibernation_and_restarts() {
     let workload = WorkspaceSweep::hibernating(3, 8);
-    run_cluster_sweep(&workload, sweep_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
+    run_cluster_sweep(&workload, coverage_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
     workload.assert_reads_never_stale();
     workload.exercised.assert_hibernated();
 }

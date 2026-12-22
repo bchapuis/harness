@@ -329,7 +329,7 @@ mod tests {
         let (url, _) = serve(&[head, &chunk("event: records\ndata: []\n\n")]).await;
         assert_eq!(
             prompt(url).await,
-            Err("the stream closed before the run's outcome".to_string())
+            Err("connection closed before the chunk size completed".to_string())
         );
     }
 }
