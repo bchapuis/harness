@@ -1,5 +1,5 @@
-//! The provider and its `Workspace` tier: S1, S5, the refusals of sandbox
-//! §3.1, and the loss report of §6. Runs under every feature set.
+//! The provider and its `Workspace` tier: S1, S5, the refusals of
+//! agent-sandbox §3.1, and the loss report of §6. Runs under every feature set.
 
 use std::path::Path;
 use std::sync::Arc;

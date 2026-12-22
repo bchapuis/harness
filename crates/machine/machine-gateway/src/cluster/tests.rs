@@ -34,7 +34,7 @@ use super::*;
 
 /// Boots a fake machine, and pulls its workspace, once the test lets it. The
 /// machine answers no command while it waits for either.
-struct Held {
+struct HeldProvider {
     fake: FakeProvider<TcpCluster>,
     boots: Arc<Semaphore>,
     pulls: Arc<Semaphore>,
@@ -46,6 +46,10 @@ struct HeldMachine {
 }
 
 impl RunningMachine for HeldMachine {
+    fn alive(&self) -> actor::BoxFuture<'_, bool> {
+        self.fake.alive()
+    }
+
     fn stop(&self) -> actor::BoxFuture<'_, ()> {
         self.fake.stop()
     }
@@ -58,7 +62,7 @@ impl RunningMachine for HeldMachine {
     }
 }
 
-impl MachineProvider for Held {
+impl MachineProvider for HeldProvider {
     fn check_image(&self, base_image: &str) -> Result<(), ProviderError> {
         self.fake.check_image(base_image)
     }
@@ -132,7 +136,7 @@ async fn node(
         })
     });
     let system = system(port_base, 1, membership).await;
-    let provider: Arc<dyn MachineProvider> = Arc::new(Held {
+    let provider: Arc<dyn MachineProvider> = Arc::new(HeldProvider {
         fake: FakeProvider::new(system.clone(), Duration::from_millis(50)),
         boots: Arc::clone(boots),
         pulls: Arc::clone(pulls),
@@ -179,11 +183,11 @@ impl Rig {
         let client = system(port_base, 2, observes).await;
         let seen = eventually("the machine type", async || {
             client.entities_client::<GatewayMachine>(MACHINE_TYPE)
-        });
+        })
+        .await;
         let relays = Relays::new(vec![], "test");
-        let mut gateway = ClusterGateway::new(client.clone(), seen.await, relays);
-        gateway.timeout = Duration::from_secs(1);
-        gateway.attach_timeout = attach_timeout;
+        let timeout = Duration::from_secs(1);
+        let gateway = ClusterGateway::with_timeouts(client, seen, relays, timeout, attach_timeout);
         Rig {
             _data: data,
             boots,
@@ -193,17 +197,18 @@ impl Rig {
         }
     }
 
-    async fn attachments(&self) -> Vec<u64> {
-        let status = self.machines.entity("dev-box").ask(ReadStatus).await;
-        let live = status.expect("status").attachments;
-        live.into_iter().map(|(id, _)| id).collect()
+    /// How many attachments `machine` holds, and how many it ever journaled.
+    async fn attachments(&self, machine: &str) -> (usize, u64) {
+        let status = self.machines.entity(machine).ask(ReadStatus).await;
+        let status = status.expect("status");
+        (status.attachments.len(), status.attached)
     }
 
     /// Wait until the machine has journaled its first attachment and holds
     /// none.
     async fn emptied(&self) {
         eventually("the attachment's end", async || {
-            self.attachments().await.is_empty().then_some(())
+            (self.attachments("dev-box").await == (0, 1)).then_some(())
         })
         .await;
     }
@@ -249,9 +254,41 @@ async fn an_attach_that_times_out_leaves_no_attachment() {
     // The machine boots all the same, and journals the attachment.
     rig.boots.add_permits(2);
     rig.emptied().await;
-    // It was journaled: the next one has the next id.
-    let id = rig.gateway.attach(&dev_box(), "alice").await;
-    assert_eq!(id.expect("attach"), 1);
+}
+
+/// The member's end cannot tell the machine here: its stop is held back, as
+/// when the gateway's process has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_given_up_is_ended_by_its_id() {
+    let rig = Rig::new(0, Duration::from_millis(500)).await;
+    // Another holder of the member, for as long as the test runs.
+    let gateway = Arc::clone(&rig.gateway);
+    let attach = tokio::spawn(async move { gateway.attach(&dev_box(), "alice").await });
+    let member = eventually("the attach", async || {
+        let mut held = rig.gateway.ledger.held();
+        let held = held.values_mut().next()?;
+        let idle = Member(rig.gateway.system.spawn(GatewayMember));
+        Some(std::mem::replace(&mut held.member, idle))
+    });
+    let _member = member.await;
+    attach.await.expect("no panic").expect_err("timed out");
+    rig.boots.add_permits(2);
+    rig.emptied().await;
+    eventually("the confirmation", async || {
+        rig.gateway.ledger.held().is_empty().then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_its_caller_drops_leaves_no_attachment() {
+    let rig = Rig::new(0, LONG).await;
+    let machine = dev_box();
+    let attach = rig.gateway.attach(&machine, "alice");
+    let dropped = tokio::time::timeout(Duration::from_millis(500), attach).await;
+    dropped.expect_err("the boot outlasts the caller");
+    rig.boots.add_permits(2);
+    rig.emptied().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -267,7 +304,7 @@ async fn a_detach_is_asked_again_until_the_machine_confirms_it() {
     // Past the gateway's one-second limit on a command.
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!detach.is_finished(), "the machine has confirmed nothing");
-    assert_eq!(rig.gateway.attachments().held.len(), 1);
+    assert_eq!(rig.gateway.ledger.held().len(), 1);
 
     drop(held);
     rig.emptied().await;
@@ -287,16 +324,31 @@ async fn a_gateway_that_stops_ends_every_attachment_the_one_in_flight_too() {
     let attach = tokio::spawn(async move { gateway.attach(&booting, "bob").await });
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let boots = Arc::clone(&rig.boots);
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        boots.add_permits(1);
-    });
-    assert_eq!(rig.gateway.stop().await, 0);
-    assert_eq!(attach.await.expect("no panic").expect("attach"), 0);
-    let status = rig.machines.entity("other-box").ask(ReadStatus).await;
-    assert_eq!(status.expect("status").attachments, []);
-    assert_eq!(rig.attachments().await, [0u64; 0]);
+    // The attach is given up at once, though the machine still boots.
+    let gateway = Arc::clone(&rig.gateway);
+    let stop = tokio::spawn(async move { gateway.stop().await });
+    let given_up = tokio::time::timeout(Duration::from_secs(5), attach).await;
+    let given_up = given_up.expect("in time").expect("no panic");
+    assert!(given_up.expect_err("stopping").0.contains("stopping"));
+    rig.boots.add_permits(1);
+    assert_eq!(stop.await.expect("no panic"), 0);
+    assert_eq!(rig.attachments("other-box").await, (0, 1));
+    assert_eq!(rig.attachments("dev-box").await, (0, 1));
     let refused = rig.gateway.attach(&dev_box(), "alice").await;
     assert!(refused.expect_err("stopping").0.contains("stopping"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_gone_before_the_boot_ends_leaves_no_attachment() {
+    let mut rig = Rig::new(0, LONG).await;
+    Arc::get_mut(&mut rig.gateway).expect("one").stop_timeout = Duration::from_millis(500);
+    let gateway = Arc::clone(&rig.gateway);
+    let attach = tokio::spawn(async move { gateway.attach(&dev_box(), "alice").await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rig.gateway.stop().await, 1, "the machine still boots");
+    attach.await.expect("no panic").expect_err("given up");
+    // The last the process does: nothing is asked again.
+    rig.gateway.system.stop();
+    rig.boots.add_permits(2);
+    rig.emptied().await;
 }

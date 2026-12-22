@@ -4,7 +4,9 @@
 //! `catalog.rs`. A spec reorganized from under `CATALOGS`
 //! fails here.
 
+use spec::CRATES;
 use spec::catalog::CATALOGS;
+use spec::catalog::UNCOPIED;
 use spec::catalog::documented;
 
 #[test]
@@ -19,6 +21,38 @@ fn every_catalog_has_rows_and_each_names_a_defining_section() {
                 row.number,
             );
         }
+    }
+}
+
+/// The comparison runs in another crate, so deleting it there would pass here.
+#[test]
+fn every_catalog_is_compared_with_its_rust_copy() {
+    let dirs = spec::crate_dirs();
+    let suites: Vec<String> = CRATES
+        .iter()
+        .filter_map(|(krate, _)| {
+            std::fs::read_to_string(dirs[*krate].join("tests/catalog.rs")).ok()
+        })
+        .collect();
+    let compared = |doc: &str| {
+        suites.iter().any(|suite| {
+            suite.split("catalog::disagreements(").skip(1).any(|call| {
+                call.trim_start()
+                    .strip_prefix('"')
+                    .and_then(|call| call.strip_prefix(doc))
+                    .is_some_and(|call| call.starts_with('"'))
+            })
+        })
+    };
+    for (doc, ..) in CATALOGS {
+        assert!(
+            compared(doc),
+            "no tests/catalog.rs compares the {doc} catalog"
+        );
+    }
+    for (doc, _, label, reason) in UNCOPIED {
+        assert!(!compared(doc), "{doc} has a Rust copy: list it in CATALOGS");
+        assert!(reason.len() > 40, "{label}: no reason worth reading");
     }
 }
 

@@ -15,25 +15,9 @@ use std::fmt;
 
 use crate::DOCUMENTS;
 use crate::catalog::CATALOGS;
-use crate::catalog::documented;
+use crate::catalog::UNCOPIED;
+use crate::catalog::labeled;
 use crate::read;
-
-/// The range labels that name no catalog in [`CATALOGS`], each with the
-/// reason. A range carrying one is read and then skipped. A label that is
-/// neither here nor a catalog's fails `tests/ranges.rs`.
-pub const UNREGISTERED: &[(&str, &str)] = &[
-    (
-        "F",
-        "the entity-facets spec's facet contract (entity-facets §7): four obligations a table \
-         states without a Rust copy in any crate",
-    ),
-    (
-        "V",
-        "compatibility §5: a table no crate holds a Rust copy of; each format's \
-         own tests hold V1 to V3 for it, and the registry test holds §4 to the \
-         formats the code declares",
-    ),
-];
 
 /// One range as written: `E1–E20` is label `E`, low 1, high 20.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,7 +47,7 @@ pub fn scan() -> Vec<(&'static str, Range)> {
     out
 }
 
-/// The lowest and highest row number of every catalog, by the label its
+/// The lowest and highest row number of every catalog, copied in Rust or not, by the label its
 /// ranges carry: its rows' letter, or `#` for the actor spec's bare numbers
 /// (`#1–#22`).
 ///
@@ -71,11 +55,14 @@ pub fn scan() -> Vec<(&'static str, Range)> {
 ///
 /// If a catalog has no rows.
 pub fn extents() -> BTreeMap<&'static str, (u8, u8)> {
+    let copied = CATALOGS.iter().copied();
+    let uncopied = UNCOPIED
+        .iter()
+        .map(|&(doc, section, label, _)| (doc, section, label));
     let mut out = BTreeMap::new();
-    for &(doc, section, label) in CATALOGS {
-        let rows = documented(doc);
-        let numbers = || rows.iter().map(|row| row.number);
-        let (Some(low), Some(high)) = (numbers().min(), numbers().max()) else {
+    for (doc, section, label) in copied.chain(uncopied) {
+        let numbers = labeled(doc, section, label);
+        let (Some(&low), Some(&high)) = (numbers.iter().min(), numbers.iter().max()) else {
             panic!("§{section} of the {doc} spec yielded no catalog rows");
         };
         out.insert(if label.is_empty() { "#" } else { label }, (low, high));

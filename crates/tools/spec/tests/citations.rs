@@ -45,7 +45,20 @@ fn every_citation_in_the_code_resolves() {
     );
 }
 
-/// A scanner that stopped recognizing citations or sections would pass the two
+/// Scripts, manifests, units, and the workspaces outside `crates/` cite the
+/// specs too. None has a spec of its own, so each citation has a prefix.
+#[test]
+fn every_citation_in_the_other_files_resolves() {
+    let (found, unresolved) = citations::in_other_files();
+    assert!(
+        unresolved.is_empty(),
+        "{} of {found} citations in other files resolve to no section:\n\n{}\n",
+        unresolved.len(),
+        unresolved.join("\n\n"),
+    );
+}
+
+/// A scanner that stopped recognizing citations or sections would pass the
 /// tests above by finding nothing. The floors sit far below the real counts.
 #[test]
 fn the_gate_still_has_something_to_check() {
@@ -53,6 +66,8 @@ fn the_gate_still_has_something_to_check() {
     assert!(in_docs > 300, "only {in_docs} citations in the documents");
     let (in_code, _) = citations::in_code();
     assert!(in_code > 1_000, "only {in_code} citations in the code");
+    let (elsewhere, _) = citations::in_other_files();
+    assert!(elsewhere > 40, "only {elsewhere} citations in other files");
     for doc in DOCUMENTS.iter().filter(|doc| doc.bare == doc.id) {
         let anchors = citations::anchors(&spec::read(doc.path)).len();
         assert!(

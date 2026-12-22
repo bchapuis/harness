@@ -116,6 +116,10 @@ fn read_tree(root: &Path) -> std::io::Result<BTreeMap<String, Vec<u8>>> {
 }
 
 impl RunningMachine for FakeMachine {
+    fn alive(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { !self.stopped.load(Ordering::Relaxed) })
+    }
+
     fn stop(&self) -> BoxFuture<'_, ()> {
         self.stopped.store(true, Ordering::Relaxed);
         Box::pin(async {})

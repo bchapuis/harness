@@ -1,8 +1,8 @@
 //! Reads `docs/` mechanically, so prose that no longer describes the tree fails
 //! the build. One module per check:
 //!
-//! - [`citations`]: every `§` reference, in the documents and in Rust comments,
-//!   names a section that exists.
+//! - [`citations`]: every `§` reference, in the documents, in Rust comments, and
+//!   in the tree's other text files, names a section that exists.
 //! - [`identifiers`]: every backticked name, and every name a rust fence uses
 //!   without declaring it, is declared under `crates/`.
 //! - [`catalog`]: a spec's invariant table and its Rust copy list the same
@@ -225,7 +225,7 @@ pub const DOCUMENTS: &[Document] = &[
 pub const CRATES: &[(&str, &[&str])] = &[
     ("actor", &["actor"]),
     ("actor-serialization", &["actor"]),
-    ("actor-cluster", &["actor"]),
+    ("actor-cluster", &["actor-cluster"]),
     ("actor-runtime", &["actor"]),
     ("actor-simulation", &["actor"]),
     ("wal", &["wal"]),

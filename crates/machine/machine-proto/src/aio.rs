@@ -109,12 +109,21 @@ pub async fn workspace_push(
     mut channel: impl AsyncRead + AsyncWrite + Unpin,
     tar: &[u8],
 ) -> Result<(), ExchangeError> {
-    open(&mut channel, &ChannelRequest::WorkspacePush).await?;
-    for chunk in tar.chunks(TAR_CHUNK_BYTES) {
-        send(&mut channel, &Frame::Data(chunk.to_vec())).await?;
+    let sent = async {
+        open(&mut channel, &ChannelRequest::WorkspacePush).await?;
+        for chunk in tar.chunks(TAR_CHUNK_BYTES) {
+            send(&mut channel, &Frame::Data(chunk.to_vec())).await?;
+        }
+        send(&mut channel, &Frame::Eof).await
+    };
+    let sent = sent.await;
+    let answer = finish(&mut channel, false).await.map(drop);
+    match (sent, answer) {
+        // A guest that refuses midway closes the channel behind its answer.
+        (Err(_), Err(ExchangeError::Refused(e))) => Err(ExchangeError::Refused(e)),
+        (Err(e), _) => Err(e.into()),
+        (Ok(()), answer) => answer,
     }
-    send(&mut channel, &Frame::Eof).await?;
-    finish(&mut channel).await.map(drop)
 }
 
 /// The guest's `/workspace` as a tar of at most [`MAX_TAR_BYTES`] bytes.
@@ -122,20 +131,28 @@ pub async fn workspace_pull(
     mut channel: impl AsyncRead + AsyncWrite + Unpin,
 ) -> Result<Vec<u8>, ExchangeError> {
     open(&mut channel, &ChannelRequest::WorkspacePull).await?;
-    finish(&mut channel).await
+    finish(&mut channel, true).await
 }
 
 /// Read a workspace exchange to its exit status. Status 0 yields the data the
-/// guest sent; any other is a refusal carrying its stderr. Data and stderr
-/// together may not pass [`MAX_TAR_BYTES`].
-async fn finish(channel: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, ExchangeError> {
+/// guest sent, which `Eof` must have ended if a tar was `expected`; any other is
+/// a refusal carrying its stderr. Data and stderr together may not pass
+/// [`MAX_TAR_BYTES`].
+async fn finish(
+    channel: &mut (impl AsyncRead + Unpin),
+    expected: bool,
+) -> Result<Vec<u8>, ExchangeError> {
     let (mut data, mut stderr) = (Vec::new(), Vec::new());
+    let mut whole = !expected;
     loop {
         match recv(channel).await? {
             Frame::Data(bytes) => data.extend_from_slice(&bytes),
             Frame::Stderr(bytes) => stderr.extend_from_slice(&bytes),
-            Frame::Eof => {}
-            Frame::ExitStatus(0) => return Ok(data),
+            Frame::Eof => whole = true,
+            Frame::ExitStatus(0) if whole => return Ok(data),
+            Frame::ExitStatus(0) => {
+                return Err(io::Error::other("the guest's tar has no end").into());
+            }
             Frame::ExitStatus(_) => {
                 let stderr = String::from_utf8_lossy(&stderr);
                 return Err(ExchangeError::Refused(stderr.into_owned()));
@@ -254,6 +271,26 @@ mod tests {
             matches!(refused, Err(ExchangeError::Refused(_))),
             "{refused:?}"
         );
+
+        // A guest that refuses midway, and reads no more.
+        let (host, mut guest) = tokio::io::duplex(1024);
+        let refusing = async move {
+            for frame in &refusal {
+                send(&mut guest, frame).await.expect("guest frame");
+            }
+        };
+        let tar = vec![0; 1024 * 1024];
+        let (refused, ()) = tokio::join!(workspace_push(host, &tar), refusing);
+        assert!(
+            matches!(refused, Err(ExchangeError::Refused(_))),
+            "{refused:?}"
+        );
+
+        // A status with no end of the data before it.
+        let cut = [Frame::Data(b"half".to_vec()), Frame::ExitStatus(0)];
+        let (host, _guest) = answered(&cut).await;
+        let cut = workspace_pull(host).await;
+        assert!(matches!(cut, Err(ExchangeError::Transport(_))), "{cut:?}");
 
         // A guest that went away before it reported.
         let (host, guest) = answered(&[Frame::Data(b"half".to_vec())]).await;

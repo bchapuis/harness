@@ -160,15 +160,16 @@ impl ClusterWorkload for MachineSweep {
                         let entity = entities.entity(format!("box/{}", entropy.next_u64() % 3));
                         let provision = provision(&owner, Duration::from_millis(500));
                         let _ = entity.ask_timeout(provision, ASK).await;
+                        let attachment = entropy.next_u64();
                         let attach = Attach {
+                            attachment,
                             principal: owner.clone(),
                             gateway: gateway.clone(),
                         };
-                        let attached = entity.ask_timeout(attach, ASK).await;
+                        let _ = entity.ask_timeout(attach, ASK).await;
                         clock.sleep(Duration::from_millis(700)).await;
-                        if let Ok(Ok(attachment)) = attached {
-                            let _ = entity.ask_timeout(Detach { attachment }, ASK).await;
-                        }
+                        // Whatever became of the attach.
+                        let _ = entity.ask_timeout(Detach { attachment }, ASK).await;
                         let _ = entity.ask_timeout(ReadStatus, ASK).await;
                     }
                 }
@@ -315,19 +316,21 @@ impl ClusterWorkload for Story {
                 let provision = provision("alice", Duration::from_millis(400));
                 let _ = entity.ask_timeout(provision, ASK).await;
             }
-            let mut attachment = None;
+            let attachment = 7;
+            let mut attached = false;
             for _ in 0..20 {
                 let attach = Attach {
+                    attachment,
                     principal: "alice".into(),
                     gateway: gateway.id().clone(),
                 };
-                if let Ok(Ok(id)) = entity.ask_timeout(attach, ASK).await {
-                    attachment = Some(id);
+                if let Ok(Ok(())) = entity.ask_timeout(attach, ASK).await {
+                    attached = true;
                     break;
                 }
                 clock.sleep(Duration::from_millis(500)).await;
             }
-            let attachment = attachment.expect("the story needs a session");
+            assert!(attached, "the story needs a session");
 
             // Mid-session, the alarm captures the guest's writes (M3).
             let mut captured = false;

@@ -1,25 +1,21 @@
 //! The invariant ranges the documents cite stay true to the catalogs they
 //! name. `spec::ranges` says why these two rules and not a stricter one.
 
-use spec::ranges::UNREGISTERED;
 use spec::ranges::extents;
 use spec::ranges::scan;
 
 /// A range whose label names nothing would otherwise be skipped in silence.
 #[test]
-fn every_range_names_a_catalog_or_an_unregistered_label() {
+fn every_range_names_a_catalog() {
     let extents = extents();
     let unknown: Vec<String> = scan()
         .iter()
-        .filter(|(_, range)| {
-            !extents.contains_key(range.label.as_str())
-                && !UNREGISTERED.iter().any(|(label, _)| *label == range.label)
-        })
+        .filter(|(_, range)| !extents.contains_key(range.label.as_str()))
         .map(|(path, range)| format!("  {path}:{}: {range}", range.line))
         .collect();
     assert!(
         unknown.is_empty(),
-        "invariant ranges whose label names no catalog and no `UNREGISTERED` entry:\n{}",
+        "invariant ranges whose label names no catalog:\n{}",
         unknown.join("\n"),
     );
 }
@@ -71,14 +67,6 @@ fn every_catalogs_last_invariant_is_named_somewhere() {
         "catalogs the documents have fallen behind, or never named:\n{}",
         behind.join("\n"),
     );
-}
-
-/// A reason is what keeps an unregistered table from looking checked.
-#[test]
-fn every_unregistered_label_says_why() {
-    for (label, reason) in UNREGISTERED {
-        assert!(reason.len() > 40, "{label}: no reason worth reading");
-    }
 }
 
 /// A scanner that stopped recognizing ranges would pass by finding nothing.

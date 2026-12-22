@@ -335,7 +335,7 @@ pub fn drive<T: Send + 'static>(
 //
 // The mutating operations carry an **idempotency key** (`ReqId`), which is what
 // makes the object linearizable when it is reached across a faulted network.
-// The framework's delivery guarantee is at-most-once *at the caller* (spec
+// The framework's delivery guarantee is at-most-once *at the caller* (actor
 // §7): a frame the wire duplicates is handled twice by the recipient, and the
 // caller resolves against whichever reply survives. For a `Cas` the two
 // handler runs answer differently (the first flips the value and returns `true`,

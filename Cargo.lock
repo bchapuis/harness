@@ -1977,6 +1977,7 @@ dependencies = [
  "machine-host",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
