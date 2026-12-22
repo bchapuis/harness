@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod cluster;
 pub mod counter;
 pub mod exercised;
+pub mod frame;
 #[cfg(feature = "sql")]
 pub mod ledger;
 pub mod log;

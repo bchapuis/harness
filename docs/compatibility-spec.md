@@ -73,7 +73,7 @@ Every durable or wire format MUST appear in this table.
 | `actor.raft.snapshot` | 1 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
 | `actor.raft.voters` | 1 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
 | `entity.record` | 1 | the envelope byte's high bit | entity-storage §11 |
-| `entity.workspace.record` | 1 | `ENWSPC`, ahead of each payload | entity-facets §5.1 |
+| `entity.workspace.record` | 2 | `ENWSPC`, ahead of each payload | entity-facets §5.1 |
 | `entity.snapshot` | 2 | `ENSNAP`, ahead of the composite | entity-storage §11 |
 | `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |
 | `entity.store.manifest` | 2 | log header's record schema | entity-storage §11 |

@@ -131,6 +131,7 @@ impl EntityHandler<Guards> for Ledger {
             "CREATE TEMP TABLE scratch (x)",
             "CREATE TABLE temp.scratch (x)",
             "CREATE TEMP VIEW recent AS SELECT 1",
+            "CREATE VIRTUAL TABLE temp.pages USING dbstat(main)",
         ] {
             match sql.execute(stmt, &[]) {
                 Ok(_) => misbehaviors.push(format!("{stmt}: ran")),
@@ -756,4 +757,157 @@ fn a_database_at_its_bound_activates_snapshots_and_replays() {
         matches!(replayed[..], [(false, 0), (false, n)] if n > 5),
         "replayed every record: {replayed:?}"
     );
+}
+
+/// Run each statement, as a query where the flag says so, in one command;
+/// reply with what each answered.
+#[derive(Clone, Serialize, Deserialize)]
+struct Script(Vec<(bool, String)>);
+impl Message for Script {
+    type Reply = Vec<Option<SqlError>>;
+    const MANIFEST: Manifest = Manifest::new("test.SqlScript");
+}
+impl EntityHandler<Script> for Ledger {
+    async fn handle(
+        &self,
+        _state: &(),
+        Script(statements): Script,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<NoEvent>, Vec<Option<SqlError>>) {
+        ensure_schema(ctx);
+        let sql = ctx.sql();
+        let run = |(query, statement): (bool, String)| match query {
+            true => sql.query_one(&statement, &[]).err(),
+            false => sql.execute(&statement, &[]).err(),
+        };
+        (vec![], statements.into_iter().map(run).collect())
+    }
+}
+
+/// Run each script in a command of its own, after one that inserted a row of 1
+/// cent, and reply with the last one's answers and the total, both live and
+/// replayed.
+fn after_scripts(seed: u64, scripts: &[&[(bool, &str)]]) -> (Vec<Option<SqlError>>, i64, i64) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = EntityConfig {
+        idle_after: Duration::from_millis(10),
+        snapshot_every: 0, // reactivation replays every record
+        ..EntityConfig::default()
+    };
+    let (sim, _, ledgers) = rig::<Ledger>(seed, dir.path(), cfg);
+    let entity = ledgers.entity("script/0");
+    let owned =
+        |script: &&[(bool, &str)]| script.iter().map(|&(q, s)| (q, s.to_string())).collect();
+    let scripts: Vec<Vec<(bool, String)>> = scripts.iter().map(owned).collect();
+    let (answers, live) = sim.block_on(async move {
+        let first = Add {
+            name: "first".into(),
+            cents: 1,
+        };
+        entity.ask(first).await.expect("add");
+        let mut answers = Vec::new();
+        for script in scripts {
+            answers = entity.ask(Script(script)).await.expect("it commits");
+        }
+        (answers, entity.ask(Total).await.expect("total"))
+    });
+    sim.run();
+    let entity = ledgers.entity("script/0");
+    let replayed = sim.block_on(async move { entity.ask(Total).await.expect("total") });
+    (answers, live, replayed)
+}
+
+/// Entity-facets §3.2, §5.3: a statement that answers an error leaves none of
+/// its writes to commit, whichever check failed it.
+#[test]
+fn a_failed_statement_changes_nothing() {
+    let many = format!(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x <= {MAX_QUERY_ROWS}) \
+         INSERT INTO entries SELECT 'many', 100 FROM n RETURNING cents"
+    );
+    let (answers, live, replayed) = after_scripts(
+        43,
+        &[&[
+            (false, "INSERT INTO entries VALUES ('kept', 2)"),
+            (
+                false,
+                "INSERT INTO entries VALUES ('x', 100) RETURNING cents",
+            ),
+            (
+                true,
+                "INSERT INTO entries VALUES ('x', 100), ('x', 100) RETURNING cents",
+            ),
+            (true, &many),
+            (
+                true,
+                "UPDATE entries SET cents = 100 WHERE name = 'none' RETURNING cents",
+            ),
+            (false, "INSERT INTO entries VALUES ('kept', 4)"),
+        ]],
+    );
+    let failed: Vec<bool> = answers.iter().map(Option::is_some).collect();
+    assert_eq!(
+        failed,
+        [false, true, true, true, true, false],
+        "{answers:?}"
+    );
+    assert_eq!((live, replayed), (7, 7), "only what succeeded committed");
+}
+
+/// The pages a failed statement spilled to the WAL reach no record, so replay
+/// rebuilds what the command left. Each row fills most of a page, and SQLite
+/// spills past 2,000 KiB of dirty ones. The statement grows the database while
+/// it rewrites committed pages: undoing it rewrites only the committed ones,
+/// over the first frames it spilled, and leaves the later ones.
+#[test]
+fn a_failed_statement_leaves_no_page_to_capture() {
+    let rows = |count, cents| {
+        format!(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < {count}) \
+             INSERT INTO entries SELECT hex(zeroblob(1800)), {cents} FROM n"
+        )
+    };
+    let trigger = "CREATE TRIGGER bump AFTER INSERT ON entries WHEN NEW.cents = 9 BEGIN \
+                   UPDATE entries SET cents = 100 WHERE rowid = 1 + NEW.rowid % 400; END";
+    let (answers, live, replayed) = after_scripts(
+        47,
+        &[
+            &[(false, &rows(400, 0)), (false, trigger)],
+            &[
+                (true, &format!("{} RETURNING cents", rows(1200, 9))),
+                (false, "INSERT INTO entries VALUES ('kept', 2)"),
+            ],
+        ],
+    );
+    assert!(
+        matches!(&answers[..], [Some(SqlError::Statement(_)), None]),
+        "{answers:?}"
+    );
+    assert_eq!((live, replayed), (3, 3), "only what succeeded committed");
+}
+
+/// A conflict clause that rolls the transaction back takes the command's
+/// earlier statements with it, so its later ones fail too, and the command
+/// commits none of them. The entity keeps serving.
+#[test]
+fn a_statement_that_rolls_the_transaction_back_fails_the_rest() {
+    let (answers, live, replayed) = after_scripts(
+        53,
+        &[&[
+            (false, "CREATE UNIQUE INDEX one ON entries (name)"),
+            (false, "INSERT INTO entries VALUES ('lost', 2)"),
+            (
+                false,
+                "INSERT OR ROLLBACK INTO entries VALUES ('first', 100)",
+            ),
+            (false, "INSERT INTO entries VALUES ('later', 100)"),
+        ]],
+    );
+    let [None, None, Some(failed), Some(then)] = &answers[..] else {
+        panic!("{answers:?}");
+    };
+    assert!(matches!(failed, SqlError::RolledBack(_)), "{failed:?}");
+    assert!(!failed.is_bound());
+    assert_eq!(then, failed);
+    assert_eq!((live, replayed), (1, 1));
 }

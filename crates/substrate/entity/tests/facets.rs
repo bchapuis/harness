@@ -25,6 +25,8 @@ use entity::facet::BlobId;
 use entity::facet::Kv;
 use entity::facet::MAX_INLINE_BYTES;
 use entity::facet::Workspace;
+use entity::store::EntityStore;
+use entity::store::MemoryEntityStore;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -267,4 +269,73 @@ fn facets_commit_together_and_survive_hibernation() {
         [false, true],
         "reactivation seeds from the snapshot"
     );
+}
+
+/// [`Project`] after a release that dropped its `kv` map.
+#[derive(Default)]
+struct WithoutKv;
+
+impl Entity for WithoutKv {
+    type System = SimSystem;
+    type State = u64;
+    type Event = Wrote;
+    type Facets = (Workspace,);
+    const ENTITY_TYPE: &'static str = Project::ENTITY_TYPE;
+
+    fn apply(writes: &mut u64, _event: &Wrote) {
+        *writes += 1;
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Writes;
+impl Message for Writes {
+    type Reply = u64;
+    const MANIFEST: Manifest = Manifest::new("test.ProjectWrites");
+}
+impl EntityHandler<Writes> for WithoutKv {
+    async fn handle(
+        &self,
+        writes: &u64,
+        _msg: Writes,
+        _ctx: &EntityCtx<Self>,
+    ) -> (Vec<Wrote>, u64) {
+        (vec![], *writes)
+    }
+}
+
+/// Entity-facets §4.1: a facet's data that no declared facet claims aborts the
+/// activation, in a snapshot as in a record. Activated without it, the entity
+/// would drop it from its next snapshot.
+#[test]
+fn data_of_an_undeclared_facet_aborts_the_activation() {
+    for snapshot_every in [0, 1] {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(MemoryEntityStore::new());
+        let sim = Simulation::new(12);
+        let cfg = EntityConfig {
+            snapshot_every,
+            ..EntityConfig::default()
+        };
+        let node = || {
+            let store = Arc::clone(&store);
+            LocalSystem::start(
+                sim.clock(),
+                sim.entropy(),
+                sim.spawner(),
+                LocalConfig::default(),
+            )
+            .entity_node()
+            .store(Arc::new(move |_, _| store.clone() as Arc<dyn EntityStore>))
+            .facets_dir(scratch.path())
+        };
+        let entity = node().entities::<Project>(cfg.clone()).entity("project/0");
+        sim.block_on(async move {
+            let set = Set("theme".into(), b"dark".to_vec());
+            entity.ask(set).await.expect("set")
+        });
+        let entity = node().entities::<WithoutKv>(cfg).entity("project/0");
+        let refused = sim.block_on(async move { entity.ask(Writes).await });
+        assert!(refused.is_err(), "{snapshot_every}: {refused:?}");
+    }
 }

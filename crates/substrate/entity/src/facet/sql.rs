@@ -101,8 +101,13 @@ pub struct Sql<B = DefaultSqlBounds>(PhantomData<fn() -> B>);
 /// A statement failed; the handler maps it into its reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SqlError {
-    /// The statement failed on its own; the command's transaction goes on.
+    /// The statement failed on its own and changed nothing; the command's
+    /// transaction goes on.
     Statement(String),
+    /// The statement failed and SQLite rolled the whole transaction back with
+    /// it, as an `OR ROLLBACK` conflict clause asks. Every later statement of
+    /// the command fails the same way, so nothing of it commits.
+    RolledBack(String),
     /// The command's writes would take the database past its `cap` bytes. The
     /// whole transaction rolled back, and every later statement of the command
     /// fails the same way, so nothing of it commits. A local disk that fills
@@ -116,7 +121,7 @@ pub enum SqlError {
 impl SqlError {
     /// Whether the transaction crossed a bound and rolled back.
     pub fn is_bound(&self) -> bool {
-        !matches!(self, SqlError::Statement(_))
+        !matches!(self, SqlError::Statement(_) | SqlError::RolledBack(_))
     }
 }
 
@@ -124,6 +129,9 @@ impl std::fmt::Display for SqlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SqlError::Statement(e) => write!(f, "sql error: {e}"),
+            SqlError::RolledBack(e) => {
+                write!(f, "sql error: {e}; the command's transaction rolled back")
+            }
             SqlError::DatabaseTooLarge { cap } => write!(
                 f,
                 "sql: the database would grow past its {cap}-byte bound; the command's \
@@ -203,9 +211,9 @@ struct SqlManifest {
 }
 
 /// `Idle` outside a command, `Active` in one that has run no SQL, `Open` once
-/// its first statement began the transaction, `Failed` once a statement
-/// crossed a bound and the transaction rolled back, and `Lost` if that
-/// rollback failed, which fails the command at seal.
+/// its first statement began the transaction, `Failed` once a statement took
+/// the transaction with it, by crossing a bound or by its own conflict clause,
+/// and `Lost` if a rollback failed, which fails the command at seal.
 #[derive(Clone, PartialEq)]
 enum TxnState {
     Idle,
@@ -297,6 +305,7 @@ impl SqlDb {
                     | AuthAction::CreateIndex { .. }
                     | AuthAction::CreateTrigger { .. }
                     | AuthAction::CreateView { .. }
+                    | AuthAction::CreateVtable { .. }
                         if ctx.database_name == Some("temp") =>
                     {
                         Authorization::Deny
@@ -353,14 +362,34 @@ impl SqlDb {
         Ok(())
     }
 
+    fn wal_len(&self) -> u64 {
+        fs::metadata(self.sibling("-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }
+
     /// The pages the open transaction has written to the WAL since the last
     /// capture.
     fn pending_pages(&self) -> u64 {
-        let len = fs::metadata(self.sibling("-wal"))
-            .map(|m| m.len())
-            .unwrap_or(0);
         let start = (*self.tail.lock().expect("sql tail lock")).max(WAL_HEADER_BYTES);
-        len.saturating_sub(start) / (FRAME_HEADER_BYTES + PAGE_SIZE as u64)
+        self.wal_len().saturating_sub(start) / (FRAME_HEADER_BYTES + PAGE_SIZE as u64)
+    }
+
+    /// Undo a failed statement, before which the WAL was `wal_len` bytes. The
+    /// pages it spilled stay past the WAL's end as SQLite counts it, where the
+    /// next capture would read them, so they are cut off: every page written
+    /// before the statement was flushed by the check after the one before it.
+    fn undo_statement(&self, conn: &Connection, wal_len: u64) -> Result<(), FacetError> {
+        conn.execute_batch("ROLLBACK TO statement; RELEASE statement")
+            .map_err(sql_facet_err)?;
+        if self.wal_len() > wal_len {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(self.sibling("-wal"))
+                .and_then(|wal| wal.set_len(wal_len))
+                .map_err(io_facet_err("sql"))?;
+        }
+        Ok(())
     }
 
     /// After a statement: the error that ends the transaction, if its pages
@@ -378,8 +407,8 @@ impl SqlDb {
         )
     }
 
-    /// A statement crossed a bound: roll the whole transaction back and fail
-    /// the rest of the command with `err`.
+    /// A statement failed the whole transaction: roll it back, if SQLite has
+    /// not, and fail the rest of the command with `err`.
     fn fail_txn(&self, conn: &Connection, err: SqlError) -> SqlError {
         let (state, err) = match self.roll_back(conn) {
             Ok(()) => (TxnState::Failed(err.clone()), err),
@@ -397,7 +426,7 @@ impl SqlDb {
     /// The WAL frames appended since the last capture.
     fn capture(&self) -> Result<Option<SqlDelta>, FacetError> {
         let wal = self.sibling("-wal");
-        let len = fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        let len = self.wal_len();
         let mut tail = self.tail.lock().expect("sql tail lock");
         if len < *tail {
             // A checkpoint truncated the WAL.
@@ -526,7 +555,7 @@ impl<B: SqlBounds> Facet for Sql<B> {
         let state = std::mem::replace(&mut *db.txn.lock().expect("sql txn lock"), TxnState::Idle);
         if state == TxnState::Lost {
             return Err(FacetError(
-                "sql: a transaction over its bound failed to roll back".into(),
+                "sql: a transaction that failed did not roll back".into(),
             ));
         }
         // A `Failed` transaction rolled back already: nothing to capture.
@@ -678,8 +707,9 @@ impl<G: Entity, B: SqlBounds, I> SqlHandle<'_, G, B, I>
 where
     G::Facets: HasFacet<Sql<B>, I>,
 {
-    /// Run `run` as one statement of the command's transaction, then hold the
-    /// transaction to its bounds: past either, it rolls back whole.
+    /// Run `run` as one statement of the command's transaction, which changes
+    /// nothing if it fails, then hold the transaction to its bounds: past
+    /// either, it rolls back whole.
     fn with_conn<R>(
         &self,
         run: impl FnOnce(&Connection) -> Result<R, Failure>,
@@ -711,23 +741,40 @@ where
             let conn = conn
                 .as_ref()
                 .ok_or_else(|| SqlError::Statement("connection closed".into()))?;
+            let wal_len = db.wal_len();
+            conn.execute_batch("SAVEPOINT statement")
+                .map_err(stmt_err)?;
             let ran = {
                 let _restricted = Restricted::new(&db.restrict);
                 run(conn)
             };
-            match ran {
-                Ok(out) => match db.over_txn_bound(conn)? {
-                    Some(err) => Err(db.fail_txn(conn, err)),
-                    None => Ok(out),
+            let failed = match ran {
+                Ok(out) => match db.over_txn_bound(conn) {
+                    Ok(Some(err)) => return Err(db.fail_txn(conn, err)),
+                    Ok(None) => {
+                        conn.execute_batch("RELEASE statement").map_err(stmt_err)?;
+                        return Ok(out);
+                    }
+                    Err(e) => e,
                 },
                 Err(Failure::Sqlite(e))
                     if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
                 {
                     let cap = db.max_pages * PAGE_SIZE as u64;
-                    Err(db.fail_txn(conn, SqlError::DatabaseTooLarge { cap }))
+                    return Err(db.fail_txn(conn, SqlError::DatabaseTooLarge { cap }));
                 }
-                Err(Failure::Sqlite(e)) => Err(stmt_err(e)),
-                Err(Failure::Facet(e)) => Err(e),
+                Err(Failure::Sqlite(e)) => stmt_err(e),
+                Err(Failure::Facet(e)) => e,
+            };
+            if conn.is_autocommit() {
+                return Err(db.fail_txn(conn, SqlError::RolledBack(failed.to_string())));
+            }
+            match db.undo_statement(conn, wal_len) {
+                Ok(()) => Err(failed),
+                Err(e) => {
+                    *db.txn.lock().expect("sql txn lock") = TxnState::Lost;
+                    Err(SqlError::Statement(format!("{failed}, but {e}")))
+                }
             }
         })
     }
@@ -739,39 +786,43 @@ where
 
     /// The one row a query yields; any other count is an error.
     pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlValue>, SqlError> {
-        let mut rows = self.query(sql, params)?.rows;
-        match (rows.len(), rows.pop()) {
-            (1, Some(row)) => Ok(row),
-            (n, _) => Err(SqlError::Statement(format!("expected one row, got {n}"))),
-        }
+        self.with_conn(|conn| {
+            let mut rows = fetch(conn, sql, params)?.rows;
+            match (rows.len(), rows.pop()) {
+                (1, Some(row)) => Ok(row),
+                (n, _) => Err(SqlError::Statement(format!("expected one row, got {n}")).into()),
+            }
+        })
     }
 
     /// The rows and their column names. Past [`MAX_QUERY_ROWS`] this is an
     /// error: a clipped result would read as complete.
     pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<QueryResult, SqlError> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(sql)?;
-            let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
-            let width = columns.len();
-            let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next()? {
-                if out.len() == MAX_QUERY_ROWS {
-                    return Err(SqlError::Statement(format!(
-                        "query returned more than {} rows; narrow it or paginate",
-                        out.len()
-                    ))
-                    .into());
-                }
-                let mut values = Vec::with_capacity(width);
-                for i in 0..width {
-                    values.push(SqlValue::from(row.get_ref(i)?));
-                }
-                out.push(values);
-            }
-            Ok(QueryResult { columns, rows: out })
-        })
+        self.with_conn(|conn| fetch(conn, sql, params))
     }
+}
+
+fn fetch(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<QueryResult, Failure> {
+    let mut stmt = conn.prepare(sql)?;
+    let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+    let width = columns.len();
+    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        if out.len() == MAX_QUERY_ROWS {
+            return Err(SqlError::Statement(format!(
+                "query returned more than {} rows; narrow it or paginate",
+                out.len()
+            ))
+            .into());
+        }
+        let mut values = Vec::with_capacity(width);
+        for i in 0..width {
+            values.push(SqlValue::from(row.get_ref(i)?));
+        }
+        out.push(values);
+    }
+    Ok(QueryResult { columns, rows: out })
 }
 
 /// Restricts the authorizer for one statement and lifts it on drop, a panic

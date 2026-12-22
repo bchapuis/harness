@@ -422,3 +422,42 @@ fn a_clear_removes_read_only_directories() {
         &[],
     );
 }
+
+/// Contents too large for a record, which a capture puts in the blob area, take
+/// the same changes: replay fetches what the last record of each path names.
+#[test]
+fn large_files_change_content_mode_and_kind() {
+    let large = |fill: &str| fill.repeat(100_000);
+    let kept = format!("kept 640 {}", large("two"));
+    restores(
+        &[
+            vec![
+                file("kept", 0o644, &large("one")),
+                file("gone", 0o644, &large("gone")),
+                file("swapped", 0o644, &large("file")),
+                dir("d", 0o755),
+                file("d/shrunk", 0o600, &large("big")),
+                file("same", 0o444, &large("one")),
+                chmod("d", 0o555),
+                Capture,
+            ],
+            vec![
+                remove("kept"),
+                file("kept", 0o644, &large("two")),
+                remove("gone"),
+                remove("swapped"),
+                dir("swapped", 0o700),
+                file("d/shrunk", 0o600, "small"),
+                Capture,
+            ],
+            vec![chmod("kept", 0o640), Capture],
+        ],
+        &[
+            "d/ 555",
+            "d/shrunk 600 small",
+            &kept,
+            &format!("same 444 {}", large("one")),
+            "swapped/ 700",
+        ],
+    );
+}

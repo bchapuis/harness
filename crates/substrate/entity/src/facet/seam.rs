@@ -215,6 +215,18 @@ impl CompositeSnapshot {
         }
         Ok(snapshot)
     }
+
+    /// Refuse a contribution whose tag is not in `tags`, the declared facets',
+    /// as a record's is refused (entity-facets §4.1). Left out of the forms, it
+    /// would be missing from the next snapshot too, and so lost.
+    pub(crate) fn claimed_by(&self, tags: &[u8]) -> Result<(), FacetError> {
+        match self.facets.iter().find(|(tag, _)| !tags.contains(tag)) {
+            Some((tag, _)) => Err(FacetError(format!(
+                "entity.snapshot: unrecognized facet tag {tag}"
+            ))),
+            None => Ok(()),
+        }
+    }
 }
 
 /// What a facet's snapshot and restore may reach: the entity's blob area and a
@@ -264,6 +276,16 @@ pub trait Facet: Send + Sync + 'static {
 
     fn seal(_form: &mut Self::Form, _stage: &mut Self::Stage) -> Result<(), FacetError> {
         Ok(())
+    }
+
+    /// Put in the blob area what the sealed stage's records name. Runs between
+    /// the seal and the append, so that no batch commits over a blob that is
+    /// not durable.
+    fn put_blobs(
+        _stage: &mut Self::Stage,
+        _env: &FacetEnv,
+    ) -> impl Future<Output = Result<(), FacetError>> + Send {
+        async { Ok(()) }
     }
 
     /// The stage's record payloads, in order; none for a read.
@@ -332,6 +354,11 @@ pub trait FacetSeams: Send + Sync + 'static {
 
     fn seal(forms: &mut Self::Forms, stages: &mut Self::Stages) -> Result<(), FacetError>;
 
+    fn put_blobs(
+        stages: &mut Self::Stages,
+        env: &FacetEnv,
+    ) -> impl Future<Output = Result<(), FacetError>> + Send;
+
     fn drain(stages: Self::Stages) -> Vec<(u8, Vec<u8>)>;
 
     /// Fold one record by tag. A physical facet skips the `live` fold: its form
@@ -374,6 +401,10 @@ impl FacetSeams for () {
     }
 
     fn seal(_forms: &mut (), _stages: &mut ()) -> Result<(), FacetError> {
+        Ok(())
+    }
+
+    async fn put_blobs(_stages: &mut (), _env: &FacetEnv) -> Result<(), FacetError> {
         Ok(())
     }
 
@@ -427,6 +458,16 @@ macro_rules! facet_set_tuple {
             fn seal(forms: &mut Self::Forms, stages: &mut Self::Stages) -> Result<(), FacetError> {
                 $($T::seal(&mut forms.$i, &mut stages.$i)?;)+
                 Ok(())
+            }
+
+            fn put_blobs(
+                stages: &mut Self::Stages,
+                env: &FacetEnv,
+            ) -> impl Future<Output = Result<(), FacetError>> + Send {
+                async move {
+                    $($T::put_blobs(&mut stages.$i, env).await?;)+
+                    Ok(())
+                }
             }
 
             fn drain(stages: Self::Stages) -> Vec<(u8, Vec<u8>)> {
@@ -614,15 +655,24 @@ impl<FS: FacetSet> FacetCell<FS> {
         Ok(())
     }
 
-    /// Seal and drain the stage into `(tag, payload)` records. Always disarms it,
-    /// so a write after the command cannot leak into a later batch.
-    pub(crate) fn seal_and_drain(&self) -> Result<Vec<(u8, Vec<u8>)>, FacetError> {
+    /// Seal the stage. Always disarms it, so a write after the command cannot
+    /// leak into a later batch.
+    fn seal(&self) -> Result<Option<FS::Stages>, FacetError> {
         let mut forms = self.forms.lock().expect("facet forms lock");
         let mut stages = self.stages.lock().expect("facet stages lock");
         let Some(mut stage) = stages.take() else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         FS::seal(&mut forms, &mut stage)?;
+        Ok(Some(stage))
+    }
+
+    /// The decision's `(tag, payload)` records, every blob they name durable.
+    pub(crate) async fn records(&self, env: &FacetEnv) -> Result<Vec<(u8, Vec<u8>)>, FacetError> {
+        let Some(mut stage) = self.seal()? else {
+            return Ok(Vec::new());
+        };
+        FS::put_blobs(&mut stage, env).await?;
         Ok(FS::drain(stage))
     }
 
