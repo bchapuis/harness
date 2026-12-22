@@ -22,6 +22,7 @@ use super::draw::label;
 use super::draw::sheet;
 use super::draw::stroke;
 use super::ladder::EDGE;
+use crate::architecture::Call;
 use crate::architecture::Record;
 
 /// How many records the journal holds when the node stops: the example of
@@ -65,16 +66,29 @@ const NAMES: [f64; 2] = [22.0, 36.0];
 /// The four moments of a run its node does not finish, the first at the top.
 /// The same tables give the same bytes.
 pub fn crash(tables: &Tables) -> String {
-    let says = tables.moments.iter().map(|moment| Says {
+    told(&tables.moments, MOMENTS, &|svg, y, does| {
+        row(svg, y, &tables.records, does);
+    })
+}
+
+/// A sheet of `moments`, the first at the top, over the legend of a crash.
+/// `draw` draws a moment about a height, given what `known` says it does; a
+/// moment `known` does not name has its text alone.
+pub(super) fn told<Does: Copy>(
+    moments: &[Call],
+    known: &[(&str, Does)],
+    draw: &dyn Fn(&mut Svg, f64, Does),
+) -> String {
+    let says = moments.iter().map(|moment| Says {
         name: moment.name.clone(),
         sentence: moment.does.clone(),
         note: moment.why.clone(),
     });
     let does = |name: &str| {
-        let known = MOMENTS.iter().find(|(moment, _)| *moment == name);
+        let known = known.iter().find(|(moment, _)| *moment == name);
         known.map(|(_, does)| *does)
     };
-    let rows = tables.moments.iter().map(|moment| does(&moment.name));
+    let rows = moments.iter().map(|moment| does(&moment.name));
     // A sheet stands its first row at the foot, so the last moment goes first.
     let (says, rows): (Vec<Says>, Vec<Option<Does>>) = says.zip(rows).rev().unzip();
     let legend = [
@@ -84,7 +98,7 @@ pub fn crash(tables: &Tables) -> String {
     ];
     sheet(&legend, &says, &|svg, y, i| {
         if let Some(does) = rows[i] {
-            row(svg, y, &tables.records, does);
+            draw(svg, y, does);
         }
     })
 }
@@ -142,7 +156,6 @@ fn row(svg: &mut Svg, y: f64, records: &[Record], does: Does) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::architecture::Call;
     use crate::figures::draw::MID;
     use crate::figures::draw::PAPER;
 

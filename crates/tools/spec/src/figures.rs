@@ -8,7 +8,9 @@
 //!   lanes and marks are the ones every other figure draws with.
 //! - [`crates`]: a flat figure of each product's crates.
 //! - [`replica_set`]: one entity across its replica set, and its failover.
-//! - [`crash`], [`consensus`], [`gateway`], [`run_loop`], [`wal`], [`actor`],
+//! - [`crash`] and [`machine_crash`]: what each product's example loses when
+//!   its node stops. They share the sheet of moments.
+//! - [`consensus`], [`gateway`], [`run_loop`], [`wal`], [`actor`],
 //!   and [`steps`]: one figure each, or one per spec for `steps`.
 //!
 //! `draw` holds what they all draw with: the sheet, its rows and legend, the
@@ -22,6 +24,7 @@ pub mod crash;
 pub mod crates;
 pub mod gateway;
 pub mod ladder;
+pub mod machine_crash;
 pub mod replica_set;
 pub mod run_loop;
 pub mod steps;
@@ -70,6 +73,10 @@ pub const JOINTS: &[(&str, &str)] = &[("mount", "entity")];
 /// `<name>-run-loop.svg`, and `<name>-crash.svg`.
 pub const EXECUTION: &str = "Agent";
 
+/// The product whose crash is drawn with its workspace, in
+/// `<name>-crash.svg`.
+pub const CAPTURED: &str = "Machine";
+
 /// The specs that hold the tables of their own figure.
 pub const WAL: &str = "docs/wal-spec.md";
 pub const ACTOR: &str = "docs/actor-spec.md";
@@ -96,9 +103,13 @@ pub struct Tables {
     pub steps: Vec<(String, Vec<Step>)>,
     /// The rows of the rung table, the lowest rung first.
     pub rungs: Vec<Rung>,
-    /// The rows of the journal table and of the moment table.
+    /// The rows of the journal table and of the moment table of the Agent's
+    /// page.
     pub records: Vec<Record>,
     pub moments: Vec<Call>,
+    /// The same of the Machine's page.
+    pub machine_records: Vec<Record>,
+    pub machine_moments: Vec<Call>,
     /// The rows of the message table and of the effect table.
     pub messages: Vec<Message>,
     pub effects: Vec<Effect>,
@@ -144,8 +155,10 @@ impl Tables {
                 .map(|(name, _)| (name.to_string(), architecture::steps(name)))
                 .collect(),
             rungs: architecture::rungs(),
-            records: architecture::records(),
-            moments: architecture::moments(),
+            records: architecture::records(EXECUTION),
+            moments: architecture::moments(EXECUTION),
+            machine_records: architecture::records(CAPTURED),
+            machine_moments: architecture::moments(CAPTURED),
             messages: architecture::messages(),
             effects: architecture::effects(),
             roles: architecture::roles(),
@@ -176,6 +189,7 @@ pub fn figures(tables: &Tables) -> Vec<(String, String)> {
         .map(|(name, prefix)| (of(name, "crates"), crates::figure(tables, prefix)));
     let rest = [
         (of(EXECUTION, "crash"), crash::crash(tables)),
+        (of(CAPTURED, "crash"), machine_crash::crash(tables)),
         (of(EXECUTION, "execution-ladder"), ladder::execution(tables)),
         (of(EXECUTION, "run-loop"), run_loop::run_loop(tables)),
         ("replica-set".to_string(), replica_set::replica_set(tables)),

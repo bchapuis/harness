@@ -76,6 +76,7 @@ Each figure, the question it answers, and the table it is drawn from:
 |---|---|---|
 | `agent-build-ladder.svg`, `machine-build-ladder.svg` | What is each layer, what does it add, and why | the step table of the product's page, [agent-architecture](agent-architecture.md) §2, [machine-architecture](machine-architecture.md) §2 |
 | `agent-crash.svg` | What does a run lose when its node stops, and how does it go on | the journal and moment tables, [agent-architecture](agent-architecture.md) §1.3, §1.4 |
+| `machine-crash.svg` | What does a persistent machine lose when its node stops, and what comes back | the journal and moment tables, [machine-architecture](machine-architecture.md) §1.3, §1.4 |
 | `agent-crates.svg`, `machine-crates.svg` | Which crates make a product, and which seams join them | the layer, dependency, and seam tables, [architecture](architecture.md) §1.2, §2, §3; drawn in [agent-architecture](agent-architecture.md) §5, [machine-architecture](machine-architecture.md) §5 |
 | `agent-execution-ladder.svg` | What does a tool call start, tier by tier | the rung table, [agent-architecture](agent-architecture.md) §4.2 |
 | `agent-run-loop.svg` | What runs an agent's loop, and what does it reach | the message and effect tables, [agent-architecture](agent-architecture.md) §2.6 |

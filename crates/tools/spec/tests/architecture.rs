@@ -281,52 +281,88 @@ fn the_rungs_are_the_tiers_and_the_figure_can_draw_them() {
 }
 
 /// The crash figure can draw every moment, in order, and each says what
-/// happens and why. The journal it draws is numbered from one, its records
-/// are ones the agent declares, and the page stops the example where the
-/// figure cuts the journal: a model has asked for a tool, and the next record
-/// is the outcome that is missing.
+/// happens and why. The page stops the example where the figure cuts the
+/// journal: a model has asked for a tool, and the next record is the outcome
+/// that is missing.
 #[test]
 fn the_moments_of_a_crash_are_the_ones_its_figure_draws() {
-    use spec::architecture::bare;
-    use spec::architecture::moments;
-    use spec::architecture::page;
-    use spec::architecture::records;
     use spec::figures::EXECUTION;
     use spec::figures::crash::CUT;
     use spec::figures::crash::MOMENTS;
-    let moments = moments();
-    let named: Vec<&str> = moments.iter().map(|moment| moment.name.as_str()).collect();
     let known: Vec<&str> = MOMENTS.iter().map(|(name, _)| *name).collect();
+    tells(EXECUTION, &known, CUT);
+    let names = journaled(
+        EXECUTION,
+        "crates/agent/agent/src/record.rs",
+        "pub enum RecordBody {",
+    );
+    let at = |place: usize| names.get(place).map(String::as_str);
+    assert_eq!(at(CUT - 1), Some("ModelResponse"), "the last record kept");
+    assert_eq!(at(CUT), Some("ToolOutcome"), "the record that is missing");
+}
+
+/// The Machine's crash figure can draw every moment, in order. The page stops
+/// the example after its last record, and the captures of its journal follow
+/// every other record, since the figure stands the workspace beside the state.
+#[test]
+fn the_moments_of_a_machines_crash_are_the_ones_its_figure_draws() {
+    use spec::figures::CAPTURED;
+    use spec::figures::machine_crash::CAPTURE;
+    use spec::figures::machine_crash::MOMENTS;
+    let names = journaled(
+        CAPTURED,
+        "crates/machine/machine/src/machine.rs",
+        "pub enum MachineEvent {",
+    );
+    let known: Vec<&str> = MOMENTS.iter().map(|(name, _)| *name).collect();
+    tells(CAPTURED, &known, names.len());
+    let first = names.iter().position(|name| name == CAPTURE);
+    let first = first.expect("the example captures the workspace");
+    assert!(first > 0, "no record is folded into the state");
+    let after = &names[first..];
+    assert!(after.iter().all(|name| name == CAPTURE), "{after:?}");
+}
+
+/// The moment table of the product's page holds the `known` moments, in
+/// order, each with what happens and why, and the page says that its example
+/// stops after row `cut` of the journal.
+fn tells(product: &str, known: &[&str], cut: usize) {
+    let moments = spec::architecture::moments(product);
+    let named: Vec<&str> = moments.iter().map(|moment| moment.name.as_str()).collect();
     assert_eq!(named, known, "the moments and the figure's differ");
     for moment in &moments {
         let says = !moment.does.is_empty() && moment.why.starts_with("So ");
         assert!(says, "the moment {} says too little", moment.name);
     }
+    let stops = format!("stops just after row {cut}");
+    let page = spec::read(&spec::architecture::page(product));
+    assert!(page.contains(&stops), "the page no longer {stops}");
+}
 
-    let records = records();
-    let source = spec::read("crates/agent/agent/src/record.rs");
+/// The names of the records in the journal of the product's page, which is
+/// numbered from one. Each is a variant of the enum that `source` declares on
+/// the line `opens`.
+fn journaled(product: &str, source: &str, opens: &str) -> Vec<String> {
+    let source = spec::read(source);
     let declared: Vec<&str> = source
         .lines()
-        .skip_while(|line| !line.starts_with("pub enum RecordBody {"))
+        .skip_while(|line| !line.starts_with(opens))
         .skip(1)
         .take_while(|line| !line.starts_with('}'))
         .filter(|line| line.starts_with("    ") && !line.starts_with("     "))
         .filter_map(|line| line.trim().split([' ', '{', '(', ',']).next())
         .collect();
-    for (i, record) in records.iter().enumerate() {
+    let mut names = Vec::new();
+    for (i, record) in spec::architecture::records(product).iter().enumerate() {
         assert_eq!(record.number, (i + 1).to_string(), "the journal's numbers");
-        let name = bare(&record.name);
+        let name = spec::architecture::bare(&record.name);
         assert!(
             declared.contains(&name),
-            "the agent declares no record {name}"
+            "the {product} declares no record {name}"
         );
+        names.push(name.to_string());
     }
-    let at = |place: usize| records.get(place).map(|record| bare(&record.name));
-    assert_eq!(at(CUT - 1), Some("ModelResponse"), "the last record kept");
-    assert_eq!(at(CUT), Some("ToolOutcome"), "the record that is missing");
-    let stops = format!("stops just after row {CUT}");
-    let page = spec::read(&page(EXECUTION));
-    assert!(page.contains(&stops), "the page no longer {stops}");
+    names
 }
 
 /// The loop figure's messages are ones the agent and its workflow declare,

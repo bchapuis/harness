@@ -52,6 +52,21 @@ A file Alice saves is not in the journal at once. The system copies the files th
 
 Suppose the example's node stops just after row 4. Folding rows 1 to 4 gives the machine's settings, Alice's session, and her files as of row 4. What she saved after row 4 is lost with the node, and nothing else is. Each view says what follows: how a machine is booted again (§2.5), on which node (§3.2), and how Alice reaches it (§3.3).
 
+The example at four moments:
+
+| Moment | What happens | Why |
+|---|---|---|
+| Captured | The node writes four records, and the last two copy files from the workspace | So the files Alice changed are in the journal too |
+| Saved | Alice saves one more file, and no capture has copied it yet | So for now the file is in the workspace alone |
+| Stopped | The node is gone, and the state and the workspace with it | So only what was journaled is left |
+| Rebuilt | Another node folds the four records, and the file saved last is missing | So Alice loses only what no capture had copied |
+
+Figure 1 draws the four moments over the journal of §1.3. The state stands over the records it is folded from, and the files of each capture over the record that holds them. An arrow down is a capture copying files into the journal, and an arrow up is a record being folded.
+
+The figure leaves out three things. It draws no machine: §2.5 boots one. It draws one journal and does not say where it is kept: §3.1 does. A capture also adds one to a count in the state, and the figure draws only its files.
+
+![Figure 1, a persistent machine whose node stops: four rows, each with what happens at that moment, why, and the same drawing of the state and the workspace over the journal. In the first row four records are written. An arrow leads from each of the first two into the state, and from the workspace down into each of the last two. In the second a file is written to the workspace, and under it the journal has no record, which is dashed. In the third the four records are held, and the state and the workspace are dashed, missing. In the fourth an arrow leads from each of the four records up into the state and the workspace, and the file saved last is dashed, missing.](figures/machine-crash.svg)
+
 ## 2. The stack: what a persistent machine is made of
 
 A persistent machine is built in steps, each on the one after it. This is its **build ladder**:
@@ -70,9 +85,9 @@ A step is the step under it and what it adds, and its why is what the steps unde
 | Machine | An entity whose workspace is the home of a machine and whose alarm captures it | the alarm, the workspace, the mount, the machine | So a machine's workspace outlives the machine and its node |
 | Gateway | The public entry, which an SSH caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
 
-Figure 1 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
+Figure 2 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
 
-![Figure 1, the Machine build ladder: five rows from the write-ahead log at the foot to the gateway: the log, the mailbox and the state, the journal, the workspace joined to a machine by the mount with an alarm over the mailbox, and the caller.](figures/machine-build-ladder.svg)
+![Figure 2, the Machine build ladder: five rows from the write-ahead log at the foot to the gateway: the log, the mailbox and the state, the journal, the workspace joined to a machine by the mount with an alarm over the mailbox, and the caller.](figures/machine-build-ladder.svg)
 
 The sections below take the steps from the foot.
 
@@ -80,17 +95,17 @@ The sections below take the steps from the foot.
 
 On disk a journal is kept in a **log**: a file that only takes appends, also called a write-ahead log or WAL ([wal](wal-spec.md) §2). A header says what kind of file it is. Frames follow, one for each record: its length, its bytes, and a checksum. A write that a crash cut short shows: its frame runs past the end of the file or fails its checksum.
 
-Four calls change the file. `open` keeps the whole frames and cuts the file where they end. `append` adds records and forces them to disk before it returns. `truncate` drops the records past a given one. `rewrite` replaces the file, and leaves the old file or the new, never a mix. So a crash costs only what no append acknowledged. Figure 2 draws the file, then what each call leaves of it.
+Four calls change the file. `open` keeps the whole frames and cuts the file where they end. `append` adds records and forces them to disk before it returns. `truncate` drops the records past a given one. `rewrite` replaces the file, and leaves the old file or the new, never a mix. So a crash costs only what no append acknowledged. Figure 3 draws the file, then what each call leaves of it.
 
-![Figure 2, the write-ahead log: at the top the file, a header of three cells named the magic, the frame version, and the record schema, then three frames, the first with its cells named the length, the payload, and the checksum. Under it four rows, one for each call, with what the call does, why, and a drawing of the file after it. Open keeps the header and three frames and drops a torn frame after them. Append keeps three frames and writes two after them. Truncate keeps two frames and drops three. Rewrite writes the header and two frames anew and drops three.](figures/wal.svg)
+![Figure 3, the write-ahead log: at the top the file, a header of three cells named the magic, the frame version, and the record schema, then three frames, the first with its cells named the length, the payload, and the checksum. Under it four rows, one for each call, with what the call does, why, and a drawing of the file after it. Open keeps the header and three frames and drops a torn frame after them. Append keeps three frames and writes two after them. Truncate keeps two frames and drops three. Rewrite writes the header and two frames anew and drops three.](figures/wal.svg)
 
 ### 2.2 The actor
 
 An **actor** is state that nothing else can touch. A **message** is the only way in. Messages wait in the actor's **mailbox**, and the actor handles them one at a time, each to its end. So two things never happen at once inside an actor ([actor](actor-spec.md) §2).
 
-A sender holds an `ActorRef`, which names the actor and holds none of its state. On the actor's node a message goes straight into the `Mailbox`. From another node it crosses in an `Envelope`, the only time a message is encoded. Both ends encode it in Postcard, a compact binary format: a run of bytes costs about its own length on the wire, where JSON, which writes each byte as a number, would cost more than ten times that. The `Actor` handles it, and a `Reply` returns: an answer, or the reason there is none. Figure 3 draws the five parts over two nodes.
+A sender holds an `ActorRef`, which names the actor and holds none of its state. On the actor's node a message goes straight into the `Mailbox`. From another node it crosses in an `Envelope`, the only time a message is encoded. Both ends encode it in Postcard, a compact binary format: a run of bytes costs about its own length on the wire, where JSON, which writes each byte as a number, would cost more than ten times that. The `Actor` handles it, and a `Reply` returns: an answer, or the reason there is none. Figure 4 draws the five parts over two nodes.
 
-![Figure 3, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](figures/actor.svg)
+![Figure 4, a message's way to an actor and back: two nodes side by side. The right one holds an actor, drawn as its mailbox and then the actor. An actor reference on the left node sends an envelope across to the mailbox, and an actor reference on the right node reaches the same mailbox from above without crossing. An arrow leads from the mailbox to the actor, and a reply returns from the actor to the reference on the left node. Under the drawing, a row for each of the five parts says what it is and why it is there.](figures/actor.svg)
 
 An actor uses no log. The two lowest steps stand side by side and meet in the step above them.
 
@@ -103,9 +118,9 @@ An **entity** is an actor with a name and a journal, and the actor is the journa
 3. It folds the committed records into its state.
 4. It replies. Only now is Alice let in.
 
-So a caller never hears of a change that can still be lost, and the state holds only what the journal holds ([entity](entity-spec.md) §2, §6). Figure 4 draws the four steps over the same four marks: the caller, the mailbox, the state, and the journal.
+So a caller never hears of a change that can still be lost, and the state holds only what the journal holds ([entity](entity-spec.md) §2, §6). Figure 5 draws the four steps over the same four marks: the caller, the mailbox, the state, and the journal.
 
-![Figure 4, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](figures/entity.svg)
+![Figure 5, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](figures/entity.svg)
 
 The entity spec calls what a command decides an event. An event is journaled as a record, and this page says record.
 
@@ -117,9 +132,9 @@ An entity's journal is on disk. Its mailbox and state are in memory, and form it
 - Idleness drops it. The journal stays, so an unused entity holds no memory. An entity that comes back soon after it was dropped is kept twice as long the next time, so a caller that returns at a steady pace does not pay for a rebuild on every message.
 - A stopped node takes it, with any message on its way. The journal stays.
 
-Each time, the next message makes a new activation in the state the last committed record gives, as §1.4 promised. The journal is the entity, and an activation can be thrown away ([entity](entity-spec.md) §8). Figure 5 draws the three changes. Its rows also say on which node the journal and the activation sit, which §3.1 explains.
+Each time, the next message makes a new activation in the state the last committed record gives, as §1.4 promised. The journal is the entity, and an activation can be thrown away ([entity](entity-spec.md) §8). Figure 6 draws the three changes. Its rows also say on which node the journal and the activation sit, which §3.1 explains.
 
-![Figure 5, the activation of one entity: three rows, each with what the change does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row a message goes from the caller to the mailbox, an arrow leads from the journal to the state, and the mailbox and the state are made. In the second the mailbox and the state are dashed, dropped, and the journal is kept. In the third a message goes from the caller to a dashed mailbox, the mailbox and the state are dropped, and the journal is kept.](figures/entity-activation.svg)
+![Figure 6, the activation of one entity: three rows, each with what the change does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row a message goes from the caller to the mailbox, an arrow leads from the journal to the state, and the mailbox and the state are made. In the second the mailbox and the state are dashed, dropped, and the journal is kept. In the third a message goes from the caller to a dashed mailbox, the mailbox and the state are dropped, and the journal is kept.](figures/entity-activation.svg)
 
 ### 2.5 The persistent machine
 
@@ -137,9 +152,9 @@ A session takes three steps:
 2. Each time the alarm is due, a capture pulls the workspace from the running machine and journals the files that changed.
 3. `machine.Detach` ends the attachment. After the last one, a final capture stops the machine.
 
-So a machine runs only while someone is connected, and its files are captured before it is thrown away ([machine](machine-spec.md) §5.1, §6). Figure 6 draws the three steps. Of what the journal keeps it draws the workspace alone, and not `Attached`.
+So a machine runs only while someone is connected, and its files are captured before it is thrown away ([machine](machine-spec.md) §5.1, §6). Figure 7 draws the three steps. Of what the journal keeps it draws the workspace alone, and not `Attached`.
 
-![Figure 6, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the workspace, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the workspace to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the workspace, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the workspace, whose last cell is written, and the machine is stopped.](figures/machine.svg)
+![Figure 7, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the workspace, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the workspace to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the workspace, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the workspace, whose last cell is written, and the machine is stopped.](figures/machine.svg)
 
 Activating a persistent machine boots no machine: only an attachment does ([machine](machine-spec.md) §7). After the crash of §1.4 nothing runs `dev-box` until Alice connects again. Her new attachment boots a fresh machine over the workspace as of row 4.
 
@@ -168,9 +183,9 @@ In a cluster a record is committed once a majority of the set, the leader counte
 
 A caller need not know which node leads. It holds a **reference**, a handle made from the machine's name. The name alone places the machine: its hash lies in one shard, and the shard has one leader ([entity](entity-spec.md) §5.2). So a reference finds the leader from any node and sends to it.
 
-Figure 7 draws one entity across a set of three, from the table.
+Figure 8 draws one entity across a set of three, from the table.
 
-![Figure 7, a replica set: three nodes, each in its own frame, each with what its role does and why it is there. The leader, in the middle, holds a mailbox, the state, and the journal, and a caller reaches its mailbox. A replica above and a replica below each hold a journal, and the leader's journal reaches both.](figures/replica-set.svg)
+![Figure 8, a replica set: three nodes, each in its own frame, each with what its role does and why it is there. The leader, in the middle, holds a mailbox, the state, and the journal, and a caller reaches its mailbox. A replica above and a replica below each hold a journal, and the leader's journal reaches both.](figures/replica-set.svg)
 
 Nothing in §1 and §2 changes: the journal has three copies, and committed means stored on two.
 
@@ -183,7 +198,7 @@ Two things could go wrong: the new leader could miss a record, and the old leade
 - Each election has a **term**, a number that only grows.
 - A store's **fence** is the highest term it has accepted, and it refuses an append under a lower one.
 
-So a leader that is only cut off commits nothing: the replicas refuse its term. It also stops its machine and drops its sessions within a bounded time ([machine](machine-spec.md) §7). This change of leader is a **failover**. From the top of Figure 7:
+So a leader that is only cut off commits nothing: the replicas refuse its term. It also stops its machine and drops its sessions within a bounded time ([machine](machine-spec.md) §7). This change of leader is a **failover**. From the top of Figure 8:
 
 | Was | Becomes | Because | Why |
 |---|---|---|---|
@@ -195,9 +210,9 @@ The recovered journal holds every record ever reported committed ([entity-storag
 
 In the example, the node that runs `dev-box` is switched off after row 4. One of the other two is elected and recovers rows 1 to 4. Alice's connection drops. She reconnects, her attachment reaches the new leader, and a fresh machine boots over her files as of row 4.
 
-A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([entity-storage](entity-storage-spec.md) §10). Figure 8 draws the set of Figure 7 after its leader failed.
+A set that loses a replica keeps its majority and carries on. A set that loses two nodes commits nothing until one returns, and no other shard is touched ([entity-storage](entity-storage-spec.md) §10). Figure 9 draws the set of Figure 8 after its leader failed.
 
-![Figure 8, a failover: the three nodes of Figure 7, each with what became of it, how, and why. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](figures/failover.svg)
+![Figure 9, a failover: the three nodes of Figure 8, each with what became of it, how, and why. The replica at the top is now the leader and holds a mailbox, the state, and the journal, and a caller reaches its mailbox. The former leader in the middle is faint, and no arrow reaches it. The new leader's journal reaches the journal of the replica at the foot, round the failed node.](figures/failover.svg)
 
 ### 3.3 A session's way
 
@@ -225,9 +240,9 @@ This section can wait on a first reading. A replica set elects its leader (§3.2
 
 Each decision is the input of the next: the replica set is chosen among the members, the leader among the set, and only the leader appends a record, under a term the stores check ([actor-cluster](actor-cluster-spec.md) §3.5, §5.4.3; [entity-storage](entity-storage-spec.md) §4, §6). So a write waits on no election, and a failover is the third decision made again.
 
-Figure 9 draws the four decisions over a cluster of five nodes, the first at the top.
+Figure 10 draws the four decisions over a cluster of five nodes, the first at the top.
 
-![Figure 9, the decisions of consensus: four rows over the same five nodes, each with what the decision settles, by what, and why. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](figures/consensus.svg)
+![Figure 10, the decisions of consensus: four rows over the same five nodes, each with what the decision settles, by what, and why. In the first every node is a member. In the second three of them are a shard's replica set and two are faint. In the third the middle node of the set is solid: it leads. In the last the leader reaches the two other nodes of the set.](figures/consensus.svg)
 
 The specs hold three details more. A system of one node commits a journal on its one store, with no majority ([entity-storage](entity-storage-spec.md) §2, §3.1). A shard can move from one replica set to another ([entity-storage](entity-storage-spec.md) §6). Replicated storage requires the leader-based control plane the table describes, and the cluster's other modes keep the members some other way ([actor-cluster](actor-cluster-spec.md) §5.4).
 
@@ -251,7 +266,7 @@ The machine host depends on no actor and no entity, so it is on no step of the b
 
 ## 5. Crates
 
-This section is for a reader of the code. Figure 10 draws the product's crates from the layer, dependency, and seam tables of the architecture page ([architecture](architecture.md) §1.2, §2, §3):
+This section is for a reader of the code. Figure 11 draws the product's crates from the layer, dependency, and seam tables of the architecture page ([architecture](architecture.md) §1.2, §2, §3):
 
 - A band is a layer, and holds one crate for each specification: the first crate of the specification's row that depends on another crate of the workspace.
 - The layers built on the write-ahead log stand in one column, and the machine host, built on none of them, in a second.
@@ -259,7 +274,7 @@ This section is for a reader of the code. Figure 10 draws the product's crates f
 - Under a crate's name stand the first plug point and the first boundary its specification's seams table lists for it. A hollow dot marks the plug point, which the crate asks someone to supply, and a full dot the boundary, which it offers.
 - The mount is the one line between the columns: it joins the entity to the machine host, and no dependency does.
 
-![Figure 10, the Machine product: the layers from the write-ahead log to the entity in one column, the machine host in a second, the mount joining the two, and above them the machine and the gateway, each over both columns, each crate with the first plug point and the first boundary of its specification.](figures/machine-crates.svg)
+![Figure 11, the Machine product: the layers from the write-ahead log to the entity in one column, the machine host in a second, the mount joining the two, and above them the machine and the gateway, each over both columns, each crate with the first plug point and the first boundary of its specification.](figures/machine-crates.svg)
 
 ## 6. Deployment
 

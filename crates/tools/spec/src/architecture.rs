@@ -7,8 +7,8 @@
 //! The architecture page is the map of the crates. A product has a page of
 //! its own ([`page`]), which stands alone and holds the tables of its
 //! figures: its build ladder and its steps, the roles, the failover, and the
-//! decisions, and for the Agent the records of its example, the moments of
-//! its crash, the messages, the effects, the rungs, the processes, and the
+//! decisions, the records of its example, and the moments of its crash, and
+//! for the Agent the messages, the effects, the rungs, the processes, and the
 //! hops. A table of what the products share stands on every
 //! page with the same rows ([`SHARED`]), and its figure is drawn from the
 //! first product's page. A page shows its figures ([`shown`]) where it
@@ -433,13 +433,14 @@ pub fn changes(document: &str) -> Vec<Call> {
     done(document, "Change", "Does")
 }
 
-/// The rows of the first table in the Agent's page headed `Moment` and
-/// `What happens`, in page order: a run before its node stops and after.
-pub fn moments() -> Vec<Call> {
-    done(&page(EXECUTION), "Moment", "What happens")
+/// The rows of the first table in a product's page headed `Moment` and
+/// `What happens`, in page order: its example before the node stops and
+/// after.
+pub fn moments(product: &str) -> Vec<Call> {
+    done(&page(product), "Moment", "What happens")
 }
 
-/// One row of the journal table of the Agent's page.
+/// One row of the journal table of a product's page.
 #[derive(Debug, Clone, Default)]
 pub struct Record {
     /// The record's place in the journal, as the page numbers it.
@@ -448,10 +449,10 @@ pub struct Record {
     pub name: String,
 }
 
-/// The rows of the first table in the Agent's page headed `#` and `Record`,
+/// The rows of the first table in a product's page headed `#` and `Record`,
 /// in page order: the journal of the page's example.
-pub fn records() -> Vec<Record> {
-    agent("#", "Record")
+pub fn records(product: &str) -> Vec<Record> {
+    rows_of(&page(product), "#", "Record")
         .into_iter()
         .map(|cells| {
             let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
