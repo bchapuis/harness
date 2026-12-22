@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use actor::Codec;
 use actor::Event;
@@ -160,7 +159,7 @@ async fn run(args: &[String]) -> Result<(), String> {
     .await?;
     eprintln!("[gateway {node}] joined the cluster (client of nodes 1..={nodes})");
 
-    let gateway = agent_gateway::connect(system, &kinds, tokens, config).await?;
+    let gateway = agent_gateway::connect(system.clone(), &kinds, tokens, config).await?;
     #[cfg(unix)]
     if let Some(path) = token_file {
         tokio::spawn(reload_on_sighup(node, gateway.clone(), path));
@@ -170,19 +169,15 @@ async fn run(args: &[String]) -> Result<(), String> {
         .await
         .map_err(|e| format!("bind http {http}: {e}"))?;
     eprintln!("[gateway {node}] listening on {http}");
-    axum::serve(listener, agent_gateway::router(gateway.clone()))
-        .with_graceful_shutdown(async move {
-            actor_runtime::stop_signal().await;
-            eprintln!("[gateway {node}] stop signal received; draining");
-            // Fail `/readyz` and give a load balancer time to notice before
-            // the server stops accepting. A streamed prompt's submit dies with
-            // the process, safely: its turn is journaled, and a re-submit
-            // re-attaches (agent §4.3).
-            gateway.drain();
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        })
-        .await
-        .map_err(|e| format!("serve: {e}"))
+    let stop = async move {
+        actor_runtime::stop_signal().await;
+        eprintln!("[gateway {node}] stop signal received; draining");
+    };
+    let served = agent_gateway::serve(listener, gateway, stop).await;
+    // No leave: an id that left never rejoins (actor-cluster §5.3), and this
+    // gateway comes back under the same one.
+    system.stop();
+    served.map_err(|e| format!("serve: {e}"))
 }
 
 fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String>
@@ -234,5 +229,18 @@ impl EventSink for MembershipLog {
         if event.is_membership() {
             eprintln!("[gateway {}] {event:?}", self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Agent-gateway §8: the refusal comes before the gateway joins or binds.
+    #[tokio::test]
+    async fn the_development_verifier_is_refused_off_loopback() {
+        let args = ["--http", "0.0.0.0:8080"].map(str::to_string);
+        let refused = run(&args).await.expect_err("refused");
+        assert!(refused.starts_with("--tokens is required"), "{refused}");
     }
 }

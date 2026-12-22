@@ -38,7 +38,8 @@ pub struct Origin {
 }
 
 impl Origin {
-    /// Parse a base URL: a scheme and a bare `host[:port]`, no path.
+    /// Parse a base URL: a scheme and a bare `host[:port]`, no path. An IPv6
+    /// address stands in brackets.
     pub fn parse(base: &str) -> Result<Origin, String> {
         let (secure, rest) = if let Some(rest) = base.strip_prefix("https://") {
             (true, rest)
@@ -51,11 +52,25 @@ impl Origin {
         if rest.is_empty() || rest.contains('/') {
             return Err(format!("expected a bare host[:port], got: {base}"));
         }
-        let (host, port) = match rest.rsplit_once(':') {
-            Some((host, port)) => (host, port.parse().map_err(|e| format!("bad port: {e}"))?),
+        // The colons inside an IPv6 address's brackets are not the port's.
+        let after_address = rest.rfind(']').map_or(0, |end| end + 1);
+        let (host, port) = match rest[after_address..].rfind(':') {
+            Some(colon) => {
+                let (host, port) = rest.split_at(after_address + colon);
+                let port = port[1..].parse().map_err(|e| format!("bad port: {e}"))?;
+                (host, port)
+            }
             None => (rest, if secure { 443 } else { 80 }),
         };
-        let host = host.to_string();
+        // `connect` and the certificate check take the address bare.
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host)
+            .to_string();
+        if host.is_empty() {
+            return Err(format!("expected a host, got: {base}"));
+        }
         let tls = if secure {
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
@@ -81,6 +96,12 @@ impl Origin {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<(u16, Reader), String> {
+        // A line break in a header would end it early and start another.
+        for (name, value) in headers {
+            if name.contains(char::is_control) || value.contains(char::is_control) {
+                return Err(format!("the {name:?} header holds a control character"));
+            }
+        }
         let tcp = TcpStream::connect((self.host.as_str(), self.port))
             .await
             .map_err(|e| format!("connect {}:{}: {e}", self.host, self.port))?;
@@ -112,7 +133,9 @@ impl Origin {
     }
 }
 
-/// Send a request's bytes and read the response head.
+/// Send a request's bytes and read the response head. A server can refuse a
+/// request before it has read all of it, and close: the send then fails, and
+/// the refusal is the answer if it still arrives.
 async fn send(mut stream: Box<dyn Io>, request: &[u8]) -> Result<(u16, Reader), String> {
     let sent = async {
         stream.write_all(request).await?;
@@ -120,8 +143,10 @@ async fn send(mut stream: Box<dyn Io>, request: &[u8]) -> Result<(u16, Reader), 
         // reading the response does not write it out.
         stream.flush().await
     };
-    sent.await.map_err(|e| format!("send: {e}"))?;
-    Reader::open(stream).await
+    match sent.await {
+        Ok(()) => Reader::open(stream).await,
+        Err(e) => Reader::open(stream).await.map_err(|_| format!("send: {e}")),
+    }
 }
 
 /// A response body, read after its head.
@@ -135,6 +160,8 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Read up to the final response's body, past the interim (1xx) responses
+    /// that can precede it.
     async fn open(stream: Box<dyn Io>) -> Result<(u16, Reader), String> {
         let mut reader = Reader {
             stream,
@@ -143,17 +170,24 @@ impl Reader {
             chunked: false,
             content_length: None,
         };
-        let end = reader.find(b"\r\n\r\n", MAX_HEAD, "response head").await?;
-        let head: Vec<u8> = reader.buf.drain(..end + 4).collect();
-        let head = String::from_utf8_lossy(&head);
-        let mut lines = head.split("\r\n");
-        let status_line = lines.next().unwrap_or_default();
-        let status = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|code| code.parse().ok())
-            .ok_or_else(|| format!("malformed status line: {status_line}"))?;
-        for line in lines {
+        // The bound is on all the heads together.
+        let mut left = MAX_HEAD;
+        let (status, head) = loop {
+            let end = reader.find(b"\r\n\r\n", left, "response head").await?;
+            left -= end;
+            let head: Vec<u8> = reader.buf.drain(..end + 4).collect();
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let status_line = head.lines().next().unwrap_or_default();
+            let status: u16 = status_line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|code| code.parse().ok())
+                .ok_or_else(|| format!("malformed status line: {status_line}"))?;
+            if !(100..200).contains(&status) {
+                break (status, head);
+            }
+        };
+        for line in head.split("\r\n").skip(1) {
             let Some((name, value)) = line.split_once(':') else {
                 continue;
             };
@@ -205,8 +239,12 @@ impl Reader {
 
     /// The next chunk of a chunked body, or `None` at the zero-length chunk
     /// that ends it. A connection that closes before that chunk is an error,
-    /// since the body was cut short.
+    /// since the body was cut short. A body that is not chunked, as a proxy
+    /// can pass on a stream, comes in the pieces received.
     pub async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+        if !self.chunked {
+            return self.next_piece().await;
+        }
         let end = self.find(b"\r\n", MAX_LINE, "chunk size").await?;
         let line: Vec<u8> = self.buf.drain(..end + 2).collect();
         let line = String::from_utf8_lossy(&line[..end]);
@@ -228,6 +266,27 @@ impl Reader {
             return Err("a chunk is longer than its stated size".to_string());
         }
         Ok(Some(chunk))
+    }
+
+    /// The next bytes of a body framed by its content length or by EOF.
+    async fn next_piece(&mut self) -> Result<Option<Vec<u8>>, String> {
+        if self.content_length == Some(0) {
+            return Ok(None);
+        }
+        if self.buf.is_empty() && !self.fill().await? {
+            return match self.content_length {
+                Some(left) => Err(format!("truncated body: {left} bytes missing")),
+                None => Ok(None),
+            };
+        }
+        let len = self
+            .buf
+            .len()
+            .min(self.content_length.unwrap_or(usize::MAX));
+        if let Some(left) = &mut self.content_length {
+            *left -= len;
+        }
+        Ok(Some(self.buf.drain(..len).collect()))
     }
 
     /// Where `delimiter` first is in the bytes received, which must be within
@@ -324,6 +383,90 @@ mod tests {
         }
     }
 
+    /// The pieces [`Reader::next_chunk`] yields, joined.
+    async fn streamed(raw: &[u8]) -> Result<Vec<u8>, String> {
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        server.write_all(raw).await.expect("write");
+        drop(server);
+        let (_, mut reader) = Reader::open(Box::new(client)).await?;
+        let mut body = Vec::new();
+        while let Some(piece) = reader.next_chunk().await? {
+            body.extend(piece);
+        }
+        Ok(body)
+    }
+
+    #[tokio::test]
+    async fn a_body_that_is_not_chunked_streams_too() {
+        let to_eof = b"HTTP/1.0 200 OK\r\n\r\nevent: end\n\n";
+        assert_eq!(streamed(to_eof).await, Ok(b"event: end\n\n".to_vec()));
+        let by_length = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhellojunk";
+        assert_eq!(streamed(by_length).await, Ok(b"hello".to_vec()));
+        let cut = b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nhello";
+        assert!(streamed(cut).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_interim_response_is_not_the_answer() {
+        let raw = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\
+                    content-length: 99\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+        assert_eq!(response(raw).await, Ok((200, b"ok".to_vec())));
+    }
+
+    /// The refusal reaches the caller, not the broken send behind it.
+    #[tokio::test]
+    async fn a_refusal_sent_before_the_whole_request_is_read_is_the_answer() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        let serve = async move {
+            let mut buf = [0u8; 16];
+            server.read_exact(&mut buf).await.expect("read");
+            let refusal = b"HTTP/1.1 413 Too Large\r\ncontent-length: 2\r\n\r\nno";
+            server.write_all(refusal).await.expect("refuse");
+        };
+        let (got, ()) = tokio::join!(send(Box::new(client), &[b'x'; 4096]), serve);
+        let (status, mut reader) = got.expect("the refusal");
+        assert_eq!(
+            (status, reader.read_body().await),
+            (413, Ok(b"no".to_vec()))
+        );
+
+        // With no answer behind it, the send's own error is reported.
+        let (client, server) = tokio::io::duplex(1024);
+        drop(server);
+        let error = send(Box::new(client), b"x").await.err().expect("fails");
+        assert!(error.starts_with("send: "), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_header_holding_a_line_break_is_refused() {
+        // Nothing listens there, and the refusal comes before the connection.
+        let origin = Origin::parse("http://127.0.0.1:1").expect("parses");
+        let headers = [("x-api-key", "sk-secret\n")];
+        let refused = origin.exchange("GET", "/", &headers, b"").await.err();
+        let refused = refused.expect("refused");
+        assert_eq!(
+            refused,
+            "the \"x-api-key\" header holds a control character"
+        );
+    }
+
+    /// A certificate no `webpki` root signed ends the exchange before the
+    /// request is sent.
+    #[tokio::test]
+    async fn an_untrusted_certificate_is_refused() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let listener = listener.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let serve = async {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            acceptor("127.0.0.1").0.accept(tcp).await.is_err()
+        };
+        let origin = Origin::parse(&format!("https://127.0.0.1:{port}")).expect("parses");
+        let (got, refused) = tokio::join!(origin.exchange("GET", "/", &[], b""), serve);
+        let error = got.err().expect("refused");
+        assert!(error.starts_with("tls: ") && refused, "{error}");
+    }
+
     /// A size no chunk can have is refused, not added to or allocated.
     #[tokio::test]
     async fn an_absurd_size_is_an_error() {
@@ -379,6 +522,23 @@ mod tests {
         }
     }
 
+    /// A TLS server for `name` under a new self-signed certificate.
+    fn acceptor(
+        name: &str,
+    ) -> (
+        tokio_rustls::TlsAcceptor,
+        rustls::pki_types::CertificateDer<'static>,
+    ) {
+        let cert = rcgen::generate_simple_self_signed([name.to_string()]).expect("cert");
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
+        let der = cert.cert.der().clone();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![der.clone()], key.into())
+            .expect("server config");
+        (tokio_rustls::TlsAcceptor::from(Arc::new(config)), der)
+    }
+
     /// A TLS connection over an in-memory pipe that holds `buffer` bytes.
     async fn tls(
         buffer: usize,
@@ -386,13 +546,7 @@ mod tests {
         tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
         tokio_rustls::server::TlsStream<tokio::io::DuplexStream>,
     ) {
-        let cert = rcgen::generate_simple_self_signed(["api.test".to_string()]).expect("cert");
-        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
-        let der = cert.cert.der().clone();
-        let server = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![der.clone()], key.into())
-            .expect("server config");
+        let (server, der) = acceptor("api.test");
         let mut roots = rustls::RootCertStore::empty();
         roots.add(der).expect("root");
         let client = rustls::ClientConfig::builder()
@@ -402,7 +556,7 @@ mod tests {
         let name = ServerName::try_from("api.test").expect("name");
         let (client, server) = tokio::join!(
             TlsConnector::from(Arc::new(client)).connect(name, near),
-            tokio_rustls::TlsAcceptor::from(Arc::new(server)).accept(far),
+            server.accept(far),
         );
         (client.expect("connect"), server.expect("accept"))
     }
@@ -461,6 +615,16 @@ mod tests {
         assert!(Origin::parse("ftp://x").is_err());
         assert!(Origin::parse("https://host/path").is_err());
         assert!(Origin::parse("http://host:port").is_err());
+
+        for (base, host, port) in [
+            ("http://[::1]:8080", "::1", 8080),
+            ("http://[::1]", "::1", 80),
+            ("https://[2001:db8::1]", "2001:db8::1", 443),
+        ] {
+            let origin = Origin::parse(base).expect(base);
+            assert_eq!((origin.host.as_str(), origin.port), (host, port));
+        }
+        assert!(Origin::parse("http://:8080").is_err());
 
         let origin = Origin::parse("http://gw:8080/").expect("parses");
         assert_eq!((origin.host.as_str(), origin.port), ("gw", 8080));

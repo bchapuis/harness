@@ -93,16 +93,18 @@ A stream carries committed records as Server-Sent Events (§7.2).
 - The gateway MUST bound the request body.
 - A stream MUST resume strictly after the cursor its request presents: the last event id when it is a sequence number, else `from` (§7.1).
 - A stream MUST emit `truncated` before resuming past a compaction gap.
-- A follow stream MUST end with `end` once its turn has ended, as following a turn does (agent §3.4): after the batch holding the turn's `RunEnded`, or at once when the turn's recorded outcome shows it ended behind the cursor.
+- A follow stream MUST end with `end` once its turn has ended, as following a turn does (agent §3.4): after the batch holding the turn's `RunEnded`, or at once when the turn's recorded outcome shows it ended and no such record is left after the cursor. The record can lie behind the cursor, or compaction can have removed it; the stream then ends without `truncated`, since it resumes past nothing.
 - A follow stream MUST stay open on a turn not yet accepted.
-- A streamed prompt MUST end with `outcome` once its run has ended: after the batch holding the turn's `RunEnded`, or alone, without waiting for that record, when it lies behind the cursor.
+- A streamed prompt MUST end with `outcome` once its run has ended: after the batch holding the turn's `RunEnded`, or alone, without waiting for that record, when it lies behind the cursor. This holds when the reply to its submit is lost (agent §4.3): the gateway then submits the turn again, which answers from the recorded outcome. If the records cannot be read once the outcome is known, `outcome` ends the stream all the same.
 - A streamed prompt MUST end with `error` once its submit is refused (a `409` or `410` code, §7.3) or the caller's wait ends.
+- A gateway MUST stop waiting for a streamed prompt's outcome once its client has gone. The run continues.
+- A gateway asked to stop MUST fail its readiness (§7.1) first, and MUST end within a fixed bound whatever is still open. A prompt or a stream it cuts MUST fail with `unavailable`, unless its outcome is known; the run continues, and a client resumes through any gateway.
 
 ## 7. Registries
 
 ### 7.1 Routes, bodies, and headers
 
-`{kind}` is a kind and `{agent}` a client agent id. `from` is a cursor (0 when absent), `limit` a page size (500 when absent), and `turn` a turn id (agent §4.3).
+`{kind}` is a kind and `{agent}` a client agent id. `from` is a cursor (0 when absent), `limit` a page size from 1 to 1024 (500 when absent; any other draws `400`), and `turn` a turn id (agent §4.3).
 
 | Route | Query | Effect |
 |---|---|---|
@@ -163,7 +165,7 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 
 | Status | `code` | Cause |
 |---|---|---|
-| `400` | `bad_request` | malformed path, query, agent id, or body, or a body over the bound (§6) |
+| `400` | `bad_request` | malformed path, query, agent id, or body, a page size out of range (§7.1), or a body over the bound (§6) |
 | `401` | `unauthorized` | missing or rejected token |
 | `404` | `unknown_kind` | a kind the gateway does not route |
 | `404` | `unknown_agent` | an archive or unarchive of an agent no turn created |
@@ -175,8 +177,8 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 | `410` | `deleted` | a prompt, archive, or unarchive of a deleted agent |
 | `500` | `internal` | a fault inside the gateway, such as a streamed prompt whose submit did not return |
 | `502` | `upstream` | any other failure reaching the cluster |
-| `503` | `unavailable` | unreachable, backpressure, no quorum, or a leadership move: retryable |
-| `504` | `timeout` | the wait lapsed: re-submitting the same turn id re-attaches |
+| `503` | `unavailable` | unreachable, backpressure, no quorum, a leadership move, or a gateway that is stopping (§6): retryable |
+| `504` | `timeout` | the wait lapsed: re-submitting the same turn id re-attaches. A wait of 0 lapses before the turn is submitted |
 
 `turn_conflict`, `kind_mismatch`, and `deleted` are permanent rejections, which a client MUST NOT retry (agent §4.3, §4.5).
 
@@ -184,5 +186,5 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 
 - **Trust boundary:** holding agent references and the cluster secret, the gateway sits inside the cluster's trust boundary; untrusted callers reach it only over HTTP.
 - **Identity and isolation:** the gateway alone decides identity, and key prefixing isolates principals (§5).
-- **Tokens:** the gateway MUST NOT log tokens, and MUST refuse to serve a development verifier on a non-loopback bind. A deployment SHOULD supply tokens by file or secret store, not on a command line.
+- **Tokens:** the gateway MUST NOT log tokens, which holds for an error in a token file too, and MUST refuse to serve a development verifier on a non-loopback bind. A deployment SHOULD supply tokens by file or secret store, not on a command line.
 - **Transport:** public TLS terminates in front of the gateway: a bearer token is readable over plaintext. The cluster transport is plaintext on a trusted network, guarded by the cluster secret; a deployment whose transport crosses untrusted links MUST provision mutual TLS on it.

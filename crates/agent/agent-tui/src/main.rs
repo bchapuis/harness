@@ -2,9 +2,10 @@
 //!
 //! It opens one agent, the one its argument names or a new one, sends it a
 //! turn, shows the records the run commits as they stream in, cancels the
-//! run, and archives or deletes the agent. It speaks the gateway's HTTP/SSE surface (`docs/agent-gateway-spec.md`) and holds
-//! no durable state: [`client`] makes the calls, [`app`] holds what they
-//! return, and [`ui`] draws it.
+//! run, and archives or deletes the agent. It speaks the gateway's HTTP/SSE
+//! surface (`docs/agent-gateway-spec.md`) and holds no durable state:
+//! [`client`] makes the calls, [`app`] holds what they return, and [`ui`]
+//! draws it.
 
 mod app;
 mod client;
@@ -87,12 +88,15 @@ fn run(args: &[String]) -> Result<(), String> {
     result.map_err(|e| format!("terminal: {e}"))
 }
 
-/// A random agent id, so that the first prompt creates a new agent. The
-/// randomness is the seed std draws from the system for its hash maps: the
-/// tree's lints keep the wall clock out of reach.
+/// A random agent id, so that the first prompt creates a new agent.
 fn new_agent() -> String {
-    let id = RandomState::new().hash_one(std::process::id());
-    format!("a-{id:016x}")
+    format!("a-{:016x}", random())
+}
+
+/// A random number, from the seed std draws from the system for its hash maps:
+/// the tree's lints keep the wall clock out of reach.
+fn random() -> u64 {
+    RandomState::new().hash_one(std::process::id())
 }
 
 /// Draw the app and feed it updates and keys until Ctrl-C.

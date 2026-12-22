@@ -34,6 +34,7 @@ use agent::Usage;
 use agent_gateway::Gateway;
 use agent_gateway::GatewayConfig;
 use agent_gateway::auth::InsecureTokens;
+use agent_gateway::auth::StaticTokens;
 use agent_gateway::wire;
 use axum::body::Body;
 use axum::body::to_bytes;
@@ -41,6 +42,8 @@ use axum::http::Request;
 use entity::EntityConfig;
 use serde_json::Value;
 use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 
 type Sys = LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
@@ -78,6 +81,14 @@ impl SandboxProvider for NoSandbox {
 /// A gateway over a system hosting two kinds. `worker`
 /// snapshots every six records, so four turns compact its journal.
 async fn gateway(config: GatewayConfig) -> Arc<Gateway<Sys>> {
+    let kinds = [KindId::new("assistant"), KindId::new("worker")];
+    agent_gateway::connect(hosting(), &kinds, Arc::new(InsecureTokens), config)
+        .await
+        .expect("discovery on one system is immediate")
+}
+
+/// The system that hosts the two kinds.
+fn hosting() -> Sys {
     let kind = |entity: EntityConfig| {
         Kind::new("a prompt")
             .model(ModelConfig {
@@ -112,10 +123,7 @@ async fn gateway(config: GatewayConfig) -> Arc<Gateway<Sys>> {
         Arc::new(DoneModel),
         Arc::new(NoSandbox),
     );
-    let kinds = [KindId::new("assistant"), KindId::new("worker")];
-    agent_gateway::connect(system, &kinds, Arc::new(InsecureTokens), config)
-        .await
-        .expect("discovery on one system is immediate")
+    system
 }
 
 const ALICE: (&str, &str) = ("authorization", "Bearer alice");
@@ -216,6 +224,15 @@ async fn a_client_target_reaches_its_route() {
     let page: wire::Records = serde_json::from_str(&page).unwrap();
     let last = &page.records.last().expect("the run's records").1;
     assert!(matches!(&last.body, wire::RecordBody::RunEnded { turn: t, .. } if t == &turn));
+
+    let target = wire::target::stream(&kind, "de mo", &turn, Seq::ZERO);
+    let (_, _, stream) = send(&gw, "GET", &target, &[ALICE], "").await;
+    assert!(stream.contains("event: end"), "{stream}");
+
+    // An id that names no agent is refused as one, not as an unknown route.
+    let target = wire::target::records(&kind, "a/b", Seq::ZERO);
+    let (status, _, body) = send(&gw, "GET", &target, &[ALICE], "").await;
+    assert_eq!((status, code(&body)), (400, json!("bad_request")));
 
     let target = wire::target::cancel(&kind, "de mo", &turn);
     assert_eq!(send(&gw, "POST", &target, &[ALICE], "").await.0, 204);
@@ -372,6 +389,20 @@ async fn an_unparsed_or_unrouted_request_fails_in_the_envelope() {
             400,
             "bad_request",
         ),
+        (
+            "GET",
+            "/v1/assistant/demo/records?limit=0",
+            &[ALICE],
+            400,
+            "bad_request",
+        ),
+        (
+            "GET",
+            "/v1/assistant/demo/records?limit=1025",
+            &[ALICE],
+            400,
+            "bad_request",
+        ),
         ("GET", "/v1/assistant/demo/nope", &[ALICE], 404, "not_found"),
         ("GET", "/v1", &[ALICE], 404, "not_found"),
         (
@@ -418,6 +449,7 @@ async fn a_malformed_or_unknown_request_records_nothing() {
     for (uri, body, status, expected) in [
         ("/v1/nope/demo/prompt", prompt, 404, "unknown_kind"),
         ("/v1/assistant/a%2Fb/prompt", prompt, 400, "bad_request"),
+        ("/v1/assistant//prompt", prompt, 400, "bad_request"),
         (
             "/v1/assistant/demo/prompt",
             r#"{"turn":"t-1""#,
@@ -439,10 +471,14 @@ async fn the_limits_bound_the_wait_and_the_body() {
     let gw = gateway(GatewayConfig {
         max_timeout_secs: 0,
         max_body_bytes: 64,
+        ..GatewayConfig::default()
     })
     .await;
     let (status, body) = prompt(&gw, "demo", &[ALICE], "hi").await;
     assert_eq!((status, code(&body)), (504, json!("timeout")));
+    let (_, stream) = prompt(&gw, "demo", &[ALICE, SSE], "hi").await;
+    assert!(stream.starts_with("event: error"), "{stream}");
+    assert!(stream.contains(r#""code":"timeout""#), "{stream}");
     let (status, body) = prompt(&gw, "demo", &[ALICE], &"x".repeat(64)).await;
     assert_eq!((status, code(&body)), (400, json!("bad_request")));
 }
@@ -531,4 +567,69 @@ async fn compaction_is_reported_never_skipped_silently() {
     let truncated = format!("event: truncated\ndata: {{\"base\":{base}}}\nid: {base}\n");
     assert!(stream.starts_with(&truncated), "{stream}");
     assert!(stream.contains("event: records"), "{stream}");
+}
+
+/// Agent-gateway §3.2: a rotation takes effect on the next request.
+#[tokio::test]
+async fn a_rotation_replaces_the_tokens_while_serving() {
+    let gw = gateway(GatewayConfig::default()).await;
+    let uri = "/v1/assistant/demo/records";
+    assert_eq!(send(&gw, "GET", uri, &[ALICE], "").await.0, 200);
+    let tokens = StaticTokens::parse("alice s3cret").unwrap_or_else(|e| panic!("{e}"));
+    gw.reload_tokens(Arc::new(tokens));
+    assert_eq!(send(&gw, "GET", uri, &[ALICE], "").await.0, 401);
+    let rotated = ("authorization", "Bearer s3cret");
+    assert_eq!(send(&gw, "GET", uri, &[rotated], "").await.0, 200);
+}
+
+/// Agent-gateway §4: one kind no node hosts keeps the gateway from serving.
+#[tokio::test]
+async fn a_gateway_waits_for_every_kind_to_resolve() {
+    let kinds = [KindId::new("assistant"), KindId::new("nope")];
+    let config = GatewayConfig::default();
+    let connect = agent_gateway::connect(hosting(), &kinds, Arc::new(InsecureTokens), config);
+    let waited = tokio::time::timeout(Duration::from_millis(500), connect).await;
+    assert!(waited.is_err(), "it still waits");
+}
+
+/// Agent-gateway §6: a stop ends within its bound though a stream follows a turn
+/// that never comes, and the stream learns that it was cut.
+#[tokio::test]
+async fn a_stop_ends_the_streams_still_open() {
+    let gw = gateway(GatewayConfig {
+        stop_notice: Duration::from_millis(100),
+        stop_drain: Duration::from_millis(100),
+        ..GatewayConfig::default()
+    })
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = tokio::spawn(agent_gateway::serve(listener, gw.clone(), async move {
+        let _ = stopped.await;
+    }));
+
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = "GET /v1/assistant/demo/stream?turn=t-9 HTTP/1.1\r\nhost: gw\r\n\
+                   authorization: Bearer alice\r\n\r\n";
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut received = vec![0; 4096];
+    let n = client.read(&mut received).await.unwrap();
+    received.truncate(n);
+    assert!(received.starts_with(b"HTTP/1.1 200 OK"), "the stream opens");
+    // It stays open on a turn not yet accepted (agent-gateway §6).
+    let more = tokio::time::timeout(Duration::from_millis(200), client.read_u8()).await;
+    assert!(more.is_err(), "nothing ends it");
+
+    stop.send(()).unwrap();
+    let ends = async {
+        client.read_to_end(&mut received).await.unwrap();
+        served.await.unwrap().unwrap();
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), ends).await;
+    ended.expect("the stop is bounded");
+    let received = String::from_utf8(received).unwrap();
+    assert!(received.contains("event: error"), "{received}");
+    assert!(received.contains(r#""code":"unavailable""#), "{received}");
+    assert_eq!(send(&gw, "GET", "/readyz", &[], "").await.0, 503);
 }

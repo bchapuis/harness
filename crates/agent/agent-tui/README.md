@@ -57,6 +57,8 @@ A prompt that is one of these words alone is a command on the open agent, not a 
 - The client keeps no list of agents, and the gateway offers none: an agent is reached by its id alone.
 - One agent per run of the client, and quitting does not cancel the run in flight.
 - Opening an agent reads one page of its records, 500 by the gateway's default. The rest appear with the next run.
+- A stream that is lost, or whose wait lapsed, is taken up again from the last record shown, by sending the same turn. After about a minute of attempts that bring nothing new, the client gives up and `Esc` no longer reaches the run, which may still go on: open the agent again to read what it did.
 - The prompt is one line, edited at its end.
-- The transcript is plain text. A tool's input and result are cut to 160 characters, and a record outside the conversation shows in its debug form. Width is counted in characters, so a wide one pushes its row past the gateway.
+- The transcript is plain text. A tool's input and result are cut to 160 characters, and a record outside the conversation shows in its debug form. Width is counted in characters, so a wide one pushes its row past the edge.
+- A control character in a record, such as the escape that starts a terminal command, is drawn as `�`, and a tab as four spaces: a model can quote text that nobody here vouches for.
 - The tests cover the requests, the state, and the screen as drawn into a buffer. Nothing drives the client through a real terminal.

@@ -49,6 +49,7 @@ pub mod target {
     use super::KindId;
     use super::PROMPT;
     use super::RECORDS;
+    use super::STREAM;
     use super::Seq;
     use super::TurnId;
     use super::UNARCHIVE;
@@ -59,6 +60,11 @@ pub mod target {
 
     pub fn records(kind: &KindId, agent: &str, from: Seq) -> String {
         format!("{}?from={}", path(RECORDS, kind, agent), from.value())
+    }
+
+    pub fn stream(kind: &KindId, agent: &str, turn: &TurnId, from: Seq) -> String {
+        let (turn, from) = (encode(turn.as_str()), from.value());
+        format!("{}?turn={turn}&from={from}", path(STREAM, kind, agent))
     }
 
     pub fn cancel(kind: &KindId, agent: &str, turn: &TurnId) -> String {
@@ -85,12 +91,13 @@ pub mod target {
             .replace("{agent}", &encode(agent))
     }
 
-    /// Percent-encode what would break the request line. `/` passes: the gateway
-    /// refuses an agent id that holds one (agent-gateway §5), and says so.
+    /// Percent-encode all but the unreserved characters. A `/` left as it is
+    /// would name another route, and the gateway could not say that no agent
+    /// id holds one (agent-gateway §5).
     fn encode(segment: &str) -> String {
         let mut out = String::new();
         for byte in segment.bytes() {
-            if byte.is_ascii_alphanumeric() || b"-_.~/".contains(&byte) {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
                 out.push(byte as char);
             } else {
                 out.push_str(&format!("%{byte:02X}"));
@@ -105,6 +112,9 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
 
 /// The page size of a read that states none.
 pub const DEFAULT_LIMIT: u32 = 500;
+
+/// The largest page a read can ask for: the agent's own bound (agent §3.4).
+pub const MAX_LIMIT: u32 = agent::MAX_RECORDS_PAGE;
 
 /// A prompt's body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -498,6 +508,10 @@ mod tests {
                 r#"{"ToolOutcome":{"turn":"t-1","call":"c-1","outcome":{"Err":{"Delegation":"d"}}}}"#,
             ),
             (
+                tool(Err(ToolError::Overloaded { tier: Tier::Native })),
+                r#"{"ToolOutcome":{"turn":"t-1","call":"c-1","outcome":{"Err":{"Overloaded":{"tier":"Native"}}}}}"#,
+            ),
+            (
                 Journaled::ChildRun {
                     turn: turn(),
                     call: call(),
@@ -712,11 +726,15 @@ mod tests {
         let kind = KindId::new("assistant");
         assert_eq!(
             target::records(&kind, "de mo/é", Seq::ZERO),
-            "/v1/assistant/de%20mo/%C3%A9/records?from=0"
+            "/v1/assistant/de%20mo%2F%C3%A9/records?from=0"
         );
         assert_eq!(
             target::prompt(&kind, "demo", Seq::new(17)),
             "/v1/assistant/demo/prompt?from=17"
+        );
+        assert_eq!(
+            target::stream(&kind, "demo", &TurnId::new("t 1"), Seq::new(17)),
+            "/v1/assistant/demo/stream?turn=t%201&from=17"
         );
         assert_eq!(
             target::cancel(&kind, "demo", &TurnId::new("t-12-3?&")),

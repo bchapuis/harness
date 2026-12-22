@@ -40,14 +40,19 @@ pub trait TokenVerifier: Send + Sync {
 pub struct StaticTokens(HashMap<String, PrincipalId>);
 
 impl StaticTokens {
-    /// Parse a tokens file: `<principal> <token>` per line, blank lines and
-    /// `#` comments ignored. A token listed twice is an error, since it would
-    /// name two principals.
+    /// Parse a tokens file: `<principal> <token>` per line. Blank lines are
+    /// ignored, and so is a comment, from a `#` that opens a field to the end
+    /// of its line; one inside a token is the token's own. A token listed
+    /// twice is an error, since it would name two principals. An error names
+    /// the line and quotes none of it: a token can stand in any field of a
+    /// malformed one (agent-gateway §8).
     pub fn parse(text: &str) -> Result<StaticTokens, String> {
         let mut tokens = HashMap::new();
         for (n, line) in text.lines().enumerate() {
             let n = n + 1;
-            let mut fields = line.split('#').next().unwrap_or("").split_whitespace();
+            let mut fields = line
+                .split_whitespace()
+                .take_while(|field| !field.starts_with('#'));
             let Some(principal) = fields.next() else {
                 continue;
             };
@@ -58,7 +63,7 @@ impl StaticTokens {
                 return Err(format!("line {n}: trailing text after the token"));
             }
             let principal = PrincipalId::parse(principal)
-                .ok_or_else(|| format!("line {n}: invalid principal `{principal}`"))?;
+                .ok_or_else(|| format!("line {n}: invalid principal"))?;
             if tokens.insert(token.to_string(), principal).is_some() {
                 return Err(format!("line {n}: token reused across principals"));
             }
@@ -142,12 +147,14 @@ mod tests {
 
     #[test]
     fn static_tokens_authenticate_only_listed_secrets() {
-        let tokens =
-            StaticTokens::parse("# tokens\n\nalice  s3cret-alice\nbob\ts3cret-bob  # bob's key\n")
-                .unwrap_or_else(|e| panic!("{e}"));
+        let tokens = StaticTokens::parse(
+            "# tokens\n\nalice  s3cret-alice\nbob\ts3cret-bob  # bob's key\ncarol abc#def\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(tokens.verify("abc#def"), Some(principal("carol")));
         assert_eq!(tokens.verify("s3cret-alice"), Some(principal("alice")));
         assert_eq!(tokens.verify("s3cret-bob"), Some(principal("bob")));
-        for unknown in ["guess", "alice", ""] {
+        for unknown in ["guess", "alice", "abc", ""] {
             assert_eq!(tokens.verify(unknown), None, "{unknown:?}");
         }
     }
@@ -164,6 +171,19 @@ mod tests {
                 panic!("{text:?} parsed");
             };
             assert!(e.starts_with(error), "{e}");
+        }
+    }
+
+    /// Agent-gateway §8: the errors go to the log.
+    #[test]
+    fn a_malformed_tokens_file_leaks_no_token() {
+        for text in [
+            "s3cret+/= alice",
+            "alice s3cret trailing",
+            "a s3cret\nb s3cret",
+        ] {
+            let e = StaticTokens::parse(text).err().expect("refused");
+            assert!(!e.contains("s3cret"), "{e}");
         }
     }
 
