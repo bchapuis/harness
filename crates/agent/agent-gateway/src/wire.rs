@@ -526,13 +526,6 @@ mod tests {
             (
                 Journaled::TierAcquired {
                     turn: turn(),
-                    tier: Tier::Workspace,
-                },
-                r#"{"TierAcquired":{"turn":"t-1","tier":"Workspace"}}"#,
-            ),
-            (
-                Journaled::TierAcquired {
-                    turn: turn(),
                     tier: Tier::Compute,
                 },
                 r#"{"TierAcquired":{"turn":"t-1","tier":"Compute"}}"#,

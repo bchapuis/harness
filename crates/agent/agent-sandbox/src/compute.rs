@@ -40,11 +40,12 @@
 use std::sync::Arc;
 
 use agent::ComputeLimits;
+use agent::HeldFiles;
 use agent::OnOrphan;
 use agent::Tier;
+use agent::ToolBody;
 use agent::ToolDecl;
 use agent::ToolError;
-use cap_std::fs::Dir;
 use serde_json::Value;
 use serde_json::json;
 use wasmtime::Caller;
@@ -102,15 +103,15 @@ pub(crate) fn run_js_tool() -> ToolDecl {
                 }
             }
         }),
-        tier: Tier::Compute,
         on_orphan: OnOrphan::Interrupt,
         timeout: None,
+        body: ToolBody::Sandboxed(Tier::Compute),
     }
 }
 
 /// What the host functions of one call see.
 struct HostState {
-    dir: Arc<Dir>,
+    files: HeldFiles,
     seed: u64,
     limits: StoreLimits,
     /// The xorshift64* state behind `random_get`.
@@ -153,14 +154,14 @@ impl ComputeTier {
     /// runaway module, not the runtime's timeout.
     pub(crate) async fn call(
         &self,
-        dir: &Arc<Dir>,
+        files: HeldFiles,
         name: &str,
         input: &Value,
     ) -> Result<Value, ToolError> {
         if name != "run_js" {
             return Err(crate::unknown_tool(name));
         }
-        let script = script(dir, input)?;
+        let script = script(&files, input)?;
         let Some(runner) = &self.runner else {
             return Err(ToolError::Sandbox(
                 "run_js needs the `qjs.wasm` runner module: register it with \
@@ -181,7 +182,7 @@ impl ComputeTier {
             "script": script,
             "input": input.get("input").cloned().unwrap_or(Value::Null),
         });
-        self.run(dir, compiled, &request)
+        self.run(files, compiled, &request)
     }
 
     /// The environment's weight against the node's admission bound
@@ -196,7 +197,7 @@ impl ComputeTier {
 
     /// Drop the compiled runner after an eviction. The next call builds it
     /// again. Never waits, since an eviction's teardown may be abandoned while
-    /// it does (`agent::Evict`), nor needs to: only an idle lease is evicted.
+    /// it does (`crate::admission::Evict`), nor needs to: only an idle lease is evicted.
     pub(crate) fn forget(&self) {
         if let Ok(mut slot) = self.slot.try_lock() {
             slot.compiled = None;
@@ -214,14 +215,14 @@ impl ComputeTier {
     /// One execution: a fresh store, a fresh instance, the ABI round trip.
     fn run(
         &self,
-        dir: &Arc<Dir>,
+        files: HeldFiles,
         (linker, module): &Compiled,
         request: &Value,
     ) -> Result<Value, ToolError> {
         let mut store = Store::new(
             linker.engine(),
             HostState {
-                dir: Arc::clone(dir),
+                files,
                 seed: self.seed,
                 // Instantiation allocates on the host before any fuel is
                 // spent (a table of N entries is N pointers), so every axis
@@ -288,13 +289,14 @@ impl ComputeTier {
 }
 
 /// The `run_js` source: inline `code`, or a capped workspace `file`.
-fn script(dir: &Dir, input: &Value) -> Result<String, ToolError> {
+fn script(files: &HeldFiles, input: &Value) -> Result<String, ToolError> {
     let code = input.get("code").and_then(Value::as_str);
     let file = input.get("file").and_then(Value::as_str);
     match (code, file) {
         (Some(code), None) => Ok(code.to_string()),
         (None, Some(file)) => {
-            let bytes = crate::files::read(dir, file, MAX_SCRIPT_BYTES)
+            let bytes = files
+                .read(file, MAX_SCRIPT_BYTES)
                 .map_err(|e| ToolError::Sandbox(format!("run_js: {file}: {e}")))?;
             String::from_utf8(bytes)
                 .map_err(|_| ToolError::InvalidArguments("script is not UTF-8".to_string()))
@@ -343,7 +345,7 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
                 return Ok(-1);
             };
             // Regular files only: a directory's size is OS state (S2).
-            let size = caller.data().dir.metadata(&path).ok();
+            let size = caller.data().files.dir().metadata(&path).ok();
             Ok(size.filter(|m| m.is_file()).map_or(-1, |m| m.len() as i64))
         },
     )?;
@@ -360,7 +362,7 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
                 return Ok(-1);
             };
             let (data, state) = module_memory(&mut caller)?;
-            let Ok((file, size)) = crate::files::open(&state.dir, &path) else {
+            let Ok((file, size)) = state.files.open(&path) else {
                 return Ok(-1);
             };
             // The file streams into the module's own memory: neither its size
@@ -384,13 +386,7 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
             };
             let (data, state) = module_memory(&mut caller)?;
             let bytes = &*module_slice(data, src_ptr, src_len, "workspace_write")?;
-            if let Some(parent) = std::path::Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-                && state.dir.create_dir_all(parent).is_err()
-            {
-                return Ok(-1);
-            }
-            Ok(match crate::files::write(&state.dir, &path, bytes) {
+            Ok(match state.files.write(&path, bytes) {
                 Ok(()) => src_len.max(0) as i64,
                 Err(_) => -1,
             })

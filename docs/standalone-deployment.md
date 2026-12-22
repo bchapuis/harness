@@ -21,7 +21,7 @@ Two agent kinds are registered on every node:
 
 A `worker` the assistant delegates to gets its default budget or an equal share of what the assistant has left, whichever is less (agent §8.1): about 49k tokens and 12 steps each for three at once, with as much left to the assistant.
 
-Every mechanism carries the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove_path`) over the agent's workspace facet (entity-facets §5.1), so its files survive hibernation, migration, and node loss. The `container` and `microvm` mechanisms add `shell` (the Native tier) and `run_js` (the hermetic QuickJS Compute tier, agent-sandbox §5.2). `--mechanism none` has the file tools alone.
+Under every mechanism both kinds have the typed file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `remove_path`), which run in the node on the agent's workspace facet (agent §5.5, entity-facets §5.1), so its files survive hibernation, migration, and node loss. The `container` and `microvm` mechanisms add `shell` (the Native tier) and `run_js` (the hermetic QuickJS Compute tier, agent-sandbox §5.2). `--mechanism none` leaves the file tools alone.
 
 ## Prerequisites
 

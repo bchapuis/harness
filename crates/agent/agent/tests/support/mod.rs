@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -34,6 +33,7 @@ use actor_simulation::Simulation;
 use actor_simulation::Verify;
 use actor_simulation::Workload;
 use actor_simulation::run_seed;
+use agent::Admitted;
 use agent::AgentId;
 use agent::AgentRef;
 use agent::AgentSystem;
@@ -42,6 +42,7 @@ use agent::Budget;
 use agent::CallId;
 use agent::DELEGATE;
 use agent::EntityConfig;
+use agent::Files;
 use agent::Kind;
 use agent::KindId;
 use agent::Kinds;
@@ -57,6 +58,7 @@ use agent::SandboxError;
 use agent::SandboxProvider;
 use agent::Seq;
 use agent::Tier;
+use agent::ToolBody;
 use agent::ToolCall;
 use agent::ToolError;
 use agent::TranscriptEntry;
@@ -182,7 +184,7 @@ pub fn agent_system_with<S: EntitySystem>(
 ) -> AgentSystem<S> {
     AgentSystem::builder(system.clone(), kinds)
         .config(config)
-        .host_all(Arc::new(model), Arc::new(sandboxes))
+        .host_all(Arc::new(model), Some(Arc::new(sandboxes)))
         .build()
 }
 
@@ -219,11 +221,14 @@ pub fn object() -> Value {
     json!({ "type": "object" })
 }
 
-/// The kind most suites run: one `shell` tool at the `Workspace` tier, which
-/// journals no `TierAcquired`, and a brisk idle window.
+/// A tool at the tier most suites run theirs at.
+pub const NATIVE: ToolBody = ToolBody::Sandboxed(Tier::Native);
+
+/// The kind most suites run: one `shell` tool, whose first call in an
+/// activation journals a `TierAcquired`, and a brisk idle window.
 pub fn worker() -> Kind {
     Kind::new("worker")
-        .tool("shell", "run a command", &object(), Tier::Workspace)
+        .tool("shell", "run a command", &object(), NATIVE)
         .budget(Budget::new(10_000, 10))
         .entity(idle(BRISK))
 }
@@ -395,8 +400,6 @@ pub struct Seen {
     pub opened: usize,
     pub released: usize,
     pub calls: Vec<(Tier, String)>,
-    /// Captures the runtime ran through the sandbox (§3.3).
-    pub captures: usize,
 }
 
 /// A provider whose every sandbox answers a call from one closure. Clones
@@ -488,7 +491,7 @@ impl SandboxProvider for ScriptedSandboxes {
         &self,
         _agent: &AgentId,
         _config: &SandboxConfig,
-        workspace: &Path,
+        files: Arc<Files>,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
         assert!(!self.panic_open.load(Ordering::SeqCst), "scripted panic");
         let result: Result<Arc<dyn Sandbox>, SandboxError> =
@@ -496,7 +499,7 @@ impl SandboxProvider for ScriptedSandboxes {
                 Err(SandboxError("scripted open failure".to_string()))
             } else {
                 self.seen.lock().unwrap().opened += 1;
-                *self.workspace.lock().unwrap() = Some(workspace.to_path_buf());
+                *self.workspace.lock().unwrap() = Some(files.path().to_path_buf());
                 Ok(Arc::new(self.clone()))
             };
         let delay = self.open_delay.clone();
@@ -510,28 +513,24 @@ impl SandboxProvider for ScriptedSandboxes {
 }
 
 impl Sandbox for ScriptedSandboxes {
-    fn call(
+    fn admit(
         &self,
         tier: Tier,
         name: &str,
         input: Value,
-    ) -> BoxFuture<'static, Result<Value, ToolError>> {
+    ) -> BoxFuture<'static, Result<Admitted, ToolError>> {
         let call = (tier, name.to_string());
         self.seen.lock().unwrap().calls.push(call);
         let result = (self.behavior)(name, &input);
         let delay = self.call_delay.clone();
         let delay = delay.filter(|(_, _, only)| only.is_none_or(|tool| tool == name));
-        Box::pin(async move {
+        let call = async move {
             if let Some((clock, delay, _)) = delay {
                 clock.sleep(delay).await;
             }
             result
-        })
-    }
-
-    fn capture(&self, read: &mut dyn FnMut()) {
-        self.seen.lock().unwrap().captures += 1;
-        read()
+        };
+        Box::pin(async move { Ok(Box::pin(call) as Admitted) })
     }
 
     fn release(&self) -> BoxFuture<'static, ()> {

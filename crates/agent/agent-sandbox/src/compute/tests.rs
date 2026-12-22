@@ -3,6 +3,7 @@
 //! release half of S5. `tests/compute.rs`
 //! runs the real runner.
 
+use agent::Files;
 use futures::executor::block_on;
 
 use super::*;
@@ -74,24 +75,29 @@ fn module(prelude: &str, body: &str) -> String {
 
 struct Bench {
     root: tempfile::TempDir,
-    dir: Arc<Dir>,
+    files: Arc<Files>,
     compute: ComputeTier,
 }
 
 fn bench(wat: &str, seed: u64, limits: ComputeLimits) -> Bench {
     let root = tempfile::tempdir().expect("tempdir");
-    let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).expect("open");
+    let files = Files::open(root.path()).expect("open");
     let runner = wat::parse_str(wat).expect("wat");
     Bench {
         root,
-        dir: Arc::new(dir),
+        files: Arc::new(files),
         compute: ComputeTier::new(seed, limits, Some(runner.into())),
     }
 }
 
 impl Bench {
+    /// A call on `tier`, holding this bench's files as the sandbox does.
+    fn call(&self, tier: &ComputeTier, name: &str, input: &Value) -> Result<Value, ToolError> {
+        block_on(async { tier.call(self.files.hold().await, name, input).await })
+    }
+
     fn run(&self, input: Value) -> Result<Value, ToolError> {
-        block_on(self.compute.call(&self.dir, "run_js", &input))
+        self.call(&self.compute, "run_js", &input)
     }
 }
 
@@ -125,7 +131,7 @@ fn the_runner_receives_the_script_and_the_input() {
     let out = bench.run(json!({"code": "1 + 1", "input": {"n": 41}}));
     assert_eq!(out, Ok(json!({"script": "1 + 1", "input": {"n": 41}})));
 
-    bench.dir.write("main.js", "input.n * 2").expect("plant");
+    std::fs::write(bench.root.path().join("main.js"), "input.n * 2").expect("plant");
     let out = bench.run(json!({"file": "main.js"}));
     assert_eq!(out, Ok(json!({"script": "input.n * 2", "input": null})));
 
@@ -137,12 +143,12 @@ fn the_runner_receives_the_script_and_the_input() {
         );
     }
     refused(
-        block_on(bench.compute.call(&bench.dir, "run_module", &json!({}))),
+        bench.call(&bench.compute, "run_module", &json!({})),
         "not provided",
     );
     let bare = ComputeTier::new(7, ComputeLimits::default(), None);
     refused(
-        block_on(bare.call(&bench.dir, "run_js", &json!({"code": "1"}))),
+        bench.call(&bare, "run_js", &json!({"code": "1"})),
         "quickjs",
     );
 }
@@ -264,7 +270,12 @@ fn one_lease_covers_one_program_at_a_time() {
         }
     });
 
-    let inside = || bench.dir.metadata("in").expect("in").len() == 1;
+    let inside = || {
+        std::fs::metadata(bench.root.path().join("in"))
+            .expect("in")
+            .len()
+            == 1
+    };
     std::thread::scope(|scope| {
         scope.spawn(call);
         while !inside() {

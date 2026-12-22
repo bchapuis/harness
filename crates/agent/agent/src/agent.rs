@@ -4,12 +4,11 @@
 //!
 //! `pending` derives the desired set from the fold alone, `perform` runs one
 //! effect on the seams, and `settle` turns its outcome into records. What no
-//! fold records (the sandbox, held tiers, a lost workspace) is activation
+//! fold records (the files, the sandbox, held tiers, a lost workspace) is activation
 //! state, which a gate settles ahead of every launch.
 
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -48,8 +47,10 @@ use workflow::Tick;
 use workflow::Workflow;
 use workflow::WorkflowEngine;
 
+use crate::files::Files;
 use crate::kind::DELEGATE;
 use crate::kind::Kind;
+use crate::kind::ToolBody;
 use crate::kind::ToolDecl;
 use crate::model::Model;
 use crate::model::ModelConfig;
@@ -76,6 +77,7 @@ use crate::record::TurnId;
 use crate::record::UnansweredCall;
 use crate::record::derive_child;
 use crate::record::turn_digest;
+use crate::sandbox::Admitted;
 use crate::sandbox::Sandbox;
 use crate::sandbox::SandboxError;
 use crate::sandbox::SandboxProvider;
@@ -298,7 +300,7 @@ pub enum AgentEvent {
 pub enum StepKey {
     /// The model call of the step, counted from zero.
     Model(TurnId, u32),
-    /// A tool call of the step: a sandboxed call or a delegation.
+    /// A tool call of the step: a declared tool's or a delegation.
     Tool(TurnId, CallId),
     /// The cancel owed to the child of this delegation. Not `Tool` again: that
     /// key left the set when the run ended, and a key never comes back.
@@ -314,10 +316,10 @@ pub enum Effect {
     },
     Tool {
         call: CallId,
-        tier: Tier,
         name: String,
         input: Value,
         timeout: Duration,
+        body: ToolBody,
     },
     /// A delegation whose `ChildRun` is journaled.
     Delegate {
@@ -366,15 +368,19 @@ struct DelegateInput {
 /// What an activation holds beside the fold: never journaled, and gone with
 /// the activation.
 struct Activation<S: EntitySystem> {
+    /// The workspace directory, once a call needs it. Its tools and its sandbox
+    /// share this one handle, and so its locks.
+    files: Option<Arc<Files>>,
     /// At most one per activation (A7). The open's task fills it directly,
     /// because a sandbox handle cannot ride a message.
     sandbox: Binding<Arc<dyn Sandbox>>,
-    /// Held tiers (§5.4). Opening grants `Workspace` alone.
+    /// Held tiers (§5.4). Opening grants none.
     tiers: BTreeSet<Tier>,
     /// The environment was lost, and no `WorkspaceReset` says so yet (§5.3).
     reset_owed: bool,
     /// The calls this activation began with and will interrupt (§5.3), read by
-    /// its first tick: later calls are its own. They need no sandbox.
+    /// its first tick: later calls are its own. They need neither files nor
+    /// sandbox.
     orphans: Option<BTreeSet<StepKey>>,
     /// Events whose records have not committed yet. The next tick emits them,
     /// and it runs only if the commit succeeds.
@@ -388,7 +394,8 @@ pub struct Agent<S: EntitySystem> {
     shared: Arc<Shared<S>>,
     kind: Arc<Kind>,
     model: Arc<dyn Model>,
-    sandboxes: Arc<dyn SandboxProvider>,
+    /// `None` only for a kind with no sandboxed tool: the build checks it.
+    sandboxes: Option<Arc<dyn SandboxProvider>>,
     engine: WorkflowEngine<Agent<S>>,
     act: Arc<Mutex<Activation<S>>>,
     /// Shared with each reclamation in flight, which hibernation waits for: an
@@ -409,7 +416,7 @@ impl<S: EntitySystem> Agent<S> {
         shared: Arc<Shared<S>>,
         kind: Arc<Kind>,
         model: Arc<dyn Model>,
-        sandboxes: Arc<dyn SandboxProvider>,
+        sandboxes: Option<Arc<dyn SandboxProvider>>,
     ) -> Agent<S> {
         Agent {
             shared,
@@ -418,8 +425,9 @@ impl<S: EntitySystem> Agent<S> {
             sandboxes,
             engine: WorkflowEngine::default(),
             act: Arc::new(Mutex::new(Activation {
+                files: None,
                 sandbox: Binding::default(),
-                tiers: BTreeSet::from([Tier::Workspace]),
+                tiers: BTreeSet::new(),
                 reset_owed: false,
                 orphans: None,
                 events: Vec::new(),
@@ -461,17 +469,19 @@ impl<S: EntitySystem> Agent<S> {
         )
     }
 
-    /// Fail every desired sandboxed call, in one batch: a commit between two
-    /// of them would start an open the rest then wait on.
-    fn fail_sandboxed(
+    /// Fail every desired call whose tool `needs` what did not open, in one
+    /// batch: a commit between two of them would start an open the rest then
+    /// wait on.
+    fn fail_tools(
         act: &mut Activation<S>,
         ctx: &EntityCtx<Self>,
         turn: &TurnId,
         desired: &[Pending<StepKey, Effect>],
+        needs: impl Fn(&ToolBody) -> bool,
         error: &str,
     ) -> Vec<Record> {
         let calls = desired.iter().filter_map(|p| match &p.effect {
-            Effect::Tool { call, .. } => Some(call),
+            Effect::Tool { call, body, .. } if needs(body) => Some(call),
             _ => None,
         });
         calls
@@ -621,15 +631,20 @@ impl<S: EntitySystem> Agent<S> {
         let turn = &live.turn;
         let mut desired = self.pending(state);
         // An orphan that will only be interrupted executes nothing, so it waits
-        // for no tier and no sandbox, and an open that fails is not its outcome.
+        // for no tier, no files and no sandbox, and an open that fails is not
+        // its outcome.
         let orphans = act.orphans.as_ref();
         desired.retain(|p| !orphans.is_some_and(|o| o.contains(&p.key)));
         let wants_model = desired
             .iter()
             .any(|p| matches!(p.effect, Effect::Model { .. }));
-        let wants_sandbox = desired
-            .iter()
-            .any(|p| matches!(p.effect, Effect::Tool { .. }));
+        let sandboxed = |body: &ToolBody| body.tier().is_some();
+        let wants = |needs: &dyn Fn(&ToolBody) -> bool| {
+            desired
+                .iter()
+                .any(|p| matches!(&p.effect, Effect::Tool { body, .. } if needs(body)))
+        };
+        let (wants_files, wants_sandbox) = (wants(&|_| true), wants(&sandboxed));
 
         // `pending` folds the budget: a run with no call outstanding and no
         // model call desired cannot afford one (§4.2 step 1).
@@ -641,14 +656,14 @@ impl<S: EntitySystem> Agent<S> {
         // A lost environment goes on the record before the next model call
         // (§5.3), and held tiers restart with it (§5.4 item 3).
         if wants_model && std::mem::take(&mut act.reset_owed) {
-            act.tiers = BTreeSet::from([Tier::Workspace]);
+            act.tiers.clear();
             return Some(vec![record(ctx, RecordBody::WorkspaceReset)]);
         }
 
         // A failed open fails the calls that needed it, and closes the
         // binding so the next sandboxed call retries the open (§3.3).
         if let Some(error) = act.sandbox.take_failure() {
-            let failed = Self::fail_sandboxed(act, ctx, turn, &desired, &error);
+            let failed = Self::fail_tools(act, ctx, turn, &desired, sandboxed, &error);
             if !failed.is_empty() {
                 return Some(failed);
             }
@@ -679,7 +694,8 @@ impl<S: EntitySystem> Agent<S> {
                 .push(child_run.unwrap_or_else(|e| Self::end_call(act, ctx, turn, call, Err(e))));
         }
         for p in &desired {
-            if let Effect::Tool { tier, .. } = p.effect
+            if let Effect::Tool { body, .. } = &p.effect
+                && let Some(tier) = body.tier()
                 && act.tiers.insert(tier)
             {
                 let turn = turn.clone();
@@ -690,28 +706,39 @@ impl<S: EntitySystem> Agent<S> {
             return Some(records);
         }
 
-        // The lazy open (§3.3). Nothing launches until the sandbox is bound,
-        // so no launch has an environment to wait for. After a loss, what is left
-        // unanswered was launched with the call that found it, and is waited
-        // for: the next open follows the reset (§5.3).
-        if wants_sandbox && !act.reset_owed && act.sandbox.get().is_none() {
-            if act.sandbox.begin_open() {
-                match ctx.workspace().dir_path() {
-                    Ok(workspace) => self.open_sandbox(ctx, workspace),
-                    Err(e) => {
-                        act.sandbox.take();
-                        let error = format!("workspace: {e}");
-                        let failed = Self::fail_sandboxed(act, ctx, turn, &desired, &error);
-                        return Some(failed);
-                    }
+        // After a loss, what is left unanswered was launched with the call that
+        // found it, and is waited for: the next open follows the reset (§5.3).
+        if !wants_files || act.reset_owed {
+            return None;
+        }
+        let files = match &act.files {
+            Some(files) => Arc::clone(files),
+            None => match Self::open_files(ctx) {
+                Ok(files) => Arc::clone(act.files.insert(Arc::new(files))),
+                Err(error) => {
+                    let failed = Self::fail_tools(act, ctx, turn, &desired, |_| true, &error);
+                    return Some(failed);
                 }
+            },
+        };
+        // The lazy open (§3.3). Nothing launches until the sandbox is bound,
+        // so no launch has an environment to wait for.
+        if wants_sandbox && act.sandbox.get().is_none() {
+            if act.sandbox.begin_open() {
+                self.open_sandbox(ctx, files);
             }
             return Some(Vec::new());
         }
         None
     }
 
-    /// The declaration a sandboxed call is dispatched under, or why the call
+    fn open_files(ctx: &EntityCtx<Self>) -> Result<Files, String> {
+        let path = ctx.workspace().dir_path();
+        let path = path.map_err(|e| format!("workspace: {e}"))?;
+        Files::open(&path).map_err(|e| format!("workspace: {e}"))
+    }
+
+    /// The declaration a tool's call is dispatched under, or why the call
     /// is refused before anything runs (§5.1). Not for a delegation.
     fn dispatch(&self, unanswered: &UnansweredCall) -> Result<&ToolDecl, ToolError> {
         let Some(decl) = self.kind.tools.get(&unanswered.name) else {
@@ -770,9 +797,9 @@ impl<S: EntitySystem> Agent<S> {
     }
 
     /// Open the sandbox off the command path, then re-enter the cycle.
-    fn open_sandbox(&self, ctx: &EntityCtx<Self>, workspace: PathBuf) {
+    fn open_sandbox(&self, ctx: &EntityCtx<Self>, files: Arc<Files>) {
         let (this, system, node) = (ctx.this(), ctx.system().clone(), ctx.system().node());
-        let (sandboxes, sandbox_config) = (Arc::clone(&self.sandboxes), self.kind.sandbox.clone());
+        let (sandboxes, sandbox_config) = (self.sandboxes.clone(), self.kind.sandbox.clone());
         let act = Arc::clone(&self.act);
         let agent = Self::id(ctx);
         let open_timeout = self.shared.config.open_timeout;
@@ -780,7 +807,10 @@ impl<S: EntitySystem> Agent<S> {
             // A provider that panics or never answers would leave the binding
             // opening, and every call that needs it waiting, for as long as the
             // activation lives.
-            let open = async { sandboxes.open(&agent, &sandbox_config, &workspace).await };
+            let open = async {
+                let sandboxes = sandboxes.expect("checked at build: a sandboxed tool has one");
+                sandboxes.open(&agent, &sandbox_config, files).await
+            };
             let open = Box::pin(AssertUnwindSafe(open).catch_unwind());
             let opened = match select(open, system.sleep(open_timeout)).await {
                 Either::Left((Ok(opened), _)) => opened,
@@ -953,29 +983,26 @@ impl<S: EntitySystem> Agent<S> {
         // have written, and what a timed-out one writes later the next capture
         // picks up (§5.2). A delegation never touched the directory, nor did
         // a call refused before it ran, whose outcome a capture's failure must
-        // not replace (§5.1), nor one that never got room (§3.3). A lost
-        // environment must not be read: a vanished root is no deletion.
+        // not replace (§5.1), nor one that never got room (§3.3), and a tool
+        // that only reads left it as it was. A lost environment must not be
+        // read: a vanished root is no deletion.
         let lost = |outcome: &Result<Value, ToolError>| {
             matches!(outcome, Err(ToolError::EnvironmentLost(_)))
         };
         let ran = !matches!(outcome, Err(ToolError::Overloaded { .. }));
-        let sandboxed = unanswered.name != DELEGATE && self.dispatch(unanswered).is_ok();
-        if sandboxed && ran && !lost(&outcome) {
-            // Through the sandbox, which keeps a call that replaces the
-            // directory out of the read (§3.3). A call that failed for want
-            // of a sandbox has none to ask, and nothing replacing anything.
-            let sandbox = self.lock().sandbox.get().cloned();
-            let mut captured = None;
-            let mut read = || captured = Some(ctx.workspace().capture());
-            match &sandbox {
-                Some(sandbox) => sandbox.capture(&mut read),
-                None => read(),
-            }
-            let captured = captured.unwrap_or_else(|| {
-                Err(WorkspaceError::Io(
-                    "the sandbox did not run the capture".into(),
-                ))
-            });
+        let writes = unanswered.name != DELEGATE
+            && self
+                .dispatch(unanswered)
+                .is_ok_and(|decl| !matches!(decl.body, ToolBody::Reads(_)));
+        if writes && ran && !lost(&outcome) {
+            let files = self.lock().files.clone();
+            let capture = || ctx.workspace().capture();
+            let captured = match &files {
+                Some(files) => files.capture(capture),
+                // Never opened, or given up with a lost environment: nothing
+                // is left that replaces the directory.
+                None => capture(),
+            };
             outcome = match captured {
                 Ok(_) => outcome,
                 Err(WorkspaceError::TooLarge { bytes, cap }) => Err(ToolError::Sandbox(format!(
@@ -991,9 +1018,38 @@ impl<S: EntitySystem> Agent<S> {
         let mut act = self.lock();
         if lost(&outcome) {
             Self::release_sandbox(&mut act, ctx);
+            act.files = None;
             act.reset_owed = true;
         }
         vec![Self::end_call(&mut act, ctx, turn, call, outcome)]
+    }
+}
+
+/// A declared tool's call, ready to run, or why it is refused. A sandboxed one
+/// first waits for room on the node, until `wait` ends, so that a call that
+/// never got room says so and ran nothing (§3.3).
+async fn admit(
+    files: Option<Arc<Files>>,
+    sandbox: Option<Arc<dyn Sandbox>>,
+    body: ToolBody,
+    name: &str,
+    input: Value,
+    wait: impl Future<Output = ()> + Unpin,
+) -> Result<Admitted, ToolError> {
+    // A sibling call lost the environment after the gate.
+    let gone = || ToolError::Sandbox(format!("no workspace open when '{name}' was dispatched"));
+    match body {
+        ToolBody::Reads(tool) | ToolBody::Writes(tool) => {
+            let files = files.ok_or_else(gone)?;
+            Ok(Box::pin(async move { tool(&files.hold().await, &input) }))
+        }
+        ToolBody::Sandboxed(tier) => {
+            let sandbox = sandbox.ok_or_else(gone)?;
+            match select(sandbox.admit(tier, name, input), wait).await {
+                Either::Left((admitted, _)) => admitted,
+                Either::Right(((), _)) => Err(ToolError::Overloaded { tier }),
+            }
+        }
     }
 }
 
@@ -1428,10 +1484,10 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                     Ok(decl) => (
                         Effect::Tool {
                             call: call.clone(),
-                            tier: decl.tier,
                             name: unanswered.name.clone(),
                             input: unanswered.input.clone(),
                             timeout: decl.timeout.unwrap_or(self.shared.config.tool_timeout),
+                            body: decl.body,
                         },
                         decl.on_orphan,
                     ),
@@ -1454,7 +1510,10 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         cx: Perform<S>,
     ) -> impl Future<Output = Result<StepOutcome, EffectError>> + Send + 'static {
         let model = Arc::clone(&self.model);
-        let sandbox = self.lock().sandbox.get().cloned();
+        let (files, sandbox) = {
+            let act = self.lock();
+            (act.files.clone(), act.sandbox.get().cloned())
+        };
         let shared = Arc::clone(&self.shared);
         let admission_timeout = shared.config.admission_timeout;
         let agent = AgentId::new(cx.id().key());
@@ -1464,32 +1523,20 @@ impl<S: EntitySystem> Workflow for Agent<S> {
                 Effect::Model { request } => StepOutcome::Model(model.complete(request).await),
                 Effect::Fail { error } => StepOutcome::Tool(Err(error)),
                 Effect::Tool {
-                    tier,
                     name,
                     input,
                     timeout,
+                    body,
                     ..
-                } => StepOutcome::Tool(match sandbox {
-                    // A sibling call lost the environment after the gate.
-                    None => Err(ToolError::Sandbox(format!(
-                        "no sandbox open when '{name}' was dispatched"
-                    ))),
-                    // Room on the node first, under its own bound, so that a
-                    // call that never got room says so and ran nothing (§3.3).
-                    // The call's timeout starts once it has room.
-                    Some(sandbox) => {
-                        let admitted = Box::pin(sandbox.admit(tier));
-                        match select(admitted, system.sleep(admission_timeout)).await {
-                            Either::Left((Ok(()), _)) => {
-                                let call = Box::pin(sandbox.call(tier, &name, input));
-                                match select(call, system.sleep(timeout)).await {
-                                    Either::Left((outcome, _)) => outcome,
-                                    Either::Right(((), _)) => Err(ToolError::Timeout),
-                                }
-                            }
-                            Either::Left((Err(refused), _)) => Err(refused),
-                            Either::Right(((), _)) => Err(ToolError::Overloaded { tier }),
-                        }
+                } => StepOutcome::Tool({
+                    let wait = system.sleep(admission_timeout);
+                    match admit(files, sandbox, body, &name, input, wait).await {
+                        Err(refused) => Err(refused),
+                        // The timeout starts once the call has room.
+                        Ok(call) => match select(call, system.sleep(timeout)).await {
+                            Either::Left((outcome, _)) => outcome,
+                            Either::Right(((), _)) => Err(ToolError::Timeout),
+                        },
                     }
                 }),
                 // An ordinary submit to the child, whose outcome becomes this

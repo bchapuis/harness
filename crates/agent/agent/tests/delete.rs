@@ -14,12 +14,14 @@ use actor::ActorSystem;
 use actor::BoxFuture;
 use actor::Clock;
 use actor_simulation::Simulation;
+use agent::Admitted;
 use agent::AgentId;
 use agent::AgentSystem;
 use agent::AgentSystemConfig;
 use agent::ArchiveError;
 use agent::EntityConfig;
 use agent::EntityId;
+use agent::Files;
 use agent::KindId;
 use agent::MAX_RECORDS_PAGE;
 use agent::PromptError;
@@ -68,26 +70,27 @@ impl SandboxProvider for Writer {
         &self,
         _agent: &AgentId,
         _config: &SandboxConfig,
-        workspace: &Path,
+        files: Arc<Files>,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
-        *self.dir.lock().unwrap() = Some(workspace.to_path_buf());
+        *self.dir.lock().unwrap() = Some(files.path().to_path_buf());
         let sandbox: Arc<dyn Sandbox> = Arc::new(self.clone());
         Box::pin(async move { Ok(sandbox) })
     }
 }
 
 impl Sandbox for Writer {
-    fn call(
+    fn admit(
         &self,
         _tier: Tier,
         _name: &str,
         _input: Value,
-    ) -> BoxFuture<'static, Result<Value, ToolError>> {
+    ) -> BoxFuture<'static, Result<Admitted, ToolError>> {
         let dir = self.dir.lock().unwrap().clone().expect("opened");
         std::fs::write(dir.join("note.txt"), vec![7u8; 4096]).expect("write");
         std::fs::create_dir_all(dir.join("target")).expect("mkdir");
         std::fs::write(dir.join("target/cache"), b"regenerable").expect("write");
-        Box::pin(async { Ok(json!("written")) })
+        let call = async { Ok(json!("written")) };
+        Box::pin(async move { Ok(Box::pin(call) as Admitted) })
     }
 
     fn release(&self) -> BoxFuture<'static, ()> {
@@ -119,7 +122,10 @@ fn a_deleted_agent_refuses_every_turn_and_gives_back_its_storage() {
     let writer = Writer::default();
     let agent_system = AgentSystem::builder(system.clone(), &solo(worker().entity(entity)))
         .entity_node(entity_node)
-        .host_all(Arc::new(one_call_per_turn()), Arc::new(writer.clone()))
+        .host_all(
+            Arc::new(one_call_per_turn()),
+            Some(Arc::new(writer.clone())),
+        )
         .build();
     let shard = ShardId {
         entity_type: "worker",
@@ -186,7 +192,10 @@ fn left_on_disk(data: &Path, delete: bool) -> DataAudit {
     };
     let agent_system = AgentSystem::builder(system.clone(), &solo(worker().entity(entity)))
         .entity_node(entity_node)
-        .host_all(Arc::new(one_call_per_turn()), Arc::new(Writer::default()))
+        .host_all(
+            Arc::new(one_call_per_turn()),
+            Some(Arc::new(Writer::default())),
+        )
         .build();
     let clock = sim.clock();
     sim.block_on(async move {

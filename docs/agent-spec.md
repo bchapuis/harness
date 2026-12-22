@@ -31,14 +31,15 @@ An agent runtime runs agents (loops of model calls, tool calls, and delegation) 
 - **Agent:** a durable conversation: an entity whose type is its kind's name and whose key is its application-chosen **agent id** (entity §5.1). Its **activation** is the entity's (entity §5.1).
 - **Record:** one entry of an agent's journal (entity §2), of a kind registered in §9.2, stamped with the writing leader's clock reading. Only the agent writes its records.
 - **Kind:** a named agent definition: a system prompt, a model identifier, a per-call **output ceiling**, a **tool registry**, a sandbox config (§3.3), a default budget, a **delegation allowlist** of the kinds its agents can delegate to, and its entity type's configuration. Its **kind digest** covers them all but the last (§6.1).
-- **Tool declaration:** one entry of a tool registry: a name, a description, an input schema, a tier, an orphan policy (`Reexecute` or `Interrupt`, workflow §5), and an optional timeout.
+- **Tool declaration:** one entry of a tool registry: a name, a description, an input schema, an orphan policy (`Reexecute` or `Interrupt`, workflow §5), an optional timeout, and a **body**, which says what a call runs. The body of a **file tool** is a function of the node's own process that **reads** the files or **writes** them (§5.5). The body of a **sandboxed tool** is a tier, at which the sandbox runs the call.
 - **Turn:** one submitted input: a content, a caller-chosen **turn id** that is its idempotency key, and an optional budget. An agent's **turn queue** holds its accepted turns that have not started, in acceptance order.
 - **Run:** the loop of model and tool calls a turn triggers, named by the turn id and **live** from its `RunStarted` to its `RunEnded`. A **step** is one model call plus the resolution of every call it requested.
 - **Run outcome:** a **completion** (the final assistant message and the run's journaled token spend) or a **run error** (§9.3).
-- **Call:** one tool invocation a model response requests: a **call id** unique within its run, a tool name, and a JSON input. Its **outcome** is a JSON value or a `ToolError` (§3.3). A **sandboxed call** names a declared tool; a **delegation** names the built-in `delegate` (§7).
+- **Call:** one tool invocation a model response requests: a **call id** unique within its run, a tool name, and a JSON input. Its **outcome** is a JSON value or a `ToolError` (§3.3). A **file call** names a file tool and a **sandboxed call** a sandboxed one; a **delegation** names the built-in `delegate` (§7).
 - **Transcript:** what the model reads, derived from records: a sequence of **entries**. A **user entry** is a started turn's content, an **assistant entry** a response's content and calls, a **tool result** a call's outcome by call id, and a **workspace reset** the mark of a lost environment (§5.3).
-- **Sandbox:** the isolated environment one activation's tools run in, opened from a **sandbox provider** (§3.3) over the **workspace**, the agent's workspace facet directory (entity-facets §5.1).
-- **Tier:** a capability set a call requires (agent-sandbox §4.1). A kind's **tier cap** is the set of tiers its agents can hold. An activation's **held tiers** are those it has acquired.
+- **Workspace:** the agent's workspace facet directory (entity-facets §5.1). The runtime opens it once per activation, as the agent's **files**, which its file tools and its sandbox share. A call **holds** the files while it needs them against every other call.
+- **Sandbox:** the isolated environment one activation's sandboxed calls run in, opened from a **sandbox provider** (§3.3) over the files.
+- **Tier:** a capability set a sandboxed call requires (agent-sandbox §4.1). A kind's **tier cap** is the set of tiers its agents can hold. An activation's **held tiers** are those it has acquired.
 - **Budget:** a token limit and a step limit on one run. **Spend**, in tokens and steps, is the run's model-reported usage plus its **carve-outs**, the budgets reserved for its children.
 - **Lineage:** a delegated agent's parent agent and turn, and the **root** agent of its delegation tree.
 - **Reply-to:** an address a caller registers on a turn to receive its run outcome.
@@ -97,22 +98,33 @@ pub trait HttpPost: Send + Sync + 'static {
 
 ### 3.3 The sandbox (`SandboxProvider`, `Sandbox`)
 
-A plug point between the runtime and the sandbox provider a deployment supplies per hosted kind. This section is the runtime's side; the provider's side and the tier semantics are agent-sandbox §3–§6.
+A plug point between the runtime and the sandbox provider a deployment supplies per hosted kind. A kind that declares no sandboxed tool needs none. This section is the runtime's side; the provider's side and the tier semantics are agent-sandbox §3–§6.
 
 ```rust
 pub trait SandboxProvider: Send + Sync + 'static {
-    async fn open(&self, agent: &AgentId, config: &SandboxConfig, workspace: &Path) -> Result<Arc<dyn Sandbox>, SandboxError>;
+    async fn open(&self, agent: &AgentId, config: &SandboxConfig, files: Arc<Files>) -> Result<Arc<dyn Sandbox>, SandboxError>;
 }
 
 pub trait Sandbox: Send + Sync + 'static {
-    async fn admit(&self, tier: Tier) -> Result<(), ToolError>;
-    async fn call(&self, tier: Tier, name: &str, input: Value) -> Result<Value, ToolError>;
-    fn capture(&self, read: &mut dyn FnMut());
+    async fn admit(&self, tier: Tier, name: &str, input: Value) -> Result<Admitted, ToolError>;
     async fn release(&self);
+}
+
+pub type Admitted = BoxFuture<'static, Result<Value, ToolError>>;
+
+impl Files {
+    pub fn path(&self) -> &Path;
+    pub async fn hold(self: &Arc<Self>) -> HeldFiles;
+}
+
+impl HeldFiles {
+    pub fn replace<R>(&self, swap: impl FnOnce(&Path) -> R) -> R;
 }
 ```
 
-A `SandboxConfig` is a provider-interpreted image, the tier cap, the `Network` tier's egress allowlist, and the `Compute` tier's resource bounds (agent-sandbox §5.2). A `Tier` is `Workspace`, `Compute`, `Network`, or `Native` (agent-sandbox §4.1). A `ToolError` is one of:
+An `Admitted` is a call that has its room on the node and has not started. Awaiting it runs the call, and dropping it gives the room back. A `HeldFiles` also opens, reads, and writes the files as §5.5 asks, and holds them until it is dropped.
+
+A `SandboxConfig` is a provider-interpreted image, the tier cap, the `Network` tier's egress allowlist, and the `Compute` tier's resource bounds (agent-sandbox §5.2). A `Tier` is `Compute`, `Network`, or `Native` (agent-sandbox §4.1). A `ToolError` is one of:
 
 | `ToolError` | Meaning |
 |---|---|
@@ -120,21 +132,22 @@ A `SandboxConfig` is a provider-interpreted image, the tier cap, the `Network` t
 | `Interrupted` | The call was cut off before its outcome was recorded (§5.3, §8.2). |
 | `UnknownTool` | The named tool is outside the registry; nothing executed (§5.1). |
 | `InvalidArguments` | The input is structurally malformed; nothing executed (§5.1). |
-| `Sandbox` | The sandbox failed the call or was not open for it, its open failed, or its capture failed or exceeded the durable cap (§5.2). |
+| `Sandbox` | The sandbox or the file tool failed the call, what the call needed was not open for it or failed to open, or its capture failed or exceeded the durable cap (§5.2). |
 | `EnvironmentLost` | The environment itself is gone (§5.3; agent-sandbox §6). |
 | `Delegation` | A delegation failed (§7). |
 | `Overloaded` | The node had no room for an environment at the call's tier within the admission timeout; nothing executed, and the same call can be made again (agent-sandbox §4.3). It carries the tier. |
 
 The runtime:
 
-- MUST open the sandbox at the activation's first sandboxed call, not before, over the workspace rehydration has materialized.
+- MUST refuse at build to host a kind that declares a sandboxed tool without a provider.
+- MUST open the sandbox at the activation's first sandboxed call, not before, over the workspace rehydration has materialized. A file call opens none.
 - MUST hold at most one live sandbox per activation, and MUST release it on every deactivation: hibernation, migration, and forced step-down (A7). A sandbox whose open completes after its activation ended is released as it opens.
 - MUST run every sandboxed call's effect in the agent's sandbox, opened on the node hosting the activation (entity §5.1). What the effect can reach is the provider's obligation (agent-sandbox §5).
-- MUST pass each call's declared tier, and only declared, cap-checked tiers (§6.1).
+- MUST pass each sandboxed call's declared tier, and only declared, cap-checked tiers (§6.1).
 - Can issue a step's calls concurrently on one sandbox (agent-sandbox §3.1).
-- MUST await `admit` at the call's tier before each sandboxed call, and MUST bound that wait by an admission timeout of its own. A wait that runs out MUST resolve the call as `ToolError::Overloaded`, executing nothing. The wait is an effect's, after the call's `TierAcquired` commits (§5.4), so it holds up no other message to the agent; and since `Overloaded` says the call never ran, the model can make it again.
-- MUST bound each call's outcome by its declared timeout, else by a runtime default (§5.2). The timeout starts when `admit` resolves.
-- MUST read the workspace for a capture (§5.2) inside `capture`, as its `read`, while the activation holds a sandbox: only the provider knows when one of its calls replaces the directory (agent-sandbox §3.1). `capture` is synchronous, as the capture is.
+- MUST bound the wait for `admit` by an admission timeout of its own. A wait that runs out MUST resolve the call as `ToolError::Overloaded`, executing nothing. The wait is an effect's, after the call's `TierAcquired` commits (§5.4), so it holds up no other message to the agent; and since `Overloaded` says the call never ran, the model can make it again.
+- MUST bound each call's outcome by its declared timeout, else by a runtime default (§5.2). The timeout of a sandboxed call starts when `admit` resolves.
+- MUST NOT read the workspace for a capture (§5.2) while a `replace` runs, nor let one start while it reads. The capture waits for such a replacement only, never for a whole call.
 - MUST, when an open fails, resolve every call needing the sandbox as `ToolError::Sandbox` and retry the open at the next sandboxed call. An open failure MUST NOT fail the run. The runtime MUST bound an open by a timeout of its own, and MUST count one that outlasts it, or that panics, as failed: while an open is in flight, nothing launches and the agent cannot hibernate. An orphan about to resolve as `Interrupted` (§5.3) needs no sandbox: the runtime opens none for it, and no open failure is its outcome.
 
 ### 3.4 The agent system (`AgentSystem`, `AgentRef`)
@@ -187,7 +200,7 @@ Each step of a run:
 - A run error is an application outcome, carried in `RunEnded`. A transport or durability failure is an entity error on the submit (entity §3.2).
 - The agent MUST discard an outcome its live run does not wait for: one that arrives after its run ended, for a call that already has an outcome, or from an effect an earlier activation launched (workflow §5). The files of that activation's calls went with its workspace, so the call resolves by its orphan policy instead (§5.3).
 - Each record commits before the effect it precedes, held by the entity's output gate (entity §6, E5): `RunStarted` before the run's first model call, `ModelResponse` before any call it requested executes, `ChildRun` before its child submit, and `ToolOutcome` before the next step presents the outcome to the model. A model call has no intent record. The orders of `TurnSubmitted` and `RunEnded` are stated in §4.3, and that of `TierAcquired` in §5.4.
-- As a workflow, the agent has a desired set (workflow §4) that holds every owed cancel, every owed delete (§4.5), and, for a live run, either the current step's model call or every journaled call lacking an outcome, each under its orphan policy (§5.3). Its pre-tick gate (workflow §3.2) is the sandbox open (§3.3), tier acquisition (§5.4), and a lost workspace's reset (§5.3).
+- As a workflow, the agent has a desired set (workflow §4) that holds every owed cancel, every owed delete (§4.5), and, for a live run, either the current step's model call or every journaled call lacking an outcome, each under its orphan policy (§5.3). Its pre-tick gate (workflow §3.2) is the opening of the files and of the sandbox (§3.3), tier acquisition (§5.4), and a lost workspace's reset (§5.3).
 
 ### 4.3 Submission and idempotency
 
@@ -253,11 +266,11 @@ A caller archives an agent to close it and deletes it to give back what it store
 
 ### 5.2 The workspace and its capture
 
-- After every sandboxed call, success or failure, the runtime MUST capture the workspace, and the call's file delta MUST commit atomically with its `ToolOutcome` (entity E19).
-- A delegation captures nothing, nor does a call refused before it runs (§5.1), nor a call that resolved as `ToolError::Overloaded` (§3.3), nor a call that reported `ToolError::EnvironmentLost`.
+- After every sandboxed call, and after every call of a file tool that writes, success or failure, the runtime MUST capture the workspace, and the call's file delta MUST commit atomically with its `ToolOutcome` (entity E19).
+- A delegation captures nothing, nor does a call of a file tool that only reads, nor a call refused before it runs (§5.1), nor a call that resolved as `ToolError::Overloaded` (§3.3), nor a call that reported `ToolError::EnvironmentLost`.
 - A capture over the facet's durable cap MUST resolve the call as `ToolError::Sandbox`, its delta not persisted. A later capture persists every change since the last committed one.
 - A capture that finds the workspace root gone MUST resolve the call as `ToolError::EnvironmentLost` (§5.3). A root already gone when the outcome reaches the agent ends the activation before any capture, as a facet that cannot begin does: the call is then an orphan and resolves by its policy (§5.3), with no `WorkspaceReset`.
-- A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and a later capture what the call wrote afterwards. Under a copied workspace those writes can be lost if another call changes the workspace before the next command (agent-sandbox §5.4).
+- A timeout bounds the outcome, not the effect: a call can still be writing when its `ToolError::Timeout` is journaled. Its capture records the workspace as it stood, and the next capture, whichever call it follows, what the call wrote afterwards. Under a copied workspace those writes can be lost if another call changes the workspace before the next command (agent-sandbox §5.4).
 
 ### 5.3 Crash and environment loss
 
@@ -271,27 +284,48 @@ The sandbox is not agent state: only what the capture journals, and what tools p
 - The runtime MUST NOT reconstruct a lost environment: processes, containers, trees outside the capture, held tiers.
 - The runtime MUST NOT leave the model asserting an environment that is gone.
 - A reactivation journals no reset: its sandbox opens over the rematerialized workspace (§3.3).
-- When an environment is lost during an activation, whether the provider reports it (`ToolError::EnvironmentLost`, agent-sandbox §6) or the capture finds it (§5.2), the runtime MUST release the sandbox and journal `WorkspaceReset` before the next model call, which presents it (§3.1). The next sandboxed call after the reset opens a fresh sandbox, and none is opened before it: a call of the same step still in flight keeps its own outcome.
+- When an environment is lost during an activation, whether the provider reports it (`ToolError::EnvironmentLost`, agent-sandbox §6) or the capture finds it (§5.2), the runtime MUST release the sandbox, let go of the files, and journal `WorkspaceReset` before the next model call, which presents it (§3.1). The next call after the reset opens the files again, and a sandboxed one a fresh sandbox. Neither is opened before it: a call of the same step still in flight keeps its own outcome.
 - A lost tier fails its calls as `ToolError` outcomes and is never silently re-granted (agent-sandbox §6).
 
 ### 5.4 Execution tiers
 
 The runtime's side of the tier model (agent-sandbox §4):
 
-1. Opening grants `Workspace` only.
+1. An activation starts with no tier, and opening a sandbox grants none. A file tool needs none.
 2. Before the first call at a tier the activation does not hold, the runtime MUST journal `TierAcquired` (§4.2). The record references the sandbox config's egress allowlist, never inlines it.
-3. Held tiers are additive and activation-scoped. They reset to `Workspace` when `WorkspaceReset` is journaled, and a fresh activation starts from `Workspace`. Only the acquisition records survive.
+3. Held tiers are additive and activation-scoped. They end when `WorkspaceReset` is journaled, and with the activation. Only the acquisition records survive.
+
+### 5.5 The file tools
+
+A file tool runs in the node's own process on the agent's files. It starts nothing, waits for no room on the node, and journals no tier.
+
+- **Held:** the runtime MUST hold the files for the whole of a file call. Whoever replaces the workspace with a copy it worked on, as a command in a microVM does (machine-host §3.3), holds them from the copy out to the copy in, so the replacement erases no write. The wait counts against the file call's timeout.
+- **Confined by capability:** every path outside the workspace MUST be unrepresentable to a file tool: it reaches files only through a handle on the directory, opened in advance, that resolves each path inside it. Filtering a representable path (sanitizing the string, or canonicalizing then checking) does not conform (sandbox S1).
+- **A function of its input:** a file tool MUST take no ambient clock or entropy: its result is a function of the call and the files (actor §10).
+- **Hostile names:** a command can leave a pipe in the workspace, a device node, or a file that claims terabytes and holds nothing. A file call MUST open only regular files, MUST refuse anything else, and MUST NOT wait for an open to complete: opening a pipe waits for its other end.
+- **Bounded:** what one call reads, holds, and returns MUST be bounded by a cap. The size of a file or a directory MUST NOT size anything on the host before it is compared with that cap.
+
+The runtime supplies five: `read_file` and `list_dir`, which read, and `write_file`, `edit_file`, and `remove_path`, which write. Each is `Reexecute`. A kind declares the ones it wants, or its own. Their bounds:
+
+| What | Bound |
+|---|---|
+| Content `read_file` returns | 256 KiB, then marked truncated |
+| How far into a file `read_file` looks for its first line | 64 MiB, the workspace facet's own bound (entity-facets §5.1) |
+| The file `edit_file` reads, and the one it writes | 8 MiB each |
+| Entries `list_dir` returns | 1000, the first by name, then marked truncated |
+
+A call past a bound that does not truncate fails as a `ToolError`, and changes no file.
 
 ## 6. Kinds
 
 ### 6.1 Kind definitions
 
 - The runtime MUST refuse a registry that declares a name twice, or that declares `delegate` (§9.3).
-- Every declared tool is sandboxed. The built-in `delegate` (§7) is not, and is in the model's toolset if and only if the delegation allowlist is non-empty.
-- The tier cap is a set, checked by membership (agent-sandbox §4.1). The runtime MUST refuse to register a kind that declares a tool whose tier the cap excludes. Dispatch reaches declared tools only (§5.1), so every call's tier lies within the cap (sandbox S4).
-- A kind that states no cap has exactly the tiers its declared tools require.
+- A declared tool is a file tool or a sandboxed one. The built-in `delegate` (§7) is neither, and is in the model's toolset if and only if the delegation allowlist is non-empty.
+- The tier cap is a set, checked by membership (agent-sandbox §4.1). The runtime MUST refuse to register a kind that declares a tool whose tier the cap excludes. Dispatch reaches declared tools only (§5.1), so every sandboxed call's tier lies within the cap (sandbox S4).
+- A kind that states no cap has exactly the tiers its sandboxed tools require.
 - A sandboxed tool's name, tier, and input are the provider's (agent-sandbox §3.1). A deployment MUST declare a sandboxed tool only as its provider answers it, and SHOULD register the provider's own declarations verbatim.
-- The kind digest MUST cover every part of the definition that a record or a model request can depend on, each tool's tier and the effective cap included. It leaves out the entity type's configuration, which says where an agent's records are kept and how long the agent stays active: a change there reconstructs every request exactly (§4.1).
+- The kind digest MUST cover every part of the definition that a record or a model request can depend on, whether each tool reads, writes, or runs at a tier, and the effective cap, included. It leaves out the entity type's configuration, which says where an agent's records are kept and how long the agent stays active: a change there reconstructs every request exactly (§4.1).
 
 ### 6.2 Cluster-wide agreement and the directory
 
@@ -410,7 +444,7 @@ The fence (E1) and the write-ahead obligation (E5) are wholly the entity's, and 
 The runtime runs inside the cluster's trust boundary (actor-cluster §10). Outside callers reach agents only through the [agent gateway](agent-gateway-spec.md). Model output and tool behavior are untrusted.
 
 - **Model output reaches code only through the registry** (§5.1, §6.1).
-- **Tools are confined to their agent's sandbox** (§3.3), under the provider's tier obligations (agent-sandbox §5).
+- **Tools are confined to their agent's workspace and sandbox:** a file tool by its handle on the directory (§5.5), a sandboxed one under the provider's tier obligations (§3.3, agent-sandbox §5).
 - **Capabilities are granted only as declared and journaled** (§5.1, §5.4, §7; sandbox S4): a locked-down kind cannot escalate by delegating to a permissive one.
 - **Peers cannot inject outcomes:** an agent MUST accept only `agent.Submit`, `agent.Cancel`, `agent.ReadRunOutcome`, `agent.Archive`, `agent.Unarchive`, and `agent.Delete` from the network (entity §5.2). The workflow commands carrying effects' outcomes are local-only (workflow §3.2).
 - **Turn ids and digests authenticate nothing** (§6.2, §4.3): the comparison of a re-submission guards against accidental turn-id reuse, not a crafted collision. Isolating callers is the gateway's ([agent gateway](agent-gateway-spec.md)).

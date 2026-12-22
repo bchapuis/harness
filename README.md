@@ -164,8 +164,8 @@ the guides, and the testing conventions. The paths worth taking first:
   [docs/machine-gateway-spec.md](docs/machine-gateway-spec.md), and what runs
   the box, for either product, is
   [docs/machine-host-spec.md](docs/machine-host-spec.md).
-- [docs/agent-sandbox-spec.md](docs/agent-sandbox-spec.md): the execution tiers a tool call
-  runs at, what each grants and withholds, and what a provider must guarantee.
+- [docs/agent-sandbox-spec.md](docs/agent-sandbox-spec.md): the execution tiers a
+  sandboxed tool call runs at, what each grants and withholds, and what a provider must guarantee.
 - [docs/actor-spec.md](docs/actor-spec.md),
   [docs/actor-cluster-spec.md](docs/actor-cluster-spec.md), and
   [docs/cluster-utilities-spec.md](docs/cluster-utilities-spec.md): the framework

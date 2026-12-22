@@ -39,11 +39,13 @@ use actor_simulation::run_sweep;
 use actor_simulation::scenario_sweep;
 use actor_simulation::sweep_seeds;
 use actor_simulation::swim_config;
+use agent::Admitted;
 use agent::AgentId;
 use agent::AgentRef;
 use agent::AgentSystem;
 use agent::EntityConfig;
 use agent::EntityId;
+use agent::Files;
 use agent::KindId;
 use agent::Model;
 use agent::ModelError;
@@ -137,8 +139,12 @@ impl Workload for Faulted {
             fired: Arc::clone(&self.fired),
         };
         let sandboxes = Arc::new(ScriptedSandboxes::echo());
-        let agent_system =
-            AgentSystem::cluster(system.clone(), &solo(worker()), Arc::new(model), sandboxes);
+        let agent_system = AgentSystem::cluster(
+            system.clone(),
+            &solo(worker()),
+            Arc::new(model),
+            Some(sandboxes),
+        );
         let agents = self.agents;
         Box::pin(async move {
             let clock = system.clock().clone();
@@ -246,20 +252,20 @@ impl SandboxProvider for Ledger {
         &self,
         agent: &AgentId,
         _config: &SandboxConfig,
-        workspace: &Path,
+        files: Arc<Files>,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
         self.opened.fetch_add(1, Ordering::SeqCst);
         let sandbox: Arc<dyn Sandbox> = Arc::new(Held {
             ledger: self.clone(),
             agent: agent.clone(),
-            dir: workspace.to_path_buf(),
+            dir: files.path().to_path_buf(),
         });
         Box::pin(async move { Ok(sandbox) })
     }
 }
 
 impl Sandbox for Held {
-    fn call(&self, _: Tier, _: &str, _: Value) -> BoxFuture<'static, Result<Value, ToolError>> {
+    fn admit(&self, _: Tier, _: &str, _: Value) -> BoxFuture<'static, Result<Admitted, ToolError>> {
         // A deposed activation's directory is gone (E20): its call fails as a
         // tool does, and the record never commits.
         let write = || -> std::io::Result<()> {
@@ -268,7 +274,8 @@ impl Sandbox for Held {
             std::fs::write(self.dir.join(format!("target/{}.cache", self.agent)), b"x")
         };
         let written = write().map_err(|e| ToolError::EnvironmentLost(e.to_string()));
-        Box::pin(async move { written.map(|()| json!("written")) })
+        let call = async move { written.map(|()| json!("written")) };
+        Box::pin(async move { Ok(Box::pin(call) as Admitted) })
     }
 
     fn release(&self) -> BoxFuture<'static, ()> {
@@ -411,7 +418,7 @@ impl ClusterWorkload for Closing {
                         .entity_node(entities)
                         .host_all(
                             Arc::new(one_call_per_turn()),
-                            Arc::new(closed.ledger.clone()),
+                            Some(Arc::new(closed.ledger.clone())),
                         )
                         .build()
                 })

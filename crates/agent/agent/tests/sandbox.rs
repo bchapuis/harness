@@ -21,12 +21,15 @@ use agent::OnOrphan;
 use agent::RecordBody;
 use agent::SandboxConfig;
 use agent::Tier;
+use agent::ToolBody;
 use agent::ToolDecl;
 use agent::ToolError;
 use entity::facet::MAX_TREE_BYTES;
 use serde_json::json;
 
 use support::*;
+
+const COMPUTE: ToolBody = ToolBody::Sandboxed(Tier::Compute);
 
 /// §3.3: a failed open fails the call that needed the sandbox, not the run,
 /// and the next sandboxed call opens again. The provider recovers once the
@@ -103,9 +106,9 @@ fn a_declared_timeout_bounds_a_calls_outcome() {
             name: "slow".to_string(),
             description: "a slow tool".to_string(),
             input_schema: object(),
-            tier: Tier::Workspace,
             on_orphan: OnOrphan::Interrupt,
             timeout: Some(Duration::from_secs(1)),
+            body: NATIVE,
         };
         let model = ScriptedModel::steps(vec![tool_call("c1", "slow", json!({}))]);
         let clock = system.clock().clone();
@@ -123,20 +126,21 @@ fn a_declared_timeout_bounds_a_calls_outcome() {
     assert_eq!(count(&records, "tool"), 1);
 }
 
-/// Sandbox S4 as a journal audit: every executed call above `Workspace`
+/// Sandbox S4 as a journal audit: every sandboxed call that executed
 /// follows a `TierAcquired` at its tier with no `WorkspaceReset` between, and
 /// every acquired or executed tier lies within the kind's cap. A synthesized
 /// outcome (§5.1, §5.3) executed nothing and is exempt.
 fn audit_tiers(records: &[RecordBody], kind: &Kind) {
     let cap = kind.tier_cap();
     let mut tier_of = BTreeMap::new();
-    let mut held = BTreeSet::from([Tier::Workspace]);
+    let mut held = BTreeSet::new();
     for (at, body) in records.iter().enumerate() {
         match body {
             RecordBody::ModelResponse { calls, .. } => {
                 for call in calls {
-                    if let Some(decl) = kind.tools.get(&call.name) {
-                        tier_of.insert(call.id.clone(), decl.tier);
+                    let decl = kind.tools.get(&call.name);
+                    if let Some(tier) = decl.and_then(|decl| decl.body.tier()) {
+                        tier_of.insert(call.id.clone(), tier);
                     }
                 }
             }
@@ -147,7 +151,7 @@ fn audit_tiers(records: &[RecordBody], kind: &Kind) {
                 );
                 held.insert(*tier);
             }
-            RecordBody::WorkspaceReset => held = BTreeSet::from([Tier::Workspace]),
+            RecordBody::WorkspaceReset => held.clear(),
             RecordBody::ToolOutcome { call, outcome, .. } => {
                 let synthesized = matches!(
                     outcome,
@@ -169,14 +173,15 @@ fn audit_tiers(records: &[RecordBody], kind: &Kind) {
     }
 }
 
-/// A kind across two tiers: `read` needs only the `Workspace` an open grants,
-/// `run` needs `Compute`.
+/// A kind across two tiers and none: `list_dir` runs on the files, `run`
+/// needs `Compute`, and `shell` needs `Native`.
 fn tiered() -> Kind {
-    Kind::new("worker")
-        .tool("read", "read a file", &object(), Tier::Workspace)
-        .tool("run", "run guest code", &object(), Tier::Compute)
-        .sandbox(SandboxConfig::default().tier_cap([Tier::Workspace, Tier::Compute]))
-        .entity(idle(BRISK))
+    let kind = Kind::new("worker")
+        .tool("run", "run guest code", &object(), COMPUTE)
+        .tool("shell", "run a command", &object(), NATIVE)
+        .sandbox(SandboxConfig::default().tier_cap([Tier::Compute, Tier::Native]))
+        .entity(idle(BRISK));
+    agent::file_tools().into_iter().fold(kind, Kind::declare)
 }
 
 /// One run of `tiered` over `responses`: its journal, audited for S4, and what
@@ -201,15 +206,16 @@ fn run_tiered(
     (records, provider.seen())
 }
 
-/// §5.4 items 1 and 2, §4.2: a `Workspace` call needs no record, and one
-/// `TierAcquired` commits before the first effect at a new tier, here two
-/// calls of one step. The provider sees each call at its declared tier (§3.3).
+/// §5.4 items 1 and 2, §4.2: a file tool needs no record and no sandbox, and
+/// one `TierAcquired` commits before the first effect at a new tier, here two
+/// calls of one step. The provider sees each sandboxed call, at its declared
+/// tier (§3.3).
 #[test]
 fn a_tier_is_journaled_once_before_its_first_effect() {
     let run = ("c2", "run", json!({}));
     let also_run = ("c3", "run", json!({}));
     let responses = vec![
-        tool_call("c1", "read", json!({})),
+        tool_call("c1", "list_dir", json!({})),
         tool_calls(&[run, also_run]),
     ];
     let (records, seen) = run_tiered(71, ScriptedSandboxes::echo(), responses);
@@ -222,8 +228,9 @@ fn a_tier_is_journaled_once_before_its_first_effect() {
         ],
     );
     let run = (Tier::Compute, "run".to_string());
-    let read = (Tier::Workspace, "read".to_string());
-    assert_eq!(seen.calls, [read, run.clone(), run]);
+    assert_eq!(seen.calls, [run.clone(), run]);
+    let listed = json!({ "entries": [], "truncated": false });
+    assert_eq!(outcomes(&records)["c1"], Ok(listed));
 }
 
 /// §3.3, §5.3, §5.4 item 3; A7: a lost environment surfaces as the call's
@@ -255,13 +262,13 @@ fn a_lost_environment_is_journaled_and_its_tiers_reacquired() {
     assert_eq!((seen.opened, seen.released), (2, 2));
 }
 
-/// §5.3, A7: `read` loses the environment at once while its sibling `run` is
+/// §5.3, A7: `shell` loses the environment at once while its sibling `run` is
 /// still out. No sandbox is opened until the loss is on the record, and `run`
 /// keeps its own outcome.
 #[test]
 fn a_lost_environment_is_not_reopened_under_a_running_sibling() {
     let lossy = ScriptedSandboxes::new(move |name, _| match name {
-        "read" => Err(ToolError::EnvironmentLost("scripted loss".to_string())),
+        "shell" => Err(ToolError::EnvironmentLost("scripted loss".to_string())),
         _ => Ok(json!("ok")),
     });
     let provider = lossy.clone();
@@ -270,7 +277,7 @@ fn a_lost_environment_is_not_reopened_under_a_running_sibling() {
         let sandboxes = lossy
             .clone()
             .delay_for("run", clock.clone(), Duration::from_secs(10));
-        let both = [("c1", "read", json!({})), ("c2", "run", json!({}))];
+        let both = [("c1", "shell", json!({})), ("c2", "run", json!({}))];
         let model = ScriptedModel::steps(vec![tool_calls(&both)]);
         let agent_system = agent_system(&system, &solo(tiered()), model, sandboxes);
         let agent = agent_system
@@ -335,10 +342,10 @@ fn every_tool_outcome_is_announced() {
 /// no capture can stage leaves its `UnknownTool` or `InvalidArguments`
 /// standing. The first call opens the sandbox, which tells the test where the
 /// workspace is; the model then puts a sparse file over the durable cap there.
-/// A call that does run meets the cap, which shows the capture would have
-/// failed.
+/// So does a file tool that only reads. A call that does run and one that
+/// writes a file meet the cap, which shows the capture would have failed.
 #[test]
-fn a_refused_call_keeps_its_outcome_over_a_workspace_no_capture_can_stage() {
+fn a_call_that_writes_nothing_keeps_its_outcome_over_a_workspace_no_capture_can_stage() {
     let sandboxes = ScriptedSandboxes::echo();
     let provider = sandboxes.clone();
     let records = scenario(83, |system| async move {
@@ -353,17 +360,23 @@ fn a_refused_call_keeps_its_outcome_over_a_workspace_no_capture_can_stage() {
                 1 => {
                     let file = std::fs::File::create(oversized()).expect("create");
                     file.set_len(MAX_TREE_BYTES + 1).expect("a sparse file");
+                    std::fs::write(oversized().with_file_name("small"), "text").expect("write");
                     tool_call("unknown", "no_such_tool", json!({}))
                 }
                 2 => tool_call("malformed", "shell", json!("not an object")),
-                3 => tool_call("capped", "shell", json!({})),
+                3 => tool_call("read", "read_file", json!({ "path": "small" })),
+                4 => tool_call("capped", "shell", json!({})),
+                5 => tool_call("wrote", "write_file", json!({ "path": "f", "content": "" })),
                 _ => {
                     std::fs::remove_file(oversized()).expect("remove");
                     final_message("done")
                 }
             })
         });
-        let agent_system = agent_system(&system, &solo(worker()), model, sandboxes);
+        let kind = agent::file_tools()
+            .into_iter()
+            .fold(worker(), Kind::declare);
+        let agent_system = agent_system(&system, &solo(kind), model, sandboxes);
         let agent = agent_system
             .agent(KindId::new("worker"), AgentId::new("s"))
             .unwrap();
@@ -382,52 +395,31 @@ fn a_refused_call_keeps_its_outcome_over_a_workspace_no_capture_can_stage() {
         matches!(outcomes["malformed"], Err(ToolError::InvalidArguments(_))),
         "{outcomes:?}"
     );
-    assert!(
-        matches!(&outcomes["capped"], Err(ToolError::Sandbox(why)) if why.contains("cap")),
-        "a call that ran meets the cap: {outcomes:?}"
-    );
+    let read = json!({ "content": "text", "truncated": false });
+    assert_eq!(outcomes["read"], Ok(read));
+    for call in ["capped", "wrote"] {
+        assert!(
+            matches!(&outcomes[call], Err(ToolError::Sandbox(why)) if why.contains("cap")),
+            "a call that can have written meets the cap: {outcomes:?}"
+        );
+    }
     assert_eq!(
         provider.seen().calls.len(),
         2,
         "the refused calls never ran"
     );
-    assert_eq!(
-        provider.seen().captures,
-        2,
-        "each call that ran was captured through its sandbox, and no other"
-    );
 }
 
-/// §3.3, §5.2: the runtime reads the workspace through its sandbox, which
-/// alone knows when a call replaces the directory. A call that timed out is
-/// captured that way too, while its effect is still in flight.
+/// §3.3: a kind that declares a sandboxed tool is refused at build when it is
+/// hosted without a provider, before any run.
 #[test]
-fn every_capture_runs_through_the_sandbox() {
-    let sandboxes = ScriptedSandboxes::echo();
-    let provider = sandboxes.clone();
-    scenario(89, |system| async move {
-        let slow = ToolDecl {
-            name: "slow".to_string(),
-            description: "a slow tool".to_string(),
-            input_schema: object(),
-            tier: Tier::Workspace,
-            on_orphan: OnOrphan::Interrupt,
-            timeout: Some(Duration::from_secs(1)),
-        };
-        let clock = system.clock().clone();
-        let delayed = sandboxes.clone().delay(clock, Duration::from_secs(3));
-        let model = ScriptedModel::steps(vec![
-            tool_calls(&[("c1", "slow", json!({})), ("c2", "shell", json!({}))]),
-            final_message("done"),
-        ]);
-        let agent_system = agent_system(&system, &solo(worker().declare(slow)), model, delayed);
-        let agent = agent_system
-            .agent(KindId::new("worker"), AgentId::new("s"))
-            .unwrap();
-        let outcome = agent.prompt(turn("t-1", "go")).await.unwrap().unwrap();
-        assert_eq!(outcome.content(), "done");
-    });
-    assert_eq!(provider.seen().captures, 2, "{:?}", provider.seen());
+#[should_panic(expected = "without a sandbox provider")]
+fn a_sandboxed_tool_without_a_provider_fails_at_build() {
+    let (system, _) = node(&Simulation::new(1));
+    let model = std::sync::Arc::new(ScriptedModel::steps(vec![]));
+    let _ = agent::AgentSystem::builder(system, &solo(worker()))
+        .host_all(model, None)
+        .build();
 }
 
 /// §6.1: a kind declaring a tool whose tier its cap excludes is refused at
@@ -436,7 +428,7 @@ fn every_capture_runs_through_the_sandbox() {
 #[should_panic(expected = "outside the tier cap")]
 fn a_tool_beyond_the_cap_is_refused_at_registration() {
     let capped = Kind::new("worker")
-        .sandbox(SandboxConfig::default().tier_cap([Tier::Workspace]))
-        .tool("run", "run guest code", &object(), Tier::Compute);
+        .sandbox(SandboxConfig::default().tier_cap([Tier::Native]))
+        .tool("run", "run guest code", &object(), COMPUTE);
     let _ = Kinds::new().register(KindId::new("worker"), capped);
 }

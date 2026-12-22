@@ -312,7 +312,7 @@ A tool call runs in the least it needs: often a directory, sometimes a whole com
 
 ### 4.1 The workspace
 
-An agent's tools work on files. Its **workspace** is the directory that holds them, and it lasts as the state does: after each tool call the files that changed go into the journal with the call's result, and a new activation rebuilds the directory ([agent](agent-spec.md) §5.2). The entity spec calls such further durable state a facet ([entity-facets](entity-facets-spec.md) §5).
+An agent's tools work on files. Its **workspace** is the directory that holds them, and it lasts as the state does: after each tool call that can write, the files that changed go into the journal with the call's result, and a new activation rebuilds the directory ([agent](agent-spec.md) §5.2). The entity spec calls such further durable state a facet ([entity-facets](entity-facets-spec.md) §5).
 
 ### 4.2 The execution ladder
 
@@ -321,7 +321,7 @@ Calls differ in what they need. Reading a file needs only the workspace. A scrip
 - A **machine** is an isolated box that a node starts from a base image: a microVM or, in development, a container. Nothing inside it lasts.
 - A **mount** puts an agent's workspace in a machine as the home directory, so what a shell command writes there is captured and outlives the machine.
 
-The sandbox offers these as the rungs of the **execution ladder**. A call climbs only as far as it needs, and a machine is the last rung ([agent-sandbox](agent-sandbox-spec.md) §4.1):
+These are the rungs of the **execution ladder**. A call climbs only as far as it needs, and a machine is the last rung. The agent runs a file tool itself, at the foot ([agent](agent-spec.md) §5.5), and the sandbox runs the rest, at the tier each rung above names ([agent-sandbox](agent-sandbox-spec.md) §4.1):
 
 | Rung | A call runs | Starts | Adds | Why |
 |---|---|---|---|---|

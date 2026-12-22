@@ -1,6 +1,6 @@
 [package]
 name = "agent-sandbox"
-description = "Tiered sandbox provider: workspace tier by capability handle (cap-std), compute tier by wasmtime, native tier by container or microVM"
+description = "Tiered sandbox provider: compute tier by wasmtime, native tier by container or microVM, within a node's bound"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,27 +14,27 @@ rust-version.workspace = true
 compute = ["dep:wasmtime", "dep:tokio"]
 # The Native tier (agent-sandbox §5.4): `shell` in an OCI container or a
 # Firecracker microVM, both through `machine-host`. Optional because its calls
-# need a `tokio` runtime, which the other tiers do not: `compute` takes only
-# `tokio`'s lock, which works under any executor.
-native = ["dep:tokio", "tokio/fs", "tokio/time", "dep:machine-host", "dep:machine-proto"]
+# need a `tokio` runtime, which `compute` does not: it takes only `tokio`'s
+# lock, which works under any executor.
+native = ["dep:tokio", "tokio/fs", "tokio/time", "dep:machine-host", "dep:machine-proto", "dep:rustix"]
 
 [dependencies]
 agent.workspace = true
 serde_json.workspace = true
-cap-std.workspace = true
+futures.workspace = true
 wasmtime = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 machine-host = { workspace = true, optional = true, features = ["workspace"] }
 # The guest wire, to the microVM.
 machine-proto = { workspace = true, optional = true, features = ["tokio", "workspace"] }
-# The flags of an open that never waits, uid/gid for the container's `--user`,
-# and a reflinked root for the microVM.
-rustix = { workspace = true, features = ["fs"] }
+# uid/gid for the container's `--user`, and a reflinked root for the microVM.
+rustix = { workspace = true, optional = true, features = ["fs"] }
 
 [dev-dependencies]
 spec.workspace = true
+actor.workspace = true
 actor-simulation.workspace = true
-futures.workspace = true
+cap-std.workspace = true
 tempfile.workspace = true
 wat.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -3,19 +3,16 @@
 //! queue of the calls waiting for room, and eviction of idle environments,
 //! least recently used first.
 //!
-//! It lives beside the seam so that every provider, the reference one and a
-//! test's, keeps the bound the same way. It takes no clock: the runtime bounds
-//! a wait with its own (agent §3.3), so a wait is as deterministic as the
-//! tasks around it.
+//! It takes no clock: the runtime bounds a wait with its own (agent §3.3), so a
+//! wait is as deterministic as the tasks around it.
 //!
 //! # Leases
 //!
 //! A sandbox is a [`Tenant`]. Its environment at one tier holds a lease of
 //! that tier's weight from the call that provisions it until the tenant
 //! gives it back, at release, or the environment is evicted. A lease is busy while a
-//! call holds an [`InUse`] on it, and pinned from an [`admit`](Tenant::admit)
-//! until the next [`enter`](Tenant::enter): neither a busy nor a pinned lease
-//! is evicted. The rest are idle.
+//! call holds an [`InUse`] on it, from its admission to its end, and idle
+//! otherwise. Only an idle lease is evicted.
 //!
 //! # The queue
 //!
@@ -51,16 +48,15 @@ use std::task::Poll;
 use std::task::Waker;
 use std::task::ready;
 
-use actor::BoxFuture;
-use actor::Event;
-use actor::EventSink;
-use actor::NodeId;
+use agent::AgentId;
+use agent::BoxFuture;
+use agent::Event;
+use agent::EventSink;
+use agent::NodeId;
+use agent::Tier;
 use futures::FutureExt;
 use futures::future::Shared;
 use futures::future::join_all;
-
-use crate::record::AgentId;
-use crate::sandbox::Tier;
 
 /// What a tenant does when one of its environments is evicted, called with
 /// the evicted tier while the admission's lock is held: mark the environment
@@ -78,8 +74,7 @@ pub type Evict = Arc<dyn Fn(Tier) -> BoxFuture<'static, ()> + Send + Sync>;
 pub struct Admission(Arc<Inner>);
 
 struct Inner {
-    /// In the provider's unit; the reference provider's is a mebibyte of
-    /// memory (agent-sandbox §4.3).
+    /// In MiB of memory, as every weight is here (agent-sandbox §4.3).
     capacity: u64,
     report: Option<(NodeId, Arc<dyn EventSink>)>,
     state: Mutex<State>,
@@ -115,9 +110,8 @@ struct Lease {
     /// Zero once its tenant gave it back, which leaves it only to count an
     /// unfinished `clearing`.
     weight: u64,
+    /// Calls admitted and not yet over.
     busy: u32,
-    /// Admitted calls that have not entered.
-    pinned: u32,
     last_used: u64,
     clearing: Option<Clearing>,
 }
@@ -134,7 +128,7 @@ struct Clearing {
 
 impl Lease {
     fn idle(&self) -> bool {
-        self.busy == 0 && self.pinned == 0
+        self.busy == 0
     }
 
     /// The lease's teardowns, unless they ended.
@@ -149,25 +143,10 @@ impl Lease {
     }
 }
 
-/// What a granted call does to its lease: an `enter` makes it busy and ends
-/// one pin, an `admit` pins it.
-fn hold(lease: &mut Lease, enter: bool, tick: u64) {
-    if enter {
-        lease.busy += 1;
-        lease.pinned = lease.pinned.saturating_sub(1);
-    } else {
-        lease.pinned += 1;
-    }
-    lease.last_used = tick;
-}
-
 struct Waiter {
     tenant: u64,
     tier: Tier,
     weight: u64,
-    /// An `enter`, whose grant makes the lease busy, or an `admit`, whose
-    /// grant pins it.
-    enter: bool,
     waker: Option<Waker>,
     /// Set once: the grant, or the tenant's close.
     outcome: Option<Result<(), Closed>>,
@@ -179,7 +158,8 @@ struct Waiter {
 pub struct Closed;
 
 /// What an operator sees of the bound (agent-sandbox §4.3), emitted on the node's event stream after each change to the leases
-/// or the queue. A call entering or leaving a lease it holds is no change.
+/// or the queue. A call that starts or ends on a lease its tenant holds is no
+/// change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdmissionEvent {
     pub node: NodeId,
@@ -340,7 +320,6 @@ impl Inner {
                 let lease = Lease {
                     weight,
                     busy: 0,
-                    pinned: 0,
                     last_used: 0,
                     clearing,
                 };
@@ -360,7 +339,8 @@ impl Inner {
                 let tick = state.tick;
                 let waiter = state.waiters.get_mut(&id).expect("queued");
                 let lease = state.leases.get_mut(&key).expect("granted above");
-                hold(lease, waiter.enter, tick);
+                lease.busy += 1;
+                lease.last_used = tick;
                 waiter.outcome = Some(Ok(()));
                 wake.extend(waiter.waker.take());
             }
@@ -432,26 +412,14 @@ pub struct Tenant {
 }
 
 impl Tenant {
-    /// Wait until this tenant holds a lease at `tier`, and pin it there until
-    /// the next [`enter`](Tenant::enter) at `tier`, so that a call that then
-    /// starts waits for no room. Weight is per tier and fixed for a tenant.
-    pub fn admit(&self, tier: Tier, weight: u64) -> Wait {
-        self.wait(tier, weight, false)
-    }
-
     /// Wait until this tenant holds a lease at `tier`, and keep it busy until
-    /// the guard drops.
-    pub fn enter(&self, tier: Tier, weight: u64) -> Wait {
-        self.wait(tier, weight, true)
-    }
-
-    fn wait(&self, tier: Tier, weight: u64, enter: bool) -> Wait {
+    /// the guard drops. Weight is per tier and fixed for a tenant.
+    pub fn admit(&self, tier: Tier, weight: u64) -> Wait {
         Wait {
             inner: Arc::clone(&self.inner),
             tenant: self.id,
             tier,
             weight,
-            enter,
             stage: Stage::Start,
         }
     }
@@ -508,7 +476,7 @@ impl Tenant {
             for key in leases {
                 let lease = state.leases.get_mut(&key).expect("listed");
                 let before = lease.counted();
-                (lease.weight, lease.busy, lease.pinned) = (0, 0, 0);
+                (lease.weight, lease.busy) = (0, 0);
                 // What it evicted may run on, and the next grant ends it.
                 let after = lease.clearing().map_or(0, |c| c.owed);
                 if after == 0 {
@@ -533,7 +501,7 @@ impl Drop for Tenant {
     }
 }
 
-/// A call's hold on its lease: busy until dropped.
+/// An admitted call's hold on its lease: busy until dropped.
 pub struct InUse {
     inner: Arc<Inner>,
     tenant: u64,
@@ -559,14 +527,13 @@ impl Drop for InUse {
     }
 }
 
-/// [`Tenant::admit`] or [`Tenant::enter`]. Dropping it gives up the wait, or
-/// the grant it has not yet returned.
+/// [`Tenant::admit`]. Dropping it gives up the wait, or the grant it has not
+/// yet returned.
 pub struct Wait {
     inner: Arc<Inner>,
     tenant: u64,
     tier: Tier,
     weight: u64,
-    enter: bool,
     stage: Stage,
 }
 
@@ -578,28 +545,24 @@ enum Stage {
     Done,
 }
 
-/// What a granted [`Wait`] yields: an [`InUse`] for an `enter`, none for an
-/// `admit`.
-pub type Granted = Result<Option<InUse>, Closed>;
-
 impl Wait {
     fn key(&self) -> (u64, Tier) {
         (self.tenant, self.tier)
     }
 
     /// What the grant yields, unless the tenant closed since.
-    fn granted(&self) -> Granted {
+    fn granted(&self) -> Result<InUse, Closed> {
         if self.inner.lock().closed(self.tenant) {
             return Err(Closed);
         }
-        Ok(self.enter.then(|| InUse {
+        Ok(InUse {
             inner: Arc::clone(&self.inner),
             tenant: self.tenant,
             tier: self.tier,
-        }))
+        })
     }
 
-    /// Hold the lease as this wait asks, if there is one, or queue.
+    /// Hold the lease, if there is one, or queue.
     fn start(&mut self, cx: &Context<'_>) -> Result<(), Closed> {
         let (mut events, mut wake) = (Vec::new(), Vec::new());
         {
@@ -610,7 +573,8 @@ impl Wait {
             state.tick += 1;
             let tick = state.tick;
             if let Some(lease) = state.leases.get_mut(&self.key()) {
-                hold(lease, self.enter, tick);
+                lease.busy += 1;
+                lease.last_used = tick;
                 self.stage = Stage::Clearing(lease.clearing().cloned());
             } else {
                 let id = state.next;
@@ -621,7 +585,6 @@ impl Wait {
                         tenant: self.tenant,
                         tier: self.tier,
                         weight: self.weight,
-                        enter: self.enter,
                         waker: Some(cx.waker().clone()),
                         outcome: None,
                     },
@@ -643,9 +606,9 @@ impl Wait {
 }
 
 impl Future for Wait {
-    type Output = Granted;
+    type Output = Result<InUse, Closed>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Granted> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         loop {
             match &mut this.stage {
@@ -680,7 +643,7 @@ impl Future for Wait {
                     }
                     let granted = this.granted();
                     if granted.is_ok() {
-                        // From here the hold is the guard's, or the pin's.
+                        // From here the hold is the guard's.
                         this.stage = Stage::Done;
                     }
                     return Poll::Ready(granted);
@@ -715,11 +678,7 @@ impl Drop for Wait {
             };
             if granted {
                 if let Some(lease) = state.leases.get_mut(&self.key()) {
-                    let held = match self.enter {
-                        true => &mut lease.busy,
-                        false => &mut lease.pinned,
-                    };
-                    *held = held.saturating_sub(1);
+                    lease.busy = lease.busy.saturating_sub(1);
                 }
             } else {
                 let event =
@@ -732,3 +691,6 @@ impl Drop for Wait {
         self.inner.emit(events, wake);
     }
 }
+
+#[cfg(test)]
+mod tests;

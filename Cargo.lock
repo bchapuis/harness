@@ -134,8 +134,10 @@ dependencies = [
  "actor-cluster",
  "actor-simulation",
  "agent",
+ "cap-std",
  "entity",
  "futures",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "spec",
@@ -201,6 +203,7 @@ dependencies = [
 name = "agent-sandbox"
 version = "0.1.0"
 dependencies = [
+ "actor",
  "actor-simulation",
  "agent",
  "cap-std",

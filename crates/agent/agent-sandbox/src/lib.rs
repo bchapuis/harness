@@ -1,14 +1,12 @@
 //! The tiered sandbox provider: [`TieredSandboxes`] is a
 //! [`SandboxProvider`] (agent §3.3) that opens one sandbox per agent
-//! activation over the workspace directory its caller owns. Its contract is
-//! `docs/agent-sandbox-spec.md`; its catalog of S1 to S6 is
+//! activation, for the programs that work on the agent's files. Its contract
+//! is `docs/agent-sandbox-spec.md`; its catalog of S1 to S6 is
 //! `tests/catalog.rs`.
 //!
 //! What it offers, each tier provisioned on the first call that carries it
 //! (agent-sandbox §4.2):
 //!
-//! - `Workspace`: the typed file tools, over a `cap-std` handle that cannot
-//!   name a path outside the workspace (S1).
 //! - `Compute` (feature `compute`): `run_js`, a script in the QuickJS runner
 //!   inside a hermetic `wasmtime` instance (S2).
 //! - `Native` (feature `native`): `shell`, in an OCI container or a
@@ -23,63 +21,65 @@
 //! # The node's bound
 //!
 //! Given an [`Admission`] ([`TieredSandboxes::admission`]), every sandbox
-//! of the provider is one of its tenants, and an environment at `Compute` or
-//! `Native` holds a lease of its memory bound in MiB, from the call that
-//! provisions it until release or eviction (agent-sandbox §4.3): a QuickJS
-//! store's limit, a container's `--memory`, a microVM's guest memory.
-//! `Workspace` weighs nothing: its calls run in the node's own process, over
-//! a handle. An evicted environment is torn down before the call that
+//! of the provider is one of its tenants, and an environment holds a lease of
+//! its memory bound in MiB, from the call that provisions it until release or
+//! eviction (agent-sandbox §4.3): a QuickJS store's limit, a container's
+//! `--memory`, a microVM's guest memory. An admitted call keeps its lease busy
+//! until it ends or is dropped, so no eviction takes the environment from
+//! under it. An evicted environment is torn down before the call that
 //! evicted it provisions. A native one held processes and files outside the
 //! workspace, so its loss is reported (agent-sandbox §6): its tenant's next
-//! `Native` call fails, running nothing and taking no room, and the one after
-//! provisions again, under the acquisition already journaled. A compute
+//! `Native` call is refused, running nothing and taking no room, and the one
+//! after provisions again, under the acquisition already journaled. A compute
 //! environment starts every call afresh, so its eviction loses nothing and
 //! its next call provisions again silently.
 //!
-//! `Workspace` and `Compute` calls run to completion inside one poll of the
-//! returned future, once they hold the workspace: under a microVM they first
-//! wait out a `shell` call in flight, whose end replaces the directory
-//! (machine-host §3.3). A file tool is small and capped. A program is bounded
-//! by fuel, not by the runtime's timeout, which bounds the outcome only, and a
-//! sandbox runs one program at a time, so that its one lease covers it.
+//! # Who holds the files
+//!
+//! A script holds the agent's [`Files`] while it runs, and a microVM's command
+//! from its copy out to its copy in (machine-host §3.3). A container shares the
+//! directory and holds nothing. A script runs to completion inside one poll of
+//! its call, bounded by fuel and not by the runtime's timeout, which bounds the
+//! outcome only, and a sandbox runs one at a time, so that its one lease
+//! covers it.
 
-use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use agent::Admission;
+use agent::Admitted;
 use agent::AgentId;
 use agent::BoxFuture;
+use agent::Files;
 use agent::Sandbox;
 use agent::SandboxConfig;
 use agent::SandboxError;
 use agent::SandboxProvider;
-use agent::Tenant;
 use agent::Tier;
 use agent::ToolDecl;
 use agent::ToolError;
-use cap_std::fs::Dir;
 use serde_json::Value;
 
+mod admission;
 #[cfg(feature = "compute")]
 mod compute;
 #[cfg(feature = "native")]
 mod container;
-mod files;
 #[cfg(feature = "native")]
 mod microvm;
 #[cfg(feature = "native")]
 mod native;
-mod workspace;
 
+pub use admission::Admission;
+pub use admission::AdmissionChange;
+pub use admission::AdmissionEvent;
+use admission::Closed;
+use admission::Tenant;
 #[cfg(feature = "native")]
 pub use microvm::MicroVmConfig;
 
 /// The provider (agent-sandbox §3.1). As built by [`new`](TieredSandboxes::new) it
-/// offers `Workspace` alone; each builder method configures one more tier.
+/// offers no tier; each builder method configures one.
 #[derive(Default)]
 pub struct TieredSandboxes {
     admission: Option<Admission>,
@@ -137,12 +137,11 @@ impl TieredSandboxes {
     }
 
     /// The declarations of the tools this provider executes as configured,
-    /// for a deployment to register on its kinds unchanged: the file tools,
-    /// `run_js` with the runner, and `shell` in the words of the native
-    /// mechanism.
+    /// for a deployment to register on its kinds unchanged: `run_js` with the
+    /// runner, and `shell` in the words of the native mechanism.
     pub fn tools(&self) -> Vec<ToolDecl> {
-        #[allow(unused_mut)] // Unused in a build with `Workspace` alone.
-        let mut tools = workspace::tools();
+        #[allow(unused_mut)] // Unused in a build with neither tier.
+        let mut tools = Vec::new();
         #[cfg(feature = "compute")]
         if self.runner.is_some() {
             tools.push(compute::run_js_tool());
@@ -156,7 +155,9 @@ impl TieredSandboxes {
 
     /// Whether [`tools`](TieredSandboxes::tools) holds `shell`.
     pub fn has_shell(&self) -> bool {
-        self.tools().iter().any(|tool| tool.tier == Tier::Native)
+        self.tools()
+            .iter()
+            .any(|tool| tool.body.tier() == Some(Tier::Native))
     }
 }
 
@@ -168,17 +169,15 @@ impl SandboxProvider for TieredSandboxes {
     /// tiers the build or the provider has.
     fn open(
         &self,
-        #[allow(unused_variables)] // Unused in a build with `Workspace` alone.
         agent: &AgentId,
         config: &SandboxConfig,
-        workspace: &Path,
+        files: Arc<Files>,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
         let refused = !config.egress.is_empty()
             || config
                 .tier_cap
                 .as_ref()
                 .is_some_and(|cap| cap.contains(&Tier::Network));
-        let path = workspace.to_path_buf();
         let (admission, agent_id) = (self.admission.clone(), agent.clone());
         // The agent's seed (S2). The zeros stand for a base seed that no
         // deployment set; they stay because a script's `Math.random` stream
@@ -203,37 +202,19 @@ impl SandboxProvider for TieredSandboxes {
                         .to_string(),
                 ));
             }
-            // The directory is the caller's, and usually exists. This open,
-            // the loss check of `call`, and the host path the native tier
-            // mounts or restores into are the only uses of the path: the
-            // workspace's contents are reached through `dir` (S1).
-            let fail = |e: std::io::Error| SandboxError(format!("workspace open: {e}"));
-            std::fs::create_dir_all(&path).map_err(fail)?;
-            // Canonical, so that the mount source is absolute and free of
-            // symlinks (`/tmp` is one on macOS).
-            #[cfg(feature = "native")]
-            let host_path = std::fs::canonicalize(&path).map_err(fail)?;
-            let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority()).map_err(fail)?;
-            let dir = Arc::new(dir);
             let evicted = Arc::new(Evicted::default());
             #[cfg(feature = "native")]
-            let native = native::Native::new(
-                mechanism,
-                image,
-                &agent,
-                &dir,
-                &host_path,
-                Arc::clone(&evicted),
-            );
+            let native =
+                native::Native::new(mechanism, image, &agent, &files, Arc::clone(&evicted));
             let tiers = bind(admission, agent_id, Arc::clone(&evicted), |tenant| Tiers {
                 tenant,
                 evicted,
+                released: AtomicBool::new(false),
+                files,
                 #[cfg(feature = "native")]
                 native,
                 #[cfg(feature = "compute")]
                 compute,
-                path,
-                dir,
             });
             Ok(Arc::new(TieredSandbox(tiers)) as Arc<dyn Sandbox>)
         })
@@ -248,10 +229,11 @@ struct Tiers {
     tenant: Option<Tenant>,
     /// What an eviction marked.
     evicted: Arc<Evicted>,
-    /// Only to detect that the directory has vanished. Never deleted here.
-    path: PathBuf,
-    /// The capability handle (S1): the only filesystem any tier sees.
-    dir: Arc<Dir>,
+    /// The release has begun: an admitted call that has not started must not
+    /// provision.
+    released: AtomicBool,
+    /// The agent's files. The directory is the caller's, never deleted here.
+    files: Arc<Files>,
     #[cfg(feature = "compute")]
     compute: compute::ComputeTier,
     #[cfg(feature = "native")]
@@ -278,6 +260,44 @@ impl Tiers {
             .as_ref()
             .filter(|_| weight > 0)
             .map(|t| (t, weight))
+    }
+
+    /// Run an admitted call.
+    #[cfg_attr(
+        not(any(feature = "compute", feature = "native")),
+        allow(unused_variables)
+    )]
+    async fn run(&self, tier: Tier, name: &str, input: &Value) -> Result<Value, ToolError> {
+        if self.released.load(Ordering::SeqCst) {
+            return Err(released());
+        }
+        let result = match tier {
+            #[cfg(feature = "compute")]
+            Tier::Compute => {
+                let held = self.files.hold().await;
+                self.compute.call(held, name, input).await
+            }
+            #[cfg(feature = "native")]
+            Tier::Native => self.native.call(name, input).await,
+            other => Err(ToolError::Sandbox(format!(
+                "tier {other:?} is not offered by this provider"
+            ))),
+        };
+        // A vanished workspace is environment loss, whatever the call
+        // returned (agent-sandbox §6): the handle keeps a deleted directory
+        // open, so a call can succeed against it with nowhere durable
+        // for its effects. Only a stat of the path sees the deletion. A
+        // lost container or VM over a live workspace stays an ordinary
+        // error (agent-sandbox §6).
+        match (std::fs::metadata(self.files.path()), result) {
+            (Ok(_), result) => result,
+            (Err(stat), Ok(_)) => Err(ToolError::EnvironmentLost(format!(
+                "workspace directory is gone: {stat}"
+            ))),
+            (Err(stat), Err(e)) => Err(ToolError::EnvironmentLost(format!(
+                "workspace directory is gone: {e} ({stat})"
+            ))),
+        }
     }
 
     /// Tear down the environment at `tier` after its eviction (module docs).
@@ -319,34 +339,18 @@ struct Evicted {
     /// provisioned nothing.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     holds_state: AtomicBool,
-    /// No call has taken on reporting the eviction yet.
+    /// No call has reported the eviction yet.
     report: AtomicBool,
-    /// Calls admitted without a lease because one of them reports it.
-    reporting: AtomicUsize,
 }
 
 impl Evicted {
-    /// Whether the call being admitted at `tier` is the one that reports an
-    /// eviction (module docs), and so needs no room. Only one is: a call beside
-    /// it must wait for its lease in `admit`, whose wait the runtime bounds.
-    fn admits_report(&self, tier: Tier) -> bool {
-        let claims = tier == Tier::Native && self.report.swap(false, Ordering::SeqCst);
-        if claims {
-            self.reporting.fetch_add(1, Ordering::SeqCst);
+    /// Refuse a call at `tier` with the eviction no call has reported (module
+    /// docs). One call does: another beside it waits for its lease.
+    fn report(&self, tier: Tier) -> Result<(), ToolError> {
+        if tier == Tier::Native && self.report.swap(false, Ordering::SeqCst) {
+            return Err(ToolError::Sandbox(EVICTED.to_string()));
         }
-        claims
-    }
-
-    /// Whether the call starting at `tier` reports. Of two admitted together,
-    /// whichever starts first does, and the other uses the lease. One that was
-    /// not admitted reports an eviction no other took on.
-    fn reports(&self, tier: Tier) -> bool {
-        let owed = || {
-            let one_less = |n: usize| n.checked_sub(1);
-            let order = Ordering::SeqCst;
-            self.reporting.fetch_update(order, order, one_less).is_ok()
-        };
-        tier == Tier::Native && (owed() || self.report.swap(false, Ordering::SeqCst))
+        Ok(())
     }
 }
 
@@ -361,7 +365,7 @@ fn bind(
 ) -> Arc<Tiers> {
     Arc::new_cyclic(|this: &std::sync::Weak<Tiers>| {
         let this = this.clone();
-        let evict: agent::Evict = Arc::new(move |tier| {
+        let evict: admission::Evict = Arc::new(move |tier| {
             if tier == Tier::Native {
                 evicted.teardown.store(true, Ordering::SeqCst);
                 if evicted.holds_state.swap(false, Ordering::SeqCst) {
@@ -384,82 +388,32 @@ fn released() -> ToolError {
 }
 
 impl Sandbox for TieredSandbox {
-    fn admit(&self, tier: Tier) -> BoxFuture<'static, Result<(), ToolError>> {
-        let tiers = Arc::clone(&self.0);
-        Box::pin(async move {
-            // A call that reports an eviction runs nothing, so needs no room.
-            if let Some((tenant, weight)) = tiers.lease(tier)
-                && !tiers.evicted.admits_report(tier)
-            {
-                let admitted = tenant.admit(tier, weight).await;
-                // A closed tenant is a released sandbox.
-                admitted.map_err(|agent::Closed| released())?;
-            }
-            Ok(())
-        })
-    }
-
-    fn call(
+    fn admit(
         &self,
         tier: Tier,
         name: &str,
         input: Value,
-    ) -> BoxFuture<'static, Result<Value, ToolError>> {
+    ) -> BoxFuture<'static, Result<Admitted, ToolError>> {
         let (tiers, name) = (Arc::clone(&self.0), name.to_string());
         Box::pin(async move {
-            if tiers.evicted.reports(tier) {
-                return Err(ToolError::Sandbox(EVICTED.to_string()));
-            }
-            // Busy for the whole call, so no eviction takes the environment
-            // from under it. Taken before the workspace, which a command
-            // holds, so no lock is held while waiting for room.
-            let _in_use = match tiers.lease(tier) {
+            // The report runs nothing, so it waits for no room.
+            tiers.evicted.report(tier)?;
+            let in_use = match tiers.lease(tier) {
+                // A closed tenant is a released sandbox.
                 Some((tenant, weight)) => {
-                    let entered = tenant.enter(tier, weight).await;
-                    entered.map_err(|agent::Closed| released())?
+                    let admitted = tenant.admit(tier, weight).await;
+                    Some(admitted.map_err(|Closed| released())?)
                 }
                 None => None,
             };
-            #[cfg(feature = "native")]
-            let _held = match tier {
-                Tier::Workspace | Tier::Compute => tiers.native.hold_workspace().await,
-                _ => None,
+            // An eviction can have come before the lease, and none can after.
+            tiers.evicted.report(tier)?;
+            let call = async move {
+                let _in_use = in_use;
+                tiers.run(tier, &name, &input).await
             };
-            let result = match tier {
-                Tier::Workspace => workspace::call(&tiers.dir, &name, &input),
-                #[cfg(feature = "compute")]
-                Tier::Compute => tiers.compute.call(&tiers.dir, &name, &input).await,
-                #[cfg(feature = "native")]
-                Tier::Native => tiers.native.call(&name, &input).await,
-                other => {
-                    return Err(ToolError::Sandbox(format!(
-                        "tier {other:?} is not offered by this provider"
-                    )));
-                }
-            };
-            // A vanished workspace is environment loss, whatever the call
-            // returned (agent-sandbox §6): the handle keeps a deleted directory
-            // open, so a call can succeed against it with nowhere durable
-            // for its effects. Only a stat of the path sees the deletion. A
-            // lost container or VM over a live workspace stays an ordinary
-            // error (agent-sandbox §6).
-            match (std::fs::metadata(&tiers.path), result) {
-                (Ok(_), result) => result,
-                (Err(stat), Ok(_)) => Err(ToolError::EnvironmentLost(format!(
-                    "workspace directory is gone: {stat}"
-                ))),
-                (Err(stat), Err(e)) => Err(ToolError::EnvironmentLost(format!(
-                    "workspace directory is gone: {e} ({stat})"
-                ))),
-            }
+            Ok(Box::pin(call) as Admitted)
         })
-    }
-
-    fn capture(&self, read: &mut dyn FnMut()) {
-        #[cfg(feature = "native")]
-        self.0.native.capture(read);
-        #[cfg(not(feature = "native"))]
-        read()
     }
 
     /// The workspace directory stays: it is the caller's (agent-sandbox §3.1).
@@ -467,6 +421,7 @@ impl Sandbox for TieredSandbox {
     /// releases return, which wait out a running call, its environment still
     /// holds its memory.
     fn release(&self) -> BoxFuture<'static, ()> {
+        self.0.released.store(true, Ordering::SeqCst);
         if let Some(tenant) = &self.0.tenant {
             tenant.close();
         }
@@ -485,6 +440,7 @@ impl Sandbox for TieredSandbox {
 
 /// One message for a tool no tier provides, so that the same failure reads
 /// the same in every journal.
+#[cfg(any(feature = "compute", feature = "native"))]
 fn unknown_tool(name: &str) -> ToolError {
     ToolError::Sandbox(format!("tool not provided by this sandbox: {name}"))
 }

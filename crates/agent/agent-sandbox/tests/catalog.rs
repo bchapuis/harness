@@ -11,16 +11,16 @@ use spec::catalog;
 const S_CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         invariant: 1,
-        spec: "agent-sandbox §5.1, §5.2",
+        spec: "agent-sandbox §5.1, §5.2; agent §5.5",
         property: "Workspace confinement: at every tier, no path outside the agent's workspace is representable to a tool or a guest; confinement is by capability handle, never by sanitization of a representable escape",
         verify: &[
             Verify::CompileTime(
-                "the cap-std Dir is the only filesystem capability a tier holds; the crate uses \
-                 the workspace's path to open it, to stat it for loss (agent-sandbox §6), and as the \
-                 host side of the native tier's mount and restore",
+                "the agent's `Files` are the only filesystem capability a tier holds: a script reaches \
+                 them through a cap-std Dir, and their path serves to stat them for loss \
+                 (agent-sandbox §6) and as the host side of the native tier's mount and restore",
             ),
             Verify::SimTest(
-                "workspace.rs, compute.rs, container.rs, microvm.rs, \
+                "agent/agent/tests/files.rs, compute.rs, container.rs, microvm.rs, \
                  agent/agent-sandbox/src/microvm/tests.rs",
             ),
         ],
@@ -43,7 +43,7 @@ const S_CATALOG: &[CatalogEntry] = &[
         property: "Granted egress only: a Network environment's egress reaches only hosts on the allowlist its journaled acquisition granted; default-deny; per-agent attributable",
         verify: &[Verify::Deferred(
             "this provider offers no Network tier and refuses at open a sandbox config that grants \
-             egress (workspace.rs)",
+             egress (provider.rs)",
         )],
     },
     // The acquisition discipline is the runtime's conduct, seen in the
@@ -59,17 +59,17 @@ const S_CATALOG: &[CatalogEntry] = &[
         spec: "agent-sandbox §4.2; agent §3.3",
         property: "Per-tier release: release tears down every provisioned tier's environment and is idempotent; deactivation releases all held tiers (the per-tier face of agent A7)",
         verify: &[Verify::SimTest(
-            "workspace.rs, agent/agent-sandbox/src/compute/tests.rs, container.rs, microvm.rs",
+            "provider.rs, agent/agent-sandbox/src/compute/tests.rs, container.rs, microvm.rs",
         )],
     },
-    // The queue is the seam crate's, so every provider keeps the bound alike;
-    // its suite runs under the simulator, with the runtime around it.
+    // The queue's suite ends under the simulator, with the runtime around it.
     CatalogEntry {
         invariant: 6,
         spec: "agent-sandbox §4.3",
         property: "Bounded admission: the leases live on a node never hold more than its admission bound, but for one environment heavier than the bound alone; a waiting call is granted in arrival order once room frees up, and is never passed over; only idle environments are evicted, and none is reused after its eviction",
         verify: &[Verify::SimTest(
-            "agent/agent/tests/admission.rs, admission.rs, agent/agent-sandbox/src/compute/tests.rs, \
+            "agent/agent-sandbox/src/admission/tests.rs, admission.rs, \
+             agent/agent-sandbox/src/compute/tests.rs, \
              agent/agent-sandbox/src/microvm/tests.rs",
         )],
     },

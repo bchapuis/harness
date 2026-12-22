@@ -8,11 +8,13 @@ use std::os::unix::net::UnixStream;
 
 use agent::Sandbox;
 use agent::Tier;
+use cap_std::fs::Dir;
 use machine_proto::ChannelRequest;
 use machine_proto::Frame;
 use machine_proto::workspace_tar;
 
 use super::*;
+use crate::Admission;
 
 struct FakeGuest {
     /// The guest's `/workspace`.
@@ -107,25 +109,22 @@ fn booted(sock: &Path) -> Booted {
 /// A host workspace, and one bracket on it against `guest`.
 struct Host {
     root: tempfile::TempDir,
+    /// The test's own handle, which waits for no one.
     dir: Dir,
+    files: Arc<Files>,
 }
 
 impl Host {
     fn new() -> Host {
         let root = tempfile::tempdir().expect("tempdir");
         let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).expect("open");
-        Host { root, dir }
+        let files = Arc::new(Files::open(root.path()).expect("files"));
+        Host { root, dir, files }
     }
 
     async fn run(&self, guest: &FakeGuest, command: &str) -> Result<Value, Fault> {
-        bracket(
-            &self.dir,
-            self.root.path(),
-            &std::sync::Mutex::new(()),
-            &mut booted(&guest.sock),
-            command,
-        )
-        .await
+        let held = self.files.hold().await;
+        bracket(&held, &mut booted(&guest.sock), command).await
     }
 }
 
@@ -183,11 +182,7 @@ fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
 }
 
 /// As [`sandbox`], a tenant of `admission` if given.
-fn bounded(
-    host: &Host,
-    guest: &FakeGuest,
-    admission: Option<agent::Admission>,
-) -> crate::TieredSandbox {
+fn bounded(host: &Host, guest: &FakeGuest, admission: Option<Admission>) -> crate::TieredSandbox {
     let config = MicroVmConfig::new("/no/firecracker", "/no/kernel");
     let sandbox = unbooted(host, config, "/no/base.ext4", admission);
     microvm(&sandbox).attempted.store(true, Ordering::SeqCst);
@@ -210,16 +205,13 @@ fn unbooted(
     host: &Host,
     config: MicroVmConfig,
     image: &str,
-    admission: Option<agent::Admission>,
+    admission: Option<Admission>,
 ) -> crate::TieredSandbox {
-    let dir = Arc::new(host.dir.try_clone().expect("clone the handle"));
     let evicted = Arc::new(crate::Evicted::default());
-    let workspace = host.root.path();
     let tier = NativeMicroVm::new(
         Arc::new(config),
         image.to_string(),
-        Arc::clone(&dir),
-        workspace,
+        Arc::clone(&host.files),
         Arc::clone(&evicted),
     );
     let agent = agent::AgentId::new(host.root.path().display().to_string());
@@ -228,8 +220,8 @@ fn unbooted(
         crate::Tiers {
             tenant,
             evicted,
-            path: host.root.path().to_path_buf(),
-            dir,
+            released: AtomicBool::new(false),
+            files: Arc::clone(&host.files),
             #[cfg(feature = "compute")]
             compute: crate::compute::ComputeTier::new(0, Default::default(), None),
             native: crate::native::Native::MicroVm(Box::new(tier)),
@@ -244,23 +236,16 @@ fn unbooted(
 /// it cannot: there is no Firecracker), after evicting the second's, now idle.
 #[tokio::test]
 async fn an_evicted_vm_is_reported_torn_down_and_never_reused() {
-    let admission = agent::Admission::new(u64::from(MEMORY_MIB));
+    let admission = Admission::new(u64::from(MEMORY_MIB));
     let (first_guest, second_guest) = (FakeGuest::spawn(), FakeGuest::spawn());
     let (first_host, second_host) = (Host::new(), Host::new());
     let first = bounded(&first_host, &first_guest, Some(admission.clone()));
     let second = bounded(&second_host, &second_guest, Some(admission.clone()));
-    let echo = || json!({ "command": "echo ran" });
-    let ran = first
-        .call(Tier::Native, "shell", echo())
-        .await
-        .expect("shell");
+    let ran = shell(&first, "echo ran").await.expect("shell");
     assert_eq!(ran["stdout"], "ran\n");
     assert_eq!(admission.used(), u64::from(MEMORY_MIB));
 
-    let ran = second
-        .call(Tier::Native, "shell", echo())
-        .await
-        .expect("shell");
+    let ran = shell(&second, "echo ran").await.expect("shell");
     assert_eq!(ran["stdout"], "ran\n");
     assert_eq!(admission.used(), u64::from(MEMORY_MIB), "one VM at a time");
     assert!(
@@ -268,22 +253,15 @@ async fn an_evicted_vm_is_reported_torn_down_and_never_reused() {
         "torn down before the second ran"
     );
 
-    first
-        .admit(Tier::Native)
-        .await
-        .expect("no wait for a call that reports");
-    let reported = first.call(Tier::Native, "shell", echo()).await;
-    let Err(ToolError::Sandbox(why)) = reported else {
-        panic!("the eviction went unreported: {reported:?}");
-    };
-    assert!(why.contains("evicted"), "{why}");
+    let why = refusal(shell(&first, "echo ran").await);
+    assert!(
+        why.contains("evicted"),
+        "the eviction went unreported: {why}"
+    );
     assert_eq!(admission.used(), u64::from(MEMORY_MIB), "and took no room");
 
-    let again = first.call(Tier::Native, "shell", echo()).await;
-    let Err(ToolError::Sandbox(why)) = again else {
-        panic!("reused an evicted VM: {again:?}");
-    };
-    assert!(why.contains("provision"), "{why}");
+    let why = refusal(shell(&first, "echo ran").await);
+    assert!(why.contains("provision"), "reused an evicted VM: {why}");
     assert!(
         microvm(&second).vm.lock().await.is_none(),
         "the second's was evicted in turn"
@@ -428,7 +406,7 @@ async fn a_boot_dropped_part_way_leaves_no_root() {
     let claimed = pool_dir
         .join("live")
         .join(format!("{}.ext4", microvm(&sandbox).control_name));
-    let call = sandbox.call(Tier::Native, "shell", json!({ "command": "true" }));
+    let call = shell(&sandbox, "true");
     let booting = tokio::time::timeout(Duration::from_millis(500), call).await;
     assert!(booting.is_err(), "the guest never answers: {booting:?}");
     assert!(claimed.exists(), "the boot claimed a root from the pool");
@@ -436,35 +414,33 @@ async fn a_boot_dropped_part_way_leaves_no_root() {
     assert!(!claimed.exists(), "the release deleted it");
 }
 
-/// agent-sandbox §4.3: two calls admitted together after an eviction. One
-/// reports it, taking no room, and the other waits for room in its `admit`,
-/// which the runtime bounds, and not in its `call`.
+/// agent-sandbox §4.3: two calls made together after an eviction. One is
+/// refused with the report, taking no room, and the other waits for room.
 #[tokio::test]
-async fn only_the_call_that_reports_an_eviction_is_admitted_without_room() {
-    let admission = agent::Admission::new(u64::from(MEMORY_MIB));
+async fn an_eviction_refuses_one_call_and_the_next_waits_for_room() {
+    let admission = Admission::new(u64::from(MEMORY_MIB));
     let (first_guest, second_guest) = (FakeGuest::spawn(), FakeGuest::spawn());
     let (first_host, second_host) = (Host::new(), Host::new());
     let first = bounded(&first_host, &first_guest, Some(admission.clone()));
     let second = bounded(&second_host, &second_guest, Some(admission.clone()));
-    let echo = || json!({ "command": "echo ran" });
-    let ran = first.call(Tier::Native, "shell", echo()).await;
-    ran.expect("shell");
+    shell(&first, "true").await.expect("shell");
     // Admitted and not started, so the second's environment stays.
-    second.admit(Tier::Native).await.expect("evicts the first");
+    let held = admitted(&second, "true").await.expect("evicts the first");
 
-    first.admit(Tier::Native).await.expect("reports");
-    let mut beside = first.admit(Tier::Native);
+    let (report, mut beside) = (admitted(&first, "true"), Box::pin(admitted(&first, "true")));
+    let why = refusal(report.await.map(|_| Value::Null));
+    assert!(
+        why.contains("evicted"),
+        "the eviction went unreported: {why}"
+    );
     assert!(
         futures::poll!(&mut beside).is_pending(),
         "no room, and nothing left to report"
     );
-    let reported = first.call(Tier::Native, "shell", echo()).await;
-    let Err(ToolError::Sandbox(why)) = reported else {
-        panic!("the eviction went unreported: {reported:?}");
-    };
-    assert!(why.contains("evicted"), "{why}");
-    second.release().await;
-    beside.await.expect("room once the second released");
+    drop(held);
+    let _room = beside
+        .await
+        .expect("room once the second's call was dropped");
     assert_eq!(admission.used(), u64::from(MEMORY_MIB));
 }
 
@@ -472,7 +448,7 @@ async fn only_the_call_that_reports_an_eviction_is_admitted_without_room() {
 /// and the VM's room stays taken until then.
 #[tokio::test]
 async fn a_release_keeps_the_room_until_the_vm_is_gone() {
-    let admission = agent::Admission::new(u64::from(MEMORY_MIB));
+    let admission = Admission::new(u64::from(MEMORY_MIB));
     let (first_guest, second_guest) = (FakeGuest::spawn(), FakeGuest::spawn());
     let (first_host, second_host) = (Host::new(), Host::new());
     let first = bounded(&first_host, &first_guest, Some(admission.clone()));
@@ -485,24 +461,24 @@ async fn a_release_keeps_the_room_until_the_vm_is_gone() {
         "touch started; while [ ! -e '{}' ]; do sleep 0.02; done",
         finish.display()
     );
-    let running = tokio::spawn(first.call(Tier::Native, "shell", json!({ "command": command })));
+    let running = tokio::spawn(admitted(&first, &command).await.expect("admit"));
     while !started.exists() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
     let release = tokio::spawn(first.release());
-    let mut waiting = second.admit(Tier::Native);
+    let mut waiting = Box::pin(admitted(&second, "true"));
     let early = tokio::time::timeout(Duration::from_millis(200), &mut waiting).await;
     assert!(early.is_err(), "admitted beside a VM that still runs");
     assert!(
-        first.admit(Tier::Native).await.is_err(),
+        admitted(&first, "true").await.is_err(),
         "a released sandbox takes no call"
     );
 
     std::fs::write(&finish, "").expect("finish");
     running.await.expect("join").expect("shell");
     release.await.expect("join");
-    waiting.await.expect("room once the VM is gone");
+    let _room = waiting.await.expect("room once the VM is gone");
     assert_eq!(admission.used(), u64::from(MEMORY_MIB));
 }
 
@@ -523,31 +499,32 @@ async fn a_file_written_during_a_command_survives_its_pull() {
         started.display(),
         go.display()
     );
-    let mut shell = sandbox.call(Tier::Native, "shell", json!({ "command": command }));
+    let mut shell = admitted(&sandbox, &command).await.expect("admit");
     while !started.exists() {
         let ended = tokio::time::timeout(Duration::from_millis(20), &mut shell).await;
         assert!(ended.is_err(), "the command ended before its release");
     }
 
-    let note = json!({ "path": "note.txt", "content": "kept" });
-    let mut write = sandbox.call(Tier::Workspace, "write_file", note);
-    let early = tokio::time::timeout(Duration::from_millis(200), &mut write).await;
-    assert!(early.is_err(), "a file tool ran inside a command's bracket");
+    let mut hold = Box::pin(host.files.hold());
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut hold).await;
+    assert!(
+        early.is_err(),
+        "the files were free inside a command's bracket"
+    );
 
     std::fs::write(&go, b"").expect("release the command");
     let outcome = shell.await.expect("shell");
     assert_eq!(outcome["exit_code"], 0, "{outcome}");
-    write.await.expect("write_file");
+    let held = hold.await;
+    held.write("note.txt", b"kept").expect("write");
+    drop(held);
     let read = |name: &str| host.dir.read_to_string(name);
     assert_eq!(read("note.txt").expect("the host's write"), "kept");
     assert_eq!(read("made.txt").expect("the guest's write"), "made\n");
 
     // The next command's push carries the host's write to the guest.
-    let cat = json!({ "command": "cat note.txt" });
-    let seen = sandbox
-        .call(Tier::Native, "shell", cat)
-        .await
-        .expect("shell");
+    let cat = admitted(&sandbox, "cat note.txt").await.expect("admit");
+    let seen = cat.await.expect("shell");
     assert_eq!(seen["stdout"], "kept", "{seen}");
 }
 
@@ -560,15 +537,15 @@ async fn a_pull_waits_for_a_capture_under_way() {
     let guest = FakeGuest::spawn();
     let host = Host::new();
     host.dir.write("old.txt", "old").expect("seed");
-    let sandbox = Arc::new(sandbox(&host, &guest));
+    let sandbox = sandbox(&host, &guest);
 
     // A capture that has started its read and stays in it until released.
     let (entered, mut reading) = tokio::sync::mpsc::unbounded_channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let capturing = tokio::task::spawn_blocking({
-        let sandbox = Arc::clone(&sandbox);
+        let files = Arc::clone(&host.files);
         move || {
-            sandbox.capture(&mut || {
+            files.capture(|| {
                 entered.send(()).expect("the test listens");
                 released.recv().expect("the test releases");
             })
@@ -580,8 +557,8 @@ async fn a_pull_waits_for_a_capture_under_way() {
     // own: the pull blocks its thread on the capture, briefly in production
     // and here until the test releases it, and this runtime's thread has the
     // timer to run.
-    let command = json!({ "command": "rm old.txt; echo new > new.txt" });
-    let call = sandbox.call(Tier::Native, "shell", command);
+    let command = "rm old.txt; echo new > new.txt";
+    let call = admitted(&sandbox, command).await.expect("admit");
     let runtime = tokio::runtime::Handle::current();
     let mut shell = tokio::task::spawn_blocking(move || runtime.block_on(call));
     let early = tokio::time::timeout(Duration::from_millis(500), &mut shell).await;
@@ -635,15 +612,8 @@ async fn only_a_transport_failure_is_loss() {
         "{huge:?}"
     );
     let no_socket = host.root.path().join("no-such.sock");
-    let alone = std::sync::Mutex::new(());
-    let dead = bracket(
-        &host.dir,
-        host.root.path(),
-        &alone,
-        &mut booted(&no_socket),
-        "true",
-    )
-    .await;
+    let held = host.files.hold().await;
+    let dead = bracket(&held, &mut booted(&no_socket), "true").await;
     assert!(matches!(dead, Err(Fault::Lost(_))), "{dead:?}");
 }
 
@@ -683,8 +653,16 @@ fn the_boot_document_names_the_root_and_no_network() {
 
 /// A `shell` call.
 async fn shell(sandbox: &crate::TieredSandbox, command: &str) -> Result<Value, ToolError> {
+    admitted(sandbox, command).await?.await
+}
+
+/// A `shell` call that has its room and has not started.
+async fn admitted(
+    sandbox: &crate::TieredSandbox,
+    command: &str,
+) -> Result<agent::Admitted, ToolError> {
     let input = json!({ "command": command });
-    sandbox.call(Tier::Native, "shell", input).await
+    sandbox.admit(Tier::Native, "shell", input).await
 }
 
 /// The reason of a call the sandbox failed.
@@ -735,9 +713,9 @@ async fn a_guest_that_stops_answering_is_lost() {
     let socket = socket.path().join("v.sock");
     let _silent = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
     let host = Host::new();
-    let alone = std::sync::Mutex::new(());
     let mut guest = booted(&socket);
-    let call = bracket(&host.dir, host.root.path(), &alone, &mut guest, "true");
+    let held = host.files.hold().await;
+    let call = bracket(&held, &mut guest, "true");
     let outcome = tokio::time::timeout(Duration::from_secs(3600), call).await;
     let outcome = outcome.expect("the bracket has a bound");
     assert!(matches!(outcome, Err(Fault::Lost(_))), "{outcome:?}");
@@ -755,9 +733,7 @@ async fn a_workspace_too_large_to_push_keeps_the_vm() {
 
     let why = refusal(shell(&sandbox, "true").await);
     assert!(why.contains("did not run"), "{why}");
-    let remove = json!({ "path": "big" });
-    let removed = sandbox.call(Tier::Workspace, "remove_path", remove).await;
-    removed.expect("remove_path");
+    host.dir.remove_file("big").expect("remove");
     let ran = shell(&sandbox, "echo ran").await.expect("the same VM");
     assert_eq!(ran["stdout"], "ran\n");
 }
@@ -789,9 +765,7 @@ async fn a_late_write_comes_back_with_the_next_command() {
     assert_eq!(read("slow.txt").expect("the late write"), "slow\n");
 
     // A file tool's write reaches the guest, and wins over its late ones.
-    let note = json!({ "path": "note.txt", "content": "host" });
-    let wrote = sandbox.call(Tier::Workspace, "write_file", note).await;
-    wrote.expect("write_file");
+    host.dir.write("note.txt", "host").expect("write");
     let seen = shell(&sandbox, "cat note.txt").await.expect("shell");
     assert_eq!(seen["stdout"], "host");
 }

@@ -3,6 +3,8 @@
 
 #![cfg(feature = "compute")]
 
+mod support;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,7 +38,8 @@ fn limited(agent: &str, compute: ComputeLimits) -> Bench {
         compute,
         ..SandboxConfig::default()
     };
-    let sandbox = block_on(provider.open(&AgentId::new(agent), &config, &workspace));
+    let sandbox =
+        block_on(provider.open(&AgentId::new(agent), &config, support::files(&workspace)));
     Bench {
         sandbox: sandbox.expect("open"),
         workspace,
@@ -44,8 +47,12 @@ fn limited(agent: &str, compute: ComputeLimits) -> Bench {
     }
 }
 
+fn try_js(bench: &Bench, input: Value) -> Result<Value, ToolError> {
+    block_on(support::run(&bench.sandbox, Tier::Compute, "run_js", input))
+}
+
 fn run_js(bench: &Bench, input: Value) -> Value {
-    block_on(bench.sandbox.call(Tier::Compute, "run_js", input)).expect("run_js")
+    try_js(bench, input).expect("run_js")
 }
 
 #[test]
@@ -131,7 +138,7 @@ fn a_script_that_never_ends_runs_out_of_fuel() {
     );
     let ran = |code: &str| {
         let input = json!({ "code": code });
-        block_on(bench.sandbox.call(Tier::Compute, "run_js", input))
+        try_js(&bench, input)
     };
     ran("1").expect("the bound leaves room for a script that ends");
     let endless = ran("for (;;) {}");

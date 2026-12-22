@@ -11,6 +11,8 @@
 
 #![cfg(feature = "native")]
 
+mod support;
+
 use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
@@ -57,13 +59,13 @@ fn scratch() -> tempfile::TempDir {
 async fn open(agent: &str, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
     let provider = TieredSandboxes::new().container("docker");
     let config = SandboxConfig::image(image);
-    let opened = provider.open(&AgentId::new(agent), &config, workspace);
+    let opened = provider.open(&AgentId::new(agent), &config, support::files(workspace));
     opened.await.expect("open")
 }
 
 async fn shell(sandbox: &Arc<dyn Sandbox>, command: &str) -> Result<Value, ToolError> {
     let input = json!({"command": command});
-    sandbox.call(Tier::Native, "shell", input).await
+    support::run(sandbox, Tier::Native, "shell", input).await
 }
 
 /// The containers whose name starts `agent-sandbox-<agent>`.
@@ -88,23 +90,19 @@ fn remove(container: &str) {
 async fn shell_runs_in_a_container_over_the_mounted_workspace() {
     require_docker!();
     let root = scratch();
-    let sandbox = open("rt", IMAGE, &root.path().join("rt")).await;
-    let file = |name: &'static str, input: Value| sandbox.call(Tier::Workspace, name, input);
+    let workspace = root.path().join("rt");
+    let sandbox = open("rt", IMAGE, &workspace).await;
 
     // The container is provisioned by the first `Native` call, not before.
-    let written = file(
-        "write_file",
-        json!({"path": "g.txt", "content": "from-host"}),
-    );
-    written.await.expect("write");
+    std::fs::write(workspace.join("g.txt"), "from-host").expect("write");
     assert!(containers("rt").is_empty());
     let cat = shell(
         &sandbox,
         "cat g.txt && printf hello > f.txt && echo once > /tmp/state",
     );
     assert_eq!(cat.await.expect("shell")["stdout"], "from-host");
-    let read = file("read_file", json!({"path": "f.txt"}));
-    assert_eq!(read.await.expect("read")["content"], "hello");
+    let read = std::fs::read_to_string(workspace.join("f.txt"));
+    assert_eq!(read.expect("read"), "hello");
 
     // The same container serves the next call, and a failing command is an
     // outcome, not an error.
@@ -200,11 +198,12 @@ fn calls(dir: &Path, verb: &str) -> Vec<String> {
 
 /// Two agents' sandboxes on a node with room for one container.
 async fn two_agents(cli: String, root: &Path) -> [Arc<dyn Sandbox>; 2] {
-    let admission = agent::Admission::new(512);
+    let admission = agent_sandbox::Admission::new(512);
     let provider = TieredSandboxes::new().container(cli).admission(admission);
     let config = SandboxConfig::image("any");
     let open = async |agent: &str| {
-        let opened = provider.open(&AgentId::new(agent), &config, &root.join(agent));
+        let files = support::files(&root.join(agent));
+        let opened = provider.open(&AgentId::new(agent), &config, files);
         opened.await.expect("open")
     };
     [open("one").await, open("two").await]
@@ -315,9 +314,9 @@ async fn a_call_that_cannot_run_is_refused_before_anything_is_provisioned() {
     let root = scratch();
     let sandbox = open("refuse", "", &root.path().join("refuse")).await;
 
-    let unknown = sandbox.call(Tier::Native, "no_such_tool", json!({})).await;
+    let unknown = support::run(&sandbox, Tier::Native, "no_such_tool", json!({})).await;
     assert!(matches!(unknown, Err(ToolError::Sandbox(_))), "{unknown:?}");
-    let malformed = sandbox.call(Tier::Native, "shell", json!({"command": 42}));
+    let malformed = support::run(&sandbox, Tier::Native, "shell", json!({"command": 42}));
     let malformed = malformed.await;
     assert!(
         matches!(malformed, Err(ToolError::InvalidArguments(_))),

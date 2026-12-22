@@ -31,8 +31,6 @@ use actor_runtime::FileRaftStorage;
 use actor_runtime::OsEntropy;
 use actor_runtime::TcpCluster;
 use actor_runtime::TokioClock;
-use agent::Admission;
-use agent::AdmissionEvent;
 use agent::AgentEvent;
 use agent::AgentSystem;
 use agent::AgentSystemConfig;
@@ -45,6 +43,8 @@ use agent::ModelConfig;
 use agent::SandboxConfig;
 use agent::ToolDecl;
 use agent_anthropic::AnthropicModel;
+use agent_sandbox::Admission;
+use agent_sandbox::AdmissionEvent;
 use agent_sandbox::MicroVmConfig;
 use agent_sandbox::TieredSandboxes;
 use entity::EntityNode;
@@ -524,7 +524,7 @@ async fn node(args: &[String]) -> Result<(), String> {
             tool_timeout: Duration::from_secs(120),
             ..AgentSystemConfig::default()
         })
-        .host_all(Arc::new(model), Arc::new(sandboxes))
+        .host_all(Arc::new(model), Some(Arc::new(sandboxes)))
         .build();
 
     eprintln!(
@@ -587,8 +587,9 @@ where
 /// The kinds every node registers. An agent pins its kind's digest, so every
 /// node must register the same definitions (agent §6.2): hence the same
 /// `--model` and sandbox flags cluster-wide, and the same `--shards`, since a
-/// name must hash to the same shard everywhere. The tools are the provider's
-/// own declarations, so a kind cannot declare an environment the node lacks.
+/// name must hash to the same shard everywhere. The sandboxed tools are the
+/// provider's own declarations, so a kind cannot declare an environment the
+/// node lacks.
 fn kinds(
     model: &str,
     sandboxes: &TieredSandboxes,
@@ -607,7 +608,8 @@ fn kinds(
          with files in your agent's private workspace, which persists across your turns. \
          There is no shell in this environment."
     };
-    let tools: Vec<ToolDecl> = sandboxes.tools();
+    let mut tools: Vec<ToolDecl> = agent::file_tools();
+    tools.extend(sandboxes.tools());
     let kind = |system_prompt: String, budget: Budget| {
         let kind = Kind::new(system_prompt).model(ModelConfig {
             id: model.to_string(),

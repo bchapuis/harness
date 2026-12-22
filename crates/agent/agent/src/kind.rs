@@ -10,6 +10,7 @@ use entity::EntityConfig;
 use serde_json::Value;
 use workflow::OnOrphan;
 
+use crate::files::HeldFiles;
 use crate::model::ModelConfig;
 use crate::record::Budget;
 use crate::record::KindId;
@@ -17,24 +18,48 @@ use crate::record::content_digest;
 use crate::record::frame_field;
 use crate::sandbox::SandboxConfig;
 use crate::sandbox::Tier;
+use crate::sandbox::ToolError;
 
-/// The built-in delegation tool (§9.3): the one tool that runs in the loop,
-/// not in the sandbox.
+/// The built-in delegation tool (§9.3): the one tool a kind does not declare.
 pub const DELEGATE: &str = "delegate";
 
+/// A tool that runs in the node's own process, on the agent's files (§5.5).
+pub type FileTool = fn(&HeldFiles, &Value) -> Result<Value, ToolError>;
+
+/// What a call of a tool runs, and so what it needs (§2).
+#[derive(Clone, Copy, Debug)]
+pub enum ToolBody {
+    /// On the files, which it leaves as they are: no capture follows (§5.2).
+    Reads(FileTool),
+    /// On the files. A capture follows.
+    Writes(FileTool),
+    /// In the sandbox, at this tier. A capture follows.
+    Sandboxed(Tier),
+}
+
+impl ToolBody {
+    /// The tier of a sandboxed tool.
+    pub fn tier(&self) -> Option<Tier> {
+        match self {
+            ToolBody::Sandboxed(tier) => Some(*tier),
+            ToolBody::Reads(_) | ToolBody::Writes(_) => None,
+        }
+    }
+}
+
 /// One declared tool (§2).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ToolDecl {
     pub name: String,
     pub description: String,
     /// Shown to the model and never checked by the runtime (§5.1).
     pub input_schema: Value,
-    pub tier: Tier,
     /// What resume does with the call when its outcome was never journaled
     /// (§5.3).
     pub on_orphan: OnOrphan,
     /// `None` is the runtime default (§5.2).
     pub timeout: Option<Duration>,
+    pub body: ToolBody,
 }
 
 /// A kind's tools: all that a model's call can reach (§6.1).
@@ -109,15 +134,15 @@ impl Kind {
         name: impl Into<String>,
         description: impl Into<String>,
         input_schema: &Value,
-        tier: Tier,
+        body: ToolBody,
     ) -> Kind {
         self.declare(ToolDecl {
             name: name.into(),
             description: description.into(),
             input_schema: input_schema.clone(),
-            tier,
             on_orphan: OnOrphan::Interrupt,
             timeout: None,
+            body,
         })
     }
 
@@ -152,7 +177,7 @@ impl Kind {
         self.sandbox
             .tier_cap
             .clone()
-            .unwrap_or_else(|| self.tools.iter().map(|d| d.tier).collect())
+            .unwrap_or_else(|| self.tools.iter().filter_map(|d| d.body.tier()).collect())
     }
 
     /// The kind digest `AgentCreated` pins (§6.1, §6.2). Journaled, so the
@@ -181,7 +206,12 @@ impl Kind {
             frame(&decl.name);
             frame(&decl.description);
             frame(&decl.input_schema.to_string());
-            frame(&format!("{:?}", decl.tier));
+            // Never the function itself, whose address is a build's.
+            match decl.body {
+                ToolBody::Reads(_) => frame("Reads"),
+                ToolBody::Writes(_) => frame("Writes"),
+                ToolBody::Sandboxed(tier) => frame(&format!("{tier:?}")),
+            }
             frame(&format!("{:?}", decl.on_orphan));
             frame(
                 &decl
@@ -227,12 +257,13 @@ impl Kinds {
     pub fn register(mut self, name: KindId, kind: Kind) -> Kinds {
         let cap = kind.tier_cap();
         for decl in kind.tools.iter() {
+            let Some(tier) = decl.body.tier() else {
+                continue;
+            };
             assert!(
-                cap.contains(&decl.tier),
-                "kind '{name}': tool '{}' declares tier {:?} outside the tier cap {:?}",
+                cap.contains(&tier),
+                "kind '{name}': tool '{}' declares tier {tier:?} outside the tier cap {cap:?}",
                 decl.name,
-                decl.tier,
-                cap
             );
         }
         self.map.insert(name, Arc::new(kind));
@@ -252,12 +283,18 @@ impl Kinds {
 mod tests {
     use super::*;
 
+    const NATIVE: ToolBody = ToolBody::Sandboxed(Tier::Native);
+
+    fn noop(_: &HeldFiles, _: &Value) -> Result<Value, ToolError> {
+        Ok(Value::Null)
+    }
+
     /// §6.1: the digest moves with everything a record or a request can depend
     /// on, and not with where the records are kept.
     #[test]
     fn the_digest_covers_the_definition_and_not_its_placement() {
         let schema = serde_json::json!({ "type": "object" });
-        let kind = || Kind::new("p").tool("t", "d", &schema, Tier::Workspace);
+        let kind = || Kind::new("p").tool("t", "d", &schema, NATIVE);
         let sandbox = |edit: fn(&mut SandboxConfig)| {
             let mut kind = kind();
             edit(&mut kind.sandbox);
@@ -271,11 +308,13 @@ mod tests {
         };
         let default = ModelConfig::default();
         let changed = [
-            Kind::new("q").tool("t", "d", &schema, Tier::Workspace),
-            kind().tool("u", "d", &schema, Tier::Workspace),
-            Kind::new("p").tool("t", "e", &schema, Tier::Workspace),
-            Kind::new("p").tool("t", "d", &Value::Null, Tier::Workspace),
-            Kind::new("p").tool("t", "d", &schema, Tier::Compute),
+            Kind::new("q").tool("t", "d", &schema, NATIVE),
+            kind().tool("u", "d", &schema, NATIVE),
+            Kind::new("p").tool("t", "e", &schema, NATIVE),
+            Kind::new("p").tool("t", "d", &Value::Null, NATIVE),
+            Kind::new("p").tool("t", "d", &schema, ToolBody::Sandboxed(Tier::Compute)),
+            Kind::new("p").tool("t", "d", &schema, ToolBody::Reads(noop)),
+            Kind::new("p").tool("t", "d", &schema, ToolBody::Writes(noop)),
             model("other", default.max_tokens),
             model(&default.id, default.max_tokens + 1),
             sandbox(|s| s.image.push('x')),
@@ -303,6 +342,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "built-in delegation tool")]
     fn a_tool_named_delegate_is_refused() {
-        let _ = Kind::new("p").tool(DELEGATE, "d", &Value::Null, Tier::Workspace);
+        let _ = Kind::new("p").tool(DELEGATE, "d", &Value::Null, NATIVE);
     }
 }

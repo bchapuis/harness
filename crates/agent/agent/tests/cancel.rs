@@ -245,8 +245,8 @@ fn a_canceled_runs_straggler_leaves_the_next_run_alone() {
     assert_eq!(
         shape(&records),
         [
-            "created", "turn", "started", "ended", "turn", "started", "model", "tool", "model",
-            "ended"
+            "created", "turn", "started", "ended", "turn", "started", "model", "tier", "tool",
+            "model", "ended"
         ],
         "{records:#?}",
     );

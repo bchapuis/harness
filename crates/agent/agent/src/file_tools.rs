@@ -1,28 +1,26 @@
-//! The `Workspace` tier (agent-sandbox §5.1): the typed file tools over the
-//! agent's capability handle.
+//! The file tools (agent §5.5): `read_file`, `write_file`, `edit_file`,
+//! `list_dir`, and `remove_path`. Each runs in the node's own process on the
+//! agent's [`Files`](crate::Files), and starts nothing.
 //!
-//! The [`Dir`] handle is the confinement: `cap-std` resolves every component
-//! inside it, so `..`, an absolute path, and an out-pointing symlink name
-//! nothing (S1). No path is sanitized here, on purpose: filtering leaves the
-//! escape representable. No output carries a clock or an iteration order, so
-//! each tool is a function of the call and the files (actor §10).
-//!
-//! What a tool makes the host spend is bounded by the caps below, never by a
-//! file's size or kind, which a command chooses ([`crate::files`]).
+//! No output carries a clock or an iteration order, so each tool is a function
+//! of the call and the files (actor §10). What a tool makes the host spend is
+//! bounded by the caps below, never by a file's size or kind, which a command
+//! chooses.
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
-use std::path::Path;
 
-use agent::OnOrphan;
-use agent::Tier;
-use agent::ToolDecl;
-use agent::ToolError;
-use cap_std::fs::Dir;
 use serde_json::Value;
 use serde_json::json;
+use workflow::OnOrphan;
+
+use crate::files::HeldFiles;
+use crate::kind::FileTool;
+use crate::kind::ToolBody;
+use crate::kind::ToolDecl;
+use crate::sandbox::ToolError;
 
 /// Cap on `read_file` content: the journal and the model's context carry it.
 const MAX_READ_BYTES: usize = 256 * 1024;
@@ -39,20 +37,23 @@ const MAX_EDIT_BYTES: usize = 8 * 1024 * 1024;
 /// `read_file` returns.
 const MAX_ENTRIES: usize = 1000;
 
-/// The tier's declarations. Every tool is idempotent, so an orphaned call is
-/// re-executed (agent §5.3).
-pub(crate) fn tools() -> Vec<ToolDecl> {
-    let decl = |name: &str, description: &str, input_schema: Value| ToolDecl {
+/// The declarations of the file tools, for a kind to declare. Every tool is
+/// idempotent, so an orphaned call is re-executed (§5.3).
+pub fn file_tools() -> Vec<ToolDecl> {
+    let decl = |name: &str, body: ToolBody, description: &str, input_schema: Value| ToolDecl {
         name: name.to_string(),
         description: description.to_string(),
         input_schema,
-        tier: Tier::Workspace,
         on_orphan: OnOrphan::Reexecute,
         timeout: None,
+        body,
     };
+    let reads = |tool: FileTool| ToolBody::Reads(tool);
+    let writes = |tool: FileTool| ToolBody::Writes(tool);
     vec![
         decl(
             "read_file",
+            reads(read_file),
             "Read a UTF-8 file from the agent workspace. Returns its content, \
              truncated past 256 KiB. To page a large file, pass `offset` (1-based \
              line, within the first 64 MiB) and `limit` (line count).",
@@ -68,6 +69,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
         ),
         decl(
             "write_file",
+            writes(write_file),
             "Write a UTF-8 file into the agent workspace, creating parent \
              directories as needed. Returns the byte count written.",
             json!({
@@ -81,6 +83,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
         ),
         decl(
             "edit_file",
+            writes(edit_file),
             "Replace an exact string in a workspace file. `old_string` must match \
              once unless `replace_all` is set; if it is missing or not unique the \
              edit fails untouched. Prefer this over rewriting the whole file.",
@@ -97,6 +100,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
         ),
         decl(
             "list_dir",
+            reads(list_dir),
             "List a workspace directory: name, kind, and size per entry, sorted \
              by name, truncated past 1000 entries. Defaults to the workspace root.",
             json!({
@@ -108,6 +112,7 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
         ),
         decl(
             "remove_path",
+            writes(remove_path),
             "Remove a workspace file or directory. A missing path is success; a \
              non-empty directory needs `recursive`.",
             json!({
@@ -120,17 +125,6 @@ pub(crate) fn tools() -> Vec<ToolDecl> {
             }),
         ),
     ]
-}
-
-pub(crate) fn call(dir: &Dir, name: &str, input: &Value) -> Result<Value, ToolError> {
-    match name {
-        "read_file" => read_file(dir, input),
-        "write_file" => write_file(dir, input),
-        "edit_file" => edit_file(dir, input),
-        "list_dir" => list_dir(dir, input),
-        "remove_path" => remove_path(dir, input),
-        other => Err(crate::unknown_tool(other)),
-    }
 }
 
 /// A filesystem failure as the outcome of `tool` on `path`.
@@ -164,11 +158,11 @@ fn count(input: &Value, key: &str) -> Result<Option<usize>, ToolError> {
     }
 }
 
-fn read_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
+fn read_file(files: &HeldFiles, input: &Value) -> Result<Value, ToolError> {
     let path = string(input, "path")?;
     let (offset, limit) = (count(input, "offset")?, count(input, "limit")?);
     let (bytes, cut) = window(
-        dir,
+        files,
         path,
         offset.unwrap_or(1).saturating_sub(1),
         limit.unwrap_or(usize::MAX),
@@ -186,9 +180,14 @@ fn read_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
 /// The bytes of `limit` lines after the first `skip`, newlines kept, and
 /// whether a cap cut them short. Cut a character past [`MAX_READ_BYTES`], so
 /// that every character within it is whole.
-fn window(dir: &Dir, path: &str, skip: usize, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+fn window(
+    files: &HeldFiles,
+    path: &str,
+    skip: usize,
+    limit: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
     const KEPT: usize = MAX_READ_BYTES + '\u{10FFFF}'.len_utf8();
-    let (file, _) = crate::files::open(dir, path)?;
+    let (file, _) = files.open(path)?;
     let mut scan = BufReader::new(file.take(MAX_SCAN_BYTES));
     let mut bytes = Vec::new();
     let mut ended = false;
@@ -218,24 +217,22 @@ fn window(dir: &Dir, path: &str, skip: usize, limit: usize) -> std::io::Result<(
     Ok((bytes, past_scan))
 }
 
-fn write_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
+fn write_file(files: &HeldFiles, input: &Value) -> Result<Value, ToolError> {
     let path = string(input, "path")?;
     let content = string(input, "content")?;
-    if let Some(parent) = Path::new(path).parent().and_then(Path::to_str)
-        && !parent.is_empty()
-    {
-        dir.create_dir_all(parent)
-            .map_err(failed("write_file", parent))?;
-    }
-    crate::files::write(dir, path, content.as_bytes()).map_err(failed("write_file", path))?;
+    files
+        .write(path, content.as_bytes())
+        .map_err(failed("write_file", path))?;
     Ok(json!({ "bytes": content.len() }))
 }
 
 /// An ambiguous edit fails without touching the file: `old_string` must occur,
 /// and occur once unless `replace_all` is set.
-fn edit_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
+fn edit_file(files: &HeldFiles, input: &Value) -> Result<Value, ToolError> {
     let path = string(input, "path")?;
-    let bytes = crate::files::read(dir, path, MAX_EDIT_BYTES).map_err(failed("edit_file", path))?;
+    let bytes = files
+        .read(path, MAX_EDIT_BYTES)
+        .map_err(failed("edit_file", path))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| ToolError::Sandbox(format!("edit_file: {path}: not a UTF-8 text file")))?;
     let old = string(input, "old_string")?;
@@ -267,12 +264,13 @@ fn edit_file(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
             "edit_file: {path}: the result is {edited} bytes, over the {MAX_EDIT_BYTES}-byte cap"
         )));
     }
-    crate::files::write(dir, path, text.replace(old, new).as_bytes())
+    files
+        .write(path, text.replace(old, new).as_bytes())
         .map_err(failed("edit_file", path))?;
     Ok(json!({ "replaced": replaced }))
 }
 
-fn list_dir(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
+fn list_dir(files: &HeldFiles, input: &Value) -> Result<Value, ToolError> {
     let path = match input.get("path") {
         None | Some(Value::Null) => ".",
         Some(_) => string(input, "path")?,
@@ -281,7 +279,8 @@ fn list_dir(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
     // as it is read, so that a directory's size sizes nothing here.
     let mut entries = BTreeMap::new();
     let mut truncated = false;
-    for entry in dir.read_dir(path).map_err(failed("list_dir", path))? {
+    let listing = files.dir().read_dir(path);
+    for entry in listing.map_err(failed("list_dir", path))? {
         let entry = entry.map_err(failed("list_dir", path))?;
         entries.insert(entry.file_name(), entry);
         if entries.len() > MAX_ENTRIES {
@@ -308,7 +307,8 @@ fn list_dir(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
     Ok(json!({ "entries": listed, "truncated": truncated }))
 }
 
-fn remove_path(dir: &Dir, input: &Value) -> Result<Value, ToolError> {
+fn remove_path(files: &HeldFiles, input: &Value) -> Result<Value, ToolError> {
+    let dir = files.dir();
     let path = string(input, "path")?;
     let removed = dir.remove_file(path).or_else(|_| {
         if flag(input, "recursive") {

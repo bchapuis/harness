@@ -16,6 +16,9 @@ actor.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
+cap-std.workspace = true
+# The flags of an open that never waits.
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 spec.workspace = true

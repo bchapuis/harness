@@ -6,14 +6,14 @@
 //! home at `/workspace`: a container shares the directory, and a microVM
 //! holds a copy that each call moves in and back.
 
-use std::path::Path;
 use std::sync::Arc;
 
+use agent::Files;
 use agent::OnOrphan;
 use agent::Tier;
+use agent::ToolBody;
 use agent::ToolDecl;
 use agent::ToolError;
-use cap_std::fs::Dir;
 use serde_json::Value;
 use serde_json::json;
 
@@ -66,9 +66,9 @@ pub(crate) fn shell_tool(mechanism: &Mechanism) -> ToolDecl {
             },
             "required": ["command"]
         }),
-        tier: Tier::Native,
         on_orphan: OnOrphan::Interrupt,
         timeout: None,
+        body: ToolBody::Sandboxed(Tier::Native),
     }
 }
 
@@ -101,14 +101,12 @@ pub(crate) enum Native {
 }
 
 impl Native {
-    /// `host_workspace` is the canonical path of the directory `dir` holds;
     /// `evicted` is what an eviction marks (`crate::Evicted`).
     pub(crate) fn new(
         mechanism: Option<Mechanism>,
         image: String,
         agent: &str,
-        dir: &Arc<Dir>,
-        host_workspace: &Path,
+        files: &Arc<Files>,
         evicted: Arc<crate::Evicted>,
     ) -> Native {
         if image.is_empty() {
@@ -125,15 +123,14 @@ impl Native {
             Some(Mechanism::Container(cli)) => Native::Container(Box::new(NativeContainer::new(
                 cli,
                 image,
-                host_workspace,
+                files.path(),
                 agent,
                 evicted,
             ))),
             Some(Mechanism::MicroVm(config)) => Native::MicroVm(Box::new(NativeMicroVm::new(
                 config,
                 image,
-                Arc::clone(dir),
-                host_workspace,
+                Arc::clone(files),
                 evicted,
             ))),
         }
@@ -151,25 +148,6 @@ impl Native {
             Native::Unconfigured(reason) => Err(ToolError::Sandbox(reason.to_string())),
             Native::Container(tier) => tier.run(command).await,
             Native::MicroVm(tier) => tier.run(command).await,
-        }
-    }
-
-    /// What a `Workspace` or `Compute` call holds while it reads or writes
-    /// the directory. Only a microVM's copy needs waiting out: a container
-    /// shares the directory, so its calls and theirs overlap freely.
-    pub(crate) async fn hold_workspace(&self) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
-        match self {
-            Native::MicroVm(tier) => Some(tier.hold_workspace().await),
-            Native::Unconfigured(_) | Native::Container(_) => None,
-        }
-    }
-
-    /// Run `read`, the runtime's capture, while nothing replaces the
-    /// directory. Only a microVM's pull does.
-    pub(crate) fn capture(&self, read: &mut dyn FnMut()) {
-        match self {
-            Native::MicroVm(tier) => tier.capture(read),
-            Native::Unconfigured(_) | Native::Container(_) => read(),
         }
     }
 

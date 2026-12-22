@@ -19,7 +19,7 @@ use crate::raft::RaftMessage;
 /// position, so any change to [`Frame`] is a new version, and so is one to any
 /// message or reply an envelope carries, in whatever crate: a payload takes its
 /// carrier's version (compatibility §3.2).
-pub const WIRE: compatibility::Format = compatibility::Format::new("actor.wire", 4);
+pub const WIRE: compatibility::Format = compatibility::Format::new("actor.wire", 5);
 
 /// A transport failure, which callers see as `CallError::Unreachable`.
 #[derive(Clone, Debug)]

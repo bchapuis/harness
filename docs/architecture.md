@@ -35,8 +35,8 @@ Each crate depends only on crates of its own layer or of a layer listed before i
 | Workflow | Workflows: the desired set of effects, intent before effect, orphan resolution | `workflow` | [workflow](workflow-spec.md) |
 | Machine host | What runs a machine for either product: the microVM and container mechanisms, the mount that puts a directory in a machine as its home, and the wire to the guest | `machine-proto`, `machine-host` | [machine-host](machine-host-spec.md) |
 | Machine | Persistent machines: a lightweight VM whose home directory an entity keeps | `machine` | [machine](machine-spec.md) |
-| Agent | Agents: an entity with a run loop, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
-| | Sandbox execution tiers behind the agent's sandbox seam | `agent-sandbox` | [agent-sandbox](agent-sandbox-spec.md) |
+| Agent | Agents: an entity with a run loop, tools on its files, a model seam, and a sandbox seam | `agent`, `agent-anthropic`, `agent-http` | [agent](agent-spec.md) |
+| | The programs an agent runs: execution tiers behind its sandbox seam, within a node's bound | `agent-sandbox` | [agent-sandbox](agent-sandbox-spec.md) |
 | Gateway | The HTTP/SSE gateway and bearer-token identity | `agent-gateway` | [agent-gateway](agent-gateway-spec.md) |
 | | The SSH gateway of a machine | `machine-gateway` | [machine-gateway](machine-gateway-spec.md) |
 | | Binaries: the agent node, the agent gateway, the machine node, the machine gateway, the terminal client | `agent-node`, `agent-gateway`, `machine-node`, `machine-gateway`, `agent-tui` | [standalone-deployment](standalone-deployment.md), [machine-architecture](machine-architecture.md) |

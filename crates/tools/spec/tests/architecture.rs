@@ -238,8 +238,8 @@ fn the_pages_hold_the_same_tables_of_what_the_products_share() {
     }
 }
 
-/// The execution ladder's rungs are the sandbox's tiers, in the order of the
-/// agent-sandbox spec's process table (§4.1). Each says how a call runs, a rung that
+/// The execution ladder's rungs are the file tools, which need no sandbox, and
+/// then the sandbox's tiers, in the order of the agent-sandbox spec's table (§4.1). Each says how a call runs, a rung that
 /// adds a mark says why it is there, and the ladder figure can draw every
 /// mark a rung names.
 #[test]
@@ -258,7 +258,9 @@ fn the_rungs_are_the_tiers_and_the_figure_can_draw_them() {
         !tiers.is_empty(),
         "the agent-sandbox spec's tier table was not found"
     );
-    assert_eq!(named, tiers, "the rungs and the sandbox's tiers differ");
+    let (foot, above) = named.split_first().expect("a rung");
+    assert_eq!(*foot, "Workspace", "the file tools' rung is at the foot");
+    assert_eq!(above, tiers, "the rungs and the sandbox's tiers differ");
     let mut wrong = Vec::new();
     for rung in &rungs {
         if rung.runs.is_empty() {

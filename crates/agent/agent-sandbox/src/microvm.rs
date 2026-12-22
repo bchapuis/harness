@@ -43,24 +43,14 @@
 //! As in a container, the runtime's timeout bounds the outcome, not the
 //! effect: the guest's process runs on until release.
 //!
-//! # The other tiers wait out a call
+//! # A call holds the files
 //!
-//! The workspace is mounted as a copy (machine-host §3.3), and the pull
-//! replaces the directory with what the guest holds. A file the host wrote
-//! between the push and the pull would be erased after its call succeeded.
-//! So a call holds the tier's lock from before its push until after its pull,
-//! and a `Workspace` or `Compute` call holds it shared: a file tool waits
-//! behind a running command, and the runtime's timeout counts the wait. A
-//! container shares the directory and takes no lock.
-//!
-//! # A capture waits out a pull
-//!
-//! The runtime captures the directory after every call, and one call's
-//! capture can come due while another's bracket runs. Reading between the
-//! push and the pull is sound; reading while the pull moves the old entries
-//! out and the new ones in is not (machine-host §3.3). So the pull's restore
-//! and the capture ([`Sandbox::capture`](agent::Sandbox::capture)) take one
-//! mutex, both synchronously: a capture waits for one restore at most.
+//! The pull replaces the directory with what the guest holds, so a file the
+//! host wrote between the push and the pull would be erased after its call
+//! succeeded, and a capture that read half a pull would commit it. So a bracket
+//! holds the agent's files ([`Files::hold`]) from before its push until after
+//! its pull, and the pull's restore is one [`HeldFiles::replace`], which the
+//! runtime's capture waits out.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -69,8 +59,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use agent::Files;
+use agent::HeldFiles;
 use agent::ToolError;
-use cap_std::fs::Dir;
 use machine_host::microvm;
 use machine_host::microvm::MicroVm;
 use machine_host::mount;
@@ -173,22 +164,15 @@ pub(crate) struct NativeMicroVm {
     config: Arc<MicroVmConfig>,
     /// The sandbox config's image: the path of the base image.
     image: String,
-    /// Packs the workspace (S1).
-    dir: Arc<Dir>,
-    /// Where the pull is restored.
-    workspace: PathBuf,
+    /// Held from a call's push to its pull (module docs). Taken after `vm`,
+    /// never before, so a boot delays no file tool.
+    files: Arc<Files>,
     /// Names the VM's control directory: a digest of the workspace path,
     /// which no two agents share.
     control_name: String,
     /// `tokio`'s mutex, held for the whole call: provisioning awaits under
     /// it, and two brackets on one VM must not interleave.
     vm: tokio::sync::Mutex<Option<Booted>>,
-    /// Held exclusively from a call's push to its pull, and shared by the
-    /// other tiers' calls (module docs). Taken after `vm`, never before, so
-    /// a boot delays no file tool.
-    copy: tokio::sync::RwLock<()>,
-    /// Held by a pull's restore and by the runtime's capture (module docs).
-    restoring: std::sync::Mutex<()>,
     /// Set before the first boot. While unset, release touches no `tokio`
     /// runtime.
     attempted: AtomicBool,
@@ -204,36 +188,20 @@ impl NativeMicroVm {
     pub(crate) fn new(
         config: Arc<MicroVmConfig>,
         image: String,
-        dir: Arc<Dir>,
-        workspace: &Path,
+        files: Arc<Files>,
         evicted: Arc<crate::Evicted>,
     ) -> NativeMicroVm {
-        let digest = crate::fnv64(workspace.display().to_string().as_bytes());
+        let digest = crate::fnv64(files.path().display().to_string().as_bytes());
         NativeMicroVm {
             config,
             image,
-            dir,
-            workspace: workspace.to_path_buf(),
+            files,
             control_name: format!("{digest:016x}"),
             vm: tokio::sync::Mutex::new(None),
-            copy: tokio::sync::RwLock::new(()),
-            restoring: std::sync::Mutex::new(()),
             attempted: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             evicted,
         }
-    }
-
-    /// What a `Workspace` or `Compute` call holds while it reads or writes
-    /// the directory: no pull replaces it meanwhile.
-    pub(crate) async fn hold_workspace(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
-        self.copy.read().await
-    }
-
-    /// Run `read`, a capture of the directory, while no pull replaces it.
-    pub(crate) fn capture(&self, read: &mut dyn FnMut()) {
-        let _whole = hold(&self.restoring);
-        read()
     }
 
     pub(crate) async fn run(&self, command: &str) -> Result<Value, ToolError> {
@@ -263,10 +231,7 @@ impl NativeMicroVm {
                 }
             },
         };
-        let outcome = {
-            let _copied = self.copy.write().await;
-            bracket(&self.dir, &self.workspace, &self.restoring, booted, command).await
-        };
+        let outcome = bracket(&self.files.hold().await, booted, command).await;
         match outcome {
             Ok(outcome) => Ok(outcome),
             Err(Fault::Kept(why)) => Err(ToolError::Sandbox(format!("native: {why}"))),
@@ -440,13 +405,7 @@ impl Booted {
 }
 
 /// One call's push, exec, and pull, a channel each.
-async fn bracket(
-    dir: &Dir,
-    workspace: &Path,
-    restoring: &std::sync::Mutex<()>,
-    guest: &mut Booted,
-    command: &str,
-) -> Result<Value, Fault> {
+async fn bracket(files: &HeldFiles, guest: &mut Booted, command: &str) -> Result<Value, Fault> {
     const NOT_RUN: &str = "the command did not run, and the microVM is as it was; the workspace \
                            could not be copied in";
     const NOT_BACK: &str = "the command ran, but what it did to /workspace could not be copied \
@@ -454,7 +413,8 @@ async fn bracket(
     let vsock = guest.vsock.clone();
     let channel = || answered(microvm::connect(&vsock, GUEST_PORT));
     {
-        let tar = workspace_tar::pack(dir).map_err(|e| Fault::Kept(format!("{NOT_RUN}: {e}")))?;
+        let tar =
+            workspace_tar::pack(files.dir()).map_err(|e| Fault::Kept(format!("{NOT_RUN}: {e}")))?;
         let digest = Some(crate::fnv64(&tar));
         if guest.synced != digest {
             // Unknown while the push is under way, which a timeout can cut.
@@ -469,15 +429,14 @@ async fn bracket(
     let pulled = answered(aio::workspace_pull(channel().await?)).await;
     let tar = pulled.map_err(|e| Fault::of(e, NOT_BACK))?;
     // Staged: the workspace is captured after every call, so a truncated tar
-    // must leave it untouched, never half replaced. And no capture reads it
-    // while the staged tree moves in.
-    {
-        let _alone = hold(restoring);
-        mount::restore(workspace, &tar).map_err(|e| Fault::Kept(format!("{NOT_BACK}: {e}")))?;
-    }
+    // must leave it untouched, never half replaced.
+    let restored = files.replace(|workspace| mount::restore(workspace, &tar));
+    restored.map_err(|e| Fault::Kept(format!("{NOT_BACK}: {e}")))?;
     // Of the restored tree and not of `tar`, which can hold what a restore
-    // drops. No file tool has run since: the caller holds them out.
-    guest.synced = workspace_tar::pack(dir).ok().map(|tar| crate::fnv64(&tar));
+    // drops. No file tool has run since: the files are held.
+    guest.synced = workspace_tar::pack(files.dir())
+        .ok()
+        .map(|tar| crate::fnv64(&tar));
     // A nonzero exit is an outcome for the model, not an error.
     Ok(json!({
         "exit_code": output.status,
@@ -497,13 +456,6 @@ async fn answered<T, E: From<std::io::Error>>(
         ))
         .into()),
     }
-}
-
-/// The lock guards no data, so a holder that panicked left nothing broken.
-fn hold(restoring: &std::sync::Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
-    restoring
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

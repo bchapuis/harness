@@ -13,7 +13,6 @@ use actor::LocalSystem;
 use actor_runtime::OsEntropy;
 use actor_runtime::TokioClock;
 use actor_runtime::TokioSpawner;
-use agent::AgentId;
 use agent::AgentSystem;
 use agent::Budget;
 use agent::Kind;
@@ -24,10 +23,6 @@ use agent::ModelConfig;
 use agent::ModelError;
 use agent::ModelRequest;
 use agent::ModelResponse;
-use agent::Sandbox;
-use agent::SandboxConfig;
-use agent::SandboxError;
-use agent::SandboxProvider;
 use agent::Seq;
 use agent::TurnId;
 use agent::Usage;
@@ -48,8 +43,7 @@ use tower::ServiceExt;
 
 type Sys = LocalSystem<TokioClock, OsEntropy, TokioSpawner>;
 
-/// Ends every run with one final message and no tool call, so the sandbox is
-/// never opened.
+/// Ends every run with one final message and no tool call.
 struct DoneModel;
 impl Model for DoneModel {
     fn complete(&self, _: ModelRequest) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
@@ -63,18 +57,6 @@ impl Model for DoneModel {
                 },
             })
         })
-    }
-}
-
-struct NoSandbox;
-impl SandboxProvider for NoSandbox {
-    fn open(
-        &self,
-        _: &AgentId,
-        _: &SandboxConfig,
-        _: &std::path::Path,
-    ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
-        Box::pin(async { unreachable!("the model calls no tool") })
     }
 }
 
@@ -117,12 +99,7 @@ fn hosting() -> Sys {
             ..LocalConfig::default()
         },
     );
-    let _hosted = AgentSystem::cluster(
-        system.clone(),
-        &kinds,
-        Arc::new(DoneModel),
-        Arc::new(NoSandbox),
-    );
+    let _hosted = AgentSystem::cluster(system.clone(), &kinds, Arc::new(DoneModel), None);
     system
 }
 

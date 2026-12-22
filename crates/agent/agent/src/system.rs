@@ -172,7 +172,7 @@ impl<S: EntitySystem> AgentSystem<S> {
         system: S,
         kinds: &Kinds,
         model: Arc<dyn Model>,
-        sandboxes: Arc<dyn SandboxProvider>,
+        sandboxes: Option<Arc<dyn SandboxProvider>>,
     ) -> AgentSystem<S> {
         AgentSystem::builder(system, kinds)
             .host_all(model, sandboxes)
@@ -243,7 +243,7 @@ struct Hosted {
     id: KindId,
     kind: Arc<Kind>,
     model: Arc<dyn Model>,
-    sandboxes: Arc<dyn SandboxProvider>,
+    sandboxes: Option<Arc<dyn SandboxProvider>>,
 }
 
 impl<S: EntitySystem> AgentSystemBuilder<S> {
@@ -259,13 +259,13 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
         self
     }
 
-    /// Host `kind`, running its agents on `model` and `sandboxes`. Panics if
-    /// the kind is not registered.
+    /// Host `kind`, running its agents on `model` and `sandboxes`, which only a
+    /// kind with a sandboxed tool needs. Panics if the kind is not registered.
     pub fn host(
         mut self,
         id: KindId,
         model: Arc<dyn Model>,
-        sandboxes: Arc<dyn SandboxProvider>,
+        sandboxes: Option<Arc<dyn SandboxProvider>>,
     ) -> Self {
         let Some(kind) = self.kinds.get(&id) else {
             panic!("kind '{id}' is not registered");
@@ -280,20 +280,25 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
     }
 
     /// Host every registered kind on the same seams.
-    pub fn host_all(mut self, model: Arc<dyn Model>, sandboxes: Arc<dyn SandboxProvider>) -> Self {
+    pub fn host_all(
+        mut self,
+        model: Arc<dyn Model>,
+        sandboxes: Option<Arc<dyn SandboxProvider>>,
+    ) -> Self {
         for (id, kind) in self.kinds.iter() {
             self.hosted.push(Hosted {
                 id: id.clone(),
                 kind: Arc::clone(kind),
                 model: Arc::clone(&model),
-                sandboxes: Arc::clone(&sandboxes),
+                sandboxes: sandboxes.clone(),
             });
         }
         self
     }
 
     /// Panics if a hosted kind delegates to a kind outside this node's
-    /// directory (§6.2).
+    /// directory (§6.2), or declares a sandboxed tool and has no provider
+    /// (§3.3).
     pub fn build(self) -> AgentSystem<S> {
         self.assemble()
             .expect("with no routes, nothing waits on discovery")
@@ -303,7 +308,16 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
         // The parent's node submits to the child (§7) and delivers its owed
         // cancels (§8.2), so every delegate must be addressable from here.
         let known = |kind| self.routed.contains(kind) || self.hosted.iter().any(|h| &h.id == kind);
-        for Hosted { id, kind, .. } in &self.hosted {
+        for hosted in &self.hosted {
+            let (id, kind) = (&hosted.id, &hosted.kind);
+            let sandboxed = kind.tools.iter().find(|decl| decl.body.tier().is_some());
+            if let (Some(decl), None) = (sandboxed, &hosted.sandboxes) {
+                panic!(
+                    "kind '{id}' declares the sandboxed tool '{}' and is hosted without a \
+                     sandbox provider",
+                    decl.name
+                );
+            }
             for child in &kind.delegates {
                 assert!(
                     known(child),
@@ -328,7 +342,7 @@ impl<S: EntitySystem> AgentSystemBuilder<S> {
             let shared = Arc::clone(&shared);
             let factory = move || {
                 let (shared, kind) = (Arc::clone(&shared), Arc::clone(&hosted.kind));
-                let (model, sandboxes) = (Arc::clone(&hosted.model), Arc::clone(&hosted.sandboxes));
+                let (model, sandboxes) = (Arc::clone(&hosted.model), hosted.sandboxes.clone());
                 Agent::new(shared, kind, model, sandboxes)
             };
             let entities =

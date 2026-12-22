@@ -751,10 +751,6 @@ mod tests {
     use agent::ModelError;
     use agent::ModelRequest;
     use agent::ModelResponse;
-    use agent::Sandbox;
-    use agent::SandboxConfig;
-    use agent::SandboxError;
-    use agent::SandboxProvider;
     use agent::Usage;
 
     use super::*;
@@ -812,18 +808,6 @@ mod tests {
         }
     }
 
-    struct NoSandbox;
-    impl SandboxProvider for NoSandbox {
-        fn open(
-            &self,
-            _: &AgentId,
-            _: &SandboxConfig,
-            _: &std::path::Path,
-        ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>> {
-            Box::pin(async { unreachable!("the model calls no tool") })
-        }
-    }
-
     fn agent() -> AgentRef<Sys> {
         let system = LocalSystem::start(
             TokioClock,
@@ -836,7 +820,7 @@ mod tests {
             max_tokens: 64,
         });
         let kinds = Kinds::new().register(KindId::new("assistant"), kind);
-        AgentSystem::cluster(system, &kinds, Arc::new(DoneModel), Arc::new(NoSandbox))
+        AgentSystem::cluster(system, &kinds, Arc::new(DoneModel), None)
             .agent(KindId::new("assistant"), AgentId::new("alice/demo"))
             .expect("the kind is hosted")
     }

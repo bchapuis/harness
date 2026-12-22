@@ -63,12 +63,12 @@ fn a_run_journals_each_step_before_its_effect() {
     assert_eq!(
         shape(&records),
         [
-            "created", "turn", "started", "model", "tool", "model", "ended"
+            "created", "turn", "started", "model", "tier", "tool", "model", "ended"
         ],
     );
     let seen = provider.seen();
     assert_eq!((seen.opened, seen.released), (1, 1));
-    assert_eq!(seen.calls, [(Tier::Workspace, "shell".to_string())]);
+    assert_eq!(seen.calls, [(Tier::Native, "shell".to_string())]);
 }
 
 /// A6 and §4.3's equality check: a duplicate attaches to the one run or reads
@@ -353,7 +353,7 @@ fn a_directory_missing_a_delegate_fails_at_build() {
         .host(
             KindId::new("parent"),
             model,
-            Arc::new(ScriptedSandboxes::echo()),
+            Some(Arc::new(ScriptedSandboxes::echo())),
         )
         .build();
 }

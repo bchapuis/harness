@@ -4,6 +4,8 @@
 
 #![cfg(feature = "native")]
 
+mod support;
+
 use std::os::unix::fs::PermissionsExt;
 
 use agent::AgentId;
@@ -41,10 +43,13 @@ async fn a_command_that_prints_without_end_costs_no_memory() {
     let config = SandboxConfig::image("any");
     let workspace = root.path().join("ws");
     let sandbox = provider
-        .open(&AgentId::new("a"), &config, &workspace)
+        .open(&AgentId::new("a"), &config, support::files(&workspace))
         .await
         .expect("open");
-    let shell = |command: &str| sandbox.call(Tier::Native, "shell", json!({"command": command}));
+    let shell = |command: &str| {
+        let input = json!({"command": command});
+        support::run(&sandbox, Tier::Native, "shell", input)
+    };
 
     let ran = shell("echo out; echo err >&2; exit 3")
         .await

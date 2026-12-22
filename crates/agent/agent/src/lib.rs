@@ -4,12 +4,14 @@
 //!
 //! An agent is an [`entity`] that drives itself as a [`workflow`]. This
 //! crate adds the transcript and its fold, the [`Model`] and [`Sandbox`]
-//! seams, kinds, budgets, delegation, and cancellation. An [`AgentSystem`]
+//! seams, the agent's [`Files`] and the tools on them, kinds, budgets,
+//! delegation, and cancellation. An [`AgentSystem`]
 //! opens an [`AgentRef`], the reference a caller holds (§3.4), and [`Record`] is
 //! the journal every reader depends on.
 
-mod admission;
 mod agent;
+mod file_tools;
+mod files;
 mod json;
 mod kind;
 mod model;
@@ -19,21 +21,17 @@ mod system;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use admission::Admission;
-pub use admission::AdmissionChange;
-pub use admission::AdmissionEvent;
-pub use admission::Closed;
-pub use admission::Evict;
-pub use admission::Granted;
-pub use admission::InUse;
-pub use admission::Tenant;
-pub use admission::Wait;
 pub use agent::AgentEvent;
 pub use agent::ArchiveError;
 pub use agent::SubmitError;
+pub use file_tools::file_tools;
+pub use files::Files;
+pub use files::HeldFiles;
 pub use kind::DELEGATE;
+pub use kind::FileTool;
 pub use kind::Kind;
 pub use kind::Kinds;
+pub use kind::ToolBody;
 pub use kind::ToolDecl;
 pub use kind::ToolRegistry;
 pub use model::Model;
@@ -58,6 +56,7 @@ pub use record::Turn;
 pub use record::TurnId;
 pub use record::Usage;
 pub use record::WORKSPACE_RESET_NOTICE;
+pub use sandbox::Admitted;
 pub use sandbox::ComputeLimits;
 pub use sandbox::Sandbox;
 pub use sandbox::SandboxConfig;
@@ -75,11 +74,14 @@ pub use system::PromptError;
 pub use system::TurnFollower;
 pub use system::UnknownKindError;
 
-// What a seam's signature and a model adapter's retry need, so an adapter
-// depends on this crate alone.
+// What a seam's signature, a model adapter's retry, and a sandbox provider's
+// events need, so an adapter depends on this crate alone.
 pub use actor::BoxFuture;
 pub use actor::Clock;
 pub use actor::Entropy;
+pub use actor::Event;
+pub use actor::EventSink;
+pub use actor::NodeId;
 
 // The entity and workflow types in this crate's signatures.
 pub use entity::EntityConfig;

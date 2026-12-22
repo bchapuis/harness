@@ -109,7 +109,7 @@ fn an_archive_ends_the_live_run_and_the_queue_and_releases_the_sandbox() {
     assert_eq!(
         shape(&records),
         [
-            "created", "turn", "started", "model", "turn", "ended", "ended", "archived"
+            "created", "turn", "started", "model", "tier", "turn", "ended", "ended", "archived"
         ],
         "{records:#?}",
     );

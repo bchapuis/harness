@@ -1,8 +1,7 @@
-//! The sandbox seam (agent §3.3): the environment an agent's tools run
+//! The sandbox seam (agent §3.3): the environment an agent's programs run
 //! in. The fold never reads it, so losing one never loses the agent (§5.3).
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::Arc;
 
 use actor::BoxFuture;
@@ -10,15 +9,15 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::files::Files;
 use crate::record::AgentId;
 
-/// The capability set a call requires (agent-sandbox §4.1).
+/// The capability set a sandboxed call requires (agent-sandbox §4.1).
 ///
 /// Ordered only so a cap can be a set with a canonical order for the kind
 /// digest. A cap is checked by membership, never by `<` (agent-sandbox §4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Tier {
-    Workspace,
     Compute,
     Network,
     Native,
@@ -122,37 +121,25 @@ impl std::fmt::Display for ToolError {
     }
 }
 
+/// An admitted call, holding the room it was given. Awaiting it runs the call;
+/// dropping it before it ends gives the room back.
+pub type Admitted = BoxFuture<'static, Result<Value, ToolError>>;
+
 /// One activation's environment (§3.3). Boxed futures, so the runtime can
 /// hold an `Arc<dyn Sandbox>`.
 pub trait Sandbox: Send + Sync + 'static {
-    /// Resolve once a call at `tier` would start without waiting for room on
-    /// the node, and keep that room for the next call at `tier`
-    /// (agent-sandbox §4.3). The runtime awaits it before each call, under
-    /// its admission timeout, and a call whose wait runs out executes nothing
-    /// (§3.3). The default resolves at once: a provider with no bound has
-    /// nothing to wait for.
-    fn admit(&self, tier: Tier) -> BoxFuture<'static, Result<(), ToolError>> {
-        let _ = tier;
-        Box::pin(std::future::ready(Ok(())))
-    }
-
-    /// Run one declared tool at its declared tier. The tier travels with the
-    /// call because the sandbox is handed no registry.
-    fn call(
+    /// Admit a call of the tool `name`, at its declared tier: the tier travels
+    /// with the call because the sandbox is handed no registry. Resolves once
+    /// the call has room on the node (agent-sandbox §4.3), and nothing of it
+    /// has run yet. The runtime bounds the wait by its admission timeout, and
+    /// a call whose wait runs out executes nothing (§3.3). An error refuses the
+    /// call.
+    fn admit(
         &self,
         tier: Tier,
         name: &str,
         input: Value,
-    ) -> BoxFuture<'static, Result<Value, ToolError>>;
-
-    /// Run `read`, the runtime's capture of the workspace (§5.2), once, while
-    /// nothing of this sandbox replaces the directory's contents. Synchronous,
-    /// as the capture is, so an implementation waits out only a replacement
-    /// already under way, never a whole call. The default runs it at once,
-    /// which is right wherever every tier writes the directory in place.
-    fn capture(&self, read: &mut dyn FnMut()) {
-        read()
-    }
+    ) -> BoxFuture<'static, Result<Admitted, ToolError>>;
 
     /// Tear the environment down. Idempotent.
     fn release(&self) -> BoxFuture<'static, ()>;
@@ -160,14 +147,15 @@ pub trait Sandbox: Send + Sync + 'static {
 
 /// Opens a sandbox per activation (§3.3).
 pub trait SandboxProvider: Send + Sync + 'static {
-    /// Open over `workspace`, the agent's materialized workspace directory.
-    /// The directory is the caller's: create it if missing, and never delete
-    /// it on release. The runtime drops the future when its open timeout
-    /// elapses, and then nothing else releases what a half-done open holds.
+    /// Open over `files`, the agent's workspace. The directory is the
+    /// caller's: never delete it on release. A call that reads or writes it
+    /// holds the files, unless its program shares the directory itself. The
+    /// runtime drops the future when its open timeout elapses, and then
+    /// nothing else releases what a half-done open holds.
     fn open(
         &self,
         agent: &AgentId,
         config: &SandboxConfig,
-        workspace: &Path,
+        files: Arc<Files>,
     ) -> BoxFuture<'static, Result<Arc<dyn Sandbox>, SandboxError>>;
 }

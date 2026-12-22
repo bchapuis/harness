@@ -48,7 +48,7 @@ fn two_turns(hibernate: bool) -> (Vec<RecordBody>, Vec<Event>) {
             assert_eq!(
                 shape(&journal(&agent).await),
                 [
-                    "created", "turn", "started", "model", "tool", "model", "ended"
+                    "created", "turn", "started", "model", "tier", "tool", "model", "ended"
                 ],
             );
             clock.sleep(Duration::from_secs(5)).await;
@@ -76,8 +76,8 @@ fn lifecycle(events: &[Event]) -> (usize, usize) {
 }
 
 /// A1, §4.4: an agent that hibernated between two turns has the journal of
-/// one that never stopped, record for record, with no `WorkspaceReset` for a
-/// routine reactivation (§5.3). §3.4: the read taken while it slept woke
+/// one that never stopped, record for record, but for the tier it acquires again
+/// (§5.4), and with no `WorkspaceReset` for a routine reactivation (§5.3). §3.4: the read taken while it slept woke
 /// nothing and wrote nothing, so the second turn's activation is the second.
 #[test]
 fn a_hibernated_agent_resumes_to_the_journal_of_one_that_never_stopped() {
@@ -97,7 +97,13 @@ fn a_hibernated_agent_resumes_to_the_journal_of_one_that_never_stopped() {
         "none on resume"
     );
     assert_eq!(count(&resumed, "reset"), 0);
-    assert_eq!(resumed, control);
+    let tiers = |records| count(records, "tier");
+    assert_eq!((tiers(&resumed), tiers(&control)), (2, 1));
+    let but_tiers = |records: Vec<RecordBody>| -> Vec<RecordBody> {
+        let acquired = |body: &RecordBody| matches!(body, RecordBody::TierAcquired { .. });
+        records.into_iter().filter(|b| !acquired(b)).collect()
+    };
+    assert_eq!(but_tiers(resumed), but_tiers(control));
 }
 
 /// §3.4: records below the compaction base are not served, and a

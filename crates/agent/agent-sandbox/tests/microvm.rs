@@ -10,6 +10,8 @@
 
 #![cfg(feature = "native")]
 
+mod support;
+
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,13 +78,13 @@ macro_rules! require_assets {
 async fn open(config: MicroVmConfig, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
     let provider = TieredSandboxes::new().microvm(config);
     let config = SandboxConfig::image(image);
-    let opened = provider.open(&AgentId::new("s"), &config, workspace);
+    let opened = provider.open(&AgentId::new("s"), &config, support::files(workspace));
     opened.await.expect("open")
 }
 
 async fn shell(sandbox: &Arc<dyn Sandbox>, command: &str) -> Result<Value, ToolError> {
     let input = json!({"command": command});
-    sandbox.call(Tier::Native, "shell", input).await
+    support::run(sandbox, Tier::Native, "shell", input).await
 }
 
 /// The VM's control directory, derived here as the tier derives it, and
@@ -114,14 +116,9 @@ async fn shell_runs_in_a_vm_over_the_synchronized_workspace() {
     let root = tempfile::tempdir().expect("tempdir");
     let workspace = root.path().join("rt");
     let sandbox = open(config, &image, &workspace).await;
-    let file = |name: &'static str, input: Value| sandbox.call(Tier::Workspace, name, input);
 
     // The VM is booted by the first `Native` call, not before.
-    let written = file(
-        "write_file",
-        json!({"path": "g.txt", "content": "from-host"}),
-    );
-    written.await.expect("write");
+    std::fs::write(workspace.join("g.txt"), "from-host").expect("write");
     let control = control_dir(&workspace);
     assert!(vm_pids(&control).is_empty());
     let cat = shell(
@@ -129,8 +126,8 @@ async fn shell_runs_in_a_vm_over_the_synchronized_workspace() {
         "cat g.txt && printf hello > f.txt && echo once > /tmp/state",
     );
     assert_eq!(cat.await.expect("shell")["stdout"], "from-host");
-    let read = file("read_file", json!({"path": "f.txt"}));
-    assert_eq!(read.await.expect("read")["content"], "hello");
+    let read = std::fs::read_to_string(workspace.join("f.txt"));
+    assert_eq!(read.expect("read"), "hello");
 
     // The same VM serves the next call: its state outside the workspace is
     // still there. A failing command is an outcome, not an error.
@@ -151,7 +148,8 @@ async fn a_vm_reaches_the_workspace_and_no_network() {
     let root = tempfile::tempdir().expect("tempdir");
     let sentinel = root.path().join("sentinel");
     std::fs::write(&sentinel, "outside").expect("sentinel");
-    let sandbox = open(config, &image, &root.path().join("workspaces/conf")).await;
+    let workspace = root.path().join("workspaces/conf");
+    let sandbox = open(config, &image, &workspace).await;
 
     for escape in [
         "cat /workspace/../sentinel",
@@ -166,9 +164,7 @@ async fn a_vm_reaches_the_workspace_and_no_network() {
     shell(&sandbox, "ln -s /etc/passwd leak")
         .await
         .expect("shell");
-    let listed = sandbox.call(Tier::Workspace, "list_dir", json!({})).await;
-    let listed = listed.expect("list").to_string();
-    assert!(!listed.contains("leak"), "{listed}");
+    assert!(workspace.join("leak").symlink_metadata().is_err());
     assert_eq!(
         std::fs::read_to_string(&sentinel).expect("sentinel"),
         "outside"
@@ -226,11 +222,8 @@ async fn a_vm_that_cannot_boot_fails_the_call_and_nothing_else() {
     let config = MicroVmConfig::new("/no/such/firecracker", "/no/vmlinux");
     let sandbox = open(config, "/no/base.ext4", &root.path().join("nobin")).await;
 
-    // The open succeeded and the file tools work: provisioning is the first
-    // `Native` call's, and its failure is that call's.
-    let written = json!({"path": "f", "content": "x"});
-    let written = sandbox.call(Tier::Workspace, "write_file", written).await;
-    written.expect("the workspace tier needs no firecracker");
+    // The open succeeded: provisioning is the first `Native` call's, and its
+    // failure is that call's.
     let out = shell(&sandbox, "true").await;
     assert!(
         matches!(&out, Err(ToolError::Sandbox(e)) if e.contains("provision")),
