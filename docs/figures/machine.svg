@@ -4,7 +4,7 @@
 <text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">machine.Detach</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ENDS THE ATTACHMENT, AND AFTER THE LAST</text>
 <text x="60.0" y="361.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ONE A FINAL CAPTURE STOPS THE MACHINE</text>
-<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE WORKSPACE IS CAPTURED BEFORE THE MACHINE IS DISCARDED</text>
+<text x="60.0" y="377.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE WORKSPACE IS CAPTURED BEFORE THE MACHINE IS DISCARDED</text>
 <path d="M534.0 340.0L575.0 340.0" fill="none" stroke="#b9b6f3"/>
 <path d="M569.0 343.5L575.0 340.0L569.0 336.5" fill="none" stroke="#b9b6f3"/>
 <path d="M655.0 340.0L695.0 340.0" fill="none" stroke="#b9b6f3"/>
@@ -29,7 +29,7 @@
 <text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">CAPTURE</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">PULLS THE WORKSPACE FROM THE RUNNING MACHINE</text>
 <text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AND STAGES ITS DELTA, WHEN THE ALARM IS DUE</text>
-<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CRASH LOSES AT MOST THE WRITES SINCE THE LAST CAPTURE</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A CRASH LOSES AT MOST THE WRITES SINCE THE LAST CAPTURE</text>
 <path d="M409.0 216.0L476.0 216.0" fill="none" stroke="#b9b6f3"/>
 <path d="M470.0 219.5L476.0 216.0L470.0 212.5" fill="none" stroke="#b9b6f3"/>
 <path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#b9b6f3"/>
@@ -58,7 +58,7 @@
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">machine.Attach</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">JOURNALS THE ATTACHMENT, BOOTS THE MACHINE</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IF NONE RUNS, AND STARTS THE CAPTURE CADENCE</text>
-<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A MACHINE RUNS ONLY WHILE SOMEONE IS CONNECTED</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A MACHINE RUNS ONLY WHILE SOMEONE IS CONNECTED</text>
 <path d="M655.0 92.0L695.0 92.0" fill="none" stroke="#b9b6f3"/>
 <path d="M689.0 95.5L695.0 92.0L689.0 88.5" fill="none" stroke="#b9b6f3"/>
 <path d="M409.0 92.0L476.0 92.0" fill="none" stroke="#4a43e0"/>
@@ -86,10 +86,10 @@
 <text x="915.0" y="130.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MACHINE</text>
 <rect x="60.0" y="436.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="116.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">USED BY THE STEP</text>
-<rect x="310.0" y="436.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="366.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">WRITTEN BY THE STEP</text>
-<rect x="560.0" y="436.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
-<text x="616.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">AT REST</text>
-<rect x="810.0" y="436.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="866.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">STOPPED BY THE STEP</text>
+<rect x="303.7" y="436.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="359.7" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">WRITTEN BY THE STEP</text>
+<rect x="547.3" y="436.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
+<text x="603.3" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">AT REST</text>
+<rect x="791.0" y="436.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="847.0" y="450.0" font-size="10" fill="#4a43e0" text-anchor="start">STOPPED BY THE STEP</text>
 </svg>

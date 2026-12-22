@@ -2,20 +2,20 @@
 <rect width="1040" height="656" fill="#ffffff" stroke="none"/>
 <text x="60.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">CALLER</text>
 <text x="60.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">agent-tui, curl</text>
-<text x="60.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">ANY NUMBER</text>
+<text x="60.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">ANY NUMBER</text>
 <text x="250.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">GATEWAY</text>
 <text x="250.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">agent-gateway</text>
-<text x="250.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">ONE OR MORE</text>
+<text x="250.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">ONE OR MORE</text>
 <text x="460.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">CLUSTER</text>
 <text x="460.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">agent-node</text>
-<text x="460.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">THREE OR MORE</text>
+<text x="460.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">THREE OR MORE</text>
 <text x="930.0" y="42.0" font-size="12" fill="#4a43e0" text-anchor="start">PROVIDER</text>
 <text x="930.0" y="60.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AN HTTPS API</text>
-<text x="930.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">ONE, OUTSIDE</text>
+<text x="930.0" y="74.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">ONE, OUTSIDE</text>
 <circle cx="100.0" cy="278.0" r="5.0" fill="#ffffff" stroke="#4a43e0"/>
 <text x="100.0" y="264.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">CALLER</text>
 <rect x="250.0" y="232.0" width="100.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
-<text x="338.0" y="250.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">GATEWAY</text>
+<text x="338.0" y="250.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.85" text-anchor="end">GATEWAY</text>
 <path d="M904.0 278.0L926.0 278.0" fill="none" stroke="#4a43e0"/>
 <path d="M920.0 281.5L926.0 278.0L920.0 274.5" fill="none" stroke="#4a43e0"/>
 <rect x="930.0" y="262.0" width="90.0" height="32.0" fill="#ffffff" stroke="#4a43e0"/>
@@ -33,11 +33,11 @@
 <path d="M103.5 293.0L100.0 287.0L96.5 293.0" fill="none" stroke="#4a43e0"/>
 <text x="175.0" y="326.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">EVENTS OVER SSE</text>
 <rect x="460.0" y="108.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
-<text x="888.0" y="126.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">REPLICA</text>
+<text x="888.0" y="126.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.85" text-anchor="end">REPLICA</text>
 <rect x="460.0" y="232.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
-<text x="888.0" y="250.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">LEADER</text>
+<text x="888.0" y="250.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.85" text-anchor="end">LEADER</text>
 <rect x="460.0" y="356.0" width="440.0" height="92.0" fill="none" stroke="#4a43e0" stroke-dasharray="3 3"/>
-<text x="888.0" y="374.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.65" text-anchor="end">REPLICA</text>
+<text x="888.0" y="374.0" font-size="8.5" fill="#4a43e0" letter-spacing="0.3" opacity="0.85" text-anchor="end">REPLICA</text>
 <path d="M554.0 278.0L595.0 278.0" fill="none" stroke="#4a43e0"/>
 <path d="M589.0 281.5L595.0 278.0L589.0 274.5" fill="none" stroke="#4a43e0"/>
 <path d="M675.0 278.0L715.0 278.0" fill="none" stroke="#4a43e0"/>
@@ -70,14 +70,14 @@
 <rect x="829.0" y="393.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="60.0" y="496.0" font-size="12" fill="#4a43e0" text-anchor="start">HTTP REQUEST</text>
 <text x="230.0" y="496.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">CALLER TO GATEWAY</text>
-<text x="230.0" y="510.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE GATEWAY CHECKS THE BEARER TOKEN AND PUTS THE AGENT'S NAME UNDER ITS PRINCIPAL</text>
+<text x="230.0" y="510.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE GATEWAY CHECKS THE BEARER TOKEN AND PUTS THE AGENT'S NAME UNDER ITS PRINCIPAL</text>
 <text x="60.0" y="536.0" font-size="12" fill="#4a43e0" text-anchor="start">COMMAND</text>
 <text x="230.0" y="536.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">GATEWAY TO LEADER</text>
-<text x="230.0" y="550.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE GATEWAY'S REFERENCE FINDS THE LEADER OF THE AGENT'S SHARD FROM THE NAME, AND ASKS AGAIN WHEN LEADERSHIP HAS MOVED</text>
+<text x="230.0" y="550.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE GATEWAY'S REFERENCE FINDS THE LEADER OF THE AGENT'S SHARD FROM THE NAME, AND ASKS AGAIN WHEN LEADERSHIP HAS MOVED</text>
 <text x="60.0" y="576.0" font-size="12" fill="#4a43e0" text-anchor="start">COMMITTED RECORDS</text>
 <text x="230.0" y="576.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">LEADER TO GATEWAY</text>
-<text x="230.0" y="590.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE GATEWAY FOLLOWS THE AGENT'S JOURNAL FROM A CURSOR, THROUGH A CHANGE OF LEADER</text>
+<text x="230.0" y="590.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE GATEWAY FOLLOWS THE AGENT'S JOURNAL FROM A CURSOR, THROUGH A CHANGE OF LEADER</text>
 <text x="60.0" y="616.0" font-size="12" fill="#4a43e0" text-anchor="start">EVENTS OVER SSE</text>
 <text x="230.0" y="616.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">GATEWAY TO CALLER</text>
-<text x="230.0" y="630.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CALLER THAT LOST ITS STREAM RESUMES AFTER THE LAST EVENT IT SAW, THROUGH ANY GATEWAY</text>
+<text x="230.0" y="630.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A CALLER THAT LOST ITS STREAM RESUMES AFTER THE LAST EVENT IT SAW, THROUGH ANY GATEWAY</text>
 </svg>

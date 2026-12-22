@@ -4,7 +4,7 @@
 <text x="60.0" y="452.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLY</text>
 <text x="60.0" y="472.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">RELEASES THE REPLY ONCE</text>
 <text x="60.0" y="485.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE EVENTS ARE DURABLE</text>
-<text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CALLER NEVER HEARS OF A CHANGE THAT CAN BE LOST</text>
+<text x="60.0" y="501.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A CALLER NEVER HEARS OF A CHANGE THAT CAN BE LOST</text>
 <path d="M409.0 464.0L476.0 464.0" fill="none" stroke="#b9b6f3"/>
 <path d="M470.0 467.5L476.0 464.0L470.0 460.5" fill="none" stroke="#b9b6f3"/>
 <path d="M534.0 464.0L575.0 464.0" fill="none" stroke="#b9b6f3"/>
@@ -27,7 +27,7 @@
 <path d="M60.0 278.0L980.0 278.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
 <text x="60.0" y="328.0" font-size="12" fill="#4a43e0" text-anchor="start">apply</text>
 <text x="60.0" y="348.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FOLDS THE COMMITTED EVENTS INTO THE STATE</text>
-<text x="60.0" y="364.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE STATE IS WHAT THE JOURNAL HOLDS, LIVE AND ON REPLAY</text>
+<text x="60.0" y="364.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE STATE IS WHAT THE JOURNAL HOLDS, LIVE AND ON REPLAY</text>
 <path d="M409.0 340.0L476.0 340.0" fill="none" stroke="#b9b6f3"/>
 <path d="M470.0 343.5L476.0 340.0L470.0 336.5" fill="none" stroke="#b9b6f3"/>
 <path d="M534.0 340.0L575.0 340.0" fill="none" stroke="#b9b6f3"/>
@@ -49,7 +49,7 @@
 <text x="60.0" y="204.0" font-size="12" fill="#4a43e0" text-anchor="start">APPEND</text>
 <text x="60.0" y="224.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">APPENDS THE EVENTS TO THE JOURNAL,</text>
 <text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AND ADMITS NO OTHER COMMAND MEANWHILE</text>
-<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE NEXT DECISION SEES THE STATE THESE EVENTS GIVE</text>
+<text x="60.0" y="253.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE NEXT DECISION SEES THE STATE THESE EVENTS GIVE</text>
 <path d="M409.0 216.0L476.0 216.0" fill="none" stroke="#b9b6f3"/>
 <path d="M470.0 219.5L476.0 216.0L470.0 212.5" fill="none" stroke="#b9b6f3"/>
 <path d="M534.0 216.0L575.0 216.0" fill="none" stroke="#b9b6f3"/>
@@ -70,7 +70,7 @@
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">handle</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DECIDES ON THE CURRENT STATE: THE</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">EVENTS TO PERSIST, AND THE REPLY</text>
-<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A DECISION CHANGES NOTHING UNTIL ITS EVENTS COMMIT</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A DECISION CHANGES NOTHING UNTIL ITS EVENTS COMMIT</text>
 <path d="M655.0 92.0L695.0 92.0" fill="none" stroke="#b9b6f3"/>
 <path d="M689.0 95.5L695.0 92.0L689.0 88.5" fill="none" stroke="#b9b6f3"/>
 <path d="M409.0 92.0L476.0 92.0" fill="none" stroke="#4a43e0"/>

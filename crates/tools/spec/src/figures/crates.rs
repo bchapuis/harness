@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 
 use super::JOINTS;
 use super::Tables;
+use super::draw::FAINT;
 use super::draw::FOOT;
 use super::draw::INK;
 use super::draw::LEGEND;
@@ -374,7 +375,7 @@ pub fn figure(tables: &Tables, prefix: &str) -> String {
         svg.text(label, 12.0, INK, &name, anchor);
         for (n, spec) in band.specs.iter().enumerate() {
             let at = (label.0, label.1 + 17.0 + n as f64 * 13.0);
-            let extra = format!("{anchor} opacity=\"0.65\"");
+            let extra = format!("{anchor}{FAINT}");
             svg.text(at, 8.5, INK, &escape(&spec.to_uppercase()), &extra);
         }
     }

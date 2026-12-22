@@ -38,7 +38,7 @@ A persistent machine is there so that a workspace outlives the machine that moun
 | Capture | Pulls the workspace from the running machine and stages its delta, when the alarm is due | So a crash loses at most the writes since the last capture |
 | `machine.Detach` | Ends the attachment, and after the last one a final capture stops the machine | So the workspace is captured before the machine is discarded |
 
-Figure 1 draws the three steps on one persistent machine. Provisioning, the keys, and the workspace file commands are left to §4, and what a failure costs to §7.
+Figure 1 draws the three steps on one persistent machine. Of what the journal keeps it draws the workspace alone, and not the records of an attachment. Provisioning, the keys, and the workspace file commands are left to §4, and what a failure costs to §7.
 
 ![Figure 1, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the workspace, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the workspace to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the workspace, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the workspace, whose last cell is written, and the machine is stopped.](figures/machine.svg)
 

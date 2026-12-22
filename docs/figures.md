@@ -28,9 +28,9 @@ A figure explains. The tables say what the system is made of, and a figure shows
 ## 3. What goes in
 
 1. **Leave out what can be left out.** A product's figure shows its spine, and not every crate. One figure covers one product, never the whole workspace.
-2. **An element earns its place.** On a ladder, an element is added only when it is a way into a mailbox or into durable state. The alarm is on the Machine ladder for that reason, and on no other.
+2. **An element earns its place.** On a ladder, an element is added only when it is a way into a mailbox or into durable state. The alarm is on both ladders for that reason, at the step that sets one, and for no other.
 3. **Draw what the spec says, and check first.** Read the section before drawing the arrow. A caller's message goes to the leader directly and not through any node, and a tool runs on the node that leads the agent and not past the cluster. Both were drawn wrong once, from memory.
-4. **Draw one of a thing, and say how many there are.** The gateway figure draws one gateway and writes "one or more" over it. A second box that differs in nothing adds no knowledge.
+4. **Draw one of a thing, and say how many there are.** The gateway figure draws one gateway and writes "one or more" over it. A second box that differs in nothing adds no knowledge. The run loop draws one child agent, which three effects reach.
 5. **State each simplification beside the figure.** What the generator chose, such as five nodes or a set of three, and what the figure folds together, such as a node that is dead and one that is cut off, is said in the prose under the table.
 6. **Split a figure before it is crowded.** A sequence over time is two figures of the same thing, before and after, as the replica set and its failover are. A figure that needs a third kind of arrow is a second figure.
 
@@ -46,7 +46,7 @@ A figure explains. The tables say what the system is made of, and a figure shows
 ## 5. How it is drawn
 
 1. **Flat and plain.** A figure is a flat SVG in one ink, with a tint for what is filled and a faint tone for what is not the subject. It stands on a white ground of its own, so it reads the same on a light page and on a dark one, and has no grid. Mermaid and isometric views are not used.
-2. **Ink for the subject, faint for the rest.** What a row adds, chooses, or writes is in ink or tint. What it inherits, leaves out, or drops is faint or dashed. A legend of one line under the drawing names every fill and every dashed outline that carries meaning, and is left out when none does.
+2. **Ink for the subject, faint for the rest.** What a row adds, chooses, or writes is in ink or tint. What it inherits, leaves out, or drops is faint or dashed. A note is fainter than its sentence and still read, so its letters keep a contrast of 4.5 to 1 against the ground. A legend of one line under the drawing names every fill and every dashed outline that carries meaning, and is left out when none does.
 3. **The same mark for the same thing.** A mailbox is three small boxes, state is one box, a journal is a strip of cells, a caller is a ring, and a node is a dashed frame with its kind in a corner. A new figure starts from these marks and adds as few as it can.
 4. **A row says three things.** Its name, a sentence that says what it is or does, and its why in smaller, fainter letters on one line. A why that runs to a second line is shortened in the table. A row that has a fourth thing to say, as by what a decision is made or what a rung starts, says it on a line of its own before the why. The rows of one figure have one height, which follows the deepest text among them, so the last line of a row is as clear of the row under it whether the row has three lines or four.
 5. **Rows stand in the order they are met.** A ladder is built from the foot, so its lowest step is at the foot. A sequence of decisions or of calls is read from the top, so its first is at the top.

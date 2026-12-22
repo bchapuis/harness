@@ -12,6 +12,7 @@
 //! what it is, and why it is there.
 
 use super::Tables;
+use super::draw::FAINT;
 use super::draw::INK;
 use super::draw::MARGIN;
 use super::draw::PAPER;
@@ -71,8 +72,8 @@ pub fn actor(tables: &Tables) -> String {
             "<rect x=\"{x}\" y=\"{t}\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"{INK}\" \
              stroke-dasharray=\"3 3\"/>\n"
         ));
-        let extra = " letter-spacing=\"0.3\" opacity=\"0.65\" text-anchor=\"end\"";
-        svg.text((right - 12.0, y - OVER + 18.0), 8.5, INK, "NODE", extra);
+        let extra = format!(" letter-spacing=\"0.3\"{FAINT} text-anchor=\"end\"");
+        svg.text((right - 12.0, y - OVER + 18.0), 8.5, INK, "NODE", &extra);
     }
     let between = (NEAR + HOME) / 2.0;
 
@@ -131,8 +132,8 @@ pub fn actor(tables: &Tables) -> String {
             " letter-spacing=\"0.3\"",
         );
         let why = escape(&row.why.to_uppercase());
-        let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-        svg.text((MARGIN + SAYS, at + 14.0), 8.5, INK, &why, extra);
+        let extra = format!(" letter-spacing=\"0.3\"{FAINT}");
+        svg.text((MARGIN + SAYS, at + 14.0), 8.5, INK, &why, &extra);
     }
     svg.0.push_str("</svg>\n");
     svg.0

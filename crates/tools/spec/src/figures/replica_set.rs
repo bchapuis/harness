@@ -18,6 +18,7 @@
 //! held, and no arrow reaches it.
 
 use super::Tables;
+use super::draw::FAINT;
 use super::draw::INK;
 use super::draw::MARGIN;
 use super::draw::MEASURE;
@@ -172,8 +173,8 @@ fn draw(nodes: &[Node]) -> String {
         let under = y + 11.0 + lines.len() as f64 * 13.0;
         for (i, line) in noted(node.why).iter().enumerate() {
             let at = (MARGIN, under + i as f64 * 12.0);
-            let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-            svg.text(at, 8.5, INK, &escape(line), extra);
+            let extra = format!(" letter-spacing=\"0.3\"{FAINT}");
+            svg.text(at, 8.5, INK, &escape(line), &extra);
         }
     }
     if let Some(at) = writer(nodes) {
@@ -214,8 +215,8 @@ pub(crate) fn set(svg: &mut Svg, nodes: &[Node], (shift, down): (f64, f64), name
             "<rect x=\"{x}\" y=\"{t}\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"{ink}\" \
              stroke-dasharray=\"3 3\"/>\n"
         ));
-        let faint = if node.live { "0.65" } else { "0.3" };
-        let extra = format!(" letter-spacing=\"0.3\" opacity=\"{faint}\" text-anchor=\"end\"");
+        let faint = if node.live { FAINT } else { " opacity=\"0.3\"" };
+        let extra = format!(" letter-spacing=\"0.3\"{faint} text-anchor=\"end\"");
         let corner = (far - 12.0, y - HALF + 18.0);
         let says = match named {
             true => escape(&node.name.to_uppercase()),

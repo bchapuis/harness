@@ -4,8 +4,8 @@
 <text x="60.0" y="488.0" font-size="12" fill="#4a43e0" text-anchor="start">Workspace</text>
 <text x="60.0" y="508.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">IN THE ENTITY'S WORKSPACE,</text>
 <text x="60.0" y="521.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THROUGH TYPED FILE TOOLS</text>
-<text x="60.0" y="537.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS NOTHING</text>
-<text x="60.0" y="549.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO READING AND WRITING A FILE STARTS NOTHING</text>
+<text x="60.0" y="537.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">STARTS NOTHING</text>
+<text x="60.0" y="549.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO READING AND WRITING A FILE STARTS NOTHING</text>
 <path d="M435.0 506.0L760.0 506.0" fill="none" stroke="#4a43e0"/>
 <path d="M754.0 509.5L760.0 506.0L754.0 502.5" fill="none" stroke="#4a43e0"/>
 <circle cx="420.0" cy="506.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
@@ -21,8 +21,8 @@
 <text x="60.0" y="352.0" font-size="12" fill="#4a43e0" text-anchor="start">Compute</text>
 <text x="60.0" y="372.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS JAVASCRIPT ON QUICKJS, IN A</text>
 <text x="60.0" y="385.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WASM MODULE OVER THE WORKSPACE</text>
-<text x="60.0" y="401.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A WASM MODULE, IN THE NODE'S PROCESS</text>
-<text x="60.0" y="413.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A SCRIPT RUNS WITH NO MACHINE</text>
+<text x="60.0" y="401.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">STARTS A WASM MODULE, IN THE NODE'S PROCESS</text>
+<text x="60.0" y="413.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A SCRIPT RUNS WITH NO MACHINE</text>
 <path d="M435.0 370.0L546.0 370.0" fill="none" stroke="#4a43e0"/>
 <path d="M540.0 373.5L546.0 370.0L540.0 366.5" fill="none" stroke="#4a43e0"/>
 <path d="M674.0 370.0L760.0 370.0" fill="none" stroke="#4a43e0"/>
@@ -54,13 +54,11 @@
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">Native</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">AS A COMMAND IN A MACHINE THAT</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MOUNTS THE WORKSPACE AS ITS HOME</text>
-<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">STARTS A MACHINE, WHEN A CALL FIRST NEEDS IT</text>
-<text x="60.0" y="141.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO ONLY A CALL THAT NEEDS A MACHINE STARTS ONE</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">STARTS A MACHINE, WHEN A CALL FIRST NEEDS IT</text>
+<text x="60.0" y="141.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO ONLY A CALL THAT NEEDS A MACHINE STARTS ONE</text>
 <path d="M435.0 98.0L546.0 98.0" fill="none" stroke="#4a43e0"/>
 <path d="M540.0 101.5L546.0 98.0L540.0 94.5" fill="none" stroke="#4a43e0"/>
 <path d="M670.0 98.0L764.0 98.0" fill="none" stroke="#4a43e0"/>
-<circle cx="670.0" cy="98.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
-<circle cx="764.0" cy="98.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="717.0" y="89.0" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">MOUNT</text>
 <circle cx="420.0" cy="98.0" r="11.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="550.0" y="76.0" width="120.0" height="44.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -71,6 +69,8 @@
 <rect x="830.0" y="89.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="852.0" y="89.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="874.0" y="89.0" width="22.0" height="18.0" fill="#ffffff" stroke="#b9b6f3"/>
+<circle cx="670.0" cy="98.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
+<circle cx="764.0" cy="98.0" r="2.5" fill="#4a43e0" stroke="#4a43e0"/>
 <rect x="60.0" y="608.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="116.0" y="622.0" font-size="10" fill="#4a43e0" text-anchor="start">ADDED BY THE RUNG</text>
 <rect x="310.0" y="608.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>

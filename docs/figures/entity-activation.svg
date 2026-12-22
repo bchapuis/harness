@@ -5,7 +5,7 @@
 <text x="60.0" y="374.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">TAKES THE MAILBOX, THE STATE, AND ANY</text>
 <text x="60.0" y="387.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">MESSAGE IN FLIGHT WITH THE NODE, AND</text>
 <text x="60.0" y="400.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">LEAVES THE JOURNAL ON ITS REPLICAS</text>
-<text x="60.0" y="416.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A FAILURE COSTS ONLY WHAT WAS NOT COMMITTED</text>
+<text x="60.0" y="416.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A FAILURE COSTS ONLY WHAT WAS NOT COMMITTED</text>
 <path d="M534.0 372.5L575.0 372.5" fill="none" stroke="#b9b6f3"/>
 <path d="M569.0 376.0L575.0 372.5L569.0 369.0" fill="none" stroke="#b9b6f3"/>
 <path d="M655.0 372.5L695.0 372.5" fill="none" stroke="#b9b6f3"/>
@@ -27,7 +27,7 @@
 <text x="60.0" y="217.0" font-size="12" fill="#4a43e0" text-anchor="start">HIBERNATION</text>
 <text x="60.0" y="237.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DROPS THE MAILBOX AND THE STATE ONCE THE</text>
 <text x="60.0" y="250.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ENTITY IS IDLE, AND KEEPS THE JOURNAL</text>
-<text x="60.0" y="266.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO AN ENTITY NOBODY USES HOLDS NO MEMORY</text>
+<text x="60.0" y="266.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO AN ENTITY NOBODY USES HOLDS NO MEMORY</text>
 <path d="M409.0 235.5L476.0 235.5" fill="none" stroke="#b9b6f3"/>
 <path d="M470.0 239.0L476.0 235.5L470.0 232.0" fill="none" stroke="#b9b6f3"/>
 <path d="M534.0 235.5L575.0 235.5" fill="none" stroke="#b9b6f3"/>
@@ -48,7 +48,7 @@
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">ACTIVATION</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FOLDS THE JOURNAL INTO THE STATE ON THE</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">SHARD'S LEADER, WHEN A FIRST MESSAGE ARRIVES</text>
-<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO THE STATE IS REBUILT WHEREVER THE ENTITY IS NEEDED</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO THE STATE IS REBUILT WHEREVER THE ENTITY IS NEEDED</text>
 <path d="M534.0 98.5L575.0 98.5" fill="none" stroke="#b9b6f3"/>
 <path d="M569.0 102.0L575.0 98.5L569.0 95.0" fill="none" stroke="#b9b6f3"/>
 <path d="M409.0 98.5L476.0 98.5" fill="none" stroke="#4a43e0"/>
@@ -72,10 +72,10 @@
 <text x="765.0" y="136.5" font-size="8.5" fill="#4a43e0" text-anchor="middle" letter-spacing="0.3">JOURNAL</text>
 <rect x="60.0" y="475.0" width="44.0" height="20.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <text x="116.0" y="489.0" font-size="10" fill="#4a43e0" text-anchor="start">KEPT THROUGH THE CHANGE</text>
-<rect x="310.0" y="475.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
-<text x="366.0" y="489.0" font-size="10" fill="#4a43e0" text-anchor="start">MADE BY THE CHANGE</text>
-<rect x="560.0" y="475.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
-<text x="616.0" y="489.0" font-size="10" fill="#4a43e0" text-anchor="start">AT REST</text>
-<rect x="810.0" y="475.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
-<text x="866.0" y="489.0" font-size="10" fill="#4a43e0" text-anchor="start">DROPPED BY THE CHANGE</text>
+<rect x="299.0" y="475.0" width="44.0" height="20.0" fill="#4a43e0" stroke="#4a43e0"/>
+<text x="355.0" y="489.0" font-size="10" fill="#4a43e0" text-anchor="start">MADE BY THE CHANGE</text>
+<rect x="538.0" y="475.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3"/>
+<text x="594.0" y="489.0" font-size="10" fill="#4a43e0" text-anchor="start">AT REST</text>
+<rect x="777.0" y="475.0" width="44.0" height="20.0" fill="#ffffff" stroke="#b9b6f3" stroke-dasharray="3 3"/>
+<text x="833.0" y="489.0" font-size="10" fill="#4a43e0" text-anchor="start">DROPPED BY THE CHANGE</text>
 </svg>

@@ -411,7 +411,7 @@ fn row(svg: &mut Svg, y: f64, drawn: &Figure, does: Option<&Does>, named: bool) 
         let (own, written) = (tone(mark).is_some(), tone(mark) == Some(Written));
         // What a row stops or drops is drawn as what is at rest, dashed.
         let stopped = tone(mark) == Some(Stopped);
-        let mut under = (x, y + 38.0);
+        let under = (x, y + 38.0);
         match mark {
             Caller => {
                 let [cx, cy] = [x, y].map(num);
@@ -464,10 +464,7 @@ fn row(svg: &mut Svg, y: f64, drawn: &Figure, does: Option<&Does>, named: bool) 
                 let (corner, size) = ((x - wide, y - tall), (2.0 * wide, 2.0 * tall));
                 boxed(svg, corner, size, own && !stopped, stopped);
             }
-            Work => {
-                round(svg, (x, y), EFFECT, own);
-                under.1 = y + 30.0;
-            }
+            Work => round(svg, (x, y), EFFECT, own),
         }
         if named {
             label(svg, under, &[name], "middle");

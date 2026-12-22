@@ -10,9 +10,12 @@
 //! the frame, the agent's own comes back from the journal, and an effect's
 //! comes back from the effects. The effects of the effect table stand inside
 //! the frame in one column, after the journal, and each reaches what the
-//! table says it reaches, which stands outside.
+//! table says it reaches, which stands outside, drawn once for the effects
+//! next to each other that reach it. An alarm stands over the mailbox when a
+//! step of the Agent's build ladder adds one.
 
 use super::Tables;
+use super::draw::FAINT;
 use super::draw::FOOT;
 use super::draw::INK;
 use super::draw::PAPER;
@@ -34,6 +37,8 @@ use super::ladder::EFFECT;
 use super::ladder::INBOX;
 use super::ladder::QUEUE;
 use super::ladder::STRIP;
+use super::ladder::clock;
+use crate::architecture::Step;
 
 /// Who can send an agent a message, as the message table's second column
 /// writes it: each gives the way its message takes to the mailbox.
@@ -50,6 +55,10 @@ const STATE: f64 = 445.0;
 const JOURNAL: f64 = 595.0;
 const WORK: f64 = 745.0;
 const REACHED: f64 = 930.0;
+/// What wakes an agent with no message, as the step table names it, and the
+/// product whose steps the figure reads.
+const WAKES: &str = "alarm";
+const PRODUCT: &str = "Agent";
 /// Half the width of what an effect reaches, and the space between two
 /// effects.
 const HALF: f64 = 55.0;
@@ -75,9 +84,9 @@ pub fn run_loop(tables: &Tables) -> String {
          stroke-dasharray=\"3 3\"/>\n"
     ));
     // The frame says what it is in its corner, as every node's frame does.
-    let corner = " letter-spacing=\"0.3\" opacity=\"0.65\" text-anchor=\"end\"";
-    svg.text((FAR - 12.0, top + 18.0), 8.5, INK, "NODE", corner);
-    svg.text((FAR - 12.0, top + 31.0), 8.5, INK, "ACTOR SYSTEM", corner);
+    let corner = format!(" letter-spacing=\"0.3\"{FAINT} text-anchor=\"end\"");
+    svg.text((FAR - 12.0, top + 18.0), 8.5, INK, "NODE", &corner);
+    svg.text((FAR - 12.0, top + 31.0), 8.5, INK, "ACTOR SYSTEM", &corner);
 
     // The messages, each kind of sender's on its own way to the mailbox.
     // A message is named as the code names it.
@@ -89,7 +98,10 @@ pub fn run_loop(tables: &Tables) -> String {
     if !asked.is_empty() {
         let reach = [(CALLER + 9.0, y), (MAILBOX - QUEUE - 4.0, y)];
         arrow(&mut svg, &reach, true);
-        outside(&mut svg, (CALLER, y), None);
+        let [cx, cy] = [CALLER, y].map(num);
+        svg.0.push_str(&format!(
+            "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"5.0\" fill=\"{PAPER}\" stroke=\"{INK}\"/>\n"
+        ));
         for (n, name) in asked.iter().rev().enumerate() {
             let at = (CALLER - 40.0, y - 12.0 - n as f64 * 13.0);
             label(&mut svg, at, &[name.as_str()], "start");
@@ -113,7 +125,7 @@ pub fn run_loop(tables: &Tables) -> String {
         );
     }
     if !settled.is_empty() && !heights.is_empty() {
-        let (over, into) = (first - 46.0, MAILBOX - 18.0);
+        let (over, into) = (first - 46.0, MAILBOX);
         let back = [
             (WORK, first - EFFECT - 4.0),
             (WORK, over),
@@ -127,6 +139,13 @@ pub fn run_loop(tables: &Tables) -> String {
             &names(&settled),
             "middle",
         );
+    }
+
+    // An alarm stands over the first message, as on a build ladder.
+    let own = |(product, _): &&(String, Vec<Step>)| product == PRODUCT;
+    let steps = tables.steps.iter().filter(own).flat_map(|(_, steps)| steps);
+    if steps.flat_map(|step| &step.adds).any(|mark| mark == WAKES) {
+        clock(&mut svg, (MAILBOX - 18.0, y), true, &[WAKES]);
     }
 
     // The activation: a message reaches the state, and the state the journal.
@@ -183,7 +202,12 @@ pub fn run_loop(tables: &Tables) -> String {
             &name,
             "start",
         );
-        outside(&mut svg, (REACHED, height), Some(&effect.reaches));
+    }
+    let mut from = 0;
+    for alike in effects.chunk_by(|a, b| a.reaches == b.reaches) {
+        let upto = from + alike.len();
+        reached(&mut svg, &heights[from..upto], &alike[0].reaches);
+        from = upto;
     }
 
     let entries = [
@@ -200,18 +224,16 @@ fn names(sent: &[String]) -> Vec<&str> {
     sent.iter().map(String::as_str).collect()
 }
 
-/// A thing outside the node about a point: a caller, small and round, or
-/// what an effect reaches, a box that holds its name.
-fn outside(svg: &mut Svg, (x, y): (f64, f64), name: Option<&str>) {
-    let Some(name) = name else {
-        let [x, y] = [x, y].map(num);
-        svg.0.push_str(&format!(
-            "<circle cx=\"{x}\" cy=\"{y}\" r=\"5.0\" fill=\"{PAPER}\" stroke=\"{INK}\"/>\n"
-        ));
+/// What the effects at `heights` reach outside the node: one box, as tall as
+/// they stand, that holds its name.
+fn reached(svg: &mut Svg, heights: &[f64], name: &str) {
+    let (Some(first), Some(last)) = (heights.first(), heights.last()) else {
         return;
     };
-    svg.rect((x - HALF, y - 16.0), (2.0 * HALF, 32.0), PAPER);
-    label(svg, (x, y + 3.0), &[plain(name)], "middle");
+    let size = (2.0 * HALF, last - first + 32.0);
+    svg.rect((REACHED - HALF, first - 16.0), size, PAPER);
+    let middle = (first + last) / 2.0;
+    label(svg, (REACHED, middle + 3.0), &[plain(name)], "middle");
 }
 
 #[cfg(test)]
@@ -276,6 +298,33 @@ mod tests {
         }
         // One circle an effect, and one for the caller.
         assert_eq!(svg.matches("<circle").count(), 2 + 1);
+    }
+
+    #[test]
+    fn effects_side_by_side_that_reach_one_thing_reach_one_box() {
+        let boxes = |svg: &str| svg.matches("width=\"110.0\"").count();
+        let mut tables = tables();
+        assert_eq!(boxes(&run_loop(&tables)), 2);
+        tables.effects.push(effect("A chore", "a tool"));
+        let svg = run_loop(&tables);
+        assert_eq!(boxes(&svg), 2);
+        let labels = labels(&svg);
+        assert!(labels.contains(&"A chore"));
+        assert_eq!(labels.iter().filter(|l| **l == "TOOL").count(), 1);
+    }
+
+    #[test]
+    fn an_alarm_is_drawn_when_a_step_of_the_agent_adds_one() {
+        let mut tables = tables();
+        assert!(!run_loop(&tables).contains(">ALARM<"));
+        let step = Step {
+            adds: vec![WAKES.to_string()],
+            ..Step::default()
+        };
+        tables.steps = vec![("Machine".to_string(), vec![step.clone()])];
+        assert!(!run_loop(&tables).contains(">ALARM<"));
+        tables.steps.push((PRODUCT.to_string(), vec![step]));
+        assert!(run_loop(&tables).contains(">ALARM<"));
     }
 
     #[test]

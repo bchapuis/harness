@@ -26,7 +26,7 @@
 <text x="60.0" y="536.0" font-size="12" fill="#4a43e0" text-anchor="start">rewrite</text>
 <text x="60.0" y="556.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">REPLACES THE FILE WITH THE</text>
 <text x="60.0" y="569.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">RECORDS IT IS GIVEN, ATOMICALLY</text>
-<text x="60.0" y="585.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO COMPACTION LEAVES THE OLD FILE OR THE NEW, NEVER A MIX</text>
+<text x="60.0" y="585.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO COMPACTION LEAVES THE OLD FILE OR THE NEW, NEVER A MIX</text>
 <rect x="440.0" y="539.0" width="14.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
 <rect x="454.0" y="539.0" width="14.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
 <rect x="468.0" y="539.0" width="14.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
@@ -49,7 +49,7 @@
 <text x="60.0" y="412.0" font-size="12" fill="#4a43e0" text-anchor="start">truncate</text>
 <text x="60.0" y="432.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DROPS EVERY RECORD PAST THE</text>
 <text x="60.0" y="445.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ONES IT IS TOLD TO KEEP</text>
-<text x="60.0" y="461.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CALLER CAN DROP A SUFFIX AND WRITE ANOTHER IN ITS PLACE</text>
+<text x="60.0" y="461.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A CALLER CAN DROP A SUFFIX AND WRITE ANOTHER IN ITS PLACE</text>
 <rect x="440.0" y="415.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="454.0" y="415.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="468.0" y="415.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -72,7 +72,7 @@
 <text x="60.0" y="288.0" font-size="12" fill="#4a43e0" text-anchor="start">append</text>
 <text x="60.0" y="308.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">ADDS ITS RECORDS AFTER THE LAST</text>
 <text x="60.0" y="321.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">FRAME, WITH ONE WRITE AND ONE FSYNC</text>
-<text x="60.0" y="337.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO ITS RECORDS ARE DURABLE WHEN IT RETURNS</text>
+<text x="60.0" y="337.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO ITS RECORDS ARE DURABLE WHEN IT RETURNS</text>
 <rect x="440.0" y="291.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="454.0" y="291.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="468.0" y="291.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -95,7 +95,7 @@
 <text x="60.0" y="164.0" font-size="12" fill="#4a43e0" text-anchor="start">open</text>
 <text x="60.0" y="184.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">KEEPS THE VALID PREFIX, AND</text>
 <text x="60.0" y="197.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">TRUNCATES THE FILE WHERE IT ENDS</text>
-<text x="60.0" y="213.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A CRASH COSTS ONLY WHAT NO APPEND ACKNOWLEDGED</text>
+<text x="60.0" y="213.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A CRASH COSTS ONLY WHAT NO APPEND ACKNOWLEDGED</text>
 <rect x="440.0" y="167.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="454.0" y="167.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="468.0" y="167.0" width="14.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>

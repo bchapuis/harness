@@ -4,8 +4,8 @@
 <text x="60.0" y="488.0" font-size="12" fill="#4a43e0" text-anchor="start">RECORD</text>
 <text x="60.0" y="508.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHAT A JOURNAL HOLDS NEXT: ITS LEADER</text>
 <text x="60.0" y="521.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">APPENDS IT, AND A MAJORITY STORES IT</text>
-<text x="60.0" y="537.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY NO CONSENSUS</text>
-<text x="60.0" y="549.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A WRITE WAITS ON NO ELECTION</text>
+<text x="60.0" y="537.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">BY NO CONSENSUS</text>
+<text x="60.0" y="549.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A WRITE WAITS ON NO ELECTION</text>
 <rect x="478.0" y="490.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="568.0" y="490.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="658.0" y="490.0" width="44.0" height="32.0" fill="#4a43e0" stroke="#4a43e0"/>
@@ -19,8 +19,8 @@
 <text x="60.0" y="352.0" font-size="12" fill="#4a43e0" text-anchor="start">LEADER</text>
 <text x="60.0" y="372.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH NODE OF THE SET LEADS</text>
 <text x="60.0" y="385.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">THE SHARD, AND IN WHICH TERM</text>
-<text x="60.0" y="401.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR EACH SHARD</text>
-<text x="60.0" y="413.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO A SHARD HAS ONE WRITER AT A TIME</text>
+<text x="60.0" y="401.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">BY A CONSENSUS GROUP, ONE FOR EACH SHARD</text>
+<text x="60.0" y="413.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A SHARD HAS ONE WRITER AT A TIME</text>
 <rect x="478.0" y="354.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="568.0" y="354.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="658.0" y="354.0" width="44.0" height="32.0" fill="#4a43e0" stroke="#4a43e0"/>
@@ -29,8 +29,8 @@
 <path d="M60.0 166.0L980.0 166.0" fill="none" stroke="#b9b6f3" stroke-dasharray="3 3"/>
 <text x="60.0" y="216.0" font-size="12" fill="#4a43e0" text-anchor="start">REPLICA SET</text>
 <text x="60.0" y="236.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH MEMBERS HOLD A SHARD</text>
-<text x="60.0" y="252.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR EACH ENTITY TYPE</text>
-<text x="60.0" y="264.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO EVERY NODE KNOWS WHERE A SHARD IS HELD</text>
+<text x="60.0" y="252.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">BY A CONSENSUS GROUP, ONE FOR EACH ENTITY TYPE</text>
+<text x="60.0" y="264.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO EVERY NODE KNOWS WHERE A SHARD IS HELD</text>
 <rect x="478.0" y="218.0" width="44.0" height="32.0" fill="#ffffff" stroke="#b9b6f3"/>
 <rect x="568.0" y="218.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="658.0" y="218.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
@@ -39,8 +39,8 @@
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">MEMBERS</text>
 <text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH NODES ARE IN THE</text>
 <text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">CLUSTER, AND WHICH ARE DOWN</text>
-<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">BY A CONSENSUS GROUP, ONE FOR THE CLUSTER</text>
-<text x="60.0" y="141.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.65">SO EVERY NODE SEES THE SAME CLUSTER</text>
+<text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">BY A CONSENSUS GROUP, ONE FOR THE CLUSTER</text>
+<text x="60.0" y="141.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO EVERY NODE SEES THE SAME CLUSTER</text>
 <rect x="478.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="568.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="658.0" y="82.0" width="44.0" height="32.0" fill="#e7e6fb" stroke="#4a43e0"/>

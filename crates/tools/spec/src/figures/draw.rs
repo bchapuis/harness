@@ -8,11 +8,16 @@ pub(crate) const MID: &str = "#b9b6f3";
 pub(crate) const TINT: &str = "#e7e6fb";
 /// The ground of every figure, and the fill of what is not the subject.
 pub(crate) const PAPER: &str = "#ffffff";
+/// What sets a note, a corner, and a spec's name back from the rest: they are
+/// fainter, and still 4.5 to 1 against the ground, as small letters need.
+pub(crate) const FAINT: &str = " opacity=\"0.85\"";
 const FONT: &str = "'Departure Mono', ui-monospace, 'SF Mono', Menlo, monospace";
 /// Under a drawing: how far down its legend starts, and how far down the
 /// sheet ends.
 pub(crate) const LEGEND: f64 = 34.0;
 pub(crate) const FOOT: f64 = 94.0;
+/// How far apart the entries of a legend stand.
+const SPACED: f64 = 250.0;
 /// The width of a figure.
 pub(crate) const WIDTH: f64 = 1040.0;
 
@@ -194,8 +199,8 @@ pub(crate) fn below(
         let under = middle - lift + 11.0 + lines.len() as f64 * LINE;
         for (n, line) in notes.iter().enumerate() {
             let at = (MARGIN, under + n as f64 * SMALL);
-            let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-            svg.text(at, 8.5, INK, &escape(line), extra);
+            let extra = format!(" letter-spacing=\"0.3\"{FAINT}");
+            svg.text(at, 8.5, INK, &escape(line), &extra);
         }
         draw(&mut svg, middle, i);
     }
@@ -244,8 +249,17 @@ pub(crate) fn gone(means: &str) -> Key {
     }
 }
 
-/// The legend under a drawing that ends at `bottom`, in one line.
+/// The width of a legend's entry: its box, and its letters at their widest.
+fn breadth(entry: &Key) -> f64 {
+    56.0 + entry.means.len() as f64 * 7.0
+}
+
+/// The legend under a drawing that ends at `bottom`, in one line. Its entries
+/// stand [`SPACED`] apart, or closer where the last would pass the margin.
 pub(crate) fn legend(svg: &mut Svg, bottom: f64, entries: &[Key]) {
+    let last = entries.last().map_or(0.0, breadth);
+    let gaps = entries.len().saturating_sub(1).max(1) as f64;
+    let pitch = f64::min(SPACED, (WIDTH - 2.0 * MARGIN - last) / gaps);
     let (mut kx, ky) = (MARGIN, bottom + LEGEND);
     for entry in entries {
         let [x, y] = [kx, ky].map(num);
@@ -258,7 +272,7 @@ pub(crate) fn legend(svg: &mut Svg, bottom: f64, entries: &[Key]) {
             "<rect x=\"{x}\" y=\"{y}\" width=\"44.0\" height=\"20.0\" fill=\"{ground}\" stroke=\"{ink}\"{dash}/>\n"
         ));
         svg.text((kx + 56.0, ky + 14.0), 10.0, INK, &entry.means, "");
-        kx += 250.0;
+        kx += pitch;
     }
 }
 
@@ -374,7 +388,7 @@ mod tests {
         };
         let last = svg
             .lines()
-            .filter(|line| line.contains("opacity=\"0.65\""))
+            .filter(|line| line.contains(FAINT))
             .map(|line| number(line, " y=\""))
             .fold(0.0, f64::max);
         let legend = svg
@@ -406,6 +420,17 @@ mod tests {
         // A shallower text changes nothing.
         let (_, same) = sheet(&[says("Short", "By\nSo"), says("Short", "")]);
         assert_eq!(same, height);
+    }
+
+    #[test]
+    fn a_legend_of_four_ends_within_the_margin() {
+        let entries = ["ONE", "TWO", "THREE", "DROPPED BY THE CHANGE"].map(gone);
+        let mut svg = Svg(String::new());
+        legend(&mut svg, 0.0, &entries);
+        let last = svg.0.lines().rfind(|line| line.starts_with("<rect"));
+        let x = last.and_then(|line| line.split('"').nth(1));
+        let x: f64 = x.and_then(|x| x.parse().ok()).expect("the last entry's x");
+        assert!(x + breadth(&entries[3]) <= WIDTH - MARGIN + 0.1);
     }
 
     #[test]

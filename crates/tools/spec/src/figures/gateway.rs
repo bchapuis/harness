@@ -16,6 +16,7 @@
 //! two ends it joins, and what follows from it.
 
 use super::Tables;
+use super::draw::FAINT;
 use super::draw::INK;
 use super::draw::MARGIN;
 use super::draw::PAPER;
@@ -108,8 +109,8 @@ pub fn gateway(tables: &Tables) -> String {
         let runs = escape(&runs);
         svg.text((x, TOP + 30.0), 9.5, INK, &runs, " letter-spacing=\"0.3\"");
         let count = escape(&process.count.to_uppercase());
-        let extra = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-        svg.text((x, TOP + 44.0), 8.5, INK, &count, extra);
+        let extra = format!(" letter-spacing=\"0.3\"{FAINT}");
+        svg.text((x, TOP + 44.0), 8.5, INK, &count, &extra);
     }
 
     // The caller, which is no part of the cluster, and the gateway, which is
@@ -124,9 +125,9 @@ pub fn gateway(tables: &Tables) -> String {
         "<rect x=\"{x}\" y=\"{t}\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"{INK}\" \
          stroke-dasharray=\"3 3\"/>\n"
     ));
-    let extra = " letter-spacing=\"0.3\" opacity=\"0.65\" text-anchor=\"end\"";
+    let extra = format!(" letter-spacing=\"0.3\"{FAINT} text-anchor=\"end\"");
     let name = escape(&ENDS[1].to_uppercase());
-    svg.text((FAR - 12.0, y - HALF + 18.0), 8.5, INK, &name, extra);
+    svg.text((FAR - 12.0, y - HALF + 18.0), 8.5, INK, &name, &extra);
 
     // What the leader reaches past the cluster, while a process stands there.
     if tables.processes.len() >= columns.len() {
@@ -185,8 +186,8 @@ pub fn gateway(tables: &Tables) -> String {
         let tight = " letter-spacing=\"0.3\"";
         svg.text((MARGIN + SAYS, at), 9.5, INK, &ends, tight);
         let so = escape(&format!("SO {}", hop.so).to_uppercase());
-        let faint = " letter-spacing=\"0.3\" opacity=\"0.65\"";
-        svg.text((MARGIN + SAYS, at + 14.0), 8.5, INK, &so, faint);
+        let faint = format!(" letter-spacing=\"0.3\"{FAINT}");
+        svg.text((MARGIN + SAYS, at + 14.0), 8.5, INK, &so, &faint);
     }
     svg.0.push_str("</svg>\n");
     svg.0

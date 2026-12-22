@@ -137,7 +137,7 @@ A session takes three steps:
 2. Each time the alarm is due, a capture pulls the workspace from the running machine and journals the files that changed.
 3. `machine.Detach` ends the attachment. After the last one, a final capture stops the machine.
 
-So a machine runs only while someone is connected, and its files are captured before it is thrown away ([machine](machine-spec.md) §5.1, §6). Figure 6 draws the three steps.
+So a machine runs only while someone is connected, and its files are captured before it is thrown away ([machine](machine-spec.md) §5.1, §6). Figure 6 draws the three steps. Of what the journal keeps it draws the workspace alone, and not `Attached`.
 
 ![Figure 6, one session of a persistent machine: three rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, the workspace, and a machine. In the first row the command goes from the caller through the mailbox to the state, and an arrow leads from the workspace to the machine, which runs. In the second an alarm over the mailbox reaches it, and an arrow leads from the machine back to the workspace, whose last cell is written. In the third the command goes from the caller to the mailbox, an arrow leads from the machine back to the workspace, whose last cell is written, and the machine is stopped.](figures/machine.svg)
 

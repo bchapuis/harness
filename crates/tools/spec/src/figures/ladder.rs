@@ -235,10 +235,6 @@ fn run(svg: &mut Svg, y: f64, held: &Held, foot: bool) {
     if machine && has(Lane::Joint) && has(Lane::Kept) {
         let tone = own(Lane::Joint);
         stroke(svg, &[(from, y), (to, y)], tone, false);
-        for x in [from, to] {
-            let ink = if tone { INK } else { MID };
-            svg.dot((x, y), ink, ink);
-        }
         if tone {
             label(
                 svg,
@@ -280,6 +276,31 @@ fn run(svg: &mut Svg, y: f64, held: &Held, foot: bool) {
             label(svg, (WORKSPACE, under), marks(Lane::Kept), "middle");
         }
     }
+    if machine && has(Lane::Joint) && has(Lane::Kept) {
+        ends(svg, [from, to], y, own(Lane::Joint));
+    }
+}
+
+/// An alarm at `x`, over a mailbox about the height `y`, and its way down to
+/// it: a dial and its two hands, named beside it when the row added it.
+pub(crate) fn clock(svg: &mut Svg, (x, y): (f64, f64), own: bool, names: &[&str]) {
+    let at = y - RISE;
+    arrow(svg, &[(x, at + DIAL + 3.0), (x, y - 11.0)], own);
+    round(svg, (x, at), DIAL, own);
+    let hands = [(x, at - 5.0), (x, at), (x + 4.0, at)];
+    stroke(svg, &hands, own, false);
+    if own {
+        label(svg, (x - DIAL - 6.0, at + 3.0), names, "end");
+    }
+}
+
+/// The two ends of a mount, each a dot on the edge of what it joins. They are
+/// drawn after the marks, which would hide half of each.
+fn ends(svg: &mut Svg, at: [f64; 2], y: f64, own: bool) {
+    let ink = if own { INK } else { MID };
+    for x in at {
+        svg.dot((x, y), ink, ink);
+    }
 }
 
 /// One row's marks and arrows, about the height `y`.
@@ -305,10 +326,6 @@ fn row(svg: &mut Svg, y: f64, held: &Held) {
         if has(Lane::Mailbox) {
             arrow(svg, &[(CALLER + 9.0, y), (MAILBOX - QUEUE - 4.0, y)], tone);
         }
-    }
-    if has(Lane::Clock) && has(Lane::Mailbox) {
-        let fall = [(ALARM, y - RISE + DIAL + 3.0), (ALARM, y - 7.0 - 4.0)];
-        arrow(svg, &fall, own(Lane::Clock));
     }
     if has(Lane::Mailbox) && has(Lane::State) {
         let tone = own(Lane::Mailbox) || own(Lane::State);
@@ -345,10 +362,6 @@ fn row(svg: &mut Svg, y: f64, held: &Held) {
         let tone = own(Lane::Joint);
         let (from, to) = (KEPT + STRIP, WORK - HULL);
         stroke(svg, &[(from, y), (to, y)], tone, false);
-        for x in [from, to] {
-            let ink = if tone { INK } else { MID };
-            svg.dot((x, y), ink, ink);
-        }
         if tone {
             label(
                 svg,
@@ -368,15 +381,7 @@ fn row(svg: &mut Svg, y: f64, held: &Held) {
         }
     }
     if has(Lane::Clock) {
-        // A dial and its two hands.
-        let (tone, at) = (own(Lane::Clock), y - RISE);
-        round(svg, (ALARM, at), DIAL, tone);
-        let hands = [(ALARM, at - 5.0), (ALARM, at), (ALARM + 4.0, at)];
-        stroke(svg, &hands, tone, false);
-        if tone {
-            let beside = (ALARM - DIAL - 6.0, at + 3.0);
-            label(svg, beside, marks(Lane::Clock), "end");
-        }
+        clock(svg, (ALARM, y), own(Lane::Clock), marks(Lane::Clock));
     }
     if has(Lane::Mailbox) {
         for n in 0..3 {
@@ -416,6 +421,9 @@ fn row(svg: &mut Svg, y: f64, held: &Held) {
         );
         if tone {
             label(svg, (WORK, under), marks(Lane::Work), "middle");
+        }
+        if has(Lane::Joint) && has(Lane::Kept) {
+            ends(svg, [KEPT + STRIP, WORK - HULL], y, own(Lane::Joint));
         }
     }
     for (n, &height) in heights.iter().enumerate() {

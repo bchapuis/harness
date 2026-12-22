@@ -79,12 +79,12 @@ A step is the step under it and what it adds, and its why is what the steps unde
 | Actor | Isolated state that handles one message at a time | the `Mailbox`, the state | So no two things share state, on one node or across nodes |
 | Entity | A durable actor with a name, whose state is folded from its journal | the journal | So state outlives the node that holds it, under one name |
 | Workflow | An entity that drives itself | the effect | So work left unfinished resumes from what was committed |
-| Agent | A workflow whose effects are model calls and tool calls | the transcript, the model, the sandbox | So a loop of model and tool calls survives its node |
+| Agent | A workflow whose effects are model calls and tool calls | the alarm, the transcript, the model, the sandbox | So a loop of model and tool calls survives its node |
 | Gateway | The public entry, which an HTTP caller outside the cluster reaches | the caller | So a caller joins no cluster, and any gateway serves it |
 
 Figure 1 draws the ladder from this table. Read it from the foot, where a ladder starts. A row draws in ink what its step adds and repeats, faint, what the steps under it added. An arrow is a hand-over.
 
-![Figure 1, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentences that say what the step is and why it is there, and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox, and the caller.](figures/agent-build-ladder.svg)
+![Figure 1, the Agent build ladder: six rows from the write-ahead log at the foot to the gateway, each with the sentences that say what the step is and why it is there, and a drawing that repeats the row under it and adds the step's own marks: the log, the mailbox and the state, the journal, the effect and its way back to the mailbox, the transcript with the model and the sandbox and an alarm over the mailbox, and the caller.](figures/agent-build-ladder.svg)
 
 The sections below take the steps from the foot.
 
@@ -157,7 +157,7 @@ An agent is a workflow whose effects are model calls and tool calls, and the loo
 
 The journal read as a conversation is the **transcript**, which each model call sends. A tool call runs in the agent's **sandbox**, the closed place where its tools work (§4).
 
-Only messages move the agent. A caller submits a turn, cancels one, or asks for a turn's outcome, and the agent's own cycle sends the rest:
+Messages move the agent, and so does its alarm, a deadline it sets for itself, which wakes it to finish work that was cut short. A caller submits a turn, cancels one, or asks for a turn's outcome, and the agent's own cycle sends the rest:
 
 | Message | Sent by |
 |---|---|
@@ -177,11 +177,11 @@ A tick launches five kinds of effect. Three concern a child: an agent can hand p
 | `Cancel` | a child agent |
 | `Delete` | a child agent |
 
-`Fail` is the one effect that reaches nothing: it answers a call the agent refused. Figure 7 draws the loop from the two tables. It draws the sandbox apart from the node, though part of it runs in the node's process (§4.2), and a child agent apart, though a child is an agent like this one.
+`Fail` is the one effect that reaches nothing: it answers a call the agent refused. Figure 7 draws the loop from the two tables, with the alarm over the mailbox it reaches. It draws the sandbox apart from the node, though part of it runs in the node's process (§4.2), and a child agent apart, though a child is an agent like this one.
 
-![Figure 7, the run loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox. The journal sends a tick back to the mailbox and launches five effects inside the frame, which reach the model, the sandbox, and a child agent outside it. An effect's outcome comes back to the mailbox as a message.](figures/agent-run-loop.svg)
+![Figure 7, the run loop: a node and its actor system frame the agent's activation, a mailbox, the state, and the journal. A caller's three messages cross the frame to the mailbox, and an alarm over the mailbox reaches it too. The journal sends a tick back to the mailbox and launches five effects inside the frame, which reach the model, the sandbox, and a child agent outside it; the last three reach the one box of a child agent. An effect's outcome comes back to the mailbox as a message.](figures/agent-run-loop.svg)
 
-After the crash of §1.4 the new activation ticks and finds what rows 1 to 6 owe: the edit. Each tool declares what happens then: the agent runs it again, or reports it as interrupted and lets the model decide ([agent](agent-spec.md) §5.3). A model call cut short is made again, since no record answers it. An agent resumes when a message next reaches it, such as its caller asking again ([agent](agent-spec.md) §4.4).
+After the crash of §1.4 the new activation ticks and finds what rows 1 to 6 owe: the edit. Each tool declares what happens then: the agent runs it again, or reports it as interrupted and lets the model decide ([agent](agent-spec.md) §5.3). A model call cut short is made again, since no record answers it. An agent with unfinished work resumes with nobody asking, when its alarm is due. A message that reaches it first, such as its caller asking again, resumes it sooner ([agent](agent-spec.md) §4.4).
 
 An agent nobody needs any more still holds its journal and its files. A caller has three more messages for that, outside the loop Figure 7 draws:
 
