@@ -9,26 +9,43 @@ use serde::de::DeserializeOwned;
 
 /// What a message or reply type meets to cross the wire (actor §3.4). Every
 /// type that qualifies has it; nothing implements it by hand.
+///
+/// The bound checks that a type has both directions, not that one undoes the
+/// other. That a value decodes to itself under the deployment's codec is the
+/// author's to ensure: each [`Codec`] names the types it cannot carry.
 pub trait SerializationRequirement: Serialize + DeserializeOwned + Send + 'static {}
 
 impl<T: Serialize + DeserializeOwned + Send + 'static> SerializationRequirement for T {}
 
 /// A wire format. Both ends of an association hold the same one.
+///
+/// Neither format sorts what it is given, so equal values encode to equal
+/// bytes only when their types iterate in a fixed order: a `BTreeMap`, not a
+/// `HashMap`.
 #[derive(Clone, Copy, Debug)]
 pub enum Codec {
     /// Readable and self-describing. It has no byte-string form, so a
     /// `Vec<u8>` costs about 3.6 bytes per byte.
+    ///
+    /// Some values do not survive it: `Some(None)` reads back as `None`, a
+    /// float that is not finite encodes as `null` and does not decode, and a
+    /// value nested more than 127 levels encodes but does not decode. A map
+    /// whose keys are neither strings, integers, nor the like does not encode.
     Json,
     /// Compact: a `Vec<u8>` costs its length plus a varint. It is not
     /// self-describing, so a type that needs `deserialize_any`
-    /// (`serde_json::Value`, `#[serde(untagged)]`, `#[serde(flatten)]`) does
-    /// not decode.
+    /// (`serde_json::Value`, `#[serde(untagged)]`, `#[serde(flatten)]`,
+    /// `#[serde(tag = "...")]`) does not decode. Fields are told apart by
+    /// position alone, so one that `skip_serializing_if` leaves out shifts
+    /// those after it, which can misread with no error.
     Postcard,
 }
 
 impl Codec {
     /// The name two nodes compare when they associate, and a store stamps on
-    /// its records.
+    /// its records. It is permanent (actor §3.4): a store written under one
+    /// name opens under no other, and a change to an encoding takes a new
+    /// name.
     pub fn name(self) -> &'static str {
         match self {
             Codec::Json => "json",
@@ -43,10 +60,17 @@ impl Codec {
         }
     }
 
+    /// Decodes a value that takes up the whole of `bytes`. Bytes left over are
+    /// an error under every codec: what they follow is a prefix of something
+    /// else, not the value that was sent.
     pub fn decode<T: DeserializeOwned>(self, bytes: &[u8]) -> Result<T, CodecError> {
         match self {
             Codec::Json => serde_json::from_slice(bytes).map_err(error),
-            Codec::Postcard => postcard::from_bytes(bytes).map_err(error),
+            // Not `from_bytes`, which ignores what it leaves unread.
+            Codec::Postcard => match postcard::take_from_bytes(bytes).map_err(error)? {
+                (value, []) => Ok(value),
+                (_, rest) => Err(error(format_args!("{} trailing bytes", rest.len()))),
+            },
         }
     }
 }
@@ -89,6 +113,35 @@ mod tests {
             let read = codec.decode::<String>(&[0xff, 0xff, 0xff]);
             assert!(read.is_err(), "{}", codec.name());
         }
+    }
+
+    #[test]
+    fn a_value_followed_by_more_bytes_is_an_error() {
+        for codec in CODECS {
+            let mut bytes = codec.encode(&7_u32).unwrap();
+            assert_eq!(codec.decode::<u32>(&bytes).unwrap(), 7);
+            bytes.push(b'0');
+            bytes.push(b'x');
+            assert!(codec.decode::<u32>(&bytes).is_err(), "{}", codec.name());
+        }
+        // A unit struct encodes to nothing, so any bytes at all are left over.
+        assert!(Codec::Postcard.decode::<()>(&[]).is_ok());
+        assert!(Codec::Postcard.decode::<()>(&[0]).is_err());
+    }
+
+    /// A length far past the input is an error, found without allocating it.
+    #[test]
+    fn a_length_past_the_input_is_an_error() {
+        let huge = Codec::Postcard.encode(&u64::from(u32::MAX)).unwrap();
+        assert!(Codec::Postcard.decode::<Vec<u8>>(&huge).is_err());
+        assert!(Codec::Postcard.decode::<Vec<u64>>(&huge).is_err());
+        assert!(Codec::Postcard.decode::<String>(&huge).is_err());
+    }
+
+    /// Stored and compared, so a rename would lock every store out.
+    #[test]
+    fn the_names_are_permanent() {
+        assert_eq!(CODECS.map(Codec::name), ["json", "postcard"]);
     }
 
     /// The sizes the variants' docs state, which steer a deployment's choice.

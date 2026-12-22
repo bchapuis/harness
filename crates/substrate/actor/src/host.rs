@@ -18,6 +18,7 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -60,23 +61,45 @@ use crate::supervision::Fault;
 use crate::supervision::SupervisionDirective;
 use crate::system::ActorSystem;
 
-/// Makes an actor, and makes it again for each restart. `None` means it can
-/// make no more, which turns a restart into a stop (actor §8).
-pub type ActorFactory<A> = Box<dyn FnMut() -> Option<A> + Send>;
+/// Makes an actor, and, when it was spawned from a factory, makes it again
+/// for each restart (actor §8).
+pub struct ActorFactory<A>(Source<A>);
 
-/// The factory of an actor spawned from a value: it yields the value once.
-pub(crate) fn once<A: Actor>(actor: A) -> ActorFactory<A> {
-    let mut actor = Some(actor);
-    Box::new(move || actor.take())
+enum Source<A> {
+    /// An actor spawned from a value, until its executor takes it.
+    Value(Option<A>),
+    Factory(Box<dyn FnMut() -> A + Send>),
 }
 
-/// The factory of a restartable actor.
-pub(crate) fn always<A: Actor>(mut factory: impl FnMut() -> A + Send + 'static) -> ActorFactory<A> {
-    Box::new(move || Some(factory()))
+impl<A> ActorFactory<A> {
+    /// The factory of an actor spawned from a value: it yields the value once.
+    pub(crate) fn once(actor: A) -> ActorFactory<A> {
+        ActorFactory(Source::Value(Some(actor)))
+    }
+
+    /// The factory of a restartable actor.
+    pub(crate) fn always(factory: impl FnMut() -> A + Send + 'static) -> ActorFactory<A> {
+        ActorFactory(Source::Factory(Box::new(factory)))
+    }
+
+    /// Whether [`make`](Self::make) can make another actor after the first.
+    fn restarts(&self) -> bool {
+        matches!(self.0, Source::Factory(_))
+    }
+
+    /// The next actor, or `None` once a value is spent.
+    fn make(&mut self) -> Option<A> {
+        match &mut self.0 {
+            Source::Value(actor) => actor.take(),
+            Source::Factory(factory) => Some(factory()),
+        }
+    }
 }
 
-/// Gives one watcher a termination signal. The future completes once the
-/// signal is in the watcher's mailbox, which can wait for space.
+/// Gives one watcher a termination signal. The host awaits deliveries one
+/// after another, and a system may do so on its receive loop, so the future
+/// must not wait on the watcher or on the network: a delivery that has to wait
+/// starts a task of its own.
 pub type WatchDelivery = Arc<dyn Fn(Terminated) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// How many ended actors a host remembers the reason for.
@@ -123,6 +146,64 @@ impl<A: Actor> AnyActor for ActorEntry<A> {
     }
 }
 
+/// The watches a host holds, by target and by watcher.
+#[derive(Default)]
+struct Watches {
+    /// Each target's watchers, in the order they came.
+    by_target: BTreeMap<ActorId, Vec<(ActorId, WatchDelivery)>>,
+    /// The same pairs the other way around, so a watcher that ends finds its
+    /// watches without a scan.
+    by_watcher: BTreeMap<ActorId, BTreeSet<ActorId>>,
+}
+
+impl Watches {
+    /// Adds a watch, unless `watcher` already holds one of `target`.
+    fn add(&mut self, target: ActorId, watcher: ActorId, deliver: WatchDelivery) {
+        let targets = self.by_watcher.entry(watcher.clone()).or_default();
+        if targets.insert(target.clone()) {
+            let watchers = self.by_target.entry(target).or_default();
+            watchers.push((watcher, deliver));
+        }
+    }
+
+    fn take(&mut self, target: &ActorId, watcher: &ActorId) -> Option<WatchDelivery> {
+        let watchers = self.by_target.get_mut(target)?;
+        let held = watchers.iter().position(|(held, _)| held == watcher)?;
+        let (_, deliver) = watchers.remove(held);
+        if watchers.is_empty() {
+            self.by_target.remove(target);
+        }
+        self.forget(target, watcher);
+        Some(deliver)
+    }
+
+    /// Takes every watch of `target`.
+    fn take_all(&mut self, target: &ActorId) -> Vec<WatchDelivery> {
+        let watchers = self.by_target.remove(target).unwrap_or_default();
+        watchers
+            .into_iter()
+            .map(|(watcher, deliver)| {
+                self.forget(target, &watcher);
+                deliver
+            })
+            .collect()
+    }
+
+    fn targets_of(&self, watcher: &ActorId) -> Vec<ActorId> {
+        let targets = self.by_watcher.get(watcher);
+        targets.into_iter().flatten().cloned().collect()
+    }
+
+    fn forget(&mut self, target: &ActorId, watcher: &ActorId) {
+        if let Some(targets) = self.by_watcher.get_mut(watcher) {
+            targets.remove(target);
+            if targets.is_empty() {
+                self.by_watcher.remove(watcher);
+            }
+        }
+    }
+}
+
 struct HostState {
     node: NodeId,
     incarnation: u64,
@@ -130,8 +211,7 @@ struct HostState {
     mailbox_capacity: usize,
     next_path: AtomicU64,
     actors: Mutex<BTreeMap<ActorId, Arc<dyn AnyActor>>>,
-    /// Each watched actor's watchers on this node.
-    watchers: Mutex<BTreeMap<ActorId, Vec<(ActorId, WatchDelivery)>>>,
+    watches: Mutex<Watches>,
     /// How the last [`REMEMBERED`] local actors ended, oldest first, so a
     /// watch placed after the fact reports the true reason. An older end
     /// reads as `Stopped`.
@@ -167,7 +247,7 @@ impl LocalHost {
                 mailbox_capacity,
                 next_path: AtomicU64::new(0),
                 actors: Mutex::default(),
-                watchers: Mutex::default(),
+                watches: Mutex::default(),
                 ended: Mutex::default(),
             }),
         }
@@ -186,8 +266,8 @@ impl LocalHost {
         self.state.actors.lock().expect("actors mutex poisoned")
     }
 
-    fn watchers(&self) -> MutexGuard<'_, BTreeMap<ActorId, Vec<(ActorId, WatchDelivery)>>> {
-        self.state.watchers.lock().expect("watchers mutex poisoned")
+    fn watches(&self) -> MutexGuard<'_, Watches> {
+        self.state.watches.lock().expect("watches mutex poisoned")
     }
 
     fn emit(&self, event: Event) {
@@ -205,6 +285,10 @@ impl LocalHost {
         parent: Option<ActorId>,
     ) -> ActorRef<A> {
         let state = &self.state;
+        // User code, so before the id is assigned: a panic here is the
+        // spawner's, and leaves no actor half made.
+        let mut registry = HandlerRegistry::default();
+        A::register(&mut registry);
         let path = state.next_path.fetch_add(1, Ordering::Relaxed);
         let id = ActorId::new(
             state.node,
@@ -216,8 +300,6 @@ impl LocalHost {
         let (mailbox, inbox) =
             Mailbox::channel(id.clone(), state.mailbox_capacity, state.events.clone());
         let (escalation, escalated) = async_channel::unbounded();
-        let mut registry = HandlerRegistry::default();
-        A::register(&mut registry);
         let entry = ActorEntry {
             mailbox,
             registry,
@@ -236,11 +318,15 @@ impl LocalHost {
         ActorRef::new(id, system)
     }
 
-    /// The mailbox of the live local actor of type `A` that holds `id`.
+    /// The mailbox of the live local actor that holds `id`. When that actor is
+    /// not an `A`, the mailbox answers every send `Unhandled` (actor §3.2).
     pub fn resolve_local<A: Actor>(&self, id: &ActorId) -> Option<Mailbox<A>> {
         let actors = self.actors();
         let entry: &dyn Any = &**actors.get(id)?;
-        Some(entry.downcast_ref::<ActorEntry<A>>()?.mailbox.clone())
+        Some(match entry.downcast_ref::<ActorEntry<A>>() {
+            Some(entry) => entry.mailbox.clone(),
+            None => Mailbox::mistyped(id.clone(), Arc::clone(&self.state.events)),
+        })
     }
 
     /// Delivers an envelope that arrived from outside the node to its local
@@ -293,9 +379,8 @@ impl LocalHost {
     /// Registers `watcher`'s watch of a local `target`. When the target has
     /// already ended, registers nothing and signals the watcher at once.
     ///
-    /// That signal is launched on `system`, never awaited: delivery can wait
-    /// for mailbox space, and a watcher calling from its own handler would
-    /// wait on itself.
+    /// That signal is launched on `system`: this call is not async, so it
+    /// cannot await the delivery.
     pub fn watch<S: ActorSystem>(
         &self,
         system: &S,
@@ -328,33 +413,19 @@ impl LocalHost {
     /// target on another node, which this host cannot judge. A watcher holds
     /// at most one watch of a target.
     pub fn add_watch(&self, target: ActorId, watcher: ActorId, deliver: WatchDelivery) {
-        let mut watchers = self.watchers();
-        let entry = watchers.entry(target).or_default();
-        if !entry.iter().any(|(held, _)| *held == watcher) {
-            entry.push((watcher, deliver));
-        }
+        self.watches().add(target, watcher, deliver);
     }
 
     /// Ends `watcher`'s watch of `target`, if it has one.
     pub fn remove_watch(&self, target: &ActorId, watcher: &ActorId) {
-        self.take_watch(target, watcher);
-    }
-
-    fn take_watch(&self, target: &ActorId, watcher: &ActorId) -> Option<WatchDelivery> {
-        let mut watchers = self.watchers();
-        let entry = watchers.get_mut(target)?;
-        let held = entry.iter().position(|(held, _)| held == watcher)?;
-        let (_, deliver) = entry.remove(held);
-        if entry.is_empty() {
-            watchers.remove(target);
-        }
-        Some(deliver)
+        self.watches().take(target, watcher);
     }
 
     /// Every `(target, watcher)` watch this host holds of an actor on `node`,
     /// in order: what a system repeats to `node` after a lost frame.
     pub fn watches_on(&self, node: NodeId) -> Vec<(ActorId, ActorId)> {
-        self.watchers()
+        self.watches()
+            .by_target
             .iter()
             .filter(|(target, _)| target.node() == node)
             .flat_map(|(target, entry)| {
@@ -369,7 +440,8 @@ impl LocalHost {
     /// node sends nothing, so the watcher's own node makes the signal.
     pub async fn synthesize_node_down(&self, node: NodeId) {
         let targets: Vec<ActorId> = self
-            .watchers()
+            .watches()
+            .by_target
             .keys()
             .filter(|target| target.node() == node)
             .cloned()
@@ -387,7 +459,8 @@ impl LocalHost {
         watcher: &ActorId,
         reason: TerminationReason,
     ) {
-        if let Some(deliver) = self.take_watch(target, watcher) {
+        let held = self.watches().take(target, watcher);
+        if let Some(deliver) = held {
             let id = target.clone();
             deliver(Terminated { id, reason }).await;
         }
@@ -395,15 +468,21 @@ impl LocalHost {
 
     /// Signals every watcher of `target`, and ends their watches.
     async fn notify(&self, target: &ActorId, reason: TerminationReason) {
-        let watchers = self.watchers().remove(target).unwrap_or_default();
-        for (_, deliver) in watchers {
+        let deliveries = self.watches().take_all(target);
+        for deliver in deliveries {
             let id = target.clone();
             deliver(Terminated { id, reason }).await;
         }
     }
 
-    /// Releases an ended actor's id and signals its watchers (actor §4 step 5).
-    async fn release(&self, id: &ActorId, reason: TerminationReason) {
+    /// Releases an ended actor's id and its watches of others, and signals its
+    /// watchers (actor §4 step 5).
+    async fn release<S: ActorSystem>(&self, system: &S, id: &ActorId, reason: TerminationReason) {
+        // Through the system, which also ends a watch held on another node.
+        let watched = self.watches().targets_of(id);
+        for target in watched {
+            system.unwatch(&target, id);
+        }
         {
             let mut ended = self.state.ended.lock().expect("ended mutex poisoned");
             ended.push_back((id.clone(), reason));
@@ -419,16 +498,22 @@ impl LocalHost {
 
 /// What an actor's executor does next.
 enum Step<A> {
+    /// Make the actor, or make it anew.
+    Make,
     /// Run `started` on a new actor.
     Start(A),
     /// Handle messages.
     Run(A),
-    /// Stop the actor, unless a failed restart already did, and release its id.
+    /// Stop the actor, if there is one, and release its id.
     End(Option<A>, StopReason),
 }
 
 /// One actor's executor and supervisor (actor §5, §8). It handles one message
 /// at a time, which is what makes `&mut self` in a handler sound.
+///
+/// Every call into the actor's own code catches a panic, the calls that only
+/// return a future included, so none ends the executor before it has released
+/// the id.
 struct Executor<A: Actor> {
     host: LocalHost,
     ctx: Ctx<A>,
@@ -443,19 +528,25 @@ impl<A: Actor> Executor<A> {
     async fn run(mut self, inbox: Inbox<A>, escalated: Receiver<()>) {
         let id = self.ctx.id().clone();
         let mut ready = false;
-        let mut step = match (self.factory)() {
-            Some(actor) => Step::Start(actor),
-            None => Step::End(None, StopReason::Stopped),
-        };
+        let mut step = Step::Make;
         let (actor, reason) = loop {
             step = match step {
+                // A panic in the factory is a failed start.
+                Step::Make => {
+                    match std::panic::catch_unwind(AssertUnwindSafe(|| self.factory.make())) {
+                        Ok(Some(actor)) => Step::Start(actor),
+                        // Never: only a factory makes a second actor.
+                        Ok(None) => Step::End(None, StopReason::Failed),
+                        Err(_) => self.fault(Fault::Started, None).await,
+                    }
+                }
                 Step::Start(mut actor) => {
                     // A panic in `started` is a failed start.
-                    let started = AssertUnwindSafe(actor.started(&self.ctx))
+                    let started = AssertUnwindSafe(async { actor.started(&self.ctx).await })
                         .catch_unwind()
                         .await;
                     if !matches!(started, Ok(Ok(()))) {
-                        self.fault(Fault::Started, actor).await
+                        self.fault(Fault::Started, Some(actor)).await
                     } else {
                         self.host.emit(if ready {
                             Event::Restarted { actor: id.clone() }
@@ -463,18 +554,13 @@ impl<A: Actor> Executor<A> {
                             Event::ActorReady { id: id.clone() }
                         });
                         ready = true;
-                        // `Ctx::stop` in `started` stops before any message.
-                        if self.ctx.is_stopping() {
-                            Step::End(Some(actor), StopReason::Stopped)
-                        } else {
-                            Step::Run(actor)
-                        }
+                        Step::Run(actor)
                     }
                 }
                 Step::Run(mut actor) => {
                     let events = &*self.host.state.events;
                     match Self::handle(events, &self.ctx, &mut actor, &inbox, &escalated).await {
-                        Some(fault) => self.fault(fault, actor).await,
+                        Some(fault) => self.fault(fault, Some(actor)).await,
                         None => Step::End(Some(actor), StopReason::Stopped),
                     }
                 }
@@ -485,11 +571,11 @@ impl<A: Actor> Executor<A> {
         // Dropping what is still queued cancels each ask waiting on it, so
         // no caller waits on an actor that is gone.
         inbox.close();
-        while inbox.try_recv().is_ok() {}
         if let Some(actor) = actor {
             stop(actor, reason).await;
         }
-        self.host.release(&id, reason.into()).await;
+        let system = self.ctx.system();
+        self.host.release(system, &id, reason.into()).await;
     }
 
     /// Handles messages until the actor stops (`None`) or faults.
@@ -508,11 +594,18 @@ impl<A: Actor> Executor<A> {
         let escalated = escalated.recv();
         futures::pin_mut!(escalated);
         loop {
+            // Before the wait, so a stop asked for in `started`, or by a handler
+            // that then panicked and was resumed, takes no further message.
+            if ctx.is_stopping() {
+                return None;
+            }
             let next = inbox.recv();
             futures::pin_mut!(next);
-            let envelope = match futures::future::select(next, escalated.as_mut()).await {
-                Either::Left((Ok(envelope), _)) => envelope,
-                Either::Right((Ok(()), _)) => return Some(Fault::Escalation),
+            // The escalation first: a mailbox that never empties must not
+            // hide it.
+            let envelope = match futures::future::select(escalated.as_mut(), next).await {
+                Either::Left((Ok(()), _)) => return Some(Fault::Escalation),
+                Either::Right((Some(envelope), _)) => envelope,
                 // A closed channel: nothing can reach the actor any more.
                 _ => return None,
             };
@@ -531,49 +624,57 @@ impl<A: Actor> Executor<A> {
             if panicked {
                 return Some(Fault::Message);
             }
-            if ctx.is_stopping() {
-                return None;
-            }
         }
     }
 
     /// Applies supervision to a fault (actor §8), emits what it did, and gives
-    /// the executor's next step.
-    async fn fault(&mut self, fault: Fault, actor: A) -> Step<A> {
+    /// the executor's next step. `actor` is `None` when the factory made none.
+    async fn fault(&mut self, fault: Fault, actor: Option<A>) -> Step<A> {
         let failed = |actor| Step::End(actor, StopReason::Failed);
-        let (decision, step) = match A::supervise(fault) {
+        // A panic in `supervise` decides nothing, so the default stands.
+        let directive =
+            std::panic::catch_unwind(|| A::supervise(fault)).unwrap_or(SupervisionDirective::Stop);
+        let (decision, step) = match (directive, actor) {
             // A failed start has no message to drop, and the actor never
             // became ready.
-            SupervisionDirective::Resume if fault != Fault::Started => {
+            (SupervisionDirective::Resume, Some(actor)) if fault != Fault::Started => {
                 (SupervisionDecision::Resume, Step::Run(actor))
             }
-            SupervisionDirective::Resume | SupervisionDirective::Stop => {
-                (SupervisionDecision::Stop, failed(Some(actor)))
+            (SupervisionDirective::Resume | SupervisionDirective::Stop, actor) => {
+                (SupervisionDecision::Stop, failed(actor))
             }
-            SupervisionDirective::Escalate => (SupervisionDecision::Escalate, failed(Some(actor))),
-            SupervisionDirective::Restart {
-                max,
-                within,
-                backoff,
-                jitter,
-            } => {
+            (SupervisionDirective::Escalate, actor) => {
+                (SupervisionDecision::Escalate, failed(actor))
+            }
+            // Before any backoff: a restart that cannot happen delays nothing.
+            (SupervisionDirective::Restart { .. }, actor) if !self.factory.restarts() => {
+                (SupervisionDecision::Stop, failed(actor))
+            }
+            (
+                SupervisionDirective::Restart {
+                    max,
+                    within,
+                    backoff,
+                    jitter,
+                },
+                actor,
+            ) => {
                 let system = self.ctx.system();
                 let now = system.now();
                 self.restarts.retain(|at| now.duration_since(*at) < within);
                 self.restarts.push(now);
                 let attempt = self.restarts.len() as u32;
                 if attempt > max {
-                    (SupervisionDecision::Stop, failed(Some(actor)))
+                    (SupervisionDecision::Stop, failed(actor))
                 } else {
                     // Entropy is drawn only for a delay that needs jitter, so
                     // no other fault moves the seeded stream.
                     let delay = backoff.jittered(attempt, jitter, || system.next_random());
                     system.clock().sleep(delay).await;
-                    stop(actor, StopReason::Failed).await;
-                    match (self.factory)() {
-                        Some(fresh) => (SupervisionDecision::Restart, Step::Start(fresh)),
-                        None => (SupervisionDecision::Stop, failed(None)),
+                    if let Some(actor) = actor {
+                        stop(actor, StopReason::Failed).await;
                     }
+                    (SupervisionDecision::Restart, Step::Make)
                 }
             }
         };
@@ -595,5 +696,6 @@ impl<A: Actor> Executor<A> {
 /// Runs `stopped`. A panic in it changes nothing: the actor is ending anyway,
 /// and it must not take the executor down.
 async fn stop<A: Actor>(actor: A, reason: StopReason) {
-    let _ = AssertUnwindSafe(actor.stopped(reason)).catch_unwind().await;
+    let stopped = AssertUnwindSafe(async { actor.stopped(reason).await });
+    let _ = stopped.catch_unwind().await;
 }

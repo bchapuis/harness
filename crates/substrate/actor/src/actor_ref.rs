@@ -14,7 +14,9 @@ use crate::actor::Handler;
 use crate::error::CallError;
 use crate::event::Event;
 use crate::id::ActorId;
+use crate::id::NodeId;
 use crate::mailbox::Mailbox;
+use crate::message::Manifest;
 use crate::message::Message;
 use crate::rebind::decoding_system;
 use crate::rebind::with_decoding_system;
@@ -78,6 +80,43 @@ impl<'de, A: Actor> Deserialize<'de> for ActorRef<A> {
     }
 }
 
+/// An ask between its `AskIssued` and its `AskOutcome`. Dropping it emits the
+/// outcome, so an ask whose caller drops the future ends too, as failed.
+struct OpenAsk<'a, A: Actor> {
+    target: &'a ActorRef<A>,
+    caller: NodeId,
+    manifest: Manifest,
+    failed: bool,
+}
+
+impl<'a, A: Actor> OpenAsk<'a, A> {
+    fn issue(target: &'a ActorRef<A>, manifest: Manifest) -> OpenAsk<'a, A> {
+        let caller = target.system.node();
+        target.system.emit(Event::AskIssued {
+            actor: target.id.clone(),
+            caller,
+            manifest,
+        });
+        OpenAsk {
+            target,
+            caller,
+            manifest,
+            failed: true,
+        }
+    }
+}
+
+impl<A: Actor> Drop for OpenAsk<'_, A> {
+    fn drop(&mut self) {
+        self.target.system.emit(Event::AskOutcome {
+            actor: self.target.id.clone(),
+            caller: self.caller,
+            manifest: self.manifest,
+            failed: self.failed,
+        });
+    }
+}
+
 /// Where one send goes.
 enum Target<A: Actor> {
     Local(Mailbox<A>),
@@ -130,23 +169,13 @@ impl<A: Actor> ActorRef<A> {
     {
         // Every ask passes here whatever its path, so this is the one place
         // that brackets it with `AskIssued` and exactly one `AskOutcome`.
-        let caller = self.system.node();
-        self.system.emit(Event::AskIssued {
-            actor: self.id.clone(),
-            caller,
-            manifest: M::MANIFEST,
-        });
+        let mut open = OpenAsk::issue(self, M::MANIFEST);
         let result = match self.target() {
             Target::Local(mailbox) => mailbox.ask(msg, self.system.clock(), timeout).await,
             Target::DeadLetter => Err(CallError::DeadLetter),
             Target::Remote => self.remote_ask(msg, timeout).await,
         };
-        self.system.emit(Event::AskOutcome {
-            actor: self.id.clone(),
-            caller,
-            manifest: M::MANIFEST,
-            failed: result.is_err(),
-        });
+        open.failed = result.is_err();
         result
     }
 

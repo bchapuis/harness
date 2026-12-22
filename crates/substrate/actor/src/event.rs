@@ -56,7 +56,8 @@ pub enum Event {
         caller: NodeId,
         manifest: Manifest,
     },
-    /// An ask ended, in a reply or in a call error (`failed`).
+    /// An ask ended: in a reply, or (`failed`) in a call error or because its
+    /// caller dropped it.
     AskOutcome {
         actor: ActorId,
         caller: NodeId,

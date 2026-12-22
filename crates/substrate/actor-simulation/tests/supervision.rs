@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -29,8 +30,11 @@ use actor::Jitter;
 use actor::Manifest;
 use actor::Message;
 use actor::NodeId;
+use actor::StopReason;
 use actor::SupervisionDecision;
 use actor::SupervisionDirective;
+use actor::Terminated;
+use actor::TerminationReason;
 use actor_simulation::SimClock;
 use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
@@ -487,6 +491,288 @@ fn one_childs_escalation_leaves_a_sibling_alive() {
         "the escalating child is gone"
     );
     assert_eq!(sibling, Ok(7), "its sibling is unaffected");
+}
+
+// --- Where user code panics (actor §4, §8) -----------------------------------
+//
+// An application's code can panic anywhere the executor calls it, and `async`
+// is not the only way to write a hook: a plain function that returns a future
+// can panic before there is one. Each such panic is a supervision decision, and
+// the actor still resigns once and signals its watchers.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PanicAt {
+    Factory,
+    Started,
+    Handle,
+    Stopped,
+    StoppedAsync,
+    /// In `supervise`, on the fault of a panicking handler.
+    Supervise,
+}
+
+/// Panics at one place, before returning a future except where it says so.
+struct Touchy<const DECIDER_PANICS: bool> {
+    at: PanicAt,
+}
+
+impl<const DECIDER_PANICS: bool> Touchy<DECIDER_PANICS> {
+    fn at(&self, at: PanicAt) {
+        if self.at == at {
+            panic!("induced at {at:?}");
+        }
+    }
+}
+
+impl<const DECIDER_PANICS: bool> Actor for Touchy<DECIDER_PANICS> {
+    type System = SimSystem;
+    fn started(&mut self, _ctx: &Ctx<Self>) -> impl Future<Output = Result<(), BoxError>> + Send {
+        self.at(PanicAt::Started);
+        async { Ok(()) }
+    }
+    fn stopped(self, _reason: StopReason) -> impl Future<Output = ()> + Send {
+        self.at(PanicAt::Stopped);
+        async move { self.at(PanicAt::StoppedAsync) }
+    }
+    fn supervise(_fault: Fault) -> SupervisionDirective {
+        if DECIDER_PANICS {
+            panic!("induced in supervise");
+        }
+        SupervisionDirective::Stop
+    }
+}
+
+impl<const DECIDER_PANICS: bool> Handler<Boom> for Touchy<DECIDER_PANICS> {
+    fn handle(&mut self, _msg: Boom, ctx: &Ctx<Self>) -> impl Future<Output = ()> + Send {
+        self.at(PanicAt::Handle);
+        self.at(PanicAt::Supervise);
+        ctx.stop();
+        async {}
+    }
+}
+
+struct Mourner<A: Actor> {
+    target: actor::ActorRef<A>,
+    got: support::Reasons,
+}
+impl<A: Actor<System = SimSystem>> Actor for Mourner<A> {
+    type System = SimSystem;
+    async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
+        ctx.watch(self.target.id());
+        Ok(())
+    }
+}
+impl<A: Actor<System = SimSystem>> Handler<Terminated> for Mourner<A> {
+    async fn handle(&mut self, signal: Terminated, _ctx: &Ctx<Self>) {
+        self.got.lock().unwrap().push(signal.reason);
+    }
+}
+
+/// Runs a `Touchy` to its end: what its ask got, the reasons its watcher saw,
+/// and how often it resigned.
+fn run_touchy<const DECIDER_PANICS: bool>(
+    at: PanicAt,
+) -> (Result<(), CallError>, Vec<TerminationReason>, usize) {
+    let (sim, system, recorder) = support::local_recorded(21);
+    let got = support::Reasons::default();
+    let seen = Arc::clone(&got);
+    let answer = sim.block_on(async move {
+        let actor = system.spawn_with(move || {
+            if at == PanicAt::Factory {
+                panic!("induced in the factory");
+            }
+            Touchy::<DECIDER_PANICS> { at }
+        });
+        system.spawn(Mourner {
+            target: actor.clone(),
+            got: seen,
+        });
+        let answer = actor.ask(Boom).await;
+        system.clock().sleep(Duration::from_millis(1)).await;
+        answer
+    });
+    let resigned = recorder
+        .events()
+        .iter()
+        .filter(|e| matches!(e, Event::ResignId { .. }))
+        .count();
+    let reasons = got.lock().unwrap().clone();
+    (answer, reasons, resigned)
+}
+
+#[test]
+fn a_panic_anywhere_in_user_code_still_ends_the_actor_once() {
+    use TerminationReason::Failed;
+    use TerminationReason::Stopped;
+    let never_ran = Err(CallError::DeadLetter);
+    let cases = [
+        (PanicAt::Factory, never_ran.clone(), Failed),
+        (PanicAt::Started, never_ran, Failed),
+        (PanicAt::Handle, Err(handler_panicked()), Failed),
+        (PanicAt::Stopped, Ok(()), Stopped),
+        (PanicAt::StoppedAsync, Ok(()), Stopped),
+    ];
+    for (at, answer, reason) in cases {
+        assert_eq!(run_touchy::<false>(at), (answer, vec![reason], 1), "{at:?}");
+    }
+    // A decider that panics decided nothing: the default directive stands.
+    assert_eq!(
+        run_touchy::<true>(PanicAt::Supervise),
+        (Err(handler_panicked()), vec![Failed], 1),
+    );
+}
+
+/// A factory that panics when a restart calls it is a failed start: it takes
+/// the directive again, so the next call can succeed.
+#[test]
+fn a_factory_that_panics_on_a_restart_is_retried_like_a_failed_start() {
+    struct Phoenix;
+    impl Actor for Phoenix {
+        type System = SimSystem;
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::restart(5, Duration::from_secs(60), Backoff::None)
+        }
+    }
+    impl Handler<Boom> for Phoenix {
+        async fn handle(&mut self, _msg: Boom, _ctx: &Ctx<Self>) {
+            panic!("boom");
+        }
+    }
+    impl Handler<Ping> for Phoenix {
+        async fn handle(&mut self, _msg: Ping, _ctx: &Ctx<Self>) -> u64 {
+            1
+        }
+    }
+    let (sim, system, recorder) = support::local_recorded(22);
+    let made = Arc::new(AtomicU32::new(0));
+    let calls = Arc::clone(&made);
+    let answer = sim.block_on(async move {
+        let actor = system.spawn_with(move || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                panic!("induced in the second call");
+            }
+            Phoenix
+        });
+        let _ = actor.ask(Boom).await;
+        actor.ask(Ping).await
+    });
+    assert_eq!(answer, Ok(1));
+    assert_eq!(made.load(Ordering::SeqCst), 3);
+    let faults: Vec<Fault> = recorder
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            Event::Supervised { fault, .. } => Some(*fault),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(faults, vec![Fault::Message, Fault::Started]);
+}
+
+// --- A stop asked for by a message that then faults (actor §3.2) -------------
+
+/// `ctx.stop()` holds across a resume: no later message is handled.
+#[test]
+fn a_stop_survives_the_resume_of_the_message_that_asked_for_it() {
+    struct StopsThenPanics;
+    impl Actor for StopsThenPanics {
+        type System = SimSystem;
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            SupervisionDirective::Resume
+        }
+    }
+    impl Handler<Boom> for StopsThenPanics {
+        async fn handle(&mut self, _msg: Boom, ctx: &Ctx<Self>) {
+            ctx.stop();
+            panic!("boom");
+        }
+    }
+    impl Handler<Ping> for StopsThenPanics {
+        async fn handle(&mut self, _msg: Ping, _ctx: &Ctx<Self>) -> u64 {
+            1
+        }
+    }
+    let (sim, system, recorder) = support::local_recorded(23);
+    let (_, queued) = sim.block_on(async move {
+        let actor = system.spawn(StopsThenPanics);
+        futures::join!(actor.ask(Boom), actor.ask(Ping))
+    });
+    assert_eq!(queued, Err(CallError::DeadLetter));
+    let resigned = |e: &Event| matches!(e, Event::ResignId { .. });
+    assert!(recorder.events().iter().any(resigned));
+}
+
+// --- An escalation reaches a parent that is never idle (actor §8) ------------
+
+#[test]
+fn a_busy_parent_sees_a_childs_escalation() {
+    /// Refills its own mailbox, so it always has a message waiting.
+    struct Busy {
+        rounds: Arc<AtomicU32>,
+    }
+    #[derive(Serialize, Deserialize)]
+    struct Round;
+    impl Message for Round {
+        type Reply = ();
+        const MANIFEST: Manifest = Manifest::new("conf.Round");
+    }
+    impl Actor for Busy {
+        type System = SimSystem;
+        async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
+            ctx.this().try_tell(Round)?;
+            ctx.spawn(Child).try_tell(Boom)?;
+            Ok(())
+        }
+    }
+    impl Handler<Round> for Busy {
+        async fn handle(&mut self, _msg: Round, ctx: &Ctx<Self>) {
+            // Bounded, so a parent that never sees the fault ends the test.
+            if self.rounds.fetch_add(1, Ordering::SeqCst) < 1000 {
+                ctx.this().try_tell(Round).unwrap();
+            }
+            ctx.system().clock().sleep(Duration::from_millis(1)).await;
+        }
+    }
+    let (sim, system) = support::local(24);
+    let rounds = Arc::new(AtomicU32::new(0));
+    system.spawn(Busy {
+        rounds: Arc::clone(&rounds),
+    });
+    sim.run();
+    let rounds = rounds.load(Ordering::SeqCst);
+    assert!(rounds < 10, "the parent ran {rounds} rounds past the fault");
+}
+
+// --- A restart that cannot happen costs nothing (actor §8) -------------------
+
+#[test]
+fn a_value_spawned_actor_stops_without_waiting_out_a_backoff() {
+    struct Slowly;
+    impl Actor for Slowly {
+        type System = SimSystem;
+        fn supervise(_fault: Fault) -> SupervisionDirective {
+            let minute = Duration::from_secs(60);
+            SupervisionDirective::restart(
+                5,
+                10 * minute,
+                Backoff::Exponential {
+                    base: minute,
+                    max: minute,
+                },
+            )
+        }
+    }
+    impl Handler<Boom> for Slowly {
+        async fn handle(&mut self, _msg: Boom, _ctx: &Ctx<Self>) {
+            panic!("boom");
+        }
+    }
+    let (sim, system) = support::local(25);
+    sim.block_on(async move {
+        let actor = system.spawn(Slowly);
+        let _ = futures::join!(actor.ask(Boom), actor.ask(Boom));
+    });
+    assert_eq!(sim.now(), Instant::ZERO);
 }
 
 // =============================================================================

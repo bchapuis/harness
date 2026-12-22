@@ -22,7 +22,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub enum StopReason {
     /// A graceful stop.
     Stopped,
-    /// A handler panicked, or `started` failed.
+    /// A handler panicked, `started` failed, or a child escalated.
     Failed,
 }
 

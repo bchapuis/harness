@@ -4,8 +4,11 @@
 //! that runs the matching handler. A local send moves its message into the
 //! closure with no serialization (actor §3.2); a remote one is decoded first.
 
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::time::Duration;
 
 use async_channel::Receiver;
@@ -66,7 +69,9 @@ impl<A: Actor> Envelope<A> {
             manifest: M::MANIFEST,
             run: Box::new(move |actor, ctx, reply| {
                 Box::pin(async move {
-                    match AssertUnwindSafe(actor.handle(msg, ctx))
+                    // Called inside the future, so a `handle` that panics
+                    // before it returns one is caught too.
+                    match AssertUnwindSafe(async { actor.handle(msg, ctx).await })
                         .catch_unwind()
                         .await
                     {
@@ -92,13 +97,40 @@ impl<A: Actor> Envelope<A> {
 }
 
 /// The executor's end of a mailbox.
-pub(crate) type Inbox<A> = Receiver<Envelope<A>>;
+pub(crate) struct Inbox<A: Actor> {
+    receiver: Receiver<Envelope<A>>,
+    mailbox: Mailbox<A>,
+}
+
+impl<A: Actor> Inbox<A> {
+    /// The next message, or `None` once the mailbox is closed and empty. The
+    /// space it frees goes to a held signal first.
+    pub(crate) async fn recv(&self) -> Option<Envelope<A>> {
+        let envelope = self.receiver.recv().await.ok()?;
+        self.mailbox.admit_signals();
+        Some(envelope)
+    }
+
+    /// Refuses every later send, and drops what is queued: each ask waiting on
+    /// a dropped message ends in `DeadLetter`.
+    pub(crate) fn close(&self) {
+        self.receiver.close();
+        while self.receiver.try_recv().is_ok() {}
+        self.mailbox.held().clear();
+    }
+}
+
+/// The signals that found the mailbox full, oldest first, each with the event
+/// that reports its delivery.
+type Held<A> = VecDeque<(Envelope<A>, Event)>;
 
 /// A sender's end of an actor's mailbox. Outside this crate it is only proof
 /// that a live local actor holds an id.
 pub struct Mailbox<A: Actor> {
     id: ActorId,
-    sender: Sender<Envelope<A>>,
+    /// `None` when the actor is not of type `A`: it accepts nothing sent here.
+    sender: Option<Sender<Envelope<A>>>,
+    held: Arc<Mutex<Held<A>>>,
     events: Arc<dyn EventSink>,
 }
 
@@ -107,6 +139,7 @@ impl<A: Actor> Clone for Mailbox<A> {
         Mailbox {
             id: self.id.clone(),
             sender: self.sender.clone(),
+            held: Arc::clone(&self.held),
             events: Arc::clone(&self.events),
         }
     }
@@ -118,8 +151,33 @@ impl<A: Actor> Mailbox<A> {
         capacity: usize,
         events: Arc<dyn EventSink>,
     ) -> (Mailbox<A>, Inbox<A>) {
-        let (sender, inbox) = async_channel::bounded(capacity);
-        (Mailbox { id, sender, events }, inbox)
+        let (sender, receiver) = async_channel::bounded(capacity);
+        let mailbox = Mailbox {
+            id,
+            sender: Some(sender),
+            held: Arc::default(),
+            events,
+        };
+        let inbox = Inbox {
+            receiver,
+            mailbox: mailbox.clone(),
+        };
+        (mailbox, inbox)
+    }
+
+    /// What a reference of the wrong actor type resolves to: every send is
+    /// `Unhandled` (actor §3.2).
+    pub(crate) fn mistyped(id: ActorId, events: Arc<dyn EventSink>) -> Mailbox<A> {
+        Mailbox {
+            id,
+            sender: None,
+            held: Arc::default(),
+            events,
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held<A>> {
+        self.held.lock().expect("held signals mutex poisoned")
     }
 
     /// Enqueues `msg` and awaits its reply, for at most `timeout` on `clock`.
@@ -184,9 +242,13 @@ impl<A: Actor> Mailbox<A> {
         }))
     }
 
-    /// Enqueues a termination signal (actor §9). It awaits space and is never
-    /// dropped. Only a closed mailbox ends the wait: the watcher is gone.
-    pub(crate) async fn enqueue_signal(&self, signal: Terminated)
+    /// Enqueues a termination signal (actor §9). It never waits, so one full
+    /// watcher delays neither the node's receive loop nor another watcher, and
+    /// it drops nothing: a signal that finds the mailbox full is held, and
+    /// enters as the actor frees space. Only a closed mailbox loses it: the
+    /// watcher is gone. A watch yields one signal, so the watches bound what is
+    /// held.
+    pub(crate) fn enqueue_signal(&self, signal: Terminated)
     where
         A: Handler<Terminated>,
     {
@@ -195,14 +257,36 @@ impl<A: Actor> Mailbox<A> {
             watcher: self.id.clone(),
             reason: signal.reason,
         };
-        if self.tell(signal).await.is_ok() {
-            self.events.emit(delivered);
+        let envelope = Envelope::new(signal, None, |_, _| ());
+        self.held().push_back((envelope, delivered));
+        self.admit_signals();
+    }
+
+    /// Moves held signals into the mailbox, as far as there is space.
+    ///
+    /// No signal is stranded: one is left behind only when the mailbox was
+    /// full with the lock held, so a message was still queued, and receiving
+    /// it calls this again.
+    fn admit_signals(&self) {
+        let mut held = self.held();
+        while let Some((envelope, delivered)) = held.pop_front() {
+            match self.try_push(envelope) {
+                Ok(()) => self.events.emit(delivered),
+                Err(TrySendError::Full(envelope)) => {
+                    held.push_front((envelope, delivered));
+                    return;
+                }
+                Err(TrySendError::Closed(_)) => {}
+            }
         }
     }
 
     async fn enqueue(&self, envelope: Envelope<A>) -> Result<(), CallError> {
+        let Some(sender) = &self.sender else {
+            return Err(envelope.refuse(CallError::Unhandled));
+        };
         let manifest = envelope.manifest;
-        self.sender
+        sender
             .send(envelope)
             .await
             .map_err(|closed| closed.0.refuse(CallError::DeadLetter))?;
@@ -211,15 +295,24 @@ impl<A: Actor> Mailbox<A> {
     }
 
     fn try_enqueue(&self, envelope: Envelope<A>) -> Result<(), CallError> {
-        let manifest = envelope.manifest;
-        match self.sender.try_send(envelope) {
-            Ok(()) => {
-                self.emit_enqueue(manifest);
-                Ok(())
-            }
-            Err(TrySendError::Full(refused)) => Err(refused.refuse(CallError::MailboxFull)),
-            Err(TrySendError::Closed(refused)) => Err(refused.refuse(CallError::DeadLetter)),
+        if self.sender.is_none() {
+            return Err(envelope.refuse(CallError::Unhandled));
         }
+        self.try_push(envelope).map_err(|refused| match refused {
+            TrySendError::Full(envelope) => envelope.refuse(CallError::MailboxFull),
+            TrySendError::Closed(envelope) => envelope.refuse(CallError::DeadLetter),
+        })
+    }
+
+    /// Puts `envelope` in the queue if there is space now.
+    fn try_push(&self, envelope: Envelope<A>) -> Result<(), TrySendError<Envelope<A>>> {
+        let Some(sender) = &self.sender else {
+            return Err(TrySendError::Closed(envelope));
+        };
+        let manifest = envelope.manifest;
+        sender.try_send(envelope)?;
+        self.emit_enqueue(manifest);
+        Ok(())
     }
 
     fn emit_enqueue(&self, manifest: Manifest) {

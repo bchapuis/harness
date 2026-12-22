@@ -79,14 +79,14 @@ const CATALOG: &[CatalogEntry] = &[
         property: "No silent loss: every ask reaches exactly one outcome; none pending at quiescence",
         verify: &[
             Verify::Checker("no-silent-loss"),
-            Verify::SimTest("actor_sweep.rs, messaging.rs"),
+            Verify::SimTest("actor_sweep.rs, messaging.rs, faults.rs"),
         ],
     },
     CatalogEntry {
         invariant: 2,
         spec: "§7, actor-cluster §5.4",
         property: "An ask to a downed node completes with Unreachable, never hangs",
-        verify: &[Verify::SimTest("faults.rs, membership.rs")],
+        verify: &[Verify::SimTest("membership.rs")],
     },
     CatalogEntry {
         invariant: 3,
@@ -146,7 +146,7 @@ const CATALOG: &[CatalogEntry] = &[
         invariant: 11,
         spec: "§9",
         property: "Death-watch exactly-once, including NodeDown",
-        verify: &[Verify::SimTest("deathwatch.rs")],
+        verify: &[Verify::SimTest("deathwatch.rs, actor_sweep.rs")],
     },
     CatalogEntry {
         invariant: 12,
@@ -220,7 +220,7 @@ const CATALOG: &[CatalogEntry] = &[
         property: "Quorum-gated control plane: every transition is a quorum-committed log entry applied in log order; at most one leader per term; a minority never evicts the majority",
         verify: &[
             Verify::Checker("one-leader-per-term"),
-            Verify::SimTest("leader.rs, restart.rs, actor_sweep.rs"),
+            Verify::SimTest("leader.rs, leader_storm.rs, restart.rs, actor_sweep.rs"),
         ],
     },
 ];

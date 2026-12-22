@@ -6,7 +6,8 @@ use std::time::Duration;
 /// Why an actor faulted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
-    /// `started` failed.
+    /// `started` failed, or the factory panicked before there was an actor to
+    /// start.
     Started,
     /// A handler panicked.
     Message,

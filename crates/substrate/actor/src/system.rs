@@ -20,8 +20,6 @@ use crate::event::EventSink;
 use crate::host::ActorFactory;
 use crate::host::LocalHost;
 use crate::host::WatchDelivery;
-use crate::host::always;
-use crate::host::once;
 use crate::id::ActorId;
 use crate::id::NodeId;
 use crate::mailbox::Mailbox;
@@ -47,7 +45,7 @@ use crate::receptionist::Registration;
 pub trait ActorSystem: Clone + Send + Sync + 'static {
     /// Spawns a root actor from a value. It cannot be restarted.
     fn spawn<A: Actor<System = Self>>(&self, actor: A) -> ActorRef<A> {
-        self.spawn_factory(once(actor), None)
+        self.spawn_factory(ActorFactory::once(actor), None)
     }
 
     /// Spawns a root actor that supervision can restart by calling `factory`
@@ -57,7 +55,7 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
         A: Actor<System = Self>,
         F: FnMut() -> A + Send + 'static,
     {
-        self.spawn_factory(always(factory), None)
+        self.spawn_factory(ActorFactory::always(factory), None)
     }
 
     /// A reference to the actor with `id`, wherever it is. This never fails
@@ -311,5 +309,132 @@ impl<C: Clock, E: Entropy, S: Spawner> ActorSystem for LocalSystem<C, E, S> {
 
     fn receptionist_state(&self) -> Arc<ReceptionistState> {
         Arc::clone(&self.inner.receptionist)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actor::BoxError;
+    use crate::actor::Handler;
+    use crate::actor::Terminated;
+    use crate::context::Ctx;
+    use crate::message::Message;
+    use crate::receptionist::Key;
+    use serde::Deserialize;
+    use serde::Serialize;
+    use std::sync::Mutex;
+
+    /// Time that stands still, no randomness, and tasks that run when told to:
+    /// the simulator depends on this crate, so its tests cannot use it.
+    #[derive(Clone, Default)]
+    struct Bench(Arc<Mutex<Vec<BoxFuture<'static, ()>>>>);
+
+    impl Clock for Bench {
+        fn now(&self) -> Instant {
+            Instant::ZERO
+        }
+        async fn sleep(&self, _dur: Duration) {
+            std::future::pending().await
+        }
+    }
+
+    impl Entropy for Bench {
+        fn next_u64(&self) -> u64 {
+            0
+        }
+    }
+
+    impl Spawner for Bench {
+        fn launch(&self, task: BoxFuture<'static, ()>) {
+            self.0.lock().unwrap().push(task);
+        }
+    }
+
+    impl Bench {
+        /// Polls every task a few times over: enough for each to settle.
+        fn settle(&self) {
+            for _ in 0..20 {
+                let tasks = std::mem::take(&mut *self.0.lock().unwrap());
+                for mut task in tasks {
+                    if futures::FutureExt::now_or_never(&mut task).is_none() {
+                        self.0.lock().unwrap().push(task);
+                    }
+                }
+            }
+        }
+    }
+
+    type System = LocalSystem<Bench, Bench, Bench>;
+
+    fn system() -> (Bench, System) {
+        let bench = Bench::default();
+        let config = LocalConfig::default();
+        let system = LocalSystem::start(bench.clone(), bench.clone(), bench.clone(), config);
+        (bench, system)
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Stop;
+    impl Message for Stop {
+        type Reply = ();
+        const MANIFEST: Manifest = Manifest::new("test.Stop");
+    }
+
+    /// Watches each of its targets.
+    struct Watcher(Vec<ActorId>);
+    impl Actor for Watcher {
+        type System = System;
+        async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
+            self.0.iter().for_each(|target| ctx.watch(target));
+            Ok(())
+        }
+    }
+    impl Handler<Terminated> for Watcher {
+        async fn handle(&mut self, _signal: Terminated, _ctx: &Ctx<Self>) {}
+    }
+    impl Handler<Stop> for Watcher {
+        async fn handle(&mut self, _msg: Stop, ctx: &Ctx<Self>) {
+            ctx.stop();
+        }
+    }
+
+    /// Actor §4 step 5: a watcher that ends holds no watch, so watches do not
+    /// pile up on a target that outlives its watchers.
+    #[test]
+    fn a_watcher_that_ends_releases_its_watches() {
+        let (bench, system) = system();
+        let targets = [system.spawn(Watcher(vec![])), system.spawn(Watcher(vec![]))];
+        let ids: Vec<ActorId> = targets.iter().map(|t| t.id().clone()).collect();
+        let watcher = system.spawn(Watcher(ids.clone()));
+        let other = system.spawn(Watcher(ids[..1].to_vec()));
+        bench.settle();
+        let held = || system.inner.host.watches_on(system.node());
+        assert_eq!(held().len(), 3);
+
+        watcher.try_tell(Stop).unwrap();
+        bench.settle();
+        assert_eq!(held(), vec![(ids[0].clone(), other.id().clone())]);
+
+        // And the other way: a target that ends leaves no trace of the pair.
+        targets[0].try_tell(Stop).unwrap();
+        bench.settle();
+        assert!(held().is_empty());
+        other.try_tell(Stop).unwrap();
+        bench.settle();
+        assert!(held().is_empty());
+    }
+
+    /// A key that never changes has no listing to send, so dropped streams are
+    /// let go when the next subscriber comes.
+    #[test]
+    fn a_dropped_subscription_is_let_go() {
+        const KEY: Key<Watcher> = Key::new("test.watchers");
+        let (_, system) = system();
+        for _ in 0..10 {
+            drop(system.receptionist().subscribe(KEY));
+        }
+        let _live = system.receptionist().subscribe(KEY);
+        assert_eq!(system.receptionist_state().subscriber_count(), 1);
     }
 }

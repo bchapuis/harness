@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::Actor;
+use actor::ActorRef;
 use actor::ActorSystem;
 use actor::CallError;
 use actor::Ctx;
@@ -152,6 +153,107 @@ fn per_pair_fifo_holds_across_interleaved_tell_and_ask() {
         (0..6).collect::<Vec<_>>(),
         "interleaved tell and ask from one sender are observed in send order (actor §5 #3)",
     );
+}
+
+/// Tells `Seq(0)` up to `Seq(n - 1)` to its target when asked `SeqAsk(n)`. The
+/// frames then leave from a task of its node, as they do in a cluster. Those a
+/// test sends from the driver belong to no process.
+struct Sender {
+    to: ActorRef<Order<SimNode>>,
+}
+impl Actor for Sender {
+    type System = SimNode;
+    fn register(r: &mut HandlerRegistry<Self>) {
+        r.accept::<SeqAsk>();
+    }
+}
+impl Handler<SeqAsk> for Sender {
+    async fn handle(&mut self, msg: SeqAsk, _ctx: &Ctx<Self>) -> u64 {
+        for i in 0..msg.0 {
+            self.to.tell(Seq(i)).await.unwrap();
+        }
+        msg.0
+    }
+}
+
+/// Node 2 sends `count` frames to node 1, `between` happens while they are in
+/// flight, and what node 1 saw comes back.
+fn seen_by_the_peer(
+    seed: u64,
+    count: u64,
+    between: impl FnOnce(&Simulation, &SimNetwork),
+) -> Vec<u64> {
+    let sim = Simulation::new(seed);
+    let net = SimNetwork::new(&sim).faults(latency_only(20));
+    let node_a = net.join(NodeId::new(1));
+    let node_b = net.join(NodeId::new(2));
+    let log: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let order = node_a.spawn(Order {
+        log: Arc::clone(&log),
+        _system: PhantomData,
+    });
+    let to = node_b.resolve::<Order<SimNode>>(order.id().clone());
+    let sender = node_b.spawn(Sender { to });
+    sim.block_on(async move { sender.ask(SeqAsk(count)).await.unwrap() });
+    between(&sim, &net);
+    sim.run();
+    log.lock().unwrap().clone()
+}
+
+#[test]
+fn per_pair_fifo_survives_a_freeze_of_the_sender() {
+    // Frames in flight are the network's. When they were the sender's tasks, a
+    // freeze held them all, and the thaw released them in a drawn order.
+    for seed in 0..16 {
+        let seen = seen_by_the_peer(seed, 5, |sim, net| {
+            net.pause(NodeId::new(2));
+            sim.run_for(Duration::from_millis(200));
+            net.resume(NodeId::new(2));
+        });
+        assert_eq!(seen, vec![0, 1, 2, 3, 4], "seed {seed}");
+    }
+}
+
+#[test]
+fn a_frame_outlives_the_process_that_sent_it() {
+    for seed in 0..16 {
+        let seen = seen_by_the_peer(seed, 1, |_, net| {
+            net.restart(NodeId::new(2));
+        });
+        assert_eq!(seen, vec![0], "seed {seed}");
+    }
+}
+
+// --- actor-cluster §3.1: a stopped transport carries nothing -----------------
+
+#[test]
+fn a_stopped_or_replaced_process_is_off_the_wire() {
+    let sim = Simulation::new(9);
+    let net = SimNetwork::new(&sim);
+    let node_a = net.join(NodeId::new(1));
+    let node_b = net.join(NodeId::new(2));
+    let greeter = node_a.spawn(Greeter::<SimNode>::new("Hello"));
+    let stopped = node_b.spawn(Greeter::<SimNode>::new("Hello"));
+    let to_b = node_a.resolve::<Greeter<SimNode>>(stopped.id().clone());
+    let from_old_b = node_b.resolve::<Greeter<SimNode>>(greeter.id().clone());
+    let greet = || Greet { name: "x".into() };
+
+    node_b.stop();
+    let (to_b, from_b, old) = sim.block_on(async move {
+        let to_b = to_b.ask(greet()).await;
+        let from_b = from_old_b.ask(greet()).await;
+        (to_b, from_b, from_old_b)
+    });
+    assert_eq!(to_b, Err(CallError::Unreachable));
+    assert_eq!(from_b, Err(CallError::Unreachable));
+
+    // The successor is on the wire, and its predecessor's handle still is not.
+    let fresh = net.restart(NodeId::new(2));
+    let from_fresh = fresh.resolve::<Greeter<SimNode>>(greeter.id().clone());
+    let (old, fresh) =
+        sim.block_on(async move { (old.ask(greet()).await, from_fresh.ask(greet()).await) });
+    assert_eq!(old, Err(CallError::Unreachable));
+    assert_eq!(fresh, Ok("Hello, x!".to_string()));
 }
 
 // --- #1 / §7: total loss completes with Timeout, never hangs ---------------

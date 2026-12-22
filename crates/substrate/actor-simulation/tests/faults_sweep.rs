@@ -10,6 +10,7 @@
 //! rather than a sequence, and so live in a `*sweep.rs` binary
 //! (docs/simulation-testing.md).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use actor::Actor;
@@ -30,6 +31,7 @@ use actor_simulation::ClusterCtx;
 use actor_simulation::ClusterModeSpec;
 use actor_simulation::ClusterWorkload;
 use actor_simulation::RegistryFaultPolicy;
+use actor_simulation::Rehost;
 use actor_simulation::SimNode;
 use actor_simulation::coverage_seeds;
 use actor_simulation::run_cluster_sweep_coverage;
@@ -69,6 +71,11 @@ impl Handler<CovGreet> for CovGreeter {
 
 const GREETERS: Key<CovGreeter> = Key::new("cov.greeters");
 
+fn host_greeter(node: &SimNode) {
+    let greeter = node.spawn(CovGreeter);
+    node.receptionist().register(GREETERS, &greeter);
+}
+
 struct Chatter {
     nodes: usize,
     rounds: u64,
@@ -102,11 +109,12 @@ impl ClusterWorkload for Chatter {
         }
     }
 
+    fn rehost(&self) -> Option<Rehost> {
+        Some(Arc::new(host_greeter))
+    }
+
     fn setup(&self, ctx: &ClusterCtx) {
-        for node in ctx.nodes() {
-            let greeter = node.spawn(CovGreeter);
-            node.receptionist().register(GREETERS, &greeter);
-        }
+        ctx.nodes().iter().for_each(host_greeter);
     }
 
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
@@ -155,6 +163,22 @@ fn the_cluster_sweep_actually_exercises_every_fault_type() {
     assert!(
         stats.blocked > 0,
         "no frame was ever blocked by a partition/crash across the sweep: {stats:?}",
+    );
+    assert!(
+        stats.blocked_calls > 0,
+        "no call or reply ever met a partition across the sweep: {stats:?}",
+    );
+    assert!(
+        stats.one_way_cuts > 0,
+        "no partition was ever one-way across the sweep: {stats:?}",
+    );
+    assert!(
+        stats.pauses > 0,
+        "no node was ever frozen across the sweep: {stats:?}",
+    );
+    assert!(
+        stats.restarts > 0,
+        "no node was ever restarted across the sweep: {stats:?}",
     );
 }
 

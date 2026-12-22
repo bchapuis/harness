@@ -9,11 +9,16 @@ use std::time::Duration;
 
 use actor::ActorSystem;
 use actor::CallError;
+use actor::Codec;
 use actor::Message;
 use actor::NodeId;
 use actor_cluster::CallId;
 use actor_cluster::Frame;
+use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
+use actor_simulation::Simulation;
+use support::Counter;
+use support::Get;
 use support::Greet;
 use support::Greeter;
 
@@ -54,6 +59,34 @@ fn decode_failure_is_serialization_and_the_actor_keeps_serving() {
 
     assert!(matches!(garbage, Err(CallError::Serialization(_))));
     assert_eq!(good, "Hello, world!");
+}
+
+/// Actor §3.4 item 5: bytes left over after the message refuse it, under the
+/// codec that production runs too. A unit struct makes the case plain: it
+/// encodes to nothing, so a decode that ignored the rest would accept anything
+/// under its manifest.
+#[test]
+fn a_message_followed_by_more_bytes_is_refused_under_each_codec() {
+    for codec in [Codec::Json, Codec::Postcard] {
+        let sim = Simulation::new(3);
+        let net = SimNetwork::new(&sim).codec(codec);
+        let node_a = net.join(NodeId::new(1));
+        let node_b = net.join(NodeId::new(2));
+        let (padded, whole) = sim.block_on(async move {
+            let counter = node_a.spawn(Counter::<SimNode>::new());
+            let timeout = Duration::from_secs(5);
+            let whole = codec.encode(&Get).unwrap();
+            let padded = [whole.clone(), vec![b'1']].concat();
+            let ask = |payload| node_b.remote_ask(counter.id(), Get::MANIFEST, payload, timeout);
+            (ask(padded).await, ask(whole).await)
+        });
+        let name = codec.name();
+        assert!(
+            matches!(padded, Err(CallError::Serialization(_))),
+            "{name}: {padded:?}"
+        );
+        assert!(whole.is_ok(), "{name}: {whole:?}");
+    }
 }
 
 #[test]

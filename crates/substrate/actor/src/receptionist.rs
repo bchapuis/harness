@@ -78,8 +78,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// Each registered actor once, in id order, however many nodes registered
+    /// it.
     fn ids(&self) -> Vec<ActorId> {
-        self.registered.iter().map(|(_, id)| id.clone()).collect()
+        let ids: BTreeSet<&ActorId> = self.registered.iter().map(|(_, id)| id).collect();
+        ids.into_iter().cloned().collect()
     }
 
     /// Sends the current ids to every subscriber, forgetting those gone.
@@ -102,6 +105,11 @@ impl ReceptionistState {
         self.keys.lock().expect("receptionist mutex poisoned")
     }
 
+    #[cfg(test)]
+    pub(crate) fn subscriber_count(&self) -> usize {
+        self.keys().values().map(|e| e.subscribers.len()).sum()
+    }
+
     /// Every registration this node knows, in order: what a node sends a
     /// peer to reconcile lost registrations.
     pub fn digest(&self) -> Vec<Registration> {
@@ -115,6 +123,18 @@ impl ReceptionistState {
                 })
             })
             .collect()
+    }
+
+    /// Sends subscribers a fresh listing of every key with an actor on `node`.
+    /// A system calls it when its answer to
+    /// [`in_rotation`](ActorSystem::in_rotation) for `node` changes, which
+    /// changes those listings (actor §3.7).
+    pub fn rotation_changed(&self, node: NodeId) {
+        for entry in self.keys().values_mut() {
+            if entry.registered.iter().any(|(_, id)| id.node() == node) {
+                entry.notify();
+            }
+        }
     }
 
     /// Drops a terminated actor's registrations under every key.
@@ -191,6 +211,8 @@ impl<S: ActorSystem> Receptionist<S> {
         {
             let mut keys = self.state.keys();
             let entry = keys.entry(key.id.to_string()).or_default();
+            // Here too, or a key that never changes keeps every dropped stream.
+            entry.subscribers.retain(|held| !held.is_closed());
             let _ = tx.try_send(entry.ids());
             entry.subscribers.push(tx);
         }

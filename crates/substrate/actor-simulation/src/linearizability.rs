@@ -74,6 +74,13 @@ impl<M: Model> History<M> {
         self.lock().push(Mark::Fail(id.0));
     }
 
+    /// How many operations returned to their client. A history without any is
+    /// linearizable whatever the object did.
+    pub fn answered(&self) -> usize {
+        let returned = |mark: &&Mark<M>| matches!(mark, Mark::Ok(_, Some(_)));
+        self.lock().iter().filter(returned).count()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Mark<M>>> {
         self.0.lock().expect("history mutex poisoned")
     }
