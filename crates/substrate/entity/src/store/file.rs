@@ -1239,6 +1239,10 @@ impl EntityStore for FileEntityStore {
         Ok(page.unwrap_or_default())
     }
 
+    fn fence(&self, shard: ShardId, term: Term) -> bool {
+        self.bump_fence(shard, term).is_ok()
+    }
+
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome {
         // Created even for an unseen entity: its lock is what makes the promise and
         // the view atomic against a concurrent first append.

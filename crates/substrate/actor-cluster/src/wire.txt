@@ -1,4 +1,4 @@
-actor.wire v3
+actor.wire v4
 0002072f757365722f7409016d01ac02020102
 {"Envelope":{"recipient":{"node":2,"path":"/user/t","incarnation":9},"manifest":"m","correlation":300,"payload":[1,2]}}
 010300020708

@@ -182,7 +182,7 @@ impl<G: Entity> Handler<Probe> for Host<G> {
 }
 
 /// What this node serves a name under: the shard, the move that brought the
-/// name there ([`ShardMapSource::tenure`]), and the shard's term. While all
+/// name there ([`ShardMapSource::replica_tenure`]), and the shard's term. While all
 /// three stand, no other leader and no other shard has appended to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Hold {
@@ -420,7 +420,7 @@ impl<G: Entity> Activator<G> {
         shard: ShardId,
         ctx: &Ctx<Activator<G>>,
     ) -> Result<(Arc<dyn DynEntityJournal>, u64), EntityError> {
-        let tenure = self.shard_map.tenure(shard.index, entity_hash(id));
+        let tenure = self.shard_map.replica_tenure(shard.index, entity_hash(id));
         match self.shard_map.journal(shard.index).zip(tenure) {
             Some(held) if ctx.system().leads_shard(shard) => Ok(held),
             _ => Err(EntityError::NotLeader(self.redirect_hint(shard, ctx))),
@@ -623,7 +623,11 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
             .load(&msg.id, msg.from, limit)
             .await
             .map_err(|e| EntityError::Unavailable(e.to_string()))?;
-        if self.shard_map.tenure(shard.index, entity_hash(&msg.id)) != Some(tenure) {
+        if self
+            .shard_map
+            .replica_tenure(shard.index, entity_hash(&msg.id))
+            != Some(tenure)
+        {
             return Err(EntityError::NotLeader(self.redirect_hint(shard, ctx)));
         }
         // Records above the committed head may be an in-flight append's (§7.1).
@@ -672,7 +676,9 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
         }
         let shard = self.shard_of(msg.id.key());
         let term = self.shard_map.journal(shard.index).and_then(|j| j.term());
-        let tenure = self.shard_map.tenure(shard.index, entity_hash(&msg.id));
+        let tenure = self
+            .shard_map
+            .replica_tenure(shard.index, entity_hash(&msg.id));
         let current = term.zip(tenure).map(|(term, tenure)| Hold {
             shard: shard.index,
             tenure,

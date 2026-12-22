@@ -104,6 +104,16 @@ impl NodeStore {
         self.write(move |store| store.prepare(shard, &entity, term))
     }
 
+    /// A write, as [`prepare`](Self::prepare) is.
+    pub(crate) fn fence(
+        &self,
+        shard: u32,
+        term: Term,
+    ) -> impl Future<Output = bool> + Send + use<> {
+        let shard = self.shard(shard);
+        self.write(move |store| store.fence(shard, term))
+    }
+
     pub(crate) fn truncate(
         &self,
         shard: u32,

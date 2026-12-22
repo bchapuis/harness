@@ -337,7 +337,7 @@ impl<G: Entity> Host<G> {
     /// Whether the shard still serves the key, and has since the activation.
     fn holds_key(&self) -> bool {
         let hash = entity_hash(&self.activation.id);
-        self.shard_map.tenure(self.shard, hash) == Some(self.tenure)
+        self.shard_map.replica_tenure(self.shard, hash) == Some(self.tenure)
     }
 
     /// Whether no other activation can have appended since this one's rebuild,

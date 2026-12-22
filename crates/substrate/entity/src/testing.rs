@@ -279,6 +279,10 @@ impl EntityStore for StaticEntityStore {
         Ok(RecordPage::default())
     }
 
+    fn fence(&self, _shard: ShardId, _term: Term) -> bool {
+        true
+    }
+
     fn prepare(&self, _shard: ShardId, _entity: &EntityId, _term: Term) -> ReadOutcome {
         // Prepared, so the refusal lands at the commit, not the activation.
         ReadOutcome::Prepared(ReadReply::default())
@@ -409,6 +413,10 @@ impl EntityStore for SnapshotAheadOfHeadStore {
         limit: usize,
     ) -> Result<RecordPage, StoreError> {
         self.inner.read_from(shard, entity, from, limit)
+    }
+
+    fn fence(&self, shard: ShardId, term: Term) -> bool {
+        self.inner.fence(shard, term)
     }
 
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome {

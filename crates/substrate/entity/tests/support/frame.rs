@@ -114,6 +114,10 @@ impl EntityStore for FrameLimitedStore {
         self.inner.read_from(shard, entity, from, limit)
     }
 
+    fn fence(&self, shard: ShardId, term: Term) -> bool {
+        self.inner.fence(shard, term)
+    }
+
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome {
         let outcome = self.inner.prepare(shard, entity, term);
         if let ReadOutcome::Prepared(reply) = &outcome {

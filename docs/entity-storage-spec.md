@@ -72,6 +72,7 @@ pub trait EntityStore: Send + Sync + 'static {
     fn save_snapshot(&self, shard: ShardId, entity: &EntityId, at: Seq, stamp: Stamp, state: Vec<u8>, kind: WriteKind) -> StoreAck;
     fn truncate(&self, shard: ShardId, entity: &EntityId, after: Seq, stamp: Stamp);
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome;
+    fn fence(&self, shard: ShardId, term: Term) -> bool;
 
     // Unfenced reads.
     fn read(&self, shard: ShardId, entity: &EntityId) -> Result<ReadReply, StoreError>;
@@ -117,6 +118,7 @@ Fenced writes and the recovery read:
 - `save_snapshot` keeps a snapshot only if it advances the stored one.
 - `truncate` MUST drop only records past `after` whose stamp is `stamp`.
 - `prepare` MUST record its promise not to accept a lower term before returning the replica's slots and snapshot (`Fenced` if its fence is higher).
+- `fence` makes the same promise and returns no view: `true` once the promise is durable, `false` if the fence is higher or the store has failed.
 
 Unfenced reads:
 
@@ -162,7 +164,7 @@ A boundary between a shard's leader and each replica's store over actor messagin
 | `entity.GetBlob` | `get_blob`, cut to the message's range if it has one (§9) | the slice covering the whole blob or the range, or none |
 | `entity.HasBlob` | `has_blob` | presence |
 | `entity.CollectBlobs` | `retain_blobs`, or `delete_blobs` when no ids are given, unless the replica is fenced above the message's term (§9) | empty |
-| `entity.ListEntities` | `entities` | the entity ids, or none from a store that has failed |
+| `entity.ListEntities` | `fence` at the message's term, then `entities` | the entity ids, or none from a store that has failed or is fenced above the term |
 | `entity.ListBlobs` | `blob_ids` | the blob ids, or none from a store that has failed |
 
 - Both ends MUST use these manifests.
@@ -238,7 +240,7 @@ Before serving an entity under its term, a leader MUST recover its head (§3.1):
 - A shard's replica set is the rendezvous choice over the cluster voters (cluster-utilities §4), within the domain bound of §4.
 - The map changes only on splits, merges, reconfiguration, and membership changes (**E9**).
 - A not-leader hint is followed only while the committed map lists the hinted node.
-- A node replays the map's log from its first entry at every start. A replayed entry changes the map again and MUST NOT change the store again: a removal repeated then would take what was written since. The store therefore records, durably, the last split or merge entry whose effects it holds, and a later entry's effects MUST be stored before that record moves to it.
+- A node replays the map's log from its first entry at every start. A replayed entry changes the map again and MUST NOT change the store again: a removal repeated then would take what was written since. The store therefore records, durably, the last entry whose effects it holds that started a migration, split or merged a shard, or took one from the node, and a later entry's effects MUST be stored before that record moves to it.
 - Until its replay reaches that record, a node MUST NOT lead a shard, take a replica message that carries a last move (§7), or propose a map change: its map is older than its own store.
 - A command that ends a migration, a split, or a merge can commit twice, so it MUST name the operation it ends, and a copy of one that has ended does nothing.
 - A committed map command a node cannot decode MUST stop that node's map and MUST NOT be skipped (compatibility **V2**). The node freezes its map there, stops proposing, and reports the reason to its operator. The entry can have changed who holds a key or a shard, so from then on the node MUST NOT serve an entity or write as a shard's leader, and it hands off every shard, and the map group, whenever it leads one. It stays a replica: it keeps acknowledging map-group appends, and takes the messages of a leader that names the same last move (§7).
@@ -255,8 +257,13 @@ A changed choice runs a **migration**, from the commit of the new set as the sha
 
 - Between the two, every append, snapshot, and recovery MUST use the joint quorum.
 - A new replica MUST NOT stand in for a member of the current majority before it holds each entity's committed records and latest snapshot (**E14**).
-- The leader MUST NOT commit the flip before it has, for every entity of the shard, recovered the entity (§5.2), saved its best snapshot on the joint quorum, and copied its blob area (§9).
+- A migration is a move of the shard's keys, so every replica message names it (§7). A leader that missed it would count a quorum of the old set, which the writes of the new one need not have reached, and the members that left still answer. A replica that knows of the migration refuses that leader (**E14**).
+- A replica MUST know of a migration durably before it answers a message that names it. One that forgot it in a restart would help such a leader to its quorum.
+- The leader MUST list the shard's entities (`entity.ListEntities`, §3.3) from a joint quorum. Each replica that answers knows of the migration and is fenced at the leader's term, so a quorum of the old set can no longer form behind the migration, even for a shard with no entity.
+- The leader MUST NOT commit the flip before it has, for every entity listed, recovered the entity (§5.2), saved its best snapshot on the joint quorum, and copied its blob area to every target (§9). A target that is out of reach, or behind the map, holds the flip up.
 - A new leader re-drives an unfinished migration.
+- A node that applies the flip and is not in the new set MUST end its activations of the shard and answer no more messages about it, and then removes its copy: the shard's records, snapshots, blobs, and append bound. Its fence stays. The flip committed, so the new set holds everything committed, and no quorum forms without that set. The removal is an effect that a replay does not repeat.
+- A write already on its way to a store when the node leaves MAY land after the removal. What it stores counts toward no quorum the new set does not also make, and stays until the node leaves the shard again.
 
 ## 7. Split and merge
 
@@ -274,10 +281,12 @@ A **merge**, the left of two adjacent shards absorbing the right, runs the same 
 - A shard runs one split, merge, or migration at a time.
 - A deployment MAY enable a size trigger, under which a shard's leader requests a split (entity §5.3) once the shard's stored bytes pass a deployment-chosen threshold.
 
-**The last move.** Nodes apply the map at different times, so two of them can disagree on which shard holds a key. A key's last move is the map entry that last started to split or merge it away, or none:
+**The last move.** Nodes apply the map at different times, so two of them can disagree on which shard holds a key, and on which replicas. A key's last move is the map entry that last started to split or merge it away, or to migrate its shard (§6), or none:
 
-- Every replica message that writes, fences, seals, collects, or lists blobs MUST carry the last move of its key as the sender knows it. A replica that knows another one MUST refuse the message, as if it had not answered. A replica behind the sender would otherwise store a write and then delete it on reaching the move.
-- A node MUST NOT serve an entity from a shard while a split or merge is moving it, and MUST end an activation whose key has moved since it began, even if the key has come back and the shard's term has not changed (entity §8).
+- Every replica message that writes, fences, seals, collects, or lists MUST carry the last move of its key as the sender knows it, or of the first key being moved when it is about a range. A replica that knows another one MUST refuse the message, as if it had not answered. A replica behind the sender would otherwise store a write and then delete it on reaching the move.
+- A leader MUST read the last move before the replica set it sends to, so that the set is never older than the move it names.
+- A leader's own replica is held to the same rule: its answer MUST NOT count if the leader learned of a later move before that answer was durable.
+- A node MUST NOT serve an entity from a shard while a split or merge is moving it, and MUST end an activation whose key has moved since it began, even if the key has come back and the shard's term has not changed (entity §8). A migration ends only the activations of a node that leaves the replica set.
 - Before a merge transfers, each node MUST remove what its store holds of the moving range under the left shard. A replica that missed an earlier split can hold old records there, with stamps above a transfer's.
 
 **Shard indices.** An index names one shard for as long as the type exists. A split's child MUST take an index above every index the type has used, its founding ones included, and a merged shard's index MUST NOT be allocated again. The old shard's voters, fence, and append bound can still be on disk, and would bind a new shard of that index.

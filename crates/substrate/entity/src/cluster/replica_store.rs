@@ -209,10 +209,8 @@ impl Message for CollectBlobs {
 
 impl CollectBlobs {
     async fn apply(self, store: &NodeStore) {
-        // The fenced read is the store's one test of a term, and its reply is
-        // not needed: only whether this replica still follows the sender.
-        let fenced = store.prepare(self.shard, &self.entity, self.term).await;
-        if !matches!(fenced, ReadOutcome::Prepared(_)) {
+        // Only if this replica still follows the sender.
+        if !store.fence(self.shard, self.term).await {
             return;
         }
         match self.retain {
@@ -225,11 +223,19 @@ impl CollectBlobs {
     }
 }
 
-/// [`EntityStore::entities`](crate::store::EntityStore::entities) on a replica,
-/// or `None` from a store that has failed.
+/// [`EntityStore::entities`](crate::store::EntityStore::entities) on a replica
+/// about to be moved from, fenced by `term`, or `None` from one that cannot
+/// vouch for the list. Its answer is all that an empty shard's move has to show
+/// that a quorum knows of the move and follows the leader driving it
+/// (entity-storage §6).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListEntities {
     pub shard: u32,
+    /// The first key being moved.
+    pub from: u64,
+    /// The entry that moves the key at `from`.
+    pub moved: u64,
+    pub term: Term,
 }
 
 impl Message for ListEntities {
@@ -283,14 +289,23 @@ pub(crate) async fn seal(store: &NodeStore, shard: u32, from: u64) -> SealAck {
     }
 }
 
-/// The entities `store` holds under `shard`, unless it has failed: what a failed
-/// store lists can lack a committed one.
-pub(crate) fn list_entities(store: &NodeStore, shard: u32) -> Option<Vec<EntityId>> {
+/// The entities `store` holds under `shard`, once it has promised to follow
+/// `term`, unless it has failed: what a failed store lists can lack a committed
+/// one.
+pub(crate) async fn list_entities(
+    store: &NodeStore,
+    shard: u32,
+    term: Term,
+) -> Option<Vec<EntityId>> {
+    if !store.fence(shard, term).await {
+        return None;
+    }
     let held = store.entities(shard);
     stored_progress(store).ok().map(|_| held)
 }
 
-/// [`list_entities`], for one entity's blobs.
+/// The blobs `store` holds of `entity`, unless it has failed, as for
+/// [`list_entities`].
 pub(crate) fn list_blobs(store: &NodeStore, shard: u32, entity: &EntityId) -> Option<Vec<BlobId>> {
     let held = store.blob_ids(shard, entity);
     stored_progress(store).ok().map(|_| held)
@@ -316,8 +331,15 @@ impl<S: ActorSystem> ReplicaStore<S> {
     /// Whether this node and the sender agree on where `entity`'s key last
     /// went. A message refused here is answered `Failed`, as by a replica that
     /// decided nothing: it counts toward no quorum, and the sender asks again.
-    fn admits(&self, entity: &EntityId, moved: u64) -> bool {
-        self.moves.admits(entity_hash(entity), moved)
+    fn admits(&self, shard: u32, entity: &EntityId, moved: u64) -> bool {
+        self.admits_at(shard, entity_hash(entity), moved)
+    }
+
+    /// [`admits`](Self::admits), of the key at `hash`. A replica that left the
+    /// shard refuses too: it has dropped what it held, so it could vouch for
+    /// nothing, and would keep for good what it took.
+    fn admits_at(&self, shard: u32, hash: u64, moved: u64) -> bool {
+        !self.moves.departed(shard) && self.moves.admits(hash, moved)
     }
 }
 
@@ -342,7 +364,7 @@ impl<S: ActorSystem> Actor for ReplicaStore<S> {
 // store has made its write durable (**E14**, **E15**).
 impl<S: ActorSystem> Handler<AppendRecords> for ReplicaStore<S> {
     async fn handle(&mut self, msg: AppendRecords, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
-        if !self.admits(&msg.entity, msg.moved) {
+        if !self.admits(msg.shard, &msg.entity, msg.moved) {
             return StoreAck::Failed;
         }
         self.store
@@ -360,7 +382,7 @@ impl<S: ActorSystem> Handler<AppendRecords> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<Prepare> for ReplicaStore<S> {
     async fn handle(&mut self, msg: Prepare, _ctx: &Ctx<ReplicaStore<S>>) -> ReadOutcome {
-        if !self.admits(&msg.entity, msg.moved) {
+        if !self.admits(msg.shard, &msg.entity, msg.moved) {
             return ReadOutcome::Failed;
         }
         self.store.prepare(msg.shard, &msg.entity, msg.term).await
@@ -369,7 +391,7 @@ impl<S: ActorSystem> Handler<Prepare> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<SaveSnapshot> for ReplicaStore<S> {
     async fn handle(&mut self, msg: SaveSnapshot, _ctx: &Ctx<ReplicaStore<S>>) -> StoreAck {
-        if !self.admits(&msg.entity, msg.moved) {
+        if !self.admits(msg.shard, &msg.entity, msg.moved) {
             return StoreAck::Failed;
         }
         self.store
@@ -387,7 +409,7 @@ impl<S: ActorSystem> Handler<SaveSnapshot> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<SealRange> for ReplicaStore<S> {
     async fn handle(&mut self, msg: SealRange, _ctx: &Ctx<ReplicaStore<S>>) -> SealAck {
-        if !self.moves.admits(msg.from, msg.moved) {
+        if !self.admits_at(msg.shard, msg.from, msg.moved) {
             return SealAck::Refused;
         }
         seal(&self.store, msg.shard, msg.from).await
@@ -396,7 +418,7 @@ impl<S: ActorSystem> Handler<SealRange> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<PutBlob> for ReplicaStore<S> {
     async fn handle(&mut self, msg: PutBlob, _ctx: &Ctx<ReplicaStore<S>>) -> BlobAck {
-        if !self.admits(&msg.entity, msg.moved) {
+        if !self.admits(msg.shard, &msg.entity, msg.moved) {
             return BlobAck::Failed;
         }
         self.store
@@ -419,7 +441,7 @@ impl<S: ActorSystem> Handler<HasBlob> for ReplicaStore<S> {
 
 impl<S: ActorSystem> Handler<CollectBlobs> for ReplicaStore<S> {
     async fn handle(&mut self, msg: CollectBlobs, _ctx: &Ctx<ReplicaStore<S>>) {
-        if !self.admits(&msg.entity, msg.moved) {
+        if !self.admits(msg.shard, &msg.entity, msg.moved) {
             return;
         }
         msg.apply(&self.store).await
@@ -432,13 +454,16 @@ impl<S: ActorSystem> Handler<ListEntities> for ReplicaStore<S> {
         msg: ListEntities,
         _ctx: &Ctx<ReplicaStore<S>>,
     ) -> Option<Vec<EntityId>> {
-        list_entities(&self.store, msg.shard)
+        if !self.admits_at(msg.shard, msg.from, msg.moved) {
+            return None;
+        }
+        list_entities(&self.store, msg.shard, msg.term).await
     }
 }
 
 impl<S: ActorSystem> Handler<ListBlobs> for ReplicaStore<S> {
     async fn handle(&mut self, msg: ListBlobs, _ctx: &Ctx<ReplicaStore<S>>) -> Option<Vec<BlobId>> {
-        if !self.admits(&msg.entity, msg.moved) {
+        if !self.admits(msg.shard, &msg.entity, msg.moved) {
             return None;
         }
         list_blobs(&self.store, msg.shard, &msg.entity)
@@ -708,7 +733,7 @@ mod tests {
             end: u64::MAX,
         };
         moves.apply(7, Some(everything));
-        let replica = system.spawn(ReplicaStore::new(store.clone(), moves));
+        let replica = system.spawn(ReplicaStore::new(store.clone(), Arc::clone(&moves)));
         let entity = EntityId::new("t", "k");
         let id = BlobId::of(b"blob");
         for moved in [0, 9, 7] {
@@ -762,6 +787,16 @@ mod tests {
                 };
                 let listed = replica.ask(list).await.unwrap();
                 assert_eq!(listed, held.then(|| vec![id]));
+                let from = entity_hash(&entity);
+                let term = Term::new(2);
+                let list = ListEntities {
+                    shard,
+                    from,
+                    moved,
+                    term,
+                };
+                let listed = replica.ask(list).await.unwrap();
+                assert_eq!(listed, held.then(|| vec![entity]));
                 let from = 1 << 63;
                 let sealed = replica.ask(SealRange { shard, from, moved }).await;
                 assert_eq!(sealed.unwrap() == SealAck::Sealed, held);
@@ -780,6 +815,16 @@ mod tests {
             sim.block_on(async move { replica.ask(collect).await.unwrap() });
             assert_eq!(store.has_blob(0, &entity, id), kept);
         }
+        // Nor does a replica that left the shard answer for it, to anyone.
+        moves.depart(0);
+        let list = ListEntities {
+            shard: 0,
+            from: entity_hash(&entity),
+            moved: 7,
+            term: Term::new(2),
+        };
+        let listed = sim.block_on(async move { replica.ask(list).await.unwrap() });
+        assert_eq!(listed, None);
     }
 
     /// entity-storage §9: a deposed leader's collection reaches a replica that

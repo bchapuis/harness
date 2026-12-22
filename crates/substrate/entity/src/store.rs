@@ -268,6 +268,11 @@ pub trait EntityStore: Send + Sync + 'static {
     #[must_use = "a store call can refuse to write (Fenced/Stale/Sealed/Failed); read the outcome (E14)"]
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome;
 
+    /// [`prepare`](Self::prepare)'s promise alone, for a sender that needs no
+    /// entity's view. `false` if the fence is higher or the store has failed.
+    #[must_use = "a store that promised nothing counts toward no quorum (E14)"]
+    fn fence(&self, shard: ShardId, term: Term) -> bool;
+
     /// Persist a snapshot at `at`, an append's fenced by the stamp's term
     /// (entity-storage §8). The stamp is above that of every record at or below
     /// `at`, and below that of any committed past it.
@@ -703,6 +708,10 @@ impl EntityStore for MemoryEntityStore {
     ) -> Result<RecordPage, StoreError> {
         let page = self.with_records(shard, entity, |records| records.read_from(from, limit));
         Ok(page.unwrap_or_default())
+    }
+
+    fn fence(&self, shard: ShardId, term: Term) -> bool {
+        self.bump_fence(shard, term).is_ok()
     }
 
     fn prepare(&self, shard: ShardId, entity: &EntityId, term: Term) -> ReadOutcome {

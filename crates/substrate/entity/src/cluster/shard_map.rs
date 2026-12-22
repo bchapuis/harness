@@ -80,6 +80,14 @@ pub trait ShardMapSource: Send + Sync + 'static {
         Some(0)
     }
 
+    /// [`tenure`](Self::tenure) on a node that replicates `shard`, and `None` on
+    /// one that does not: it drops its copy as it leaves the replica set, under
+    /// whatever it still serves (entity-storage §6).
+    fn replica_tenure(&self, shard: u32, hash: u64) -> Option<u64> {
+        self.journal(shard)?;
+        self.tenure(shard, hash)
+    }
+
     /// The indices merges have retired, each with the shard that holds the
     /// first key it held.
     fn retired_shards(&self) -> Vec<(u32, u32)> {
@@ -556,7 +564,7 @@ impl ShardMapSource for RaftShardMap {
     fn tenure(&self, shard: u32, hash: u64) -> Option<u64> {
         let inner = lock(&self.inner);
         let serves = inner.moves.serves() && inner.alloc_guard(shard)?.accepts(hash);
-        serves.then(|| inner.moves.moved(hash))
+        serves.then(|| inner.moves.tenure(hash))
     }
 
     fn retired_shards(&self) -> Vec<(u32, u32)> {
@@ -594,7 +602,7 @@ struct ShardApply<R: RaftConsensus> {
     inner: Arc<Mutex<Inner>>,
     handles: Arc<Mutex<ShardHandles<R>>>,
     moves: Arc<Moves>,
-    /// The last split or merge entry the store held the effects of when this
+    /// The last entry the store was recorded to hold the effects of when this
     /// process opened it. The log is replayed whole at every start, and a
     /// removal repeated then would take what was written since.
     stored: u64,
@@ -643,13 +651,9 @@ impl<R: RaftConsensus> ShardApply<R> {
                 shard,
                 replicas,
                 range,
-            } => {
-                self.assign(index, shard, replicas, range);
-                self.moves.apply(index, None);
-            }
+            } => self.assign(index, shard, replicas, range).await,
             ShardMapCommand::Migrated { shard, started } => {
-                self.migrated(shard, started);
-                self.moves.apply(index, None);
+                self.migrated(index, shard, started).await
             }
             ShardMapCommand::SplitStarted {
                 parent,
@@ -668,65 +672,91 @@ impl<R: RaftConsensus> ShardApply<R> {
         }
     }
 
-    fn assign(&self, index: u64, shard: u32, replicas: Vec<NodeId>, range: KeyRange) {
-        let shard_group = shard_group_id(self.entity_type, shard);
-        let mut guard = lock(&self.inner);
-        // Proposed before the merge that retired it.
-        if guard.retired.contains_key(&shard) {
-            return;
+    async fn assign(&self, index: u64, shard: u32, replicas: Vec<NodeId>, range: KeyRange) {
+        let Some((allocation, range, current)) = self.found(shard, &replicas, range) else {
+            return self.moves.apply(index, None);
+        };
+        if index > self.stored {
+            // Durable before this node answers for the migration. One that
+            // forgot it would help a leader that missed it to a quorum of the
+            // old set (**E14**).
+            save_progress(&self.local, index).await;
         }
-        let Some(allocation) = guard.allocation.get(&shard).map(Arc::clone) else {
-            let allocation = Arc::new(Mutex::new(Allocation::founding(range, replicas.clone())));
-            guard.allocation.insert(shard, Arc::clone(&allocation));
-            drop(guard);
-            if replicas.contains(&self.self_node) {
-                self.elect(shard_group, replicas);
-                self.build(shard, allocation);
-            }
-            return;
-        };
-        let current = {
-            let mut alloc = lock(&allocation);
-            // A repeat, or a busy shard (one operation at a time, entity-storage §7):
-            // the allocator proposes again once it is idle.
-            if !alloc.idle() || alloc.current == replicas {
-                return;
-            }
-            alloc.in_flight = InFlight::Migrating(replicas.clone());
-            alloc.started = index;
-            alloc.current.clone()
-        };
-        drop(guard);
+        let involved = [&replicas, &current]
+            .iter()
+            .any(|set| set.contains(&self.self_node));
+        lock(&self.inner).start(shard, index, InFlight::Migrating(replicas));
+        self.moves.migrate(index, shard, range, involved);
         // A new target member joins as a non-member over the current voters,
         // so it disrupts no election; reconcile promotes it.
-        let involved = current.contains(&self.self_node) || replicas.contains(&self.self_node);
         if involved && !self.hosts(shard) {
-            self.elect(shard_group, current);
+            self.elect(shard_group_id(self.entity_type, shard), current);
             self.build(shard, allocation);
         }
     }
 
-    fn migrated(&self, shard: u32, started: u64) {
+    /// Found `shard` on `replicas` if it is new, and answer `None`. Else answer
+    /// its allocation, range, and current set if it is to migrate to `replicas`.
+    /// Only the apply loop's task changes these, so the answer holds across the
+    /// store write that follows.
+    fn found(
+        &self,
+        shard: u32,
+        replicas: &[NodeId],
+        range: KeyRange,
+    ) -> Option<(Arc<Mutex<Allocation>>, KeyRange, Vec<NodeId>)> {
+        let mut guard = lock(&self.inner);
+        // Proposed before the merge that retired it.
+        if guard.retired.contains_key(&shard) {
+            return None;
+        }
+        let Some(allocation) = guard.allocation.get(&shard).map(Arc::clone) else {
+            let founding = Allocation::founding(range, replicas.to_vec());
+            let allocation = Arc::new(Mutex::new(founding));
+            guard.allocation.insert(shard, Arc::clone(&allocation));
+            drop(guard);
+            if replicas.contains(&self.self_node) {
+                self.elect(shard_group_id(self.entity_type, shard), replicas.to_vec());
+                self.build(shard, allocation);
+            }
+            return None;
+        };
+        let alloc = lock(&allocation).clone();
+        // Not a repeat, nor a busy shard (one operation at a time, entity-storage
+        // §7): the allocator proposes again once it is idle.
+        let migrates = alloc.idle() && alloc.current != replicas;
+        migrates.then_some((allocation, alloc.range, alloc.current))
+    }
+
+    async fn migrated(&self, index: u64, shard: u32, started: u64) {
         let current = {
             let guard = lock(&self.inner);
-            let Some(mut alloc) = guard.alloc_guard(shard) else {
-                return;
-            };
-            let Some(target) = alloc.target().map(<[NodeId]>::to_vec) else {
-                return;
-            };
-            // A late copy, of a migration that has ended.
-            if alloc.started != started {
-                return;
-            }
-            alloc.current = target.clone();
-            alloc.in_flight = InFlight::Idle;
-            target
+            guard.alloc_guard(shard).and_then(|mut alloc| {
+                // Not a late copy, of a migration that has ended.
+                let target = alloc.target().filter(|_| alloc.started == started)?;
+                alloc.current = target.to_vec();
+                alloc.in_flight = InFlight::Idle;
+                Some(alloc.current.clone())
+            })
         };
-        if !current.contains(&self.self_node) {
+        if current.is_some_and(|current| !current.contains(&self.self_node)) {
+            // First, so nothing here serves the shard, or answers for it, once
+            // its records are gone.
+            self.moves.depart(shard);
             lock(&self.inner).journals.remove(&shard);
-            lock(&self.handles).remove(&shard);
+            let hosted = lock(&self.handles).remove(&shard).is_some();
+            if hosted && index > self.stored {
+                // The new set holds every committed record, snapshot, and blob,
+                // or this would not have committed, and no quorum of the old
+                // set answers a leader that does not know of the new one.
+                self.local.remove_range(shard, 0).await;
+                // The bound goes too: a merge that would lift it can pass while
+                // this node is away, and it would refuse appends on its return.
+                self.local.unseal(shard).await;
+                save_progress(&self.local, index).await;
+            }
         }
+        self.moves.apply(index, None);
     }
 
     async fn split_started(&self, index: u64, parent: u32, child: u32, boundary: u64) {
@@ -1155,13 +1185,13 @@ async fn migrate_loop<R: RaftConsensus + ActorSystem>(
         &inner,
         || Some((inner.upgrade()?, handles.upgrade()?)),
         move |(inner, handles)| async move {
-            let migrating: Vec<(u32, u64)> = lock(&inner)
+            let migrating: Vec<(u32, u64, u64)> = lock(&inner)
                 .allocs()
                 .into_iter()
                 .filter(|(_, alloc)| alloc.target().is_some())
-                .map(|(shard, alloc)| (shard, alloc.started))
+                .map(|(shard, alloc)| (shard, alloc.started, alloc.range.start))
                 .collect();
-            for (shard, started) in migrating {
+            for (shard, started, first_key) in migrating {
                 let shard_group = shard_group_id(entity_type, shard);
                 if !consensus.group_is_leader(shard_group) {
                     continue;
@@ -1169,7 +1199,7 @@ async fn migrate_loop<R: RaftConsensus + ActorSystem>(
                 let Some(replicator) = lock(&handles).get(&shard).cloned() else {
                     continue;
                 };
-                let Ok(entities) = replicator.migration_entities().await else {
+                let Ok(entities) = replicator.moving_entities(first_key).await else {
                     continue;
                 };
                 let mut complete = true;
@@ -1205,7 +1235,7 @@ async fn transfer_pass<R: RaftConsensus>(
     if replicator.seal_shard(seal_from).await.is_err() {
         return false;
     }
-    let Ok(entities) = replicator.migration_entities().await else {
+    let Ok(entities) = replicator.moving_entities(seal_from).await else {
         return false;
     };
     for entity in entities {
@@ -1889,6 +1919,77 @@ mod tests {
         );
         apply(&node, 15, &[done(13)]);
         assert_eq!(current(), [NodeId::new(3)]);
+    }
+
+    fn move_to(nodes: &[u64]) -> ShardMapCommand {
+        ShardMapCommand::Assign {
+            shard: 0,
+            replicas: nodes.iter().map(|&n| NodeId::new(n)).collect(),
+            range: KeyRange { start: 0, end: 0 },
+        }
+    }
+
+    /// entity-storage §6: a replica that forgot a migration would answer a leader
+    /// that missed it, and make up a quorum of the old set (**E14**).
+    #[test]
+    fn a_restarted_replica_admits_nobody_until_it_knows_its_migration_again() {
+        let store = memory_store();
+        let log = [found(), move_to(&[1, 2])];
+        let node = node_over(&store);
+        apply(&node, 1, &log);
+        assert!(node.moves.admits(7, 2) && !node.moves.admits(7, 0));
+
+        let node = node_over(&store);
+        apply(&node, 1, &log[..1]);
+        assert!(!node.moves.admits(7, 0), "it forgot the migration");
+        apply(&node, 2, &log[1..]);
+        assert!(node.moves.admits(7, 2));
+    }
+
+    /// entity-storage §6: a node drops its copy of a shard as it leaves the
+    /// replica set, once: a replay must not take what it holds after a return.
+    #[test]
+    fn a_node_that_leaves_a_shard_drops_its_copy_once() {
+        use crate::entity::EntityId;
+        let store = memory_store();
+        let write = || {
+            let write = store.append_records(
+                0,
+                &EntityId::new("t", "k"),
+                crate::journal::Seq::ZERO,
+                crate::journal::Stamp::new(crate::journal::Term::new(1), 1),
+                vec![b"r".to_vec()],
+                crate::store::WriteKind::Append,
+            );
+            let stored = crate::store::StoreAck::Stored(crate::journal::Seq::new(1));
+            assert_eq!(futures::executor::block_on(write), stored);
+        };
+        let done = |started| ShardMapCommand::Migrated { shard: 0, started };
+        let log = [found(), move_to(&[2]), done(2), move_to(&[1, 2]), done(4)];
+        let node = node_over(&store);
+        let map = RaftShardMap {
+            inner: Arc::clone(&node.inner),
+            ..map_over(Inner::default())
+        };
+        write();
+        futures::executor::block_on(store.seal_range(0, 1));
+        apply(&node, 1, &log[..2]);
+        assert_eq!(store.entities(0).len(), 1, "dropped before the flip");
+        let held = map.replica_tenure(0, 7);
+        assert!(held.is_some());
+        apply(&node, 3, &log[2..3]);
+        assert_eq!(store.entities(0), []);
+        assert!(map.replica_tenure(0, 7).is_none() && map.tenure(0, 7).is_some());
+
+        apply(&node, 4, &log[3..]);
+        let back = map.replica_tenure(0, 7);
+        assert!(
+            back.is_some() && back != held,
+            "an activation outlived its records"
+        );
+        write();
+        apply(&node_over(&store), 1, &log);
+        assert_eq!(store.entities(0).len(), 1, "the replay dropped it again");
     }
 
     /// compatibility **V2**: the entry it could not read may have changed who holds

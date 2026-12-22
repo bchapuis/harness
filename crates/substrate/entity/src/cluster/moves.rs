@@ -1,13 +1,16 @@
-//! What splits and merges have done to this node's view of the key space and to
-//! its store (entity-storage §7).
+//! What splits, merges, and migrations have done to this node's view of the key
+//! space and to its store (entity-storage §7).
 //!
 //! The map group's log is replayed whole at every start, and a node can be far
 //! behind it at any time. Two facts keep both safe. The store records the last
-//! entry it holds the effects of, so a replay repeats none of them. And every
-//! message about an entity names the entry that last moved its key, so two nodes
-//! that disagree on who holds the key refuse each other.
+//! entry it holds the effects of, so a replay repeats none of them, and a
+//! restarted node says nothing until it knows again what it knew. And every
+//! message about an entity names the entry that last moved its key, to another
+//! shard or to other replicas, so two nodes that disagree on who holds the key
+//! refuse each other.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
@@ -26,7 +29,7 @@ fn progress() -> EntityId {
     EntityId::new("entity.ShardMap", "progress")
 }
 
-/// The last split or merge entry whose effects `store` holds, 0 for none. The
+/// The last entry whose effects `store` is recorded to hold, 0 for none. The
 /// refusal is a failed store's, which refuses every read: it is how a list or a
 /// seal, with no refusal of their own, are told from a failure (entity-storage §10).
 pub(crate) fn stored_progress(store: &NodeStore) -> Result<u64, StoreError> {
@@ -65,19 +68,39 @@ struct State {
     applied: u64,
     /// The apply loop met an entry it cannot read, and applies nothing more.
     stopped: bool,
-    /// The entry that last moved each key, by the start of each run of keys that
-    /// share one. A key below the first start has never moved.
-    moved: BTreeMap<u64, u64>,
+    /// The last split, merge, or migration of each key.
+    moved: Runs,
+    /// What each key's activations here date from: its last split or merge, or
+    /// this node's return to its shard.
+    tenure: Runs,
+    /// The shards whose replica set this node has left.
+    departed: BTreeSet<u32>,
+}
+
+/// An entry of the map's log for each key, by the start of each run of keys that
+/// share one. A key below the first start has none, which reads as 0.
+#[derive(Default)]
+struct Runs(BTreeMap<u64, u64>);
+
+impl Runs {
+    fn at(&self, hash: u64) -> u64 {
+        let run = self.0.range(..=hash).next_back();
+        run.map_or(0, |(_, &entry)| entry)
+    }
+
+    fn set(&mut self, KeyRange { start, end }: KeyRange, entry: u64) {
+        if let Some(above) = end.checked_add(1) {
+            let after = self.at(above);
+            self.0.insert(above, after);
+        }
+        self.0.retain(|at, _| !(start..=end).contains(at));
+        self.0.insert(start, entry);
+    }
 }
 
 impl State {
     fn caught_up(&self) -> bool {
         self.applied >= self.stored
-    }
-
-    fn moved(&self, hash: u64) -> u64 {
-        let run = self.moved.range(..=hash).next_back();
-        run.map_or(0, |(_, &entry)| entry)
     }
 }
 
@@ -95,19 +118,37 @@ impl Moves {
         self.state.lock().expect("moves poisoned")
     }
 
-    /// Entry `index` has taken effect, and started moving the keys of `range`.
+    /// Entry `index` has taken effect, and started moving the keys of `range`
+    /// to another shard.
     pub(crate) fn apply(&self, index: u64, range: Option<KeyRange>) {
         let mut state = self.state();
         state.applied = index;
-        let Some(KeyRange { start, end }) = range else {
-            return;
-        };
-        if let Some(above) = end.checked_add(1) {
-            let after = state.moved(above);
-            state.moved.insert(above, after);
+        if let Some(range) = range {
+            state.moved.set(range, index);
+            state.tenure.set(range, index);
         }
-        state.moved.retain(|at, _| !(start..=end).contains(at));
-        state.moved.insert(start, index);
+    }
+
+    /// Entry `index` has taken effect, and started moving `shard`, which holds
+    /// the keys of `range`, to other replicas. `member` is whether this node is
+    /// one of the old ones or of the new.
+    pub(crate) fn migrate(&self, index: u64, shard: u32, range: KeyRange, member: bool) {
+        let mut state = self.state();
+        state.applied = index;
+        state.moved.set(range, index);
+        // The records an activation of before the departure stood on are gone.
+        if member && state.departed.remove(&shard) {
+            state.tenure.set(range, index);
+        }
+    }
+
+    /// This node is no longer a replica of `shard`, and answers for it no more.
+    pub(crate) fn depart(&self, shard: u32) {
+        self.state().departed.insert(shard);
+    }
+
+    pub(crate) fn departed(&self, shard: u32) -> bool {
+        self.state().departed.contains(&shard)
     }
 
     /// Whether the replay has reached what the store held at the start. Before
@@ -132,16 +173,25 @@ impl Moves {
 
     /// The entry that last moved the key at `hash`, 0 for none.
     pub(crate) fn moved(&self, hash: u64) -> u64 {
-        self.state().moved(hash)
+        self.state().moved.at(hash)
+    }
+
+    /// The entry that last ended every activation here of the key at `hash`, 0
+    /// for none. A migration this node stays through is not one: its leader
+    /// stays, and so do the activations.
+    pub(crate) fn tenure(&self, hash: u64) -> u64 {
+        self.state().tenure.at(hash)
     }
 
     /// Whether to take a message whose sender believes entry `moved` moved the
     /// key at `hash` last. A sender behind this node could write or read where
     /// the key no longer is; a sender ahead of it could write what an entry not
-    /// applied here yet is about to remove.
+    /// applied here yet is about to remove. A leader that missed a migration
+    /// would count a quorum of the old replica set, which the new one's writes
+    /// need not have reached (entity-storage §6).
     pub(crate) fn admits(&self, hash: u64, moved: u64) -> bool {
         let state = self.state();
-        state.caught_up() && state.moved(hash) == moved
+        state.caught_up() && state.moved.at(hash) == moved
     }
 }
 
@@ -165,6 +215,25 @@ mod tests {
         assert_eq!(at([4, 5, 19, 20, u64::MAX]), [0, 7, 7, 3, 3]);
         moves.apply(9, Some(KeyRange { start: 0, end: 5 }));
         assert_eq!(at([0, 5, 6, 19, 20]), [9, 9, 7, 7, 3]);
+    }
+
+    #[test]
+    fn a_migration_moves_a_key_and_leaves_it_in_its_shard() {
+        let moves = Moves::default();
+        let range = KeyRange { start: 5, end: 19 };
+        moves.apply(3, Some(range));
+        moves.migrate(6, 0, range, true);
+        assert_eq!([4, 5, 19, 20].map(|hash| moves.moved(hash)), [0, 6, 6, 0]);
+        assert_eq!(moves.tenure(5), 3);
+        assert!(!moves.admits(5, 3), "the sender missed the migration");
+
+        moves.depart(0);
+        moves.migrate(8, 0, range, false);
+        assert!(moves.departed(0), "it is moving between others");
+        assert_eq!(moves.tenure(5), 3);
+        moves.migrate(9, 0, range, true);
+        assert!(!moves.departed(0));
+        assert_eq!(moves.tenure(5), 9, "what it held is gone");
     }
 
     #[test]
