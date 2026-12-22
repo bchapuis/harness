@@ -32,9 +32,10 @@
 //!   read), `fd_write` (discarded), an empty environment, `proc_exit` (a
 //!   trap), and `fd_close`, `fd_fdstat_get`, `fd_seek` (all `EBADF`).
 //!
-//! A filesystem failure returns -1, because a module probing for a file is
-//! ordinary control flow. A range outside the module's memory or a path that is
-//! not UTF-8 traps, and the trap is the call's `ToolError`.
+//! A filesystem failure, a path over the host's cap included, returns -1,
+//! because a module probing for a file is ordinary control flow. A range
+//! outside the module's memory or a path that is not UTF-8 traps, and the trap
+//! is the call's `ToolError`.
 
 use std::sync::Arc;
 
@@ -232,7 +233,8 @@ impl ComputeTier {
                     .memories(1)
                     .tables(4)
                     .build(),
-                rng: self.seed | 1,
+                // xorshift stays at zero, so that one seed gives way.
+                rng: if self.seed == 0 { u64::MAX } else { self.seed },
                 clock_reads: 0,
             },
         );
@@ -280,7 +282,7 @@ impl ComputeTier {
             "compute: output",
         )
         .map_err(|e| ToolError::Sandbox(e.to_string()))?;
-        serde_json::from_slice(out)
+        parse_output(out)
             .map_err(|e| ToolError::Sandbox(format!("compute: output is not JSON: {e}")))
     }
 }
@@ -337,7 +339,9 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
          path_ptr: i32,
          path_len: i32|
          -> wasmtime::Result<i64> {
-            let path = module_path(&mut caller, path_ptr, path_len)?;
+            let Some(path) = module_path(&mut caller, path_ptr, path_len)? else {
+                return Ok(-1);
+            };
             // Regular files only: a directory's size is OS state (S2).
             let size = caller.data().dir.metadata(&path).ok();
             Ok(size.filter(|m| m.is_file()).map_or(-1, |m| m.len() as i64))
@@ -352,7 +356,9 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
          dst_ptr: i32,
          dst_cap: i32|
          -> wasmtime::Result<i64> {
-            let path = module_path(&mut caller, path_ptr, path_len)?;
+            let Some(path) = module_path(&mut caller, path_ptr, path_len)? else {
+                return Ok(-1);
+            };
             let (data, state) = module_memory(&mut caller)?;
             let Ok((file, size)) = crate::files::open(&state.dir, &path) else {
                 return Ok(-1);
@@ -373,7 +379,9 @@ fn sandbox_imports(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
          src_ptr: i32,
          src_len: i32|
          -> wasmtime::Result<i64> {
-            let path = module_path(&mut caller, path_ptr, path_len)?;
+            let Some(path) = module_path(&mut caller, path_ptr, path_len)? else {
+                return Ok(-1);
+            };
             let (data, state) = module_memory(&mut caller)?;
             let bytes = &*module_slice(data, src_ptr, src_len, "workspace_write")?;
             if let Some(parent) = std::path::Path::new(&path).parent()
@@ -541,17 +549,54 @@ fn put_u32(data: &mut [u8], ptr: i32, value: u32, what: &str) -> wasmtime::Resul
     Ok(())
 }
 
-/// A UTF-8 path out of module memory, or a trap. The length is capped before
-/// anything is allocated.
-fn module_path(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtime::Result<String> {
-    if !(0..=MAX_PATH_BYTES).contains(&len) {
-        return Err(wasmtime::Error::msg(format!(
-            "path length {len} is outside 0..={MAX_PATH_BYTES}"
-        )));
+/// A UTF-8 path out of module memory, or a trap; `None` for one over the cap,
+/// which names no file. The length is compared before anything is allocated.
+fn module_path(
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    len: i32,
+) -> wasmtime::Result<Option<String>> {
+    if len > MAX_PATH_BYTES {
+        return Ok(None);
     }
     let (data, _) = module_memory(caller)?;
     let bytes = module_slice(data, ptr, len, "path")?.to_vec();
-    String::from_utf8(bytes).map_err(|_| wasmtime::Error::msg("path is not UTF-8"))
+    let path = String::from_utf8(bytes);
+    path.map(Some)
+        .map_err(|_| wasmtime::Error::msg("path is not UTF-8"))
+}
+
+/// A module's output. JavaScript's strings are UTF-16 and may hold half of a
+/// surrogate pair, which its JSON escapes and a UTF-8 string cannot hold: each
+/// such half reads as U+FFFD.
+fn parse_output(json: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(json).or_else(|_| serde_json::from_slice(&well_formed(json)))
+}
+
+/// `json` with every escaped surrogate that has no partner written `\ufffd`.
+fn well_formed(json: &[u8]) -> Vec<u8> {
+    let unit = |at: usize| {
+        let digits = json.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let mut fixed = Vec::with_capacity(json.len());
+    let mut at = 0;
+    while at < json.len() {
+        let (len, lone) = match unit(at) {
+            Some(0xD800..=0xDBFF) => match unit(at + 6) {
+                Some(0xDC00..=0xDFFF) => (12, false),
+                _ => (6, true),
+            },
+            Some(0xDC00..=0xDFFF) => (6, true),
+            // Any other escape whole, so that `\\u` does not read as one.
+            _ if json[at] == b'\\' => (2, false),
+            _ => (1, false),
+        };
+        let end = (at + len).min(json.len());
+        fixed.extend_from_slice(if lone { b"\\ufffd" } else { &json[at..end] });
+        at = end;
+    }
+    fixed
 }
 
 #[cfg(test)]

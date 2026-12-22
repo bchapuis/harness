@@ -160,6 +160,123 @@ async fn a_container_reaches_the_workspace_and_no_network() {
     sandbox.release().await;
 }
 
+/// agent-sandbox §5.4: a command holds no capability, and a set-user-id program
+/// gives it none.
+#[tokio::test]
+async fn a_command_holds_no_capability_and_can_gain_none() {
+    require_docker!();
+    let root = scratch();
+    let sandbox = open("cap", IMAGE, &root.path().join("cap")).await;
+    let status = "grep -E '^(CapBnd|CapEff|NoNewPrivs):' /proc/self/status | tr -d '\\t'";
+    let out = shell(&sandbox, status).await.expect("shell");
+    assert_eq!(
+        out["stdout"],
+        "CapEff:0000000000000000\nCapBnd:0000000000000000\nNoNewPrivs:1\n"
+    );
+    sandbox.release().await;
+}
+
+/// A `docker` in `dir` whose `exec` runs the command on this host. It records
+/// its calls in `calls`, and `run` and `rm` first do what the test gives them.
+fn fake_docker(dir: &Path, run: &str, rm: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$1\" in\n  inspect) echo true ;;\n\
+         exec) shift 2; exec \"$@\" ;;\n  run) {run} ;;\n  rm) {rm} ;;\nesac\n",
+        dir.display()
+    );
+    let docker = dir.join("docker");
+    std::fs::write(&docker, script).expect("script");
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    docker.display().to_string()
+}
+
+/// The calls of a [`fake_docker`] whose first word is `verb`.
+fn calls(dir: &Path, verb: &str) -> Vec<String> {
+    let calls = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+    let of_verb = |call: &&str| call.split(' ').next() == Some(verb);
+    calls.lines().filter(of_verb).map(str::to_string).collect()
+}
+
+/// Two agents' sandboxes on a node with room for one container.
+async fn two_agents(cli: String, root: &Path) -> [Arc<dyn Sandbox>; 2] {
+    let admission = agent::Admission::new(512);
+    let provider = TieredSandboxes::new().container(cli).admission(admission);
+    let config = SandboxConfig::image("any");
+    let open = async |agent: &str| {
+        let opened = provider.open(&AgentId::new(agent), &config, &root.join(agent));
+        opened.await.expect("open")
+    };
+    [open("one").await, open("two").await]
+}
+
+/// agent-sandbox §4.3: a provision dropped after the daemon started the
+/// container recorded nothing, yet the container holds its memory. Its
+/// eviction removes it before the room is used again.
+#[tokio::test]
+async fn an_eviction_removes_a_container_no_call_recorded() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let hang = "[ -e hung ] || { touch hung; exec sleep 60; }";
+    let cli = fake_docker(root.path(), hang, "true");
+    let [one, two] = two_agents(cli, root.path()).await;
+    {
+        let first = shell(&one, "true");
+        tokio::pin!(first);
+        while !root.path().join("hung").exists() {
+            let wait = std::time::Duration::from_millis(10);
+            let ended = tokio::time::timeout(wait, &mut first).await;
+            assert!(ended.is_err(), "the start hangs");
+        }
+    }
+    let before = calls(root.path(), "rm").len();
+    shell(&two, "true").await.expect("shell");
+    let removed = &calls(root.path(), "rm")[before..];
+    assert!(
+        removed
+            .iter()
+            .any(|call| call.contains("agent-sandbox-one-")),
+        "{removed:?}"
+    );
+}
+
+/// agent-sandbox §4.3: an eviction is reported when it took state, and a lease
+/// whose container never started held none.
+#[tokio::test]
+async fn an_eviction_that_took_nothing_is_not_reported() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let fail_once = "[ -e failed ] || { touch failed; echo no such image >&2; exit 125; }";
+    let cli = fake_docker(root.path(), fail_once, "true");
+    let [one, two] = two_agents(cli, root.path()).await;
+    let failed = shell(&one, "true").await;
+    assert!(
+        matches!(&failed, Err(ToolError::Sandbox(e)) if e.contains("provision")),
+        "{failed:?}"
+    );
+    shell(&two, "true").await.expect("evicts the first's lease");
+    shell(&one, "true").await.expect("nothing was lost");
+    // The second's container did hold state.
+    let evicted = shell(&two, "true").await;
+    assert!(
+        matches!(&evicted, Err(ToolError::Sandbox(e)) if e.contains("evicted")),
+        "{evicted:?}"
+    );
+}
+
+/// S5: a release that resolved beside a live container would let the runtime
+/// empty a directory the container still writes.
+#[tokio::test]
+async fn a_release_waits_for_the_container_to_be_gone() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let stuck = "if [ -e stuck ]; then rm stuck; echo cannot kill >&2; exit 1; fi";
+    let cli = fake_docker(root.path(), "true", stuck);
+    let [one, _] = two_agents(cli, root.path()).await;
+    shell(&one, "true").await.expect("shell");
+    let before = calls(root.path(), "rm").len();
+    std::fs::write(root.path().join("stuck"), "").expect("stuck");
+    one.release().await;
+    assert_eq!(calls(root.path(), "rm").len() - before, 2);
+}
+
 #[tokio::test]
 async fn release_removes_the_container_and_is_idempotent() {
     require_docker!();

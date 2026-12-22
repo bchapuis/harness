@@ -7,10 +7,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent::AgentId;
+use agent::ComputeLimits;
 use agent::Sandbox;
 use agent::SandboxConfig;
 use agent::SandboxProvider;
 use agent::Tier;
+use agent::ToolError;
 use agent_sandbox::TieredSandboxes;
 use futures::executor::block_on;
 use serde_json::Value;
@@ -23,10 +25,17 @@ struct Bench {
 }
 
 fn bench(agent: &str) -> Bench {
+    limited(agent, ComputeLimits::default())
+}
+
+fn limited(agent: &str, compute: ComputeLimits) -> Bench {
     let root = tempfile::tempdir().expect("tempdir");
     let provider = TieredSandboxes::new().quickjs();
     let workspace = root.path().join("s");
-    let config = SandboxConfig::default();
+    let config = SandboxConfig {
+        compute,
+        ..SandboxConfig::default()
+    };
     let sandbox = block_on(provider.open(&AgentId::new(agent), &config, &workspace));
     Bench {
         sandbox: sandbox.expect("open"),
@@ -97,6 +106,64 @@ fn a_script_sees_its_input_and_returns_a_result_a_console_or_an_error() {
     // An exception is the script's outcome, not a `ToolError`.
     let out = run_js(&bench, json!({"code": "throw new Error('boom')"}));
     assert_eq!(out, json!({"error": "boom", "console": ""}));
+}
+
+/// JavaScript's strings may hold half of a surrogate pair, as a cut through an
+/// emoji leaves. The call it returns from has run, so it does not fail.
+#[test]
+fn a_result_cut_through_a_character_is_a_result() {
+    let out = run_js(
+        &bench("s"),
+        json!({"code": "workspace.write('f', 'x'); '\u{1F600}!'.slice(1)"}),
+    );
+    assert_eq!(out["result"], "\u{FFFD}!");
+}
+
+/// The bound on a program's CPU (agent-sandbox §5.2), against real JavaScript.
+#[test]
+fn a_script_that_never_ends_runs_out_of_fuel() {
+    let bench = limited(
+        "s",
+        ComputeLimits {
+            fuel: 50_000_000,
+            ..ComputeLimits::default()
+        },
+    );
+    let ran = |code: &str| {
+        let input = json!({ "code": code });
+        block_on(bench.sandbox.call(Tier::Compute, "run_js", input))
+    };
+    ran("1").expect("the bound leaves room for a script that ends");
+    let endless = ran("for (;;) {}");
+    assert!(
+        matches!(&endless, Err(ToolError::Sandbox(e)) if e.contains("fuel")),
+        "{endless:?}"
+    );
+}
+
+/// What only a module built from today's `wasm/qjs-runner` does. The runner's
+/// own tests cover the rest natively. Its stack bound is the one thing they
+/// cannot show: it has to end a recursion before `wasmtime` does.
+#[test]
+#[ignore = "modules/qjs.wasm predates its source: rebuild it with wasm/qjs-runner/build.sh"]
+fn the_committed_runner_is_built_from_its_source() {
+    let prelude = include_bytes!("../../../../wasm/qjs-runner/src/prelude.js");
+    let runner = include_bytes!("../modules/qjs.wasm");
+    let holds = runner.windows(prelude.len()).any(|held| held == prelude);
+    assert!(holds, "the module embeds another prelude");
+
+    let bench = bench("s");
+    let out = run_js(
+        &bench,
+        json!({"code": "(async () => { await 0; workspace.write('q', '1'); return 5 })()"}),
+    );
+    assert_eq!(out["result"], 5, "{out}");
+    assert!(bench.workspace.join("q").exists());
+    let out = run_js(
+        &bench,
+        json!({"code": "const f = () => 1 + f(); try { f() } catch (e) { e.name }"}),
+    );
+    assert_eq!(out["result"], "RangeError", "{out}");
 }
 
 #[test]

@@ -16,7 +16,7 @@ compute = ["dep:wasmtime", "dep:tokio"]
 # Firecracker microVM, both through `machine-host`. Optional because its calls
 # need a `tokio` runtime, which the other tiers do not: `compute` takes only
 # `tokio`'s lock, which works under any executor.
-native = ["dep:tokio", "tokio/fs", "tokio/process", "dep:machine-host", "dep:machine-proto"]
+native = ["dep:tokio", "tokio/fs", "tokio/time", "dep:machine-host", "dep:machine-proto"]
 
 [dependencies]
 agent.workspace = true
@@ -37,7 +37,7 @@ actor-simulation.workspace = true
 futures.workspace = true
 tempfile.workspace = true
 wat.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

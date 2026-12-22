@@ -96,6 +96,12 @@ const NAME_PREFIX: &str = "agent-sandbox";
 const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const GUEST_READY_POLL: Duration = Duration::from_millis(100);
 
+/// How long the guest may take to answer a dial, and to take or give one copy
+/// of the workspace, before it counts as lost (machine-host §3.2). Without it a
+/// guest that stopped answering costs every later call the runtime's whole
+/// timeout, which keeps the VM.
+const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 const VCPUS: u32 = 1;
 /// The guest's memory, and so its weight against the node's admission bound
 /// (agent-sandbox §4.3). The VMM's own few MiB ride inside the rounding.
@@ -238,7 +244,8 @@ impl NativeMicroVm {
         if slot.as_mut().is_some_and(Booted::exited) {
             self.lose(&mut slot).await;
         }
-        if self.lost.swap(false, Ordering::SeqCst) {
+        if self.lost.load(Ordering::SeqCst) {
+            self.reported();
             return Err(ToolError::Sandbox(format!(
                 "native: this command did not run: {LOST}"
             )));
@@ -246,7 +253,10 @@ impl NativeMicroVm {
         let booted = match &mut *slot {
             Some(booted) => booted,
             empty => match self.provision().await {
-                Ok(booted) => empty.insert(booted),
+                Ok(booted) => {
+                    self.evicted.holds_state.store(true, Ordering::SeqCst);
+                    empty.insert(booted)
+                }
                 Err(e) => {
                     self.remove(empty).await;
                     return Err(e);
@@ -262,7 +272,7 @@ impl NativeMicroVm {
             Err(Fault::Kept(why)) => Err(ToolError::Sandbox(format!("native: {why}"))),
             Err(Fault::Lost(e)) => {
                 self.lose(&mut slot).await;
-                self.lost.store(false, Ordering::SeqCst);
+                self.reported();
                 Err(ToolError::Sandbox(format!("native: {e}: {LOST}")))
             }
         }
@@ -272,6 +282,12 @@ impl NativeMicroVm {
     async fn lose(&self, slot: &mut Option<Booted>) {
         self.lost.store(true, Ordering::SeqCst);
         self.remove(slot).await;
+    }
+
+    /// The call under way answers with the loss.
+    fn reported(&self) {
+        self.lost.store(false, Ordering::SeqCst);
+        self.evicted.holds_state.store(false, Ordering::SeqCst);
     }
 
     /// Boot a VM. One that fails, or is dropped, leaves files that
@@ -343,10 +359,11 @@ impl NativeMicroVm {
     }
 
     async fn remove_evicted(&self, slot: &mut Option<Booted>) {
-        if self.evicted.teardown.swap(false, Ordering::SeqCst) {
+        if self.evicted.teardown.load(Ordering::SeqCst) {
             // The eviction's report stands for this one too.
             self.lost.store(false, Ordering::SeqCst);
             self.remove(slot).await;
+            self.evicted.teardown.store(false, Ordering::SeqCst);
         }
     }
 
@@ -435,21 +452,21 @@ async fn bracket(
     const NOT_BACK: &str = "the command ran, but what it did to /workspace could not be copied \
                             back, and is still in the microVM";
     let vsock = guest.vsock.clone();
-    let channel = || microvm::connect(&vsock, GUEST_PORT);
+    let channel = || answered(microvm::connect(&vsock, GUEST_PORT));
     {
         let tar = workspace_tar::pack(dir).map_err(|e| Fault::Kept(format!("{NOT_RUN}: {e}")))?;
         let digest = Some(crate::fnv64(&tar));
         if guest.synced != digest {
             // Unknown while the push is under way, which a timeout can cut.
             guest.synced = None;
-            let pushed = aio::workspace_push(channel().await?, &tar).await;
+            let pushed = answered(aio::workspace_push(channel().await?, &tar)).await;
             pushed.map_err(|e| Fault::of(e, NOT_RUN))?;
             guest.synced = digest;
         }
     }
     let argv = ["/bin/sh", "-c", command].map(String::from).to_vec();
     let output = aio::exec(channel().await?, argv, KEPT_BYTES).await?;
-    let pulled = aio::workspace_pull(channel().await?).await;
+    let pulled = answered(aio::workspace_pull(channel().await?)).await;
     let tar = pulled.map_err(|e| Fault::of(e, NOT_BACK))?;
     // Staged: the workspace is captured after every call, so a truncated tar
     // must leave it untouched, never half replaced. And no capture reads it
@@ -467,6 +484,19 @@ async fn bracket(
         "stdout": capped(&output.stdout),
         "stderr": capped(&output.stderr),
     }))
+}
+
+/// `exchange`, cut at [`GUEST_TIMEOUT`].
+async fn answered<T, E: From<std::io::Error>>(
+    exchange: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    match tokio::time::timeout(GUEST_TIMEOUT, exchange).await {
+        Ok(answer) => answer,
+        Err(_) => Err(std::io::Error::other(format!(
+            "the guest did not answer within {GUEST_TIMEOUT:?}"
+        ))
+        .into()),
+    }
 }
 
 /// The lock guards no data, so a holder that panicked left nothing broken.

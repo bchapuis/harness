@@ -314,6 +314,11 @@ struct Evicted {
     /// whoever removes it, under its slot's lock.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     teardown: AtomicBool,
+    /// The native environment stands, or its loss is not yet reported, so an
+    /// eviction takes state from the agent. A lease can outlive a call that
+    /// provisioned nothing.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    holds_state: AtomicBool,
     /// No call has taken on reporting the eviction yet.
     report: AtomicBool,
     /// Calls admitted without a lease because one of them reports it.
@@ -359,7 +364,9 @@ fn bind(
         let evict: agent::Evict = Arc::new(move |tier| {
             if tier == Tier::Native {
                 evicted.teardown.store(true, Ordering::SeqCst);
-                evicted.report.store(true, Ordering::SeqCst);
+                if evicted.holds_state.swap(false, Ordering::SeqCst) {
+                    evicted.report.store(true, Ordering::SeqCst);
+                }
             }
             let this = this.clone();
             Box::pin(async move {

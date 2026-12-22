@@ -24,8 +24,8 @@ use crate::microvm::NativeMicroVm;
 /// Cap on a captured output stream: the journal carries it.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
-/// What the host keeps of each output stream while a command runs. The rest is
-/// read and dropped, so a command that prints without end costs no memory.
+/// What the host keeps of each output stream while a microVM's command runs, as
+/// the container mechanism does by itself. The rest is read and dropped, so a command that prints without end costs no memory.
 pub(crate) const KEPT_BYTES: usize = 256 * 1024;
 
 /// The mechanism a deployment chose to run `shell` in.
