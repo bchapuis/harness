@@ -49,6 +49,7 @@ use entity::EntityRegistry;
 use entity::EntitySystem;
 use entity::HookCtx;
 use entity::NoEvent;
+use entity::facet::MAX_INLINE_BYTES;
 use entity::facet::Workspace;
 use entity::facet::WorkspaceError;
 use entity::testing::DurableStores;
@@ -235,8 +236,15 @@ impl<S: EntitySystem> EntityHandler<Get> for Studio<S> {
     }
 }
 
+/// Mostly small enough for the capture's record, and now and then a file that
+/// goes to the blob area.
 fn content(n: u64) -> Vec<u8> {
-    let len = 1 + (n % 200) as usize;
+    let over = if (n / 16).is_multiple_of(4) {
+        MAX_INLINE_BYTES
+    } else {
+        0
+    };
+    let len = over + 1 + (n % 200) as usize;
     (0..len)
         .map(|i| (n.wrapping_add(i as u64) % 251) as u8)
         .collect()

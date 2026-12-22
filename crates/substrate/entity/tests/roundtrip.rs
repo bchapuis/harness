@@ -63,6 +63,7 @@ fn sql_reply_types_round_trip() {
     }]);
     assert_round_trips(&[
         SqlError::Statement("no such table: entries".into()),
+        SqlError::RolledBack("UNIQUE constraint failed".into()),
         SqlError::DatabaseTooLarge { cap: 64 << 20 },
         SqlError::TransactionTooLarge {
             bytes: 5 << 20,

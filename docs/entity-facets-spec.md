@@ -47,7 +47,7 @@ A sealed boundary between the host and a facet; the facets of §5 are its only i
 
 | Operation | Takes | Yields |
 |---|---|---|
-| records | a decision's stage | the facet's records for the batch, in order, possibly none (§4.1) |
+| records | a decision's stage | the facet's records for the batch, in order, possibly none (§4.1), every blob they name put in the blob area (§4.4) |
 | fold | a record carrying the facet's tag | the form with the record applied (§4.2) |
 | restore | the facet's contribution, or none | the form, empty without a contribution |
 | discard | a physical facet's form | nothing (§4.2) |
@@ -86,7 +86,7 @@ A boundary between a consumer and the host.
 
 - A facet MUST turn a decision's writes into records in that decision's single batch, and MUST leave committed state unchanged on any outcome but a commit.
 - The batch commits everywhere or nowhere (**E19**).
-- On replay, a record whose tag no declared facet claims MUST abort the activation.
+- On replay, a record whose tag no declared facet claims MUST abort the activation, and so MUST a snapshot's contribution under such a tag: the next snapshot would drop it.
 - Event reads and subscriptions deliver only facet 0's records (entity §7).
 
 ### 4.2 Logical and physical facets
@@ -104,6 +104,7 @@ A boundary between a consumer and the host.
 
 ### 4.4 Blob roots and collection safety
 
+- A blob that a record names MUST be durable (entity-storage §9) before the record's batch is appended, and MUST be a root from then on. A put that fails is a facet error at the decision (§3.1).
 - A facet MUST NOT collect the blob area.
 - The consumer invokes the collection (entity-storage §9) with its own roots, and the host MUST add every facet's root set, facet 0's included.
 - Facet 0's root set is the chunks of the snapshot the activation restored and of every snapshot it has saved since. Those name only the snapshots this activation knows of, so a collection drops nothing until every quorum would restore one of them (entity-storage §9).
@@ -131,18 +132,21 @@ It keeps nothing else. The owner, the times, and the set-user-id, set-group-id, 
 | Operation | Takes | Yields |
 |---|---|---|
 | directory | | the directory's path, valid once rehydration has materialized it |
-| capture | | the count of files and links written and removed and the durable tree's size, or an error: not materialized, directory lost, tree over the bound, or a local I/O failure |
+| capture | | the count of files and links written and removed and the durable tree's size, or an error: not materialized, directory lost, tree over the bound, too many changed paths, or a local I/O failure |
 | committed tree | | the committed durable tree's size and a digest of its paths, kinds, modes, and contents, or an error: not materialized |
 | clear | | nothing, or an error: not materialized, directory lost, or a local I/O failure |
 
 - A capture stages one record per path that is new or changed, with all that is kept of it, and one naming the deleted paths (**E19**). A mode or a target that changed alone is a change.
+- A capture's records MUST hold at most 64 KiB (2^16 bytes) of file contents in all. A record names any other content by its length, its blob id, and the ids of its chunks of at most 1 MiB (2^20 bytes), which are blobs (§4.4). A batch replicates as one message, and a transport bounds a message well below 64 MiB, so a tree's contents cannot travel in one.
+- A capture whose records would exceed 8 MiB (2^23 bytes) MUST fail and stage nothing. Only the number and the length of its changed paths can take it there.
+- A replay fetches the contents its records name before the first command (§3.1), and MUST abort the activation if the chunks are not the content of the recorded blob id. A content that a later record replaced or deleted is not fetched.
 - A path whose kind changed, a file that became a directory for one, is both deleted and written.
 - A batch MUST delete before it writes. It MUST delete what a directory holds before the directory, and write a directory before what it holds.
 - A capture of an unchanged tree stages nothing.
 - A capture or a clear replaces whatever the decision staged before it, so the last one decides what commits.
 - A clear empties the directory, the excluded names included, and stages the deletion of every durable path.
 - An entity type's exclusions are fixed: a capture reads a name excluded after its files were captured as their deletion.
-- The contribution is every durable path with all that is kept of it. A file's content travels as blobs, which are the root set (**F3**).
+- The contribution is every durable path with all that is kept of it. A file's content travels as blobs. The root set is those and every blob a replayed or captured record names (**F3**).
 - A snapshot that finds a durable file differing from its committed content MUST fail.
 - A restore MUST start from an empty directory. If it cannot remove what an earlier activation left, it MUST fail (**E20**). A directory whose mode forbids changing it is made writable first.
 - A recorded mode MUST NOT stop a later record from applying: directories take their modes after the last record.
@@ -167,7 +171,7 @@ A map from string keys to byte values, ordered by key bytes.
 
 ### 5.3 SQL (physical)
 
-A private database in the SQLite dialect, of 4 KiB pages, under two bounds its entity type declares with the facet: the database's size, 64 MiB (2^26 bytes) by default, and the pages one transaction captures, 4 MiB (2^22 bytes) by default. Each is a whole number of pages, at least two. Every operation returns failure as an error value: a statement's own, or a crossed bound's, which names the bound and is distinct from every statement error.
+A private database in the SQLite dialect, of 4 KiB pages, under two bounds its entity type declares with the facet: the database's size, 64 MiB (2^26 bytes) by default, and the pages one transaction captures, 4 MiB (2^22 bytes) by default. Each is a whole number of pages, at least two. Every operation returns failure as an error value: a statement's own; a crossed bound's, which names the bound; or that of a statement that ended the transaction. The three are distinct.
 
 | Operation | Takes | Yields |
 |---|---|---|
@@ -176,10 +180,12 @@ A private database in the SQLite dialect, of 4 KiB pages, under two bounds its e
 | query one | statement, parameters | the one row, or an error if the query yields any other number |
 
 - A decision's statements run in one implicit transaction.
+- A statement that fails MUST change nothing, and no record MUST hold a page it wrote. The transaction goes on without it.
+- A statement that ends the transaction itself, as a conflict clause that rolls back does, MUST fail with an error of its own kind. Nothing of the transaction is captured, and every later statement of the decision MUST fail with the same error.
 - At the transaction's local commit, before the append (**E20**), the host MUST capture exactly its writes, in order, as one record (**E19**).
 - Replay applies the recorded writes, not the statements (**F1**): a statement MAY be nondeterministic.
 - The contribution and the root set are the blobs of the database image at *S* (**F3**).
-- The host MUST refuse with an error a statement that controls a transaction or savepoint, attaches or detaches a database, creates a temporary table, index, trigger, or view, or is a pragma, a read included. A temporary object would live outside the bound and every capture.
+- The host MUST refuse with an error a statement that controls a transaction or savepoint, attaches or detaches a database, creates a temporary table, virtual table, index, trigger, or view, or is a pragma, a read included. A temporary object would live outside the bound and every capture.
 - A query yielding more than 10,000 rows MUST fail with an error, never truncate.
 - A statement that would grow the database past its bound, or after which the transaction's captured pages, counting the commit's, would exceed theirs, MUST fail with that bound's error, and the host MUST roll the whole transaction back. Nothing of it is captured or journaled, and the form keeps the last committed image (**E19**). Every later statement of the decision MUST fail with the same error. The decision's other writes still commit (§3.2).
 - A database over its bound, restored from a type that declared a larger one, still activates, and takes writes that do not grow it.

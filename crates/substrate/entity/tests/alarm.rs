@@ -2,12 +2,21 @@
 //! fires once with no caller, is consumed on fire, and honors cancel and
 //! re-arm. `alarm_index.rs` covers hibernation and the index behind it.
 
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use actor::Clock;
+use actor::Instant;
 use actor::LocalConfig;
 use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
+use actor_simulation::SimClock;
+use actor_simulation::SimEntropy;
+use actor_simulation::SimSpawner;
 use actor_simulation::SimSystem;
 use actor_simulation::Simulation;
 use entity::Entities;
@@ -117,4 +126,107 @@ fn an_armed_alarm_fires_at_most_once() {
         let status = sim.block_on(async move { g.ask(Status).await.expect("read") });
         assert_eq!(status, (fired, false), "{sets:?}");
     }
+}
+
+/// The simulated clock, counting the sleeps of an hour or more.
+#[derive(Clone)]
+struct CountingClock(SimClock, Arc<AtomicUsize>);
+
+impl Clock for CountingClock {
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
+
+    fn sleep(&self, dur: Duration) -> impl Future<Output = ()> + Send {
+        if dur >= HOUR {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+        self.0.sleep(dur)
+    }
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// An alarm counting its fires, on a system with a [`CountingClock`].
+#[derive(Default)]
+struct Reminder;
+
+impl Entity for Reminder {
+    type System = LocalSystem<CountingClock, SimEntropy, SimSpawner>;
+    type State = u64;
+    type Event = AlarmEvent;
+    type Facets = (Alarm,);
+    const ENTITY_TYPE: &'static str = "test.Reminder";
+
+    fn apply(fired: &mut u64, _event: &AlarmEvent) {
+        *fired += 1;
+    }
+
+    async fn on_alarm(&self, _fired: &u64, _ctx: &EntityCtx<Self>) -> Vec<AlarmEvent> {
+        vec![AlarmEvent::Fired]
+    }
+}
+
+/// Arm the deadline given, if any, and reply with the fires so far.
+#[derive(Clone, Serialize, Deserialize)]
+struct Fires(Option<Duration>);
+impl Message for Fires {
+    type Reply = u64;
+    const MANIFEST: Manifest = Manifest::new("test.AlarmFires");
+}
+impl EntityHandler<Fires> for Reminder {
+    async fn handle(
+        &self,
+        fired: &u64,
+        msg: Fires,
+        ctx: &EntityCtx<Self>,
+    ) -> (Vec<AlarmEvent>, u64) {
+        if let Some(after) = msg.0 {
+            ctx.alarm().set_after(after);
+        }
+        (vec![], *fired)
+    }
+}
+
+/// A busy entity that puts a distant deadline off at every commit keeps one
+/// timer, and still fires at the last deadline and not before.
+#[test]
+fn a_deadline_put_off_at_every_commit_leaves_one_timer() {
+    let sim = Simulation::new(4);
+    let sleeps = Arc::new(AtomicUsize::new(0));
+    let system = LocalSystem::start(
+        CountingClock(sim.clock(), Arc::clone(&sleeps)),
+        sim.entropy(),
+        sim.spawner(),
+        LocalConfig::default(),
+    );
+    let entities = system.entities::<Reminder>(EntityConfig {
+        idle_after: Duration::ZERO, // resident, so only the timer can fire it
+        ..EntityConfig::default()
+    });
+    let entity = entities.entity("a/0");
+    let clock = sim.clock();
+    let read = move |after: Duration| {
+        let (entity, clock) = (entity.clone(), clock.clone());
+        async move {
+            clock.sleep(after).await;
+            entity.ask(Fires(None)).await.expect("read")
+        }
+    };
+    let entity = entities.entity("a/0");
+    let clock = sim.clock();
+    sim.block_on(async move {
+        for _ in 0..50 {
+            entity.ask(Fires(Some(HOUR))).await.expect("set commits");
+            clock.sleep(Duration::from_secs(1)).await;
+        }
+    });
+    assert_eq!(
+        sleeps.load(Ordering::Relaxed),
+        1,
+        "one timer for 50 deadlines"
+    );
+    // The first deadline has passed, and the last, 48 s after it, has not.
+    assert_eq!(sim.block_on(read(HOUR - Duration::from_secs(20))), 0);
+    assert_eq!(sim.block_on(read(Duration::from_secs(30))), 1);
 }

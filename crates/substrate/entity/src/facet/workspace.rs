@@ -3,9 +3,15 @@
 //!
 //! Tools write the directory directly. A capture diffs it against the committed
 //! index and stages each changed directory, file, and symlink whole, so replay
-//! writes what the capture read and never re-runs a tool (F1). The directory is a cache that a failed outcome
-//! discards (E20). A snapshot stores each file as content-addressed chunks, so an
-//! unchanged file costs no upload.
+//! writes what the capture read and never re-runs a tool (F1). The directory is
+//! a cache that a failed outcome discards (E20).
+//!
+//! A batch replicates as one message, which the transport bounds, so a capture
+//! journals little content itself: past [`MAX_INLINE_BYTES`] it puts a file in
+//! the blob area as content-addressed chunks, before the batch commits, and
+//! journals their ids. A snapshot stores every file that way and names the
+//! chunks a capture or an earlier snapshot put, so an unchanged file costs no
+//! upload.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -46,6 +52,17 @@ mod tree;
 pub const MAX_TREE_BYTES: u64 = 64 << 20;
 
 const CHUNK_BYTES: usize = 1 << 20;
+
+/// The file contents one capture journals in its records, in all; the rest go to
+/// the blob area. A round of puts costs a small capture more than the bytes it
+/// saves the journal. Recovery reads every record since the last snapshot in one
+/// message, so this also keeps many small captures from filling it.
+const MAX_INLINE_BYTES: usize = 64 << 10;
+
+/// The bound on a capture's records, half the transport's 16 MiB message: the
+/// rest of the batch shares it. The records hold every changed path, whose
+/// content [`MAX_TREE_BYTES`] bounds and whose number nothing does.
+const MAX_RECORD_BYTES: usize = 8 << 20;
 
 /// The names a capture skips, at any depth of the tree (entity-facets §5.1): the
 /// workspace's exclusions. An entity type chooses
@@ -92,6 +109,12 @@ pub enum WorkspaceError {
         bytes: u64,
         cap: u64,
     },
+    /// The changed paths alone take `bytes` of journal, over the `cap` one
+    /// capture may add. Nothing was staged, as for [`TooLarge`](Self::TooLarge).
+    TooManyPaths {
+        bytes: u64,
+        cap: u64,
+    },
     /// A capture that fails on a read staged nothing either.
     Io(String),
 }
@@ -107,6 +130,12 @@ impl std::fmt::Display for WorkspaceError {
                     "durable workspace is {bytes} bytes, over the {cap}-byte cap"
                 )
             }
+            WorkspaceError::TooManyPaths { bytes, cap } => {
+                write!(
+                    f,
+                    "the changed paths take {bytes} bytes of journal, over the {cap}-byte cap"
+                )
+            }
             WorkspaceError::Io(e) => write!(f, "workspace io: {e}"),
         }
     }
@@ -118,10 +147,9 @@ impl std::error::Error for WorkspaceError {}
 /// its own envelope (compatibility §3.2).
 const RECORD: compatibility::Stamp = compatibility::Stamp::new(
     b"ENWSPC",
-    compatibility::Format::new("entity.workspace.record", 1),
+    compatibility::Format::new("entity.workspace.record", 2),
 );
 
-/// One record per path written keeps a record no larger than the largest file.
 /// A batch removes before it writes, children before their directory, and
 /// writes a directory before its children, so each record applies to the tree
 /// the ones before it left.
@@ -134,9 +162,24 @@ enum WorkspaceRecord {
 /// One path of the durable tree, as a record carries it.
 #[derive(Serialize, Deserialize)]
 enum Node {
-    Dir { mode: u32 },
-    File { mode: u32, bytes: Vec<u8> },
-    Link { target: Vec<u8> },
+    Dir {
+        mode: u32,
+    },
+    File {
+        mode: u32,
+        bytes: Vec<u8>,
+    },
+    Link {
+        target: Vec<u8>,
+    },
+    /// A file whose content is in the blob area, put there before the record
+    /// was appended.
+    Chunked {
+        mode: u32,
+        len: u64,
+        hash: BlobId,
+        chunks: Vec<BlobId>,
+    },
 }
 
 /// The snapshot contribution: the durable tree in path order, so a directory
@@ -176,8 +219,8 @@ struct FileEntry {
     mode: u32,
     len: u64,
     hash: BlobId,
-    /// The last snapshot's chunks while the file is unchanged since; `None` when
-    /// the next snapshot must read it.
+    /// The content's chunks in the blob area, if a capture or a snapshot put
+    /// them there; `None` when the next snapshot must.
     chunks: Option<Vec<BlobId>>,
     /// A local cache that lets capture skip hashing. Never journaled.
     stat: Option<FileStat>,
@@ -211,10 +254,23 @@ impl Entry {
 struct WorkspaceDir {
     root: PathBuf,
     index: Mutex<BTreeMap<String, Entry>>,
+    /// The replayed files whose content rehydration has yet to fetch. A later
+    /// record replaces or removes a file at no cost, and its superseded
+    /// content is never fetched.
+    unfetched: Mutex<BTreeSet<String>>,
     roots: Mutex<RootSet>,
 }
 
 impl WorkspaceDir {
+    fn new(root: PathBuf, index: BTreeMap<String, Entry>, roots: RootSet) -> WorkspaceDir {
+        WorkspaceDir {
+            root,
+            index: Mutex::new(index),
+            unfetched: Mutex::default(),
+            roots: Mutex::new(roots),
+        }
+    }
+
     /// The directory on disk. A root that vanished, or that is no directory
     /// any more, is lost.
     fn tree(&self) -> Result<Tree, WorkspaceError> {
@@ -243,10 +299,31 @@ impl WorkspaceForm {
 pub struct WorkspaceStage {
     /// Children before their directory.
     removes: Vec<String>,
-    /// In path order.
-    writes: Vec<(String, Node)>,
-    /// The index entry of each write.
+    /// The index entry of each path written.
     entries: Vec<(String, Entry)>,
+    /// The encoded records: the removes, then each write in path order.
+    records: Vec<Vec<u8>>,
+    /// The chunks the records name that the area may not hold yet.
+    blobs: BTreeMap<BlobId, Vec<u8>>,
+    /// Set by the seal: whose roots the put chunks join.
+    dir: Option<Arc<WorkspaceDir>>,
+}
+
+impl WorkspaceStage {
+    fn removing(removes: Vec<String>) -> WorkspaceStage {
+        let mut stage = WorkspaceStage::default();
+        if !removes.is_empty() {
+            stage.push(&WorkspaceRecord::Remove {
+                paths: removes.clone(),
+            });
+        }
+        stage.removes = removes;
+        stage
+    }
+
+    fn push(&mut self, record: &WorkspaceRecord) {
+        self.records.push(RECORD.stamp(&encode_payload(record)));
+    }
 }
 
 impl<X: Exclusions> Facet for Workspace<X> {
@@ -267,30 +344,31 @@ impl<X: Exclusions> Facet for Workspace<X> {
     /// The index changes here, not in capture: every failure after this point
     /// discards the form (E20), so the index cannot drift from the journal.
     fn seal(form: &mut WorkspaceForm, stage: &mut WorkspaceStage) -> Result<(), FacetError> {
-        if stage.writes.is_empty() && stage.removes.is_empty() {
-            return Ok(());
-        }
-        let mut index = form.dir()?.index.lock().expect("workspace index lock");
+        let dir = form.dir()?;
+        let mut index = dir.index.lock().expect("workspace index lock");
         for path in &stage.removes {
             index.remove(path);
         }
         index.extend(std::mem::take(&mut stage.entries));
+        stage.dir = Some(Arc::clone(dir));
+        Ok(())
+    }
+
+    /// Every chunk is rooted before the append. Until then a collection keeps
+    /// it as a put of the current decision (entity-facets §4.4).
+    async fn put_blobs(stage: &mut WorkspaceStage, env: &FacetEnv) -> Result<(), FacetError> {
+        let Some(dir) = stage.dir.take() else {
+            return Ok(());
+        };
+        let blobs = std::mem::take(&mut stage.blobs).into_values().collect();
+        let put = put_chunked(env.blobs(), blobs, "workspace capture").await?;
+        let mut roots = dir.roots.lock().expect("workspace roots lock");
+        roots.extend(put);
         Ok(())
     }
 
     fn drain(stage: WorkspaceStage) -> Vec<Vec<u8>> {
-        let removes = (!stage.removes.is_empty()).then_some(WorkspaceRecord::Remove {
-            paths: stage.removes,
-        });
-        let writes = stage
-            .writes
-            .into_iter()
-            .map(|(path, node)| WorkspaceRecord::Write { path, node });
-        removes
-            .into_iter()
-            .chain(writes)
-            .map(|record| RECORD.stamp(&encode_payload(&record)))
-            .collect()
+        stage.records
     }
 
     fn fold(form: &mut WorkspaceForm, payload: &[u8]) -> Result<(), FacetError> {
@@ -301,9 +379,11 @@ impl<X: Exclusions> Facet for Workspace<X> {
         let record = decode_payload("workspace record", body)?;
         let tree = Tree::open(&dir.root).map_err(io_facet_err("workspace"))?;
         let mut index = dir.index.lock().expect("workspace index lock");
+        let mut unfetched = dir.unfetched.lock().expect("workspace unfetched lock");
         match record {
             WorkspaceRecord::Remove { paths } => {
                 for path in paths {
+                    unfetched.remove(&path);
                     match index.get(&path) {
                         Some(entry) if entry.is_dir() => tree.remove_dir(&path),
                         Some(_) => tree.remove_file(&path),
@@ -317,6 +397,7 @@ impl<X: Exclusions> Facet for Workspace<X> {
                 }
             }
             WorkspaceRecord::Write { path, node } => {
+                unfetched.remove(&path);
                 let entry = match node {
                     Node::Dir { mode } => tree.put_dir(&path).map(|()| Entry::Dir { mode }),
                     Node::File { mode, bytes } => tree.put_file(&path, mode, &bytes).map(|()| {
@@ -331,6 +412,23 @@ impl<X: Exclusions> Facet for Workspace<X> {
                     Node::Link { target } => tree
                         .put_link(&path, &target)
                         .map(|()| Entry::Link { target }),
+                    Node::Chunked {
+                        mode,
+                        len,
+                        hash,
+                        chunks,
+                    } => {
+                        let mut roots = dir.roots.lock().expect("workspace roots lock");
+                        roots.extend(chunks.iter().copied());
+                        unfetched.insert(path.clone());
+                        Ok(Entry::File(FileEntry {
+                            mode,
+                            len,
+                            hash,
+                            chunks: Some(chunks),
+                            stat: None,
+                        }))
+                    }
                 }
                 .map_err(path_err(&path))?;
                 index.insert(path, entry);
@@ -339,9 +437,12 @@ impl<X: Exclusions> Facet for Workspace<X> {
         Ok(())
     }
 
-    /// Set the directories' modes, once no record is left to write under them.
-    async fn rehydrate(form: &WorkspaceForm, _env: &FacetEnv) -> Result<(), FacetError> {
-        form.dir()?.set_dir_modes()
+    /// Fetch the files whose records named their content, then set the
+    /// directories' modes, once nothing is left to write under them.
+    async fn rehydrate(form: &WorkspaceForm, env: &FacetEnv) -> Result<(), FacetError> {
+        let dir = form.dir()?;
+        dir.fetch_files(env).await?;
+        dir.set_dir_modes()
     }
 
     fn discard(form: &mut WorkspaceForm) {
@@ -474,11 +575,8 @@ impl<X: Exclusions> Facet for Workspace<X> {
                 index.insert(path, entry);
             }
         }
-        Ok(WorkspaceForm(Some(Arc::new(WorkspaceDir {
-            root,
-            index: Mutex::new(index),
-            roots: Mutex::new(roots),
-        }))))
+        let dir = WorkspaceDir::new(root, index, roots);
+        Ok(WorkspaceForm(Some(Arc::new(dir))))
     }
 
     fn roots(form: &WorkspaceForm) -> BTreeSet<BlobId> {
@@ -490,6 +588,37 @@ impl<X: Exclusions> Facet for Workspace<X> {
 }
 
 impl WorkspaceDir {
+    async fn fetch_files(&self, env: &FacetEnv) -> Result<(), FacetError> {
+        let unfetched =
+            std::mem::take(&mut *self.unfetched.lock().expect("workspace unfetched lock"));
+        let files: Vec<(String, FileEntry)> = {
+            let index = self.index.lock().expect("workspace index lock");
+            let file = |path: String| match index.get(&path) {
+                Some(Entry::File(file)) => Some((path, file.clone())),
+                _ => None,
+            };
+            unfetched.into_iter().filter_map(file).collect()
+        };
+        let chunks = files
+            .iter()
+            .map(|(_, file)| file.chunks.as_deref().unwrap_or_default());
+        let contents = join_all_results(
+            chunks.map(|chunks| get_concat(env.blobs(), chunks, "workspace record")),
+        )
+        .await?;
+        let tree = Tree::open(&self.root).map_err(io_facet_err("workspace"))?;
+        for ((path, file), content) in files.iter().zip(contents) {
+            if !file.hash.verifies(&content) {
+                return Err(FacetError(format!(
+                    "workspace: the chunks of {path} are not the content its record names"
+                )));
+            }
+            tree.put_file(path, file.mode, &content)
+                .map_err(path_err(path))?;
+        }
+        Ok(())
+    }
+
     fn set_dir_modes(&self) -> Result<(), FacetError> {
         let tree = Tree::open(&self.root).map_err(io_facet_err("workspace"))?;
         let index = self.index.lock().expect("workspace index lock");
@@ -607,10 +736,7 @@ where
             // Staged last, once nothing can fail: what an earlier capture of
             // this command staged is gone from the directory too.
             let index = dir.index.lock().expect("workspace index lock");
-            *stage = WorkspaceStage {
-                removes: index.keys().rev().cloned().collect(),
-                ..WorkspaceStage::default()
-            };
+            *stage = WorkspaceStage::removing(index.keys().rev().cloned().collect());
             Ok(())
         })
     }
@@ -645,20 +771,30 @@ fn capture_into(
     let mut index = dir.index.lock().expect("workspace index lock");
     // Collected here and staged after the last read: a scan that fails
     // part-way stages nothing (entity-facets §3.2).
-    let mut staged = WorkspaceStage {
-        removes: index
-            .iter()
-            .rev()
-            .filter(|(path, entry)| !found.get(*path).is_some_and(|seen| entry.same_kind(seen)))
-            .map(|(path, _)| path.clone())
-            .collect(),
-        ..WorkspaceStage::default()
-    };
+    let gone = index
+        .iter()
+        .rev()
+        .filter(|(path, entry)| !found.get(*path).is_some_and(|seen| entry.same_kind(seen)))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let mut staged = WorkspaceStage::removing(gone);
     let removed = staged
         .removes
         .iter()
         .filter(|path| !index[*path].is_dir())
         .count();
+    // The area holds what the committed tree names. Its files that this capture
+    // changes count too: only a later collection can drop their chunks.
+    let stored: BTreeSet<BlobId> = index
+        .values()
+        .filter_map(|entry| match entry {
+            Entry::File(file) => file.chunks.as_ref(),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect();
+    let mut inline = MAX_INLINE_BYTES;
     let mut written = 0;
     for (path, seen) in found {
         let (node, entry) = match (seen, index.get_mut(&path)) {
@@ -698,19 +834,49 @@ fn capture_into(
                     old.stat = stat;
                     continue;
                 }
+                let (node, chunks) = if let Some(left) = inline.checked_sub(bytes.len()) {
+                    inline = left;
+                    (Node::File { mode, bytes }, None)
+                } else {
+                    let mut chunks = Vec::with_capacity(bytes.len().div_ceil(CHUNK_BYTES));
+                    for chunk in bytes.chunks(CHUNK_BYTES) {
+                        let id = BlobId::of(chunk);
+                        if !stored.contains(&id) {
+                            staged.blobs.entry(id).or_insert_with(|| chunk.to_vec());
+                        }
+                        chunks.push(id);
+                    }
+                    let node = Node::Chunked {
+                        mode,
+                        len,
+                        hash,
+                        chunks: chunks.clone(),
+                    };
+                    (node, Some(chunks))
+                };
                 let entry = Entry::File(FileEntry {
                     mode,
                     len,
                     hash,
-                    chunks: None,
+                    chunks,
                     stat,
                 });
-                (Node::File { mode, bytes }, entry)
+                (node, entry)
             }
         };
         written += usize::from(!entry.is_dir());
-        staged.writes.push((path.clone(), node));
+        staged.push(&WorkspaceRecord::Write {
+            path: path.clone(),
+            node,
+        });
         staged.entries.push((path, entry));
+    }
+    let record_bytes: usize = staged.records.iter().map(Vec::len).sum();
+    if record_bytes > MAX_RECORD_BYTES {
+        return Err(WorkspaceError::TooManyPaths {
+            bytes: record_bytes as u64,
+            cap: MAX_RECORD_BYTES as u64,
+        });
     }
     *stage = staged;
     Ok(WorkspaceCapture {
@@ -736,11 +902,7 @@ mod tests {
     use super::*;
 
     fn dir_at(root: &Path) -> WorkspaceDir {
-        WorkspaceDir {
-            root: root.to_path_buf(),
-            index: Mutex::new(BTreeMap::new()),
-            roots: Mutex::new(RootSet::default()),
-        }
+        WorkspaceDir::new(root.to_path_buf(), BTreeMap::new(), RootSet::default())
     }
 
     fn form_at(root: &Path) -> WorkspaceForm {
@@ -930,13 +1092,105 @@ mod tests {
         let mut stage = WorkspaceStage::default();
         let err = capture_into(&dir, &[], &mut stage).expect_err("the second read fails");
         assert!(matches!(err, WorkspaceError::Io(_)), "{err}");
-        assert!(stage.writes.is_empty(), "the first file's write was staged");
-        assert!(stage.removes.is_empty());
+        assert!(
+            stage.records.is_empty(),
+            "the first file's write was staged"
+        );
+        assert!(stage.entries.is_empty() && stage.removes.is_empty());
 
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
         let capture = capture_into(&dir, &[], &mut stage).expect("both files read");
         assert_eq!(capture.written, 2);
-        assert_eq!(stage.writes.len(), 2, "the retry stages both");
+        assert_eq!(stage.records.len(), 2, "the retry stages both");
+    }
+
+    /// The record of the write to `path` in `records`.
+    fn written(records: &[Vec<u8>], path: &str) -> Node {
+        let decoded = records.iter().map(|record| {
+            let body = RECORD.unstamp(record).expect("stamped");
+            decode_payload("record", body).expect("decodes")
+        });
+        decoded
+            .filter_map(|record| match record {
+                WorkspaceRecord::Write { path: at, node } if at == path => Some(node),
+                _ => None,
+            })
+            .next_back()
+            .expect("the path was written")
+    }
+
+    /// A capture's records hold its first 64 KiB of content, and name the
+    /// rest, of which it puts only the chunks the committed tree does not name.
+    #[test]
+    fn a_capture_puts_what_its_records_cannot_hold_and_the_area_lacks() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let put = |name: &str, bytes: &[u8]| fs::write(scratch.path().join(name), bytes).unwrap();
+        let mut form = form_at(scratch.path());
+        let mut big: Vec<u8> = (0..3u8).flat_map(|n| vec![n; CHUNK_BYTES]).collect();
+        put("a", &[1; 40 << 10]);
+        put("b", &[2; 40 << 10]);
+        put("c", &[3; 24 << 10]);
+        put("d", &big);
+
+        let mut stage = WorkspaceStage::default();
+        capture_into(form.dir().unwrap(), &[], &mut stage).expect("capture");
+        assert_eq!(stage.blobs.len(), 4, "b whole, and the chunks of d");
+        assert!(stage.blobs.iter().all(|(id, bytes)| id.verifies(bytes)));
+        <Workspace>::seal(&mut form, &mut stage).expect("seal");
+        let records = <Workspace>::drain(stage);
+        assert!(matches!(written(&records, "a"), Node::File { .. }));
+        assert!(matches!(written(&records, "b"), Node::Chunked { .. }));
+        assert!(matches!(written(&records, "c"), Node::File { .. }));
+
+        big.push(9);
+        put("d", &big);
+        let mut stage = WorkspaceStage::default();
+        capture_into(form.dir().unwrap(), &[], &mut stage).expect("capture");
+        let fresh: Vec<&Vec<u8>> = stage.blobs.values().collect();
+        assert_eq!(fresh, [&vec![9]], "only the chunk that is new");
+        let Node::Chunked { len, chunks, .. } = written(&stage.records, "d") else {
+            panic!("d is over the inline bound");
+        };
+        assert_eq!((len, chunks.len()), (big.len() as u64, 4));
+    }
+
+    /// Paths whose records no message could carry are refused, and nothing is
+    /// staged for them.
+    #[test]
+    fn a_capture_of_too_many_paths_stages_nothing() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        // A committed tree whose files are all gone from the directory.
+        let long = |n: usize| (format!("{n:0>800}"), Entry::Dir { mode: 0o755 });
+        let index = (0..=MAX_RECORD_BYTES / 800).map(long).collect();
+        let dir = WorkspaceDir::new(scratch.path().to_path_buf(), index, RootSet::default());
+        let mut stage = WorkspaceStage::default();
+        let err = capture_into(&dir, &[], &mut stage).expect_err("refused");
+        assert!(matches!(err, WorkspaceError::TooManyPaths { .. }), "{err}");
+        assert!(stage.records.is_empty() && stage.entries.is_empty());
+    }
+
+    /// A replayed record that names chunks leaves the file to rehydration, and
+    /// a later record of the path leaves nothing to fetch.
+    #[test]
+    fn a_superseded_content_is_never_fetched() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let mut form = form_at(scratch.path());
+        let chunked = || Node::Chunked {
+            mode: 0o644,
+            len: 3,
+            hash: BlobId::of(b"old"),
+            chunks: vec![BlobId::of(b"old")],
+        };
+        for path in ["rewritten", "removed", "kept"] {
+            <Workspace>::fold(&mut form, &write(path, chunked())).unwrap();
+        }
+        <Workspace>::fold(&mut form, &write("rewritten", file(b"new"))).unwrap();
+        let paths = vec!["removed".into()];
+        <Workspace>::fold(&mut form, &record(&WorkspaceRecord::Remove { paths })).unwrap();
+        let unfetched = form.dir().unwrap().unfetched.lock().unwrap().clone();
+        assert_eq!(unfetched, BTreeSet::from(["kept".to_string()]));
+        let roots = <Workspace>::roots(&form);
+        assert_eq!(roots, BTreeSet::from([BlobId::of(b"old")]));
     }
 
     #[test]

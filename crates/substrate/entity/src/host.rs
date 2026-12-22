@@ -89,8 +89,8 @@ impl Message for CheckIdle {
     const MANIFEST: Manifest = Manifest::new("entity.CheckIdle");
 }
 
-/// The alarm timer's tick. A tick from a superseded arm carries a stale `epoch`
-/// and is ignored, which is how a timer is canceled.
+/// The alarm timer's tick. One from a timer that a sooner deadline superseded
+/// carries a stale `epoch` and is ignored.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct AlarmDue {
     epoch: u64,
@@ -278,6 +278,8 @@ pub struct Host<G: Entity> {
     /// Dropped with the host, which ends every subscription (§7.2).
     sinks: Vec<async_channel::Sender<Arc<RecordBatch>>>,
     alarm_epoch: u64,
+    /// When the one alarm timer that counts ends, if it has not.
+    alarm_timer: Option<actor::Instant>,
     /// The node's alarm index, for a type that declares the alarm facet.
     alarm_index: Option<AlarmWiring<G::System>>,
     index_sync: IndexSync,
@@ -323,6 +325,7 @@ impl<G: Entity> Host<G> {
             idle_window,
             sinks: Vec::new(),
             alarm_epoch: 0,
+            alarm_timer: None,
             alarm_index,
             index_sync: IndexSync::Unsynced,
             sync_epoch: 0,
@@ -399,6 +402,7 @@ impl<G: Entity> Host<G> {
         {
             Some((s_seq, bytes)) if s_seq <= head => {
                 let composite = CompositeSnapshot::decode(&bytes, codec.name())?;
+                composite.claimed_by(<G::Facets as FacetSeams>::TAGS)?;
                 let env = self.facet_env(ctx);
                 // Adopt the chunks as roots before fetching them (**F3**).
                 self.activation
@@ -587,11 +591,12 @@ impl<G: Entity> Host<G> {
                 return Err(EntityError::Call(CallError::Serialization(reason)));
             }
         };
-        let facet_records = match self.activation.facets.seal_and_drain() {
+        let env = self.facet_env(ctx);
+        let facet_records = match self.activation.facets.records(&env).await {
             Ok(records) => records,
             Err(e) => {
                 self.forced_step_down(ctx).await;
-                return Err(EntityError::Unavailable(format!("facet seal: {e}")));
+                return Err(EntityError::Unavailable(format!("facet records: {e}")));
             }
         };
         for (tag, payload) in &facet_records {
@@ -882,16 +887,24 @@ impl<G: Entity> Host<G> {
         }));
     }
 
-    /// Arm the timer from the folded alarm, superseding any earlier one. Called
-    /// after every commit and at activation, so it tracks the durable form.
+    /// Have a timer end no later than the folded alarm. Called after every
+    /// commit and at activation, so it tracks the durable form.
+    ///
+    /// A timer cannot be canceled, so one that ends at or before the deadline
+    /// is kept, and its tick arms the next: a busy entity that puts a distant
+    /// deadline off at each commit would otherwise leave a timer behind at each.
     fn arm_alarm(&mut self, ctx: &Ctx<Host<G>>) {
         self.sync_alarm_index(ctx);
-        self.alarm_epoch = self.alarm_epoch.wrapping_add(1);
         let Some(due_nanos) = self.activation.facets.alarm_due() else {
             return;
         };
-        let epoch = self.alarm_epoch;
         let at = actor::Instant::from_nanos(due_nanos);
+        if self.alarm_timer.is_some_and(|timer| timer <= at) {
+            return;
+        }
+        self.alarm_timer = Some(at);
+        self.alarm_epoch = self.alarm_epoch.wrapping_add(1);
+        let epoch = self.alarm_epoch;
         let delay = at.duration_since(ctx.system().now());
         let me: ActorRef<Host<G>> = ctx.this();
         let sleep = ctx.system().sleep(delay);
@@ -1003,6 +1016,7 @@ impl<G: Entity> Handler<AlarmDue> for Host<G> {
         if msg.epoch != self.alarm_epoch {
             return;
         }
+        self.alarm_timer = None;
         let now = ctx.system().now();
         match self.activation.facets.alarm_due() {
             // A failed commit steps down; the next activation re-arms.
