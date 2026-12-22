@@ -5,15 +5,19 @@
 //! does not lead the name's shard answers `NotLeader(hint)` at once, and the
 //! caller's `EntityRef` follows the hint under its own deadline.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actor::Actor;
 use actor::ActorRef;
 use actor::ActorSystem;
+use actor::CallError;
 use actor::Ctx;
 use actor::Handler;
 use actor::HandlerRegistry;
@@ -163,6 +167,20 @@ impl Message for Recovered {
     const MANIFEST: Manifest = Manifest::new("entity.ActivatorRecovered");
 }
 
+/// Whether a resident host still takes messages, asked by whether its mailbox
+/// takes this one. Local only, as [`Recovered`].
+#[derive(Serialize, Deserialize)]
+struct Probe;
+
+impl Message for Probe {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("entity.Probe");
+}
+
+impl<G: Entity> Handler<Probe> for Host<G> {
+    async fn handle(&mut self, _msg: Probe, _ctx: &Ctx<Host<G>>) {}
+}
+
 /// What this node serves a name under: the shard, the move that brought the
 /// name there ([`ShardMapSource::tenure`]), and the shard's term. While all
 /// three stand, no other leader and no other shard has appended to it.
@@ -187,6 +205,8 @@ struct Resident<G: Entity> {
     /// Its idle window before jitter (§8), which the next activation grows
     /// from if it comes soon.
     window: Duration,
+    /// Set as the activation ends, and never for one that failed to begin.
+    ended: Arc<AtomicBool>,
 }
 
 /// The idle window of a name's next activation (entity §8): twice its last
@@ -238,8 +258,9 @@ pub(crate) struct Activator<G: Entity> {
     /// first, and one that finds no room is not kept.
     ended: HashMap<EntityId, (actor::Instant, Duration)>,
     /// Committed-head floors of non-resident names, each valid only under the
-    /// hold it was recovered in.
-    floors: HashMap<EntityId, (Hold, Seq)>,
+    /// hold it was recovered in. Ordered, so that the one evicted is the same on
+    /// every run: a simulation must be deterministic.
+    floors: BTreeMap<EntityId, (Hold, Seq)>,
     /// Names with a floor recovery in flight, each with its token. Per name,
     /// so activating one name never discards another name's recovery.
     warming: HashMap<EntityId, u64>,
@@ -273,7 +294,7 @@ impl<G: Entity> Activator<G> {
         Activator {
             table: HashMap::new(),
             ended: HashMap::new(),
-            floors: HashMap::new(),
+            floors: BTreeMap::new(),
             warming: HashMap::new(),
             warm_epoch: 0,
             confirmed: HashMap::new(),
@@ -303,6 +324,11 @@ impl<G: Entity> Activator<G> {
         if let Some(resident) = self.table.get_mut(&id) {
             let live = ctx.system().resolve_local::<Host<G>>(resident.host.id());
             if live.is_some() && (resident.shard, resident.tenure) == (shard.index, tenure) {
+                // A host that is ending takes no message, and keeps its id until
+                // its hook has run. The caller retries until it is gone.
+                if resident.host.try_tell(Probe) == Err(CallError::DeadLetter) {
+                    return Err(EntityError::NotLeader(ctx.system().node()));
+                }
                 return Ok(resident.host.clone());
             }
             if live.is_some() {
@@ -313,7 +339,9 @@ impl<G: Entity> Activator<G> {
             }
             // It hibernated about now, and its `Terminated` has yet to land,
             // which will find no entry to record.
-            last = Some((now, resident.window));
+            if resident.ended.load(Ordering::Acquire) {
+                last = Some((now, resident.window));
+            }
             self.table.remove(&id);
         }
         let window = idle_window(&self.config, last, now);
@@ -337,6 +365,8 @@ impl<G: Entity> Activator<G> {
         let shard_map = Arc::clone(&self.shard_map);
         let committed = Published::new();
         let cell = Arc::clone(&committed);
+        let ended = Arc::new(AtomicBool::new(false));
+        let ends = Arc::clone(&ended);
         let host = ctx.spawn_with(move || {
             let activation = Arc::new(Activation {
                 entity_type,
@@ -347,7 +377,7 @@ impl<G: Entity> Activator<G> {
                 watches: std::sync::Mutex::new(Vec::new()),
                 compactions: std::sync::Mutex::new(Vec::new()),
                 committed: Arc::clone(&cell),
-                ended: Arc::default(),
+                ended: Arc::clone(&ends),
             });
             Host::new(
                 (factory)(),
@@ -372,6 +402,7 @@ impl<G: Entity> Activator<G> {
                 host: host.clone(),
                 committed,
                 window,
+                ended,
             },
         );
         Ok(host)
@@ -567,7 +598,9 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
                     // confirms itself or ends, and either way a retry gets a
                     // floor it can trust.
                     _ => {
-                        let _ = resident.host.tell(ConfirmHead).await;
+                        // Not awaited: a full mailbox holds such a nudge already,
+                        // or a command, which confirms the rebuild itself.
+                        let _ = resident.host.try_tell(ConfirmHead);
                         return Ok(ReadReply::Warming);
                     }
                 }
@@ -650,10 +683,8 @@ impl<G: Entity> Handler<Recovered> for Activator<G> {
         }
         // Evict one entry, not all: clearing would send every poller into a
         // fresh quorum recovery at once.
-        if self.floors.len() >= self.config.host_cache_capacity
-            && let Some(evict) = self.floors.keys().next().cloned()
-        {
-            self.floors.remove(&evict);
+        if self.floors.len() >= self.config.host_cache_capacity {
+            self.floors.pop_first();
         }
         self.floors.insert(msg.id, (msg.under, head));
     }
@@ -671,7 +702,8 @@ impl<G: Entity> Handler<RoundEnded> for Activator<G> {
 }
 
 impl<G: Entity> Handler<Terminated> for Activator<G> {
-    /// Drop the ended host's entry and remember when it ended (§8).
+    /// Drop the ended host's entry and remember when it ended (§8). One whose
+    /// activation failed leaves nothing to remember.
     async fn handle(&mut self, signal: Terminated, ctx: &Ctx<Activator<G>>) {
         let Some(id) = self
             .table
@@ -682,6 +714,9 @@ impl<G: Entity> Handler<Terminated> for Activator<G> {
             return;
         };
         let resident = self.table.remove(&id).expect("just found");
+        if !resident.ended.load(Ordering::Acquire) {
+            return;
+        }
         let now = ctx.system().now();
         if self.ended.len() >= self.config.host_cache_capacity {
             // Retain, not evict-one: which one a hash map yields is not

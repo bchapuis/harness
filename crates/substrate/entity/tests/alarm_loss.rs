@@ -10,10 +10,12 @@
 //! deployment hosts it against hosted through `unwired_alarms`, which withholds
 //! the registration from the host and never starts the driver loop.
 //!
-//! **What is asserted is the relationship, not a rate.** Frame loss makes any
-//! given `ask` liable to fail in both arms, so "the alarm arm committed less often" is
-//! not a defect and a threshold on it would be a flake. The check is categorical:
-//! it fails where the alarm arm commits nothing while the plain arm commits.
+//! **What is asserted is the relationship, not a rate, and over all the seeds of a
+//! loss rate.** Frame loss makes any given `ask` liable to fail in both arms, so "the
+//! alarm arm committed less often" is not a defect. Nor is one seed where it commits
+//! nothing: at one frame in three, either arm does so at about one seed in a hundred
+//! by chance. Over 240 seeds the two arms commit equally, 3.0 of 8, so eight seeds
+//! put the alarm arm under a third of the plain one only if the wiring stalls it.
 
 mod support;
 
@@ -137,31 +139,33 @@ fn commits(seed: u64, wiring: Wiring, one_in: u64) -> usize {
 
 #[test]
 fn alarm_wiring_costs_no_commit_progress_under_frame_loss() {
-    let mut dry = Vec::new();
+    let mut stalled = Vec::new();
     let mut summary = Vec::new();
     let mut plain_ever_committed = false;
 
     for one_in in LOSS_RATES {
+        let (mut all_alarms, mut all_plain) = (0, 0);
         for seed in sweep_seeds(0..8) {
             let alarms = commits(seed, Wiring::Alarms, one_in);
             let plain = commits(seed, Wiring::Plain, one_in);
-            plain_ever_committed |= plain > 0;
+            all_alarms += alarms;
+            all_plain += plain;
             summary.push(format!(
                 "1-in-{one_in} seed {seed}: alarms {alarms}/{OPS}, plain {plain}/{OPS}"
             ));
-            // Collected rather than asserted per seed, so a failing run reports
-            // every configuration that shows it instead of stopping at the first.
-            if alarms == 0 && plain > 0 {
-                dry.push((one_in, seed));
-            }
+        }
+        plain_ever_committed |= all_plain > 0;
+        // Collected rather than asserted per rate, so a failing run reports both.
+        if all_alarms * 3 < all_plain {
+            stalled.push(one_in);
         }
     }
     let summary = summary.join("\n");
 
     assert!(
-        dry.is_empty(),
-        "an alarm-wired entity committed nothing under frame loss at \
-         (loss, seed) {dry:?} while the plain arm committed. \
+        stalled.is_empty(),
+        "an alarm-wired entity committed under a third of what the plain arm did, at \
+         one frame lost in {stalled:?}. \
          Replay one with `commits(<seed>, Wiring::Alarms, <loss>)`.\n{summary}",
     );
 

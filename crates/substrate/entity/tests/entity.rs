@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::ActorId;
+use actor::ActorSystem;
 use actor::BoxError;
 use actor::CallError;
 use actor::LocalConfig;
@@ -423,6 +424,7 @@ const IN_DECISION: usize = 0;
 const IN_FOLD: usize = 1;
 const IN_VETO: usize = 2;
 const IN_HOOK: usize = 3;
+const IN_DECISION_ENDING_SLOWLY: usize = 4;
 
 /// The add that the decision and the fold panic on.
 const FATAL: i64 = 13;
@@ -460,6 +462,9 @@ impl<const SITE: usize> Entity for Faulty<SITE> {
             .entry(ctx.id().clone())
             .or_default() += 1;
         assert!(SITE != IN_HOOK, "the hook panics");
+        if SITE == IN_DECISION_ENDING_SLOWLY {
+            ctx.system().sleep(Duration::from_secs(1)).await;
+        }
     }
 }
 
@@ -470,9 +475,51 @@ impl<const SITE: usize> EntityHandler<Add> for Faulty<SITE> {
         msg: Add,
         _ctx: &EntityCtx<Self>,
     ) -> (Vec<CounterEvent>, i64) {
-        assert!(SITE != IN_DECISION || msg.0 != FATAL, "the decision panics");
+        let panics = matches!(SITE, IN_DECISION | IN_DECISION_ENDING_SLOWLY);
+        assert!(!panics || msg.0 != FATAL, "the decision panics");
         (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
     }
+}
+
+/// §5.2: a faulted activation takes no more commands and still runs its hook, and
+/// the next one begins only after it (**E6**). A command meanwhile waits.
+#[test]
+fn a_command_sent_while_a_faulted_activation_ends_waits_for_the_next() {
+    let (sim, recorder, system) = local(32);
+    let entity = system
+        .entities::<Faulty<IN_DECISION_ENDING_SLOWLY>>(EntityConfig::default())
+        .entity("slow/0");
+    let outcome = sim.block_on(async move {
+        entity.ask(Add(1)).await.expect("add");
+        entity
+            .ask(Add(FATAL))
+            .await
+            .expect_err("the decision panics");
+        entity.ask(Add(2)).await
+    });
+    assert_eq!(outcome, Ok(3));
+    assert_eq!(count(&recorder, activated), 2);
+}
+
+/// §7.1: a caller that wants only the base still learns it.
+#[test]
+fn a_read_of_no_events_reports_the_base() {
+    let (sim, _, system) = local(33);
+    let counters = system.entities::<CounterEntity>(EntityConfig {
+        snapshot_every: 2,
+        ..EntityConfig::default()
+    });
+    let (none, one) = sim.block_on(async move {
+        let entity = counters.entity("c/0");
+        for _ in 0..5 {
+            entity.ask(Add(1)).await.expect("add");
+        }
+        let none = entity.events(Seq::ZERO, 0).await.expect("read");
+        (none, entity.events(Seq::ZERO, 1).await.expect("read"))
+    });
+    assert!(none.events.is_empty());
+    assert!(one.base > Seq::ZERO, "a snapshot compacted the log");
+    assert_eq!(none.base, one.base);
 }
 
 /// Sends one `add` to a `Faulty<SITE>` that idles after 10 ms, runs the

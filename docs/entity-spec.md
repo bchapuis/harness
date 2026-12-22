@@ -199,7 +199,7 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 - An entity activates only on its shard's leader and moves only with that shard: on a failover, on a deliberate stop's handoff (entity-storage §5.2), and when the leadership balance hands the shard on (entity-storage §6). Each move ends the activation by forced step-down (§8) and the next message activates it on the new leader.
 - Activating or hibernating takes no consensus round (**E8**).
 - A hosting node runs one activator per type, registered in the receptionist (actor §3.7) under the type name.
-- A node activates an entity id at most once, concurrent requests finding the same host (**E6**). When an entity leaves a shard and comes back to the same node (entity-storage §7), the node MUST end the old activation before it begins another, and answers not-leader meanwhile.
+- A node activates an entity id at most once, concurrent requests finding the same host (**E6**). When an entity leaves a shard and comes back to the same node (entity-storage §7), the node MUST end the old activation before it begins another, and answers not-leader meanwhile. It answers the same while an activation that takes no more messages, stopped by a fault or by hibernation, is still ending.
 
 ### 5.2 Routing and the command allowlist
 
@@ -207,6 +207,7 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 - A non-leader activator answers not-leader with a hint. So does the leader's while a split or merge is moving the entity (entity-storage §7).
 - The reference re-asks until the call's deadline lapses or its bound on attempts is spent, then surfaces the last not-leader.
 - Local and remote calls are observably identical (**E13**).
+- An activator serves every shard of its type on the node, so it MUST NOT wait on one entity's host or on one shard's quorum.
 - A node's routing state MUST stay bounded however many entity ids it addresses.
 - A type's registration (§3.1) is its deserialization allowlist (actor §3.4, §13), and a host handles remote commands as an actor does (actor §6).
 - Hosts also accept subscriptions, and activators activation and event-read requests.
@@ -238,7 +239,7 @@ The **input gate** admits no command during an append; the **output gate** holds
 
 - The host MUST NOT fold or release the reply before the batch commits, nor reply success if it does not (**E5**).
 - The host MUST fold a commit only if it advances the head by exactly the batch; otherwise it MUST end the activation, and answers unavailable (**E1**, **E3**).
-- A message a decision sends its own entity is handled only after that decision commits, never if it does not.
+- A message that the entity's own host accepts while a decision runs is handled only after that decision commits, never if it does not. This covers a message the decision sends its own entity and awaits. A call the decision launches to run beside it is an ordinary call: it can reach the host after the decision failed, and the reference can re-issue it (§3.2).
 - An event that fails to encode ends the activation (§8) before any append, and its command answers a call error (actor §7).
 
 ---
@@ -259,7 +260,7 @@ Reads are linearizable by default: a read returns a state, or events, at least a
 - An event read activates nothing.
 - It returns committed events, without facet records, under journal sequence numbers.
 - It falls short of its limit only at the committed head.
-- Every event read MUST report the base (entity-storage §8).
+- Every event read MUST report the base (entity-storage §8), one with a limit of 0 included.
 - An undecodable record surfaces as unavailable, never as a gap.
 - The leader's activator MUST serve only records at or below a head confirmed committed under the term this node currently leads with: the head of a resident activation whose rebuild a quorum confirmed under that term, or a head recovered from a quorum under it (**E5**). That head stands only while no split or merge moves the entity, and the activator MUST check so again after it has read the records. Until one exists, the activator nudges a resident activation to confirm its head, and the read reports unavailable at its deadline.
 - Before it answers, the activator MUST know that its node led under that term at some moment after the read began (**E22**): by the lease, or by a confirmation round that began after the read did (actor-cluster §3.5.1). The wait for a round MUST NOT delay the activator's other messages, since it also serves the shards that have a quorum. A read that no round confirms reports unavailable at its deadline.
@@ -296,7 +297,7 @@ A follower read is an event read (§7.1) that asks for one of two weaker levels:
 
 - **Activation:** the first message reaching the shard leader's activator starts rehydration (entity-storage §8), then the activation hook (**E8**).
 - **Hibernation:** once the activation's idle window has passed since its last decision, unless the hibernation veto refuses or a pending alarm holds the entity resident (entity-facets §5.4), the host runs the deactivation hook, snapshots, discards its physical facets' local forms (entity-facets §4.2), and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8).
-- **The idle window:** a host MUST NOT evict and reload an entity on every touch when its touches arrive just slower than the window. A node gives an activation that begins within its name's previous window of that previous activation's end twice that window, up to the type's `idle_after_max`, and any other activation the type's `idle_after`. It remembers ends for up to the type's `host_cache_capacity` names; a name it has forgotten, or one that moved from another node, starts again from `idle_after`. So an entity touched at a steady interval below twice `idle_after` reloads once, then stays resident, and one idle for longer than its window is dropped as the window says. To each activation's window the host MUST add a jitter drawn once from the entropy seam (actor §3.5), uniform below the type's `idle_jitter` of the window, so entities activated together, after a failover or a burst, do not all evict on one tick. The jitter only lengthens the window. The host checks for idleness at least once per `idle_after`, however long its window has grown.
+- **The idle window:** a host MUST NOT evict and reload an entity on every touch when its touches arrive just slower than the window. A node gives an activation that begins within its name's previous window of that previous activation's end twice that window, up to the type's `idle_after_max`, and any other activation the type's `idle_after`. An activation that failed to begin has no end to count from. A node remembers ends for up to the type's `host_cache_capacity` names; a name it has forgotten, or one that moved from another node, starts again from `idle_after`. So an entity touched at a steady interval below twice `idle_after` reloads once, then stays resident, and one idle for longer than its window is dropped as the window says. To each activation's window the host MUST add a jitter drawn once from the entropy seam (actor §3.5), uniform below the type's `idle_jitter` of the window, so entities activated together, after a failover or a burst, do not all evict on one tick. The jitter only lengthens the window. The host checks for idleness at least once per `idle_after`, however long its window has grown.
 - **Forced step-down** (§6): the host discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
 - **Fault:** a host that a fault stops after its activation (actor §8), such as a panic in a decision, the fold, the hibernation veto, or a hook, MUST end as a forced step-down does. The deactivation hook runs unless the activation already entered it, and a panic in one step of that end MUST NOT keep the activation from ending. The command the host was running answers a call error (actor §7) and is not re-issued (§3.2), whether or not its batch committed.
 - An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in, or once a split or merge has begun to move its entity (entity-storage §7). At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.

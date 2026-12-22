@@ -86,7 +86,7 @@ const DEFAULT_SEGMENT_CAPACITY: usize = 65536;
 const SEGMENT_STRIPES: usize = 64;
 
 /// The two logs' record formats. `postcard` cannot skip an unknown field or variant,
-/// and recovery would truncate an undecodable frame as a torn tail, so any change to
+/// and a log holding a frame that does not decode does not open, so any change to
 /// either type is a version bump (compatibility §3.2).
 const MANIFEST_RECORDS: compatibility::Format =
     compatibility::Format::new("entity.store.manifest", 2);
@@ -419,6 +419,75 @@ impl FileEntityStore {
         self.poison.get().is_some()
     }
 
+    /// Whether `path` is there. A disk that will not say is not an absent file: the
+    /// store fails, and its callers' answers are refused with it.
+    fn exists(&self, path: &Path) -> bool {
+        path.try_exists().unwrap_or_else(|err| {
+            self.fail(format!(
+                "entity store lookup failed at {}: {err}",
+                path.display()
+            ));
+            false
+        })
+    }
+
+    /// Fail the store unless `path` is gone. Left behind and forgotten, it would
+    /// come back under an id or a name the store no longer accounts for.
+    fn removed(&self, path: &Path, outcome: io::Result<()>) {
+        if let Err(err) = outcome
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            self.fail(format!(
+                "entity store removal failed at {}: {err}",
+                path.display()
+            ));
+        }
+    }
+
+    fn remove_file(&self, path: &Path) {
+        self.removed(path, fs::remove_file(path));
+    }
+
+    fn remove_area(&self, seg_id: u64) {
+        let dir = self.blob_dir(seg_id);
+        let mut outcome = fs::remove_dir_all(&dir);
+        // A put in flight can add a file behind the removal. The disk is fine.
+        for _ in 0..3 {
+            if !matches!(&outcome, Err(err) if err.kind() == io::ErrorKind::DirectoryNotEmpty) {
+                break;
+            }
+            outcome = fs::remove_dir_all(&dir);
+        }
+        self.removed(&dir, outcome);
+    }
+
+    /// The blobs in an area. Only an area that is not there is empty: one that
+    /// cannot be read fails the store, or a caller would conclude that this replica
+    /// holds nothing.
+    fn area_ids(&self, seg_id: u64) -> Vec<BlobId> {
+        let dir = self.blob_dir(seg_id);
+        // Only names that parse as blob ids: anything else is a put's scratch file,
+        // possibly one in flight.
+        let list = || -> io::Result<Vec<BlobId>> {
+            let mut ids = Vec::new();
+            for entry in fs::read_dir(&dir)? {
+                ids.extend(entry?.file_name().to_str().and_then(BlobId::from_hex));
+            }
+            Ok(ids)
+        };
+        match list() {
+            Ok(ids) => ids,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(err) => {
+                self.fail(format!(
+                    "entity store blob listing failed at {}: {err}",
+                    dir.display()
+                ));
+                Vec::new()
+            }
+        }
+    }
+
     /// Why this store is unusable, or `None` while healthy.
     pub fn failure(&self) -> Option<String> {
         self.poison.get().cloned()
@@ -493,7 +562,7 @@ impl FileEntityStore {
         let id = self.segment_id(shard, entity, create)?;
         // An id can name no files, and opening a segment creates its file: a plain
         // read must not make an entity out of nothing.
-        if !create && !self.segment_path(id).exists() {
+        if !create && !self.exists(&self.segment_path(id)) {
             return None;
         }
         // An unreadable segment is a failing disk, not an absent entity.
@@ -692,9 +761,10 @@ impl FileEntityStore {
     /// Drop the entities' segments and blobs, then retire their ids with one
     /// flush, compacting the manifest if that makes it due.
     ///
-    /// The files go first: a crash before the retirement is durable leaves an id
-    /// that names no files, which reads as an absent entity. The other order would
-    /// leave files under an id the manifest no longer lists.
+    /// The files go first, durably: a crash before the retirement leaves an id that
+    /// names no files, which reads as an absent entity, and which doing the removal
+    /// again retires. The other order would leave files under an id the manifest no
+    /// longer lists.
     ///
     /// The entities' slots are claimed throughout. An open between the steps would
     /// find the id and perhaps the file, and leave a segment in the map whose file
@@ -713,17 +783,30 @@ impl FileEntityStore {
             let Some(id) = self.segment_id(*shard, entity, false) else {
                 continue;
             };
-            let _ = fs::remove_file(self.segment_path(id));
-            let _ = fs::remove_dir_all(self.blob_dir(id));
+            crash::point();
+            self.remove_file(&self.segment_path(id));
+            crash::point();
+            self.remove_area(id);
             retired.push(ManifestRecord::Retire {
                 shard: *shard,
                 entity: entity.clone(),
                 id,
             });
         }
-        if retired.is_empty() {
+        if retired.is_empty() || self.poisoned() {
             return;
         }
+        crash::point();
+        for dir in [self.dir.join("segments"), self.dir.join("blobs")] {
+            if let Err(err) = wal::sync_dir(&dir) {
+                self.fail(format!(
+                    "entity store removal failed at {}: {err}",
+                    dir.display()
+                ));
+                return;
+            }
+        }
+        crash::point();
         let mut manifest = self
             .manifest
             .lock()
@@ -742,6 +825,7 @@ impl FileEntityStore {
                 }
                 index.due()
             };
+            crash::point();
             if due {
                 self.compact_manifest(&mut manifest)?;
             }
@@ -752,6 +836,25 @@ impl FileEntityStore {
                 "entity store manifest persistence failed at {}: {err}",
                 manifest.path.display()
             ));
+        }
+    }
+}
+
+/// Where a test can stop a removal, as a crash would. Nothing outside tests.
+mod crash {
+    #[cfg(test)]
+    thread_local! {
+        /// How many more points this thread passes before it stops at one.
+        pub(super) static AFTER: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    #[inline]
+    pub(super) fn point() {
+        #[cfg(test)]
+        if let Some(after) = AFTER.take() {
+            assert!(after > 0, "crashed here");
+            AFTER.set(Some(after - 1));
         }
     }
 }
@@ -993,7 +1096,7 @@ impl EntityStore for FileEntityStore {
         // The area's own name is durable before a blob in it is acknowledged. A blob
         // already there may be a put's that has renamed it and not yet synced.
         let put = wal::create_dir_all(&dir).and_then(|()| {
-            if path.exists() {
+            if path.try_exists()? {
                 wal::sync_dir(&dir)
             } else {
                 wal::atomic_replace(&path, &bytes)
@@ -1029,18 +1132,18 @@ impl EntityStore for FileEntityStore {
 
     fn has_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) -> bool {
         self.segment_id(shard.index, entity, false)
-            .is_some_and(|seg_id| self.blob_path(seg_id, id).exists())
+            .is_some_and(|seg_id| self.exists(&self.blob_path(seg_id, id)))
     }
 
     fn delete_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId) {
         if let Some(seg_id) = self.segment_id(shard.index, entity, false) {
-            let _ = fs::remove_file(self.blob_path(seg_id, id));
+            self.remove_file(&self.blob_path(seg_id, id));
         }
     }
 
     fn delete_blobs(&self, shard: ShardId, entity: &EntityId) {
         if let Some(seg_id) = self.segment_id(shard.index, entity, false) {
-            let _ = fs::remove_dir_all(self.blob_dir(seg_id));
+            self.remove_area(seg_id);
         }
     }
 
@@ -1048,32 +1151,18 @@ impl EntityStore for FileEntityStore {
         let Some(seg_id) = self.segment_id(shard.index, entity, false) else {
             return;
         };
-        let Ok(entries) = fs::read_dir(self.blob_dir(seg_id)) else {
-            return;
-        };
-        // Only names that parse as blob ids: anything else is a put's scratch file,
-        // possibly one in flight, and deleting it would fail that put and poison the
-        // store. Strays go when the whole area is removed.
-        for entry in entries.flatten() {
-            if let Some(id) = entry.file_name().to_str().and_then(BlobId::from_hex)
-                && !retain.contains(&id)
-            {
-                let _ = fs::remove_file(entry.path());
+        // Not the scratch files: deleting one in flight would fail its put and poison
+        // the store. Strays go when the whole area is removed.
+        for id in self.area_ids(seg_id) {
+            if !retain.contains(&id) {
+                self.remove_file(&self.blob_path(seg_id, id));
             }
         }
     }
 
     fn blob_ids(&self, shard: ShardId, entity: &EntityId) -> Vec<BlobId> {
-        let Some(seg_id) = self.segment_id(shard.index, entity, false) else {
-            return Vec::new();
-        };
-        let Ok(entries) = fs::read_dir(self.blob_dir(seg_id)) else {
-            return Vec::new();
-        };
-        entries
-            .flatten()
-            .filter_map(|entry| BlobId::from_hex(entry.file_name().to_str()?))
-            .collect()
+        self.segment_id(shard.index, entity, false)
+            .map_or_else(Vec::new, |seg_id| self.area_ids(seg_id))
     }
 
     fn append_records(
@@ -1224,7 +1313,9 @@ impl EntityStore for FileEntityStore {
         // A blob-only entity has an id but no segment file.
         self.shard_ids(shard.index)
             .into_iter()
-            .filter(|(_, id)| self.segment_path(*id).exists() || self.blob_dir(*id).exists())
+            .filter(|(_, id)| {
+                self.exists(&self.segment_path(*id)) || self.exists(&self.blob_dir(*id))
+            })
             .map(|(entity, _)| entity)
             .collect()
     }
@@ -1255,26 +1346,45 @@ impl EntityStore for FileEntityStore {
 
     fn unseal(&self, shard: ShardId) {
         let mut seals = self.seals.lock().expect("entity store seals poisoned");
-        if seals.remove(&shard.index).is_some() {
-            // A leftover file re-seals on reopen: conservative, never unsafe.
-            let _ = fs::remove_file(self.dir.join("seals").join(shard.index.to_string()));
+        if self.poisoned() || !seals.contains_key(&shard.index) {
+            return;
         }
+        // Durably gone: the merge is not applied again, so a bound that came back
+        // after a crash would refuse the range this shard took over for good.
+        let dir = self.dir.join("seals");
+        let path = dir.join(shard.index.to_string());
+        let gone = match fs::remove_file(&path) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+            _ => wal::sync_dir(&dir),
+        };
+        if let Err(err) = gone {
+            self.fail(format!(
+                "entity store unseal failed at {}: {err}",
+                path.display()
+            ));
+            return;
+        }
+        seals.remove(&shard.index);
     }
 
+    // By the manifest, not `entities`: a removal cut short leaves ids whose files
+    // are gone, and doing it again must retire them.
     fn remove_range(&self, shard: ShardId, from: KeyBound) {
         let moved = self
-            .entities(shard)
+            .shard_ids(shard.index)
             .into_iter()
+            .map(|(entity, _)| entity)
             .filter(|entity| from.covers(entity))
             .collect();
         self.remove_entities(shard.index, moved);
     }
 
     fn drop_shard(&self, shard: ShardId) {
+        crash::point();
         // The bound first and for good, so that no append lands while the entities go
         // or after.
         self.seal_range(shard, KeyBound::at(0));
-        self.remove_entities(shard.index, self.entities(shard));
+        self.remove_range(shard, KeyBound::at(0));
     }
 
     fn shard_bytes(&self, shard: ShardId) -> u64 {
@@ -2897,6 +3007,184 @@ mod tests {
             assert_eq!(put(), BlobAck::Failed);
         }
         allow_sync(&area);
+    }
+
+    /// Take away the right to look anything up in a directory. `false` for a user no
+    /// mode binds.
+    #[cfg(unix)]
+    fn refuse_lookup(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o600)).unwrap();
+        dir.join("any").try_exists().is_err()
+    }
+
+    /// Only an area that is not there is empty. Read as empty, one that cannot be
+    /// listed would tell a caller that no blob is left to fetch or to keep.
+    #[cfg(unix)]
+    #[test]
+    fn a_blob_area_that_cannot_be_listed_fails_the_store() {
+        let list = |store: &FileEntityStore, entity: &EntityId| {
+            assert!(store.blob_ids(shard(0), entity).is_empty());
+        };
+        let retain = |store: &FileEntityStore, entity: &EntityId| {
+            store.retain_blobs(shard(0), entity, &BTreeSet::new());
+        };
+        for call in [&list as &dyn Fn(&FileEntityStore, &EntityId), &retain] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            let entity = entity_id("a");
+            write_one(&store, &entity);
+            call(&store, &entity);
+            assert_eq!(store.failure(), None, "no blob, so no area");
+
+            let ack = store.put_blob(shard(0), &entity, BlobId::of(b"x"), b"x".to_vec());
+            assert_eq!(ack, BlobAck::Stored);
+            let area = store.blob_dir(id_of(&store, &entity).unwrap());
+            if refuse_sync(&area) {
+                call(&store, &entity);
+                assert!(store.failure().is_some());
+            }
+            allow_sync(&area);
+        }
+    }
+
+    /// The same for one name: "cannot say" is not "not there".
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_up_fails_the_store() {
+        let entity = entity_id("a");
+        let blob = BlobId::of(b"x");
+        type Call<'a> = &'a dyn Fn(&FileEntityStore);
+        let calls: [(&str, Call<'_>); 5] = [
+            ("segments", &|store| {
+                assert_eq!(store.read(shard(0), &entity), Err(StoreError));
+            }),
+            ("segments", &|store| drop(store.entities(shard(0)))),
+            ("segments", &|store| store.drop_shard(shard(0))),
+            ("blobs/0", &|store| {
+                assert!(!store.has_blob(shard(0), &entity, blob));
+            }),
+            ("blobs/0", &|store| {
+                store.delete_blob(shard(0), &entity, blob);
+            }),
+        ];
+        for (area, call) in calls {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            write_one(&store, &entity);
+            let _ = store.put_blob(shard(0), &entity, blob, b"x".to_vec());
+            store.segments.remove(&(0, entity.clone()));
+            let area = dir.path().join(area);
+            if refuse_lookup(&area) {
+                call(&store);
+                assert!(store.failure().is_some());
+            }
+            allow_sync(&area);
+        }
+    }
+
+    // --- Dropping a shard ---------------------------------------------------------
+
+    /// Stop `drop_shard` at each point in turn, then once more with a blob area half
+    /// removed. The bound outlives every crash, the other shard notices none, and
+    /// doing it again finishes the job.
+    #[test]
+    fn a_shard_dropped_across_a_crash_at_any_point_is_dropped_whole() {
+        let doomed = ["a", "b", "c"].map(entity_id);
+        let kept = entity_id("kept");
+        let mut finished = false;
+        let mut stops = 0;
+        while !finished {
+            for half_an_area in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+                write_one(&store, &kept);
+                let stamp = Stamp::new(Term::new(1), 1);
+                let append = |store: &FileEntityStore, entity: &EntityId| {
+                    let records = vec![b"r".to_vec()];
+                    let kind = WriteKind::Append;
+                    store.append_records(shard(1), entity, Seq::ZERO, stamp, records, kind)
+                };
+                for entity in &doomed {
+                    assert_eq!(append(&store, entity), StoreAck::Stored(Seq::new(1)));
+                    for blob in [b"x", b"y"] {
+                        let ack = store.put_blob(shard(1), entity, BlobId::of(blob), blob.to_vec());
+                        assert_eq!(ack, BlobAck::Stored);
+                    }
+                }
+                let areas = doomed
+                    .each_ref()
+                    .map(|entity| store.blob_dir(store.segment_id(1, entity, false).unwrap()));
+
+                crash::AFTER.set(Some(stops));
+                let run = std::panic::AssertUnwindSafe(|| store.drop_shard(shard(1)));
+                finished = std::panic::catch_unwind(run).is_ok();
+                crash::AFTER.set(None);
+                drop(store);
+                if half_an_area {
+                    for area in &areas {
+                        let _ = fs::remove_file(area.join(BlobId::of(b"x").to_string()));
+                    }
+                }
+
+                let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+                if stops > 0 {
+                    assert_eq!(append(&store, &doomed[0]), StoreAck::Sealed, "at {stops}");
+                }
+                store.drop_shard(shard(1));
+                assert_eq!(store.failure(), None);
+                assert_eq!(store.shard_ids(1), [], "at {stops}");
+                assert_eq!(store.read(shard(0), &kept).unwrap().head(), Seq::new(1));
+                drop(store);
+
+                let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+                assert_eq!(store.entities(shard(1)), []);
+                let audit = store.audit().unwrap();
+                assert!(audit.orphans.is_empty(), "at {stops}: {:?}", audit.orphans);
+                assert_eq!((audit.blobs, store.shard_bytes(shard(1))), (0, 0));
+                assert_eq!(append(&store, &doomed[0]), StoreAck::Sealed);
+            }
+            stops += 1;
+        }
+        assert!(stops > 10, "stopped at only {stops} points");
+    }
+
+    /// Retired before their removal is durable, the files could come back under an
+    /// id that nothing lists.
+    #[cfg(unix)]
+    #[test]
+    fn an_id_is_retired_only_once_its_files_are_durably_gone() {
+        for area in ["segments", "blobs"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+            write_one(&store, &entity_id("a"));
+            let area = dir.path().join(area);
+            if refuse_sync(&area) {
+                store.drop_shard(shard(0));
+                assert!(store.failure().is_some());
+                assert!(matches!(
+                    manifest_records(dir.path()).as_slice(),
+                    [ManifestRecord::Assign { .. }]
+                ));
+            }
+            allow_sync(&area);
+        }
+    }
+
+    /// The merge that lifts a bound is not applied again after a restart. A bound
+    /// that a power loss brought back would refuse the absorbed range for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_bound_whose_removal_cannot_be_synced_fails_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileEntityStore::open(dir.path(), TEST_CODEC).unwrap();
+        store.seal_range(shard(0), KeyBound::at(5));
+        let seals = dir.path().join("seals");
+        if refuse_sync(&seals) {
+            store.unseal(shard(0));
+            assert!(store.failure().is_some());
+        }
+        allow_sync(&seals);
     }
 
     // --- The manifest's compaction ------------------------------------------------

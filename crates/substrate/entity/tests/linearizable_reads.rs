@@ -270,14 +270,25 @@ fn a_read_no_quorum_confirms_is_refused_and_ends_nothing() {
     assert_eq!(ended, 0, "the refused reads ended the activation");
 }
 
-#[test]
-fn an_event_read_without_a_quorum_holds_up_no_other_shard() {
-    // Five nodes, three replicas a shard: a node leads one shard whose two
-    // followers are out of reach, and another whose followers answer. Readers
-    // polling the first must not delay an activation on the second (§7.1).
-    let sim = Simulation::new(7);
+/// A key, its shard's leader, and the shard's other replicas.
+type Placed = (String, NodeId, Vec<NodeId>);
+
+/// Five nodes, three replicas a shard, and two keys whose shards one node leads
+/// with no follower in common, so that one can lose its quorum and the other keep
+/// it. The last value is that node's index.
+#[allow(clippy::type_complexity)] // two callers, which take it apart at once
+fn one_node_two_shards(
+    sim: &Simulation,
+) -> (
+    SimNetwork,
+    Vec<SimNode>,
+    Vec<Entities<Account>>,
+    Placed,
+    Placed,
+    usize,
+) {
     let nodes = [A, B, C, D, E];
-    let net = SimNetwork::new(&sim).leader(
+    let net = SimNetwork::new(sim).leader(
         swim_config(),
         raft_config(nodes.to_vec()),
         DowningPolicy::Conservative,
@@ -294,7 +305,7 @@ fn an_event_read_without_a_quorum_holds_up_no_other_shard() {
         .collect();
     sim.run_for(secs(3));
 
-    let placed: Vec<(String, NodeId, Vec<NodeId>)> = (0..64)
+    let placed: Vec<Placed> = (0..64)
         .map(|i| format!("account/{i}"))
         .map(|key| {
             // Only a shard's replicas know its leader.
@@ -313,6 +324,34 @@ fn an_event_read_without_a_quorum_holds_up_no_other_shard() {
         })
         .expect("a node leads two shards with no follower in common");
     let at = systems.iter().position(|s| s.node() == cut.1).unwrap();
+    let (cut, healthy) = (cut.clone(), healthy.clone());
+    (net, systems, hosts, cut, healthy, at)
+}
+
+/// How long a first deposit to `key` takes, its activation included.
+fn time_a_deposit(
+    sim: &Simulation,
+    system: &SimNode,
+    host: &Entities<Account>,
+    key: &str,
+) -> Duration {
+    let write = ask(host, key, Deposit { cents: 2 }, secs(5));
+    let clock = system.clock().clone();
+    let (write, took) = drive(sim, secs(6), async move {
+        let started = clock.now();
+        let write = write.await;
+        (write, clock.now().duration_since(started))
+    });
+    assert_eq!(write, Ok(2));
+    took
+}
+
+/// Readers polling a shard without a quorum must not delay an activation on
+/// another (§7.1).
+#[test]
+fn an_event_read_without_a_quorum_holds_up_no_other_shard() {
+    let sim = Simulation::new(7);
+    let (net, systems, hosts, cut, healthy, at) = one_node_two_shards(&sim);
     let first = ask(&hosts[at], cut.0.as_str(), Deposit { cents: 1 }, secs(5));
     assert_eq!(drive(&sim, secs(8), first), Ok(1));
 
@@ -329,19 +368,37 @@ fn an_event_read_without_a_quorum_holds_up_no_other_shard() {
         }));
     }
     sim.run_for(secs(1));
-    let write = ask(
-        &hosts[at],
-        healthy.0.as_str(),
-        Deposit { cents: 2 },
-        secs(5),
+    let took = time_a_deposit(&sim, &systems[at], &hosts[at], &healthy.0);
+    assert!(
+        took < Duration::from_millis(300),
+        "an activation on a healthy shard waited {took:?} behind the reads"
     );
-    let clock = systems[at].clock().clone();
-    let (write, took) = drive(&sim, secs(6), async move {
-        let started = clock.now();
-        let write = write.await;
-        (write, clock.now().duration_since(started))
-    });
-    assert_eq!(write, Ok(2));
+}
+
+/// An entity activated without a quorum is unconfirmed, so an event read asks its
+/// host to confirm itself, which takes the host seconds. Its mailbox fills behind
+/// that, and the activator must not wait for room in it: it serves every other
+/// shard (§7.1).
+#[test]
+fn event_reads_of_an_unconfirmed_resident_hold_up_no_other_shard() {
+    let sim = Simulation::new(7);
+    let (net, systems, hosts, cut, healthy, at) = one_node_two_shards(&sim);
+    net.partition(&[cut.1], &cut.2);
+    sim.run_for(secs(3));
+    let told = hosts[at].entity(cut.0.as_str());
+    let told = drive(&sim, secs(5), async move { told.tell(ReadBalance).await });
+    assert_eq!(told, Ok(()));
+    sim.run_for(secs(3));
+
+    // More than the mailbox holds.
+    for _ in 0..100 {
+        let reader = hosts[at].entity(cut.0.as_str());
+        sim.spawner().launch(Box::pin(async move {
+            let _ = reader.events(Seq::ZERO, 16).await;
+        }));
+    }
+    sim.run_for(Duration::from_millis(20));
+    let took = time_a_deposit(&sim, &systems[at], &hosts[at], &healthy.0);
     assert!(
         took < Duration::from_millis(300),
         "an activation on a healthy shard waited {took:?} behind the reads"

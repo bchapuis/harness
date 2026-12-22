@@ -12,7 +12,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 2. Write-ahead log
 
-- **A record a failed sync left behind:** after a sync fails, a record can read as whole until the machine restarts although the disk never took it, and `open` cannot tell (wal §9).
+- **A record a failed sync left behind:** a failed append cuts its records off the file again, but two cases stay open (wal §9): the cut fails too, or the sync that failed is the one `open` makes over what a killed process left. Such a record can read as whole until the machine restarts although the disk never took it. Closing both would mean rewriting every log at every open.
 
 ## 3. Actor model
 
@@ -46,6 +46,8 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 7. Entity storage
 
+- **Defect: a leader that missed a migration.** A node whose map lags a whole migration of a shard can win the shard's election and recover from the replica set of before it. The members that left still hold their old records and still answer, so the recovery can miss a write the new set acknowledged (**E14**). A replica message names the last split or merge that moved its key (entity-storage §7), but not the shard's last migration. Naming that too, and refusing a message that names an older one, would close it, as a new version of the wire. No test.
+- **What a migration leaves behind:** a node that leaves a shard's replica set keeps its copy of the shard's records and blobs (entity-storage §6), and nothing removes it. Removing it is safe only once the defect above is closed.
 - **History below the base:** compaction drops an entity's records at or below its snapshot, its events included, so every event read carries a base (entity-storage §8) and history below it is gone.
 - **A collection's window:** a collection is ordered by an activation that was running and at the confirmed head when it was checked (entity-storage §9), and the drop is not atomic with that check. If the activation ends while its drop is in flight and its successor on the same node puts a blob before the drop lands on a peer, that peer loses its copy; the leader's copy stays. Closing it means running the drop under the host's input gate.
 - **A range heals nothing:** a leader that misses a blob, or drops a corrupt copy of it, serves every ranged get of that blob from a peer until a whole get replaces its copy (entity-storage §9). Nothing sends the whole get on its own, except a facet-root repair for the blobs it covers.
@@ -55,7 +57,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Machines are not balanced:** `machine-node` leaves leadership balancing off (entity-storage §6), because a handoff captures nothing and severs every connection (machine §7). After a node restarts, the machine shards it led stay where failover put them until their leaders fail or stop.
 - **Balance while a voter is out of reach:** the balancer stops while any voter is unreachable (entity-storage §6), so a dead voter that the downing policy never removes holds leadership where failover put it until the voter returns.
 - **A handoff handed back:** a peer's balancer can hand a shard back to a node in the moment between that node's stop handoff (entity-storage §5.2) and its exit, and that shard then waits out an election.
-- **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (entity-storage §6); an operator sees only its shards handed off.
+- **Stopped shard map's reason:** a node whose shard map stops on an undecodable command keeps the reason in memory and reports it nowhere (entity-storage §6); an operator sees only that it leads no shard.
 
 ## 8. Entity facets
 
