@@ -133,5 +133,5 @@ jobs:
         run: cargo test -p agent-sandbox --features native
 
       - name: Test the machine binding (workspace sync suite + microVM and container e2e)
-        if: ${{ !canceled() }}
+        if: ${{ !cancelled() }}
         run: cargo test -p machine --features host --lib --test hosted
