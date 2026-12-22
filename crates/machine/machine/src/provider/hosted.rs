@@ -540,21 +540,6 @@ mod tests {
                 Ok(())
             })
         }
-
-        /// Any machine that is up answers to its name, a leftover included.
-        fn connect_by_name<'a>(
-            &'a self,
-            name: &'a MachineName,
-            _port: u32,
-        ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
-            let up = self.up().iter().any(|up| up == name.as_str());
-            Box::pin(async move {
-                match up {
-                    true => Ok(Box::new(tokio::io::duplex(1).0) as Box<dyn Duplex>),
-                    false => Err(HostError::Gone("no such machine".into())),
-                }
-            })
-        }
     }
 
     fn the_box() -> EntityId {

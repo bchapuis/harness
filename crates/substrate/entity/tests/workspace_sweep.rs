@@ -513,7 +513,7 @@ impl ClusterWorkload for WorkspaceSweep {
 /// Invariant sweep: F1 and E14 plus the actor checkers on every seed.
 #[test]
 fn workspace_reads_never_go_stale_under_the_cluster_sweep() {
-    let workload = WorkspaceSweep::new(3, 8);
+    let workload = WorkspaceSweep::new(3, 20);
     run_cluster_sweep(&workload, coverage_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
     workload.assert_reads_never_stale();
 }
@@ -522,7 +522,7 @@ fn workspace_reads_never_go_stale_under_the_cluster_sweep() {
 /// bytes over a composite snapshot, possibly in a new process.
 #[test]
 fn workspace_reads_never_go_stale_across_hibernation_and_restarts() {
-    let workload = WorkspaceSweep::hibernating(3, 8);
+    let workload = WorkspaceSweep::hibernating(3, 20);
     run_cluster_sweep(&workload, coverage_seeds(0..24)).unwrap_or_else(|f| panic!("{f}"));
     workload.assert_reads_never_stale();
     workload.exercised.assert_hibernated();

@@ -165,7 +165,7 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 
 | Status | `code` | Cause |
 |---|---|---|
-| `400` | `bad_request` | malformed path, query, agent id, or body, a page size out of range (§7.1), or a body over the bound (§6) |
+| `400` | `bad_request` | malformed path, query, agent id, or body, a prompt whose content is empty or only white space (agent §4.3), a page size out of range (§7.1), or a body over the bound (§6) |
 | `401` | `unauthorized` | missing or rejected token |
 | `404` | `unknown_kind` | a kind the gateway does not route |
 | `404` | `unknown_agent` | an archive or unarchive of an agent no turn created |

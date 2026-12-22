@@ -192,6 +192,29 @@ impl<C, E, S, T> Clone for ClusterSystem<C, E, S, T> {
     }
 }
 
+/// The membership view's way to the event stream. A member that leaves or
+/// rejoins the rotation changes the listings it is in, so the receptionist
+/// hears of it too (actor §3.7).
+struct RotationSink {
+    events: Arc<dyn EventSink>,
+    receptionist: Arc<ReceptionistState>,
+}
+
+impl EventSink for RotationSink {
+    fn emit(&self, event: Event) {
+        let moved = match event {
+            Event::MemberDraining { node, .. }
+            | Event::MemberResumed { node, .. }
+            | Event::NodeDown { node, .. } => Some(node),
+            _ => None,
+        };
+        self.events.emit(event);
+        if let Some(node) = moved {
+            self.receptionist.rotation_changed(node);
+        }
+    }
+}
+
 impl<C, E, S, T> ClusterSystem<C, E, S, T>
 where
     C: Clock,
@@ -217,7 +240,12 @@ where
             config.mailbox_capacity,
             config.incarnation,
         );
-        let membership = Membership::new(node, &mode, Arc::clone(&config.events), config.joining);
+        let receptionist = Arc::<ReceptionistState>::default();
+        let told = Arc::new(RotationSink {
+            events: Arc::clone(&config.events),
+            receptionist: Arc::clone(&receptionist),
+        });
+        let membership = Membership::new(node, &mode, told, config.joining);
         let raft = match &mode {
             MembershipMode::Leader(leader) => {
                 let engine = Arc::new(MultiRaft::new(node, &leader.raft));
@@ -247,7 +275,7 @@ where
                 events: config.events,
                 calls: Waiters::new(config.incarnation),
                 pings: Waiters::new(config.incarnation),
-                receptionist: Arc::default(),
+                receptionist,
                 commit_sinks: Mutex::default(),
                 applying: Mutex::default(),
                 stopped: AtomicBool::new(false),

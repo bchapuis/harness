@@ -324,7 +324,12 @@ fn an_interrupted_orphan_waits_for_no_sandbox() {
 #[test]
 fn a_cancel_that_overtakes_the_submit_still_ends_the_child() {
     let mut overtook = 0;
-    for seed in 0..3 {
+    // Which one wins is the seed's: at least three run, and more until the
+    // cancel has won once.
+    for seed in 0..16 {
+        if seed >= 3 && overtook > 0 {
+            break;
+        }
         let sim = Simulation::new(seed);
         let delegation = json!({ "kind": "child", "prompt": "sub-task" });
         let answer = Ok(final_message("child-answer"));

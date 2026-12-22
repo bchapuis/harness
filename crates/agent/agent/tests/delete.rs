@@ -199,6 +199,8 @@ fn left_on_disk(data: &Path, delete: bool) -> DataAudit {
         }
         clock.sleep(secs(30)).await;
     });
+    // A scan for due alarms can have begun in this very instant.
+    sim.run_for(Duration::from_millis(1));
     check(recorder.events());
     // The audit opens the store as a node does, so the node lets go first.
     drop((system, sim));

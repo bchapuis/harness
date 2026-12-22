@@ -67,7 +67,7 @@ Every durable or wire format MUST appear in this table.
 
 | Format | Version | Stamp | Owner |
 |---|---|---|---|
-| `actor.wire` | 2 | in the association handshake | actor-cluster §8 |
+| `actor.wire` | 3 | in the association handshake | actor-cluster §8 |
 | `actor.membership` | 1 | `ACMEMB`, per committed payload | actor-cluster §5.4.3 |
 | `actor.raft.log` | 1 | log header's record schema | actor-cluster §3.4 |
 | `actor.raft.term` | 2 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |

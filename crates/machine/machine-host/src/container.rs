@@ -200,20 +200,6 @@ impl MachineHost for ContainerHost {
     fn stop_by_name<'a>(&'a self, name: &'a MachineName) -> BoxFuture<'a, Result<(), HostError>> {
         Box::pin(async move { remove(&self.cli, &self.container_name(name)).await })
     }
-
-    fn connect_by_name<'a>(
-        &'a self,
-        name: &'a MachineName,
-        port: u32,
-    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
-        Box::pin(async move {
-            let name = self.container_name(name);
-            if !running(&self.cli, &name).await {
-                return Err(HostError::Gone(format!("no container {name} on this node")));
-            }
-            connect(&self.cli, &name, port).await
-        })
-    }
 }
 
 /// One `docker run`: an image, with no network.

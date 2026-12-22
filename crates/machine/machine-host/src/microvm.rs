@@ -412,17 +412,6 @@ impl MachineHost for MicroVmHost {
     fn stop_by_name<'a>(&'a self, name: &'a MachineName) -> BoxFuture<'a, Result<(), HostError>> {
         Box::pin(async move { stop_stale_vm(&control_path(&self.prefix, name.as_str())).await })
     }
-
-    fn connect_by_name<'a>(
-        &'a self,
-        name: &'a MachineName,
-        port: u32,
-    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>> {
-        Box::pin(connect_port(
-            control_path(&self.prefix, name.as_str()),
-            port,
-        ))
-    }
 }
 
 /// One live microVM.

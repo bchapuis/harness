@@ -46,7 +46,6 @@ pub trait MachineHost: Send + Sync + 'static {
     fn accepts_tap(&self) -> bool;
     async fn start(&self, spec: MachineSpec) -> Result<Arc<dyn LiveMachine>, HostError>;
     async fn stop_by_name(&self, name: &MachineName) -> Result<(), HostError>;
-    async fn connect_by_name(&self, name: &MachineName, port: u32) -> Result<Box<dyn Duplex>, HostError>;
 }
 
 pub trait LiveMachine: Send + Sync + 'static {
@@ -66,7 +65,6 @@ The mechanism's side:
 - `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its guest serves.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one `machine-guest` serves them all.
 - `stop_by_name` stops a machine whose `LiveMachine` is lost, as a killed node leaves them. It MUST resolve only once the machine is gone, or was never there, and MUST fail when the machine might still run.
-- `connect_by_name` MUST answer `HostError::Gone` for a machine this node does not hold.
 - `HostError::Gone` means the machine is absent, `HostError::Mechanism` that the mechanism failed and the machine might be live.
 - `accepts_tap` MUST be true only where a machine can take a host network device.
 - `console_tail` yields the guest's diagnostic output.

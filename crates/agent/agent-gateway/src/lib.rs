@@ -317,6 +317,7 @@ impl From<PromptError> for GatewayError {
         let (status, code) = match reject {
             SubmitError::ContentConflict { .. } => (StatusCode::CONFLICT, "turn_conflict"),
             SubmitError::KindMismatch { .. } => (StatusCode::CONFLICT, "kind_mismatch"),
+            SubmitError::EmptyContent => (StatusCode::BAD_REQUEST, "bad_request"),
             SubmitError::Archived => (StatusCode::CONFLICT, "archived"),
             SubmitError::Deleted => (StatusCode::GONE, "deleted"),
         };
@@ -785,6 +786,8 @@ mod tests {
             submitted: kind(),
         };
         assert_eq!(row(PromptError::Rejected(mismatch)), (409, "kind_mismatch"));
+        let empty = PromptError::Rejected(SubmitError::EmptyContent);
+        assert_eq!(row(empty), (400, "bad_request"));
         assert_eq!(row(ArchiveError::Deleted), (410, "deleted"));
     }
 

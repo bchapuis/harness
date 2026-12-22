@@ -320,7 +320,7 @@ fn subscribe_delivers_current_listing_then_updates() {
 #[test]
 fn a_rotation_change_sends_subscribers_a_fresh_listing() {
     // Actor §3.7 rules 4 and 5: a node leaving or rejoining the rotation changes
-    // the listing. The system reports the change, here by hand.
+    // the listing.
     let sim = Simulation::new(5);
     let registry = SimRegistry::new(&sim);
     registry.register(NodeId::new(1));
@@ -337,16 +337,8 @@ fn a_rotation_change_sends_subscribers_a_fresh_listing() {
         futures::pin_mut!(stream);
         let mut sizes = vec![stream.next().await.unwrap().len()];
         registry.drain(NodeId::new(2));
-        while node_a.in_rotation(NodeId::new(2)) {
-            clock.sleep(Duration::from_millis(50)).await;
-        }
-        node_a.receptionist_state().rotation_changed(NodeId::new(2));
         sizes.push(stream.next().await.unwrap().len());
         registry.resume(NodeId::new(2));
-        while !node_a.in_rotation(NodeId::new(2)) {
-            clock.sleep(Duration::from_millis(50)).await;
-        }
-        node_a.receptionist_state().rotation_changed(NodeId::new(2));
         sizes.push(stream.next().await.unwrap().len());
         sizes
     });

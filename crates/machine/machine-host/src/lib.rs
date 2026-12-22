@@ -164,14 +164,6 @@ pub trait MachineHost: Send + Sync + 'static {
     /// with. It resolves once the machine is gone, and fails when it might
     /// not be.
     fn stop_by_name<'a>(&'a self, name: &'a MachineName) -> BoxFuture<'a, Result<(), HostError>>;
-
-    /// A stream to listener `port` of the machine named `name`, or
-    /// [`HostError::Gone`] when this node holds no such machine.
-    fn connect_by_name<'a>(
-        &'a self,
-        name: &'a MachineName,
-        port: u32,
-    ) -> BoxFuture<'a, Result<Box<dyn Duplex>, HostError>>;
 }
 
 /// A machine this host started (machine-host §3.1), as the mechanism holds it.
