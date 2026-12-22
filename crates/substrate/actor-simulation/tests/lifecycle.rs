@@ -259,6 +259,60 @@ fn resolve_a_resigned_id_dead_letters() {
     assert_eq!(reply, Err(CallError::DeadLetter));
 }
 
+/// A reference's actor type is its maker's claim. Sent through at the wrong
+/// type, a message to a live local actor is refused for its type, as it would
+/// be across the wire, not as if the actor were gone.
+#[test]
+fn a_reference_of_the_wrong_type_is_unhandled_not_a_dead_letter() {
+    let (sim, system) = support::local(9);
+    let (asked, told, tried) = sim.block_on(async move {
+        let greeter = system.spawn(Greeter::<SimSystem>::new("Hello"));
+        let wrong = system.resolve::<Introspect<SimSystem>>(greeter.id().clone());
+        (
+            wrong.ask(WhoAmI).await,
+            wrong.tell(Touch).await,
+            wrong.try_tell(Touch),
+        )
+    });
+    assert_eq!(asked, Err(CallError::Unhandled));
+    assert_eq!(told, Err(CallError::Unhandled));
+    assert_eq!(tried, Err(CallError::Unhandled));
+}
+
+// --- §4 #6: nothing is dispatched before the actor is ready ------------------
+
+struct SlowStart;
+impl Actor for SlowStart {
+    type System = SimSystem;
+    async fn started(&mut self, ctx: &Ctx<Self>) -> Result<(), BoxError> {
+        ctx.system().clock().sleep(Duration::from_millis(5)).await;
+        Ok(())
+    }
+}
+impl Handler<Touched> for SlowStart {
+    async fn handle(&mut self, _msg: Touched, _ctx: &Ctx<Self>) -> u64 {
+        1
+    }
+}
+
+#[test]
+fn a_message_sent_during_a_slow_start_waits_for_ready() {
+    let (sim, system, recorder) = support::local_recorded(10);
+    let reply = sim.block_on(async move { system.spawn(SlowStart).ask(Touched).await });
+    assert_eq!(reply, Ok(1));
+    let steps: Vec<&str> = recorder
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            actor::Event::Enqueue { .. } => Some("enqueue"),
+            actor::Event::ActorReady { .. } => Some("ready"),
+            actor::Event::DispatchStart { .. } => Some("dispatch"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, vec!["enqueue", "ready", "dispatch"]);
+}
+
 #[test]
 fn locality_is_classified_from_the_id_without_a_network_call() {
     let (_sim, net) = support::cluster(8, None);

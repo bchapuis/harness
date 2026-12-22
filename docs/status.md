@@ -16,6 +16,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 
 ## 3. Actor model
 
+- **Defect:** a subscriber hears nothing when a node leaves or rejoins the rotation, though the listing changes (actor §3.7 item 5): the cluster does not call `ReceptionistState::rotation_changed` when its rotation view changes. A lookup reads the current view, and nothing in the tree subscribes. No test.
 - **Observability:** envelopes carry no trace context, no metrics are exported, and nothing logs at a filterable level (actor §3.6). The event stream is the only source, and its events carry neither a time nor a correlation, so a sink stamps and pairs them itself.
 - **Default timeout:** the default ask timeout is a fixed five seconds (actor §3.2); a caller that needs another bound asks with an explicit timeout.
 - **Termination reasons:** a node remembers how its last 1024 actors ended; a watch on an actor that ended before those yields the reason stopped, whatever the cause (actor §9).

@@ -2,9 +2,12 @@
 //! workloads swept across seeds under fault injection, with continuous invariant
 //! checking and fault-coverage assertions.
 
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::Actor;
+use actor::ActorId;
 use actor::ActorRef;
 use actor::ActorSystem;
 use actor::BoxError;
@@ -28,6 +31,7 @@ use actor_simulation::SimNode;
 use actor_simulation::SimSystem;
 use actor_simulation::Workload;
 use actor_simulation::record_cluster_seed;
+use actor_simulation::replay_cluster_sweep;
 use actor_simulation::run_cluster_seed;
 use actor_simulation::run_cluster_sweep;
 use actor_simulation::run_seed;
@@ -184,41 +188,125 @@ fn a_single_seed_is_reproducible() {
     assert!(run_seed(&workload, 12345).is_ok());
 }
 
-/// A workload that abandons an in-flight ask, to prove the harness actually
-/// catches a silently-lost call rather than passing everything.
-struct DropsAnAsk;
+/// A workload that opens an ask's bracket and never closes it, as a framework
+/// that lost the call would, to prove the harness catches one rather than
+/// passing everything.
+struct LosesAnAsk;
 
-impl Workload for DropsAnAsk {
+impl Workload for LosesAnAsk {
     fn name(&self) -> &'static str {
-        "drops-an-ask"
+        "loses-an-ask"
     }
 
     fn run(&self, system: SimSystem) -> BoxFuture<'static, ()> {
         Box::pin(async move {
-            let clock = system.clock().clone();
-            let worker = system.spawn(Worker {
-                clock: system.clock().clone(),
+            let worker = system.spawn(Echo { served: 0 });
+            system.emit(actor::Event::AskIssued {
+                actor: worker.id().clone(),
+                caller: system.node(),
+                manifest: Ping::MANIFEST,
             });
-            // Issue an ask, then drop its future before it can complete by
-            // racing it against an immediately-ready branch.
-            let ask = worker.ask(Job(1));
-            let done = std::future::ready(());
-            futures::pin_mut!(ask, done);
-            let _ = futures::future::select(ask, done).await;
-            // Give the worker's own timer somewhere to land so the run is not
-            // empty; the abandoned ask never reaches an outcome.
-            clock.sleep(Duration::from_millis(5)).await;
         })
     }
 }
 
 #[test]
 fn harness_detects_a_silently_lost_ask() {
-    let failure = run_seed(&DropsAnAsk, 1).expect_err("abandoned ask must be caught");
+    let failure = run_seed(&LosesAnAsk, 1).expect_err("a lost ask must be caught");
     assert!(
         failure.to_string().contains("[no-silent-loss]"),
         "{failure}"
     );
+}
+
+/// A cluster workload whose asks never end: the far node answers nothing, and
+/// the caller asks with no deadline to speak of.
+struct AsksForever;
+
+impl ClusterWorkload for AsksForever {
+    fn name(&self) -> &'static str {
+        "asks-forever"
+    }
+
+    fn node_count(&self) -> usize {
+        2
+    }
+
+    fn mode(&self) -> ClusterModeSpec {
+        ClusterModeSpec::Static { detector: None }
+    }
+
+    fn setup(&self, _ctx: &ClusterCtx) {}
+
+    fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
+        let caller = ctx.nodes()[0].clone();
+        let greeter = ctx.nodes()[1].spawn(Greeter);
+        let greeter: ActorRef<Greeter> = caller.resolve(greeter.id().clone());
+        ctx.nodes()[1].stop();
+        let net = ctx.net().clone();
+        let peers = [ctx.nodes()[0].node(), ctx.nodes()[1].node()];
+        Box::pin(async move {
+            net.partition(&peers[..1], &peers[1..]);
+            caller.launch(Box::pin(async move {
+                let day = Duration::from_secs(86400);
+                let _ = greeter.ask_timeout(Greet, day).await;
+            }));
+        })
+    }
+}
+
+#[test]
+fn an_ask_dropped_with_the_run_still_reads_as_lost() {
+    // The simulation drops its tasks when it ends, and a dropped ask emits its
+    // outcome. The run closes its stream first, or that outcome would hide
+    // every call that hung.
+    let failure = run_cluster_seed(&AsksForever, 1).expect_err("a hung ask must be caught");
+    assert!(
+        failure.to_string().contains("[no-silent-loss]"),
+        "{failure}"
+    );
+}
+
+/// The drive ends at once, with a handler begun that outlasts the nemesis.
+struct LeavesAHandlerRunning;
+
+impl ClusterWorkload for LeavesAHandlerRunning {
+    fn name(&self) -> &'static str {
+        "leaves-a-handler-running"
+    }
+
+    fn node_count(&self) -> usize {
+        2
+    }
+
+    fn mode(&self) -> ClusterModeSpec {
+        ClusterModeSpec::Static { detector: None }
+    }
+
+    fn setup(&self, _ctx: &ClusterCtx) {}
+
+    fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
+        let sleeper = ctx.nodes()[0].spawn(Sleeper);
+        Box::pin(async move { sleeper.tell(Greet).await.unwrap() })
+    }
+}
+
+struct Sleeper;
+impl Actor for Sleeper {
+    type System = SimNode;
+}
+impl Handler<Greet> for Sleeper {
+    async fn handle(&mut self, _msg: Greet, ctx: &Ctx<Self>) -> String {
+        ctx.system().clock().sleep(Duration::from_secs(15)).await;
+        "awake".into()
+    }
+}
+
+#[test]
+fn a_handler_running_at_the_end_of_the_traffic_is_no_violation() {
+    if let Err(failure) = run_cluster_seed(&LeavesAHandlerRunning, 1) {
+        panic!("{failure}");
+    }
 }
 
 // --- Fault-injecting supervision workload (docs/simulation-testing.md) ------------------------
@@ -269,8 +357,8 @@ impl Workload for FlakyService {
         Box::pin(async move {
             let service = system.spawn_with(|| Flaky);
             for i in 0..rounds {
-                // Each call completes: `Ok` or `DeadLetter` (its handler
-                // faulted), never hanging; the restart keeps the service alive.
+                // Each call completes: `Ok` or `System` (its handler
+                // panicked), never hanging; the restart keeps the service alive.
                 let _ = service.ask(Work(i)).await;
             }
         })
@@ -547,7 +635,7 @@ impl Handler<Poke> for Target {
 }
 
 // Watches one remote target from `started`; the `Terminated` it receives is
-// observed by the continuous `DeathWatchAtMostOnce` checker, not asserted here.
+// counted from the event stream, not here.
 struct WatchProbe {
     target: ActorRef<Target>,
 }
@@ -577,6 +665,19 @@ struct WatchUnderChaos {
     nodes: usize,
     rounds: u64,
     mode: ClusterModeSpec,
+    /// Every watch the last run placed, as (watcher, target).
+    watches: Arc<Mutex<Vec<(ActorId, ActorId)>>>,
+}
+
+impl WatchUnderChaos {
+    fn new(mode: ClusterModeSpec) -> WatchUnderChaos {
+        WatchUnderChaos {
+            nodes: 3,
+            rounds: 12,
+            mode,
+            watches: Arc::default(),
+        }
+    }
 }
 
 impl ClusterWorkload for WatchUnderChaos {
@@ -601,15 +702,20 @@ impl ClusterWorkload for WatchUnderChaos {
 
     fn drive(&self, ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
         let watcher_node = ctx.nodes()[0].clone();
+        let net = ctx.net().clone();
         let rounds = self.rounds;
+        let watches = Arc::clone(&self.watches);
+        watches.lock().unwrap().clear();
         Box::pin(async move {
             let clock = watcher_node.clock().clone();
             // Let registrations replicate, then watch every discovered target.
             clock.sleep(Duration::from_millis(300)).await;
             for target in watcher_node.receptionist().lookup(TARGETS).iter() {
-                watcher_node.spawn(WatchProbe {
+                let watcher = watcher_node.spawn(WatchProbe {
                     target: target.clone(),
                 });
+                let watch = (watcher.id().clone(), target.id().clone());
+                watches.lock().unwrap().push(watch);
             }
             // Poke targets to stop/fail while the nemesis crashes nodes; whatever
             // outcome occurs, a watcher never sees two `Terminated` for one target.
@@ -629,6 +735,12 @@ impl ClusterWorkload for WatchUnderChaos {
                     let _ = target.ask_timeout(poke, Duration::from_millis(300)).await;
                 }
             }
+            // Outlast the nemesis, then let anti-entropy repair what the faults
+            // lost of the watches and the signals.
+            clock.sleep(Duration::from_secs(5)).await;
+            net.heal();
+            net.quiesce();
+            clock.sleep(Duration::from_secs(3)).await;
         })
     }
 }
@@ -659,11 +771,7 @@ fn watch_swim() -> SwimConfig {
 
 #[test]
 fn watch_under_chaos_upholds_safety_invariants_across_seeds() {
-    let workload = WatchUnderChaos {
-        nodes: 3,
-        rounds: 12,
-        mode: watch_gossip_mode(watch_swim()),
-    };
+    let workload = WatchUnderChaos::new(watch_gossip_mode(watch_swim()));
     if let Err(failure) = run_cluster_sweep(&workload, sweep_seeds(0..48)) {
         panic!("{failure}");
     }
@@ -674,53 +782,63 @@ fn watch_under_chaos_upholds_safety_invariants_in_leader_mode() {
     // The leader-mode twin: `NodeDown` synthesis is driven by quorum-committed
     // `Down` entries instead of the coordinator's policy (actor-cluster §5.4.3 item 4),
     // racing graceful stops and faults across the same fault space.
-    let workload = WatchUnderChaos {
-        nodes: 3,
-        rounds: 12,
-        mode: watch_leader_mode(watch_swim()),
-    };
+    let workload = WatchUnderChaos::new(watch_leader_mode(watch_swim()));
     if let Err(failure) = run_cluster_sweep(&workload, sweep_seeds(0..48)) {
         panic!("{failure}");
     }
 }
 
+/// Invariant #11 over the whole fault space: a watch yields one signal once its
+/// target has ended, by a graceful stop, a fault, or its node's downing, and
+/// none before. The bound of one is this workload's, which watches each target
+/// once: watching a target twice yields two signals (actor §9).
 #[test]
-fn watch_under_chaos_never_double_delivers_a_terminated() {
-    // Each watcher here watches its target exactly once, so it must observe at
-    // most one `Terminated`, one `TerminatedDelivered` per watcher and target,
-    // even as graceful-stop, fault, and node-down causes race across the fault
-    // space. The bound is this workload's: watching the same target twice
-    // yields two signals (actor §9).
-    use std::collections::BTreeMap;
-    let workload = WatchUnderChaos {
-        nodes: 3,
-        rounds: 12,
-        mode: watch_gossip_mode(watch_swim()),
-    };
+fn watch_under_chaos_delivers_each_terminated_exactly_once() {
+    let workload = WatchUnderChaos::new(watch_gossip_mode(watch_swim()));
+    let mut owed_in_all = 0;
     scenario_sweep(
         "watch-under-chaos/delivery",
         sweep_seeds(0..48u64),
         |seed| {
             let events = record_cluster_seed(&workload, seed);
-            let mut delivered: BTreeMap<(String, String), usize> = BTreeMap::new();
-            for event in &events {
-                if let actor::Event::TerminatedDelivered {
-                    target, watcher, ..
-                } = event
-                {
-                    *delivered
-                        .entry((format!("{watcher}"), format!("{target}")))
-                        .or_default() += 1;
-                }
-            }
-            for ((watcher, target), count) in &delivered {
-                assert!(
-                    *count == 1,
-                    "seed {seed}: watcher {watcher} received {count} Terminated for {target}, expected 1",
+            let watches = std::mem::take(&mut *workload.watches.lock().unwrap());
+            for (watcher, target) in watches {
+                let owed = events.iter().any(|event| match event {
+                    actor::Event::ResignId { id } => *id == target,
+                    actor::Event::NodeDown { observer, node } => {
+                        *observer == watcher.node() && *node == target.node()
+                    }
+                    _ => false,
+                });
+                let delivered = events
+                    .iter()
+                    .filter(|event| {
+                        matches!(event, actor::Event::TerminatedDelivered { target: t, watcher: w, .. }
+                            if *t == target && *w == watcher)
+                    })
+                    .count();
+                assert_eq!(
+                    delivered,
+                    usize::from(owed),
+                    "seed {seed}: signals to {watcher} for {target}",
                 );
+                owed_in_all += delivered;
             }
         },
     );
+    assert!(owed_in_all > 0, "no seed ever ended a watched target");
+}
+
+#[test]
+fn watch_under_chaos_replays_identically() {
+    for mode in [
+        watch_gossip_mode(watch_swim()),
+        watch_leader_mode(watch_swim()),
+    ] {
+        if let Err(failure) = replay_cluster_sweep(&WatchUnderChaos::new(mode), sweep_seeds(0..8)) {
+            panic!("{failure}");
+        }
+    }
 }
 
 // --- Restart churn (actor-cluster §5.4.3 item 2, §12) ---------------------------------
@@ -1023,6 +1141,28 @@ fn singleton_chaos_converges_in_static_mode() {
     };
     if let Err(failure) = run_cluster_sweep(&workload, sweep_seeds(0..48)) {
         panic!("{failure}");
+    }
+}
+
+#[test]
+fn singleton_chaos_replays_identically_in_every_mode() {
+    for mode in [
+        ClusterModeSpec::Static { detector: None },
+        ClusterModeSpec::Gossip {
+            swim: sweep_swim(),
+            downing: DowningPolicy::Conservative,
+        },
+        ClusterModeSpec::Registry {
+            swim: sweep_swim(),
+            sync_interval: Duration::from_millis(100),
+            faults: RegistryFaultPolicy::default(),
+        },
+        ClusterModeSpec::leader(sweep_swim(), 3, DowningPolicy::Conservative),
+    ] {
+        let workload = SingletonChaos { nodes: 3, mode };
+        if let Err(failure) = replay_cluster_sweep(&workload, sweep_seeds(0..8)) {
+            panic!("{failure}");
+        }
     }
 }
 

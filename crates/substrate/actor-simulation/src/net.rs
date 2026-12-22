@@ -14,7 +14,6 @@ use actor::Event;
 use actor::EventSink;
 use actor::Instant;
 use actor::NodeId;
-use actor::Spawner;
 use actor_cluster::Authorizer;
 use actor_cluster::ClusterConfig;
 use actor_cluster::ClusterSystem;
@@ -93,6 +92,13 @@ pub struct FaultStats {
     pub delayed: u64,
     /// Dropped by a partition or a crash.
     pub blocked: u64,
+    /// The part of `blocked` that carried a message or a reply, not the
+    /// cluster's own traffic: the count that shows a call met a partition.
+    pub blocked_calls: u64,
+    /// Partitions opened in one direction only.
+    pub one_way_cuts: u64,
+    pub pauses: u64,
+    pub restarts: u64,
     pub registry_outages: u64,
     pub registry_stale: u64,
 }
@@ -103,6 +109,10 @@ impl FaultStats {
         self.duplicated += other.duplicated;
         self.delayed += other.delayed;
         self.blocked += other.blocked;
+        self.blocked_calls += other.blocked_calls;
+        self.one_way_cuts += other.one_way_cuts;
+        self.pauses += other.pauses;
+        self.restarts += other.restarts;
         self.registry_outages += other.registry_outages;
         self.registry_stale += other.registry_stale;
     }
@@ -125,6 +135,8 @@ struct Process {
     inbox: async_channel::Sender<(NodeId, Frame)>,
     domain: u64,
     system: SimNode,
+    /// Its transport was stopped: it sends nothing and nothing reaches it.
+    stopped: bool,
 }
 
 struct Wire {
@@ -141,6 +153,22 @@ struct Wire {
 impl Wire {
     fn process(&self, node: NodeId) -> Option<&Process> {
         self.processes.iter().find(|p| p.node == node)
+    }
+
+    /// Whether the process `domain` is still the one on the wire. A handle to
+    /// a process that stopped or was replaced can outlive it.
+    fn is_live(&self, domain: u64) -> bool {
+        self.processes
+            .iter()
+            .any(|p| p.domain == domain && !p.stopped)
+    }
+
+    fn block(&mut self, from: &[NodeId], to: &[NodeId]) {
+        for &f in from {
+            for &t in to {
+                self.blocked.insert((f, t));
+            }
+        }
     }
 }
 
@@ -274,7 +302,8 @@ impl SimNetwork {
 
     /// Kill `node`'s process and start a fresh one under the same identity.
     /// Volatile state is lost; durable state survives through the mode's
-    /// storage. The node's partitions are cleared.
+    /// storage. The node's partitions are cleared. A frame it had already sent
+    /// still arrives, after the restart too.
     pub fn restart(&self, node: NodeId) -> SimNode {
         let old = {
             let mut wire = self.wire();
@@ -283,6 +312,7 @@ impl SimNetwork {
                 .iter()
                 .position(|p| p.node == node)
                 .expect("restart of a node that never joined");
+            wire.stats.restarts += 1;
             wire.processes.remove(index)
         };
         // In order: stop the system, drop its inbox, end its tasks, and only
@@ -300,18 +330,16 @@ impl SimNetwork {
 
     /// Drop frames between the two sides, both ways.
     pub fn partition(&self, side_a: &[NodeId], side_b: &[NodeId]) {
-        self.partition_one_way(side_a, side_b);
-        self.partition_one_way(side_b, side_a);
+        let mut wire = self.wire();
+        wire.block(side_a, side_b);
+        wire.block(side_b, side_a);
     }
 
     /// Drop frames from `from` to `to` only.
     pub fn partition_one_way(&self, from: &[NodeId], to: &[NodeId]) {
         let mut wire = self.wire();
-        for &f in from {
-            for &t in to {
-                wire.blocked.insert((f, t));
-            }
-        }
+        wire.stats.one_way_cuts += 1;
+        wire.block(from, to);
     }
 
     /// Cut `node` off from every peer. The process keeps running.
@@ -341,10 +369,12 @@ impl SimNetwork {
         self.wire().faults = faults;
     }
 
-    /// Freeze `node`: its tasks stop running, its state stays, and its frames
-    /// queue until [`resume`](SimNetwork::resume).
+    /// Freeze `node`: its tasks stop running, its state stays, and the frames
+    /// that reach it queue until [`resume`](SimNetwork::resume). Those it had
+    /// already sent still arrive.
     pub fn pause(&self, node: NodeId) {
         if let Some(domain) = self.domain_of(node) {
+            self.wire().stats.pauses += 1;
             self.spawner.set_paused(domain, true);
         }
     }
@@ -365,6 +395,11 @@ impl SimNetwork {
 
     fn wire(&self) -> std::sync::MutexGuard<'_, Wire> {
         self.wire.lock().expect("network mutex poisoned")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_whole(&self) -> bool {
+        self.wire().blocked.is_empty()
     }
 
     fn domain_of(&self, node: NodeId) -> Option<u64> {
@@ -388,6 +423,7 @@ impl SimNetwork {
         let transport = SimTransport {
             net: self.clone(),
             from: node,
+            domain,
         };
         let system = ClusterSystem::start(
             node,
@@ -403,21 +439,36 @@ impl SimNetwork {
             inbox,
             domain,
             system: system.clone(),
+            stopped: false,
         });
         system
     }
 
-    /// Deliver a frame. A blocked pair loses it silently; an unknown node is
-    /// unreachable. Entropy is drawn only when faults are on, so a fault-free
-    /// run's stream is untouched by routing.
-    fn route(&self, from: NodeId, to: NodeId, frame: Frame) -> Result<(), TransportError> {
+    /// Deliver a frame sent by `from`'s process `domain`. A blocked pair loses
+    /// it silently; an unknown or stopped node is unreachable, and so is every
+    /// node to a process that is itself stopped or replaced. Entropy is drawn
+    /// only when faults are on, so a fault-free run's stream is untouched by
+    /// routing.
+    fn route(
+        &self,
+        from: NodeId,
+        domain: u64,
+        to: NodeId,
+        frame: Frame,
+    ) -> Result<(), TransportError> {
         let (inbox, faults) = {
             let mut wire = self.wire();
+            if !wire.is_live(domain) {
+                return Err(TransportError::Unreachable);
+            }
             if wire.blocked.contains(&(from, to)) {
                 wire.stats.blocked += 1;
+                if matches!(frame, Frame::Envelope { .. } | Frame::Reply { .. }) {
+                    wire.stats.blocked_calls += 1;
+                }
                 return Ok(());
             }
-            let Some(process) = wire.process(to) else {
+            let Some(process) = wire.process(to).filter(|p| !p.stopped) else {
                 return Err(TransportError::Unreachable);
             };
             (process.inbox.clone(), wire.faults)
@@ -462,7 +513,9 @@ impl SimNetwork {
             let clock = self.clock.clone();
             let inbox = inbox.clone();
             let frame = frame.clone();
-            self.spawner.launch(Box::pin(async move {
+            // Not the sender's task: its frames in flight would freeze with it
+            // and thaw in any order, or vanish when it ends.
+            self.spawner.launch_detached(Box::pin(async move {
                 clock.sleep(deliver_at.duration_since(now)).await;
                 let _ = inbox.try_send((from, frame));
             }));
@@ -476,10 +529,23 @@ impl SimNetwork {
 pub struct SimTransport {
     net: SimNetwork,
     from: NodeId,
+    /// The process it was made for: a successor on the same node has its own.
+    domain: u64,
 }
 
 impl Transport for SimTransport {
     async fn send(&self, peer: NodeId, frame: Frame) -> Result<(), TransportError> {
-        self.net.route(self.from, peer, frame)
+        self.net.route(self.from, self.domain, peer, frame)
+    }
+
+    /// Take the process off the wire: its inbox closes, and every send from it
+    /// or to it is `Unreachable` from here on.
+    fn stop(&self) {
+        let mut wire = self.net.wire();
+        let process = wire.processes.iter_mut().find(|p| p.domain == self.domain);
+        if let Some(process) = process {
+            process.stopped = true;
+            process.inbox.close();
+        }
     }
 }

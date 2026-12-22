@@ -9,9 +9,8 @@ use crate::actor::Actor;
 use crate::actor::Handler;
 use crate::actor::Terminated;
 use crate::actor_ref::ActorRef;
+use crate::host::ActorFactory;
 use crate::host::WatchDelivery;
-use crate::host::always;
-use crate::host::once;
 use crate::id::ActorId;
 use crate::system::ActorSystem;
 
@@ -47,7 +46,7 @@ impl<A: Actor> Ctx<A> {
     /// from a value cannot be restarted.
     pub fn spawn<C: Actor<System = A::System>>(&self, child: C) -> ActorRef<C> {
         self.system
-            .spawn_factory(once(child), Some(self.id.clone()))
+            .spawn_factory(ActorFactory::once(child), Some(self.id.clone()))
     }
 
     /// Spawns a child that supervision can restart by calling `factory` again.
@@ -57,7 +56,7 @@ impl<A: Actor> Ctx<A> {
         F: FnMut() -> C + Send + 'static,
     {
         self.system
-            .spawn_factory(always(factory), Some(self.id.clone()))
+            .spawn_factory(ActorFactory::always(factory), Some(self.id.clone()))
     }
 
     /// Stops this actor once the current message, or `started`, completes.
@@ -82,7 +81,7 @@ impl<A: Actor> Ctx<A> {
         };
         let deliver: WatchDelivery = Arc::new(move |signal| {
             let mailbox = mailbox.clone();
-            Box::pin(async move { mailbox.enqueue_signal(signal).await })
+            Box::pin(async move { mailbox.enqueue_signal(signal) })
         });
         self.system.watch(target.clone(), self.id.clone(), deliver);
     }

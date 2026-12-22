@@ -28,7 +28,9 @@ pub trait Invariant: Send {
     /// its actor ids.
     fn forget_node(&mut self, _node: NodeId) {}
 
-    /// The last check, once the run is over.
+    /// The last check, once the run is over. A single-node run has drained by
+    /// then; a cluster run never does, and is cut off once the faults have
+    /// healed and no ask or handler is in flight.
     fn at_quiescence(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -174,7 +176,14 @@ impl Invariant for NoSilentLoss {
 
 /// #4: an actor never has two dispatches in flight.
 #[derive(Default)]
-struct SerialExecution(BTreeSet<ActorId>);
+pub(crate) struct SerialExecution(BTreeSet<ActorId>);
+
+impl SerialExecution {
+    /// Whether a handler has begun and not ended.
+    pub(crate) fn is_dispatching(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
 
 impl Invariant for SerialExecution {
     fn name(&self) -> &'static str {
@@ -212,9 +221,17 @@ impl Invariant for SerialExecution {
     }
 }
 
-/// #6: per actor, assign, ready, and resign, in that order, each at most once.
+/// #6: per actor, assign, then ready unless the start failed, then resign, each
+/// once; and a dispatch only between ready and resign.
 #[derive(Default)]
-struct LifecycleExactlyOnce(BTreeMap<ActorId, [u32; 3]>);
+struct LifecycleExactlyOnce(BTreeMap<ActorId, Step>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Assigned,
+    Ready,
+    Resigned,
+}
 
 impl Invariant for LifecycleExactlyOnce {
     fn name(&self) -> &'static str {
@@ -222,20 +239,28 @@ impl Invariant for LifecycleExactlyOnce {
     }
 
     fn observe(&mut self, event: &Event) -> Result<(), String> {
-        let (id, step, verb) = match event {
-            Event::AssignId { id } => (id, 0, "assigned"),
-            Event::ActorReady { id } => (id, 1, "readied"),
-            Event::ResignId { id } => (id, 2, "resigned"),
+        let at = |id: &ActorId| self.0.get(id).copied();
+        let (id, legal, next) = match event {
+            Event::AssignId { id } => (id, at(id).is_none(), Step::Assigned),
+            Event::ActorReady { id } => (id, at(id) == Some(Step::Assigned), Step::Ready),
+            // A failed start resigns without having been ready.
+            Event::ResignId { id } => (
+                id,
+                matches!(at(id), Some(Step::Assigned | Step::Ready)),
+                Step::Resigned,
+            ),
+            Event::DispatchStart { actor, .. } => {
+                return match at(actor) {
+                    Some(Step::Ready) => Ok(()),
+                    step => Err(format!("dispatch on {actor} at lifecycle step {step:?}")),
+                };
+            }
             _ => return Ok(()),
         };
-        let counts = self.0.entry(id.clone()).or_default();
-        if step > 0 && counts[0] == 0 {
-            return Err(format!("{id} {verb} before assign"));
+        if !legal {
+            return Err(format!("{id} went from {:?} to {next:?}", at(id)));
         }
-        counts[step] += 1;
-        if counts[step] > 1 {
-            return Err(format!("{id} {verb} more than once"));
-        }
+        self.0.insert(id.clone(), next);
         Ok(())
     }
 
@@ -262,6 +287,11 @@ impl Invariant for DownIsTerminal {
             Event::Reachable { observer, node }
             | Event::Suspected { observer, node }
             | Event::Unreachable { observer, node }
+            // A node that comes back does so under a new id.
+            | Event::MemberJoining { observer, node }
+            | Event::MemberUp { observer, node }
+            | Event::MemberDraining { observer, node }
+            | Event::MemberResumed { observer, node }
                 if self.0.contains(&(*observer, *node)) =>
             {
                 return Err(format!(
@@ -436,13 +466,41 @@ mod tests {
         let resign = Event::ResignId { id: id(0, 0) };
         assert!(holds(
             &mut LifecycleExactlyOnce::default(),
-            &[assign.clone(), ready.clone(), resign]
+            &[assign.clone(), ready.clone(), resign.clone()]
         ));
         assert!(!holds(
             &mut LifecycleExactlyOnce::default(),
-            &[assign.clone(), assign]
+            &[assign.clone(), assign.clone()]
         ));
-        assert!(!holds(&mut LifecycleExactlyOnce::default(), &[ready]));
+        let dispatch = Event::DispatchStart {
+            actor: id(0, 0),
+            manifest: Manifest::new("m"),
+        };
+        let (a, y, r, d) = (&assign, &ready, &resign, &dispatch);
+        let legal: [&[&Event]; 2] = [&[a, r], &[a, y, d, d, r]];
+        for events in legal {
+            let events: Vec<Event> = events.iter().copied().cloned().collect();
+            assert!(
+                holds(&mut LifecycleExactlyOnce::default(), &events),
+                "{events:?}"
+            );
+        }
+        let illegal: [&[&Event]; 7] = [
+            &[y],
+            &[r],
+            &[a, r, y],
+            &[a, y, r, r],
+            &[a, y, y],
+            &[a, d],
+            &[a, y, r, d],
+        ];
+        for events in illegal {
+            let events: Vec<Event> = events.iter().copied().cloned().collect();
+            assert!(
+                !holds(&mut LifecycleExactlyOnce::default(), &events),
+                "{events:?}"
+            );
+        }
     }
 
     #[test]
@@ -460,16 +518,24 @@ mod tests {
             &mut DownIsTerminal::default(),
             &[down.clone(), other]
         ));
-        assert!(!holds(
-            &mut DownIsTerminal::default(),
-            &[
-                down,
-                Event::Reachable {
-                    observer: a,
-                    node: b
-                }
-            ]
-        ));
+        let (observer, node) = (a, b);
+        for after in [
+            Event::Reachable { observer, node },
+            Event::Suspected { observer, node },
+            Event::Unreachable { observer, node },
+            Event::MemberJoining { observer, node },
+            Event::MemberUp { observer, node },
+            Event::MemberDraining { observer, node },
+            Event::MemberResumed { observer, node },
+        ] {
+            assert!(
+                !holds(
+                    &mut DownIsTerminal::default(),
+                    &[down.clone(), after.clone()]
+                ),
+                "{after:?}"
+            );
+        }
     }
 
     #[test]

@@ -42,6 +42,23 @@ thread_local! {
     static CURRENT_DOMAIN: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
+/// Puts the thread in a task's domain, and back when dropped. A task's panic
+/// unwinds to the sweep, which runs the next seed on this thread: a domain left
+/// set would claim that run's own tasks.
+struct Entered(Option<u64>);
+
+impl Entered {
+    fn new(domain: Option<u64>) -> Entered {
+        Entered(CURRENT_DOMAIN.with(|d| d.replace(domain)))
+    }
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        CURRENT_DOMAIN.with(|d| d.set(self.0));
+    }
+}
+
 struct Scheduler {
     now: Instant,
     /// A `Vec`, not a queue: the next task is drawn from the seed.
@@ -248,9 +265,10 @@ impl Simulation {
         let Some(mut future) = slot.take() else {
             return;
         };
-        let parent = CURRENT_DOMAIN.with(|d| d.replace(task.domain));
-        let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
-        CURRENT_DOMAIN.with(|d| d.set(parent));
+        let poll = {
+            let _entered = Entered::new(task.domain);
+            future.as_mut().poll(&mut Context::from_waker(&waker))
+        };
         match poll {
             Poll::Ready(()) => {
                 drop(slot);
@@ -399,6 +417,12 @@ impl SimSpawner {
         (spawner, domain)
     }
 
+    /// Launch a task of no process, whoever calls: what the network does goes on
+    /// while a node is frozen, and after it has ended.
+    pub(crate) fn launch_detached(&self, task: BoxFuture<'static, ()>) {
+        lock(&self.shared).spawn(task, None);
+    }
+
     pub(crate) fn set_paused(&self, domain: u64, paused: bool) {
         let mut s = lock(&self.shared);
         if paused {
@@ -451,5 +475,22 @@ impl Recorder {
 impl EventSink for Recorder {
     fn emit(&self, event: Event) {
         lock(&self.0).push(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::AssertUnwindSafe;
+
+    /// A sweep runs the next seed on the thread a panicking one unwound.
+    #[test]
+    fn a_task_that_panics_leaves_no_domain_behind() {
+        let sim = Simulation::new(0);
+        let (spawner, _) = sim.spawner().new_process();
+        spawner.launch(Box::pin(async { panic!("induced") }));
+        let run = std::panic::catch_unwind(AssertUnwindSafe(|| sim.run()));
+        assert!(run.is_err());
+        assert_eq!(CURRENT_DOMAIN.with(Cell::get), None);
     }
 }

@@ -54,7 +54,7 @@ The terms:
 - **Environment:** the clock, entropy source, and task spawner a system runs on.
 - **Event stream:** one node's ordered record of what its system did.
 - **Receptionist:** a system's directory of services, found by key and not by a hard-coded actor id. A **registration** is one actor under one **key**, tagged with the node that registered it; a **listing** is the references registered under one key.
-- **Fault:** a failed `started`, a handler panic, or a child's escalation. A **directive** answers it: stop; restart, with a maximum count, a window, and a backoff and its jitter; escalate; or resume.
+- **Fault:** a failed start (`started` fails or panics, or the factory panics before there is an actor to start), a handler panic, or a child's escalation. A **directive** answers it: stop; restart, with a maximum count, a window, and a backoff and its jitter; escalate; or resume.
 - **Termination signal:** what a watcher receives when a watched actor terminates: the target's id and a reason (stopped, failed, or node down).
 - **Node-down decision:** a system's terminal judgment that a node and every actor on it are gone; the cluster decides who makes it and when (actor-cluster §5).
 - **Rotation:** a system's per-node judgment of whether a node takes new work; a node out of rotation stays reachable.
@@ -109,6 +109,7 @@ A reference offers four sends:
 - Each send classifies its target: a live local actor receives the message by value, a local id with no live actor yields `DeadLetter`, and a remote id has the message encoded and routed.
 - A local send performs no encode or decode, yet its observable result MUST equal the remote path's: one workload yields the same replies and ordering whether its targets are local or remote.
 - Two references are equal exactly when their actor ids are equal.
+- A reference's actor type is the claim of whoever resolved it. A send through a reference of the wrong type yields `Unhandled` when the target is a live local actor; a remote target judges the manifest alone (§6), so it handles a message its real type accepts.
 - A reference MAY travel inside a message or a reply. Only its actor id travels, and the receiving system MUST rebind it so it is usable there.
 - An actor id MUST be unique within a cluster for its lifetime.
 - An actor id MUST carry the incarnation of the process that issued it: after a restart under the same node id, a send to an id the earlier process issued fails as `DeadLetter` and never reaches the actor at its path.
@@ -171,10 +172,12 @@ pub trait ActorSystem: Clone + Send + Sync + 'static {
 
 A system holds exactly one codec, chosen by its deployment. A codec has a name, encodes a value to bytes, and decodes bytes to a value; encoding and decoding can fail. A boundary.
 
-1. Every message and reply type MUST be serializable; a type that is not is rejected before run time.
+1. Every message and reply type MUST be serializable; a type that cannot be encoded or cannot be decoded is rejected before run time. That each value decodes to itself under the deployment's codec is the author's duty: a codec documents the types it cannot carry.
 2. Both ends of an association MUST use the same codec (actor-cluster §4).
 3. Decoding MUST NOT construct a type outside the recipient's registered messages from untrusted input (§6).
 4. A failure to encode or decode is reported as `Serialization` and MUST NOT stop the node's receive path.
+5. Decoding MUST consume the whole input: bytes left over after the value are a failure to decode.
+6. The codecs are named `json` and `postcard`. A name is permanent, since nodes compare it (actor-cluster §4) and stores on disk record it: a change to a codec's encoding MUST take a new name.
 
 ### 3.5 Environment
 
@@ -217,6 +220,7 @@ pub trait EventSink: Send + Sync + 'static {
 
 - A system SHOULD emit the event kinds of §11.2, each at the step it names.
 - A system MUST emit `Undelivered`, with the refusing call error, for every inbound envelope it refuses (§5, §6).
+- Events that two tasks emit at the same moment have no defined order: on a runtime with several threads, a message's `Enqueue` can follow its `DispatchStart`.
 - A layer above MUST carry its own events as `App` events, never as new kinds of the system's own.
 - A system SHOULD expose metrics (mailbox depths, throughput, call latency, restarts, associations, membership size), SHOULD propagate a trace context through envelopes, and SHOULD log lifecycle, membership, downing, and supervision actions at a defined, filterable level.
 
@@ -234,9 +238,9 @@ Every system provides a receptionist. A boundary.
 2. Registrations replicate to every node and are eventually consistent. Concurrent registrations MUST merge without coordination.
 3. When a node is declared down, the receptionist MUST prune every registration whose actor is hosted there, whichever node registered it, and subscribers MUST receive an updated listing. A registration whose actor terminates is pruned likewise, through death watch (§9).
 4. A listing MUST omit every actor on a node out of rotation. The node keeps its registrations, which return to the listing without re-registration when it comes back, and it still answers a direct ask.
-5. Subscribing MUST deliver the current listing at once and a fresh listing on every change.
-6. A key is typed by actor type: a lookup or a subscription yields references of that type.
-7. **Order:** a listing MUST order its entries by a deterministic function of the registered set: two nodes holding the same registrations and the same rotation view return the same sequence.
+5. Subscribing MUST deliver the current listing at once and a fresh listing on every change, a node's leaving or rejoining the rotation included.
+6. A key is typed by actor type: a lookup or a subscription yields references of that type. Actors of two types MUST NOT share one key's name.
+7. **Order:** a listing MUST name each actor once, however many nodes registered it, and MUST order its entries by a deterministic function of the registered set: two nodes holding the same registrations and the same rotation view return the same sequence.
 8. **Convergence under loss:** once faults cease, every node's listing for a key MUST converge, within bounded logical time, on the registrations of live actors, even when individual replication messages were lost.
 
 ## 4. Lifecycle
@@ -247,7 +251,7 @@ For each actor, the system MUST observe exactly this order:
 2. **Start:** the id resolves, messages to it are buffered, and `started` runs.
 3. **Ready:** `started` returned success; buffered messages become processable.
 4. The actor processes messages.
-5. **Resign:** on stop or failure, `stopped` runs and the id and every resource are released.
+5. **Resign:** on stop or failure, `stopped` runs and the id and every resource are released, the actor's watches of others included.
 
 - Assign and ready each happen exactly once, assign before any message can be delivered.
 - Resign happens exactly once, even when the spawn fails between assign and ready, in which case it follows assign directly.
@@ -270,9 +274,9 @@ For each actor, the system MUST observe exactly this order:
 
 **Allowlist:** only registered message types are ever built from network bytes. An envelope's manifest is untrusted until it matches a registration, and one not registered for the recipient's actor type MUST be refused as `Unhandled`. The reserved manifest `actor.Terminated` (§11.1) MUST NOT be registrable: no peer can inject a termination signal.
 
-**Outbound:** every ask, whatever its path or outcome, MUST be bracketed on the event stream by one `AskIssued` and exactly one `AskOutcome`.
+**Outbound:** every ask, whatever its path or outcome, MUST be bracketed on the event stream by one `AskIssued` and exactly one `AskOutcome`. An ask whose caller drops it before it ends has the outcome failed.
 
-**Inbound:** a system MUST deliver an inbound envelope to its local recipient or refuse it with `DeadLetter`, `Unhandled`, `Serialization`, or `MailboxFull` (§7). The receive path never waits on a full mailbox. Each refusal answers the ask, if any, with its error, and is reported as §3.6 requires. References inside the message are rebound (§3.2).
+**Inbound:** a system MUST deliver an inbound envelope to its local recipient or refuse it with `DeadLetter`, `Unhandled`, `Serialization`, or `MailboxFull` (§7). The receive path never waits on a full mailbox, for an envelope or for a termination signal (§9). Each refusal answers the ask, if any, with its error, and is reported as §3.6 requires. References inside the message are rebound (§3.2).
 
 **Replies:** each ask MUST be answered exactly once, with the handler's reply or a call error. Answering never applies backpressure to the handler.
 
@@ -301,11 +305,11 @@ A call error is one of a closed set, which callers handle exhaustively:
 
 The system applies to each fault the directive the actor's `supervise` chooses.
 
-- Every actor but a root has a parent, its spawner; escalating stops the actor as failed and fails its parent, which applies its own directive. A root's escalation only stops it.
-- A panic MUST become a supervision decision and MUST NOT crash the node.
+- Every actor but a root has a parent, its spawner; escalating stops the actor as failed and fails its parent, which applies its own directive. A root's escalation only stops it. A parent's end does not stop its children: each runs on, and escalates as a root does.
+- A panic MUST become a supervision decision and MUST NOT crash the node, wherever the system calls the actor's code: its factory, `started`, or a handler. A panic in `supervise` decides nothing, so the default directive applies. A panic in `stopped` changes nothing, since the actor is already ending.
 - The default directive MUST be stop.
 - Restart MUST construct a fresh actor keeping the actor id and mailbox: the failed actor's `stopped` runs with reason failed, then the fresh one's `started`.
-- Only a factory-spawned actor can be re-created; for one spawned from a value, restart MUST degrade to stop.
+- Only a factory-spawned actor can be re-created; for one spawned from a value, restart MUST degrade to stop, with no backoff first.
 - Exceeding the maximum restarts within the window MUST stop the actor.
 - Resume drops the failed message and keeps the actor; for a failed `started` it MUST degrade to stop.
 - Backoff between restarts MUST be supported; exponential with jitter is RECOMMENDED.
@@ -319,7 +323,8 @@ A watcher watches through its handler context (§3.2) and accepts the terminatio
 1. After a watch, if the target terminates for any reason, the watcher receives exactly one termination signal for it.
 2. **Node down implies termination.** When a node is declared down, every watched actor on it MUST yield a termination signal with reason node down, produced by the watcher's own node.
 3. Watching an actor that has already terminated MUST yield its termination signal at once.
-4. A termination signal arrives through the mailbox in the watcher's serial order, never out of band.
+4. A termination signal arrives through the mailbox in the watcher's serial order, never out of band. Delivering one MUST NOT wait on the watcher: a signal that finds the mailbox full is held, not dropped, and enters as space frees, so one slow watcher delays no other.
+5. A watcher's end ends its watches.
 
 Guarantee 2 follows node-down decisions: where nothing declares a node down, watchers learn nothing from its crash. Between nodes a termination signal travels in the cluster's own frame (actor-cluster §7), never as an envelope.
 
@@ -355,7 +360,7 @@ A system SHOULD support the deterministic profile. A system or layer that claims
 |---|---|
 | `AssignId`, `ActorReady`, `ResignId`, `Restarted` | The lifecycle steps of §4, and a supervised re-creation. |
 | `Enqueue`, `DispatchStart`, `DispatchEnd` | A message enters a mailbox; a handler begins and ends. |
-| `AskIssued`, `AskOutcome` | The bracket around every ask (§6). |
+| `AskIssued`, `AskOutcome` | The bracket around every ask (§6), one its caller drops included. |
 | `Undelivered` | An inbound envelope is refused (§6). |
 | `Supervised` | The effective supervision decision (§8). |
 | `TerminatedDelivered` | A termination signal reaches a watcher (§9). |

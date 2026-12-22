@@ -295,6 +295,33 @@ fn a_remote_tell_into_a_full_mailbox_is_recorded_not_dropped() {
     );
 }
 
+// --- §6: a dropped ask is bracketed too --------------------------------------
+
+#[test]
+fn a_dropped_ask_emits_one_failed_outcome() {
+    let (sim, system, recorder) = support::local_recorded(40);
+    let clock = system.clock().clone();
+    sim.block_on(async move {
+        let slow = system.spawn(Slow::<SimSystem>::new(clock.clone()));
+        let ask = slow.ask(Work { ms: 100 });
+        // Dropped mid-flight, with its message in the handler.
+        let ended = clock.timeout(Duration::from_millis(10), ask).await;
+        assert!(ended.is_none());
+        let _ = slow.ask(Get).await;
+    });
+    sim.run();
+    let bracket: Vec<Option<bool>> = recorder
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            actor::Event::AskIssued { .. } => Some(None),
+            actor::Event::AskOutcome { failed, .. } => Some(Some(*failed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bracket, vec![None, Some(true), None, Some(false)]);
+}
+
 // --- §6 / #10: an ActorRef in a message or reply rebinds on decode ----------
 
 // An actor that records the values it is told (lives on node A).

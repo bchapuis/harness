@@ -21,6 +21,7 @@ use actor_cluster::DowningPolicy;
 use actor_cluster::SwimConfig;
 use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
+use actor_simulation::SimRegistry;
 use actor_simulation::Simulation;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -314,4 +315,56 @@ fn subscribe_delivers_current_listing_then_updates() {
     });
 
     assert_eq!((first, second), (0, 1));
+}
+
+#[test]
+fn a_rotation_change_sends_subscribers_a_fresh_listing() {
+    // Actor §3.7 rules 4 and 5: a node leaving or rejoining the rotation changes
+    // the listing. The system reports the change, here by hand.
+    let sim = Simulation::new(5);
+    let registry = SimRegistry::new(&sim);
+    registry.register(NodeId::new(1));
+    registry.register(NodeId::new(2));
+    let sync = Duration::from_millis(100);
+    let net = SimNetwork::new(&sim).registry(fast_swim(), registry.client(), sync);
+    let (node_a, node_b) = (net.join(NodeId::new(1)), net.join(NodeId::new(2)));
+    let sizes = support::drive(&sim, Duration::from_secs(5), async move {
+        let clock = node_a.clock().clone();
+        let greeter = node_b.spawn(ServiceGreeter);
+        node_b.receptionist().register(SERVICE_GREETERS, &greeter);
+        clock.sleep(Duration::from_millis(500)).await;
+        let stream = node_a.receptionist().subscribe(SERVICE_GREETERS);
+        futures::pin_mut!(stream);
+        let mut sizes = vec![stream.next().await.unwrap().len()];
+        registry.drain(NodeId::new(2));
+        while node_a.in_rotation(NodeId::new(2)) {
+            clock.sleep(Duration::from_millis(50)).await;
+        }
+        node_a.receptionist_state().rotation_changed(NodeId::new(2));
+        sizes.push(stream.next().await.unwrap().len());
+        registry.resume(NodeId::new(2));
+        while !node_a.in_rotation(NodeId::new(2)) {
+            clock.sleep(Duration::from_millis(50)).await;
+        }
+        node_a.receptionist_state().rotation_changed(NodeId::new(2));
+        sizes.push(stream.next().await.unwrap().len());
+        sizes
+    });
+    assert_eq!(sizes, vec![1, 0, 1]);
+}
+
+#[test]
+fn an_actor_registered_by_two_nodes_is_listed_once() {
+    let sim = Simulation::new(6);
+    let net = SimNetwork::new(&sim);
+    let (node_a, node_b) = (net.join(NodeId::new(1)), net.join(NodeId::new(2)));
+    let listed = sim.block_on(async move {
+        let greeter = node_a.spawn(ServiceGreeter);
+        node_a.receptionist().register(SERVICE_GREETERS, &greeter);
+        let remote = node_b.resolve::<ServiceGreeter>(greeter.id().clone());
+        node_b.receptionist().register(SERVICE_GREETERS, &remote);
+        node_a.clock().sleep(Duration::from_millis(50)).await;
+        node_a.receptionist().lookup(SERVICE_GREETERS).len()
+    });
+    assert_eq!(listed, 1);
 }

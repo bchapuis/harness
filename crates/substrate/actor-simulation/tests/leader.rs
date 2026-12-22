@@ -820,10 +820,10 @@ fn a_paused_leader_wakes_already_deposed_and_does_not_disrupt() {
     // NOTE: for a *leader* this is observably the same as a partition, and
     // deliberately so; a Raft leader does NOT climb its term while merely isolated
     // (it stays leader-in-its-own-view until it hears a higher term), so freeze and
-    // partition both give a clean, non-disruptive deposition. The "regardless of
-    // clock skew" robustness is *structural*: this Raft never grants or holds
-    // leadership on a clock (no lease), so a leader whose clock froze cannot wrongly
-    // believe it still leads; there is no clock-based fence to fool. The freeze
+    // partition both give a clean, non-disruptive deposition. No clock grants or
+    // holds leadership here. The lease (actor-cluster §3.5.1) reads a clock, but
+    // only to serve a read without a quorum round, and every simulated node
+    // shares one clock, so this freeze does not test it. The freeze
     // primitive earns its keep as a distinct *fault* (state preserved, inbound
     // replayed, no self-progress) for future liveness work.
     let sim = Simulation::new(33);

@@ -41,6 +41,7 @@ use crate::SimSpawner;
 use crate::Simulation;
 use crate::default_invariants;
 use crate::invariant::NoSilentLoss;
+use crate::invariant::SerialExecution;
 use crate::invariant::feed;
 use crate::net::ELECTION_TIMEOUT;
 use crate::net::HEARTBEAT_INTERVAL;
@@ -276,12 +277,12 @@ fn check_local<W: Workload>(workload: &W, seed: u64) -> Result<(), String> {
 /// The faults the run injected, or what went wrong.
 fn check_cluster<W: ClusterWorkload>(workload: &W, seed: u64) -> Result<FaultStats, String> {
     let checker = Checker::new(workload.invariants());
-    let (completed, faults) = drive_cluster(workload, seed, checker.sink());
+    let faults = drive_cluster(workload, seed, checker.sink());
     let mut violations = checker.finish();
-    if !completed {
+    if faults.is_none() {
         violations.push("[liveness] workload did not complete within the time budget".into());
     }
-    verdict(violations).map(|()| faults)
+    verdict(violations).map(|()| faults.unwrap_or_default())
 }
 
 fn verdict(violations: Vec<String>) -> Result<(), String> {
@@ -292,6 +293,7 @@ fn verdict(violations: Vec<String>) -> Result<(), String> {
 }
 
 fn drive_local<W: Workload>(workload: &W, seed: u64, events: Arc<dyn EventSink>) {
+    let sink = RunSink::new(events);
     let sim = Simulation::new(seed);
     let capacity = 1 + (sim.entropy().next_u64() % 64) as usize;
     let system = LocalSystem::start(
@@ -301,12 +303,13 @@ fn drive_local<W: Workload>(workload: &W, seed: u64, events: Arc<dyn EventSink>)
         LocalConfig {
             mailbox_capacity: capacity,
             codec: workload.codec(),
-            events,
+            events: sink.clone(),
             ..LocalConfig::default()
         },
     );
     sim.block_on(workload.run(system));
     sim.run();
+    sink.close();
 }
 
 /// Each run draws loss and duplication up to these twentieths, and delay up
@@ -321,22 +324,19 @@ const TIME_BUDGET: Duration = Duration::from_secs(120);
 const STEP: Duration = Duration::from_millis(500);
 /// After traffic ends, for terminations and prunes to land.
 const FLUSH: Duration = Duration::from_secs(2);
-/// After the flush, the most spent waiting for asks still in flight, with the
-/// frame faults off. Finite, so a lost ask reaches the no-silent-loss check
-/// instead of spinning here.
+/// After the flush, the most spent waiting for asks and handlers still in
+/// flight, with the frame faults off. Finite, so a lost ask reaches the
+/// no-silent-loss check instead of spinning here.
 const SETTLE_MAX: Duration = Duration::from_secs(30);
 
-/// Returns whether the traffic completed, and the faults injected.
+/// Returns the faults injected before the traffic completed, or `None` if it
+/// did not. A fault after it tests nothing the workload did.
 fn drive_cluster<W: ClusterWorkload>(
     workload: &W,
     seed: u64,
     events: Arc<dyn EventSink>,
-) -> (bool, FaultStats) {
-    let asks = Arc::new(AskTally::default());
-    let events = Arc::new(TallyingSink {
-        asks: Arc::clone(&asks),
-        inner: events,
-    });
+) -> Option<FaultStats> {
+    let sink = RunSink::new(events);
     let sim = Simulation::new(seed);
     let entropy = sim.entropy();
     let faults = FaultPolicy {
@@ -394,7 +394,7 @@ fn drive_cluster<W: ClusterWorkload>(
     let net = SimNetwork::new(&sim)
         .codec(workload.codec())
         .mode(mode)
-        .events(events)
+        .events(sink.clone())
         .faults(faults);
     let ctx = ClusterCtx {
         nodes: ids.iter().map(|&id| net.join(id)).collect(),
@@ -403,12 +403,17 @@ fn drive_cluster<W: ClusterWorkload>(
     };
     workload.setup(&ctx);
 
-    let done = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&done);
+    let injected = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&injected);
     let traffic = workload.drive(&ctx);
+    let (wire, registry) = (net.clone(), ctx.registry.clone());
     sim.spawner().launch(Box::pin(async move {
         traffic.await;
-        flag.store(true, Ordering::SeqCst);
+        let mut stats = wire.fault_stats();
+        if let Some(registry) = registry {
+            stats.add(registry.fault_stats());
+        }
+        *slot.lock().expect("fault stats mutex poisoned") = Some(stats);
     }));
     let nemesis = Nemesis {
         net: net.clone(),
@@ -418,10 +423,18 @@ fn drive_cluster<W: ClusterWorkload>(
         registry: ctx.registry.clone(),
         rehost: workload.rehost(),
     };
-    sim.spawner().launch(Box::pin(nemesis.run()));
+    let healed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&healed);
+    sim.spawner().launch(Box::pin(async move {
+        nemesis.run().await;
+        flag.store(true, Ordering::SeqCst);
+    }));
 
+    let completed = || *injected.lock().expect("fault stats mutex poisoned");
     let deadline = sim.now() + TIME_BUDGET;
-    while !done.load(Ordering::SeqCst) && sim.now() < deadline {
+    // The nemesis too: traffic shorter than its rounds would otherwise be
+    // judged in the middle of a partition or a freeze.
+    while (completed().is_none() || !healed.load(Ordering::SeqCst)) && sim.now() < deadline {
         sim.run_for(STEP);
     }
     // A subsystem can fan out calls behind the workload's last one, each with
@@ -434,15 +447,11 @@ fn drive_cluster<W: ClusterWorkload>(
     // one open at every step of the budget, so live asks would read as lost.
     // Stop injecting: an ask already stretched still ends by its deadline.
     net.quiesce();
-    while asks.in_flight() && sim.now() < settle_by {
+    while sink.in_flight() && sim.now() < settle_by {
         sim.run_for(STEP);
     }
-
-    let mut stats = net.fault_stats();
-    if let Some(registry) = &ctx.registry {
-        stats.add(registry.fault_stats());
-    }
-    (done.load(Ordering::SeqCst), stats)
+    sink.close();
+    completed()
 }
 
 #[derive(Clone, Copy)]
@@ -556,29 +565,97 @@ impl Nemesis {
     }
 }
 
-/// Asks issued and not yet answered, counted by the no-silent-loss invariant
-/// itself, so the driver and the check agree on what is pending.
-#[derive(Default)]
-struct AskTally(Mutex<NoSilentLoss>);
-
-impl AskTally {
-    fn in_flight(&self) -> bool {
-        self.0.lock().expect("ask tally mutex poisoned").pending() > 0
-    }
-}
-
-struct TallyingSink {
-    asks: Arc<AskTally>,
+/// A run's event sink: it counts what is in flight, and closes with the run.
+///
+/// It closes because a simulation drops its unfinished tasks when it ends, and
+/// an ask dropped emits its outcome: the final checks would read an ask that
+/// hung as one that ended.
+struct RunSink {
+    in_flight: Mutex<InFlight>,
+    over: AtomicBool,
     inner: Arc<dyn EventSink>,
 }
 
-impl EventSink for TallyingSink {
+/// Counted by the invariants themselves, so the driver and the checks agree on
+/// what is pending.
+#[derive(Default)]
+struct InFlight {
+    asks: NoSilentLoss,
+    dispatches: SerialExecution,
+}
+
+impl RunSink {
+    fn new(inner: Arc<dyn EventSink>) -> Arc<RunSink> {
+        Arc::new(RunSink {
+            in_flight: Mutex::default(),
+            over: AtomicBool::new(false),
+            inner,
+        })
+    }
+
+    /// Whether an ask awaits its outcome or a handler has not returned.
+    fn in_flight(&self) -> bool {
+        let in_flight = self.in_flight.lock().expect("in-flight mutex poisoned");
+        in_flight.asks.pending() > 0 || in_flight.dispatches.is_dispatching()
+    }
+
+    fn close(&self) {
+        self.over.store(true, Ordering::SeqCst);
+    }
+}
+
+impl EventSink for RunSink {
     fn emit(&self, event: Event) {
-        // Reporting a violation is the checker's job.
-        let _ = feed(
-            &mut *self.asks.0.lock().expect("ask tally mutex poisoned"),
-            &event,
-        );
+        if self.over.load(Ordering::SeqCst) {
+            return;
+        }
+        {
+            let mut in_flight = self.in_flight.lock().expect("in-flight mutex poisoned");
+            // Reporting a violation is the checker's job.
+            let _ = feed(&mut in_flight.asks, &event);
+            let _ = feed(&mut in_flight.dispatches, &event);
+        }
         self.inner.emit(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Its traffic is over at once, so only the runner waits for the nemesis.
+    #[derive(Default)]
+    struct Brief(Mutex<Option<SimNetwork>>);
+
+    impl ClusterWorkload for Brief {
+        fn name(&self) -> &'static str {
+            "brief"
+        }
+
+        fn node_count(&self) -> usize {
+            3
+        }
+
+        fn mode(&self) -> ClusterModeSpec {
+            ClusterModeSpec::Static { detector: None }
+        }
+
+        fn setup(&self, ctx: &ClusterCtx) {
+            *self.0.lock().unwrap() = Some(ctx.net().clone());
+        }
+
+        fn drive(&self, _ctx: &ClusterCtx) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[test]
+    fn a_run_is_judged_only_once_the_nemesis_has_healed() {
+        for seed in 0..32 {
+            let workload = Brief::default();
+            run_cluster_seed(&workload, seed).unwrap();
+            let net = workload.0.into_inner().unwrap().unwrap();
+            assert!(net.is_whole(), "seed {seed} ended in a partition");
+        }
     }
 }

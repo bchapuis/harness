@@ -486,3 +486,83 @@ fn a_terminated_lost_to_a_partition_is_repaired_after_the_heal() {
     sim.run_for(Duration::from_secs(2));
     assert_eq!(*got.lock().unwrap(), vec![TerminationReason::Failed]);
 }
+
+// --- A watcher whose mailbox is full (actor §6, §9) --------------------------
+
+/// Parks a watcher in its handler for a second.
+#[derive(Serialize, Deserialize)]
+struct Park;
+impl Message for Park {
+    type Reply = ();
+    const MANIFEST: Manifest = Manifest::new("conf.Park");
+}
+impl<S: ActorSystem> Handler<Park> for Watcher<S> {
+    async fn handle(&mut self, _msg: Park, ctx: &Ctx<Self>) {
+        ctx.system().clock().sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Fills `watcher`'s mailbox behind a `Park`, and returns how many notes fit.
+async fn stuff<S: ActorSystem>(watcher: &ActorRef<Watcher<S>>, clock: &impl Clock) -> i64 {
+    watcher.tell(Park).await.unwrap();
+    clock.sleep(Duration::from_millis(1)).await;
+    let mut notes = 0;
+    while watcher.try_tell(Note(notes + 1)).is_ok() {
+        notes += 1;
+    }
+    notes
+}
+
+#[test]
+fn a_watcher_with_a_full_mailbox_delays_no_other_watcher() {
+    let (sim, system) = support::local(31);
+    let (stuck_log, free_log) = (Log::default(), Log::default());
+    let (stuck_seen, free_seen) = (Arc::clone(&stuck_log), Arc::clone(&free_log));
+    let notes = sim.block_on(async move {
+        let clock = system.clock().clone();
+        let target = system.spawn(Greeter::<SimSystem>::new("Hi"));
+        // First in the target's list, so it would hold up the one behind it.
+        let stuck = system.spawn(Watcher::new(target.clone(), stuck_seen));
+        clock.sleep(Duration::from_millis(1)).await;
+        system.spawn(Watcher::new(target.clone(), Arc::clone(&free_seen)));
+        clock.sleep(Duration::from_millis(1)).await;
+        let notes = stuff(&stuck, &clock).await;
+        target.tell(Stop).await.unwrap();
+        clock.sleep(Duration::from_millis(1)).await;
+        assert_eq!(*free_seen.lock().unwrap(), vec![-1]);
+        notes
+    });
+    sim.run();
+    // The signal was held, not dropped, and came in its turn.
+    let expected: Vec<i64> = (1..=notes).chain([-1]).collect();
+    assert_eq!(*stuck_log.lock().unwrap(), expected);
+}
+
+#[test]
+fn a_remote_signal_for_a_full_mailbox_does_not_stall_the_receive_loop() {
+    let (sim, net) = support::cluster(32, None);
+    let (node_a, node_b) = (net.join(NodeId::new(1)), net.join(NodeId::new(2)));
+    let log = Log::default();
+    let seen = Arc::clone(&log);
+    let (notes, answered) = sim.block_on(async move {
+        let clock = node_a.clock().clone();
+        let target = node_b.spawn(Greeter::<SimNode>::new("Hi"));
+        let watcher = node_a.spawn(Watcher::new(node_a.resolve(target.id().clone()), seen));
+        clock.sleep(Duration::from_millis(10)).await;
+        let notes = stuff(&watcher, &clock).await;
+        target.tell(Stop).await.unwrap();
+        clock.sleep(Duration::from_millis(10)).await;
+        // Node A has the signal by now, and still reads its frames.
+        let greeter = node_a.spawn(Greeter::<SimNode>::new("Hi"));
+        let greet = support::Greet { name: "b".into() };
+        let answered = node_b
+            .resolve::<Greeter<SimNode>>(greeter.id().clone())
+            .ask_timeout(greet, Duration::from_millis(100))
+            .await;
+        (notes, answered)
+    });
+    assert_eq!(answered, Ok("Hi, b!".to_string()));
+    sim.run();
+    let expected: Vec<i64> = (1..=notes).chain([-1]).collect();
+    assert_eq!(*log.lock().unwrap(), expected);
+}

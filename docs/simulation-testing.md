@@ -10,11 +10,13 @@ From its seed, each run draws:
 
 - **Scheduling:** which ready task runs next, and, on a single node, the mailbox capacity.
 - **Time:** logical, advancing only when nothing is ready (§10), so a timeout costs no wall-clock time.
-- **The network:** loss, duplication, and delay of frames, plus a nemesis of symmetric and one-way partitions, isolation, bounded freezes, and heals. The nemesis heals after its last round, so liveness is judged once partitions cease; loss, duplication, and delay stay on throughout.
+- **The network:** loss, duplication, and delay of frames, plus a nemesis of symmetric and one-way partitions, isolation, bounded freezes, and heals. The nemesis heals after its last round, and a run ends only after that, however short its traffic, so liveness is judged once partitions cease; loss, duplication, and delay stay on throughout.
 - **The registry**, in registry-based mode: late, stale, or absent answers.
 - **Restarts:** process death with durable state reloaded, only for a workload that consents through `ClusterWorkload::rehost`.
 
-A run with no faults must pass too. Byte corruption is tested against the production transport's framing, since the simulator carries structured frames.
+A run with no faults must pass too. A frame in flight belongs to the network, not to its sender: it arrives in order while the sender is frozen, and after the sender has restarted. A stopped node is off the network, so a send to it or from it is `Unreachable`.
+
+Byte corruption is tested against the production transport's framing, since the simulator carries structured frames.
 
 ## Shapes
 
@@ -28,7 +30,7 @@ A `Workload` or `ClusterWorkload` across many seeds (`run_sweep`, `run_cluster_s
 
 ### 3. Coverage sweep
 
-An invariant sweep that also asserts its faults fired, from the `FaultStats` of `run_cluster_sweep_coverage`. Faults configured but never triggered give false confidence.
+An invariant sweep that also asserts its faults fired, from the `FaultStats` of `run_cluster_sweep_coverage`. Faults configured but never triggered give false confidence. The counts stop when the traffic does, and `blocked_calls` counts the messages and replies a partition dropped, apart from the cluster's own frames.
 
 ### 4. Reproducibility sweep
 
@@ -44,7 +46,7 @@ A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `cov
 
 ## Assertions that mean something
 
-- **Quiescence:** the driver waits for calls in flight, with the frame faults off, since a poller that outlives the traffic would otherwise hold an ask open at every step; do not add sleeps. A heal clears partitions, not loss: call `SimNetwork::quiesce` before asserting on a converged cluster.
+- **Quiescence:** the driver waits for the nemesis, then for calls and handlers in flight, with the frame faults off, since a poller that outlives the traffic would otherwise hold an ask open at every step; do not add sleeps. A heal clears partitions, not loss: call `SimNetwork::quiesce` before asserting on a converged cluster.
 - **Liveness:** judge it by the event that states it, and bound an end-of-run check, so a seed out of budget claims nothing rather than something false.
 - **State:** every seed drives the same workload value, so a field outlives a run. Tallies belong there, per-run expectations inside the drive; if every seed but the first fails, that is the mistake.
 - **Acknowledgments:** a no-op journals nothing, so its reply proves nothing durable. Entity reads are linearizable (entity §7, E22), so a read command observes committed state. A retried or duplicated command needs an idempotency key (§7).
@@ -52,7 +54,7 @@ A call site declares a range and a cost class (`sweep_seeds`, `slow_seeds`, `cov
 
 ## Invariants
 
-An invariant lives with the contract it states: the framework's in `actor-simulation`, a crate's in its `testing` feature, a suite's in its file; fixtures live in a crate's `tests/support/`. Assert the catalogs rather than re-deriving them: actor (#1–#22), cluster utilities (U1–U2), write-ahead log (L1–L4), entity (E1–E22, facets F1–F4), workflow (W1–W7), agent (A1–A7), sandbox (S1–S6), and machine (M1–M6). Mind near-identical names across layers: U2 and E6 are different claims. #5 and #11 stay targeted tests, since the stream carries neither the mailbox bound nor a watch's identity.
+An invariant lives with the contract it states: the framework's in `actor-simulation`, a crate's in its `testing` feature, a suite's in its file; fixtures live in a crate's `tests/support/`. Assert the catalogs rather than re-deriving them: actor (#1–#22), cluster utilities (U1–U2), write-ahead log (L1–L4), entity (E1–E22, facets F1–F4), workflow (W1–W7), agent (A1–A7), sandbox (S1–S6), and machine (M1–M6). Mind near-identical names across layers: U2 and E6 are different claims. #5 and #11 have no standing checker, since the stream carries neither the mailbox bound nor a watch's identity: #5 stays a targeted test, and #11 is swept by a workload that records the watches it places.
 
 ## Gaps
 
