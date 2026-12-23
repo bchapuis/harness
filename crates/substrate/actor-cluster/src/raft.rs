@@ -135,7 +135,7 @@ impl PersistedRaft {
     }
 }
 
-/// Whether a [`RaftStorage`] write reached stable storage.
+/// Whether a [`RaftStorage::flush`] reached stable storage.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[must_use = "a voter that cannot persist must stop voting (actor-cluster §5.4.3 item 2)"]
 pub enum StorageAck {
@@ -144,29 +144,33 @@ pub enum StorageAck {
     Failed,
 }
 
-impl StorageAck {
-    pub fn persisted(self) -> bool {
-        self == StorageAck::Persisted
-    }
-}
-
-/// One voter's durable state for one group (actor-cluster §3.4). Each write is durable
-/// when it returns `Persisted`, and the engine announces it only then. A failed
-/// write answers `Failed` rather than panicking: an unwind could leave the node
-/// up and counted in quorums with its durability gone.
+/// One voter's durable state for one group (actor-cluster §3.4). A write is
+/// durable once a later `flush` returns `Persisted`, and the engine announces it
+/// only then. Between the two, a store can gather the writes of all its node's
+/// groups and make them durable together: an election of every group at once
+/// then costs a node what the election of one does. A failed write shows at the
+/// `flush` and never panics: an unwind could leave the node up and counted in
+/// quorums with its durability gone.
 pub trait RaftStorage: Send + Sync + 'static {
+    /// The fold of every write, those not yet durable included.
     fn load(&self) -> PersistedRaft;
 
-    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck;
+    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>);
 
     /// Truncate at absolute `from_index` and append `entries` there.
-    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck;
+    fn append(&self, from_index: u64, entries: &[RaftEntry]);
 
     /// Record a snapshot at `index` and drop the prefix it subsumes.
-    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck;
+    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]);
 
     /// Replace the applied voter set.
-    fn save_voters(&self, voters: &AppliedVoters) -> StorageAck;
+    fn save_voters(&self, voters: &AppliedVoters);
+
+    /// Whether this group has a write that no `flush` has made durable.
+    fn unsaved(&self) -> bool;
+
+    /// Make every write this group made before the call durable.
+    fn flush(&self) -> StorageAck;
 
     /// Why the store stopped accepting writes, if it did. One-way.
     fn failure(&self) -> Option<String>;
@@ -183,9 +187,8 @@ impl MemoryRaftStorage {
         MemoryRaftStorage::default()
     }
 
-    fn write(&self, fold: impl FnOnce(&mut PersistedRaft)) -> StorageAck {
+    fn write(&self, fold: impl FnOnce(&mut PersistedRaft)) {
         fold(&mut self.state.lock().expect("raft storage poisoned"));
-        StorageAck::Persisted
     }
 }
 
@@ -194,20 +197,28 @@ impl RaftStorage for MemoryRaftStorage {
         self.state.lock().expect("raft storage poisoned").clone()
     }
 
-    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck {
+    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) {
         self.write(|state| state.apply_term_and_vote(term, voted_for))
     }
 
-    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck {
+    fn append(&self, from_index: u64, entries: &[RaftEntry]) {
         self.write(|state| state.apply_append(from_index, entries))
     }
 
-    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck {
+    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) {
         self.write(|state| state.apply_snapshot(index, term, data))
     }
 
-    fn save_voters(&self, voters: &AppliedVoters) -> StorageAck {
+    fn save_voters(&self, voters: &AppliedVoters) {
         self.write(|state| state.apply_voters(voters))
+    }
+
+    fn unsaved(&self) -> bool {
+        false
+    }
+
+    fn flush(&self) -> StorageAck {
+        StorageAck::Persisted
     }
 
     fn failure(&self) -> Option<String> {
@@ -379,6 +390,8 @@ impl MultiRaft {
         self.groups().remove(&group);
     }
 
+    /// Tick every group, and return what each may announce: all of them write
+    /// before the first flush, so a store that shares it pays for one.
     pub(crate) fn tick_all<E: Entropy>(
         &self,
         now: Instant,
@@ -389,9 +402,16 @@ impl MultiRaft {
             .iter()
             .map(|(&id, raft)| (id, Arc::clone(raft)))
             .collect();
-        groups
+        let ticked: Vec<_> = groups
             .into_iter()
-            .map(|(id, raft)| (id, raft.tick(now, entropy)))
+            .map(|(id, raft)| {
+                let out = raft.tick(now, entropy);
+                (id, raft, out)
+            })
+            .collect();
+        ticked
+            .into_iter()
+            .map(|(id, raft, out)| (id, raft.save(out)))
             .collect()
     }
 }
@@ -516,6 +536,22 @@ pub enum RaftMessage {
 pub(crate) struct RaftOutput {
     pub messages: Vec<(NodeId, RaftMessage)>,
     pub elected: Option<u64>,
+}
+
+/// What one step would announce, held back until [`RaftGroup::save`] has made
+/// the writes behind it durable. A caller with several of them takes every step
+/// before the first save, because one flush can serve them all.
+#[must_use = "a step announces nothing until it is saved"]
+pub(crate) struct Unsaved {
+    out: RaftOutput,
+    pending: bool,
+}
+
+impl Unsaved {
+    /// Whether saving it waits for the disk.
+    pub(crate) fn pending(&self) -> bool {
+        self.pending
+    }
 }
 
 struct RaftState {
@@ -735,13 +771,28 @@ impl RaftGroup {
         Confirmation::Pending(wait)
     }
 
-    /// Persist term and vote. The caller MUST NOT announce them on `Failed`.
-    fn persist_term(&self, state: &mut RaftState) -> StorageAck {
-        let ack = self.storage.save_term_and_vote(state.term, state.voted_for);
-        if ack == StorageAck::Failed {
-            self.wal_failed(state);
+    /// Wrap what a step of this group announces. `stopped` is whether its store
+    /// had failed before the step: the refusals it answers then promise nothing.
+    fn unsaved(&self, stopped: bool, out: RaftOutput) -> Unsaved {
+        Unsaved {
+            pending: !stopped && self.storage.unsaved(),
+            out,
         }
-        ack
+    }
+
+    /// Make this group's writes durable, and return what `step` announces. A
+    /// failure stops the group and announces nothing: a vote or an entry the
+    /// disk may not hold is no promise to give.
+    pub(crate) fn save(&self, step: Unsaved) -> RaftOutput {
+        if step.pending && self.storage.flush() == StorageAck::Failed {
+            self.wal_failed(&mut self.lock());
+            return RaftOutput::default();
+        }
+        step.out
+    }
+
+    fn save_term(&self, state: &RaftState) {
+        self.storage.save_term_and_vote(state.term, state.voted_for);
     }
 
     /// Stop for good, but stay visible: peers elect around a node that refuses,
@@ -767,8 +818,7 @@ impl RaftGroup {
         if term > state.term {
             state.term = term;
             state.voted_for = None;
-            // A failure poisons the group, which is what stops it voting.
-            let _ = self.persist_term(state);
+            self.save_term(state);
         }
         state.role = Role::Follower;
         state.votes.clear();
@@ -828,9 +878,21 @@ impl RaftGroup {
         message: RaftMessage,
         now: Instant,
         entropy: &E,
-    ) -> RaftOutput {
+    ) -> Unsaved {
         let mut state = self.lock();
-        let state = &mut *state;
+        let stopped = state.storage_failed;
+        let out = self.step(&mut state, from, message, now, entropy);
+        self.unsaved(stopped, out)
+    }
+
+    fn step<E: Entropy>(
+        &self,
+        state: &mut RaftState,
+        from: NodeId,
+        message: RaftMessage,
+        now: Instant,
+        entropy: &E,
+    ) -> RaftOutput {
         match message {
             RaftMessage::Vote {
                 term,
@@ -910,12 +972,13 @@ impl RaftGroup {
 
     /// Campaign when the election timer fires; replicate when leading or
     /// retiring. A learner and a poisoned voter do neither.
-    pub(crate) fn tick<E: Entropy>(&self, now: Instant, entropy: &E) -> RaftOutput {
+    pub(crate) fn tick<E: Entropy>(&self, now: Instant, entropy: &E) -> Unsaved {
         let mut out = RaftOutput::default();
         let mut state = self.lock();
+        let stopped = state.storage_failed;
         let retiring = matches!(state.role, Role::Retiring | Role::RetiringCandidate);
-        if !(retiring || state.voters.contains(&self.node)) || state.storage_failed {
-            return out;
+        if stopped || !(retiring || state.voters.contains(&self.node)) {
+            return self.unsaved(stopped, out);
         }
         match state.role {
             Role::Retiring => self.replicate(&mut state, &mut out, now),
@@ -931,7 +994,7 @@ impl RaftGroup {
             _ => {}
         }
         self.drain_committed(&mut state, now, entropy);
-        out
+        self.unsaved(stopped, out)
     }
 
     /// Campaign for the next term; `transfer` when invited by the leader.
@@ -956,11 +1019,8 @@ impl RaftGroup {
             .copied()
             .filter(|&voter| voter == self.node)
             .collect();
-        let persisted = self.persist_term(state);
+        self.save_term(state);
         self.rearm_election(state, now, entropy);
-        if persisted == StorageAck::Failed {
-            return;
-        }
         if state.votes.len() >= state.quorum() {
             self.become_leader(state, out, now);
             return;
@@ -1004,23 +1064,21 @@ impl RaftGroup {
                 payload: EntryPayload::Noop,
             },
         );
-        // A store that refused the opening entry stepped the group down: take back
-        // the election, or the caller announces a leader that cannot persist.
-        if state.storage_failed {
+        // A lone voter elects itself and commits with no message for the save to
+        // hold back. Its vote and this entry are durable before the lock opens,
+        // or a restart could win this term again.
+        if state.quorum() == 1 && self.storage.flush() == StorageAck::Failed {
+            self.wal_failed(state);
             out.elected = None;
             return;
         }
         self.replicate(state, out, now);
     }
 
-    /// Append one entry durably; a refusal takes it back out and stops the group.
     fn append_entry(&self, state: &mut RaftState, entry: RaftEntry) {
         let from = state.last_index();
         state.log.push(entry);
-        if self.storage.append(from, &state.log[state.log.len() - 1..]) == StorageAck::Failed {
-            state.log.pop();
-            self.wal_failed(state);
-        }
+        self.storage.append(from, &state.log[state.log.len() - 1..]);
     }
 
     /// On the leader, append `payload` unless an identical one is still
@@ -1054,7 +1112,14 @@ impl RaftGroup {
         }
         let term = state.term;
         self.append_entry(&mut state, RaftEntry { term, payload });
-        !state.storage_failed
+        // Durable before the lock opens: this leader counts itself toward the
+        // entry's quorum, and any step may commit it.
+        if self.storage.flush() == StorageAck::Failed {
+            state.log.pop();
+            self.wal_failed(&mut state);
+            return false;
+        }
+        true
     }
 
     /// Compact the log through applied `index` against the caller's snapshot of
@@ -1066,8 +1131,9 @@ impl RaftGroup {
             return;
         }
         let term = state.term_at(index);
-        // Persisted before the prefix leaves memory, so a refusal leaves it whole.
-        if self.storage.save_snapshot(index, term, &snapshot) == StorageAck::Failed {
+        self.storage.save_snapshot(index, term, &snapshot);
+        // Durable before the prefix leaves memory, so a refusal leaves it whole.
+        if self.storage.flush() == StorageAck::Failed {
             self.wal_failed(&mut state);
             return;
         }
@@ -1140,24 +1206,19 @@ impl RaftGroup {
         }
     }
 
-    /// Persist the voter set in force. A refusal stops this node's voting.
-    fn persist_voters(&self, state: &mut RaftState) -> StorageAck {
-        let ack = self.storage.save_voters(&AppliedVoters {
+    fn save_voters(&self, state: &RaftState) {
+        self.storage.save_voters(&AppliedVoters {
             index: state.voters_index,
             voters: state.voters.clone(),
             removed: state.removed,
         });
-        if ack == StorageAck::Failed {
-            self.wal_failed(state);
-        }
-        ack
     }
 
     /// Apply newly committed entries: voter changes here, application commands
     /// to `untaken`. A leader that commits its own removal retires.
     ///
-    /// A new voter set is durable before this returns, so before any vote or
-    /// campaign that counts it. A replay skips the changes it already holds.
+    /// A new voter set is written here, so it is durable before any vote or
+    /// campaign that counts it is announced. A replay skips the changes it already holds.
     fn drain_committed<E: Entropy>(&self, state: &mut RaftState, now: Instant, entropy: &E) {
         while state.applied < state.commit {
             state.applied += 1;
@@ -1179,9 +1240,7 @@ impl RaftGroup {
                         state.matched.entry(node).or_insert(0);
                     }
                     state.voters_index = index;
-                    if self.persist_voters(state) == StorageAck::Failed {
-                        return;
-                    }
+                    self.save_voters(state);
                 }
                 EntryPayload::RemoveVoter(node) => {
                     if node == self.node {
@@ -1191,9 +1250,7 @@ impl RaftGroup {
                     state.next.remove(&node);
                     state.matched.remove(&node);
                     state.voters_index = index;
-                    if self.persist_voters(state) == StorageAck::Failed {
-                        return;
-                    }
+                    self.save_voters(state);
                     if node == self.node && state.role == Role::Leader {
                         state.role = Role::Retiring;
                         state.retired_at = now;
@@ -1233,8 +1290,8 @@ impl RaftGroup {
         }
     }
 
-    /// Grant iff the term is current, this node has not voted for another, the
-    /// candidate's log is as up to date, and the vote persists. No check that this
+    /// Grant iff the term is current, this node has not voted for another, and the
+    /// candidate's log is as up to date. No check that this
     /// node is a voter: configurations apply on commit, so views lag, and refusing
     /// on a stale view can leave a group unable to elect. A candidate counts only
     /// the voters it asked, so this inflates no quorum.
@@ -1269,17 +1326,15 @@ impl RaftGroup {
             self.follow_term(state, term, now, entropy);
         }
         let ours = (state.term_at(state.last_index()), state.last_index());
-        let mut granted = !state.storage_failed
+        let granted = !state.storage_failed
             && !state.removed
             && term == state.term
             && state.voted_for.is_none_or(|v| v == from)
             && (last_term, last_index) >= ours;
         if granted {
             state.voted_for = Some(from);
-            granted = self.persist_term(state) == StorageAck::Persisted;
-            if granted {
-                self.rearm_election(state, now, entropy);
-            }
+            self.save_term(state);
+            self.rearm_election(state, now, entropy);
         }
         let mut out = RaftOutput::default();
         out.messages.push((
@@ -1371,15 +1426,8 @@ impl RaftGroup {
         }
         if new_from < entries.len() {
             let base = state.last_index();
-            let held = state.log.len();
             state.log.extend_from_slice(&entries[new_from..]);
-            // Durable before acknowledged, or the leader could commit an entry a
-            // quorum cannot replay.
-            if self.storage.append(base, &entries[new_from..]) == StorageAck::Failed {
-                state.log.truncate(held);
-                self.wal_failed(state);
-                return append_reply(state, from, false, 0, 0);
-            }
+            self.storage.append(base, &entries[new_from..]);
         }
         let match_index = (prev_index + entries.len() as u64).max(state.snapshot_index);
         state.commit = state.commit.max(commit.min(state.last_index()));
@@ -1416,19 +1464,10 @@ impl RaftGroup {
                 (state.voters, state.learners) = normalize(voters, learners);
                 state.voters_index = index;
                 state.removed = !state.voters.contains(&self.node) && (state.removed || was_voter);
-                if self.persist_voters(state) == StorageAck::Failed {
-                    return append_reply(state, from, false, 0, 0);
-                }
+                self.save_voters(state);
             }
-            let stored = self
-                .storage
-                .save_snapshot(index, index_term, &data)
-                .persisted()
-                && self.storage.append(index, &[]).persisted();
-            if !stored {
-                self.wal_failed(state);
-                return append_reply(state, from, false, 0, 0);
-            }
+            self.storage.save_snapshot(index, index_term, &data);
+            self.storage.append(index, &[]);
             state.log.clear();
             state.snapshot_index = index;
             state.snapshot_term = index_term;
@@ -1550,46 +1589,95 @@ mod tests {
         TestEntropy(AtomicU64::new(seed))
     }
 
-    /// A store that works until it is broken: a volume going read-only.
+    impl RaftGroup {
+        /// [`RaftGroup::tick`], saved.
+        fn ticked<E: Entropy>(&self, now: Instant, entropy: &E) -> RaftOutput {
+            self.save(self.tick(now, entropy))
+        }
+
+        /// [`RaftGroup::handle`], saved.
+        fn handled<E: Entropy>(
+            &self,
+            from: NodeId,
+            message: RaftMessage,
+            now: Instant,
+            entropy: &E,
+        ) -> RaftOutput {
+            self.save(self.handle(from, message, now, entropy))
+        }
+    }
+
+    /// One node's disk, shared by the stores of its groups: it holds a write
+    /// from the first flush after it, until it is broken.
     #[derive(Default)]
-    struct BreakingWal {
-        inner: MemoryRaftStorage,
+    struct Disk {
+        unsaved: Mutex<BTreeSet<GroupId>>,
         broken: AtomicBool,
+        syncs: AtomicU64,
     }
 
-    impl BreakingWal {
-        fn write(&self, write: impl FnOnce(&MemoryRaftStorage) -> StorageAck) -> StorageAck {
-            if self.broken.load(Ordering::Relaxed) {
-                StorageAck::Failed
-            } else {
-                write(&self.inner)
-            }
+    impl Disk {
+        fn store(self: &Arc<Disk>, group: GroupId) -> Arc<DiskStore> {
+            Arc::new(DiskStore {
+                disk: Arc::clone(self),
+                group,
+                written: MemoryRaftStorage::new(),
+            })
         }
     }
 
-    impl RaftStorage for BreakingWal {
+    struct DiskStore {
+        disk: Arc<Disk>,
+        group: GroupId,
+        written: MemoryRaftStorage,
+    }
+
+    impl DiskStore {
+        fn write(&self, write: impl FnOnce(&MemoryRaftStorage)) {
+            write(&self.written);
+            self.disk.unsaved.lock().unwrap().insert(self.group);
+        }
+    }
+
+    impl RaftStorage for DiskStore {
         fn load(&self) -> PersistedRaft {
-            self.inner.load()
+            self.written.load()
         }
 
-        fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck {
-            self.write(|wal| wal.save_term_and_vote(term, voted_for))
+        fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) {
+            self.write(|store| store.save_term_and_vote(term, voted_for));
         }
 
-        fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck {
-            self.write(|wal| wal.append(from_index, entries))
+        fn append(&self, from_index: u64, entries: &[RaftEntry]) {
+            self.write(|store| store.append(from_index, entries));
         }
 
-        fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck {
-            self.write(|wal| wal.save_snapshot(index, term, data))
+        fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) {
+            self.write(|store| store.save_snapshot(index, term, data));
         }
 
-        fn save_voters(&self, voters: &AppliedVoters) -> StorageAck {
-            self.write(|wal| wal.save_voters(voters))
+        fn save_voters(&self, voters: &AppliedVoters) {
+            self.write(|store| store.save_voters(voters));
+        }
+
+        fn unsaved(&self) -> bool {
+            self.disk.unsaved.lock().unwrap().contains(&self.group)
+        }
+
+        fn flush(&self) -> StorageAck {
+            if self.failure().is_some() {
+                return StorageAck::Failed;
+            }
+            if self.unsaved() {
+                self.disk.unsaved.lock().unwrap().clear();
+                self.disk.syncs.fetch_add(1, Ordering::Relaxed);
+            }
+            StorageAck::Persisted
         }
 
         fn failure(&self) -> Option<String> {
-            self.broken.load(Ordering::Relaxed).then(|| "broken".into())
+            let broken = self.disk.broken.load(Ordering::Relaxed);
+            broken.then(|| "broken".into())
         }
     }
 
@@ -1624,17 +1712,10 @@ mod tests {
             .0
     }
 
-    fn broken_on(voters: &[NodeId]) -> (Arc<RaftGroup>, Arc<BreakingWal>) {
-        let wal = Arc::new(BreakingWal::default());
-        let group = group_on(
-            voters[0],
-            G,
-            voters,
-            &[],
-            TIMEOUT,
-            Arc::clone(&wal) as Arc<dyn RaftStorage>,
-        );
-        (group, wal)
+    fn on_disk(voters: &[NodeId]) -> (Arc<RaftGroup>, Arc<Disk>) {
+        let disk = Arc::new(Disk::default());
+        let group = group_on(voters[0], G, voters, &[], TIMEOUT, disk.store(G));
+        (group, disk)
     }
 
     type Queue = VecDeque<(NodeId, NodeId, GroupId, RaftMessage)>;
@@ -1769,9 +1850,9 @@ mod tests {
                 if self.isolated.contains(&from) || self.isolated.contains(&to) {
                     continue;
                 }
-                let out = self
-                    .group(group, to)
-                    .handle(from, message, self.now, &self.entropy[&to]);
+                let out =
+                    self.group(group, to)
+                        .handled(from, message, self.now, &self.entropy[&to]);
                 self.record(group, to, out, &mut queue);
             }
         }
@@ -1786,7 +1867,7 @@ mod tests {
                 .map(|(&k, g)| (k, Arc::clone(g)))
                 .collect();
             for ((group, node), raft) in groups {
-                let out = raft.tick(self.now, &self.entropy[&node]);
+                let out = raft.ticked(self.now, &self.entropy[&node]);
                 self.record(group, node, out, &mut queue);
             }
             self.deliver(queue);
@@ -1853,7 +1934,7 @@ mod tests {
             *led.entry(leader).or_default() += 1;
             let out = net
                 .group(group, leader)
-                .tick(net.now, &net.entropy[&leader]);
+                .ticked(net.now, &net.entropy[&leader]);
             for (to, message) in out.messages {
                 if matches!(&message, RaftMessage::Append { entries, .. } if entries.is_empty()) {
                     *per_pair.entry((leader, to)).or_default() += 1;
@@ -1927,7 +2008,7 @@ mod tests {
         let (_, pristine) = engine.create_group(G, vec![N1], Vec::new(), Instant::ZERO);
         assert_eq!(pristine, None);
 
-        assert!(wal.save_snapshot(3, 1, b"state").persisted());
+        wal.save_snapshot(3, 1, b"state");
         let (_, reloaded) = engine.create_group(G, vec![N1], Vec::new(), Instant::ZERO);
         assert_eq!(
             reloaded,
@@ -2062,7 +2143,7 @@ mod tests {
                 match_index,
                 sent: 1,
             };
-            raft.handle(voter, reply, Instant::ZERO, &entropy(1));
+            raft.handled(voter, reply, Instant::ZERO, &entropy(1));
             raft.lock().role
         };
         assert_eq!(answer(N2, true, 2), Role::Retiring);
@@ -2189,8 +2270,8 @@ mod tests {
             term: 1,
             payload: EntryPayload::App(vec![tag]),
         };
-        assert!(wal.save_term_and_vote(1, None).persisted());
-        assert!(wal.append(0, &[stale(1), stale(2), stale(3)]).persisted());
+        wal.save_term_and_vote(1, None);
+        wal.append(0, &[stale(1), stale(2), stale(3)]);
         let follower = group_on(N2, G, &[N1, N2, N3], &[], TIMEOUT, wal);
         let entropy = entropy(1);
         // Committed through 1, so a snapshot of index 1 has nothing to install.
@@ -2203,7 +2284,7 @@ mod tests {
             commit: 1,
             sent: 1,
         };
-        follower.handle(N1, commit, Instant::ZERO, &entropy);
+        follower.handled(N1, commit, Instant::ZERO, &entropy);
         let install = RaftMessage::InstallSnapshot {
             term: 2,
             leader: N3,
@@ -2214,7 +2295,7 @@ mod tests {
             data: b"state".to_vec(),
             sent: 2,
         };
-        let out = follower.handle(N3, install, Instant::ZERO, &entropy);
+        let out = follower.handled(N3, install, Instant::ZERO, &entropy);
         assert!(matches!(
             out.messages[..],
             [(
@@ -2241,12 +2322,12 @@ mod tests {
         );
         let heartbeat = timeout / 4;
         assert!(
-            raft.tick(Instant::ZERO + heartbeat, &entropy(3))
+            raft.ticked(Instant::ZERO + heartbeat, &entropy(3))
                 .elected
                 .is_none()
         );
         assert!(
-            raft.tick(Instant::ZERO + (timeout - heartbeat), &entropy(3))
+            raft.ticked(Instant::ZERO + (timeout - heartbeat), &entropy(3))
                 .elected
                 .is_some()
         );
@@ -2257,12 +2338,12 @@ mod tests {
     fn a_group_with_persisted_state_waits_the_full_timeout() {
         let timeout = Duration::from_secs(20);
         let wal = Arc::new(MemoryRaftStorage::new());
-        assert!(wal.save_term_and_vote(7, Some(N2)).persisted());
+        wal.save_term_and_vote(7, Some(N2));
         let raft = group_on(N1, G, &[N1], &[], timeout, wal);
         let early = Instant::ZERO + (timeout - Duration::from_millis(1));
-        assert!(raft.tick(early, &entropy(5)).elected.is_none());
+        assert!(raft.ticked(early, &entropy(5)).elected.is_none());
         assert!(
-            raft.tick(Instant::ZERO + timeout, &entropy(5))
+            raft.ticked(Instant::ZERO + timeout, &entropy(5))
                 .elected
                 .is_some()
         );
@@ -2366,7 +2447,7 @@ mod tests {
         let group = net.group(G, voter);
         let term = group.term();
         let ask = |transfer: bool, now: Instant| {
-            group.handle(
+            group.handled(
                 candidate,
                 RaftMessage::Vote {
                     term: term + 1,
@@ -2490,7 +2571,7 @@ mod tests {
             .find(|&n| n != removed)
             .expect("a peer");
         let later = net.now + TIMEOUT * 2;
-        let out = group.handle(
+        let out = group.handled(
             other,
             RaftMessage::Vote {
                 term: group.term() + 1,
@@ -2589,21 +2670,26 @@ mod tests {
 
     #[test]
     fn a_voter_that_cannot_persist_its_voter_set_stops_voting() {
-        let (voter, wal) = broken_on(&[N1]);
-        assert!(
-            voter
-                .tick(Instant::ZERO + TIMEOUT, &entropy(17))
-                .elected
-                .is_some()
-        );
-        let mut state = voter.lock();
-        state.log.push(RaftEntry {
+        let (voter, disk) = on_disk(&[N1, N2]);
+        let append = |prev_index, payload: Option<EntryPayload>, commit| RaftMessage::Append {
             term: 1,
-            payload: EntryPayload::AddVoter(N2),
-        });
-        state.commit = state.last_index();
-        wal.broken.store(true, Ordering::Relaxed);
-        voter.drain_committed(&mut state, Instant::ZERO + TIMEOUT, &entropy(17));
+            leader: N2,
+            prev_index,
+            prev_term: prev_index,
+            entries: payload
+                .map(|payload| RaftEntry { term: 1, payload })
+                .into_iter()
+                .collect(),
+            commit,
+            sent: 1,
+        };
+        let add = append(0, Some(EntryPayload::AddVoter(N3)), 0);
+        voter.handled(N2, add, Instant::ZERO, &entropy(17));
+        disk.broken.store(true, Ordering::Relaxed);
+        let commit = append(1, None, 1);
+        let out = voter.handled(N2, commit, Instant::ZERO, &entropy(17));
+        assert!(out.messages.is_empty(), "it answered for a set it may lose");
+        let state = voter.lock();
         assert!(state.storage_failed);
         assert_eq!(state.role, Role::Follower);
     }
@@ -2611,10 +2697,10 @@ mod tests {
     #[test]
     fn a_restarted_voter_grants_no_ordinary_vote_for_one_timeout() {
         let wal: Arc<dyn RaftStorage> = Arc::new(MemoryRaftStorage::new());
-        assert!(wal.save_term_and_vote(3, None).persisted());
+        wal.save_term_and_vote(3, None);
         let group = group_on(N1, G, &[N1, N2, N3], &[], TIMEOUT, Arc::clone(&wal));
         let ask = |now: Instant| {
-            group.handle(
+            group.handled(
                 N2,
                 RaftMessage::Vote {
                     term: 4,
@@ -2639,44 +2725,41 @@ mod tests {
 
     // The failed-persistence policy (actor-cluster §5.4.3 item 2).
 
+    /// The vote that was not saved is never announced, and every later one is
+    /// refused.
     #[test]
-    fn a_voter_that_cannot_persist_refuses_its_vote() {
-        let (voter, wal) = broken_on(&[N1, N2, N3]);
-        let granted = |out: RaftOutput| {
-            matches!(
-                out.messages[0].1,
-                RaftMessage::VoteReply { granted: true, .. }
-            )
+    fn a_voter_that_cannot_persist_grants_no_vote() {
+        let (voter, disk) = on_disk(&[N1, N2, N3]);
+        let ask = |candidate, term| {
+            let vote = RaftMessage::Vote {
+                term,
+                candidate,
+                last_index: 0,
+                last_term: 0,
+                transfer: false,
+            };
+            let out = voter.handled(candidate, vote, Instant::ZERO, &entropy(7));
+            out.messages
+                .first()
+                .map(|(_, reply)| matches!(reply, RaftMessage::VoteReply { granted: true, .. }))
         };
-        let mut state = voter.lock();
-        assert!(granted(voter.handle_vote(
-            &mut state,
-            N2,
-            (1, 0, 0),
-            false,
-            Instant::ZERO,
-            &entropy(7)
-        )));
-        wal.broken.store(true, Ordering::Relaxed);
-        assert!(!granted(voter.handle_vote(
-            &mut state,
-            N3,
-            (2, 0, 0),
-            false,
-            Instant::ZERO,
-            &entropy(7)
-        )));
+        assert_eq!(ask(N2, 1), Some(true));
+        disk.broken.store(true, Ordering::Relaxed);
+        assert_eq!(ask(N3, 2), None);
+        assert_eq!(ask(N2, 3), Some(false));
     }
 
     #[test]
     fn a_poisoned_replica_refuses_appends_out_loud() {
-        let (follower, wal) = broken_on(&[N1, N2, N3]);
+        let (follower, wal) = on_disk(&[N1, N2, N3]);
         let entries = vec![RaftEntry {
             term: 1,
             payload: EntryPayload::Noop,
         }];
         let ok = |out: RaftOutput| {
-            matches!(out.messages[0].1, RaftMessage::AppendReply { ok: true, .. })
+            out.messages
+                .first()
+                .map(|(_, reply)| matches!(reply, RaftMessage::AppendReply { ok: true, .. }))
         };
         let append = |prev: u64| RaftMessage::Append {
             term: 1,
@@ -2687,28 +2770,23 @@ mod tests {
             commit: 0,
             sent: 1,
         };
-        assert!(ok(follower.handle(
-            N2,
-            append(0),
-            Instant::ZERO,
-            &entropy(11)
-        )));
+        let answer = |prev| {
+            let out = follower.handled(N2, append(prev), Instant::ZERO, &entropy(11));
+            ok(out)
+        };
+        assert_eq!(answer(0), Some(true));
         wal.broken.store(true, Ordering::Relaxed);
-        assert!(!ok(follower.handle(
-            N2,
-            append(1),
-            Instant::ZERO,
-            &entropy(11)
-        )));
+        assert_eq!(answer(1), None, "the entry it could not save");
+        assert_eq!(answer(1), Some(false));
     }
 
-    /// The election is announced before the opening entry is written, so a failed
-    /// write must take the announcement back.
+    /// Its own vote elects a lone voter, so nothing stands between a vote it could
+    /// not save and its lead.
     #[test]
-    fn a_failed_opening_entry_retracts_the_election() {
-        let (voter, wal) = broken_on(&[N1]);
+    fn a_lone_voter_that_cannot_save_its_vote_does_not_lead() {
+        let (voter, wal) = on_disk(&[N1]);
         wal.broken.store(true, Ordering::Relaxed);
-        let out = voter.tick(Instant::ZERO + TIMEOUT, &entropy(23));
+        let out = voter.ticked(Instant::ZERO + TIMEOUT, &entropy(23));
         assert!(out.elected.is_none() && out.messages.is_empty());
         assert!(!voter.is_leader());
     }
@@ -2717,12 +2795,12 @@ mod tests {
     /// unable to persist would force elections on every peer it later reached.
     #[test]
     fn a_poisoned_voter_never_campaigns() {
-        let (voter, wal) = broken_on(&[N1, N2, N3]);
+        let (voter, wal) = on_disk(&[N1, N2, N3]);
         wal.broken.store(true, Ordering::Relaxed);
         for i in 1..=20 {
             assert!(
                 voter
-                    .tick(Instant::ZERO + TIMEOUT * i, &entropy(13))
+                    .ticked(Instant::ZERO + TIMEOUT * i, &entropy(13))
                     .messages
                     .is_empty()
             );
@@ -2733,10 +2811,10 @@ mod tests {
 
     #[test]
     fn a_leader_that_cannot_persist_drops_the_entry_and_steps_down() {
-        let (leader, wal) = broken_on(&[N1]);
+        let (leader, wal) = on_disk(&[N1]);
         assert!(
             leader
-                .tick(Instant::ZERO + TIMEOUT, &entropy(17))
+                .ticked(Instant::ZERO + TIMEOUT, &entropy(17))
                 .elected
                 .is_some()
         );
@@ -2745,5 +2823,66 @@ mod tests {
         assert!(!leader.propose(EntryPayload::App(vec![1, 2, 3])));
         assert!(!leader.is_leader());
         assert_eq!(leader.lock().commit, commit);
+    }
+
+    // Saving in batches (actor-cluster §3.4).
+
+    /// A vote, a campaign, or an acknowledged entry that left before its write
+    /// was durable is a promise a crash forgets.
+    #[test]
+    fn a_step_that_wrote_waits_for_its_flush() {
+        let (voter, disk) = on_disk(&[N1, N2, N3]);
+        let campaign = voter.tick(Instant::ZERO + TIMEOUT, &entropy(3));
+        assert!(campaign.pending());
+        assert_eq!(disk.syncs.load(Ordering::Relaxed), 0);
+        assert_eq!(voter.save(campaign).messages.len(), 2);
+        assert_eq!(disk.syncs.load(Ordering::Relaxed), 1);
+
+        let refusal = RaftMessage::VoteReply {
+            term: 1,
+            granted: false,
+        };
+        let step = voter.handle(N2, refusal, Instant::ZERO + TIMEOUT, &entropy(3));
+        assert!(!step.pending(), "it wrote nothing");
+    }
+
+    /// Between a step and its save another task can fail the store: what the
+    /// step promised must still not leave.
+    #[test]
+    fn a_store_that_fails_before_the_save_takes_the_vote_back() {
+        let (voter, disk) = on_disk(&[N1, N2, N3]);
+        let vote = RaftMessage::Vote {
+            term: 1,
+            candidate: N2,
+            last_index: 0,
+            last_term: 0,
+            transfer: false,
+        };
+        let step = voter.handle(N2, vote, Instant::ZERO, &entropy(5));
+        disk.broken.store(true, Ordering::Relaxed);
+        voter.wal_failed(&mut voter.lock());
+        assert!(voter.save(step).messages.is_empty());
+    }
+
+    /// Each group's save took a sync of its own, one after another. On a slow
+    /// disk that outlasted the election timeout, so every election expired
+    /// before its votes were asked for, and all of them began again for good.
+    #[test]
+    fn an_election_of_every_group_at_once_takes_one_sync() {
+        const GROUPS: u64 = 200;
+        let disk = Arc::new(Disk::default());
+        let mut config = RaftConfig::new(vec![N1, N2, N3]);
+        config.election_timeout = TIMEOUT;
+        config.heartbeat_interval = TIMEOUT / 4;
+        let shared = Arc::clone(&disk);
+        config.storage = Arc::new(move |group, _| shared.store(group));
+        let engine = MultiRaft::new(N1, &config);
+        for id in 0..GROUPS {
+            engine.create_group(GroupId(id), vec![N1, N2, N3], Vec::new(), Instant::ZERO);
+        }
+        let outputs = engine.tick_all(Instant::ZERO + TIMEOUT * 2, &entropy(7));
+        let standing = outputs.iter().filter(|(_, out)| out.messages.len() == 2);
+        assert_eq!(standing.count() as u64, GROUPS);
+        assert_eq!(disk.syncs.load(Ordering::Relaxed), 1);
     }
 }

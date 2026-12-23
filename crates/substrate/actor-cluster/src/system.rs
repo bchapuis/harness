@@ -63,7 +63,9 @@ use crate::raft::EntryPayload;
 use crate::raft::GroupId;
 use crate::raft::MultiRaft;
 use crate::raft::RaftGroup;
+use crate::raft::RaftMessage;
 use crate::raft::RaftOutput;
+use crate::raft::Unsaved;
 use crate::registry::RegistryClient;
 use crate::registry::RegistryError;
 use crate::registry::RegistryState;
@@ -73,6 +75,13 @@ use crate::singleton::Managers;
 /// leader commits within a few heartbeats and the gossip coordinator once its
 /// view has held still, about three intervals; the rest is margin.
 const LEAVE_ROUNDS: u32 = 8;
+
+/// The most consensus steps one flush waits to gather, so a queue that never
+/// empties still answers its peers.
+const MAX_UNSAVED: usize = 1024;
+
+/// Consensus steps whose writes no flush has made durable yet.
+type UnsavedSteps = Vec<(GroupId, Arc<RaftGroup>, Unsaved)>;
 
 /// Authorizes each inbound envelope (actor-cluster §3.6) before it is decoded.
 pub trait Authorizer: Send + Sync + 'static {
@@ -1029,16 +1038,46 @@ where
 }
 
 impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
+    /// A consensus step that wrote waits for the frames behind it: once none is
+    /// queued, one flush saves them all. Saved one by one, the votes of many
+    /// groups would hold up every heartbeat and probe queued with them.
     async fn receive_loop(self, inbound: Receiver<(NodeId, Frame)>) {
-        while let Ok((from, frame)) = inbound.recv().await {
+        let mut unsaved = UnsavedSteps::new();
+        loop {
+            if inbound.is_empty() || unsaved.len() >= MAX_UNSAVED {
+                for (group, raft, step) in unsaved.drain(..) {
+                    self.apply_raft_output(group, raft.save(step)).await;
+                }
+            }
+            let Ok((from, frame)) = inbound.recv().await else {
+                return;
+            };
             if self.is_stopped() {
                 return;
             }
-            self.dispatch(from, frame).await;
+            self.dispatch(from, frame, &mut unsaved).await;
         }
     }
 
-    async fn dispatch(&self, from: NodeId, frame: Frame) {
+    /// Take one consensus message, and return what its group announces. `None`
+    /// when no group runs here, or the step wrote and went to `unsaved`.
+    fn raft_step(
+        &self,
+        from: NodeId,
+        group: GroupId,
+        message: RaftMessage,
+        unsaved: &mut UnsavedSteps,
+    ) -> Option<RaftOutput> {
+        let raft = self.group(group)?;
+        let step = raft.handle(from, message, self.inner.clock.now(), &self.inner.entropy);
+        if step.pending() {
+            unsaved.push((group, raft, step));
+            return None;
+        }
+        Some(raft.save(step))
+    }
+
+    async fn dispatch(&self, from: NodeId, frame: Frame, unsaved: &mut UnsavedSteps) {
         match frame {
             Frame::Envelope {
                 recipient,
@@ -1119,27 +1158,21 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
                 }
             }
             Frame::Raft { group, message } => {
-                if let Some(raft) = self.group(group) {
-                    let out =
-                        raft.handle(from, message, self.inner.clock.now(), &self.inner.entropy);
+                if let Some(out) = self.raft_step(from, group, message, unsaved) {
                     self.apply_raft_output(group, out).await;
                 }
             }
             // Each beat reaches its group as a lone append would; only the replies
-            // are gathered, so one batch in yields one batch out.
+            // are gathered, so one batch in yields one batch out. The rare beat
+            // that made its group write answers alone, once that is saved.
             Frame::RaftHeartbeats { beats } => {
                 let mut replies = Vec::with_capacity(beats.len());
                 for beat in beats {
                     let group = beat.group;
-                    let Some(raft) = self.group(group) else {
+                    let append = beat.into_append();
+                    let Some(mut out) = self.raft_step(from, group, append, unsaved) else {
                         continue;
                     };
-                    let mut out = raft.handle(
-                        from,
-                        beat.into_append(),
-                        self.inner.clock.now(),
-                        &self.inner.entropy,
-                    );
                     out.messages.retain(|(_, message)| {
                         match RaftBeatReply::from_reply(group, message) {
                             Some(reply) => {
@@ -1159,13 +1192,8 @@ impl<C: Clock, E: Entropy, S: Spawner, T: Transport> ClusterSystem<C, E, S, T> {
             Frame::RaftHeartbeatReplies { replies } => {
                 for reply in replies {
                     let group = reply.group;
-                    if let Some(raft) = self.group(group) {
-                        let out = raft.handle(
-                            from,
-                            reply.into_reply(),
-                            self.inner.clock.now(),
-                            &self.inner.entropy,
-                        );
+                    let reply = reply.into_reply();
+                    if let Some(out) = self.raft_step(from, group, reply, unsaved) {
                         self.apply_raft_output(group, out).await;
                     }
                 }
@@ -1669,11 +1697,11 @@ mod tests {
             correlation: CallId(id),
             outcome: Ok(vec![7]),
         };
-        step(after.dispatch(B, reply(late)));
+        step(after.dispatch(B, reply(late), &mut UnsavedSteps::new()));
         assert_eq!(answer.try_recv(), Ok(None), "a late reply");
-        step(after.dispatch(C, reply(asked)));
+        step(after.dispatch(C, reply(asked), &mut UnsavedSteps::new()));
         assert_eq!(answer.try_recv(), Ok(None), "a reply from another node");
-        step(after.dispatch(B, reply(asked)));
+        step(after.dispatch(B, reply(asked), &mut UnsavedSteps::new()));
         assert_eq!(answer.try_recv(), Ok(Some(Ok(vec![7]))));
     }
 
@@ -1690,9 +1718,9 @@ mod tests {
             incarnation: 3,
             digest: Vec::new(),
         };
-        step(after.dispatch(B, ack(late)));
+        step(after.dispatch(B, ack(late), &mut UnsavedSteps::new()));
         assert_eq!(answer.try_recv(), Ok(None));
-        step(after.dispatch(B, ack(probed)));
+        step(after.dispatch(B, ack(probed), &mut UnsavedSteps::new()));
         assert_eq!(answer.try_recv(), Ok(Some(3)));
     }
 
@@ -1785,7 +1813,7 @@ mod tests {
         let raft = system.group(group).expect("open");
         let commit = |at: u64, command: &[u8]| {
             let now = Instant::ZERO + Duration::from_secs(at);
-            let out = raft.tick(now, &Still);
+            let out = raft.save(raft.tick(now, &Still));
             raft.propose(EntryPayload::App(command.to_vec()));
             out
         };

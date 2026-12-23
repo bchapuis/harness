@@ -60,7 +60,7 @@ Two facts moved as expected: **memory holds the set, not a slice** (128 GB again
 
 Defaults, each overridable by a measurement.
 
-**hardware-envelope §3.1: Amortize round trips and bytes; never amortize flushes.** Fewer fsyncs earn nothing and cost structure (I3); fewer round trips or fewer bytes on the wire buy the dominant terms (I1, I2).
+**hardware-envelope §3.1: Amortize round trips and bytes; amortize flushes only where one loop makes many.** One fsync fewer earns nothing and costs structure (I3); fewer round trips or fewer bytes on the wire buy the dominant terms (I1, I2). A loop that makes one fsync for each of its items is the exception, because the count multiplies the slowest disk the software runs on, and not the one in the table. A laptop's drive takes 4 ms to flush its cache, and 30 ms while other programs write. A node of 196 consensus groups that saved each group's vote alone, at two fsyncs, spent 1.4 s to 12 s on one round of elections, over a 1 s election timeout. It now saves them together (actor-cluster §3.4).
 
 **hardware-envelope §3.2: Prefer holding to tiering.** If it fits, hold it: no spill path, no second format, no promotion policy.
 

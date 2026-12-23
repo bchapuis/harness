@@ -20,11 +20,11 @@ One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes s
 │   ├── fences/<shard>               the per-shard durable term fence
 │   ├── seals/<shard>                the append bound a split or merge sets
 │   └── blobs/<segment id>/<hash>    content-addressed blobs
-├── raft/<group>/<node>/             the Raft voter state, one directory per group
-│   ├── term                         current term + vote
-│   ├── log                          framed, checksummed entries
-│   ├── snapshot                     the compacted prefix
-│   └── voters                       the voter set applied, once it has changed
+├── raft/<node>/                     the Raft voter state of every group
+│   ├── terms                        each group's current term + vote
+│   ├── log                          every group's entries, framed and checksummed
+│   ├── <group>.snapshot             a group's compacted prefix
+│   └── <group>.voters               the voter set it applied, once that has changed
 ├── facets/<node-id>/                per-agent workspace directories, and any SQL
 │                                    database files or disk images beside them
 ├── roots/                           `--mechanism microvm` only: base image copies

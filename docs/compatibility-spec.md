@@ -67,8 +67,8 @@ Every durable or wire format MUST appear in this table.
 |---|---|---|---|
 | `actor.wire` | 6 | in the association handshake | actor-cluster §8 |
 | `actor.membership` | 1 | `ACMEMB`, per committed payload | actor-cluster §5.4.3 |
-| `actor.raft.log` | 1 | log header's record schema | actor-cluster §3.4 |
-| `actor.raft.term` | 2 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |
+| `actor.raft.log` | 2 | log header's record schema | actor-cluster §3.4 |
+| `actor.raft.term` | 3 | `ACTERM`, ahead of the term and vote of each of a node's groups | actor-cluster §3.4 |
 | `actor.raft.snapshot` | 2 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
 | `actor.raft.voters` | 2 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
 | `entity.record` | 2 | the version byte, ahead of the tag | entity-storage §11 |

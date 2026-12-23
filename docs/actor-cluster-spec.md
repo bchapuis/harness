@@ -92,20 +92,23 @@ Raft storage persists one voter's state for one consensus group. A plug point: a
 ```rust
 pub trait RaftStorage: Send + Sync + 'static {
     fn load(&self) -> PersistedRaft;
-    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>) -> StorageAck;
-    fn append(&self, from_index: u64, entries: &[RaftEntry]) -> StorageAck;
-    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]) -> StorageAck;
-    fn save_voters(&self, voters: &AppliedVoters) -> StorageAck;
+    fn save_term_and_vote(&self, term: u64, voted_for: Option<NodeId>);
+    fn append(&self, from_index: u64, entries: &[RaftEntry]);
+    fn save_snapshot(&self, index: u64, term: u64, data: &[u8]);
+    fn save_voters(&self, voters: &AppliedVoters);
+    fn unsaved(&self) -> bool;
+    fn flush(&self) -> StorageAck;
     fn failure(&self) -> Option<String>;
 }
 ```
 
-- `StorageAck::Persisted` MUST mean the write is on stable storage when the call returns: after any later crash, `load` returns a state that includes it.
-- A voter MUST announce what a write records (a vote, an append, a snapshot, a voter set) only after `Persisted`.
-- A write that did not reach stable storage MUST answer `StorageAck::Failed` and MUST NOT panic. After one `Failed` the store MUST refuse every later write, and `failure` MUST report the reason from then on.
+- A write takes effect in the order of the calls, and becomes durable at a flush. `StorageAck::Persisted` MUST mean that every write the group made before the call is on stable storage: after any later crash, `load` returns a state that includes it. `unsaved` MUST answer true while the group has a write that no flush has made durable.
+- A voter MUST announce what a write records (a vote, an append, a snapshot, a voter set) only after a flush of it answers `Persisted`. A leader MUST NOT count itself toward an entry's quorum before that either.
+- A node's groups elect together: at its start, and when a peer dies, every group writes within one election timeout. So the clustered system MUST take every step it has at hand before it flushes the first of them, and a store that keeps several groups of one node SHOULD make one flush serve them all. Saved one after another, the votes of many groups on a slow disk outlast the election timeout, and the elections then never end.
+- A write that did not reach stable storage MUST show as `StorageAck::Failed` at the flush, and no call may panic. After one `Failed` the store MUST answer every later flush of that group with it, and `failure` MUST report the reason from then on.
 - What `Persisted` promises covers the directories a store creates to hold its state.
 - A store MUST accept a command of up to 1 MiB, the longest a leader appends (§3.5).
-- `load` MUST return the fold of every write acknowledged `Persisted`. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes; `save_voters` replaces the applied voter set (§3.5).
+- `load` MUST return the fold of the group's writes: of every one made, while the store is open, and of at least every one acknowledged `Persisted`, after a crash. `append` truncates at an absolute index and appends there; `save_snapshot` discards the log prefix the snapshot subsumes; `save_voters` replaces the applied voter set (§3.5).
 - A store MUST keep a checksum with the term and vote, with the snapshot, and with the voter set, and MUST refuse to open over one that does not match: a flipped digit in a term is still a term, and a voter that loads it can vote twice.
 - A deployment MUST supply the same durable state for one group and node on every request, across restarts.
 - Its at-rest formats are `actor.raft.log`, `actor.raft.term`, `actor.raft.snapshot`, and `actor.raft.voters` (compatibility §4).

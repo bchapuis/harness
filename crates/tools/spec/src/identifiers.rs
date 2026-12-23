@@ -62,6 +62,7 @@ pub const EXEMPT: &[(&str, &str)] = &[
     ("Duration::from_secs", "std, in the config examples"),
     ("Duration::from_millis", "std, in the config examples"),
     ("unwrap()", "std, cited as a thing not to write"),
+    ("TERM", "a signal's name in RFC 4254, a string on the wire"),
 ];
 
 /// Every name declared under `crates/`, by a generous reading: a missed
