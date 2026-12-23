@@ -27,11 +27,20 @@ use crate::facet::blob_io::RootSet;
 /// The record tag of facet 0, the entity's own events.
 pub(crate) const EVENT_TAG: u8 = 0;
 
-/// The record envelope, `[tag][payload]` (entity-storage §11). Version 1 costs no byte:
-/// a leading byte above [`MAX_TAG`] marks another version.
-pub(crate) const RECORD: compatibility::Format = compatibility::Format::new("entity.record", 1);
+/// A record, `[0x80 | version][tag][payload]` (entity-storage §11). Version 1
+/// had no version byte: a leading byte of at most [`MAX_TAG`] is its tag.
+pub(crate) const RECORD: compatibility::Format = compatibility::Format::new("entity.record", 2);
 
-/// The largest tag; the high bit is reserved for the envelope version.
+/// The mark of a version byte, which no tag carries.
+const VERSION_MARK: u8 = 0x80;
+
+/// The byte that leads every record this build writes.
+const VERSION_BYTE: u8 = {
+    assert!(RECORD.version() < VERSION_MARK as u16);
+    VERSION_MARK | RECORD.version() as u8
+};
+
+/// The largest tag; the high bit is [`VERSION_MARK`].
 pub(crate) const MAX_TAG: u8 = 0x7F;
 
 /// The largest tag a built-in facet may take. A tag is permanent, so the upper
@@ -56,35 +65,34 @@ impl std::fmt::Display for FacetError {
 
 impl std::error::Error for FacetError {}
 
-/// Prefix `payload` with its facet `tag`. Panics on a tag with the high bit set,
-/// which every reader takes for another envelope version.
+/// `payload` behind the version and its facet `tag`. Panics on a tag with the
+/// high bit set, which marks a version.
 pub(crate) fn tag_record(tag: u8, payload: &[u8]) -> Vec<u8> {
     assert!(
         tag <= MAX_TAG,
-        "facet tag {tag} sets the reserved envelope-escape bit; tags are 0..={MAX_TAG}"
+        "facet tag {tag} sets the reserved version bit; tags are 0..={MAX_TAG}"
     );
-    let mut bytes = Vec::with_capacity(payload.len() + 1);
-    bytes.push(tag);
-    bytes.extend_from_slice(payload);
-    bytes
+    [&[VERSION_BYTE, tag], payload].concat()
 }
 
-/// Split a record into its tag and payload.
+/// A record's tag and payload, once its version is admitted.
 pub(crate) fn split_record(bytes: &[u8]) -> Result<(u8, &[u8]), FacetError> {
-    let (&lead, payload) = bytes
+    let (&lead, rest) = bytes
         .split_first()
-        .ok_or_else(|| FacetError("empty record (missing facet tag)".into()))?;
-    if lead > MAX_TAG {
-        // Refused as a version skew, so nobody goes looking for a missing
-        // facet. The bit says another version without naming it, which is the
-        // unstamped wording (compatibility §3.3); the byte follows it.
-        let refusal = compatibility::CompatibilityError::Unstamped {
-            format: RECORD.name(),
-            expected: RECORD.version(),
-        };
-        return Err(FacetError(format!("{refusal}; leading byte {lead:#04x}")));
-    }
-    Ok((lead, payload))
+        .ok_or_else(|| FacetError("empty record (missing version)".into()))?;
+    // Refused as a version skew, so nobody goes looking for a missing facet.
+    let found = if lead < VERSION_MARK {
+        1
+    } else {
+        u16::from(lead - VERSION_MARK)
+    };
+    RECORD
+        .admit(found)
+        .map_err(|refusal| FacetError(refusal.to_string()))?;
+    let (&tag, payload) = rest
+        .split_first()
+        .ok_or_else(|| FacetError("record cut short (missing facet tag)".into()))?;
+    Ok((tag, payload))
 }
 
 /// Encode a facet payload. Payloads are plain owned data, so this cannot fail.
@@ -103,7 +111,7 @@ pub(crate) fn decode_payload<T: serde::de::DeserializeOwned>(
 /// The composite snapshot's stamp (entity-storage §11). `postcard` bytes carry no
 /// structure of their own, so the version is read before the body.
 pub(crate) const SNAPSHOT: compatibility::Stamp =
-    compatibility::Stamp::new(b"ENSNAP", compatibility::Format::new("entity.snapshot", 2));
+    compatibility::Stamp::new(b"ENSNAP", compatibility::Format::new("entity.snapshot", 3));
 
 /// Facet 0's encoded state in a snapshot: inline, or past
 /// [`MAX_SNAPSHOT_INLINE_BYTES`] as content-defined chunks in the blob area, so a
@@ -791,42 +799,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn record_envelope_round_trips() {
-        let record = tag_record(3, &[1, 2, 3]);
-        assert_eq!(record, vec![3, 1, 2, 3]);
-        let (tag, payload) = split_record(&record).unwrap();
-        assert_eq!(tag, 3);
-        assert_eq!(payload, &[1, 2, 3]);
-    }
-
-    #[test]
-    fn empty_record_is_corrupt() {
-        assert!(split_record(&[]).is_err());
-    }
-
-    #[test]
-    fn every_version_1_record_is_already_stamped() {
-        for tag in [EVENT_TAG, 1, 6, MAX_TAG] {
-            let record = tag_record(tag, &[7]);
-            assert_eq!(record.len(), 2, "version 1 adds one byte, the tag");
-            assert_eq!(split_record(&record).unwrap(), (tag, &[7][..]));
+    fn a_record_round_trips_behind_its_version_and_tag() {
+        for tag in [EVENT_TAG, 3, MAX_TAG] {
+            let record = tag_record(tag, &[1, 2, 3]);
+            assert_eq!(record, [0x82, tag, 1, 2, 3]);
+            assert_eq!(split_record(&record).unwrap(), (tag, &[1, 2, 3][..]));
         }
     }
 
     #[test]
-    fn another_envelope_version_is_refused_as_a_version_skew() {
-        let err = split_record(&[0x80 | 2, 9, 9]).expect_err("the high bit is unreadable here");
-        assert_eq!(
-            err.0,
-            "entity.record: not a stamped entity.record record (this build reads v1); \
-             leading byte 0x82",
-            "the refusal carries the convention's wording intact, then the byte"
-        );
+    fn a_record_cut_short_is_corrupt() {
+        assert!(split_record(&[]).is_err());
+        assert!(split_record(&[0x82]).is_err());
     }
 
     #[test]
-    #[should_panic(expected = "reserved envelope-escape bit")]
-    fn writing_an_escape_tag_panics_instead_of_forging_a_version() {
+    fn a_record_of_another_version_is_refused_by_name() {
+        // Version 1 led with the tag, and no version byte.
+        for (record, found) in [
+            ([EVENT_TAG, 9, 9], 1),
+            ([MAX_TAG, 9, 9], 1),
+            ([0x83, 0, 9], 3),
+        ] {
+            assert_eq!(
+                split_record(&record).expect_err("another version").0,
+                format!("entity.record: found v{found}, this build reads v2"),
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "reserved version bit")]
+    fn writing_a_tag_that_marks_a_version_panics() {
         tag_record(0x80, &[1]);
     }
 

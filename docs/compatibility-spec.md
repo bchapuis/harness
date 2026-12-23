@@ -24,7 +24,7 @@ Conformance classes:
 - **Format:** a byte layout that one build writes and another reads, on the network or on disk, under a stable dotted **name** (`entity.record`).
 - **Owner:** the component that defines and writes a format. **Reader:** any build that reads a format's bytes or admits a peer that speaks it.
 - **Version:** an unsigned 16-bit number that names one layout of one format. Versions of different formats are unrelated. A build has one **own version** per format: the one it reads and writes.
-- **Stamp:** what tells a reader the version of the bytes or the peer before it. At rest, a stamp is a **magic** (a fixed byte string that identifies the format), then the version as an unsigned 16-bit little-endian integer, then the **body**. Elsewhere an association handshake, a log header, or a reserved bit carries the version, as §4 lists.
+- **Stamp:** what tells a reader the version of the bytes or the peer before it. At rest, a stamp is a **magic** (a fixed byte string that identifies the format), then the version as an unsigned 16-bit little-endian integer, then the **body**. Elsewhere an association handshake, a log header, or a version byte carries the version, as §4 lists.
 - **Positional body:** a body with no field names or tags.
 - **Verdict:** a reader **admits** its format's stamp at its own version and **refuses** everything else. A **refusal** names the format, what the reader found, and the version it reads. It is **unstamped** when the magic does not match or the input is too short for a stamp, and **version** when the stamp carries another version.
 - **Corruption report:** a reader's statement that bytes it admitted are damaged.
@@ -50,8 +50,6 @@ A version refusal MUST differ from a corruption report in wording (V3) and MUST 
 - version: `<format>: found v<found>, this build reads v<own>`
 - unstamped: `<format>: not a stamped <format> record (this build reads v<own>)`
 
-A stamp that marks another version without naming it, as the high bit of `entity.record` does, leaves no found version to report. Its reader refuses in the unstamped wording.
-
 ### 3.4 Granularity and exemptions
 
 An owner stamps at the coarsest grain that still identifies everything it writes. V1 exempts:
@@ -67,15 +65,15 @@ Every durable or wire format MUST appear in this table.
 
 | Format | Version | Stamp | Owner |
 |---|---|---|---|
-| `actor.wire` | 5 | in the association handshake | actor-cluster §8 |
+| `actor.wire` | 6 | in the association handshake | actor-cluster §8 |
 | `actor.membership` | 1 | `ACMEMB`, per committed payload | actor-cluster §5.4.3 |
 | `actor.raft.log` | 1 | log header's record schema | actor-cluster §3.4 |
 | `actor.raft.term` | 2 | `ACTERM`, ahead of the persisted term and vote | actor-cluster §3.4 |
 | `actor.raft.snapshot` | 2 | `ACSNAP`, ahead of the persisted snapshot | actor-cluster §3.4 |
 | `actor.raft.voters` | 2 | `ACVOTR`, ahead of the applied voter set | actor-cluster §3.4 |
-| `entity.record` | 1 | the envelope byte's high bit | entity-storage §11 |
+| `entity.record` | 2 | the version byte, ahead of the tag | entity-storage §11 |
 | `entity.workspace.record` | 2 | `ENWSPC`, ahead of each payload | entity-facets §5.1 |
-| `entity.snapshot` | 2 | `ENSNAP`, ahead of the composite | entity-storage §11 |
+| `entity.snapshot` | 3 | `ENSNAP`, ahead of the composite | entity-storage §11 |
 | `entity.store` | 1 | `ENSTOR`, once per store | entity-storage §11 |
 | `entity.store.manifest` | 2 | log header's record schema | entity-storage §11 |
 | `entity.store.segment` | 2 | log header's record schema | entity-storage §11 |

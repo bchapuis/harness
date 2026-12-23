@@ -61,13 +61,14 @@ pub trait Model: Send + Sync + 'static {
 }
 ```
 
-A `ModelRequest` carries the kind's system prompt and model identifier, the output ceiling (§8.1), the toolset, and the transcript. A `ModelResponse` carries the assistant content, the requested calls, and the usage in input and output tokens. The `ModelError` values are registered in §9.3.
+A `ModelRequest` carries the kind's system prompt and model identifier, the output ceiling (§8.1), the toolset, and the transcript. A `ModelResponse` carries the assistant content, the requested calls, the usage in input tokens, cached input tokens, and output tokens, and optionally its **provider data**: text the model wants back with that response, in a format only the model knows. The transcript's assistant entries carry the content, the calls, and the provider data. The `ModelError` values are registered in §9.3.
 
 The runtime:
 
 - MUST build each request as a deterministic function of committed state and the kind (§4.1).
 - MUST give each returned call with an empty id an id deterministic in the step and the call's position.
 - MUST end the run with `RunError::Model` on any `ModelError`.
+- MUST journal a response's provider data and return it unchanged in that response's assistant entry, in every later request of the agent. It MUST NOT interpret it.
 - MUST answer, in the transcript, every call an assistant entry requests with exactly one tool result before any later user entry, canceled calls included (§8.2).
 
 A model:
@@ -76,7 +77,8 @@ A model:
 - MUST pair each tool result with the call its call id names.
 - MUST present a workspace reset as runtime-authored input, never as a tool result, and SHOULD render it as the workspace-reset notice (§9.3).
 - MUST send the request's output ceiling as the ceiling, never a larger one.
-- MUST return the usage its provider reports. The input tokens are the whole request's, the part its provider served from a cache included: a budget (§8.1) bounds what the model reads, and MUST NOT depend on a cache entry's age.
+- MUST return the usage its provider reports. The input tokens are the whole request's: what the provider read from its cache, what it wrote there, and the rest. A budget (§8.1) bounds what the model reads, and MUST NOT depend on a cache entry's age. The cached input tokens are the part of the input tokens the provider read from its cache, 0 if it reports none. What it wrote there counts only in the input tokens.
+- MUST ignore provider data it does not recognize, and leave out of its request any that its provider would refuse there. A kind's model, prompt, or tools can change between two steps, and that MUST NOT fail the run.
 - MUST return a response only if the model finished it. One cut off at the output ceiling, or refused, is a `ModelError` and never a response: the runtime would take its text for the run's answer (§4.2), or execute a call whose input is cut short. One cut off because the context window filled is `ContextOverflow`.
 - MUST give returned calls ids unique within the run, or leave them empty.
 - MUST map an over-long transcript to `ContextOverflow` and a request the provider calls malformed to `InvalidRequest`.
@@ -387,7 +389,7 @@ Every node MUST agree on these manifests.
 | `AgentCreated` | Kind, kind digest, lineage, and the tree's root (§6.2, §7). First, except after the `RunEnded` of a turn canceled before its submit (§8.2) and in an agent deleted before any turn created it (§4.5). |
 | `TurnSubmitted` | A turn accepted into the queue: content, resolved budget, whether the budget was explicit (§4.3). |
 | `RunStarted` | The queue's head turn began its run (§4.2). |
-| `ModelResponse` | One response: content, requested calls with their call ids, usage. |
+| `ModelResponse` | One response: content, requested calls with their call ids, usage, provider data (§3.1). |
 | `TierAcquired` | The activation's first call at a tier is about to execute (§5.4). |
 | `ToolOutcome` | One tool or delegation outcome, by call id. |
 | `ChildRun` | A delegation's intent: child kind, agent, turn, carved budget (§7). |
