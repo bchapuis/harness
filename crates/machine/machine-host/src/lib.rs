@@ -227,6 +227,20 @@ pub async fn stop_until_gone(host: &dyn MachineHost, name: &MachineName) {
     until_gone(|| host.stop_by_name(name)).await;
 }
 
+/// The bound on stopping one machine a killed node left behind.
+const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Stop the machine named `name`, which an earlier process of this node may
+/// have left running, for a node's start: it fails when the machine might
+/// still run, a mechanism that does not answer in time included.
+pub async fn stop_leftover(host: &dyn MachineHost, name: &MachineName) -> Result<(), HostError> {
+    let stopped = tokio::time::timeout(LEFTOVER_TIMEOUT, host.stop_by_name(name)).await;
+    stopped.unwrap_or_else(|_| {
+        let late = format!("not stopped within {LEFTOVER_TIMEOUT:?}");
+        Err(HostError::Mechanism(late))
+    })
+}
+
 /// The first wait before a stop is tried again, doubled up to the second.
 const STOP_RETRY: Duration = Duration::from_millis(100);
 const STOP_RETRY_MAX: Duration = Duration::from_secs(5);

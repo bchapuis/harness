@@ -57,7 +57,8 @@ fn scratch() -> tempfile::TempDir {
 }
 
 async fn open(agent: &str, image: &str, workspace: &Path) -> Arc<dyn Sandbox> {
-    let provider = TieredSandboxes::new().container("docker");
+    let live = workspace.with_file_name("containers");
+    let provider = TieredSandboxes::new().container("docker", live);
     let config = SandboxConfig::image(image);
     let opened = provider.open(&AgentId::new(agent), &config, support::files(workspace));
     opened.await.expect("open")
@@ -199,7 +200,8 @@ fn calls(dir: &Path, verb: &str) -> Vec<String> {
 /// Two agents' sandboxes on a node with room for one container.
 async fn two_agents(cli: String, root: &Path) -> [Arc<dyn Sandbox>; 2] {
     let admission = agent_sandbox::Admission::new(512);
-    let provider = TieredSandboxes::new().container(cli).admission(admission);
+    let provider = TieredSandboxes::new().container(cli, root.join("containers"));
+    let provider = provider.admission(admission);
     let config = SandboxConfig::image("any");
     let open = async |agent: &str| {
         let files = support::files(&root.join(agent));
@@ -274,6 +276,62 @@ async fn a_release_waits_for_the_container_to_be_gone() {
     std::fs::write(root.path().join("stuck"), "").expect("stuck");
     one.release().await;
     assert_eq!(calls(root.path(), "rm").len() - before, 2);
+}
+
+/// agent-sandbox §4.3: a killed node's containers hold memory no bound counts,
+/// and its next process stops them at its start. Those of another node on the
+/// same engine run on.
+#[tokio::test]
+async fn a_restarted_node_stops_the_containers_its_killed_process_left() {
+    require_docker!();
+    let root = scratch();
+    let nodes = [1, 2].map(|node| root.path().join(format!("node-{node}")));
+    for node in &nodes {
+        // One agent, that both nodes ran.
+        let killed = open("killed", IMAGE, &node.join("killed")).await;
+        shell(&killed, "true").await.expect("shell");
+        // As a SIGKILL leaves it: nothing is dropped, so nothing is stopped.
+        std::mem::forget(killed);
+    }
+    let left = containers("killed");
+    let restarted = TieredSandboxes::new().container("docker", nodes[0].join("containers"));
+    let warmed = restarted.warm(&SandboxConfig::image(IMAGE)).await;
+    let other = containers("killed");
+    other.iter().for_each(|name| remove(name));
+    warmed.expect("warm");
+    assert_eq!(
+        (left.len(), other.len()),
+        (2, 1),
+        "{left:?}, then {other:?}"
+    );
+    let on_record = |node: &Path| std::fs::read_dir(node.join("containers")).unwrap().count();
+    assert_eq!((on_record(&nodes[0]), on_record(&nodes[1])), (0, 1));
+}
+
+/// agent-sandbox §4.3: while a leftover might still run, nothing starts beside
+/// it, and the next call tries again.
+#[tokio::test]
+async fn a_leftover_that_cannot_be_stopped_fails_the_call() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let live = root.path().join("containers");
+    std::fs::create_dir(&live).expect("mkdir");
+    std::fs::write(live.join("left-1"), "").expect("a record");
+    std::fs::write(root.path().join("stuck"), "").expect("stuck");
+    let stuck = "if [ -e stuck ]; then echo cannot kill >&2; exit 1; fi";
+    let cli = fake_docker(root.path(), "true", stuck);
+    let [one, _] = two_agents(cli, root.path()).await;
+    let refused = shell(&one, "true").await;
+    assert!(
+        matches!(&refused, Err(ToolError::Sandbox(e)) if e.contains("left-1")),
+        "{refused:?}"
+    );
+    assert!(calls(root.path(), "run").is_empty());
+
+    std::fs::remove_file(root.path().join("stuck")).expect("unstuck");
+    shell(&one, "true").await.expect("shell");
+    assert!(!live.join("left-1").exists());
+    one.release().await;
+    assert_eq!(std::fs::read_dir(&live).expect("live").count(), 0);
 }
 
 #[tokio::test]

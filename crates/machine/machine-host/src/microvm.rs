@@ -490,7 +490,14 @@ mod tests {
         std::fs::create_dir(&control).expect("mkdir");
         // A builtin waits, so the shell and its command line stay.
         let mut vm = scripted_vm(&control, "sleep 20 & wait").await;
-        assert!(stale_vm(&control).is_some());
+        // `/proc` can show the command line a moment after the spawn returns.
+        let shown = async {
+            while stale_vm(&control).is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let shown = tokio::time::timeout(Duration::from_secs(5), shown).await;
+        shown.expect("found by its PID file");
         // Reaped as `init` reaps an orphan, or the kill leaves a zombie.
         let (stopped, _) = tokio::join!(stop_stale_vm(&control), vm.child.wait());
         stopped.expect("stopped");

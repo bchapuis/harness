@@ -6,6 +6,7 @@
 //! home at `/workspace`: a container shares the directory, and a microVM
 //! holds a copy that each call moves in and back.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use agent::Files;
@@ -14,9 +15,12 @@ use agent::Tier;
 use agent::ToolBody;
 use agent::ToolDecl;
 use agent::ToolError;
+use machine_host::MachineHost;
+use machine_host::MachineName;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::container::ContainerConfig;
 use crate::container::NativeContainer;
 use crate::microvm::MicroVmConfig;
 use crate::microvm::NativeMicroVm;
@@ -31,8 +35,7 @@ pub(crate) const KEPT_BYTES: usize = 256 * 1024;
 /// The mechanism a deployment chose to run `shell` in.
 #[derive(Clone)]
 pub(crate) enum Mechanism {
-    /// A container, through this CLI.
-    Container(String),
+    Container(Arc<ContainerConfig>),
     MicroVm(Arc<MicroVmConfig>),
 }
 
@@ -76,7 +79,8 @@ pub(crate) fn shell_tool(mechanism: &Mechanism) -> ToolDecl {
 /// the agent's own directory, fixed when the container starts, so no
 /// container can be started ahead of its agent: the warm state is the image.
 /// A microVM's mount is a copy pushed at each call, but a booted VM holds
-/// memory, so the warm state is its root (`crate::microvm`).
+/// memory, so the warm state is its root (`crate::microvm`). Either one first
+/// stops what an earlier process left running ([`stop_leftovers`]).
 pub(crate) fn warm(
     mechanism: Option<Mechanism>,
     image: String,
@@ -85,10 +89,37 @@ pub(crate) fn warm(
         match mechanism {
             _ if image.is_empty() => Ok(()),
             None => Ok(()),
-            Some(Mechanism::Container(cli)) => crate::container::warm(cli, &image).await,
+            Some(Mechanism::Container(config)) => config.warm(&image).await,
             Some(Mechanism::MicroVm(config)) => config.warm(image.into()).await,
         }
     })
+}
+
+/// Stop the environments an earlier process of this node left running
+/// (agent-sandbox §4.3). A node killed outright releases nothing, and what it
+/// left holds memory that no admission bound counts, and writes workspaces.
+///
+/// `live` is a directory of this node's own. It holds one file per
+/// environment, named for its machine, from before the environment starts
+/// until it is known to be gone, so a file goes only after its machine, and a
+/// failure leaves it for the next attempt. Another node on the host has
+/// another directory, and other names: they are digests of workspace paths.
+///
+/// To be called before this process adds a file of its own.
+pub(crate) async fn stop_leftovers(host: &dyn MachineHost, live: &Path) -> Result<(), String> {
+    let failed = |e| format!("{}: {e}", live.display());
+    let left = match std::fs::read_dir(live) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        left => left.map_err(failed)?,
+    };
+    for file in left {
+        let file = file.map_err(failed)?;
+        let name = MachineName::unscoped(&file.file_name().to_string_lossy());
+        let stopped = machine_host::stop_leftover(host, &name).await;
+        stopped.map_err(|e| format!("{}, left by an earlier process: {e}", name.as_str()))?;
+        std::fs::remove_file(file.path()).map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// One agent's native tier. The container or microVM is provisioned on the
@@ -120,13 +151,9 @@ impl Native {
                 "native: this provider names neither a container CLI nor a microVM \
                  config, so it has no native mechanism to run the image under",
             ),
-            Some(Mechanism::Container(cli)) => Native::Container(Box::new(NativeContainer::new(
-                cli,
-                image,
-                files.path(),
-                agent,
-                evicted,
-            ))),
+            Some(Mechanism::Container(config)) => Native::Container(Box::new(
+                NativeContainer::new(config, image, files.path(), agent, evicted),
+            )),
             Some(Mechanism::MicroVm(config)) => Native::MicroVm(Box::new(NativeMicroVm::new(
                 config,
                 image,

@@ -81,6 +81,7 @@ use serde_json::json;
 use crate::microvm::roots::RootPool;
 use crate::native::KEPT_BYTES;
 use crate::native::capped;
+use crate::native::stop_leftovers;
 
 mod roots;
 
@@ -100,20 +101,30 @@ pub(crate) const MEMORY_MIB: u32 = 256;
 pub struct MicroVmConfig {
     host: Arc<dyn MachineHost>,
     roots: RootPool,
+    /// Holds the root of each VM that can be up, named for the VM
+    /// ([`stop_leftovers`]). Beside the pool, on its filesystem.
+    live: PathBuf,
+    /// The leftovers were stopped and their files dropped.
+    swept: tokio::sync::OnceCell<()>,
 }
 
 impl MicroVmConfig {
     /// `binary` is the `firecracker` executable, `kernel` an uncompressed
-    /// kernel image, and `roots` the directory, this provider's own, that
-    /// holds each VM's root drive (`roots`), a copy of its base image.
+    /// kernel image, and `roots` a directory of this node's own, kept across
+    /// its restarts, that holds each VM's root drive, a copy of its base image:
+    /// those ready to claim under `ready/` (`roots`), and those of the VMs that
+    /// are up under `live/`.
     pub fn new(
         binary: impl Into<PathBuf>,
         kernel: impl Into<PathBuf>,
         roots: impl Into<PathBuf>,
     ) -> MicroVmConfig {
+        let dir = roots.into();
         MicroVmConfig {
             host: Arc::new(MicroVmHost::new(binary, kernel, NAME_PREFIX)),
-            roots: RootPool::new(roots.into(), 0),
+            roots: RootPool::new(dir.join("ready"), 0),
+            live: dir.join("live"),
+            swept: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -127,30 +138,43 @@ impl MicroVmConfig {
         self
     }
 
-    /// Fill the pool of roots for `base`, after dropping what an earlier
-    /// process left in it.
+    /// Stop the leftovers, and fill the pool of roots for `base`.
     pub(crate) async fn warm(self: Arc<Self>, base: PathBuf) -> Result<(), String> {
-        let filled = blocking(move || {
-            self.roots.reset()?;
-            self.roots.fill(&base)
-        });
+        self.sweep().await?;
+        let filled = blocking(move || self.roots.fill(&base));
         filled.await.map_err(|e| format!("microVM roots: {e}"))
+    }
+
+    /// Stop the VMs an earlier process left, with their roots, and drop its
+    /// partial copies, once, before this process makes any.
+    async fn sweep(self: &Arc<Self>) -> Result<(), String> {
+        let sweep = async || {
+            stop_leftovers(&*self.host, &self.live).await?;
+            let config = Arc::clone(self);
+            let reset = blocking(move || config.roots.reset()).await;
+            reset.map_err(|e| format!("microVM roots: {e}"))
+        };
+        self.swept.get_or_try_init(sweep).await.map(drop)
     }
 
     /// A root for the VM named `vm`, a private copy of `base`: a ready one if
     /// the pool has one, which a refill then replaces. Dropped part-way, it
     /// leaves at most a ready copy more.
     async fn claim_root(self: &Arc<Self>, base: &Path, vm: &MachineName) -> io::Result<PathBuf> {
-        let root = loop {
-            if let Some(root) = self.roots.take(base, vm.as_str())? {
-                break root;
-            }
+        std::fs::create_dir_all(&self.live)?;
+        let root = self.root(vm);
+        while !self.roots.take(base, &root)? {
             let (config, base) = (Arc::clone(self), base.to_path_buf());
             blocking(move || config.roots.add(&base)).await?;
-        };
+        }
         let (config, base) = (Arc::clone(self), base.to_path_buf());
         tokio::task::spawn_blocking(move || config.roots.fill(&base));
         Ok(root)
+    }
+
+    /// Where the root of the VM named `vm` is, while it has one.
+    fn root(&self, vm: &MachineName) -> PathBuf {
+        self.live.join(vm.as_str())
     }
 }
 
@@ -262,6 +286,7 @@ impl NativeMicroVm {
     async fn provision(&self) -> Result<Booted, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
         let fail = |e: String| ToolError::Sandbox(format!("native: provision: {e}"));
+        self.config.sweep().await.map_err(fail)?;
         let image = Path::new(&self.image);
         let claimed = self.config.claim_root(image, &self.name).await;
         let root =
@@ -296,14 +321,14 @@ impl NativeMicroVm {
         }
     }
 
-    /// Stop the VM and delete its root, a whole image's copy. Both go by name
-    /// and not by `slot`, which a boot dropped part-way never filled.
+    /// Stop the VM, then delete its root, a whole image's copy. Both go by
+    /// name and not by `slot`, which a boot dropped part-way never filled.
     async fn remove(&self, slot: &mut Option<Booted>) {
         if let Some(booted) = slot.take() {
             booted.machine.stop().await;
         }
         machine_host::stop_until_gone(&*self.config.host, &self.name).await;
-        let _ = tokio::fs::remove_file(self.config.roots.claimed(self.name.as_str())).await;
+        let _ = tokio::fs::remove_file(self.config.root(&self.name)).await;
     }
 
     /// Resolves once the VM is gone, with its files (S5). Idempotent.

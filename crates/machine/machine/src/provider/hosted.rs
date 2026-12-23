@@ -52,9 +52,6 @@ const NAME_PREFIX: &str = "machine";
 /// The bound on asking the mechanism whether a machine still runs.
 const ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The bound on stopping one machine a killed node left behind.
-const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// Firecracker microVMs, from the VMM binary and a guest kernel.
 pub fn microvm_host(
     binary: impl Into<PathBuf>,
@@ -182,12 +179,7 @@ impl HostedProvider {
             let root = entry.map_err(failed)?.path();
             if let Some(id) = root.file_stem().and_then(|stem| stem.to_str()) {
                 let name = MachineName::on_node(&self.node, id);
-                let stop = self.host.stop_by_name(&name);
-                let stopped = tokio::time::timeout(LEFTOVER_TIMEOUT, stop).await;
-                let stopped = stopped.unwrap_or_else(|_| {
-                    let late = format!("not stopped within {LEFTOVER_TIMEOUT:?}");
-                    Err(HostError::Mechanism(late))
-                });
+                let stopped = machine_host::stop_leftover(&*self.host, &name).await;
                 stopped.map_err(|e| {
                     let name = name.as_str();
                     ProviderError(format!("{name}, left by an earlier process: {e}"))

@@ -344,6 +344,8 @@ A node runs the tools of every agent it leads, and a machine holds memory for as
 
 A call that finds no room waits in one queue, first come, first served. A machine whose agent is between calls is idle, and the call at the head of the queue stops the machine idle longest to make room. Its agent learns this at its next command, which fails without running, and the command after starts a fresh machine. A call that waits past the admission timeout, 30 seconds by default, fails as `Overloaded`: it ran nothing, so the model can make it again ([agent](agent-spec.md) §3.3).
 
+A node that is killed leaves its machines running. The node's next process stops them before it starts one of its own, or they would hold memory that nothing counts.
+
 Starting a machine is the slow part of the first call that needs one. A container mounts its agent's workspace when it starts, so no container starts before its agent; the node pulls the container's image ahead instead. A microVM boots from a private copy of its base image, so the node keeps copies ready ([agent-sandbox](agent-sandbox-spec.md) §4.2).
 
 ## 5. Crates

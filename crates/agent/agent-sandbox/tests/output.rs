@@ -39,7 +39,8 @@ async fn a_command_that_prints_without_end_costs_no_memory() {
     let docker = root.path().join("docker");
     std::fs::write(&docker, DOCKER).expect("script");
     std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let provider = TieredSandboxes::new().container(docker.display().to_string());
+    let provider =
+        TieredSandboxes::new().container(docker.display().to_string(), root.path().join("live"));
     let config = SandboxConfig::image("any");
     let workspace = root.path().join("ws");
     let sandbox = provider

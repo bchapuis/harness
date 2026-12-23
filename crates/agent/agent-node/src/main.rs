@@ -439,7 +439,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     // shell-capable ones add `run_js` on QuickJS (agent-sandbox §5.2).
     let (sandboxes, sandbox_config) = match mechanism {
         Mechanism::Container { image, cli } => {
-            let sandboxes = TieredSandboxes::new().container(cli);
+            let sandboxes = TieredSandboxes::new().container(cli, data.join("containers"));
             (sandboxes.quickjs(), Some(SandboxConfig::image(image)))
         }
         Mechanism::MicroVm {

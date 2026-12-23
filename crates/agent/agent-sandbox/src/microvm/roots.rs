@@ -2,9 +2,8 @@
 //!
 //! A microVM writes to its root drive, so every boot needs a private copy of
 //! the base image. The pool makes the copies in a directory of the
-//! deployment's choosing, and a provision claims one with a rename inside that
-//! directory: the root is never moved across filesystems, and the VM boots
-//! from where it was claimed. With a `depth`, that many copies are kept ready,
+//! deployment's choosing, and a provision claims one with a rename out of it,
+//! which never crosses filesystems (`super::MicroVmConfig`). With a `depth`, that many copies are kept ready,
 //! so a provision claims one instead of paying for the copy, and a claim starts
 //! a refill. No copy has been booted, so no working state passes between
 //! agents through the pool.
@@ -13,9 +12,8 @@
 //! XFS, btrfs), which costs no data blocks, and a whole copy elsewhere.
 //!
 //! ```text
-//! <dir>/ready/<image>-<version>/<n>.ext4   copies of one version of a base image
-//! <dir>/ready/<image>-<version>/<n>.part   a copy in progress
-//! <dir>/live/<vm>.ext4                     a claimed root, removed with its VM
+//! <dir>/<image>-<version>/<n>.ext4   copies of one version of a base image
+//! <dir>/<image>-<version>/<n>.part   a copy in progress
 //! ```
 //!
 //! An image is a base image's path, and a version its length and modification
@@ -55,11 +53,10 @@ impl RootPool {
         }
     }
 
-    /// Drop the claimed roots and partial copies an earlier process left,
-    /// which no VM of this one uses. For a node's start, before any claim.
+    /// Drop the partial copies an earlier process left. For a node's start,
+    /// before any copy of this process.
     pub(crate) fn reset(&self) -> io::Result<()> {
-        remove_dir(&self.dir.join("live"))?;
-        for shelf in entries(&self.dir.join("ready"))? {
+        for shelf in entries(&self.dir)? {
             for copy in entries(&shelf)? {
                 if copy.extension().is_some_and(|ext| ext == "part") {
                     std::fs::remove_file(copy)?;
@@ -69,30 +66,22 @@ impl RootPool {
         Ok(())
     }
 
-    /// Claim a ready copy of `base` for the VM named `vm`: its path, or
-    /// `None` when none is ready, and then [`add`](RootPool::add) makes one.
+    /// Claim a ready copy of `base` by moving it to `root`, on the same
+    /// filesystem. `false` when none is ready, and then [`add`](RootPool::add) makes one.
     /// Two claims at once may list the same copy; one gets it, and the other
     /// goes on to the next.
-    pub(crate) fn take(&self, base: &Path, vm: &str) -> io::Result<Option<PathBuf>> {
+    pub(crate) fn take(&self, base: &Path, root: &Path) -> io::Result<bool> {
         let shelf = self.shelf(base)?;
-        let live = self.dir.join("live");
-        std::fs::create_dir_all(&live)?;
-        let claimed = self.claimed(vm);
         for copy in entries(&shelf)? {
             if copy.extension().is_some_and(|ext| ext == "ext4") {
-                match std::fs::rename(&copy, &claimed) {
-                    Ok(()) => return Ok(Some(claimed)),
+                match std::fs::rename(&copy, root) {
+                    Ok(()) => return Ok(true),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e),
                 }
             }
         }
-        Ok(None)
-    }
-
-    /// Where the root claimed for the VM named `vm` is, if it claimed one.
-    pub(crate) fn claimed(&self, vm: &str) -> PathBuf {
-        self.dir.join("live").join(format!("{vm}.ext4"))
+        Ok(false)
     }
 
     /// Copy `base` until `depth` copies of its current version are ready,
@@ -108,9 +97,8 @@ impl RootPool {
 
     fn fill_alone(&self, base: &Path) -> io::Result<()> {
         let shelf = self.shelf(base)?;
-        let ready = self.dir.join("ready");
         let image = shelf_prefix(base);
-        for other in entries(&ready)? {
+        for other in entries(&self.dir)? {
             let name = other.file_name().unwrap_or_default().to_string_lossy();
             if other != shelf && name.starts_with(&image) {
                 remove_dir(&other)?;
@@ -150,7 +138,7 @@ impl RootPool {
             .as_nanos();
         let version = crate::fnv64(format!("{}|{modified}", meta.len()).as_bytes());
         let shelf = format!("{}{version:016x}", shelf_prefix(base));
-        Ok(self.dir.join("ready").join(shelf))
+        Ok(self.dir.join(shelf))
     }
 
     fn filling_lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {

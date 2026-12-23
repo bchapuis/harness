@@ -103,7 +103,9 @@ impl TieredSandboxes {
 
     /// Make the first provisioning of `config`'s image cheaper, ahead of any
     /// activation (agent-sandbox §4.2): the container mechanism pulls the
-    /// image, and the microVM mechanism copies its pool of roots. Nothing
+    /// image, and the microVM mechanism copies its pool of roots. Before that
+    /// it stops the environments an earlier process of this node left running
+    /// (agent-sandbox §4.3), which the first call would otherwise do. Nothing
     /// for a provider without a native mechanism. Needs a `tokio` runtime.
     #[cfg(feature = "native")]
     pub fn warm(&self, config: &SandboxConfig) -> BoxFuture<'static, Result<(), String>> {
@@ -120,10 +122,16 @@ impl TieredSandboxes {
 
     /// Offer `shell` in a container run through `cli`: `docker`, or any CLI
     /// that takes the same commands. The config's `image` names the
-    /// container image.
+    /// container image. `live` is a directory of this node's own, kept across
+    /// its restarts, that records the containers it has up.
     #[cfg(feature = "native")]
-    pub fn container(mut self, cli: impl Into<String>) -> TieredSandboxes {
-        self.native = Some(native::Mechanism::Container(cli.into()));
+    pub fn container(
+        mut self,
+        cli: impl Into<String>,
+        live: impl Into<std::path::PathBuf>,
+    ) -> TieredSandboxes {
+        let config = container::ContainerConfig::new(cli.into(), live.into());
+        self.native = Some(native::Mechanism::Container(Arc::new(config)));
         self
     }
 

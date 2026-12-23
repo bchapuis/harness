@@ -383,9 +383,9 @@ fn the_root_pool_serves_only_the_current_image() {
     let scratch = tempfile::tempdir().expect("scratch");
     let base = scratch.path().join("base.ext4");
     std::fs::write(&base, b"image v1").expect("base");
-    let pool = roots::RootPool::new(scratch.path().join("roots"), 2);
+    let pool = roots::RootPool::new(scratch.path().join("ready"), 2);
     let ready = |pool_dir: &Path| {
-        let shelves = std::fs::read_dir(pool_dir.join("ready")).expect("ready");
+        let shelves = std::fs::read_dir(pool_dir).expect("ready");
         let mut copies = 0;
         for shelf in shelves {
             copies += std::fs::read_dir(shelf.expect("shelf").path())
@@ -394,13 +394,13 @@ fn the_root_pool_serves_only_the_current_image() {
         }
         copies
     };
-    let pool_dir = scratch.path().join("roots");
+    let pool_dir = scratch.path().join("ready");
+    let claimed = scratch.path().join("claimed");
 
-    assert_eq!(pool.take(&base, "vm-a").expect("take"), None, "empty");
+    assert!(!pool.take(&base, &claimed).expect("take"), "empty");
     pool.fill(&base).expect("fill");
     assert_eq!(ready(&pool_dir), 2);
-    let claimed = pool.take(&base, "vm-a").expect("take").expect("a copy");
-    assert_eq!(claimed, pool_dir.join("live").join("vm-a.ext4"));
+    assert!(pool.take(&base, &claimed).expect("take"), "a copy");
     assert_eq!(std::fs::read(&claimed).expect("claimed"), b"image v1");
     assert_eq!(ready(&pool_dir), 1);
     pool.fill(&base).expect("refill");
@@ -408,21 +408,17 @@ fn the_root_pool_serves_only_the_current_image() {
 
     // A rebuilt image: another length, so another version.
     std::fs::write(&base, b"image v2, rebuilt").expect("rebuild");
-    assert_eq!(
-        pool.take(&base, "vm-b").expect("take"),
-        None,
-        "no stale copy"
-    );
+    assert!(!pool.take(&base, &claimed).expect("take"), "no stale copy");
     pool.fill(&base).expect("fill");
     assert_eq!(ready(&pool_dir), 2, "the old version's copies are gone");
-    let claimed = pool.take(&base, "vm-b").expect("take").expect("a copy");
+    assert!(pool.take(&base, &claimed).expect("take"), "a copy");
     assert_eq!(
         std::fs::read(&claimed).expect("claimed"),
         b"image v2, rebuilt"
     );
 
-    // A start drops claimed roots and partial copies an earlier process left.
-    let shelf = std::fs::read_dir(pool_dir.join("ready"))
+    // A start drops the partial copies an earlier process left.
+    let shelf = std::fs::read_dir(&pool_dir)
         .expect("ready")
         .next()
         .expect("a shelf")
@@ -430,7 +426,6 @@ fn the_root_pool_serves_only_the_current_image() {
         .path();
     std::fs::write(shelf.join("9.part"), b"half").expect("a partial copy");
     pool.reset().expect("reset");
-    assert!(!pool_dir.join("live").exists());
     assert_eq!(ready(&pool_dir), 1);
 }
 
@@ -439,15 +434,15 @@ fn the_root_pool_serves_only_the_current_image() {
 #[test]
 fn the_root_pool_keeps_the_copies_of_every_image() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let pool = roots::RootPool::new(scratch.path().join("roots"), 1);
+    let pool = roots::RootPool::new(scratch.path().join("ready"), 1);
     let images = ["a.ext4", "b.ext4"].map(|name| scratch.path().join(name));
     for image in &images {
         std::fs::write(image, b"image").expect("base");
         pool.fill(image).expect("fill");
     }
     for image in &images {
-        let claimed = pool.take(image, "vm").expect("take");
-        assert!(claimed.is_some(), "no copy of {}", image.display());
+        let claimed = pool.take(image, &scratch.path().join("claimed"));
+        assert!(claimed.expect("take"), "no copy of {}", image.display());
     }
 }
 
@@ -460,7 +455,7 @@ async fn concurrent_claims_share_out_the_pool() {
     let base = scratch.path().join("base.ext4");
     std::fs::write(&base, b"image").expect("base");
     let pool = Arc::new(roots::RootPool::new(
-        scratch.path().join("roots"),
+        scratch.path().join("ready"),
         CLAIMS - 1,
     ));
     for round in 0..50 {
@@ -469,9 +464,11 @@ async fn concurrent_claims_share_out_the_pool() {
         let claims: Vec<_> = (0..CLAIMS)
             .map(|n| {
                 let (pool, base, start) = (Arc::clone(&pool), base.clone(), Arc::clone(&start));
+                let root = scratch.path().join(format!("vm-{n}"));
                 tokio::task::spawn_blocking(move || {
                     start.wait();
-                    pool.take(&base, &format!("vm-{n}"))
+                    let took = pool.take(&base, &root);
+                    took.map(|took| took.then_some(root))
                 })
             })
             .collect();
@@ -501,9 +498,7 @@ async fn a_boot_dropped_part_way_leaves_no_root() {
     let host = Host::new();
     let sandbox = unbooted(&host, config, base.to_str().expect("utf-8"), None);
 
-    let claimed = pool_dir
-        .join("live")
-        .join(format!("{}.ext4", microvm(&sandbox).name.as_str()));
+    let claimed = microvm(&sandbox).config.root(&microvm(&sandbox).name);
     let call = shell(&sandbox, "true");
     let booting = tokio::time::timeout(Duration::from_millis(500), call).await;
     assert!(booting.is_err(), "the guest never answers: {booting:?}");
@@ -756,6 +751,44 @@ async fn a_call_boots_a_machine_that_the_release_stops() {
     sandbox.release().await;
     assert!(machines.up().is_empty());
     assert!(!up[0].image.exists());
+}
+
+/// agent-sandbox §4.3: a killed node's VMs hold memory no bound counts, so
+/// its next process stops them before it boots one of its own. Those of
+/// another node on the same host run on.
+#[tokio::test]
+async fn a_restarted_node_stops_the_vms_its_killed_process_left() {
+    let (guest, scratch) = (FakeGuest::spawn(), tempfile::tempdir().expect("scratch"));
+    let base = scratch.path().join("base.ext4");
+    std::fs::write(&base, b"image").expect("base");
+    let base = base.to_str().expect("utf-8");
+    let machines = FakeHost::new(&guest);
+    let roots = [1, 2].map(|node| scratch.path().join(format!("roots-{node}")));
+    let hosts = [Host::new(), Host::new()];
+    for (host, roots) in hosts.iter().zip(&roots) {
+        let killed = unbooted(host, machines.node(roots), base, None);
+        shell(&killed, "true").await.expect("shell");
+        // As a SIGKILL leaves it: nothing is dropped, so nothing is stopped.
+        std::mem::forget(killed);
+    }
+    let other = machines.up()[1].clone();
+
+    // Another agent's call, with no warming before it.
+    let host = Host::new();
+    let config = machines.node(&roots[0]);
+    let next = unbooted(&host, config, base, None);
+    shell(&next, "true").await.expect("shell");
+    let up = machines.up();
+    assert_eq!(up.len(), 2, "the leftover is gone: {up:?}");
+    assert_eq!(up[0].name, other.name);
+    assert!(other.image.exists(), "with the root it runs on");
+    assert_eq!(up[1].name, microvm(&next).name);
+
+    // Swept once: warming later stops nothing of this process.
+    let config = Arc::clone(&microvm(&next).config);
+    config.warm(base.into()).await.expect("warm");
+    assert_eq!(machines.up().len(), 2);
+    assert!(up[1].image.exists());
 }
 
 /// A `shell` call.
