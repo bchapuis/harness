@@ -20,6 +20,7 @@ use actor_simulation::SimNetwork;
 use actor_simulation::SimNode;
 use actor_simulation::Simulation;
 use actor_simulation::raft_config;
+use agent::AgentEvent;
 use agent::AgentId;
 use agent::AgentRef;
 use agent::AgentSystem;
@@ -246,6 +247,51 @@ fn agents_spread_over_every_node_of_a_six_node_cluster() {
         hosted.values().all(|&n| n > 0),
         "every node hosts some agent: {hosted:?}"
     );
+    cluster.check();
+}
+
+/// §9.4, §4.3: a leader cut off from its replicas has the model's answer and
+/// cannot commit it, so it announces nothing and tells no caller. The run ends
+/// once, on whichever leader commits it, and is announced once.
+#[test]
+fn a_record_that_does_not_commit_is_never_announced() {
+    let sim = Simulation::new(53);
+    let model = ScriptedModel::steps(vec![]).slow(sim.clock(), secs(5));
+    let cluster = Cluster::start(sim, &workers(), model, ScriptedSandboxes::echo());
+    assert_eq!(cluster.complete(0, "a-cut", "t-0", secs(30)), "done");
+    let leader = cluster.leader("a-cut");
+    let on = cluster.ids.iter().position(|n| *n == leader).unwrap();
+    // How often `t-1` was announced as answered and as ended, and how often a
+    // caller was told of the end of any run.
+    let seen = || {
+        let events = cluster.recorder.events();
+        let of = |turn: &TurnId| turn.as_str() == "t-1";
+        let count = |f: &dyn Fn(&actor::Event) -> bool| events.iter().filter(|e| f(e)).count();
+        let models = count(
+            &|e| matches!(e.as_app(), Some(AgentEvent::ModelCompleted { turn, .. }) if of(turn)),
+        );
+        let ends =
+            count(&|e| matches!(e.as_app(), Some(AgentEvent::RunEnded { turn, .. }) if of(turn)));
+        let told = count(
+            &|e| matches!(e, actor::Event::Enqueue { manifest, .. } if manifest.as_str() == "agent.RunEnded"),
+        );
+        (models, ends, told)
+    };
+    let (_, _, before) = seen();
+
+    // From the leader's own node, so the caller stays in its reach.
+    cluster.submit(on, "worker", "a-cut", "t-1", secs(20));
+    let started = |records: &[RecordBody]| count(records, "started") == 2;
+    cluster.journal(on, "worker", "a-cut", secs(4), started);
+    let rest: Vec<_> = NODES.into_iter().filter(|n| *n != leader).collect();
+    cluster.net.partition(&[leader], &rest);
+    cluster.sim.run_for(secs(30));
+    assert_eq!(seen(), (0, 0, before), "nothing committed there");
+
+    cluster.net.heal();
+    assert_eq!(cluster.complete(on, "a-cut", "t-1", secs(120)), "done");
+    let (models, ends, _) = seen();
+    assert_eq!((models, ends), (1, 1));
     cluster.check();
 }
 

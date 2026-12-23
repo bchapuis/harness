@@ -9,7 +9,9 @@ use std::time::Duration;
 use actor::ActorSystem;
 use actor::CallError;
 use actor::Clock;
+use actor::Event;
 use actor_simulation::Simulation;
+use agent::AgentEvent;
 use agent::AgentId;
 use agent::AgentSystem;
 use agent::Budget;
@@ -27,6 +29,7 @@ use agent::ToolError;
 use agent::TranscriptEntry;
 use agent::TurnId;
 use entity::EntityError;
+use entity::EntityEvent;
 use serde_json::json;
 
 use support::*;
@@ -69,6 +72,67 @@ fn a_run_journals_each_step_before_its_effect() {
     let seen = provider.seen();
     assert_eq!((seen.opened, seen.released), (1, 1));
     assert_eq!(seen.calls, [(Tier::Native, "shell".to_string())]);
+}
+
+/// §9.4: each record's event comes out in the handler that commits the record,
+/// after the commit, and waits for no tick: here every record of one run, then
+/// the end a cancel gives another. §4.3: the caller of each run is told once,
+/// after its end commits.
+#[test]
+fn an_event_is_announced_by_the_handler_that_commits_its_record() {
+    let sim = Simulation::new(17);
+    let (system, recorder) = node(&sim);
+    let model = one_call_per_turn().slow(sim.clock(), Duration::from_secs(5));
+    let agent_system = agent_system(&system, &solo(worker()), model, ScriptedSandboxes::echo());
+    let clock = sim.clock();
+    sim.block_on(async move {
+        let agent = agent_system
+            .agent(KindId::new("worker"), AgentId::new("s"))
+            .unwrap();
+        agent.prompt(turn("t-1", "one")).await.unwrap().unwrap();
+        let cancel = async {
+            clock.sleep(Duration::from_secs(1)).await;
+            agent.cancel(&TurnId::new("t-2")).await.unwrap();
+        };
+        let (canceled, ()) = futures::join!(agent.prompt(turn("t-2", "two")), cancel);
+        canceled.unwrap().unwrap_err();
+    });
+
+    let events = recorder.events();
+    let is_tick = |e: &Event| match e {
+        Event::DispatchStart { actor, manifest } if manifest.as_str() == "workflow.Tick" => {
+            Some(actor.clone())
+        }
+        _ => None,
+    };
+    let host = events.iter().find_map(is_tick).expect("the agent ticked");
+    let (mut committed, mut announced, mut told) = (false, Vec::new(), 0);
+    for event in &events {
+        match event {
+            Event::DispatchEnd { actor, .. } if *actor == host => committed = false,
+            Event::Enqueue { manifest, .. } if manifest.as_str() == "agent.RunEnded" => {
+                told += 1;
+                let ended = announced.iter().filter(|kind| **kind == "ended").count();
+                assert_eq!(told, ended, "told once, after the end committed");
+            }
+            _ => {}
+        }
+        if let Some(EntityEvent::Committed { .. }) = event.as_app() {
+            committed = true;
+        }
+        let kind = match event.as_app::<AgentEvent>() {
+            Some(AgentEvent::RunStarted { .. }) => "started",
+            Some(AgentEvent::ModelCompleted { .. }) => "model",
+            Some(AgentEvent::ToolCompleted { .. }) => "tool",
+            Some(AgentEvent::RunEnded { .. }) => "ended",
+            _ => continue,
+        };
+        assert!(committed, "{kind} announced outside its commit's handler");
+        announced.push(kind);
+    }
+    let one = ["started", "model", "tool", "model", "ended"];
+    assert_eq!(announced, [&one[..], &["started", "ended"]].concat());
+    assert_eq!(told, 2);
 }
 
 /// A6 and §4.3's equality check: a duplicate attaches to the one run or reads

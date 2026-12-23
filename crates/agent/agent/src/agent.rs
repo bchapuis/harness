@@ -382,9 +382,6 @@ struct Activation<S: EntitySystem> {
     /// The calls this activation began with and will interrupt (§5.3): later
     /// calls are its own. They need neither files nor sandbox.
     orphans: BTreeSet<StepKey>,
-    /// Events whose records have not committed yet. The next tick emits them,
-    /// and it runs only if the commit succeeds.
-    events: Vec<AgentEvent>,
     /// Reply-tos waiting on a run (§4.3). A resume loses them, and callers
     /// register again by re-submitting.
     subscribers: Subscribers<TurnId, ActorRef<ReplyMailbox<S>>>,
@@ -430,7 +427,6 @@ impl<S: EntitySystem> Agent<S> {
                 tiers: BTreeSet::new(),
                 reset_owed: false,
                 orphans: BTreeSet::new(),
-                events: Vec::new(),
                 subscribers: Subscribers::default(),
             })),
             reclaiming: Arc::new(()),
@@ -445,19 +441,69 @@ impl<S: EntitySystem> Agent<S> {
         AgentId::new(ctx.id().key())
     }
 
-    /// A call's outcome, with the event owed once it commits.
+    /// Persist `records`, then tell observers what they owe: their events
+    /// (§9.4), and its outcome to each caller waiting on a run that ended (§4.3).
+    /// Every record goes through here, so none commits unannounced.
+    async fn commit(&mut self, ctx: &mut EntityCtx<Self>, records: Vec<Record>) {
+        let announced = records.iter().filter_map(|r| Self::announcement(ctx, r));
+        let events: Vec<_> = announced.collect();
+        ctx.persist(records).await;
+        for event in events {
+            ctx.system().emit(Event::app(event));
+        }
+        let state = ctx.state();
+        let subscribers = &mut self.lock().subscribers;
+        let finished: Vec<(TurnId, RunOutcome)> = subscribers
+            .keys()
+            .filter_map(|turn| Some((turn.clone(), state.outcome(turn)?)))
+            .collect();
+        for (turn, outcome) in finished {
+            for reply_to in subscribers.take(&turn) {
+                Self::notify(ctx, reply_to, &turn, outcome.clone());
+            }
+        }
+    }
+
+    /// The event `record` owes once it commits (§9.4), read before it does: the
+    /// end of a run that started is the end of the live one.
+    fn announcement(ctx: &EntityCtx<Self>, record: &Record) -> Option<AgentEvent> {
+        let state = ctx.state();
+        let (agent, node) = (Self::id(ctx), ctx.system().node());
+        match &record.body {
+            RecordBody::RunStarted { turn } => {
+                let parent = state.created.as_ref().and_then(|c| c.parent.as_ref());
+                Some(AgentEvent::RunStarted {
+                    agent,
+                    turn: turn.clone(),
+                    parent: parent.map(|l| l.agent.clone()),
+                })
+            }
+            RecordBody::ModelResponse { turn, .. } => {
+                let turn = turn.clone();
+                Some(AgentEvent::ModelCompleted { agent, turn, node })
+            }
+            RecordBody::ToolOutcome { turn, .. } => {
+                let turn = turn.clone();
+                Some(AgentEvent::ToolCompleted { agent, turn, node })
+            }
+            RecordBody::RunEnded { turn, outcome } => {
+                let started = state.live.as_ref().is_some_and(|l| &l.turn == turn);
+                started.then(|| AgentEvent::RunEnded {
+                    agent,
+                    turn: turn.clone(),
+                    outcome: outcome.as_ref().map(drop).map_err(RunError::clone),
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn end_call(
-        act: &mut Activation<S>,
         ctx: &EntityCtx<Self>,
         turn: &TurnId,
         call: &CallId,
         outcome: Result<Value, ToolError>,
     ) -> Record {
-        act.events.push(AgentEvent::ToolCompleted {
-            agent: Self::id(ctx),
-            turn: turn.clone(),
-            node: ctx.system().node(),
-        });
         let (turn, call) = (turn.clone(), call.clone());
         record(
             ctx,
@@ -473,7 +519,6 @@ impl<S: EntitySystem> Agent<S> {
     /// batch: a commit between two of them would start an open the rest then
     /// wait on.
     fn fail_tools(
-        act: &mut Activation<S>,
         ctx: &EntityCtx<Self>,
         turn: &TurnId,
         desired: &[Pending<StepKey, Effect>],
@@ -487,24 +532,9 @@ impl<S: EntitySystem> Agent<S> {
         calls
             .map(|call| {
                 let failed = Err(ToolError::Sandbox(error.to_string()));
-                Self::end_call(act, ctx, turn, call, failed)
+                Self::end_call(ctx, turn, call, failed)
             })
             .collect()
-    }
-
-    /// A started run's terminal record, with the event owed once it commits.
-    fn end_run(
-        act: &mut Activation<S>,
-        ctx: &EntityCtx<Self>,
-        turn: TurnId,
-        outcome: RunOutcome,
-    ) -> Record {
-        act.events.push(AgentEvent::RunEnded {
-            agent: Self::id(ctx),
-            turn: turn.clone(),
-            outcome: outcome.as_ref().map(drop).map_err(RunError::clone),
-        });
-        record(ctx, RecordBody::RunEnded { turn, outcome })
     }
 
     /// Tell one reply-to a run's outcome, off the command path.
@@ -543,24 +573,16 @@ impl<S: EntitySystem> Agent<S> {
     }
 
     /// End every turn that has not ended with `error`, the live run first and
-    /// then the queue in order (§4.5). A queued turn never started, so it owes
-    /// no event.
-    fn end_turns(
-        act: &mut Activation<S>,
-        state: &AgentState,
-        ctx: &EntityCtx<Self>,
-        error: RunError,
-    ) -> Vec<Record> {
-        let mut records = Vec::new();
-        if let Some(live) = &state.live {
-            let outcome = Err(error.clone());
-            records.push(Self::end_run(act, ctx, live.turn.clone(), outcome));
-        }
-        for queued in &state.queue {
-            let (turn, outcome) = (queued.turn.clone(), Err(error.clone()));
-            records.push(record(ctx, RecordBody::RunEnded { turn, outcome }));
-        }
-        records
+    /// then the queue in order (§4.5).
+    fn end_turns(state: &AgentState, ctx: &EntityCtx<Self>, error: RunError) -> Vec<Record> {
+        let live = state.live.iter().map(|live| &live.turn);
+        let turns = live.chain(state.queue.iter().map(|queued| &queued.turn));
+        turns
+            .map(|turn| {
+                let (turn, outcome) = (turn.clone(), Err(error.clone()));
+                record(ctx, RecordBody::RunEnded { turn, outcome })
+            })
+            .collect()
     }
 
     /// Whether the agent can be archived or unarchived (§4.5).
@@ -648,8 +670,8 @@ impl<S: EntitySystem> Agent<S> {
         // `pending` folds the budget: a run with no call outstanding and no
         // model call desired cannot afford one (§4.2 step 1).
         if !wants_model && live.unanswered.is_empty() {
-            let exhausted = Err(RunError::BudgetExhausted);
-            return Some(vec![Self::end_run(act, ctx, turn.clone(), exhausted)]);
+            let (turn, outcome) = (turn.clone(), Err(RunError::BudgetExhausted));
+            return Some(vec![record(ctx, RecordBody::RunEnded { turn, outcome })]);
         }
 
         // A lost environment goes on the record before the next model call
@@ -662,7 +684,7 @@ impl<S: EntitySystem> Agent<S> {
         // A failed open fails the calls that needed it, and closes the
         // binding so the next sandboxed call retries the open (§3.3).
         if let Some(error) = act.sandbox.take_failure() {
-            let failed = Self::fail_tools(act, ctx, turn, &desired, sandboxed, &error);
+            let failed = Self::fail_tools(ctx, turn, &desired, sandboxed, &error);
             if !failed.is_empty() {
                 return Some(failed);
             }
@@ -689,8 +711,7 @@ impl<S: EntitySystem> Agent<S> {
             let carve = |requested| spend.carve(&live.budget, requested, left);
             let child_run = self.child_run(ctx, live, carve, call, &unanswered.input);
             left -= 1;
-            records
-                .push(child_run.unwrap_or_else(|e| Self::end_call(act, ctx, turn, call, Err(e))));
+            records.push(child_run.unwrap_or_else(|e| Self::end_call(ctx, turn, call, Err(e))));
         }
         for p in &desired {
             if let Effect::Tool { body, .. } = &p.effect
@@ -715,7 +736,7 @@ impl<S: EntitySystem> Agent<S> {
             None => match Self::open_files(ctx) {
                 Ok(files) => Arc::clone(act.files.insert(Arc::new(files))),
                 Err(error) => {
-                    let failed = Self::fail_tools(act, ctx, turn, &desired, |_| true, &error);
+                    let failed = Self::fail_tools(ctx, turn, &desired, |_| true, &error);
                     return Some(failed);
                 }
             },
@@ -731,24 +752,11 @@ impl<S: EntitySystem> Agent<S> {
         None
     }
 
-    /// Give observers what the last commit owes them, and return the records
-    /// the cycle commits next, or `None` where the engine goes on (§4.2).
+    /// The records the cycle commits next, or `None` where the engine goes on
+    /// (§4.2).
     fn next_records(&self, ctx: &EntityCtx<Self>) -> Option<Vec<Record>> {
         let state = ctx.state();
         let mut act = self.lock();
-        for event in std::mem::take(&mut act.events) {
-            ctx.system().emit(Event::app(event));
-        }
-        let finished: Vec<(TurnId, RunOutcome)> = act
-            .subscribers
-            .keys()
-            .filter_map(|turn| Some((turn.clone(), state.outcome(turn)?)))
-            .collect();
-        for (turn, outcome) in finished {
-            for reply_to in act.subscribers.take(&turn) {
-                Self::notify(ctx, reply_to, &turn, outcome.clone());
-            }
-        }
         // An agent that runs nothing holds no environment (§4.5). Also where
         // a sandbox whose open outlived the archive or the delete is released.
         if state.archived || state.deleted {
@@ -760,12 +768,6 @@ impl<S: EntitySystem> Agent<S> {
             // The one place a run starts (§4.2).
             None => state.queue.front().map(|next| {
                 let turn = next.turn.clone();
-                let parent = state.created.as_ref().and_then(|c| c.parent.as_ref());
-                act.events.push(AgentEvent::RunStarted {
-                    agent: Self::id(ctx),
-                    turn: turn.clone(),
-                    parent: parent.map(|l| l.agent.clone()),
-                });
                 vec![record(ctx, RecordBody::RunStarted { turn })]
             }),
         }
@@ -975,7 +977,6 @@ impl<S: EntitySystem> Agent<S> {
         let Some(live) = state.live.as_ref().filter(|l| &l.turn == turn) else {
             return Vec::new();
         };
-        let mut act = self.lock();
         let turn = turn.clone();
         // Any failure ends the run (§3.1), the engine's included: a call that
         // panicked has no response either.
@@ -994,8 +995,8 @@ impl<S: EntitySystem> Agent<S> {
         } = match response {
             Ok(response) => response,
             Err(error) => {
-                let failed = Err(RunError::Model(error));
-                return vec![Self::end_run(&mut act, ctx, turn, failed)];
+                let outcome = Err(RunError::Model(error));
+                return vec![record(ctx, RecordBody::RunEnded { turn, outcome })];
             }
         };
         // The ids the model left out (§3.1), fixed by step and position.
@@ -1004,17 +1005,13 @@ impl<S: EntitySystem> Agent<S> {
                 call.id = CallId::new(format!("call-{}-{i}", step + 1));
             }
         }
-        act.events.push(AgentEvent::ModelCompleted {
-            agent: Self::id(ctx),
-            turn: turn.clone(),
-            node: ctx.system().node(),
-        });
         // A response that requests no call ends the run, in the same batch:
         // no journal prefix ends between the two records (§4.2).
         let ended = calls.is_empty().then(|| {
             let tokens = live.spend.tokens().saturating_add(usage.total());
-            let completion = Completion::new(content.clone(), tokens);
-            Self::end_run(&mut act, ctx, turn.clone(), Ok(completion))
+            let outcome = Ok(Completion::new(content.clone(), tokens));
+            let turn = turn.clone();
+            record(ctx, RecordBody::RunEnded { turn, outcome })
         });
         let response = RecordBody::ModelResponse {
             turn,
@@ -1090,13 +1087,13 @@ impl<S: EntitySystem> Agent<S> {
                 Err(e) => Err(ToolError::Sandbox(format!("workspace capture: {e}"))),
             };
         }
-        let mut act = self.lock();
         if lost(&outcome) {
+            let mut act = self.lock();
             Self::release_sandbox(&mut act, ctx);
             act.files = None;
             act.reset_owed = true;
         }
-        vec![Self::end_call(&mut act, ctx, turn, call, outcome)]
+        vec![Self::end_call(ctx, turn, call, outcome)]
     }
 }
 
@@ -1289,7 +1286,7 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
                 explicit: budget.is_some(),
             },
         ));
-        ctx.persist(records).await;
+        self.commit(ctx, records).await;
         status
     }
 }
@@ -1301,13 +1298,11 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         let outcome = Err(RunError::Canceled);
         // The live run's children are not read here: the fold owes their
         // cancels once this record commits, so the debt survives a crash
-        // (§8.2 item 2). A queued turn never started, so it owes no event, nor
-        // does one whose submit this cancel overtook.
+        // (§8.2 item 2).
+        let live = state.live.as_ref().is_some_and(|l| l.turn == turn);
         let queued = state.queue.iter().any(|q| q.turn == turn);
         let overtaken = msg.from_parent && !state.deleted && !state.turns.contains_key(&turn);
-        let records = if state.live.as_ref().is_some_and(|l| l.turn == turn) {
-            vec![Self::end_run(&mut self.lock(), ctx, turn, outcome)]
-        } else if queued || overtaken {
+        let records = if live || queued || overtaken {
             vec![record(ctx, RecordBody::RunEnded { turn, outcome })]
         } else {
             Vec::new()
@@ -1315,7 +1310,7 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         // A repeated cancel also resumes the cancels, and the deletes, still
         // owed (§4.4).
         self.engine.wake(ctx);
-        ctx.persist(records).await;
+        self.commit(ctx, records).await;
     }
 }
 
@@ -1332,9 +1327,9 @@ impl<S: EntitySystem> EntityHandler<Archive> for Agent<S> {
         }
         // Each turn ends as a cancel ends it, so the fold owes the live
         // run's children their cancels (§8.2 item 2).
-        let mut records = Self::end_turns(&mut self.lock(), state, ctx, RunError::Canceled);
+        let mut records = Self::end_turns(state, ctx, RunError::Canceled);
         records.push(record(ctx, RecordBody::AgentArchived));
-        ctx.persist(records).await;
+        self.commit(ctx, records).await;
         Ok(())
     }
 }
@@ -1350,8 +1345,8 @@ impl<S: EntitySystem> EntityHandler<Unarchive> for Agent<S> {
         if !state.archived {
             return Ok(());
         }
-        ctx.persist([record(ctx, RecordBody::AgentUnarchived)])
-            .await;
+        let records = vec![record(ctx, RecordBody::AgentUnarchived)];
+        self.commit(ctx, records).await;
         Ok(())
     }
 }
@@ -1374,12 +1369,12 @@ impl<S: EntitySystem> EntityHandler<Delete> for Agent<S> {
         // whatever the first one could not give back.
         let mut records = Vec::new();
         if !state.deleted {
-            records = Self::end_turns(&mut self.lock(), state, ctx, RunError::Deleted);
+            records = Self::end_turns(state, ctx, RunError::Deleted);
             records.push(record(ctx, RecordBody::AgentDeleted));
         }
         self.reclaim(ctx, state.children.is_empty());
         self.engine.wake(ctx);
-        ctx.persist(records).await;
+        self.commit(ctx, records).await;
     }
 }
 
@@ -1395,9 +1390,8 @@ impl<S: EntitySystem> EntityHandler<ReadRunOutcome> for Agent<S> {
 }
 
 impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
-    /// The cycle (§4.2), run after every committed batch: what the last
-    /// commit owes its observers, then the next turn or the live run's gate,
-    /// and only then the engine.
+    /// The cycle (§4.2), run after every committed batch: the next turn or the
+    /// live run's gate, and only then the engine.
     async fn handle(&mut self, _msg: Tick, ctx: &mut EntityCtx<Self>) {
         let records = self.next_records(ctx);
         match records {
@@ -1414,7 +1408,7 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
             // Records first: nothing launches against a fold about to change
             // (§4.2), and their commit brings the tick that re-enters. With
             // none, the open's own tick does.
-            Some(records) => ctx.persist(records).await,
+            Some(records) => self.commit(ctx, records).await,
         }
     }
 }
@@ -1604,6 +1598,6 @@ impl<S: EntitySystem> Workflow for Agent<S> {
         ctx: &mut EntityCtx<Self>,
     ) {
         let records = self.outcome_records(key, outcome, ctx);
-        ctx.persist(records).await;
+        self.commit(ctx, records).await;
     }
 }
