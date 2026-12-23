@@ -307,7 +307,8 @@ pub enum RecordBody {
     },
 }
 
-// No arm takes `..`: a field the journal gains has to be placed here.
+// No arm takes `..`: a field the journal gains has to be placed here, or named
+// here as one no client is served.
 impl From<agent::Record> for Record {
     fn from(record: agent::Record) -> Record {
         use agent::RecordBody as Journaled;
@@ -341,6 +342,8 @@ impl From<agent::Record> for Record {
                 content,
                 calls,
                 usage,
+                // The model's own, of no meaning to a client, and long.
+                provider_data: _,
             } => RecordBody::ModelResponse {
                 turn,
                 content,
@@ -470,10 +473,12 @@ mod tests {
                     }],
                     usage: Usage {
                         input_tokens: 10,
+                        cached_input_tokens: 4,
                         output_tokens: 5,
                     },
+                    provider_data: Some("the model's own".into()),
                 },
-                r#"{"ModelResponse":{"turn":"t-1","content":"ok","calls":[{"id":"c-1","name":"shell","input":{"cmd":"ls"}}],"usage":{"input_tokens":10,"output_tokens":5}}}"#,
+                r#"{"ModelResponse":{"turn":"t-1","content":"ok","calls":[{"id":"c-1","name":"shell","input":{"cmd":"ls"}}],"usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":5}}}"#,
             ),
             (
                 tool(Ok(json!("a.txt"))),

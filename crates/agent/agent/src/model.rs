@@ -63,6 +63,12 @@ pub struct ModelResponse {
     pub content: String,
     pub calls: Vec<ToolCall>,
     pub usage: Usage,
+    /// What the model wants back with this response, in a format only it
+    /// knows. The runtime journals it and returns it unchanged in the
+    /// response's [`TranscriptEntry::Assistant`], and never looks inside. A
+    /// kind's model can change between steps, so a model ignores data it does
+    /// not recognize (§3.1).
+    pub provider_data: Option<String>,
 }
 
 /// Journaled inside `RunError::Model`.

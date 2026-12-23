@@ -917,6 +917,7 @@ impl<S: EntitySystem> Agent<S> {
             content,
             mut calls,
             usage,
+            provider_data,
         } = match response {
             Ok(response) => response,
             Err(error) => {
@@ -947,6 +948,7 @@ impl<S: EntitySystem> Agent<S> {
             content,
             calls,
             usage,
+            provider_data,
         };
         std::iter::once(record(ctx, response))
             .chain(ended)

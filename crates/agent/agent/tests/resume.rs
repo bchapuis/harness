@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::Clock;
@@ -16,8 +18,10 @@ use agent::EntityConfig;
 use agent::Followed;
 use agent::KindId;
 use agent::MAX_RECORDS_PAGE;
+use agent::ModelResponse;
 use agent::RecordBody;
 use agent::Seq;
+use agent::TranscriptEntry;
 use agent::TurnFollower;
 use agent::TurnId;
 use entity::EntityEvent;
@@ -104,6 +108,54 @@ fn a_hibernated_agent_resumes_to_the_journal_of_one_that_never_stopped() {
         records.into_iter().filter(|b| !acquired(b)).collect()
     };
     assert_eq!(but_tiers(resumed), but_tiers(control));
+}
+
+/// §3.1: what a model asks to have back reaches every later call of it,
+/// unchanged and with the response it came with: at the next step, and after a
+/// sleep, whether the journal or a snapshot brings the agent back.
+#[test]
+fn provider_data_returns_to_the_model_at_every_later_step() {
+    // The second response of each turn carries none.
+    let data = |step: usize| {
+        step.is_multiple_of(2)
+            .then(|| format!("{{opaque \u{0} é {step}"))
+    };
+    let snapshots = EntityConfig {
+        snapshot_every: 1,
+        ..idle(BRISK)
+    };
+    for config in [idle(BRISK), snapshots] {
+        let sim = Simulation::new(73);
+        let (system, recorder) = node(&sim);
+        let seen: Arc<Mutex<Vec<Vec<Option<String>>>>> = Arc::default();
+        let (requests, plain) = (Arc::clone(&seen), one_call_per_turn());
+        let model = ScriptedModel::new(move |req| {
+            let returned = req.transcript.iter().filter_map(|entry| match entry {
+                TranscriptEntry::Assistant { provider_data, .. } => Some(provider_data.clone()),
+                _ => None,
+            });
+            requests.lock().unwrap().push(returned.collect());
+            Ok(ModelResponse {
+                provider_data: data(step(req)),
+                ..plain.answer(req)?
+            })
+        });
+        let kinds = solo(worker().entity(config));
+        let agent_system = agent_system(&system, &kinds, model, ScriptedSandboxes::echo());
+        let clock = sim.clock();
+        sim.block_on(async move {
+            let agent = agent_system
+                .agent(KindId::new("worker"), AgentId::new("s"))
+                .unwrap();
+            agent.prompt(turn("t-1", "one")).await.unwrap().unwrap();
+            clock.sleep(Duration::from_secs(5)).await;
+            assert_eq!(lifecycle(&recorder.events()), (1, 1), "asleep");
+            agent.prompt(turn("t-2", "two")).await.unwrap().unwrap();
+        });
+        let expected: Vec<Vec<Option<String>>> =
+            (0..4).map(|step| (0..step).map(data).collect()).collect();
+        assert_eq!(*seen.lock().unwrap(), expected);
+    }
 }
 
 /// §3.4: records below the compaction base are not served, and a

@@ -222,7 +222,7 @@ mod tests {
             json!({"ModelResponse": {
                 "turn": "t-1", "content": hostile,
                 "calls": [{"id": "c-1", "name": hostile, "input": hostile}],
-                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1},
             }}),
             json!({"ToolOutcome": {"turn": "t-1", "call": "c-1", "outcome": {"Ok": hostile}}}),
             json!({"ToolOutcome": {
@@ -271,7 +271,7 @@ mod tests {
                     json!({"ModelResponse": {
                         "turn": "t-1", "content": "Looking.",
                         "calls": [{"id": "c-1", "name": "list_dir", "input": {"path": "."}}],
-                        "usage": {"input_tokens": 10, "output_tokens": 5},
+                        "usage": {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 5},
                     }}),
                 ),
                 record(

@@ -300,6 +300,11 @@ impl ScriptedModel {
         }
     }
 
+    /// What the script answers `req`, for a script built over another.
+    pub fn answer(&self, req: &ModelRequest) -> Result<ModelResponse, ModelError> {
+        (self.script)(req)
+    }
+
     /// Step `n` of the transcript answers `responses[n]`; past the end, `done`.
     pub fn steps(responses: Vec<ModelResponse>) -> ScriptedModel {
         ScriptedModel::new(move |req| {
@@ -364,8 +369,10 @@ pub fn final_message(text: &str) -> ModelResponse {
         calls: Vec::new(),
         usage: Usage {
             input_tokens: 100,
+            cached_input_tokens: 0,
             output_tokens: 20,
         },
+        provider_data: None,
     }
 }
 
@@ -381,8 +388,10 @@ pub fn tool_calls(calls: &[(&str, &str, Value)]) -> ModelResponse {
         calls: calls.iter().map(call).collect(),
         usage: Usage {
             input_tokens: 100,
+            cached_input_tokens: 0,
             output_tokens: 30,
         },
+        provider_data: None,
     }
 }
 

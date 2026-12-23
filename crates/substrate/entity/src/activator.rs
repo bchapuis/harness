@@ -640,13 +640,12 @@ impl<G: Entity> Handler<ReadEvents<G>> for Activator<G> {
         let at_head = committed.len() < loaded || loaded < limit;
         let cursor = committed.last().map_or(msg.from, |(seq, _)| *seq);
         let mut events = Vec::new();
-        for (seq, mut bytes) in committed {
+        for (seq, bytes) in committed {
             // A record that will not split is refused or corrupt, never skipped.
-            let (tag, _) = split_record(&bytes)
+            let (tag, payload) = split_record(&bytes)
                 .map_err(|e| EntityError::Unavailable(format!("journal read failed: {e}")))?;
             if tag == EVENT_TAG {
-                bytes.drain(..1);
-                events.push((seq, bytes));
+                events.push((seq, payload.to_vec()));
             }
         }
         Ok(ReadReply::Page(EventPage {

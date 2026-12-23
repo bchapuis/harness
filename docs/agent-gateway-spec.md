@@ -132,7 +132,7 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 | `AgentCreated` | `kind`, `digest`, `parent` (null, or `agent`, `turn`, and `root`), `root` |
 | `TurnSubmitted` | `turn`, `content`, `budget` (`tokens` and `steps`), `explicit` |
 | `RunStarted` | `turn` |
-| `ModelResponse` | `turn`, `content`, `calls` (each `id`, `name`, and `input`), `usage` (`input_tokens` and `output_tokens`) |
+| `ModelResponse` | `turn`, `content`, `calls` (each `id`, `name`, and `input`), `usage` (`input_tokens`, `cached_input_tokens`, and `output_tokens`, agent §3.1) |
 | `ToolOutcome` | `turn`, `call`, `outcome` |
 | `ChildRun` | `turn`, `call`, `child_kind`, `child_agent`, `child_turn`, `budget` |
 | `WorkspaceReset` | none |
@@ -143,6 +143,8 @@ A record's `body` is the JSON string of its kind's name for a kind without field
 | `AgentUnarchived` | none |
 | `AgentDeleted` | none |
 | `DeleteDelivered` | `child` |
+
+A `ModelResponse` is served without its provider data, which only the model reads (agent §3.1).
 
 | Header | On | Meaning |
 |---|---|---|

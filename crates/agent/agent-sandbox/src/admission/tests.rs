@@ -385,6 +385,7 @@ impl Model for OneCall {
         };
         let usage = Usage {
             input_tokens: 1,
+            cached_input_tokens: 0,
             output_tokens: 1,
         };
         Box::pin(async move {
@@ -392,6 +393,7 @@ impl Model for OneCall {
                 content,
                 calls,
                 usage,
+                provider_data: None,
             })
         })
     }

@@ -352,7 +352,7 @@ Each format follows the compatibility convention and registry (compatibility §3
 
 | Format | Stamp | Holds |
 |---|---|---|
-| `entity.record` | the high bit of the envelope's first byte | one record |
+| `entity.record` | the version byte, ahead of the tag | one record |
 | `entity.snapshot` | `ENSNAP`, ahead of the composite | one composite snapshot |
 | `entity.store` | `ENSTOR`, once per store | the codec of the store's records |
 | `entity.store.manifest` | the log header's record schema | a file-backed store's entity index: each entity's id, the ids retired with removed entities, and the next id to give |
@@ -361,7 +361,7 @@ Each format follows the compatibility convention and registry (compatibility §3
 | `entity.store.seal` | `ENSEAL`, per shard | a shard's append bound |
 | `entity.shard_map` | `ENSMAP`, per committed command | one shard-map command |
 
-- **The record envelope** is `[tag][payload]`, with a permanent tag in `0x00..=0x7F`: `0x00..=0x3F` for the built-in facets (entity-facets §5), `0x40..=0x7F` for others. A reader MUST refuse a first byte at or above `0x80` as another envelope version, in the unstamped wording (compatibility §3.3), not as an unknown tag (entity-facets §4.1).
+- **The record envelope** is `[version][tag][payload]`. The version byte is `0x80` plus the version of `entity.record`. The tag is permanent and in `0x00..=0x7F`: `0x00..=0x3F` for the built-in facets (entity-facets §5), `0x40..=0x7F` for others. A reader MUST refuse any other version byte as another version (compatibility §3.3), not as an unknown tag (entity-facets §4.1). A first byte below `0x80` is a tag of version 1, which had no version byte.
 - **The manifest** MUST NOT give an id twice: an id names files, and a crash can leave a removed entity's files behind. A rewrite that drops retired ids MUST keep the next id, and MUST replace the old log atomically.
 - **The composite snapshot**'s body records the codec of facet 0's state, inline or as chunks in the blob area named in order. A codec mismatch MUST name both codecs and abort the activation. The chunk puts MUST complete before the snapshot naming them is saved.
 

@@ -18,6 +18,9 @@ use agent::TranscriptEntry;
 use agent::Usage;
 use agent::WORKSPACE_RESET_NOTICE;
 use serde::Deserialize;
+use serde::Deserializer;
+use serde::Serialize;
+use serde::de::Error as _;
 use serde_json::Value;
 use serde_json::json;
 
@@ -141,7 +144,8 @@ impl<C: Clock, E: Entropy> AnthropicModel<C, E> {
 
 impl<C: Clock, E: Entropy> Model for AnthropicModel<C, E> {
     fn complete(&self, req: ModelRequest) -> BoxFuture<'static, Result<ModelResponse, ModelError>> {
-        let body = serde_json::to_vec(&encode(&req)).expect("request encodes");
+        let (body, sent) = encode(&req);
+        let body = serde_json::to_vec(&body).expect("request encodes");
         let headers = [
             ("x-api-key", self.api_key.as_str()),
             ("anthropic-version", VERSION),
@@ -165,7 +169,7 @@ impl<C: Clock, E: Entropy> Model for AnthropicModel<C, E> {
             let mut waited = Duration::ZERO;
             let mut faults = 0;
             for (backoff, jitter) in backoffs {
-                let failure = match attempt(&*http, &headers, body.clone()).await {
+                let failure = match attempt(&*http, &headers, body.clone(), sent).await {
                     Ok(response) => return Ok(response),
                     Err(failure) => failure,
                 };
@@ -188,7 +192,7 @@ impl<C: Clock, E: Entropy> Model for AnthropicModel<C, E> {
                 }
                 clock.sleep(delay).await;
             }
-            attempt(&*http, &headers, body)
+            attempt(&*http, &headers, body, sent)
                 .await
                 .map_err(|failure| failure.error)
         })
@@ -199,20 +203,117 @@ async fn attempt(
     http: &dyn HttpPost,
     headers: &[(String, String)],
     body: Vec<u8>,
+    sent: u64,
 ) -> Result<ModelResponse, Failure> {
     match http.post(PATH, headers, body).await {
-        Ok(response) => classify(&response),
+        Ok(response) => classify(&response, sent),
         Err(HttpError(e)) => Err(fault(format!("transport: {e}"))),
     }
 }
 
-/// The request body. Consecutive blocks of one role merge into one message,
-/// which the API requires of tool results answering one assistant turn.
-fn encode(req: &ModelRequest) -> Value {
-    let mut messages: Vec<(&str, Vec<Value>)> = Vec::new();
-    let mut push = |role: &'static str, block: Value| match messages.last_mut() {
-        Some((last, blocks)) if *last == role => blocks.push(block),
-        _ => messages.push((role, vec![block])),
+/// What this adapter keeps of a response that thought, as its
+/// [`ModelResponse::provider_data`]. The API wants thinking blocks back as it
+/// sent them, in their places among the other blocks.
+///
+/// It accepts them only behind the request that produced them: on recent
+/// models a changed system prompt, tool, or earlier message fails the whole
+/// request. A new build of a kind changes the first two, and a workspace reset
+/// journaled while the call was out is an earlier message the model never saw.
+/// So the blocks go back only behind `sent`, and are otherwise left out, which
+/// the API allows of all the thinking of a message. A change of model leaves
+/// them in: the API drops the blocks a model cannot read, and wants them again
+/// when the first model returns.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    /// The [`Messages::sent`] of the request this answered.
+    #[serde(rename = "anthropic_sent")]
+    sent: u64,
+    /// The response's blocks in order, less what the response holds already: a
+    /// `text` block has its length in bytes for its text, and a `tool_use`
+    /// block lacks its id, name, and input.
+    blocks: Vec<Value>,
+}
+
+impl Kept {
+    /// The blocks of the response that `content` and `calls` came from, or
+    /// `None` if they came from another.
+    fn restore(self, content: &str, calls: &[ToolCall]) -> Option<Vec<Value>> {
+        let mut content = content;
+        let mut calls = calls.iter();
+        let mut restored = Vec::new();
+        for mut block in self.blocks {
+            match block["type"].as_str()? {
+                "text" => {
+                    let len = usize::try_from(block["text"].as_u64()?).ok()?;
+                    let (text, rest) = content.split_at_checked(len)?;
+                    content = rest;
+                    // The API refuses a blank text block, even its own.
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    block["text"] = text.into();
+                }
+                "tool_use" => {
+                    let call = calls.next()?;
+                    block["id"] = call.id.as_str().into();
+                    block["name"] = call.name.as_str().into();
+                    block["input"] = call.input.clone();
+                }
+                _ => {}
+            }
+            restored.push(block);
+        }
+        (content.is_empty() && calls.next().is_none()).then_some(restored)
+    }
+}
+
+/// The messages of a request as they are built.
+struct Messages {
+    messages: Vec<(&'static str, Vec<Value>)>,
+    /// A fingerprint of the system prompt, the tools, and every block so far:
+    /// all that the API holds a thinking block to.
+    sent: u64,
+}
+
+impl Messages {
+    /// Consecutive blocks of one role merge into one message, which the API
+    /// requires of tool results answering one assistant turn.
+    fn push(&mut self, role: &'static str, block: Value) {
+        self.sent = fingerprint(self.sent, &format!("{role}{block}"));
+        match self.messages.last_mut() {
+            Some((last, blocks)) if *last == role => blocks.push(block),
+            _ => self.messages.push((role, vec![block])),
+        }
+    }
+}
+
+/// FNV-1a 64 of `text`, continued from `hash`. Journaled in [`Kept`], so the
+/// algorithm is fixed, which the standard library's hasher is not.
+fn fingerprint(hash: u64, text: &str) -> u64 {
+    text.bytes().fold(hash, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The request body, and the fingerprint of what the response answers.
+fn encode(req: &ModelRequest) -> (Value, u64) {
+    let tools: Value = req
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.input_schema,
+            })
+        })
+        .collect();
+    let mut messages = Messages {
+        messages: Vec::new(),
+        sent: fingerprint(
+            0xcbf2_9ce4_8422_2325,
+            &json!([req.system_prompt, tools]).to_string(),
+        ),
     };
     for entry in req.transcript.iter() {
         match entry {
@@ -221,14 +322,30 @@ fn encode(req: &ModelRequest) -> Value {
                     "" => EMPTY_PROMPT,
                     _ => text,
                 };
-                push("user", json!({"type": "text", "text": text}));
+                messages.push("user", json!({"type": "text", "text": text}));
             }
-            TranscriptEntry::Assistant { content, calls } => {
+            TranscriptEntry::Assistant {
+                content,
+                calls,
+                provider_data,
+            } => {
+                let kept = provider_data
+                    .as_deref()
+                    // Another model's data does not parse as this one's.
+                    .and_then(|data| serde_json::from_str::<Kept>(data).ok())
+                    .filter(|kept| kept.sent == messages.sent)
+                    .and_then(|kept| kept.restore(content, calls));
+                if let Some(blocks) = kept {
+                    for block in blocks {
+                        messages.push("assistant", block);
+                    }
+                    continue;
+                }
                 if !content.trim().is_empty() {
-                    push("assistant", json!({"type": "text", "text": content}));
+                    messages.push("assistant", json!({"type": "text", "text": content}));
                 }
                 for call in calls {
-                    push(
+                    messages.push(
                         "assistant",
                         json!({
                             "type": "tool_use",
@@ -245,7 +362,7 @@ fn encode(req: &ModelRequest) -> Value {
                     Ok(value) => value.to_string(),
                     Err(error) => error.to_string(),
                 };
-                push(
+                messages.push(
                     "user",
                     json!({
                         "type": "tool_result",
@@ -256,12 +373,13 @@ fn encode(req: &ModelRequest) -> Value {
                 );
             }
             // Runtime-authored input, never a tool result: it answers no call.
-            TranscriptEntry::WorkspaceReset => push(
+            TranscriptEntry::WorkspaceReset => messages.push(
                 "user",
                 json!({"type": "text", "text": WORKSPACE_RESET_NOTICE}),
             ),
         }
     }
+    let Messages { messages, sent } = messages;
     let messages: Vec<Value> = messages
         .into_iter()
         .map(|(role, content)| json!({"role": role, "content": content}))
@@ -278,24 +396,14 @@ fn encode(req: &ModelRequest) -> Value {
         "cache_control": {"type": "ephemeral"},
     });
     if !req.tools.is_empty() {
-        body["tools"] = req
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "input_schema": tool.input_schema,
-                })
-            })
-            .collect();
+        body["tools"] = tools;
     }
-    body
+    (body, sent)
 }
 
 #[derive(Deserialize)]
 struct ApiResponse {
-    content: Vec<ContentBlock>,
+    content: Vec<Received>,
     stop_reason: Option<String>,
     stop_details: Option<StopDetails>,
     usage: ApiUsage,
@@ -325,8 +433,23 @@ impl ApiUsage {
             input_tokens: self.input_tokens
                 + self.cache_creation_input_tokens.unwrap_or(0)
                 + self.cache_read_input_tokens.unwrap_or(0),
+            cached_input_tokens: self.cache_read_input_tokens.unwrap_or(0),
             output_tokens: self.output_tokens,
         }
+    }
+}
+
+/// One block of a response: what this adapter reads of it, and all of it.
+struct Received {
+    block: ContentBlock,
+    raw: Value,
+}
+
+impl<'de> Deserialize<'de> for Received {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Received, D::Error> {
+        let raw = Value::deserialize(d)?;
+        let block = ContentBlock::deserialize(&raw).map_err(D::Error::custom)?;
+        Ok(Received { block, raw })
     }
 }
 
@@ -341,6 +464,9 @@ enum ContentBlock {
         name: String,
         input: Value,
     },
+    /// Reasoning, in the clear or encrypted. Only the API reads it.
+    #[serde(alias = "redacted_thinking")]
+    Thinking,
     #[serde(other)]
     Other,
 }
@@ -370,11 +496,11 @@ fn brief(message: String) -> String {
 
 /// Map a completed exchange onto a response or the `ModelError` taxonomy
 /// (§3.1). A response that says it must not be retried is not, whatever it is.
-fn classify(response: &HttpResponse) -> Result<ModelResponse, Failure> {
+fn classify(response: &HttpResponse, sent: u64) -> Result<ModelResponse, Failure> {
     if response.status == 200 {
         let parsed: ApiResponse = serde_json::from_slice(&response.body)
             .map_err(|e| fault(format!("malformed response body: {e}")))?;
-        return finished(parsed).map_err(never);
+        return finished(parsed, sent).map_err(never);
     }
     let mut failure = refused(response);
     if response.header("x-should-retry") == Some("false") {
@@ -422,8 +548,9 @@ fn refused(response: &HttpResponse) -> Failure {
 
 /// The response, if the model finished it (§3.1). One cut short is an error,
 /// because it reads like a finished one: its text as the run's answer, and its
-/// last tool call as a call with part of its input missing.
-fn finished(parsed: ApiResponse) -> Result<ModelResponse, ModelError> {
+/// last tool call as a call with part of its input missing. `sent` is the
+/// fingerprint of the request it answers.
+fn finished(parsed: ApiResponse, sent: u64) -> Result<ModelResponse, ModelError> {
     let usage = parsed.usage.usage();
     match parsed.stop_reason.as_deref() {
         Some("end_turn" | "tool_use" | "stop_sequence") => {}
@@ -451,21 +578,37 @@ fn finished(parsed: ApiResponse) -> Result<ModelResponse, ModelError> {
     }
     let mut content = String::new();
     let mut calls = Vec::new();
-    for block in parsed.content {
+    let mut blocks = Vec::new();
+    let mut thought = false;
+    for Received { block, mut raw } in parsed.content {
         match block {
-            ContentBlock::Text { text } => content.push_str(&text),
-            ContentBlock::ToolUse { id, name, input } => calls.push(ToolCall {
-                id: CallId::new(id),
-                name,
-                input,
-            }),
-            ContentBlock::Other => {}
+            ContentBlock::Text { text } => {
+                raw["text"] = text.len().into();
+                content.push_str(&text);
+            }
+            ContentBlock::ToolUse { id, name, input } => {
+                if let Some(fields) = raw.as_object_mut() {
+                    fields.retain(|field, _| !matches!(field.as_str(), "id" | "name" | "input"));
+                }
+                calls.push(ToolCall {
+                    id: CallId::new(id),
+                    name,
+                    input,
+                });
+            }
+            ContentBlock::Thinking => thought = true,
+            ContentBlock::Other => continue,
         }
+        blocks.push(raw);
     }
+    // Without thinking, the content and the calls say all there is to send.
+    let provider_data = thought
+        .then(|| serde_json::to_string(&Kept { sent, blocks }).expect("a kept response encodes"));
     Ok(ModelResponse {
         content,
         calls,
         usage,
+        provider_data,
     })
 }
 
@@ -587,6 +730,7 @@ mod tests {
                         name: "shell".to_string(),
                         input: json!({"cmd": "ls"}),
                     }],
+                    provider_data: None,
                 },
                 TranscriptEntry::ToolOutcome {
                     call: CallId::new("tu_1"),
@@ -622,7 +766,7 @@ mod tests {
     #[test]
     fn the_request_encoding_matches_the_messages_api() {
         assert_eq!(
-            encode(&request()),
+            encode(&request()).0,
             json!({
                 "model": "claude-sonnet-4-6",
                 "max_tokens": 1234,
@@ -648,11 +792,11 @@ mod tests {
     /// The messages `encode` makes of a transcript.
     fn messages(transcript: Vec<TranscriptEntry>) -> Value {
         let transcript = Arc::new(transcript);
-        encode(&ModelRequest {
+        let (mut body, _) = encode(&ModelRequest {
             transcript,
             ..request()
-        })["messages"]
-            .take()
+        });
+        body["messages"].take()
     }
 
     /// The API refuses a blank text block, and the entry stays in the
@@ -663,6 +807,7 @@ mod tests {
         let assistant = |content: &str| TranscriptEntry::Assistant {
             content: content.to_string(),
             calls: Vec::new(),
+            provider_data: None,
         };
         let placeholder = json!({"type": "text", "text": EMPTY_PROMPT});
         for blank in ["", " \n\t"] {
@@ -694,6 +839,7 @@ mod tests {
             TranscriptEntry::Assistant {
                 content: String::new(),
                 calls: vec![call("a"), call("b")],
+                provider_data: None,
             },
             result("a", json!("text")),
             result("b", json!({"n": 1})),
@@ -786,7 +932,7 @@ mod tests {
     /// A budget counts what the model read (§8.1), so a cache hit and a miss
     /// on the same request report the same input.
     #[test]
-    fn cached_input_counts_as_input() {
+    fn cached_input_counts_as_input_and_is_told_apart() {
         for (fresh, written, read) in [(60, 0, 0), (10, 50, 0), (10, 0, 50)] {
             let (outcome, _, _) = complete(vec![reply(
                 200,
@@ -803,6 +949,186 @@ mod tests {
             )]);
             let usage = outcome.expect("completes").usage;
             assert_eq!((usage.input_tokens, usage.output_tokens), (60, 9));
+            // The part read from the cache, never the part written to it.
+            assert_eq!((usage.cached_input_tokens, usage.total()), (read, 69));
+        }
+    }
+
+    /// A response's blocks as the API sends them: reasoning in both forms,
+    /// two texts with an update between them, and two calls.
+    fn thinking_blocks() -> Value {
+        json!([
+            {"type": "thinking", "thinking": "", "signature": "EqQBCgIYAhIM+/=="},
+            {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3p"},
+            {"type": "text", "text": "Voilà: ", "citations": null},
+            {"type": "thinking", "thinking": "two files", "signature": "EqMBCkYICxIM"},
+            {"type": "text", "text": "both at once."},
+            {"type": "tool_use", "id": "tu_1", "name": "shell",
+             "input": {"cmd": "ls", "n": 1.5}, "caller": {"type": "direct"}},
+            {"type": "tool_use", "id": "tu_2", "name": "shell", "input": {}},
+        ])
+    }
+
+    /// The step after `first`: its request, given the entries in the
+    /// transcript by the time the response to `first` was journaled.
+    fn after(first: &ModelRequest, blocks: Value, meanwhile: &[TranscriptEntry]) -> ModelRequest {
+        let body = json!({
+            "content": blocks,
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 50, "output_tokens": 9}
+        });
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&body).expect("encode"),
+        };
+        let Ok(response) = classify(&response, encode(first).1) else {
+            panic!("a finished response");
+        };
+        let results = response
+            .calls
+            .iter()
+            .map(|call| TranscriptEntry::ToolOutcome {
+                call: call.id.clone(),
+                outcome: Ok(json!("ok")),
+            });
+        let results: Vec<TranscriptEntry> = results.collect();
+        let mut transcript = first.transcript.to_vec();
+        transcript.extend_from_slice(meanwhile);
+        transcript.push(TranscriptEntry::Assistant {
+            content: response.content,
+            calls: response.calls,
+            provider_data: response.provider_data,
+        });
+        transcript.extend(results);
+        ModelRequest {
+            transcript: Arc::new(transcript),
+            ..first.clone()
+        }
+    }
+
+    /// The content of each assistant message a request sends.
+    fn assistant(req: &ModelRequest) -> Vec<Value> {
+        let (body, _) = encode(req);
+        let messages = body["messages"].as_array().expect("messages").iter();
+        messages
+            .filter(|message| message["role"] == "assistant")
+            .map(|message| message["content"].clone())
+            .collect()
+    }
+
+    fn thoughts(blocks: &Value) -> usize {
+        let blocks = blocks.as_array().expect("blocks").iter();
+        let thinks = |block: &&Value| block.get("signature").or(block.get("data")).is_some();
+        blocks.filter(thinks).count()
+    }
+
+    #[test]
+    fn a_response_that_thought_goes_back_as_it_came() {
+        let second = after(&request(), thinking_blocks(), &[]);
+        assert_eq!(assistant(&second)[1], thinking_blocks());
+
+        // And on every later request, whichever model it names.
+        let one_more = json!([
+            {"type": "thinking", "thinking": "", "signature": "EpIC"},
+            {"type": "tool_use", "id": "tu_3", "name": "shell", "input": {}},
+        ]);
+        let mut third = after(&second, one_more.clone(), &[]);
+        third.config.id = "claude-opus-5-6".to_string();
+        assert_eq!(assistant(&third)[1..], [thinking_blocks(), one_more]);
+    }
+
+    /// The journal pays only for a response that thought, and never twice for
+    /// its text and its inputs.
+    #[test]
+    fn only_what_the_response_does_not_hold_is_kept() {
+        let kept = |blocks: Value| {
+            let next = after(&request(), blocks, &[]);
+            let data = next.transcript.iter().rev().find_map(|entry| match entry {
+                TranscriptEntry::Assistant { provider_data, .. } => Some(provider_data.clone()),
+                _ => None,
+            });
+            data.expect("an assistant entry")
+        };
+        let data = kept(thinking_blocks()).expect("it thought");
+        assert!(data.contains("EqQBCgIYAhIM+/=="));
+        for held in ["Voil", "at once", "cmd", "tu_1"] {
+            assert!(!data.contains(held), "{held} is journaled twice: {data}");
+        }
+        let plain = json!([{"type": "tool_use", "id": "tu_1", "name": "shell", "input": {}}]);
+        assert_eq!(kept(plain), None);
+    }
+
+    /// The API refuses a request whose thinking follows anything but what it
+    /// followed when the model wrote it.
+    #[test]
+    fn thinking_is_left_out_behind_a_changed_request() {
+        let second = after(&request(), thinking_blocks(), &[]);
+        let mut prompt = second.clone();
+        prompt.system_prompt.push_str(" and kind");
+        let mut tools = second.clone();
+        tools.tools[0].description.push('.');
+        let mut history = second.clone();
+        Arc::make_mut(&mut history.transcript)[0] = TranscriptEntry::User("bye".to_string());
+        // Journaled while the model was answering, which never saw it.
+        let reset = after(
+            &request(),
+            thinking_blocks(),
+            &[TranscriptEntry::WorkspaceReset],
+        );
+        for changed in [&prompt, &tools, &history, &reset] {
+            let sent = assistant(changed);
+            assert_eq!(thoughts(&sent[1]), 0);
+            assert_eq!(
+                sent[1][0],
+                json!({"type": "text", "text": "Voilà: both at once."})
+            );
+            assert_eq!(sent[1].as_array().expect("blocks").len(), 3);
+        }
+
+        // What the model thinks behind the changed request is kept again.
+        let third = after(&prompt, thinking_blocks(), &[]);
+        let sent = assistant(&third);
+        assert_eq!((thoughts(&sent[1]), &sent[2]), (0, &thinking_blocks()));
+    }
+
+    #[test]
+    fn provider_data_of_another_model_is_ignored() {
+        let foreign = [
+            "not json",
+            "null",
+            r#"{"id": "rs_1", "encrypted_content": "gAAA"}"#,
+            r#"{"sent": 0, "blocks": []}"#,
+        ];
+        let with = |data: Option<&str>| {
+            let mut req = request();
+            for entry in Arc::make_mut(&mut req.transcript) {
+                if let TranscriptEntry::Assistant { provider_data, .. } = entry {
+                    *provider_data = data.map(str::to_string);
+                }
+            }
+            encode(&req)
+        };
+        for data in foreign {
+            assert_eq!(with(Some(data)), with(None), "{data}");
+        }
+
+        // This adapter's own form, over a response it does not describe.
+        let call = ToolCall {
+            id: CallId::new("tu_1"),
+            name: "shell".to_string(),
+            input: json!({}),
+        };
+        for blocks in [
+            json!([{"type": "text", "text": 1}]),
+            json!([{"type": "text", "text": 9}, {"type": "tool_use"}]),
+            json!([{"type": "text", "text": 2}]),
+            json!([{"type": "text", "text": 2}, {"type": "tool_use"}, {"type": "tool_use"}]),
+            json!([7]),
+        ] {
+            let blocks = blocks.as_array().expect("blocks").clone();
+            let kept = Kept { sent: 0, blocks };
+            assert_eq!(kept.restore("é", std::slice::from_ref(&call)), None);
         }
     }
 

@@ -801,8 +801,10 @@ mod tests {
                     calls: Vec::new(),
                     usage: Usage {
                         input_tokens: 1,
+                        cached_input_tokens: 0,
                         output_tokens: 1,
                     },
+                    provider_data: None,
                 })
             })
         }

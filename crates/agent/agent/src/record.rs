@@ -77,11 +77,17 @@ impl Budget {
 /// The usage a model reports for one call (§3.1): all a budget counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
+    /// The whole request's input: what the provider read from its cache, what
+    /// it wrote there, and the rest.
     pub input_tokens: u64,
+    /// The part of `input_tokens` the provider read from its cache. What it
+    /// wrote there is not in it.
+    pub cached_input_tokens: u64,
     pub output_tokens: u64,
 }
 
 impl Usage {
+    /// Cached input is part of the input, so it is not added again.
     pub fn total(&self) -> u64 {
         self.input_tokens.saturating_add(self.output_tokens)
     }
@@ -257,6 +263,8 @@ pub enum RecordBody {
         content: String,
         calls: Vec<ToolCall>,
         usage: Usage,
+        /// [`ModelResponse::provider_data`](crate::ModelResponse::provider_data).
+        provider_data: Option<String>,
     },
     ToolOutcome {
         turn: TurnId,
@@ -309,6 +317,9 @@ pub enum TranscriptEntry {
     Assistant {
         content: String,
         calls: Vec<ToolCall>,
+        /// As the model returned it
+        /// ([`ModelResponse::provider_data`](crate::ModelResponse::provider_data)).
+        provider_data: Option<String>,
     },
     ToolOutcome {
         call: CallId,
@@ -518,6 +529,7 @@ impl AgentState {
                 content,
                 calls,
                 usage,
+                provider_data,
             } => {
                 let Some(live) = self.live_run(turn) else {
                     return;
@@ -538,6 +550,7 @@ impl AgentState {
                 self.push(TranscriptEntry::Assistant {
                     content: content.clone(),
                     calls: calls.clone(),
+                    provider_data: provider_data.clone(),
                 });
             }
             RecordBody::ToolOutcome {
@@ -728,8 +741,10 @@ mod tests {
                 calls: calls.collect(),
                 usage: Usage {
                     input_tokens: 10,
+                    cached_input_tokens: 4,
                     output_tokens: 5,
                 },
+                provider_data: None,
             },
         );
         state
