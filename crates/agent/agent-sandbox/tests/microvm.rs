@@ -36,8 +36,8 @@ fn missing<T>(reason: String) -> Option<T> {
     None
 }
 
-/// The node's assets and the base image.
-fn assets() -> Option<(MicroVmConfig, String)> {
+/// The node's mechanism, which keeps its roots in `roots`, and the base image.
+fn assets(roots: &Path) -> Option<(MicroVmConfig, String)> {
     if !cfg!(target_os = "linux") {
         return missing("firecracker runs on linux only".to_string());
     }
@@ -61,14 +61,14 @@ fn assets() -> Option<(MicroVmConfig, String)> {
         ));
     }
     Some((
-        MicroVmConfig::new(binary, kernel),
+        MicroVmConfig::new(binary, kernel, roots),
         image.display().to_string(),
     ))
 }
 
 macro_rules! require_assets {
-    () => {
-        match assets() {
+    ($root:expr) => {
+        match assets(&$root.path().join("roots")) {
             Some(assets) => assets,
             None => return,
         }
@@ -112,8 +112,8 @@ fn vm_pids(control: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn shell_runs_in_a_vm_over_the_synchronized_workspace() {
-    let (config, image) = require_assets!();
     let root = tempfile::tempdir().expect("tempdir");
+    let (config, image) = require_assets!(root);
     let workspace = root.path().join("rt");
     let sandbox = open(config, &image, &workspace).await;
 
@@ -144,8 +144,8 @@ async fn shell_runs_in_a_vm_over_the_synchronized_workspace() {
 
 #[tokio::test]
 async fn a_vm_reaches_the_workspace_and_no_network() {
-    let (config, image) = require_assets!();
     let root = tempfile::tempdir().expect("tempdir");
+    let (config, image) = require_assets!(root);
     let sentinel = root.path().join("sentinel");
     std::fs::write(&sentinel, "outside").expect("sentinel");
     let workspace = root.path().join("workspaces/conf");
@@ -174,8 +174,8 @@ async fn a_vm_reaches_the_workspace_and_no_network() {
 
 #[tokio::test]
 async fn release_kills_the_vm_and_is_idempotent() {
-    let (config, image) = require_assets!();
     let root = tempfile::tempdir().expect("tempdir");
+    let (config, image) = require_assets!(root);
     let workspace = root.path().join("rel");
     let sandbox = open(config, &image, &workspace).await;
     shell(&sandbox, "true").await.expect("shell");
@@ -191,8 +191,8 @@ async fn release_kills_the_vm_and_is_idempotent() {
 
 #[tokio::test]
 async fn a_killed_vm_is_single_tier_loss() {
-    let (config, image) = require_assets!();
     let root = tempfile::tempdir().expect("tempdir");
+    let (config, image) = require_assets!(root);
     let workspace = root.path().join("stl");
     let sandbox = open(config, &image, &workspace).await;
     shell(&sandbox, "true").await.expect("first");
@@ -219,7 +219,11 @@ async fn a_killed_vm_is_single_tier_loss() {
 #[tokio::test]
 async fn a_vm_that_cannot_boot_fails_the_call_and_nothing_else() {
     let root = tempfile::tempdir().expect("tempdir");
-    let config = MicroVmConfig::new("/no/such/firecracker", "/no/vmlinux");
+    let config = MicroVmConfig::new(
+        "/no/such/firecracker",
+        "/no/vmlinux",
+        root.path().join("roots"),
+    );
     let sandbox = open(config, "/no/base.ext4", &root.path().join("nobin")).await;
 
     // The open succeeded: provisioning is the first `Native` call's, and its

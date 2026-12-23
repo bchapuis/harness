@@ -1,7 +1,9 @@
 //! The `Native` tier in a Firecracker microVM (agent-sandbox §5.4): hardware
 //! isolation, one VM per activation, booted on the first `Native` call and
-//! killed on release. It builds everywhere and runs on Linux with `/dev/kvm`;
-//! elsewhere provisioning fails the call as a `ToolError`.
+//! stopped on release. The machine host starts, reaches, and stops the VM
+//! (machine-host §3.1); this module holds what a call does with it. It builds
+//! everywhere and runs on Linux with `/dev/kvm`; elsewhere provisioning fails
+//! the call as a `ToolError`.
 //!
 //! # The workspace travels as a tar stream
 //!
@@ -35,7 +37,7 @@
 //! channel of [`machine_proto`]. A push or a pull `machine-guest` refuses, and a
 //! tree the host cannot pack or restore, fail the call, and the VM is kept. A
 //! transport failure (a refused connection, a short read, a frame over its cap)
-//! is single-tier loss (agent-sandbox §6): the VM is killed and forgotten, the
+//! is single-tier loss (agent-sandbox §6): the VM is stopped and forgotten, the
 //! call fails, and the next call boots another under the acquisition already
 //! journaled. So is a VM found dead when a call starts: that call fails and
 //! runs nothing, since its command may count on what the VM held.
@@ -52,18 +54,22 @@
 //! its pull, and the pull's restore is one [`HeldFiles::replace`], which the
 //! runtime's capture waits out.
 
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use agent::Files;
 use agent::HeldFiles;
 use agent::ToolError;
-use machine_host::microvm;
-use machine_host::microvm::MicroVm;
+use machine_host::GUEST_TIMEOUT;
+use machine_host::LiveMachine;
+use machine_host::MachineHost;
+use machine_host::MachineName;
+use machine_host::MachineSpec;
+use machine_host::microvm::MicroVmHost;
 use machine_host::mount;
 use machine_proto::GUEST_PORT;
 use machine_proto::aio;
@@ -75,89 +81,106 @@ use serde_json::json;
 use crate::microvm::roots::RootPool;
 use crate::native::KEPT_BYTES;
 use crate::native::capped;
+use crate::native::stop_leftovers;
 
 mod roots;
 
-/// Names this tier's control directories apart from the machine's.
+/// Names this tier's machines apart from the persistent ones.
 const NAME_PREFIX: &str = "agent-sandbox";
 
-/// How long a boot may take until `machine-guest` listens, and how often
-/// it is dialed. The image's own init starts `machine-guest`, and a
-/// distribution's init is slow.
-const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
-const GUEST_READY_POLL: Duration = Duration::from_millis(100);
-
-/// How long the guest may take to answer a dial, and to take or give one copy
-/// of the workspace, before it counts as lost (machine-host §3.2). Without it a
-/// guest that stopped answering costs every later call the runtime's whole
-/// timeout, which keeps the VM.
-const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-const VCPUS: u32 = 1;
+const VCPUS: u8 = 1;
 /// The guest's memory, and so its weight against the node's admission bound
 /// (agent-sandbox §4.3). The VMM's own few MiB ride inside the rounding.
 pub(crate) const MEMORY_MIB: u32 = 256;
 
-/// The image's own init, over the root drive, as a persistent machine boots.
-/// `quiet`, because the serial console is emulated and kernel messages slow
-/// the boot; a panic still prints.
-const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw";
-
-/// A node's Firecracker assets, for
+/// A node's microVM mechanism, for
 /// [`TieredSandboxes::microvm`](crate::TieredSandboxes::microvm).
-/// The base image is not among them: it is the sandbox config's `image`, a host path
+/// The base image is not a part of it: it is the sandbox config's `image`, a host path
 /// to an ext4 machine image (machine-host §3.2), so that the kind digest
 /// covers it (agent §6.2).
 pub struct MicroVmConfig {
-    binary: PathBuf,
-    kernel: PathBuf,
-    roots: Option<Arc<RootPool>>,
+    host: Arc<dyn MachineHost>,
+    roots: RootPool,
+    /// Holds the root of each VM that can be up, named for the VM
+    /// ([`stop_leftovers`]). Beside the pool, on its filesystem.
+    live: PathBuf,
+    /// The leftovers were stopped and their files dropped.
+    swept: tokio::sync::OnceCell<()>,
 }
 
 impl MicroVmConfig {
     /// `binary` is the `firecracker` executable, `kernel` an uncompressed
-    /// kernel image.
-    pub fn new(binary: impl Into<PathBuf>, kernel: impl Into<PathBuf>) -> MicroVmConfig {
+    /// kernel image, and `roots` a directory of this node's own, kept across
+    /// its restarts, that holds each VM's root drive, a copy of its base image:
+    /// those ready to claim under `ready/` (`roots`), and those of the VMs that
+    /// are up under `live/`.
+    pub fn new(
+        binary: impl Into<PathBuf>,
+        kernel: impl Into<PathBuf>,
+        roots: impl Into<PathBuf>,
+    ) -> MicroVmConfig {
+        let dir = roots.into();
         MicroVmConfig {
-            binary: binary.into(),
-            kernel: kernel.into(),
-            roots: None,
+            host: Arc::new(MicroVmHost::new(binary, kernel, NAME_PREFIX)),
+            roots: RootPool::new(dir.join("ready"), 0),
+            live: dir.join("live"),
+            swept: tokio::sync::OnceCell::new(),
         }
     }
 
-    /// Keep `depth` copies of each base image ready in `dir`, a directory
-    /// this provider alone uses (`roots`), so that a provision claims one
-    /// instead of copying. [`TieredSandboxes::warm`](crate::TieredSandboxes::warm)
-    /// fills it at a node's start, and each claim refills it. The copies cost
-    /// `depth` images of disk, nothing where the filesystem reflinks.
-    pub fn warm_roots(mut self, dir: impl Into<PathBuf>, depth: usize) -> MicroVmConfig {
-        self.roots = (depth > 0).then(|| Arc::new(RootPool::new(dir.into(), depth)));
+    /// Keep `depth` copies of each base image ready, so that a provision
+    /// claims one instead of copying.
+    /// [`TieredSandboxes::warm`](crate::TieredSandboxes::warm)
+    /// fills the pool at a node's start, and each claim refills it. The copies
+    /// cost `depth` images of disk, nothing where the filesystem reflinks.
+    pub fn warm_roots(mut self, depth: usize) -> MicroVmConfig {
+        self.roots.depth = depth;
         self
     }
 
-    /// Fill the pool of roots for `base`, after dropping what an earlier
-    /// process left in it.
-    pub(crate) async fn warm(&self, base: PathBuf) -> Result<(), String> {
-        let Some(pool) = self.roots.clone() else {
-            return Ok(());
-        };
-        let filled = tokio::task::spawn_blocking(move || {
-            pool.reset()?;
-            pool.fill(&base)
-        });
-        match filled.await {
-            Ok(filled) => filled.map_err(|e| format!("microVM roots: {e}")),
-            Err(e) => Err(format!("microVM roots: {e}")),
-        }
+    /// Stop the leftovers, and fill the pool of roots for `base`.
+    pub(crate) async fn warm(self: Arc<Self>, base: PathBuf) -> Result<(), String> {
+        self.sweep().await?;
+        let filled = blocking(move || self.roots.fill(&base));
+        filled.await.map_err(|e| format!("microVM roots: {e}"))
     }
 
-    /// One root drive, vsock, and no network device (agent-sandbox §1.1).
-    fn boot_config(&self, root: &Path) -> microvm::BootConfig {
-        let mut vm = microvm::BootConfig::new(&self.binary, &self.kernel, BOOT_ARGS, root);
-        vm.vcpus = VCPUS;
-        vm.memory_mib = MEMORY_MIB;
-        vm
+    /// Stop the VMs an earlier process left, with their roots, and drop its
+    /// partial copies, once, before this process makes any.
+    async fn sweep(self: &Arc<Self>) -> Result<(), String> {
+        let sweep = async || {
+            stop_leftovers(&*self.host, &self.live).await?;
+            let config = Arc::clone(self);
+            let reset = blocking(move || config.roots.reset()).await;
+            reset.map_err(|e| format!("microVM roots: {e}"))
+        };
+        self.swept.get_or_try_init(sweep).await.map(drop)
     }
+
+    /// A root for the VM named `vm`, a private copy of `base`: a ready one if
+    /// the pool has one, which a refill then replaces. Dropped part-way, it
+    /// leaves at most a ready copy more.
+    async fn claim_root(self: &Arc<Self>, base: &Path, vm: &MachineName) -> io::Result<PathBuf> {
+        std::fs::create_dir_all(&self.live)?;
+        let root = self.root(vm);
+        while !self.roots.take(base, &root)? {
+            let (config, base) = (Arc::clone(self), base.to_path_buf());
+            blocking(move || config.roots.add(&base)).await?;
+        }
+        let (config, base) = (Arc::clone(self), base.to_path_buf());
+        tokio::task::spawn_blocking(move || config.roots.fill(&base));
+        Ok(root)
+    }
+
+    /// Where the root of the VM named `vm` is, while it has one.
+    fn root(&self, vm: &MachineName) -> PathBuf {
+        self.live.join(vm.as_str())
+    }
+}
+
+/// `work` off the async threads: an image is large.
+async fn blocking(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    tokio::task::spawn_blocking(work).await?
 }
 
 pub(crate) struct NativeMicroVm {
@@ -167,9 +190,9 @@ pub(crate) struct NativeMicroVm {
     /// Held from a call's push to its pull (module docs). Taken after `vm`,
     /// never before, so a boot delays no file tool.
     files: Arc<Files>,
-    /// Names the VM's control directory: a digest of the workspace path,
-    /// which no two agents share.
-    control_name: String,
+    /// The VM's name on the host: a digest of the workspace path, which no
+    /// two agents share.
+    name: MachineName,
     /// `tokio`'s mutex, held for the whole call: provisioning awaits under
     /// it, and two brackets on one VM must not interleave.
     vm: tokio::sync::Mutex<Option<Booted>>,
@@ -196,7 +219,7 @@ impl NativeMicroVm {
             config,
             image,
             files,
-            control_name: format!("{digest:016x}"),
+            name: MachineName::unscoped(&format!("{digest:016x}")),
             vm: tokio::sync::Mutex::new(None),
             attempted: AtomicBool::new(false),
             lost: AtomicBool::new(false),
@@ -209,7 +232,9 @@ impl NativeMicroVm {
         self.remove_evicted(&mut slot).await;
         // A VM that exited is single-tier loss now, not a connect timeout
         // later.
-        if slot.as_mut().is_some_and(Booted::exited) {
+        if let Some(booted) = &*slot
+            && !booted.machine.alive().await
+        {
             self.lose(&mut slot).await;
         }
         if self.lost.load(Ordering::SeqCst) {
@@ -255,69 +280,33 @@ impl NativeMicroVm {
         self.evicted.holds_state.store(false, Ordering::SeqCst);
     }
 
-    /// Boot a VM. One that fails, or is dropped, leaves files that
-    /// [`remove`](NativeMicroVm::remove) deletes.
+    /// Boot a VM over a root of its own, which has no network device
+    /// (agent-sandbox §1.1). A boot that fails, or is dropped, leaves files
+    /// that [`remove`](NativeMicroVm::remove) deletes.
     async fn provision(&self) -> Result<Booted, ToolError> {
         self.attempted.store(true, Ordering::SeqCst);
         let fail = |e: String| ToolError::Sandbox(format!("native: provision: {e}"));
-        let control = microvm::control_dir(NAME_PREFIX, &self.control_name)
-            .await
-            .map_err(|e| fail(e.to_string()))?;
-        // A private copy: the guest writes to its root, and the base serves
-        // every later activation. A ready one from the pool if it has one,
-        // which a refill then replaces (`roots`).
-        let claimed = self
-            .claim()
-            .map_err(|e| fail(format!("root from the pool: {e}")))?;
-        let root = match claimed {
-            Some(root) => root,
-            None => {
-                let (base, root) = (PathBuf::from(&self.image), control.join("root.ext4"));
-                let (from, to) = (base.clone(), root.clone());
-                let copied = tokio::task::spawn_blocking(move || roots::clone_or_copy(&from, &to))
-                    .await
-                    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-                copied
-                    .map_err(|e| fail(format!("root from base image {}: {e}", base.display())))?;
-                root
-            }
+        self.config.sweep().await.map_err(fail)?;
+        let image = Path::new(&self.image);
+        let claimed = self.config.claim_root(image, &self.name).await;
+        let root =
+            claimed.map_err(|e| fail(format!("root from base image {}: {e}", image.display())))?;
+        let spec = MachineSpec {
+            name: self.name.clone(),
+            image: root,
+            workspace: self.files.path().to_path_buf(),
+            vcpus: VCPUS,
+            memory_mib: MEMORY_MIB,
+            tap: None,
         };
-        let mut vm = MicroVm::start(&self.config.boot_config(&root), &control)
-            .await
-            .map_err(|e| fail(e.to_string()))?;
-        let vsock = vm.vsock_path();
-        let ready = vm
-            .wait_ready(GUEST_READY_TIMEOUT, GUEST_READY_POLL, || {
-                let vsock = vsock.clone();
-                // The muxer answers the dial only once `machine-guest` listens.
-                async move { microvm::connect(&vsock, GUEST_PORT).await.is_ok() }
-            })
-            .await;
-        if let Err(e) = ready {
-            vm.stop().await;
-            return Err(fail(e.to_string()));
-        }
+        let booted = machine_host::boot(&*self.config.host, spec).await;
         Ok(Booted {
-            vsock,
-            vmm: Some(vm),
+            machine: booted.map_err(|e| fail(e.to_string()))?,
             synced: None,
         })
     }
 
-    /// A ready root from the pool, if one is configured and holds one, and a
-    /// refill behind it either way.
-    fn claim(&self) -> std::io::Result<Option<PathBuf>> {
-        let Some(pool) = &self.config.roots else {
-            return Ok(None);
-        };
-        let base = PathBuf::from(&self.image);
-        let claimed = pool.take(&base, &self.control_name);
-        let pool = Arc::clone(pool);
-        tokio::task::spawn_blocking(move || pool.fill(&base));
-        claimed
-    }
-
-    /// Kill the VM if it is still marked evicted.
+    /// Stop the VM if it is still marked evicted.
     pub(crate) async fn teardown_evicted(&self) {
         let mut slot = self.vm.lock().await;
         self.remove_evicted(&mut slot).await;
@@ -332,21 +321,17 @@ impl NativeMicroVm {
         }
     }
 
-    /// Kill the VM and delete its files: the control directory, and its root,
-    /// a whole image's copy, in that directory or claimed from the pool. They
-    /// go by name and not by `slot`, which a boot dropped part-way never filled.
+    /// Stop the VM, then delete its root, a whole image's copy. Both go by
+    /// name and not by `slot`, which a boot dropped part-way never filled.
     async fn remove(&self, slot: &mut Option<Booted>) {
-        if let Some(mut vm) = slot.take().and_then(|booted| booted.vmm) {
-            vm.stop().await;
+        if let Some(booted) = slot.take() {
+            booted.machine.stop().await;
         }
-        let control = microvm::control_path(NAME_PREFIX, &self.control_name);
-        let _ = tokio::fs::remove_dir_all(control).await;
-        if let Some(pool) = &self.config.roots {
-            let _ = tokio::fs::remove_file(pool.claimed(&self.control_name)).await;
-        }
+        machine_host::stop_until_gone(&*self.config.host, &self.name).await;
+        let _ = tokio::fs::remove_file(self.config.root(&self.name)).await;
     }
 
-    /// Kills the VM and deletes its files (S5). Idempotent.
+    /// Resolves once the VM is gone, with its files (S5). Idempotent.
     pub(crate) async fn release(&self) {
         if !self.attempted.load(Ordering::SeqCst) {
             return;
@@ -357,10 +342,7 @@ impl NativeMicroVm {
 
 /// A booted machine.
 struct Booted {
-    /// Where its `machine-guest` answers.
-    vsock: PathBuf,
-    /// The VMM behind it. A test attaches a fake guest's socket with none.
-    vmm: Option<MicroVm>,
+    machine: Arc<dyn LiveMachine>,
     /// The digest of the host's packed workspace when the guest last held all
     /// of it: after a push, and after a pull. While the host's still has it,
     /// the guest's copy is the newer one. `None` when that is not known.
@@ -378,7 +360,7 @@ enum Fault {
     /// the host are each as they were before it.
     Kept(String),
     /// The guest did not answer as the protocol has it: single-tier loss.
-    Lost(std::io::Error),
+    Lost(String),
 }
 
 impl Fault {
@@ -386,21 +368,14 @@ impl Fault {
     fn of(e: ExchangeError, refused: &str) -> Fault {
         match e {
             ExchangeError::Refused(_) => Fault::Kept(format!("{refused}: {e}")),
-            ExchangeError::Transport(e) => Fault::Lost(e),
+            ExchangeError::Transport(e) => e.into(),
         }
     }
 }
 
-impl From<std::io::Error> for Fault {
-    fn from(e: std::io::Error) -> Fault {
-        Fault::Lost(e)
-    }
-}
-
-impl Booted {
-    fn exited(&mut self) -> bool {
-        let vmm = self.vmm.as_mut();
-        vmm.is_some_and(|vm| vm.try_exited().is_some())
+impl From<io::Error> for Fault {
+    fn from(e: io::Error) -> Fault {
+        Fault::Lost(e.to_string())
     }
 }
 
@@ -410,8 +385,13 @@ async fn bracket(files: &HeldFiles, guest: &mut Booted, command: &str) -> Result
                            could not be copied in";
     const NOT_BACK: &str = "the command ran, but what it did to /workspace could not be copied \
                             back, and is still in the microVM";
-    let vsock = guest.vsock.clone();
-    let channel = || answered(microvm::connect(&vsock, GUEST_PORT));
+    let machine = Arc::clone(&guest.machine);
+    let channel = || {
+        answered(async {
+            let dialed = machine.connect(GUEST_PORT).await;
+            dialed.map_err(|e| Fault::Lost(e.to_string()))
+        })
+    };
     {
         let tar =
             workspace_tar::pack(files.dir()).map_err(|e| Fault::Kept(format!("{NOT_RUN}: {e}")))?;
@@ -419,15 +399,23 @@ async fn bracket(files: &HeldFiles, guest: &mut Booted, command: &str) -> Result
         if guest.synced != digest {
             // Unknown while the push is under way, which a timeout can cut.
             guest.synced = None;
-            let pushed = answered(aio::workspace_push(channel().await?, &tar)).await;
-            pushed.map_err(|e| Fault::of(e, NOT_RUN))?;
+            let to = channel().await?;
+            answered(async {
+                let pushed = aio::workspace_push(to, &tar).await;
+                pushed.map_err(|e| Fault::of(e, NOT_RUN))
+            })
+            .await?;
             guest.synced = digest;
         }
     }
     let argv = ["/bin/sh", "-c", command].map(String::from).to_vec();
     let output = aio::exec(channel().await?, argv, KEPT_BYTES).await?;
-    let pulled = answered(aio::workspace_pull(channel().await?)).await;
-    let tar = pulled.map_err(|e| Fault::of(e, NOT_BACK))?;
+    let from = channel().await?;
+    let tar = answered(async {
+        let pulled = aio::workspace_pull(from).await;
+        pulled.map_err(|e| Fault::of(e, NOT_BACK))
+    })
+    .await?;
     // Staged: the workspace is captured after every call, so a truncated tar
     // must leave it untouched, never half replaced.
     let restored = files.replace(|workspace| mount::restore(workspace, &tar));
@@ -445,16 +433,15 @@ async fn bracket(files: &HeldFiles, guest: &mut Booted, command: &str) -> Result
     }))
 }
 
-/// `exchange`, cut at [`GUEST_TIMEOUT`].
-async fn answered<T, E: From<std::io::Error>>(
-    exchange: impl Future<Output = Result<T, E>>,
-) -> Result<T, E> {
+/// `exchange`, cut at [`GUEST_TIMEOUT`]. Without it a guest that stopped
+/// answering costs every later call the runtime's whole timeout, which keeps
+/// the VM.
+async fn answered<T>(exchange: impl Future<Output = Result<T, Fault>>) -> Result<T, Fault> {
     match tokio::time::timeout(GUEST_TIMEOUT, exchange).await {
         Ok(answer) => answer,
-        Err(_) => Err(std::io::Error::other(format!(
+        Err(_) => Err(Fault::Lost(format!(
             "the guest did not answer within {GUEST_TIMEOUT:?}"
-        ))
-        .into()),
+        ))),
     }
 }
 

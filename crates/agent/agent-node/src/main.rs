@@ -421,7 +421,7 @@ async fn node(args: &[String]) -> Result<(), String> {
     // shell-capable ones add `run_js` on QuickJS (agent-sandbox §5.2).
     let (sandboxes, sandbox_config) = match mechanism {
         Mechanism::Container { image, cli } => {
-            let sandboxes = TieredSandboxes::new().container(cli);
+            let sandboxes = TieredSandboxes::new().container(cli, data.join("containers"));
             (sandboxes.quickjs(), Some(SandboxConfig::image(image)))
         }
         Mechanism::MicroVm {
@@ -433,7 +433,7 @@ async fn node(args: &[String]) -> Result<(), String> {
             // The kernel is a node-local asset, and it does not.
             // Two roots ready per image, on the data directory's disk: a pair
             // of activations that arrive together boots without a copy.
-            let config = MicroVmConfig::new(firecracker, kernel).warm_roots(data.join("roots"), 2);
+            let config = MicroVmConfig::new(firecracker, kernel, data.join("roots")).warm_roots(2);
             let sandboxes = TieredSandboxes::new().microvm(config);
             (sandboxes.quickjs(), Some(SandboxConfig::image(base_image)))
         }

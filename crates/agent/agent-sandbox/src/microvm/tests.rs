@@ -5,10 +5,14 @@
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use agent::Sandbox;
 use agent::Tier;
 use cap_std::fs::Dir;
+use machine_host::Duplex;
+use machine_host::HostError;
+use machine_host::Mount;
 use machine_proto::ChannelRequest;
 use machine_proto::Frame;
 use machine_proto::workspace_tar;
@@ -97,13 +101,111 @@ fn exec(mut stream: UnixStream, workspace: &Path, argv: &[String]) -> std::io::R
     machine_proto::send(&mut stream, &Frame::ExitStatus(status))
 }
 
+/// A machine with no VM behind it, whose guest answers at this socket.
+struct Attached(PathBuf);
+
+impl LiveMachine for Attached {
+    fn alive(&self) -> machine_host::BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+
+    fn connect(
+        &self,
+        port: u32,
+    ) -> machine_host::BoxFuture<'_, Result<Box<dyn Duplex>, HostError>> {
+        Box::pin(async move {
+            let gone = |e: io::Error| HostError::Gone(e.to_string());
+            let dialed = tokio::net::UnixStream::connect(&self.0).await;
+            let mut stream = dialed.map_err(gone)?;
+            aio::dial(&mut stream, port).await.map_err(gone)?;
+            Ok(Box::new(stream) as Box<dyn Duplex>)
+        })
+    }
+
+    fn mount(&self) -> Mount {
+        Mount::Copied
+    }
+
+    fn stop(&self) -> machine_host::BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn console_tail(&self) -> machine_host::BoxFuture<'_, String> {
+        Box::pin(async { String::new() })
+    }
+}
+
 /// A VM whose guest answers at `sock`, holding none of the host's workspace.
 fn booted(sock: &Path) -> Booted {
     Booted {
-        vsock: sock.to_path_buf(),
-        vmm: None,
+        machine: Arc::new(Attached(sock.to_path_buf())),
         synced: None,
     }
+}
+
+/// A host whose every machine is the guest at `sock`. Like a real one, it
+/// outlives the node's process, and its machines with it.
+struct FakeHost {
+    sock: PathBuf,
+    /// The machines up, by name, with what each was started from.
+    up: std::sync::Mutex<Vec<MachineSpec>>,
+}
+
+impl FakeHost {
+    fn new(guest: &FakeGuest) -> Arc<FakeHost> {
+        Arc::new(FakeHost {
+            sock: guest.sock.clone(),
+            up: Default::default(),
+        })
+    }
+
+    fn up(&self) -> Vec<MachineSpec> {
+        self.up.lock().expect("up").clone()
+    }
+
+    /// The configuration of a node on this host.
+    fn node(self: &Arc<Self>, roots: &Path) -> MicroVmConfig {
+        MicroVmConfig {
+            host: Arc::clone(self) as Arc<dyn MachineHost>,
+            ..MicroVmConfig::new("/no/firecracker", "/no/kernel", roots)
+        }
+    }
+}
+
+impl MachineHost for FakeHost {
+    fn grade(&self) -> machine_host::Grade {
+        machine_host::Grade::Hardware
+    }
+
+    fn start(
+        &self,
+        spec: MachineSpec,
+    ) -> machine_host::BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
+        assert!(spec.image.exists(), "a machine starts on a root");
+        self.up.lock().expect("up").push(spec);
+        let live = Arc::new(Attached(self.sock.clone()));
+        Box::pin(async move { Ok(live as Arc<dyn LiveMachine>) })
+    }
+
+    fn stop_by_name<'a>(
+        &'a self,
+        name: &'a MachineName,
+    ) -> machine_host::BoxFuture<'a, Result<(), HostError>> {
+        self.up
+            .lock()
+            .expect("up")
+            .retain(|spec| spec.name != *name);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A stand-in for `firecracker` in `dir`, which runs the shell's `script`.
+fn monitor(dir: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let vmm = dir.join("firecracker");
+    std::fs::write(&vmm, format!("#!/bin/sh\n{script}\n")).expect("vmm");
+    std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    vmm
 }
 
 /// A host workspace, and one bracket on it against `guest`.
@@ -183,7 +285,7 @@ fn sandbox(host: &Host, guest: &FakeGuest) -> crate::TieredSandbox {
 
 /// As [`sandbox`], a tenant of `admission` if given.
 fn bounded(host: &Host, guest: &FakeGuest, admission: Option<Admission>) -> crate::TieredSandbox {
-    let config = MicroVmConfig::new("/no/firecracker", "/no/kernel");
+    let config = MicroVmConfig::new("/no/firecracker", "/no/kernel", "/no/roots");
     let sandbox = unbooted(host, config, "/no/base.ext4", admission);
     microvm(&sandbox).attempted.store(true, Ordering::SeqCst);
     let evicted = &microvm(&sandbox).evicted;
@@ -281,9 +383,9 @@ fn the_root_pool_serves_only_the_current_image() {
     let scratch = tempfile::tempdir().expect("scratch");
     let base = scratch.path().join("base.ext4");
     std::fs::write(&base, b"image v1").expect("base");
-    let pool = roots::RootPool::new(scratch.path().join("roots"), 2);
+    let pool = roots::RootPool::new(scratch.path().join("ready"), 2);
     let ready = |pool_dir: &Path| {
-        let shelves = std::fs::read_dir(pool_dir.join("ready")).expect("ready");
+        let shelves = std::fs::read_dir(pool_dir).expect("ready");
         let mut copies = 0;
         for shelf in shelves {
             copies += std::fs::read_dir(shelf.expect("shelf").path())
@@ -292,13 +394,13 @@ fn the_root_pool_serves_only_the_current_image() {
         }
         copies
     };
-    let pool_dir = scratch.path().join("roots");
+    let pool_dir = scratch.path().join("ready");
+    let claimed = scratch.path().join("claimed");
 
-    assert_eq!(pool.take(&base, "vm-a").expect("take"), None, "empty");
+    assert!(!pool.take(&base, &claimed).expect("take"), "empty");
     pool.fill(&base).expect("fill");
     assert_eq!(ready(&pool_dir), 2);
-    let claimed = pool.take(&base, "vm-a").expect("take").expect("a copy");
-    assert_eq!(claimed, pool_dir.join("live").join("vm-a.ext4"));
+    assert!(pool.take(&base, &claimed).expect("take"), "a copy");
     assert_eq!(std::fs::read(&claimed).expect("claimed"), b"image v1");
     assert_eq!(ready(&pool_dir), 1);
     pool.fill(&base).expect("refill");
@@ -306,21 +408,17 @@ fn the_root_pool_serves_only_the_current_image() {
 
     // A rebuilt image: another length, so another version.
     std::fs::write(&base, b"image v2, rebuilt").expect("rebuild");
-    assert_eq!(
-        pool.take(&base, "vm-b").expect("take"),
-        None,
-        "no stale copy"
-    );
+    assert!(!pool.take(&base, &claimed).expect("take"), "no stale copy");
     pool.fill(&base).expect("fill");
     assert_eq!(ready(&pool_dir), 2, "the old version's copies are gone");
-    let claimed = pool.take(&base, "vm-b").expect("take").expect("a copy");
+    assert!(pool.take(&base, &claimed).expect("take"), "a copy");
     assert_eq!(
         std::fs::read(&claimed).expect("claimed"),
         b"image v2, rebuilt"
     );
 
-    // A start drops claimed roots and partial copies an earlier process left.
-    let shelf = std::fs::read_dir(pool_dir.join("ready"))
+    // A start drops the partial copies an earlier process left.
+    let shelf = std::fs::read_dir(&pool_dir)
         .expect("ready")
         .next()
         .expect("a shelf")
@@ -328,7 +426,6 @@ fn the_root_pool_serves_only_the_current_image() {
         .path();
     std::fs::write(shelf.join("9.part"), b"half").expect("a partial copy");
     pool.reset().expect("reset");
-    assert!(!pool_dir.join("live").exists());
     assert_eq!(ready(&pool_dir), 1);
 }
 
@@ -337,15 +434,15 @@ fn the_root_pool_serves_only_the_current_image() {
 #[test]
 fn the_root_pool_keeps_the_copies_of_every_image() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let pool = roots::RootPool::new(scratch.path().join("roots"), 1);
+    let pool = roots::RootPool::new(scratch.path().join("ready"), 1);
     let images = ["a.ext4", "b.ext4"].map(|name| scratch.path().join(name));
     for image in &images {
         std::fs::write(image, b"image").expect("base");
         pool.fill(image).expect("fill");
     }
     for image in &images {
-        let claimed = pool.take(image, "vm").expect("take");
-        assert!(claimed.is_some(), "no copy of {}", image.display());
+        let claimed = pool.take(image, &scratch.path().join("claimed"));
+        assert!(claimed.expect("take"), "no copy of {}", image.display());
     }
 }
 
@@ -358,7 +455,7 @@ async fn concurrent_claims_share_out_the_pool() {
     let base = scratch.path().join("base.ext4");
     std::fs::write(&base, b"image").expect("base");
     let pool = Arc::new(roots::RootPool::new(
-        scratch.path().join("roots"),
+        scratch.path().join("ready"),
         CLAIMS - 1,
     ));
     for round in 0..50 {
@@ -367,9 +464,11 @@ async fn concurrent_claims_share_out_the_pool() {
         let claims: Vec<_> = (0..CLAIMS)
             .map(|n| {
                 let (pool, base, start) = (Arc::clone(&pool), base.clone(), Arc::clone(&start));
+                let root = scratch.path().join(format!("vm-{n}"));
                 tokio::task::spawn_blocking(move || {
                     start.wait();
-                    pool.take(&base, &format!("vm-{n}"))
+                    let took = pool.take(&base, &root);
+                    took.map(|took| took.then_some(root))
                 })
             })
             .collect();
@@ -389,27 +488,21 @@ async fn concurrent_claims_share_out_the_pool() {
 /// sandbox is released, though no call recorded the VM.
 #[tokio::test]
 async fn a_boot_dropped_part_way_leaves_no_root() {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = tempfile::tempdir().expect("scratch");
     // A VMM that starts and never answers.
-    let vmm = scratch.path().join("firecracker");
-    std::fs::write(&vmm, "#!/bin/sh\nexec sleep 60\n").expect("vmm");
-    std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let vmm = monitor(scratch.path(), "exec sleep 60");
     let base = scratch.path().join("base.ext4");
     std::fs::write(&base, b"image").expect("base");
     let pool_dir = scratch.path().join("roots");
-    let config = MicroVmConfig::new(vmm, "/no/kernel").warm_roots(&pool_dir, 1);
-    config.warm(base.clone()).await.expect("warm");
+    let config = MicroVmConfig::new(vmm, "/no/kernel", &pool_dir);
     let host = Host::new();
     let sandbox = unbooted(&host, config, base.to_str().expect("utf-8"), None);
 
-    let claimed = pool_dir
-        .join("live")
-        .join(format!("{}.ext4", microvm(&sandbox).control_name));
+    let claimed = microvm(&sandbox).config.root(&microvm(&sandbox).name);
     let call = shell(&sandbox, "true");
     let booting = tokio::time::timeout(Duration::from_millis(500), call).await;
     assert!(booting.is_err(), "the guest never answers: {booting:?}");
-    assert!(claimed.exists(), "the boot claimed a root from the pool");
+    assert!(claimed.exists(), "the boot claimed a root");
     sandbox.release().await;
     assert!(!claimed.exists(), "the release deleted it");
 }
@@ -608,7 +701,7 @@ async fn only_a_transport_failure_is_loss() {
     // Refused by the cap, before anything is allocated.
     let huge = host.run(&guest, "@hugeframe").await;
     assert!(
-        matches!(&huge, Err(Fault::Lost(e)) if e.to_string().contains("cap")),
+        matches!(&huge, Err(Fault::Lost(e)) if e.contains("cap")),
         "{huge:?}"
     );
     let no_socket = host.root.path().join("no-such.sock");
@@ -627,28 +720,75 @@ async fn a_command_a_signal_ends_is_an_outcome() {
     assert_eq!(killed["exit_code"], 255, "{killed}");
 }
 
-#[test]
-fn the_boot_document_names_the_root_and_no_network() {
-    let config = MicroVmConfig::new("/usr/bin/firecracker", "/k/vmlinux");
-    let document = microvm::config_json(
-        &config.boot_config(Path::new("/ctl/root.ext4")),
-        Path::new("/ctl"),
-    );
-    assert_eq!(document["boot-source"]["kernel_image_path"], "/k/vmlinux");
-    assert_eq!(document["boot-source"]["boot_args"], BOOT_ARGS);
+/// The tier through the machine host's seam (machine-host §3.1): the first
+/// call boots a machine on a private copy of the image, with no network
+/// device (agent-sandbox §1.1), and the release leaves neither.
+#[tokio::test]
+async fn a_call_boots_a_machine_that_the_release_stops() {
+    let (guest, host) = (FakeGuest::spawn(), Host::new());
+    let scratch = tempfile::tempdir().expect("scratch");
+    let base = scratch.path().join("base.ext4");
+    std::fs::write(&base, b"image").expect("base");
+    let machines = FakeHost::new(&guest);
+    let config = machines.node(&scratch.path().join("roots"));
+    let sandbox = unbooted(&host, config, base.to_str().expect("utf-8"), None);
     assert!(
-        !BOOT_ARGS.contains("init="),
-        "the image's own init starts `machine-guest`"
+        machines.up().is_empty(),
+        "the first call boots, not the open"
     );
-    assert_eq!(document["drives"][0]["path_on_host"], "/ctl/root.ext4");
-    assert_eq!(document["drives"][0]["is_root_device"], true);
-    assert_eq!(document["machine-config"]["vcpu_count"], 1);
-    assert_eq!(document["machine-config"]["mem_size_mib"], 256);
-    assert_eq!(document["vsock"]["uds_path"], "/ctl/v.sock");
-    assert!(
-        document.get("network-interfaces").is_none(),
-        "no network device (agent-sandbox §1.1)"
-    );
+
+    for _ in 0..2 {
+        let ran = shell(&sandbox, "echo ran").await.expect("shell");
+        assert_eq!(ran["stdout"], "ran\n");
+    }
+    let up = machines.up();
+    assert_eq!(up.len(), 1, "one machine serves every call");
+    assert_ne!(up[0].image, base, "the base image serves other agents");
+    assert_eq!(std::fs::read(&up[0].image).expect("root"), b"image");
+    assert_eq!(up[0].memory_mib, MEMORY_MIB, "what admission counts");
+    assert!(up[0].tap.is_none(), "no network device");
+
+    sandbox.release().await;
+    assert!(machines.up().is_empty());
+    assert!(!up[0].image.exists());
+}
+
+/// agent-sandbox §4.3: a killed node's VMs hold memory no bound counts, so
+/// its next process stops them before it boots one of its own. Those of
+/// another node on the same host run on.
+#[tokio::test]
+async fn a_restarted_node_stops_the_vms_its_killed_process_left() {
+    let (guest, scratch) = (FakeGuest::spawn(), tempfile::tempdir().expect("scratch"));
+    let base = scratch.path().join("base.ext4");
+    std::fs::write(&base, b"image").expect("base");
+    let base = base.to_str().expect("utf-8");
+    let machines = FakeHost::new(&guest);
+    let roots = [1, 2].map(|node| scratch.path().join(format!("roots-{node}")));
+    let hosts = [Host::new(), Host::new()];
+    for (host, roots) in hosts.iter().zip(&roots) {
+        let killed = unbooted(host, machines.node(roots), base, None);
+        shell(&killed, "true").await.expect("shell");
+        // As a SIGKILL leaves it: nothing is dropped, so nothing is stopped.
+        std::mem::forget(killed);
+    }
+    let other = machines.up()[1].clone();
+
+    // Another agent's call, with no warming before it.
+    let host = Host::new();
+    let config = machines.node(&roots[0]);
+    let next = unbooted(&host, config, base, None);
+    shell(&next, "true").await.expect("shell");
+    let up = machines.up();
+    assert_eq!(up.len(), 2, "the leftover is gone: {up:?}");
+    assert_eq!(up[0].name, other.name);
+    assert!(other.image.exists(), "with the root it runs on");
+    assert_eq!(up[1].name, microvm(&next).name);
+
+    // Swept once: warming later stops nothing of this process.
+    let config = Arc::clone(&microvm(&next).config);
+    config.warm(base.into()).await.expect("warm");
+    assert_eq!(machines.up().len(), 2);
+    assert!(up[1].image.exists());
 }
 
 /// A `shell` call.
@@ -678,23 +818,27 @@ fn refusal(result: Result<Value, ToolError>) -> String {
 /// another (here it cannot: there is no Firecracker).
 #[tokio::test]
 async fn a_vm_found_dead_is_reported_before_it_is_replaced() {
-    use std::os::unix::fs::PermissionsExt;
     let (guest, host) = (FakeGuest::spawn(), Host::new());
     let sandbox = sandbox(&host, &guest);
     shell(&sandbox, "true").await.expect("shell");
 
-    // Give the slot a VMM that ends at once, and see it end.
-    let control = tempfile::tempdir().expect("control");
-    let vmm = control.path().join("firecracker");
-    std::fs::write(&vmm, "#!/bin/sh\n").expect("vmm");
-    std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let boot = MicroVmConfig::new(vmm, "/no/kernel").boot_config(Path::new("/no/root"));
-    let mut dead = MicroVm::start(&boot, control.path()).await.expect("start");
-    while dead.try_exited().is_none() {
+    // Give the slot a VM whose monitor ends at once, and see it end.
+    let scratch = tempfile::tempdir().expect("scratch");
+    let ended = MicroVmHost::new(monitor(scratch.path(), ""), "/no/kernel", "ended");
+    let dead = ended.start(MachineSpec {
+        name: microvm(&sandbox).name.clone(),
+        image: "/no/root".into(),
+        workspace: host.root.path().to_path_buf(),
+        vcpus: VCPUS,
+        memory_mib: MEMORY_MIB,
+        tap: None,
+    });
+    let dead = dead.await.expect("start");
+    while dead.alive().await {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let mut slot = microvm(&sandbox).vm.lock().await;
-    slot.as_mut().expect("booted").vmm = Some(dead);
+    slot.as_mut().expect("booted").machine = dead;
     drop(slot);
 
     let why = refusal(shell(&sandbox, "touch ran").await);
@@ -702,6 +846,7 @@ async fn a_vm_found_dead_is_reported_before_it_is_replaced() {
     assert!(!host.root.path().join("ran").exists(), "nothing ran");
     let why = refusal(shell(&sandbox, "true").await);
     assert!(why.contains("provision"), "one report, then a boot: {why}");
+    machine_host::stop_until_gone(&ended, &microvm(&sandbox).name).await;
 }
 
 /// machine-host §3.2: a guest that takes a dial and never answers it is lost

@@ -23,6 +23,7 @@ use actor::BoxFuture;
 use entity::EntityId;
 use entity::facet::BlobId;
 use machine_host::Duplex;
+use machine_host::GUEST_TIMEOUT;
 use machine_host::HostError;
 use machine_host::LiveMachine;
 use machine_host::MachineHost;
@@ -45,31 +46,18 @@ use crate::egress::Egress;
 use crate::egress::EgressConfig;
 use crate::egress::Wired;
 
-/// A microVM boots the image's own init from its first drive.
-const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw";
-
 /// Names the machines of persistent machines apart from any other on the host.
 const NAME_PREFIX: &str = "machine";
 
-/// How long a boot may take to answer: a full distribution's init is slow.
-const GUEST_READY_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The bound on one copy of the workspace, several times what a full one
-/// needs over a slow channel.
-const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// The bound on asking the mechanism whether a machine still runs.
 const ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The bound on stopping one machine a killed node left behind.
-const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Firecracker microVMs, from the VMM binary and a guest kernel.
 pub fn microvm_host(
     binary: impl Into<PathBuf>,
     kernel: impl Into<PathBuf>,
 ) -> Arc<dyn MachineHost> {
-    Arc::new(MicroVmHost::new(binary, kernel, BOOT_ARGS, NAME_PREFIX))
+    Arc::new(MicroVmHost::new(binary, kernel, NAME_PREFIX))
 }
 
 /// Containers of `runner_image`, which mounts a machine's root and runs its
@@ -191,12 +179,7 @@ impl HostedProvider {
             let root = entry.map_err(failed)?.path();
             if let Some(id) = root.file_stem().and_then(|stem| stem.to_str()) {
                 let name = MachineName::on_node(&self.node, id);
-                let stop = self.host.stop_by_name(&name);
-                let stopped = tokio::time::timeout(LEFTOVER_TIMEOUT, stop).await;
-                let stopped = stopped.unwrap_or_else(|_| {
-                    let late = format!("not stopped within {LEFTOVER_TIMEOUT:?}");
-                    Err(HostError::Mechanism(late))
-                });
+                let stopped = machine_host::stop_leftover(&*self.host, &name).await;
                 stopped.map_err(|e| {
                     let name = name.as_str();
                     ProviderError(format!("{name}, left by an earlier process: {e}"))
@@ -258,28 +241,6 @@ async fn fresh_root(base_image: PathBuf, root: PathBuf) -> io::Result<Root> {
     tokio::task::spawn_blocking(copy).await?
 }
 
-/// Start a machine on `spec` and wait until its guest answers. A failed boot
-/// leaves no machine.
-async fn boot(
-    host: &dyn MachineHost,
-    spec: MachineSpec,
-) -> Result<Arc<dyn LiveMachine>, HostError> {
-    let live = host.start(spec).await?;
-    let ready = machine_host::wait_ready(&*live, GUEST_PORT, GUEST_READY_TIMEOUT).await;
-    let Err(e) = ready else {
-        return Ok(live);
-    };
-    // The console is the guest's own account of why: a kernel panic, a root
-    // that would not mount, an image with no `machine-guest`.
-    let console = live.console_tail().await;
-    live.stop().await;
-    let told = |e| format!("{e}; guest said: {console}");
-    Err(match e {
-        HostError::Gone(e) => HostError::Gone(told(e)),
-        HostError::Mechanism(e) => HostError::Mechanism(told(e)),
-    })
-}
-
 impl MachineProvider for HostedProvider {
     fn check_image(&self, base_image: &str) -> Result<(), ProviderError> {
         match Path::new(base_image).is_file() {
@@ -339,7 +300,7 @@ impl MachineProvider for HostedProvider {
                     guest_mac: wired.guest_mac.clone(),
                     boot_arg: wired.boot_arg.clone(),
                 });
-                match boot(&*host, machine_spec.clone()).await {
+                match machine_host::boot(&*host, machine_spec.clone()).await {
                     Ok(live) => break (root, wired, live),
                     // A VMM that cannot open its tap exits.
                     Err(HostError::Gone(e)) if wired.is_some() => {

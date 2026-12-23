@@ -47,6 +47,7 @@ use crate::MachineName;
 use crate::MachineSpec;
 use crate::Mount;
 use crate::WORKSPACE;
+use crate::until_gone;
 
 /// Where the runner binds the guest's sockets, one per port. The runner reads
 /// this, [`GUEST_IMAGE`], and [`GUEST_WORKSPACE`] from its environment
@@ -64,10 +65,6 @@ const GUEST_WORKSPACE: &str = "/machine/workspace";
 /// in a container included. The rest is read and dropped, so a command that
 /// prints without end costs no memory.
 const KEPT_BYTES: u64 = 256 * 1024;
-
-/// The first wait before a removal is tried again, doubled up to the second.
-const REMOVE_RETRY: Duration = Duration::from_millis(100);
-const REMOVE_RETRY_MAX: Duration = Duration::from_secs(5);
 
 /// A node's container mechanism.
 #[derive(Clone, Debug)]
@@ -98,14 +95,6 @@ impl ContainerHost {
 
     fn container_name(&self, name: &MachineName) -> String {
         format!("{}-{}", self.prefix, name.as_str())
-    }
-
-    /// Remove `name`'s container if there is one. It resolves once the
-    /// container is gone, however often that takes asking.
-    /// [`stop_by_name`](MachineHost::stop_by_name) asks once, and can fail.
-    pub async fn stop_container(&self, name: &MachineName) {
-        let name = self.container_name(name);
-        until_gone(|| remove(&self.cli, &name)).await;
     }
 
     /// Pull `image` unless the daemon already holds it, so that no start
@@ -457,18 +446,6 @@ impl AsyncWrite for ExecChannel {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.stdin).poll_shutdown(cx)
-    }
-}
-
-/// Repeat `remove` until it succeeds.
-async fn until_gone<F>(remove: impl Fn() -> F)
-where
-    F: Future<Output = Result<(), HostError>>,
-{
-    let mut wait = REMOVE_RETRY;
-    while remove().await.is_err() {
-        tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(REMOVE_RETRY_MAX);
     }
 }
 

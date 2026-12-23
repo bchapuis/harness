@@ -27,11 +27,13 @@ One filesystem per node, on local NVMe, mounted at `/var/lib/agent`. The nodes s
 │   └── voters                       the voter set applied, once it has changed
 ├── facets/<node-id>/                per-agent workspace directories, and any SQL
 │                                    database files or disk images beside them
-└── roots/                           `--mechanism microvm` only: base image copies
-                                     ready to boot
+├── roots/                           `--mechanism microvm` only: base image copies
+│                                    ready to boot, and the roots of running microVMs
+└── containers/                      `--mechanism container` only: one empty file per
+                                     running container
 ```
 
-`entities/` and `raft/` are the source of truth. `facets/` and `roots/` are caches: a node that lost only them makes them again, the first from committed state on the next activation. A node that lost `entities/` or `raft/` has lost its replica: do not restart it on the empty directory, nor on a backup. Follow "Replacing a node".
+`entities/` and `raft/` are the source of truth. `facets/` and `roots/` are caches: a node that lost only them makes them again, the first from committed state on the next activation. A node that was killed finds the sandboxes it left running by `roots/` and `containers/`, so do not delete those before it has started again. A node that lost `entities/` or `raft/` has lost its replica: do not restart it on the empty directory, nor on a backup. Follow "Replacing a node".
 
 Do not put `/var/lib/agent` on network-attached block storage (hardware-envelope §6).
 

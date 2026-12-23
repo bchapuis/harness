@@ -6,7 +6,7 @@ The key words **MUST** and **MUST NOT** carry the meanings defined in RFC 2119.
 
 **Layer:** Machine host ([architecture](architecture.md) §1.2).
 
-The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest inside each over the guest wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (entity-facets §5.1). Its consumers are the persistent machine's runtime binding and gateway, and the agent sandbox's `Native` tier.
+The machine host runs a machine for either product. A node's mechanism starts and holds its machines, and a host speaks to the guest inside each over the guest wire. It builds on no other specification, and takes only the workspace facet's tree bound from the entity layer (entity-facets §5.1). Its consumers are the persistent machine's runtime binding and gateway, and the agent sandbox's `Native` tier, whose microVM grade boots a machine image as a persistent machine does. The tier's container grade uses the container mechanism for an image reference instead, which this document does not cover.
 
 ### 1.1 Non-goals
 
@@ -38,7 +38,7 @@ The machine host runs a machine for either product. A node's mechanism starts an
 
 ### 3.1 The mechanism: `MachineHost`, `LiveMachine`
 
-A plug point between a machine's consumer (a provider, or the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's machines, and `LiveMachine` is one live machine.
+A plug point between a machine's consumer (a provider, or the microVM grade of the agent sandbox's `Native` tier) and a node's mechanism: `MachineHost` holds a node's machines, and `LiveMachine` is one live machine.
 
 ```rust
 pub trait MachineHost: Send + Sync + 'static {
@@ -63,12 +63,17 @@ The mechanism's side:
 
 - `grade` yields the mechanism's grade: `Hardware`, hardware-virtualized, or `SharedKernel`, shared-kernel.
 - `start` MUST run the machine on the image in place. It resolves once the machine is up, whether or not its guest serves.
+- The microVM mechanism MUST boot the image as the root drive, `/dev/vda`, writable, and MUST name no `init` to the kernel: the image's own runs, and starts `machine-guest`.
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one `machine-guest` serves them all.
 - `stop_by_name` stops a machine whose `LiveMachine` is lost, as a killed node leaves them. It MUST resolve only once the machine is gone, or was never there, and MUST fail when the machine might still run.
 - `HostError::Gone` means the machine is absent, `HostError::Mechanism` that the mechanism failed and the machine might be live.
 - `accepts_tap` MUST be true only where a machine can take a host network device.
 - `console_tail` yields the guest's diagnostic output.
 
+The consumer's side:
+
+- It MUST use a machine only once its guest has answered a dial on `GUEST_PORT` (§3.2), and MUST stop one whose guest has not answered in time. The reference boot, `machine_host::boot`, is the one both products use: it waits 60 seconds, and gives up at once on a machine that is no longer alive.
+- It MUST NOT use an image for two machines at once: a machine writes the image it runs on, so each gets a copy of its own.
 
 ### 3.2 The guest wire
 

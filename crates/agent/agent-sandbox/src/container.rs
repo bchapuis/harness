@@ -38,6 +38,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::native::capped;
+use crate::native::stop_leftovers;
 
 /// Fork-bomb guard on the container.
 const PIDS_LIMIT: u32 = 512;
@@ -55,14 +56,67 @@ const NAME_PREFIX: &str = "agent-sandbox";
 /// How much of the agent id a container's name keeps.
 const AGENT_ID_CHARS: usize = 80;
 
-/// Pull `image` through `cli` unless the daemon holds it.
-pub(crate) async fn warm(cli: String, image: &str) -> Result<(), String> {
-    let host = ContainerHost::new(cli, NAME_PREFIX);
-    host.ensure_image(image).await.map_err(|e| e.to_string())
+/// A node's container mechanism, for
+/// [`TieredSandboxes::container`](crate::TieredSandboxes::container).
+pub(crate) struct ContainerConfig {
+    host: ContainerHost,
+    /// Holds one empty file per container that can be up, named for it
+    /// ([`stop_leftovers`]).
+    live: PathBuf,
+    /// The leftovers were stopped.
+    swept: tokio::sync::OnceCell<()>,
+}
+
+impl ContainerConfig {
+    pub(crate) fn new(cli: String, live: PathBuf) -> ContainerConfig {
+        ContainerConfig {
+            host: ContainerHost::new(cli, NAME_PREFIX),
+            live,
+            swept: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// Stop the leftovers, and pull `image` unless the daemon holds it.
+    pub(crate) async fn warm(&self, image: &str) -> Result<(), String> {
+        self.sweep().await?;
+        let pulled = self.host.ensure_image(image).await;
+        pulled.map_err(|e| e.to_string())
+    }
+
+    /// Stop what an earlier process left, once, before this one starts any
+    /// container.
+    async fn sweep(&self) -> Result<(), String> {
+        let sweep = || stop_leftovers(&self.host, &self.live);
+        self.swept.get_or_try_init(sweep).await.map(drop)
+    }
+
+    /// Run a container, on record from before it starts.
+    async fn start(
+        &self,
+        spec: ContainerSpec,
+        name: &MachineName,
+    ) -> Result<LiveContainer, String> {
+        self.sweep().await?;
+        let recorded = std::fs::create_dir_all(&self.live)
+            .and_then(|()| std::fs::write(self.live.join(name.as_str()), ""));
+        recorded.map_err(|e| format!("{}: {e}", self.live.display()))?;
+        let started = self.host.start_container(spec).await;
+        started.map_err(|e| e.to_string())
+    }
+
+    /// Resolves once `name`'s container is gone, and takes it off the record.
+    /// `held` is the container, where a call holds it.
+    async fn stop(&self, held: Option<&LiveContainer>, name: &MachineName) {
+        match held {
+            Some(container) => container.stop().await,
+            None => machine_host::stop_until_gone(&self.host, name).await,
+        }
+        let _ = std::fs::remove_file(self.live.join(name.as_str()));
+    }
 }
 
 pub(crate) struct NativeContainer {
-    host: ContainerHost,
+    config: Arc<ContainerConfig>,
     /// The sandbox config's image reference.
     image: String,
     /// For the mount argument only (module docs).
@@ -88,7 +142,7 @@ pub(crate) struct NativeContainer {
 
 impl NativeContainer {
     pub(crate) fn new(
-        cli: String,
+        config: Arc<ContainerConfig>,
         image: String,
         workspace: &Path,
         agent: &str,
@@ -97,7 +151,7 @@ impl NativeContainer {
         let readable: String = agent.chars().take(AGENT_ID_CHARS).collect();
         let digest = crate::fnv64(workspace.display().to_string().as_bytes());
         NativeContainer {
-            host: ContainerHost::new(cli, NAME_PREFIX),
+            config,
             image,
             workspace: workspace.to_path_buf(),
             // No node scope: the workspace path is already local to the node.
@@ -174,10 +228,8 @@ impl NativeContainer {
                 rustix::process::getuid().as_raw(),
                 rustix::process::getgid().as_raw()
             ));
-        self.host
-            .start_container(spec)
-            .await
-            .map_err(|e| ToolError::Sandbox(format!("native: provision: {e}")))
+        let started = self.config.start(spec, &self.name).await;
+        started.map_err(|e| ToolError::Sandbox(format!("native: provision: {e}")))
     }
 
     /// Remove the container if it is still marked evicted.
@@ -199,11 +251,9 @@ impl NativeContainer {
     /// Resolves once the container is gone. By name where no call recorded
     /// one: a provision dropped part-way may have started it.
     async fn remove(&self, slot: &mut Option<Arc<LiveContainer>>) {
-        if let Some(container) = &*slot {
-            container.stop().await;
+        if self.attempted.load(Ordering::SeqCst) {
+            self.config.stop(slot.as_deref(), &self.name).await;
             *slot = None;
-        } else if self.attempted.load(Ordering::SeqCst) {
-            self.host.stop_container(&self.name).await;
         }
     }
 
