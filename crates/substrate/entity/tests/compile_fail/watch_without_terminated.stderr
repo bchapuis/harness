@@ -1,0 +1,19 @@
+error[E0277]: the trait bound `Plain: EntityHandler<Terminated>` is not satisfied
+  --> tests/compile_fail/watch_without_terminated.rs:25:9
+   |
+25 |     ctx.watch(peer);
+   |         ^^^^^ unsatisfied trait bound
+   |
+help: the trait `EntityHandler<Terminated>` is not implemented for `Plain`
+  --> tests/compile_fail/watch_without_terminated.rs:10:1
+   |
+10 | struct Plain;
+   | ^^^^^^^^^^^^
+note: required by a bound in `HookCtx::<G>::watch`
+  --> src/entity.rs
+   |
+   |     pub fn watch(&self, target: &ActorId)
+   |            ----- required by a bound in this associated function
+   |     where
+   |         G: EntityHandler<Terminated>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `HookCtx::<G>::watch`

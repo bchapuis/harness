@@ -61,8 +61,11 @@ impl Message for Append {
     const MANIFEST: Manifest = Manifest::new("test.Append");
 }
 impl EntityHandler<Append> for LogEntity {
-    async fn handle(&self, state: &Log, msg: Append, _: &EntityCtx<Self>) -> (Vec<Val>, u64) {
-        (vec![Val(msg.0)], state.events.len() as u64 + 1)
+    async fn handle(&mut self, msg: Append, ctx: &mut EntityCtx<Self>) -> u64 {
+        let state = ctx.state();
+        let reply = state.events.len() as u64 + 1;
+        ctx.persist([Val(msg.0)]).await;
+        reply
     }
 }
 
@@ -76,16 +79,12 @@ impl Message for ReadFrom {
     const MANIFEST: Manifest = Manifest::new("test.ReadFrom");
 }
 impl EntityHandler<ReadFrom> for LogEntity {
-    async fn handle(
-        &self,
-        state: &Log,
-        msg: ReadFrom,
-        _: &EntityCtx<Self>,
-    ) -> (Vec<Val>, Vec<(u64, i64)>) {
-        let recs = (msg.from as usize..state.events.len())
+    async fn handle(&mut self, msg: ReadFrom, ctx: &mut EntityCtx<Self>) -> Vec<(u64, i64)> {
+        let state = ctx.state();
+
+        (msg.from as usize..state.events.len())
             .map(|i| (i as u64 + 1, state.events[i]))
-            .collect();
-        (vec![], recs)
+            .collect()
     }
 }
 

@@ -79,6 +79,8 @@ impl Handler<Die> for GatewayStub {
 enum Script {
     /// Its first machine's guest dies within the boot that succeeds.
     DiesOnce,
+    /// Its first machine's guest dies, and its second boot panics.
+    PanicsOnReboot,
     /// Its guest writes a note over the shared directory, and never answers.
     BootFails,
     /// Its guest does not answer.
@@ -114,7 +116,12 @@ impl MachineProvider for Scripted {
             std::fs::write(spec.workspace.join("note.txt"), b"kept").expect("write");
             return Box::pin(async { Err(ProviderError("no answer".into())) });
         }
-        let alive = !(first && matches!(self.0, Script::DiesOnce));
+        assert!(
+            first || !matches!(self.0, Script::PanicsOnReboot),
+            "the second boot panics"
+        );
+        let dies = matches!(self.0, Script::DiesOnce | Script::PanicsOnReboot);
+        let alive = !(first && dies);
         let running = Arc::new(ScriptedMachine(self.0, spec.workspace, alive));
         Box::pin(async move { Ok(running as Arc<dyn RunningMachine>) })
     }
@@ -133,7 +140,7 @@ impl RunningMachine for ScriptedMachine {
         Box::pin(async move {
             let workspace = &self.1;
             match self.0 {
-                Script::DiesOnce | Script::BootFails => Ok(()),
+                Script::DiesOnce | Script::PanicsOnReboot | Script::BootFails => Ok(()),
                 Script::Fails => Err(ProviderError("the guest is gone".into())),
                 Script::Oversized => {
                     std::fs::write(workspace.join("note.txt"), b"kept")?;
@@ -533,6 +540,41 @@ fn gateway_death_folds_detached_and_releases_the_pin() {
             "the gateway's attachment is detached"
         );
         assert!(!status.running, "the final capture stops the machine");
+    });
+
+    assert!(rig.hibernates(), "nothing pins the machine");
+}
+
+/// A watch ends with its activation, so the next one watches every holder again,
+/// the one that died in between included.
+#[test]
+fn a_gateway_lost_between_activations_is_detached_by_the_next() {
+    let rig = Rig::booting(72, |_| Scripted::new(Script::PanicsOnReboot));
+    let provision = rig.provision();
+    let gateway = rig.system.spawn(GatewayStub);
+    let attach = Attach {
+        gateway: gateway.id().clone(),
+        ..rig.attach()
+    };
+    let entity = rig.machines.entity("orphaned-box");
+    let system = rig.system.clone();
+    rig.sim.block_on(async move {
+        let provisioned = entity.ask(provision).await.expect("ask");
+        provisioned.expect("provision");
+        entity
+            .ask(attach.clone())
+            .await
+            .expect("ask")
+            .expect("attach");
+        let rebooted = entity.ask(attach).await;
+        rebooted.expect_err("the panic ends the activation");
+
+        gateway.tell(Die).await.expect("die");
+        let status = entity.ask(ReadStatus).await.expect("status");
+        assert_eq!(status.attached, 1, "the attachment was journaled");
+        system.sleep(Duration::from_millis(50)).await;
+        let status = entity.ask(ReadStatus).await.expect("status");
+        assert!(status.attachments.is_empty(), "{:?}", status.attachments);
     });
 
     assert!(rig.hibernates(), "nothing pins the machine");

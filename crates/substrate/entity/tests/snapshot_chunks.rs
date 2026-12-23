@@ -62,8 +62,8 @@ impl Message for Append {
     const MANIFEST: Manifest = Manifest::new("test.Append");
 }
 impl EntityHandler<Append> for Transcript {
-    async fn handle(&self, _: &Entries, msg: Append, _: &EntityCtx<Self>) -> (Vec<String>, ()) {
-        (vec![filler(msg.nth, msg.bytes)], ())
+    async fn handle(&mut self, msg: Append, ctx: &mut EntityCtx<Self>) {
+        ctx.persist([filler(msg.nth, msg.bytes)]).await;
     }
 }
 
@@ -75,8 +75,9 @@ impl Message for Len {
     const MANIFEST: Manifest = Manifest::new("test.Len");
 }
 impl EntityHandler<Len> for Transcript {
-    async fn handle(&self, state: &Entries, _: Len, _: &EntityCtx<Self>) -> (Vec<String>, usize) {
-        (vec![], state.0.iter().map(String::len).sum())
+    async fn handle(&mut self, _: Len, ctx: &mut EntityCtx<Self>) -> usize {
+        let state = ctx.state();
+        state.0.iter().map(String::len).sum()
     }
 }
 

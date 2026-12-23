@@ -18,7 +18,7 @@ use actor::LocalSystem;
 use actor::Manifest;
 use actor::Message;
 use actor::Spawner;
-use actor::TerminationReason;
+use actor::Terminated;
 use actor_simulation::Counter;
 use actor_simulation::CounterOp;
 use actor_simulation::CounterRet;
@@ -35,6 +35,7 @@ use entity::EntityEvent;
 use entity::EntityExt;
 use entity::EntityHandler;
 use entity::EntityId;
+use entity::EntityRef;
 use entity::HookCtx;
 use entity::Seq;
 use entity::cluster::ShardId;
@@ -42,7 +43,7 @@ use entity::store::EntityStore;
 use entity::store::MemoryEntityStore;
 use entity::store::Stamp;
 use entity::store::WriteKind;
-use entity::testing::SnapshotAheadOfHeadStore;
+use entity::testing::FaultyEntityStore;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -98,8 +99,11 @@ fn deactivated(e: &EntityEvent) -> bool {
 
 const BUGGY: u8 = 0; // reads a value never written
 const PINNED: u8 = 1; // vetoes idle hibernation
-const REFUSING: u8 = 2; // fails `on_activate`
-const WATCHER: u8 = 3; // journals one event per terminated peer
+const REFUSING: u8 = 2; // fails `started`
+const WATCHER: u8 = 3; // watches a dead peer when it starts at `WATCHED`
+
+/// The count that a `WATCHER` starts watching at.
+const WATCHED: i64 = 5;
 
 #[derive(Default)]
 struct Quirky<const Q: u8>;
@@ -121,43 +125,40 @@ impl<const Q: u8> Entity for Quirky<Q> {
         Q != PINNED
     }
 
-    async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), BoxError> {
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         if Q == REFUSING {
             return Err("refused".into());
         }
+        if Q == WATCHER && ctx.state().value == WATCHED {
+            ctx.watch(&ghost(ctx.system()));
+        }
         Ok(())
     }
+}
 
-    async fn on_peer_terminated(
-        &self,
-        _state: &CounterState,
-        _ctx: &EntityCtx<Self>,
-        _peer: &ActorId,
-        _reason: TerminationReason,
-    ) -> Vec<CounterEvent> {
-        vec![CounterEvent::Added(1)]
+/// An actor that never lived.
+fn ghost(system: &SimSystem) -> ActorId {
+    ActorId::new(system.node(), actor::Path::new("/user/ghost"), 0)
+}
+
+/// Journals one event per terminated peer.
+impl<const Q: u8> EntityHandler<Terminated> for Quirky<Q> {
+    async fn handle(&mut self, _msg: Terminated, ctx: &mut EntityCtx<Self>) {
+        ctx.persist([CounterEvent::Added(1)]).await;
     }
 }
 
 impl<const Q: u8> EntityHandler<Add> for Quirky<Q> {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        msg: Add,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+    async fn handle(&mut self, msg: Add, ctx: &mut EntityCtx<Self>) -> i64 {
+        ctx.persist([CounterEvent::Added(msg.0)]).await;
+        ctx.state().value
     }
 }
 
 impl<const Q: u8> EntityHandler<ReadCount> for Quirky<Q> {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        _msg: ReadCount,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![], if Q == BUGGY { 999 } else { state.value })
+    async fn handle(&mut self, _msg: ReadCount, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
+        if Q == BUGGY { 999 } else { state.value }
     }
 }
 
@@ -169,14 +170,8 @@ impl Message for WatchPeer {
 }
 
 impl<const Q: u8> EntityHandler<WatchPeer> for Quirky<Q> {
-    async fn handle(
-        &self,
-        _state: &CounterState,
-        msg: WatchPeer,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, ()) {
-        ctx.watch(msg.0);
-        (vec![], ())
+    async fn handle(&mut self, msg: WatchPeer, ctx: &mut EntityCtx<Self>) {
+        ctx.watch(&msg.0);
     }
 }
 
@@ -215,7 +210,7 @@ fn hibernate_and_reread(ahead: Option<u64>) -> (Result<i64, EntityError>, Record
     let (sim, recorder, system) = local(23);
     let mut node = system.entity_node();
     if let Some(ahead) = ahead {
-        node = node.store(SnapshotAheadOfHeadStore::factory(ahead));
+        node = node.store(FaultyEntityStore::snapshots_ahead(ahead));
     }
     let counters = node.entities::<CounterEntity>(EntityConfig {
         idle_after: Duration::from_millis(10),
@@ -406,10 +401,10 @@ fn can_hibernate_vetoes_idle_hibernation() {
     assert_eq!(count(&recorder, deactivated), 0);
 }
 
-/// §4: a failed `on_activate` fails the command that triggered it, and leaves
+/// §4: a failed `started` fails the command that triggered it, and leaves
 /// no `Activated` to break the E6 counts.
 #[test]
-fn a_failed_on_activate_fails_the_triggering_command() {
+fn a_failed_start_fails_the_triggering_command() {
     let (sim, recorder, system) = local(11);
     let refusing = system.entities::<Quirky<REFUSING>>(EntityConfig::default());
     let outcome = sim.block_on(async move { refusing.entity("r/0").ask(Add(1)).await });
@@ -429,7 +424,7 @@ const IN_DECISION_ENDING_SLOWLY: usize = 4;
 /// The add that the decision and the fold panic on.
 const FATAL: i64 = 13;
 
-/// How often each entity entered `on_deactivate`. Keyed by id, which each test
+/// How often each entity entered `stopped`. Keyed by id, which each test
 /// picks for itself: the system builds the entity by `Default`, and tests share
 /// the process.
 static DEACTIVATIONS: Mutex<BTreeMap<EntityId, usize>> = Mutex::new(BTreeMap::new());
@@ -455,7 +450,7 @@ impl<const SITE: usize> Entity for Faulty<SITE> {
         true
     }
 
-    async fn on_deactivate(&mut self, ctx: &HookCtx<Self>) {
+    async fn stopped(&mut self, ctx: &HookCtx<Self>) {
         *DEACTIVATIONS
             .lock()
             .expect("counter lock")
@@ -469,15 +464,13 @@ impl<const SITE: usize> Entity for Faulty<SITE> {
 }
 
 impl<const SITE: usize> EntityHandler<Add> for Faulty<SITE> {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        msg: Add,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
+    async fn handle(&mut self, msg: Add, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
         let panics = matches!(SITE, IN_DECISION | IN_DECISION_ENDING_SLOWLY);
         assert!(!panics || msg.0 != FATAL, "the decision panics");
-        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+        let reply = state.value + msg.0;
+        ctx.persist([CounterEvent::Added(msg.0)]).await;
+        reply
     }
 }
 
@@ -524,7 +517,7 @@ fn a_read_of_no_events_reports_the_base() {
 
 /// Sends one `add` to a `Faulty<SITE>` that idles after 10 ms, runs the
 /// simulation dry, and returns the add's outcome with the number of
-/// `Activated` events, `Deactivated` events, and `on_deactivate` calls.
+/// `Activated` events, `Deactivated` events, and `stopped` calls.
 fn drive_faulty<const SITE: usize>(add: i64) -> (Result<i64, EntityError>, [usize; 3]) {
     let (sim, recorder, system) = local(31);
     let faulty = system.entities::<Faulty<SITE>>(EntityConfig {
@@ -620,13 +613,9 @@ impl Entity for PanicsAfterCommit {
 }
 
 impl EntityHandler<Add> for PanicsAfterCommit {
-    async fn handle(
-        &self,
-        state: &Unsaveable,
-        msg: Add,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+    async fn handle(&mut self, msg: Add, ctx: &mut EntityCtx<Self>) -> i64 {
+        ctx.persist([CounterEvent::Added(msg.0)]).await;
+        ctx.state().value
     }
 }
 
@@ -649,22 +638,43 @@ fn a_command_whose_host_panics_after_the_commit_commits_once() {
     assert_eq!(page.events.len(), 1, "one ask, one committed event");
 }
 
-/// §3.2: a watch on a peer that is already dead runs `on_peer_terminated`, whose
+/// §3.2: a watch on a peer that is already dead delivers `Terminated`, whose
 /// event commits through the barrier.
 #[test]
-fn a_watch_on_a_dead_peer_runs_on_peer_terminated_through_the_barrier() {
-    use actor::ActorSystem;
-
+fn a_watch_on_a_dead_peer_delivers_terminated_through_the_barrier() {
     let (sim, _, system) = local(13);
     let watcher = system
         .entities::<Quirky<WATCHER>>(EntityConfig::default())
         .entity("w/0");
-    let ghost = ActorId::new(system.node(), actor::Path::new("/user/ghost"), 0);
+    let ghost = ghost(&system);
     let watching = watcher.clone();
     sim.block_on(async move { watching.ask(WatchPeer(ghost)).await.expect("watch") });
     sim.run();
     let count = sim.block_on(async move { watcher.ask(ReadCount).await.expect("read") });
     assert_eq!(count, 1);
+}
+
+/// §3.1: `started` reads the state it starts from and takes watches again.
+#[test]
+fn a_started_entity_reads_its_state_and_watches() {
+    let (sim, recorder, system) = local(14);
+    let entity = system
+        .entities::<Quirky<WATCHER>>(EntityConfig {
+            idle_after: Duration::from_millis(10),
+            ..EntityConfig::default()
+        })
+        .entity("w/1");
+    let adding = entity.clone();
+    sim.block_on(async move { adding.ask(Add(WATCHED)).await.expect("add") });
+    sim.run();
+    assert_eq!(count(&recorder, deactivated), 1, "it started from nothing");
+    let read = |entity: EntityRef<Quirky<WATCHER>>| {
+        let value = sim.block_on(async move { entity.ask(ReadCount).await.expect("read") });
+        sim.run();
+        value
+    };
+    read(entity.clone());
+    assert_eq!(read(entity), WATCHED + 1);
 }
 
 // --- An account: application errors live in the reply ------------------------
@@ -705,16 +715,14 @@ impl Message for Withdraw {
 }
 
 impl EntityHandler<Withdraw> for Account {
-    async fn handle(
-        &self,
-        cents: &i64,
-        msg: Withdraw,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, Result<i64, Overdraft>) {
+    async fn handle(&mut self, msg: Withdraw, ctx: &mut EntityCtx<Self>) -> Result<i64, Overdraft> {
+        let cents = ctx.state();
         if (*cents as u64) < msg.0 {
-            return (vec![], Err(Overdraft));
+            return Err(Overdraft);
         }
-        (vec![Ledger::Withdrew(msg.0)], Ok(cents - msg.0 as i64))
+        let reply = Ok(cents - msg.0 as i64);
+        ctx.persist([Ledger::Withdrew(msg.0)]).await;
+        reply
     }
 }
 
@@ -726,13 +734,11 @@ impl Message for Deposit {
 }
 
 impl EntityHandler<Deposit> for Account {
-    async fn handle(
-        &self,
-        cents: &i64,
-        msg: Deposit,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (vec![Ledger::Deposited(msg.0)], cents + msg.0 as i64)
+    async fn handle(&mut self, msg: Deposit, ctx: &mut EntityCtx<Self>) -> i64 {
+        let cents = ctx.state();
+        let reply = cents + msg.0 as i64;
+        ctx.persist([Ledger::Deposited(msg.0)]).await;
+        reply
     }
 }
 
@@ -744,13 +750,9 @@ impl Message for Balance {
 }
 
 impl EntityHandler<Balance> for Account {
-    async fn handle(
-        &self,
-        cents: &i64,
-        _msg: Balance,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (vec![], *cents)
+    async fn handle(&mut self, _msg: Balance, ctx: &mut EntityCtx<Self>) -> i64 {
+        let cents = ctx.state();
+        *cents
     }
 }
 

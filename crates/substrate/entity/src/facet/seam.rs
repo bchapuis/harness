@@ -651,10 +651,17 @@ impl<FS: FacetSet> FacetCell<FS> {
         &self.pending_roots
     }
 
-    /// Arm a fresh stage. Also the turn boundary for pending roots: the previous
-    /// turn's puts are rooted by now, or orphans of a failed commit.
+    /// Arm a handler's first stage. Also the turn boundary for pending roots: the
+    /// previous turn's puts are rooted by now, or orphans of a failed commit.
     pub(crate) fn begin(&self) -> Result<(), FacetError> {
         self.pending_roots.start_turn();
+        self.arm()
+    }
+
+    /// Arm a fresh stage for the next decision of the same handler. The turn's
+    /// puts stay pending: a handler can put a blob in one decision and name it
+    /// in a later one (entity-facets §4.4).
+    pub(crate) fn arm(&self) -> Result<(), FacetError> {
         let mut forms = self.forms.lock().expect("facet forms lock");
         let mut stages = self.stages.lock().expect("facet stages lock");
         let mut fresh = FS::Stages::default();

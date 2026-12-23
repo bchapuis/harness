@@ -1,5 +1,5 @@
-//! The entity model: identity, behavior, the decide/apply split, and the command
-//! allowlist (entity §3.1, §4, §5.2).
+//! The entity model: identity, behavior, the handler and its persists, and the
+//! command allowlist (entity §3.1, §4, §5.2).
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -9,8 +9,10 @@ use actor::ActorId;
 use actor::BoxError;
 use actor::HandlerRegistry;
 use actor::Message;
-use actor::TerminationReason;
+use actor::Terminated;
 use actor_serialization::SerializationRequirement;
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -22,6 +24,8 @@ use crate::host::Activation;
 use crate::host::Host;
 use crate::host::RunTyped;
 use crate::journal::Seq;
+use crate::persist::Meeting;
+use crate::persist::Persist;
 use crate::system::EntitySystem;
 
 /// An entity's cluster-wide identity: its type name and an application key (§5.1).
@@ -88,10 +92,10 @@ pub trait Entity: Sized + Send + 'static {
     /// The commands this entity accepts over the network (§5.2).
     fn register(_registry: &mut EntityRegistry<Self>) {}
 
-    /// Runs after rehydration, before the first command; `Err` aborts the
-    /// activation. A hook is no decision: it is given neither the state nor the
-    /// facets, and what it starts, it starts for a later command to commit.
-    fn on_activate(
+    /// Runs on the rebuilt state, before the first command; `Err` aborts the
+    /// activation. A hook can read the state and watch, and cannot persist or
+    /// reach the facets: what it starts, it starts for a later command to commit.
+    fn started(
         &mut self,
         _ctx: &HookCtx<Self>,
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
@@ -99,8 +103,9 @@ pub trait Entity: Sized + Send + 'static {
     }
 
     /// Runs once on every deactivation path, even when the journal cannot be
-    /// written, and when a panic stopped the host (§8).
-    fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) -> impl Future<Output = ()> + Send {
+    /// written, and when a panic stopped the host (§8). The state can then be
+    /// behind the journal, or incomplete if the fold is what panicked.
+    fn stopped(&mut self, _ctx: &HookCtx<Self>) -> impl Future<Output = ()> + Send {
         async {}
     }
 
@@ -109,36 +114,40 @@ pub trait Entity: Sized + Send + 'static {
         true
     }
 
-    /// The callerless decision run when the durable alarm is due (§4).
-    fn on_alarm(
-        &self,
-        _state: &Self::State,
-        _ctx: &EntityCtx<Self>,
-    ) -> impl Future<Output = Vec<Self::Event>> + Send {
-        async { Vec::new() }
-    }
-
-    /// The callerless decision run when a watched actor terminates (§4).
-    fn on_peer_terminated(
-        &self,
-        _state: &Self::State,
-        _ctx: &EntityCtx<Self>,
-        _peer: &ActorId,
-        _reason: TerminationReason,
-    ) -> impl Future<Output = Vec<Self::Event>> + Send {
-        async { Vec::new() }
+    /// Runs when the durable alarm is due (§4). The first batch it commits clears
+    /// the alarm, unless it set the next one before.
+    fn on_alarm(&mut self, _ctx: &mut EntityCtx<Self>) -> impl Future<Output = ()> + Send {
+        async {}
     }
 }
 
-/// The decision for one command type (entity §3.1, §4): the events to commit
-/// and the reply. A read-only command returns no events.
+/// An entity's behavior for one command type (entity §3.1, §4).
+///
+/// - `self` is memory. It is gone once the entity moves, sleeps, or fails.
+/// - [`ctx.state()`](HookCtx::state) is durable, and changes only as
+///   [`ctx.persist(..)`](EntityCtx::persist) commits events.
+/// - Code after a persist runs only if its batch committed.
+/// - The reply is released once every batch is durable. A handler that commits
+///   nothing is a read.
 pub trait EntityHandler<M: Message>: Entity {
     fn handle(
-        &self,
-        state: &Self::State,
+        &mut self,
         msg: M,
-        ctx: &EntityCtx<Self>,
-    ) -> impl Future<Output = (Vec<Self::Event>, M::Reply)> + Send;
+        ctx: &mut EntityCtx<Self>,
+    ) -> impl Future<Output = M::Reply> + Send;
+}
+
+/// How a host hands an entity the termination of an actor it watches. Taken
+/// where the watch is made, which is where the entity is known to handle one.
+pub(crate) type DeliverTerminated<G> =
+    for<'a> fn(&'a mut G, Terminated, &'a mut EntityCtx<G>) -> BoxFuture<'a, ()>;
+
+fn deliver_terminated<'a, G: EntityHandler<Terminated>>(
+    entity: &'a mut G,
+    msg: Terminated,
+    ctx: &'a mut EntityCtx<G>,
+) -> BoxFuture<'a, ()> {
+    entity.handle(msg, ctx).boxed()
 }
 
 /// A completed event read (§7.1): the events at their journal slots, and the
@@ -151,16 +160,41 @@ pub struct EventHistory<E> {
 }
 
 /// What a lifecycle hook receives (§3.1): the entity id, the system, a
-/// self-reference, and the blob area. It has no facet accessor, so a hook
-/// cannot stage a write that no command would commit.
+/// self-reference, the state, the blob area, and death watch. It has no persist
+/// and no facet accessor, so a hook cannot stage a write that no command would
+/// commit.
 pub struct HookCtx<G: Entity> {
     activation: Arc<Activation<G>>,
     system: G::System,
+    /// `None` while the host has it: between handlers, and during a persist.
+    state: Option<G::State>,
 }
 
 impl<G: Entity> HookCtx<G> {
     pub fn id(&self) -> &EntityId {
         &self.activation.id
+    }
+
+    /// The state as of the last commit.
+    ///
+    /// # Panics
+    ///
+    /// After a persist was leaked rather than awaited or dropped.
+    pub fn state(&self) -> &G::State {
+        self.state.as_ref().expect("a leaked persist has the state")
+    }
+
+    /// Handle [`Terminated`] once `target` terminates (§4). In place before the
+    /// host's next commit, reply, or command; it lasts as long as the activation.
+    pub fn watch(&self, target: &ActorId)
+    where
+        G: EntityHandler<Terminated>,
+    {
+        self.activation
+            .watches
+            .lock()
+            .expect("watch queue lock")
+            .push((target.clone(), deliver_terminated::<G>));
     }
 
     /// The entity's content-addressed blob area, on its shard's replicas.
@@ -193,11 +227,12 @@ impl<G: Entity> HookCtx<G> {
     }
 }
 
-/// What a decision receives (§3.1): everything a [`HookCtx`] offers, which it
-/// dereferences to, and also death watch and the accessors of the facets the
-/// entity declares. It offers no way to persist or mutate state.
+/// What a handler receives (§3.1): everything a [`HookCtx`] offers, which it
+/// dereferences to, and also the persist that changes the state and the
+/// accessors of the facets the entity declares.
 pub struct EntityCtx<G: Entity> {
     hook: HookCtx<G>,
+    meeting: Arc<Meeting<G>>,
 }
 
 impl<G: Entity> std::ops::Deref for EntityCtx<G> {
@@ -211,27 +246,39 @@ impl<G: Entity> std::ops::Deref for EntityCtx<G> {
 impl<G: Entity> EntityCtx<G> {
     pub(crate) fn new(activation: Arc<Activation<G>>, system: G::System) -> EntityCtx<G> {
         EntityCtx {
-            hook: HookCtx { activation, system },
+            hook: HookCtx {
+                activation,
+                system,
+                state: None,
+            },
+            meeting: Arc::default(),
         }
     }
 
-    /// Run [`on_peer_terminated`](Entity::on_peer_terminated) when `target`
-    /// terminates (§4). Installed after the current decision; it lasts as long
-    /// as the activation.
-    pub fn watch(&self, target: ActorId) {
-        self.hook
-            .activation
-            .watches
-            .lock()
-            .expect("watch queue lock")
-            .push(target);
+    /// Commit `events`, and what facets staged since the last persist, as one
+    /// batch, then fold them into the [`state`](HookCtx::state). No events and
+    /// nothing staged commits nothing.
+    ///
+    /// This returns only if the batch committed. If it did not, the handler never
+    /// runs again: the activation ends, and the caller gets the error. So a
+    /// handler has no failure to handle here, and an await on a persist MUST be
+    /// let end: dropping one, as a timeout around it would, counts as a batch
+    /// that did not commit (§6).
+    #[must_use = "events are persisted only by awaiting this"]
+    pub fn persist<I>(&mut self, events: I) -> impl Future<Output = ()> + Send + use<'_, G, I>
+    where
+        I: IntoIterator<Item = G::Event>,
+    {
+        let events = events.into_iter().collect();
+        Persist::new(&mut self.hook.state, &self.meeting, events)
     }
 
     /// Ask the host for a snapshot at the head this decision leaves, whatever
     /// the snapshot trigger says, so that storage drops the records the
-    /// snapshot subsumes (entity-storage §8). The future resolves `true` once
-    /// that snapshot is durable, and `false` when the decision did not commit
-    /// or the snapshot failed: a later decision can ask again.
+    /// snapshot subsumes (entity-storage §8). The future resolves as the decision
+    /// ends, at the next persist or the return, so await it only after that:
+    /// `true` once that snapshot is durable, and `false` when the decision did
+    /// not commit or the snapshot failed: a later decision can ask again.
     pub fn compact(&self) -> impl Future<Output = bool> + Send + 'static + use<G> {
         let (done, compacted) = futures::channel::oneshot::channel();
         self.hook
@@ -245,6 +292,20 @@ impl<G: Entity> EntityCtx<G> {
 
     pub(crate) fn facet_cell(&self) -> &Arc<FacetCell<G::Facets>> {
         &self.hook.activation.facets
+    }
+
+    pub(crate) fn meeting(&self) -> Arc<Meeting<G>> {
+        Arc::clone(&self.meeting)
+    }
+
+    pub(crate) fn lend(&mut self, state: G::State) {
+        self.hook.state = Some(state);
+    }
+
+    /// The state back from [`lend`](Self::lend), unless a persist handed it to
+    /// the host.
+    pub(crate) fn reclaim(&mut self) -> Option<G::State> {
+        self.hook.state.take()
     }
 }
 

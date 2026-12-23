@@ -2,8 +2,8 @@
 //! outstanding, and whose activation drives that work until none is left.
 //!
 //! A consumer implements [`Workflow`] beside its [`Entity`], holds a
-//! [`WorkflowEngine`], and forwards to it: [`WorkflowEngine::on_activate`]
-//! from `on_activate`, [`WorkflowEngine::quiescent`] from `can_hibernate`,
+//! [`WorkflowEngine`], and forwards to it: [`WorkflowEngine::started`]
+//! from `started`, [`WorkflowEngine::quiescent`] from `can_hibernate`,
 //! [`WorkflowEngine::advance`] from its [`Tick`] handler,
 //! [`WorkflowEngine::settled`] from its [`Settled`] handler, and
 //! [`WorkflowEngine::tick`] from every handler of its own whose records call
@@ -59,15 +59,15 @@ pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> 
         cx: Perform<Self::System>,
     ) -> impl Future<Output = Result<Self::Outcome, EffectError>> + Send + 'static;
 
-    /// Fold one outcome into records, as an ordinary decision (§5). No
-    /// records leaves the key wanted, and the engine backs it off (§4.3).
+    /// Turn one outcome into the records its [`Settled`] handler persists
+    /// (§5). No records leaves the key wanted, and the engine backs it off
+    /// (§4.3).
     fn settle(
         &self,
-        state: &Self::State,
         key: &Self::Key,
         outcome: Result<Self::Outcome, EffectError>,
         ctx: &EntityCtx<Self>,
-    ) -> impl Future<Output = Vec<Self::Event>> + Send;
+    ) -> Vec<Self::Event>;
 }
 
 /// One member of the desired set (§4.1). `on_orphan` has no default: an
@@ -209,7 +209,7 @@ pub enum WorkflowEvent {
 
 /// An activation-scoped resource (§7). Passive: the holder vetoes hibernation
 /// while [`is_opening`](Binding::is_opening), settles the effects a failed open
-/// strands, and releases it from `on_deactivate`.
+/// strands, and releases it from `stopped`.
 pub struct Binding<T>(Slot<T>);
 
 enum Slot<T> {

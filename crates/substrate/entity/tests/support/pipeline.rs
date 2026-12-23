@@ -4,7 +4,7 @@
 //! Two choices make the memo's write-once property observable. Each effect
 //! launch returns a fresh ordinal from [`Effects`], so an overwritten memo reads
 //! differently from a kept one; and the workflow drives itself from
-//! `on_activate`, so no call has to succeed before its first commit.
+//! `started`, so no call has to succeed before its first commit.
 //! [`LaunchGuard`] is per activation, so a re-activation may re-launch an
 //! unresolved step; write-once, not launch-once, is the property.
 
@@ -129,7 +129,7 @@ impl Default for PipelineConfig {
 pub struct Pipeline<S> {
     fx: Effects,
     cfg: PipelineConfig,
-    eph: Mutex<Ephemeral>,
+    guard: LaunchGuard,
     _system: PhantomData<fn() -> S>,
 }
 
@@ -139,15 +139,10 @@ impl<S> Pipeline<S> {
         Arc::new(move || Pipeline {
             fx: fx.clone(),
             cfg,
-            eph: Mutex::new(Ephemeral::default()),
+            guard: LaunchGuard::default(),
             _system: PhantomData,
         })
     }
-}
-
-#[derive(Default)]
-struct Ephemeral {
-    guard: LaunchGuard,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -171,15 +166,15 @@ impl<S: EntitySystem> Pipeline<S> {
 
     /// The re-entrant body (entity-facets §5.5): resolve done steps from the memo and
     /// drive the first incomplete one.
-    fn drive(&self, state: &PipelineState, ctx: &EntityCtx<Self>) -> Vec<PipelineEvent> {
-        if state.finished.is_some() {
-            return Vec::new();
+    fn drive(&mut self, ctx: &EntityCtx<Self>) -> Option<PipelineEvent> {
+        if ctx.state().finished.is_some() {
+            return None;
         }
         let wf = ctx.steps();
         let fetched: Option<u32> = wf.result(STEP_FETCH).expect("decode");
         let Some(fetched) = fetched else {
             self.launch_fetch(ctx);
-            return Vec::new();
+            return None;
         };
         if let Some(after) = self.cfg.sleep
             && !wf.is_done(STEP_WOKE)
@@ -187,20 +182,18 @@ impl<S: EntitySystem> Pipeline<S> {
             if ctx.alarm().pending().is_none() {
                 ctx.alarm().set_after(after);
             }
-            return Vec::new();
+            return None;
         }
         // Derived, not fresh: `finished` can only be twice the memo FETCH kept.
         let doubled: Option<u32> = wf.result(STEP_DOUBLE).expect("decode");
-        let Some(doubled) = doubled else {
+        if doubled.is_none() {
             self.launch_double(ctx, fetched);
-            return Vec::new();
-        };
-
-        vec![PipelineEvent::Finished(doubled)]
+        }
+        doubled.map(PipelineEvent::Finished)
     }
 
-    fn launch_fetch(&self, ctx: &EntityCtx<Self>) {
-        if !self.eph.lock().unwrap().guard.claim(STEP_FETCH) {
+    fn launch_fetch(&mut self, ctx: &EntityCtx<Self>) {
+        if !self.guard.claim(STEP_FETCH) {
             return;
         }
         if self.fx.fail_next_fetch.swap(false, Ordering::SeqCst) {
@@ -214,8 +207,8 @@ impl<S: EntitySystem> Pipeline<S> {
         self.run_effect(ctx, StepDone::new(STEP_FETCH, &value));
     }
 
-    fn launch_double(&self, ctx: &EntityCtx<Self>, value: u32) {
-        if !self.eph.lock().unwrap().guard.claim(STEP_DOUBLE) {
+    fn launch_double(&mut self, ctx: &EntityCtx<Self>, value: u32) {
+        if !self.guard.claim(STEP_DOUBLE) {
             return;
         }
         self.fx.launch(ctx.id().key(), STEP_DOUBLE);
@@ -258,16 +251,14 @@ impl<S: EntitySystem> Entity for Pipeline<S> {
         r.accept::<ReadMemo>();
     }
 
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
-        self.eph.lock().unwrap().guard.reset();
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
         self.schedule_drive(ctx);
         Ok(())
     }
 
-    async fn on_alarm(&self, _state: &PipelineState, ctx: &EntityCtx<Self>) -> Vec<PipelineEvent> {
+    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
         ctx.steps().record(STEP_WOKE, &());
         self.schedule_drive(ctx);
-        Vec::new()
     }
 
     fn can_hibernate(&self, state: &PipelineState) -> bool {
@@ -283,27 +274,17 @@ impl Message for Drive {
     const MANIFEST: Manifest = Manifest::new("test.Pipeline.Drive");
 }
 impl<S: EntitySystem> EntityHandler<Drive> for Pipeline<S> {
-    async fn handle(
-        &self,
-        state: &PipelineState,
-        _m: Drive,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<PipelineEvent>, ()) {
-        (self.drive(state, ctx), ())
+    async fn handle(&mut self, _m: Drive, ctx: &mut EntityCtx<Self>) {
+        let finished = self.drive(ctx);
+        ctx.persist(finished).await;
     }
 }
 
 impl<S: EntitySystem> EntityHandler<StepDone> for Pipeline<S> {
-    async fn handle(
-        &self,
-        _s: &PipelineState,
-        msg: StepDone,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<PipelineEvent>, ()) {
+    async fn handle(&mut self, msg: StepDone, ctx: &mut EntityCtx<Self>) {
         // The write-once gate: a step already recorded keeps its result.
         ctx.steps().complete(msg);
         self.schedule_drive(ctx);
-        (Vec::new(), ())
     }
 }
 
@@ -318,15 +299,9 @@ impl Message for Retry {
     const MANIFEST: Manifest = Manifest::new("test.Pipeline.Retry");
 }
 impl<S: EntitySystem> EntityHandler<Retry> for Pipeline<S> {
-    async fn handle(
-        &self,
-        _s: &PipelineState,
-        _msg: Retry,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<PipelineEvent>, ()) {
-        self.eph.lock().unwrap().guard.reset();
+    async fn handle(&mut self, _msg: Retry, ctx: &mut EntityCtx<Self>) {
+        self.guard.reset();
         self.schedule_drive(ctx);
-        (vec![], ())
     }
 }
 
@@ -338,13 +313,9 @@ impl Message for Read {
     const MANIFEST: Manifest = Manifest::new("test.Pipeline.Read");
 }
 impl<S: EntitySystem> EntityHandler<Read> for Pipeline<S> {
-    async fn handle(
-        &self,
-        state: &PipelineState,
-        _m: Read,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<PipelineEvent>, Option<u32>) {
-        (vec![], state.finished)
+    async fn handle(&mut self, _m: Read, ctx: &mut EntityCtx<Self>) -> Option<u32> {
+        let state = ctx.state();
+        state.finished
     }
 }
 
@@ -357,13 +328,8 @@ impl Message for ReadMemo {
     const MANIFEST: Manifest = Manifest::new("test.Pipeline.ReadMemo");
 }
 impl<S: EntitySystem> EntityHandler<ReadMemo> for Pipeline<S> {
-    async fn handle(
-        &self,
-        _s: &PipelineState,
-        _m: ReadMemo,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<PipelineEvent>, Option<u32>) {
+    async fn handle(&mut self, _m: ReadMemo, ctx: &mut EntityCtx<Self>) -> Option<u32> {
         let memo: Option<u32> = ctx.steps().result(STEP_FETCH).expect("decode");
-        (vec![], memo)
+        memo
     }
 }

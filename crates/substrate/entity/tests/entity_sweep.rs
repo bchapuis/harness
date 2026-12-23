@@ -125,16 +125,9 @@ impl Message for Deposit {
 }
 
 impl EntityHandler<Deposit> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        msg: Deposit,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (
-            vec![Ledger::Deposited(msg.cents)],
-            state.cents + msg.cents as i64,
-        )
+    async fn handle(&mut self, msg: Deposit, ctx: &mut EntityCtx<Self>) -> i64 {
+        ctx.persist([Ledger::Deposited(msg.cents)]).await;
+        ctx.state().cents
     }
 }
 
@@ -146,13 +139,9 @@ impl Message for ReadBalance {
 }
 
 impl EntityHandler<ReadBalance> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        _msg: ReadBalance,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (vec![], state.cents)
+    async fn handle(&mut self, _msg: ReadBalance, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
+        state.cents
     }
 }
 
@@ -402,22 +391,18 @@ impl Message for KeyedDeposit {
 }
 
 impl EntityHandler<KeyedDeposit> for KeyedAccount {
-    async fn handle(
-        &self,
-        state: &KeyedBalance,
-        msg: KeyedDeposit,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<KeyedLedger>, i64) {
+    async fn handle(&mut self, msg: KeyedDeposit, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
         if state.applied.contains(&msg.req) {
-            return (vec![], state.cents);
+            return state.cents;
         }
-        (
-            vec![KeyedLedger::Deposited {
-                req: msg.req,
-                cents: msg.cents,
-            }],
-            state.cents + msg.cents as i64,
-        )
+        let reply = state.cents + msg.cents as i64;
+        ctx.persist([KeyedLedger::Deposited {
+            req: msg.req,
+            cents: msg.cents,
+        }])
+        .await;
+        reply
     }
 }
 
@@ -429,13 +414,11 @@ impl Message for ReadKeyedBalance {
 }
 
 impl EntityHandler<ReadKeyedBalance> for KeyedAccount {
-    async fn handle(
-        &self,
-        state: &KeyedBalance,
-        _msg: ReadKeyedBalance,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<KeyedLedger>, i64) {
-        (vec![KeyedLedger::Probed], state.cents)
+    async fn handle(&mut self, _msg: ReadKeyedBalance, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
+        let reply = state.cents;
+        ctx.persist([KeyedLedger::Probed]).await;
+        reply
     }
 }
 

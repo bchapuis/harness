@@ -39,7 +39,7 @@ The terms:
 - **Effect:** a unit of work outside the entity, opaque to the engine and named within its entity by its **key**. The **desired set** holds the effects committed state calls for (§4.1).
 - **Settle:** the consumer's decision folding one **outcome** into records, its **settled record**. An **empty settle** decides none.
 - **Claim:** an activation's note that it launched a key or resolved it as an orphan. The key is **in flight** until its outcome is settled or discarded or its claim is released (§4.2), and **at rest** once its backoff reaches the cap (§4.3).
-- **Orphan:** an effect whose launch a crash or migration separated from its settled record; hibernation never orphans one (§6). An activation's **orphan set** is the desired set over the committed state it first sees: the state given to whichever of Advance, Accept an outcome, and Request a tick (§3.2) it invokes first.
+- **Orphan:** an effect whose launch a crash or migration separated from its settled record; hibernation never orphans one (§6). An activation's **orphan set** is the desired set over the committed state it starts from.
 - **Straggler:** an outcome that arrives after its key has left the desired set (§5).
 - **Foreign outcome:** an outcome of an effect that an earlier activation launched (§5).
 - **Quiescent:** an activation in which nothing is in flight and every member of the desired set is at rest, and not before its first tick (§6).
@@ -62,15 +62,14 @@ pub trait Workflow: Entity + EntityHandler<Tick> + EntityHandler<Settled<Self>> 
     fn pending(&self, state: &Self::State) -> Vec<Pending<Self::Key, Self::Effect>>;
     fn perform(&self, effect: Self::Effect, cx: Perform<Self::System>)
         -> impl Future<Output = Result<Self::Outcome, EffectError>> + Send + 'static;
-    async fn settle(&self, state: &Self::State, key: &Self::Key,
-                    outcome: Result<Self::Outcome, EffectError>, ctx: &EntityCtx<Self>)
-        -> Vec<Self::Event>;
+    fn settle(&self, key: &Self::Key, outcome: Result<Self::Outcome, EffectError>,
+              ctx: &EntityCtx<Self>) -> Vec<Self::Event>;
 }
 ```
 
 - `pending` computes the desired set, each `Pending` carrying a `key`, an `effect`, and an `on_orphan` policy.
 - `perform` runs one effect outside the activation; it is the only I/O the engine launches. `Perform` carries the entity id and the actor system (actor §10.1).
-- `settle` is the decision of the `workflow.Settled` command (entity §3.1, §4).
+- `settle` turns an outcome into the records that the `workflow.Settled` handler persists (entity §3.1). It reads committed state from its context.
 - `Tick` and `Settled` are the engine's commands to its own entity (§9.1).
 
 An orphan policy (`OnOrphan`) is one of:
@@ -97,7 +96,6 @@ The consumer:
 - MUST meet §4.1 in `pending` and its keys.
 - MUST NOT touch the entity's state, journal, or facets from `perform`.
 - MUST take time and randomness inside an effect, a per-effect timeout included, only from the system `Perform` carries (actor §10).
-- MUST NOT await anything in `settle`.
 - MAY decide no records in `settle`; that settle commits nothing (§4.3).
 
 ### 3.2 `WorkflowEngine`: what the consumer forwards
@@ -106,22 +104,22 @@ A boundary inside one workflow entity: five operations the consumer's hooks and 
 
 | Operation | Invoked from | Does |
 |---|---|---|
-| Activate | the activation hook (entity §3.1) | queues the activation's first tick (§4.2) |
+| Activate | the `started` hook (entity §3.1) | fixes the activation's orphan set and queues its first tick (§4.2) |
 | Quiescence | the hibernation check (entity §8) | answers whether the activation is quiescent (§6) |
 | Advance | the `workflow.Tick` handler, after the pre-tick gate | runs one tick (§4.2); decides no records |
 | Accept an outcome | the `workflow.Settled` handler | discards a straggler or a foreign outcome, or yields the records the consumer's settle decided (§5) |
 | Request a tick | every handler of the consumer's own whose records call for work | queues a tick (§4.2), handled after the handler's records commit (entity §6) |
 
-Advance, Accept an outcome, and Request a tick take the state their handler was given; Accept an outcome also takes the command.
+Each operation but Quiescence reads committed state or the entity's address from the context of the hook or handler that invokes it. Accept an outcome also takes the command.
 
 The consumer:
 
 - MUST invoke each operation from every place the table names, subject to its pre-tick gate.
-- MUST return from its `workflow.Settled` handler what Accept an outcome yields.
+- MUST persist in its `workflow.Settled` handler the records Accept an outcome yields, in one persist.
 - MUST answer its hibernation check with Quiescence conjoined with any condition of its own: it MAY narrow the answer and MUST NOT widen it (§6).
 - MUST NOT admit `workflow.Tick` or `workflow.Settled` from the network (entity §5.2).
 
-A consumer whose launches depend on activation state no fold expresses MUST resolve that state in its pre-tick gate, never inside a launch. While the gate journals records, the handler MUST return them without invoking Advance and request a tick. While the gate waits on an open in flight, the handler MUST NOT invoke Advance; the open's completion re-enters the cycle.
+A consumer whose launches depend on activation state no fold expresses MUST resolve that state in its pre-tick gate, never inside a launch. While the gate journals records, the handler MUST persist them and request a tick, without invoking Advance. While the gate waits on an open in flight, the handler MUST NOT invoke Advance; the open's completion re-enters the cycle.
 
 The engine MUST meet the deterministic profile (actor §10), its backoff delays included.
 

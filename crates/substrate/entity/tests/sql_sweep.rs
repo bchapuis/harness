@@ -119,12 +119,7 @@ impl Message for Deposit {
     const MANIFEST: Manifest = Manifest::new("bank.SqlDeposit");
 }
 impl EntityHandler<Deposit> for SqlAccount {
-    async fn handle(
-        &self,
-        _state: &(),
-        msg: Deposit,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, i64) {
+    async fn handle(&mut self, msg: Deposit, ctx: &mut EntityCtx<Self>) -> i64 {
         ensure_schema(ctx);
         ctx.sql()
             .execute(
@@ -132,7 +127,7 @@ impl EntityHandler<Deposit> for SqlAccount {
                 &[SqlValue::Integer(msg.cents as i64)],
             )
             .expect("insert");
-        (vec![], total(ctx))
+        total(ctx)
     }
 }
 
@@ -144,14 +139,9 @@ impl Message for ReadTotal {
     const MANIFEST: Manifest = Manifest::new("bank.SqlReadTotal");
 }
 impl EntityHandler<ReadTotal> for SqlAccount {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: ReadTotal,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, i64) {
+    async fn handle(&mut self, _msg: ReadTotal, ctx: &mut EntityCtx<Self>) -> i64 {
         ensure_schema(ctx);
-        (vec![], total(ctx))
+        total(ctx)
     }
 }
 
@@ -472,14 +462,8 @@ impl Message for Collect {
     const MANIFEST: Manifest = Manifest::new("test.SqlCollect");
 }
 impl EntityHandler<Collect> for Ledger {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: Collect,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, ()) {
+    async fn handle(&mut self, _msg: Collect, ctx: &mut EntityCtx<Self>) {
         ctx.blobs().collect(&BTreeSet::new()).await;
-        (vec![], ())
     }
 }
 

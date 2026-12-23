@@ -83,16 +83,10 @@ impl Message for Put {
     const MANIFEST: Manifest = Manifest::new("test.Blob.Put");
 }
 impl EntityHandler<Put> for BlobEntity {
-    async fn handle(
-        &self,
-        _: &Stored,
-        msg: Put,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<BlobId>, Result<BlobId, String>) {
-        match ctx.blobs().put(msg.0).await {
-            Ok(id) => (vec![id], Ok(id)),
-            Err(e) => (vec![], Err(e.to_string())),
-        }
+    async fn handle(&mut self, msg: Put, ctx: &mut EntityCtx<Self>) -> Result<BlobId, String> {
+        let id = ctx.blobs().put(msg.0).await.map_err(|e| e.to_string())?;
+        ctx.persist([id]).await;
+        Ok(id)
     }
 }
 
@@ -103,19 +97,11 @@ impl Message for Fetch {
     const MANIFEST: Manifest = Manifest::new("test.Blob.Fetch");
 }
 impl EntityHandler<Fetch> for BlobEntity {
-    async fn handle(
-        &self,
-        _: &Stored,
-        msg: Fetch,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<BlobId>, Result<Vec<u8>, String>) {
-        (
-            vec![],
-            ctx.blobs()
-                .get(msg.0, None)
-                .await
-                .map_err(|e| e.to_string()),
-        )
+    async fn handle(&mut self, msg: Fetch, ctx: &mut EntityCtx<Self>) -> Result<Vec<u8>, String> {
+        ctx.blobs()
+            .get(msg.0, None)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -105,11 +105,11 @@ impl Message for Append {
     const MANIFEST: Manifest = Manifest::new("test.ChunkedAppend");
 }
 impl EntityHandler<Append> for Transcript {
-    async fn handle(&self, _: &Entries, msg: Append, ctx: &EntityCtx<Self>) -> (Vec<String>, ()) {
+    async fn handle(&mut self, msg: Append, ctx: &mut EntityCtx<Self>) {
         if msg.compact {
             drop(ctx.compact());
         }
-        (vec![filler(msg.nth, msg.bytes)], ())
+        ctx.persist([filler(msg.nth, msg.bytes)]).await;
     }
 }
 
@@ -122,9 +122,8 @@ impl Message for Collect {
     const MANIFEST: Manifest = Manifest::new("test.ChunkedCollect");
 }
 impl EntityHandler<Collect> for Transcript {
-    async fn handle(&self, _: &Entries, _: Collect, ctx: &EntityCtx<Self>) -> (Vec<String>, ()) {
+    async fn handle(&mut self, _: Collect, ctx: &mut EntityCtx<Self>) {
         ctx.blobs().collect(&BTreeSet::new()).await;
-        (vec![], ())
     }
 }
 

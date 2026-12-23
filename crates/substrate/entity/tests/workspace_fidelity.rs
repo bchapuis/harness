@@ -85,11 +85,10 @@ impl Message for Run {
 }
 impl EntityHandler<Run> for Studio {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         Run(steps): Run,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Option<(usize, usize)>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Option<(usize, usize)> {
         let root = ctx.workspace().dir_path().expect("dir");
         let mut last = None;
         for step in steps {
@@ -123,7 +122,7 @@ impl EntityHandler<Run> for Studio {
                 }
             }
         }
-        (vec![], last)
+        last
     }
 }
 
@@ -136,17 +135,15 @@ impl Message for List {
 }
 impl EntityHandler<List> for Studio {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         _: List,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<Vec<String>, WorkspaceError>) {
-        let listed = ctx.workspace().dir_path().map(|root| {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        ctx.workspace().dir_path().map(|root| {
             let mut out = Vec::new();
             list(&root, "", &mut out);
             out
-        });
-        (vec![], listed)
+        })
     }
 }
 

@@ -3,7 +3,7 @@
 //! `docs/entity-facets-spec.md`.
 //!
 //! - An application implements [`Entity`] and [`EntityHandler`], lists its
-//!   commands in an [`EntityRegistry`], and decides through an [`EntityCtx`].
+//!   commands in an [`EntityRegistry`], and persists through an [`EntityCtx`].
 //!   Callers address entities through [`Entities`] and [`EntityRef`].
 //! - [`facet`] holds the built-in storage features, [`store`] the durable
 //!   storage a deployment wires, and [`cluster`] the sharding and replication.
@@ -29,6 +29,7 @@ mod host;
 mod journal;
 mod metrics;
 mod node;
+mod persist;
 mod shard;
 mod subscription;
 mod system;

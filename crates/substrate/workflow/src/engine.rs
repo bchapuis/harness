@@ -48,9 +48,8 @@ fn backoff(failures: u32, jitter: u64) -> Option<Duration> {
 
 /// Where an activation stands with its orphan set (§5).
 enum Phase<K> {
-    Fresh,
-    /// The `Interrupt` members, classified at the first sight of committed
-    /// state and resolved by the first tick.
+    /// The `Interrupt` members of the state the activation began with, which
+    /// the first tick resolves.
     Classified(BTreeSet<K>),
     Ticked,
 }
@@ -75,7 +74,7 @@ struct Scope<K> {
 }
 
 impl<K: Ord + Clone> Scope<K> {
-    fn new() -> Self {
+    fn new(orphans: BTreeSet<K>) -> Self {
         // A number never used before in this process. An outcome never leaves
         // its process (§3.2), so that is as far as it has to be unique, and it
         // is only ever compared for equality.
@@ -84,22 +83,10 @@ impl<K: Ord + Clone> Scope<K> {
             activation: NEXT.fetch_add(1, Ordering::Relaxed),
             claims: BTreeSet::new(),
             backoff: BTreeMap::new(),
-            phase: Phase::Fresh,
+            phase: Phase::Classified(orphans),
             quiescent: false,
             tick_owed: false,
             staged: Vec::new(),
-        }
-    }
-
-    /// A handler sees the committed state before its own records, so the first
-    /// one to reach the engine classifies from the rehydrated state, and work
-    /// its records create is not mistaken for an orphan.
-    fn classify<E>(&mut self, desired: &[crate::Pending<K, E>]) {
-        if matches!(self.phase, Phase::Fresh) {
-            let interrupt = desired
-                .iter()
-                .filter(|p| p.on_orphan == OnOrphan::Interrupt);
-            self.phase = Phase::Classified(interrupt.map(|p| p.key.clone()).collect());
         }
     }
 }
@@ -113,7 +100,7 @@ pub struct WorkflowEngine<D: Workflow> {
 impl<D: Workflow> Default for WorkflowEngine<D> {
     fn default() -> Self {
         WorkflowEngine {
-            scope: Mutex::new(Scope::new()),
+            scope: Mutex::new(Scope::new(BTreeSet::new())),
         }
     }
 }
@@ -125,9 +112,16 @@ impl<D: Workflow> WorkflowEngine<D> {
         self.scope.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Start empty and queue the first tick, which is all of resume (§5).
-    pub fn on_activate(&self, ctx: &HookCtx<D>) {
-        *self.lock() = Scope::new();
+    /// Start empty but for the orphans, and queue the first tick, which is all
+    /// of resume (§5). Work that a later record creates is no orphan.
+    pub fn started(&self, workflow: &D, ctx: &HookCtx<D>) {
+        let orphans = workflow
+            .pending(ctx.state())
+            .into_iter()
+            .filter(|p| p.on_orphan == OnOrphan::Interrupt)
+            .map(|p| p.key)
+            .collect();
+        *self.lock() = Scope::new(orphans);
         tell(ctx, Tick);
     }
 
@@ -139,14 +133,10 @@ impl<D: Workflow> WorkflowEngine<D> {
         scope.quiescent && !scope.tick_owed
     }
 
-    /// Queue a tick after this handler's records commit (§4.2), with the state
-    /// the handler was given. A request from outside the engine also wakes
-    /// every key at rest: someone asked.
-    pub fn tick(&self, workflow: &D, state: &D::State, ctx: &EntityCtx<D>) {
+    /// Queue a tick after this handler's records commit (§4.2). A request from
+    /// outside the engine also wakes every key at rest: someone asked.
+    pub fn tick(&self, ctx: &EntityCtx<D>) {
         let mut scope = self.lock();
-        if matches!(scope.phase, Phase::Fresh) {
-            scope.classify(&workflow.pending(state));
-        }
         scope.backoff.retain(|_, (_, until)| until.is_some());
         scope.tick_owed = true;
         drop(scope);
@@ -154,11 +144,10 @@ impl<D: Workflow> WorkflowEngine<D> {
     }
 
     /// One tick (§4.2): the body of the consumer's [`Tick`] handler.
-    pub fn advance(&self, workflow: &D, state: &D::State, ctx: &EntityCtx<D>) {
-        let desired = workflow.pending(state);
+    pub fn advance(&self, workflow: &D, ctx: &EntityCtx<D>) {
+        let desired = workflow.pending(ctx.state());
         let now = ctx.system().now();
         let mut scope = self.lock();
-        scope.classify(&desired);
 
         let live: BTreeSet<D::Key> = desired.iter().map(|p| p.key.clone()).collect();
         scope.claims.retain(|k| live.contains(k));
@@ -248,16 +237,11 @@ impl<D: Workflow> WorkflowEngine<D> {
         }
     }
 
-    /// Discard a straggler or an earlier activation's outcome, or fold the
-    /// outcome through the consumer's settle and re-enter the cycle (§5): the
-    /// body of the consumer's [`Settled`] handler.
-    pub async fn settled(
-        &self,
-        workflow: &D,
-        state: &D::State,
-        msg: Settled<D>,
-        ctx: &EntityCtx<D>,
-    ) -> Vec<D::Event> {
+    /// Discard a straggler or an earlier activation's outcome, or turn the
+    /// outcome into records through the consumer's settle and re-enter the
+    /// cycle (§5). The consumer's [`Settled`] handler persists the records.
+    #[must_use = "the outcome is durable only once its records are persisted"]
+    pub fn settled(&self, workflow: &D, msg: Settled<D>, ctx: &EntityCtx<D>) -> Vec<D::Event> {
         let Settled {
             activation,
             key,
@@ -269,22 +253,15 @@ impl<D: Workflow> WorkflowEngine<D> {
         if activation != self.lock().activation {
             return Vec::new();
         }
-        let desired = workflow.pending(state);
-        let straggler = !desired.iter().any(|p| p.key == key);
-        {
-            let mut scope = self.lock();
-            scope.classify(&desired);
-            if straggler {
-                scope.claims.remove(&key);
-            }
-        }
-        if straggler {
+        let desired = workflow.pending(ctx.state());
+        if !desired.iter().any(|p| p.key == key) {
+            self.lock().claims.remove(&key);
             emit(ctx, event(ctx, &key, EventKind::Discarded));
             return Vec::new();
         }
 
         let ok = outcome.is_ok();
-        let records = workflow.settle(state, &key, outcome, ctx).await;
+        let records = workflow.settle(&key, outcome, ctx);
         let committed = !records.is_empty();
         let mut scope = self.lock();
         scope.claims.remove(&key);

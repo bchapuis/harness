@@ -83,7 +83,7 @@ fn steps_run_sleep_and_finish() {
         }
         let (sim, recorder, pipelines) =
             rig(seed, idle_after, fx.clone(), PipelineConfig::default());
-        // The entity drives from `on_activate`, so a read is enough to start it.
+        // The entity drives from `started`, so a read is enough to start it.
         let g = pipelines.entity("p/0");
         sim.block_on(async move {
             let _ = g.ask(ReadMemo).await;

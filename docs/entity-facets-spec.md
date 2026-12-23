@@ -32,9 +32,9 @@ A **facet** is a durable storage feature of one entity, built from records and b
 - **Form, stage:** a facet's committed state as the host holds it; one decision's writes through the facet, before its batch.
 - **Logical and physical facets:** a logical facet's form changes only by folding its records; a physical facet's form is node-local state a decision changes directly, and a **capture** records its delta.
 - **Composite snapshot:** facet 0's state and every declared facet's contribution at one position *S* of the record order.
-- **Accessor:** a declared facet's operations (§5) on a decision's context.
+- **Accessor:** a declared facet's operations (§5) on a handler's context.
 - **Durable tree, exclusions:** the workspace directory's subdirectories, regular files, and symbolic links that have a valid UTF-8 path with no component among the facet's exclusions; the names an entity type declares with the facet, by default `node_modules`, `target`, `.venv`, `.git`, `__pycache__`, `dist`, and `build`.
-- **Deadline, alarm decision, alarm index:** the instant an entity's alarm is due; the decision a due deadline runs (entity §4); the pending deadlines of one hosted type's entities in one shard, held by an entity of type `entity.AlarmIndex` (§6.2).
+- **Deadline, alarm decision, alarm index:** the instant an entity's alarm is due; the first decision of the handler a due deadline starts (entity §4); the pending deadlines of one hosted type's entities in one shard, held by an entity of type `entity.AlarmIndex` (§6.2).
 - **Step, step id, memo, launch guard:** an external effect whose result returns to its entity as an `entity.StepDone` command (§6.2); the step's name; the committed results by step id; the steps the current activation has launched, never journaled.
 
 ---
@@ -73,9 +73,9 @@ The host's side:
 A boundary between a consumer and the host.
 
 - A consumer declares up to four distinct facets, which fixes the tags replay recognizes (§4.1).
-- The host MUST offer each declared facet's accessor on every decision's context (entity §3.1), and to a decision alone.
+- The host MUST offer each declared facet's accessor on every handler's context (entity §3.1), and to a handler alone.
 - An undeclared facet is refused at build time (**E10**), and so is a hook (entity §3.1) that would stage a write.
-- An accessor MUST stage only after its fallible work succeeds; staged writes commit even under an application-error reply (entity §4).
+- An accessor MUST stage only after its fallible work succeeds. Staged writes commit with the decision's events, at a persist or at the handler's return (entity §6), even under an application-error reply (entity §4).
 - A logical facet's accessor MUST read committed state plus the current decision's staged writes.
 
 ---
@@ -108,7 +108,7 @@ A boundary between a consumer and the host.
 - A facet MUST NOT collect the blob area.
 - The consumer invokes the collection (entity-storage §9) with its own roots, and the host MUST add every facet's root set, facet 0's included.
 - Facet 0's root set is the chunks of the snapshot the activation restored and of every snapshot it has saved since. Those name only the snapshots this activation knows of, so a collection drops nothing until every quorum would restore one of them (entity-storage §9).
-- A collection MUST keep every blob the activation has put since its current or latest decision began.
+- A collection MUST keep every blob the activation has put since its current or latest handler began: a handler can put a blob in one decision and name it in a later one.
 - A put concurrent with a collection MUST either be kept by that collection or take effect after it.
 
 ---
@@ -205,6 +205,7 @@ At most one pending deadline per entity.
 
 - A due deadline, at once if past, runs the alarm decision through entity §6, whose batch clears it unless the decision sets a new one; a failed commit leaves it pending (**E21**).
 - A deadline that a later set or clear replaced MUST NOT run the alarm decision.
+- A consumer that needs its alarm again MUST set it in the alarm decision, before its handler's first persist. One set later commits apart from the clear, and an activation that ends between the two leaves the entity with no alarm.
 - A node hosting a type that declares the alarm facet MUST host the alarm index.
 - The alarm index is an entity type of its own. It takes the configuration of the first alarm-declaring type its node hosts, and every node of a cluster MUST host it under the same configuration.
 - A committed deadline MUST run the alarm decision once due, on the shard's current leader, whether or not the entity is resident.

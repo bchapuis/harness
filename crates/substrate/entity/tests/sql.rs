@@ -58,9 +58,7 @@ impl Message for Noop {
     const MANIFEST: Manifest = Manifest::new("test.SqlNoop");
 }
 impl EntityHandler<Noop> for Ledger {
-    async fn handle(&self, _state: &(), _msg: Noop, _ctx: &EntityCtx<Self>) -> (Vec<NoEvent>, ()) {
-        (vec![], ())
-    }
+    async fn handle(&mut self, _msg: Noop, _ctx: &mut EntityCtx<Self>) {}
 }
 
 /// What the guards of the handler surface answered.
@@ -84,12 +82,7 @@ impl Message for Guards {
     const MANIFEST: Manifest = Manifest::new("test.SqlGuards");
 }
 impl EntityHandler<Guards> for Ledger {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: Guards,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Guarded) {
+    async fn handle(&mut self, _msg: Guards, ctx: &mut EntityCtx<Self>) -> Guarded {
         ensure_schema(ctx);
         let sql = ctx.sql();
         let err = |q: &str| sql.query_one(q, &[]).expect_err(q).to_string();
@@ -144,15 +137,15 @@ impl EntityHandler<Guards> for Ledger {
         // The denials must not poison the transaction the facet commits at seal.
         sql.execute("INSERT INTO entries VALUES ('guard', 3)", &[])
             .expect("insert after the denials");
-        let guarded = Guarded {
+
+        Guarded {
             columns,
             one_of_zero,
             one_of_two,
             over_cap,
             rows_at_cap,
             misbehaviors,
-        };
-        (vec![], guarded)
+        }
     }
 }
 
@@ -164,17 +157,12 @@ impl Message for CountGuard {
     const MANIFEST: Manifest = Manifest::new("test.SqlCountGuard");
 }
 impl EntityHandler<CountGuard> for Ledger {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: CountGuard,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, i64) {
+    async fn handle(&mut self, _msg: CountGuard, ctx: &mut EntityCtx<Self>) -> i64 {
         let row = ctx
             .sql()
             .query_one("SELECT COUNT(*) FROM entries WHERE name = 'guard'", &[])
             .expect("count");
-        (vec![], integer(row))
+        integer(row)
     }
 }
 
@@ -221,12 +209,7 @@ impl Message for FlakyInsert {
     const MANIFEST: Manifest = Manifest::new("test.SqlFlakyInsert");
 }
 impl EntityHandler<FlakyInsert> for Flaky {
-    async fn handle(
-        &self,
-        _state: &(),
-        msg: FlakyInsert,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Unencodable>, i64) {
+    async fn handle(&mut self, msg: FlakyInsert, ctx: &mut EntityCtx<Self>) -> i64 {
         let sql = ctx.sql();
         sql.execute("CREATE TABLE IF NOT EXISTS t (x INTEGER)", &[])
             .expect("ddl");
@@ -234,7 +217,9 @@ impl EntityHandler<FlakyInsert> for Flaky {
         sql.execute("INSERT INTO t (x) VALUES (1)", &[])
             .expect("insert");
         let events = if msg.0 { vec![Unencodable] } else { vec![] };
-        (events, before)
+        let reply = before;
+        ctx.persist(events).await;
+        reply
     }
 }
 
@@ -507,9 +492,9 @@ impl Message for Fill {
     const MANIFEST: Manifest = Manifest::new("test.SqlFill");
 }
 impl EntityHandler<Fill> for Bin {
-    async fn handle(&self, _state: &(), msg: Fill, ctx: &EntityCtx<Self>) -> (Vec<NoEvent>, Wrote) {
+    async fn handle(&mut self, msg: Fill, ctx: &mut EntityCtx<Self>) -> Wrote {
         let insert = "INSERT INTO rows (b) VALUES (randomblob(3000))";
-        (vec![], write(ctx, &vec![insert; msg.0]))
+        write(ctx, &vec![insert; msg.0])
     }
 }
 
@@ -522,14 +507,9 @@ impl Message for Rewrite {
     const MANIFEST: Manifest = Manifest::new("test.SqlRewrite");
 }
 impl EntityHandler<Rewrite> for Bin {
-    async fn handle(
-        &self,
-        _state: &(),
-        msg: Rewrite,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Wrote) {
+    async fn handle(&mut self, msg: Rewrite, ctx: &mut EntityCtx<Self>) -> Wrote {
         let update = format!("UPDATE rows SET b = randomblob(3000) WHERE id <= {}", msg.0);
-        (vec![], write(ctx, &[&update]))
+        write(ctx, &[&update])
     }
 }
 
@@ -542,12 +522,7 @@ impl Message for Look {
     const MANIFEST: Manifest = Manifest::new("test.SqlLook");
 }
 impl EntityHandler<Look> for Bin {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: Look,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Vec<(i64, String)>) {
+    async fn handle(&mut self, _msg: Look, ctx: &mut EntityCtx<Self>) -> Vec<(i64, String)> {
         let sql = ctx.sql();
         let tables = sql
             .query_one(
@@ -556,10 +531,10 @@ impl EntityHandler<Look> for Bin {
             )
             .expect("tables");
         if integer(tables) == 0 {
-            return (vec![], vec![]);
+            return vec![];
         }
-        let rows = sql
-            .query("SELECT id, hex(substr(b, 1, 8)) FROM rows ORDER BY id", &[])
+
+        sql.query("SELECT id, hex(substr(b, 1, 8)) FROM rows ORDER BY id", &[])
             .expect("look")
             .rows
             .into_iter()
@@ -567,8 +542,7 @@ impl EntityHandler<Look> for Bin {
                 (SqlValue::Integer(id), SqlValue::Text(head)) => (*id, head.clone()),
                 other => panic!("unexpected row {other:?}"),
             })
-            .collect();
-        (vec![], rows)
+            .collect()
     }
 }
 
@@ -769,18 +743,17 @@ impl Message for Script {
 }
 impl EntityHandler<Script> for Ledger {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         Script(statements): Script,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Vec<Option<SqlError>>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Vec<Option<SqlError>> {
         ensure_schema(ctx);
         let sql = ctx.sql();
         let run = |(query, statement): (bool, String)| match query {
             true => sql.query_one(&statement, &[]).err(),
             false => sql.execute(&statement, &[]).err(),
         };
-        (vec![], statements.into_iter().map(run).collect())
+        statements.into_iter().map(run).collect()
     }
 }
 

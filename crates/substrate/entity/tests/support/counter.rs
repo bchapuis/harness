@@ -74,13 +74,9 @@ impl Message for Add {
 }
 
 impl<S: EntitySystem> EntityHandler<Add> for CounterOn<S> {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        msg: Add,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+    async fn handle(&mut self, msg: Add, ctx: &mut EntityCtx<Self>) -> i64 {
+        ctx.persist([CounterEvent::Added(msg.0)]).await;
+        ctx.state().value
     }
 }
 
@@ -93,13 +89,9 @@ impl Message for ReadCount {
 }
 
 impl<S: EntitySystem> EntityHandler<ReadCount> for CounterOn<S> {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        _msg: ReadCount,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![], state.value)
+    async fn handle(&mut self, _msg: ReadCount, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
+        state.value
     }
 }
 

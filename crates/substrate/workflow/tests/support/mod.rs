@@ -197,8 +197,8 @@ impl<S: EntitySystem> Entity for Fanout<S> {
         r.accept::<Crash>();
     }
 
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
-        self.engine.on_activate(ctx);
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
+        self.engine.started(self, ctx);
         Ok(())
     }
 
@@ -259,13 +259,13 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
         }
     }
 
-    async fn settle(
+    fn settle(
         &self,
-        state: &FanoutState,
         key: &TaskId,
         outcome: Result<Answer, EffectError>,
-        _ctx: &EntityCtx<Self>,
+        ctx: &EntityCtx<Self>,
     ) -> Vec<FanoutRecord> {
+        let state = ctx.state();
         if state.silent.contains(key) {
             return Vec::new();
         }
@@ -279,25 +279,15 @@ impl<S: EntitySystem> Workflow for Fanout<S> {
 }
 
 impl<S: EntitySystem> EntityHandler<Tick> for Fanout<S> {
-    async fn handle(
-        &self,
-        state: &FanoutState,
-        _: Tick,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<FanoutRecord>, ()) {
-        self.engine.advance(self, state, ctx);
-        (Vec::new(), ())
+    async fn handle(&mut self, _: Tick, ctx: &mut EntityCtx<Self>) {
+        self.engine.advance(self, ctx);
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Settled<Fanout<S>>> for Fanout<S> {
-    async fn handle(
-        &self,
-        state: &FanoutState,
-        msg: Settled<Fanout<S>>,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<FanoutRecord>, ()) {
-        (self.engine.settled(self, state, msg, ctx).await, ())
+    async fn handle(&mut self, msg: Settled<Fanout<S>>, ctx: &mut EntityCtx<Self>) {
+        let records = self.engine.settled(self, msg, ctx);
+        ctx.persist(records).await;
     }
 }
 
@@ -314,15 +304,11 @@ impl Message for Request {
 }
 
 impl<S: EntitySystem> EntityHandler<Request> for Fanout<S> {
-    async fn handle(
-        &self,
-        state: &FanoutState,
-        msg: Request,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<FanoutRecord>, ()) {
-        self.engine.tick(self, state, ctx);
+    async fn handle(&mut self, msg: Request, ctx: &mut EntityCtx<Self>) {
+        self.engine.tick(ctx);
         let Request { tasks, silent } = msg;
-        (vec![FanoutRecord::Requested { tasks, silent }], ())
+        ctx.persist([FanoutRecord::Requested { tasks, silent }])
+            .await;
     }
 }
 
@@ -337,16 +323,12 @@ impl Message for RequestAndCheck {
 }
 
 impl<S: EntitySystem> EntityHandler<RequestAndCheck> for Fanout<S> {
-    async fn handle(
-        &self,
-        state: &FanoutState,
-        msg: RequestAndCheck,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<FanoutRecord>, bool) {
-        self.engine.tick(self, state, ctx);
+    async fn handle(&mut self, msg: RequestAndCheck, ctx: &mut EntityCtx<Self>) -> bool {
+        self.engine.tick(ctx);
         let (tasks, silent) = (msg.0, Vec::new());
         let record = FanoutRecord::Requested { tasks, silent };
-        (vec![record], self.can_hibernate(state))
+        ctx.persist([record]).await;
+        self.can_hibernate(ctx.state())
     }
 }
 
@@ -359,14 +341,9 @@ impl Message for Retract {
 }
 
 impl<S: EntitySystem> EntityHandler<Retract> for Fanout<S> {
-    async fn handle(
-        &self,
-        state: &FanoutState,
-        msg: Retract,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<FanoutRecord>, ()) {
-        self.engine.tick(self, state, ctx);
-        (vec![FanoutRecord::Retracted { task: msg.0 }], ())
+    async fn handle(&mut self, msg: Retract, ctx: &mut EntityCtx<Self>) {
+        self.engine.tick(ctx);
+        ctx.persist([FanoutRecord::Retracted { task: msg.0 }]).await;
     }
 }
 
@@ -382,14 +359,10 @@ impl Message for Status {
 }
 
 impl<S: EntitySystem> EntityHandler<Status> for Fanout<S> {
-    async fn handle(
-        &self,
-        state: &FanoutState,
-        _: Status,
-        _: &EntityCtx<Self>,
-    ) -> (Vec<FanoutRecord>, StatusReply) {
+    async fn handle(&mut self, _: Status, ctx: &mut EntityCtx<Self>) -> StatusReply {
+        let state = ctx.state();
         let outstanding = self.pending(state).into_iter().map(|p| p.key).collect();
-        (vec![], (state.done.clone(), state.finished, outstanding))
+        (state.done.clone(), state.finished, outstanding)
     }
 }
 
@@ -404,12 +377,7 @@ impl Message for Crash {
 }
 
 impl<S: EntitySystem> EntityHandler<Crash> for Fanout<S> {
-    async fn handle(
-        &self,
-        _: &FanoutState,
-        _: Crash,
-        _: &EntityCtx<Self>,
-    ) -> (Vec<FanoutRecord>, ()) {
+    async fn handle(&mut self, _: Crash, _ctx: &mut EntityCtx<Self>) {
         panic!("scripted crash")
     }
 }

@@ -42,7 +42,7 @@ Each section covers one spec and holds up to three kinds of entry, in this order
 - **Event reads without a lease:** while a shard's lease has lapsed, an event read waits for a quorum round that began after it did (entity §7.1), and asks again every 50 ms until the round ends, so it costs up to one such interval more than the round.
 - **Subscriptions across hibernation:** a subscription does not survive hibernation (entity §7.2). A follower re-subscribes and backfills after every idle eviction, which activates the entity it follows again.
 - **A waiting event read:** no event read answers once the head passes a given sequence number, so a follower combines a subscription with event reads.
-- **The decision's context:** a decision can watch an actor and reach its facets; it cannot spawn a child or use the rest of an actor handler's context.
+- **The handler's context:** a handler can watch an actor and reach its facets; it cannot end a watch, spawn a child, or use the rest of an actor handler's context.
 - **Per-entity authorization:** commands can be gated by peer and manifest only, not by entity id (entity §11).
 - **Not built:** transactions or sagas across entities, and a derive for entity types (entity §1.1).
 

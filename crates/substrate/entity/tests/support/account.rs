@@ -59,14 +59,12 @@ impl Message for Deposit {
     const MANIFEST: Manifest = Manifest::new("bank.Deposit");
 }
 impl EntityHandler<Deposit> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        msg: Deposit,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
+    async fn handle(&mut self, msg: Deposit, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
         let cents = state.cents + msg.cents as i64;
-        (vec![Ledger::Deposited(msg.cents)], cents)
+        let reply = cents;
+        ctx.persist([Ledger::Deposited(msg.cents)]).await;
+        reply
     }
 }
 
@@ -79,17 +77,15 @@ impl Message for Withdraw {
     const MANIFEST: Manifest = Manifest::new("bank.Withdraw");
 }
 impl EntityHandler<Withdraw> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        msg: Withdraw,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, Result<i64, Overdraft>) {
+    async fn handle(&mut self, msg: Withdraw, ctx: &mut EntityCtx<Self>) -> Result<i64, Overdraft> {
+        let state = ctx.state();
         if (state.cents as u64) < msg.cents {
-            return (vec![], Err(Overdraft));
+            return Err(Overdraft);
         }
         let cents = state.cents - msg.cents as i64;
-        (vec![Ledger::Withdrew(msg.cents)], Ok(cents))
+        let reply = Ok(cents);
+        ctx.persist([Ledger::Withdrew(msg.cents)]).await;
+        reply
     }
 }
 
@@ -100,12 +96,8 @@ impl Message for ReadBalance {
     const MANIFEST: Manifest = Manifest::new("bank.ReadBalance");
 }
 impl EntityHandler<ReadBalance> for Account {
-    async fn handle(
-        &self,
-        state: &Balance,
-        _msg: ReadBalance,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Ledger>, i64) {
-        (vec![], state.cents)
+    async fn handle(&mut self, _msg: ReadBalance, ctx: &mut EntityCtx<Self>) -> i64 {
+        let state = ctx.state();
+        state.cents
     }
 }

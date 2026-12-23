@@ -59,8 +59,8 @@ impl<S: EntitySystem> Entity for Timer<S> {
         r.accept::<ReadFired>();
     }
 
-    async fn on_alarm(&self, _s: &TimerState, _ctx: &EntityCtx<Self>) -> Vec<TimerEvent> {
-        vec![TimerEvent::Fired]
+    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+        ctx.persist([TimerEvent::Fired]).await;
     }
 }
 
@@ -76,14 +76,8 @@ impl Message for Arm {
 }
 
 impl<S: EntitySystem> EntityHandler<Arm> for Timer<S> {
-    async fn handle(
-        &self,
-        _s: &TimerState,
-        m: Arm,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<TimerEvent>, ()) {
+    async fn handle(&mut self, m: Arm, ctx: &mut EntityCtx<Self>) {
         ctx.alarm().set_after(Duration::from_millis(m.after_ms));
-        (vec![], ())
     }
 }
 
@@ -96,12 +90,8 @@ impl Message for ReadFired {
 }
 
 impl<S: EntitySystem> EntityHandler<ReadFired> for Timer<S> {
-    async fn handle(
-        &self,
-        s: &TimerState,
-        _m: ReadFired,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<TimerEvent>, u64) {
-        (vec![], s.fired)
+    async fn handle(&mut self, _m: ReadFired, ctx: &mut EntityCtx<Self>) -> u64 {
+        let s = ctx.state();
+        s.fired
     }
 }

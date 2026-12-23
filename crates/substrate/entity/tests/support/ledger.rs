@@ -50,7 +50,7 @@ impl Message for Add {
     const MANIFEST: Manifest = Manifest::new("test.SqlAdd");
 }
 impl EntityHandler<Add> for Ledger {
-    async fn handle(&self, _state: &(), msg: Add, ctx: &EntityCtx<Self>) -> (Vec<NoEvent>, i64) {
+    async fn handle(&mut self, msg: Add, ctx: &mut EntityCtx<Self>) -> i64 {
         ensure_schema(ctx);
         let sql = ctx.sql();
         sql.execute(
@@ -64,7 +64,7 @@ impl EntityHandler<Add> for Ledger {
         let SqlValue::Integer(count) = row[0] else {
             panic!("count is an integer");
         };
-        (vec![], count)
+        count
     }
 }
 
@@ -77,12 +77,7 @@ impl Message for AddRandom {
     const MANIFEST: Manifest = Manifest::new("test.SqlAddRandom");
 }
 impl EntityHandler<AddRandom> for Ledger {
-    async fn handle(
-        &self,
-        _state: &(),
-        _msg: AddRandom,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, i64) {
+    async fn handle(&mut self, _msg: AddRandom, ctx: &mut EntityCtx<Self>) -> i64 {
         ensure_schema(ctx);
         let sql = ctx.sql();
         sql.execute(
@@ -99,7 +94,7 @@ impl EntityHandler<AddRandom> for Ledger {
         let SqlValue::Integer(value) = row[0] else {
             panic!("cents is an integer");
         };
-        (vec![], value)
+        value
     }
 }
 
@@ -111,7 +106,7 @@ impl Message for Total {
     const MANIFEST: Manifest = Manifest::new("test.SqlTotal");
 }
 impl EntityHandler<Total> for Ledger {
-    async fn handle(&self, _state: &(), _msg: Total, ctx: &EntityCtx<Self>) -> (Vec<NoEvent>, i64) {
+    async fn handle(&mut self, _msg: Total, ctx: &mut EntityCtx<Self>) -> i64 {
         let row = ctx
             .sql()
             .query_one(
@@ -123,6 +118,6 @@ impl EntityHandler<Total> for Ledger {
         let SqlValue::Integer(total) = row[0] else {
             panic!("sum is an integer");
         };
-        (vec![], total)
+        total
     }
 }

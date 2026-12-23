@@ -68,8 +68,8 @@
 <rect x="787.0" y="207.0" width="22.0" height="18.0" fill="#e7e6fb" stroke="#4a43e0"/>
 <rect x="809.0" y="207.0" width="22.0" height="18.0" fill="#4a43e0" stroke="#4a43e0"/>
 <text x="60.0" y="80.0" font-size="12" fill="#4a43e0" text-anchor="start">handle</text>
-<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DECIDES ON THE CURRENT STATE: THE</text>
-<text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">EVENTS TO PERSIST, AND THE REPLY</text>
+<text x="60.0" y="100.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">DECIDES ON THE CURRENT STATE</text>
+<text x="60.0" y="113.0" font-size="9.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3">WHICH EVENTS TO PERSIST</text>
 <text x="60.0" y="129.0" font-size="8.5" fill="#4a43e0" text-anchor="start" letter-spacing="0.3" opacity="0.85">SO A DECISION CHANGES NOTHING UNTIL ITS EVENTS COMMIT</text>
 <path d="M655.0 92.0L695.0 92.0" fill="none" stroke="#b9b6f3"/>
 <path d="M689.0 95.5L695.0 92.0L689.0 88.5" fill="none" stroke="#b9b6f3"/>

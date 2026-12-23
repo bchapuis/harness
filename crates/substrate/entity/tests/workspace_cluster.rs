@@ -72,7 +72,7 @@ impl Entity for Studio {
 
     // Off the activation path, as the agent runtime does: collect orphaned chunks
     // and re-fan the live checkpoint chunks to the current replicas.
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         let blobs = ctx.blobs();
         ctx.system().launch(Box::pin(async move {
             blobs.collect(&BTreeSet::new()).await;
@@ -91,11 +91,10 @@ impl Message for Put {
 }
 impl EntityHandler<Put> for Studio {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         Put(path, bytes): Put,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<(), WorkspaceError>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), WorkspaceError> {
         let write = || -> Result<(), WorkspaceError> {
             let disk = ctx.workspace().dir_path()?.join(path);
             let io = |e: std::io::Error| WorkspaceError::Io(e.to_string());
@@ -103,7 +102,7 @@ impl EntityHandler<Put> for Studio {
             std::fs::write(&disk, bytes).map_err(io)?;
             ctx.workspace().capture().map(drop)
         };
-        (vec![], write())
+        write()
     }
 }
 
@@ -116,15 +115,13 @@ impl Message for Get {
 }
 impl EntityHandler<Get> for Studio {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         msg: Get,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<Vec<u8>, WorkspaceError>) {
-        let read = ctx.workspace().dir_path().and_then(|dir| {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<Vec<u8>, WorkspaceError> {
+        ctx.workspace().dir_path().and_then(|dir| {
             std::fs::read(dir.join(msg.0)).map_err(|e| WorkspaceError::Io(e.to_string()))
-        });
-        (vec![], read)
+        })
     }
 }
 
@@ -138,11 +135,10 @@ impl Message for Fill {
 }
 impl EntityHandler<Fill> for Studio {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         Fill(files): Fill,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<(), WorkspaceError>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), WorkspaceError> {
         let write = || -> Result<(), WorkspaceError> {
             let root = ctx.workspace().dir_path()?;
             for (path, len, seed) in files {
@@ -151,7 +147,7 @@ impl EntityHandler<Fill> for Studio {
             }
             ctx.workspace().capture().map(drop)
         };
-        (vec![], write())
+        write()
     }
 }
 
@@ -172,14 +168,13 @@ impl Message for Digests {
 }
 impl EntityHandler<Digests> for Studio {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         Digests(paths): Digests,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Vec<Option<BlobId>>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Vec<Option<BlobId>> {
         let root = ctx.workspace().dir_path().expect("materialized");
         let digest = |path| Some(BlobId::of(&std::fs::read(root.join(path)).ok()?));
-        (vec![], paths.into_iter().map(digest).collect())
+        paths.into_iter().map(digest).collect()
     }
 }
 
@@ -191,9 +186,8 @@ impl Message for Collect {
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceCollect");
 }
 impl EntityHandler<Collect> for Studio {
-    async fn handle(&self, _state: &(), _: Collect, ctx: &EntityCtx<Self>) -> (Vec<NoEvent>, ()) {
+    async fn handle(&mut self, _: Collect, ctx: &mut EntityCtx<Self>) {
         ctx.blobs().collect(&BTreeSet::new()).await;
-        (vec![], ())
     }
 }
 

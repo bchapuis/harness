@@ -358,6 +358,7 @@ impl<G: Entity> Activator<G> {
         let capabilities = self.capabilities.clone();
         let factory = Arc::clone(&self.factory);
         let activator = ctx.this();
+        let system = ctx.system().clone();
         let activated = id.clone();
         let entity_type = self.entity_type;
         let alarm_index = self.alarm_index.clone();
@@ -381,6 +382,7 @@ impl<G: Entity> Activator<G> {
             });
             Host::new(
                 (factory)(),
+                system.clone(),
                 shard_index,
                 tenure,
                 Arc::clone(&shard_map),

@@ -67,11 +67,10 @@ impl Message for Write {
 }
 impl<X: Exclusions> EntityHandler<Write> for Studio<X> {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         Write(path, content): Write,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<usize, WorkspaceError>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<usize, WorkspaceError> {
         let disk = ctx.workspace().dir_path().expect("dir").join(path);
         match content {
             Some(bytes) => {
@@ -80,8 +79,8 @@ impl<X: Exclusions> EntityHandler<Write> for Studio<X> {
             }
             None => std::fs::remove_file(&disk).expect("remove"),
         }
-        let staged = ctx.workspace().capture().map(|c| c.written + c.removed);
-        (vec![], staged)
+
+        ctx.workspace().capture().map(|c| c.written + c.removed)
     }
 }
 
@@ -93,14 +92,9 @@ impl Message for Get {
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceGet");
 }
 impl<X: Exclusions> EntityHandler<Get> for Studio<X> {
-    async fn handle(
-        &self,
-        _state: &(),
-        msg: Get,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Option<Vec<u8>>) {
+    async fn handle(&mut self, msg: Get, ctx: &mut EntityCtx<Self>) -> Option<Vec<u8>> {
         let dir = ctx.workspace().dir_path().expect("dir");
-        (vec![], std::fs::read(dir.join(msg.0)).ok())
+        std::fs::read(dir.join(msg.0)).ok()
     }
 }
 
@@ -246,15 +240,10 @@ impl Message for Clear {
     const MANIFEST: Manifest = Manifest::new("test.WorkspaceClear");
 }
 impl<X: Exclusions> EntityHandler<Clear> for Studio<X> {
-    async fn handle(
-        &self,
-        _state: &(),
-        _: Clear,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<(), WorkspaceError>) {
+    async fn handle(&mut self, _: Clear, ctx: &mut EntityCtx<Self>) -> Result<(), WorkspaceError> {
         let cleared = ctx.workspace().clear();
         drop(ctx.compact());
-        (vec![], cleared)
+        cleared
     }
 }
 

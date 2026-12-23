@@ -695,8 +695,8 @@ impl Message for Bump {
     const MANIFEST: Manifest = Manifest::new("test.Bump");
 }
 impl EntityHandler<Bump> for Pair {
-    async fn handle(&self, _: &PairState, _: Bump, _: &EntityCtx<Self>) -> (Vec<PairEvent>, ()) {
-        (vec![PairEvent::IncA, PairEvent::IncB], ())
+    async fn handle(&mut self, _: Bump, ctx: &mut EntityCtx<Self>) {
+        ctx.persist([PairEvent::IncA, PairEvent::IncB]).await;
     }
 }
 
@@ -707,13 +707,9 @@ impl Message for ReadPair {
     const MANIFEST: Manifest = Manifest::new("test.ReadPair");
 }
 impl EntityHandler<ReadPair> for Pair {
-    async fn handle(
-        &self,
-        state: &PairState,
-        _: ReadPair,
-        _: &EntityCtx<Self>,
-    ) -> (Vec<PairEvent>, (i64, i64)) {
-        (vec![], (state.a, state.b))
+    async fn handle(&mut self, _: ReadPair, ctx: &mut EntityCtx<Self>) -> (i64, i64) {
+        let state = ctx.state();
+        (state.a, state.b)
     }
 }
 

@@ -21,7 +21,7 @@ impl Entity for Keyed {
         event.unreachable()
     }
 
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         ctx.kv().delete("stale");
         Ok(())
     }

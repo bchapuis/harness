@@ -203,14 +203,9 @@ impl Message for SyncAlarm {
     const MANIFEST: Manifest = Manifest::new("entity.SyncAlarm");
 }
 impl<S: EntitySystem> EntityHandler<SyncAlarm> for AlarmIndex<S> {
-    async fn handle(
-        &self,
-        state: &Pending,
-        msg: SyncAlarm,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Change>, ()) {
-        let change = state.change(msg);
-        (change.into_iter().collect(), ())
+    async fn handle(&mut self, msg: SyncAlarm, ctx: &mut EntityCtx<Self>) {
+        let change = ctx.state().change(msg);
+        ctx.persist(change).await;
     }
 }
 
@@ -224,17 +219,13 @@ impl Message for ReadDueAlarms {
     const MANIFEST: Manifest = Manifest::new("entity.ReadDueAlarms");
 }
 impl<S: EntitySystem> EntityHandler<ReadDueAlarms> for AlarmIndex<S> {
-    async fn handle(
-        &self,
-        state: &Pending,
-        msg: ReadDueAlarms,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Change>, Vec<EntityId>) {
-        let due = state
+    async fn handle(&mut self, msg: ReadDueAlarms, ctx: &mut EntityCtx<Self>) -> Vec<EntityId> {
+        let due = ctx
+            .state()
             .slots
             .iter()
             .filter(|(_, slot)| slot.due <= msg.before);
-        (vec![], due.map(|(name, _)| name.clone()).collect())
+        due.map(|(name, _)| name.clone()).collect()
     }
 }
 
@@ -247,12 +238,11 @@ impl Message for ReadPendingAlarms {
 }
 impl<S: EntitySystem> EntityHandler<ReadPendingAlarms> for AlarmIndex<S> {
     async fn handle(
-        &self,
-        state: &Pending,
+        &mut self,
         _msg: ReadPendingAlarms,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Change>, Vec<(EntityId, u64)>) {
-        (vec![], state.all())
+        ctx: &mut EntityCtx<Self>,
+    ) -> Vec<(EntityId, u64)> {
+        ctx.state().all()
     }
 }
 

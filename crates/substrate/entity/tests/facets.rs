@@ -58,18 +58,12 @@ impl Message for Set {
     const MANIFEST: Manifest = Manifest::new("test.ProjectSet");
 }
 impl EntityHandler<Set> for Project {
-    async fn handle(
-        &self,
-        _writes: &u64,
-        Set(key, value): Set,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Wrote>, Vec<u8>) {
+    async fn handle(&mut self, Set(key, value): Set, ctx: &mut EntityCtx<Self>) -> Vec<u8> {
         ctx.kv().put(&key, value).await.expect("staged put");
         let echoed = ctx.kv().get(&key).await.expect("staged get");
-        (
-            vec![Wrote],
-            echoed.expect("a staged put is visible in-command"),
-        )
+        let reply = echoed.expect("a staged put is visible in-command");
+        ctx.persist([Wrote]).await;
+        reply
     }
 }
 
@@ -82,18 +76,13 @@ impl Message for SaveDoc {
     const MANIFEST: Manifest = Manifest::new("test.ProjectSaveDoc");
 }
 impl EntityHandler<SaveDoc> for Project {
-    async fn handle(
-        &self,
-        _writes: &u64,
-        SaveDoc(path, bytes): SaveDoc,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Wrote>, ()) {
+    async fn handle(&mut self, SaveDoc(path, bytes): SaveDoc, ctx: &mut EntityCtx<Self>) {
         let disk = ctx.workspace().dir_path().expect("dir").join(&path);
         std::fs::create_dir_all(disk.parent().expect("parent")).expect("mkdir");
         std::fs::write(&disk, bytes).expect("write");
         ctx.workspace().capture().expect("capture");
         ctx.kv().put("last", path.into_bytes()).await.expect("put");
-        (vec![Wrote], ())
+        ctx.persist([Wrote]).await;
     }
 }
 
@@ -105,9 +94,8 @@ impl Message for Del {
     const MANIFEST: Manifest = Manifest::new("test.ProjectDel");
 }
 impl EntityHandler<Del> for Project {
-    async fn handle(&self, _writes: &u64, msg: Del, ctx: &EntityCtx<Self>) -> (Vec<Wrote>, ()) {
+    async fn handle(&mut self, msg: Del, ctx: &mut EntityCtx<Self>) {
         ctx.kv().delete(msg.0);
-        (vec![], ())
     }
 }
 
@@ -120,14 +108,8 @@ impl Message for Collect {
     const MANIFEST: Manifest = Manifest::new("test.ProjectSweep");
 }
 impl EntityHandler<Collect> for Project {
-    async fn handle(
-        &self,
-        _writes: &u64,
-        _msg: Collect,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Wrote>, ()) {
+    async fn handle(&mut self, _msg: Collect, ctx: &mut EntityCtx<Self>) {
         ctx.blobs().collect(&BTreeSet::new()).await;
-        (vec![], ())
     }
 }
 
@@ -158,26 +140,22 @@ impl Message for Inspect {
     const MANIFEST: Manifest = Manifest::new("test.ProjectInspect");
 }
 impl EntityHandler<Inspect> for Project {
-    async fn handle(
-        &self,
-        writes: &u64,
-        _msg: Inspect,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Wrote>, Seen) {
+    async fn handle(&mut self, _msg: Inspect, ctx: &mut EntityCtx<Self>) -> Seen {
+        let writes = ctx.state();
         let kv = ctx.kv();
         let last = kv.get("last").await.expect("get").map(|path| {
             let path = String::from_utf8(path).expect("utf8");
             std::fs::read(ctx.workspace().dir_path().expect("dir").join(path)).expect("read")
         });
-        let seen = Seen {
+
+        Seen {
             writes: *writes,
             keys: kv.keys(""),
             theme: kv.get("theme").await.expect("get"),
             blob: kv.get("blob").await.expect("get"),
             last,
             spilled: ctx.blobs().has(BlobId::of(&big())).await.unwrap_or(false),
-        };
-        (vec![], seen)
+        }
     }
 }
 
@@ -294,13 +272,9 @@ impl Message for Writes {
     const MANIFEST: Manifest = Manifest::new("test.ProjectWrites");
 }
 impl EntityHandler<Writes> for WithoutKv {
-    async fn handle(
-        &self,
-        writes: &u64,
-        _msg: Writes,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Wrote>, u64) {
-        (vec![], *writes)
+    async fn handle(&mut self, _msg: Writes, ctx: &mut EntityCtx<Self>) -> u64 {
+        let writes = ctx.state();
+        *writes
     }
 }
 

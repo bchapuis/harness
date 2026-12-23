@@ -41,12 +41,12 @@ An entity is there so that state outlives the node that holds it: every change i
 
 | Step | Does | Why |
 |---|---|---|
-| `handle` | Decides on the current state: the events to persist, and the reply | So a decision changes nothing until its events commit |
+| `handle` | Decides on the current state which events to persist | So a decision changes nothing until its events commit |
 | Append | Appends the events to the journal, and admits no other command meanwhile | So the next decision sees the state these events give |
 | `apply` | Folds the committed events into the state | So the state is what the journal holds, live and on replay |
 | Reply | Releases the reply once the events are durable | So a caller never hears of a change that can be lost |
 
-Figure 1 draws the four steps on one entity. A decision that persists no event skips the two middle steps, and an alarm or a watched actor's termination starts a decision that has no caller and no reply (§4).
+Figure 1 draws the four steps on one entity. A handler that persists nothing skips the two middle steps. One that goes on after them reads the new state, and can persist again before it replies. An alarm or a watched actor's termination starts a handler that has no caller and no reply (§4).
 
 ![Figure 1, one command on one entity: four rows, each with what the step does, why, and the same drawing of a caller, a mailbox, the state, and the journal. In the first row the command goes from the caller through the mailbox to the state. In the second an arrow leads from the state to the journal, whose last cell is written. In the third an arrow leads back from the journal to the state, which is written. In the fourth the reply returns from the state to the caller.](figures/entity.svg)
 
@@ -66,10 +66,11 @@ The steps over the entity are the [workflow](workflow-spec.md), on the Agent's l
 
 The terms:
 
-- **Entity type:** a **behavior** (the fold, decisions, and hooks of §3.1) under a **type name**; two type names are independent types, even over one behavior.
+- **Entity type:** a **behavior** (the fold, handlers, and hooks of §3.1) under a **type name**; two type names are independent types, even over one behavior.
 - **Entity id:** a type name and a caller-chosen key.
-- **State:** the fold of an entity's committed **events** over the type's default state.
-- **Decision:** the type's function from the state and one input (a **command**, an actor message with a declared reply; a due alarm; or a watched actor's termination) to the events to persist and, for a command, the reply.
+- **State, memory:** the fold of an entity's committed **events** over the type's default state; what a behavior holds in its own fields, never journaled, which begins and ends with an activation.
+- **Input, handler:** a **command** (an actor message with a declared reply), a due alarm, or a watched actor's termination; the behavior's code for one kind of input, run once for each.
+- **Decision, persist:** a stretch of a handler's run that ends in one batch, from the handler's start or its last commit to its next persist or its return; the operation that ends a decision and lets the handler go on once the batch has committed.
 - **Record, batch, journal, sequence number, head, base, snapshot, shard, leader, term, durability level:** as entity-storage §2 defines them.
 - **Activation, host, activator:** the live, disposable instance of an entity on its shard's leader; the actor holding one activation (§6); the actor, one per node and type, that routes calls to hosts (§5.1).
 - **Reference:** a caller's handle on one entity id.
@@ -93,36 +94,47 @@ pub trait Entity: Sized + Send + 'static {
     const ENTITY_TYPE: &'static str;
     fn apply(state: &mut Self::State, event: &Self::Event);
     fn register(registry: &mut EntityRegistry<Self>);
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError>;
-    async fn on_deactivate(&mut self, ctx: &HookCtx<Self>);
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError>;
+    async fn stopped(&mut self, ctx: &HookCtx<Self>);
     fn can_hibernate(&self, state: &Self::State) -> bool;
-    async fn on_alarm(&self, state: &Self::State, ctx: &EntityCtx<Self>) -> Vec<Self::Event>;
-    async fn on_peer_terminated(&self, state: &Self::State, ctx: &EntityCtx<Self>, peer: &ActorId, reason: TerminationReason) -> Vec<Self::Event>;
+    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>);
 }
 
 pub trait EntityHandler<M: Message>: Entity {
-    async fn handle(&self, state: &Self::State, msg: M, ctx: &EntityCtx<Self>) -> (Vec<Self::Event>, M::Reply);
+    async fn handle(&mut self, msg: M, ctx: &mut EntityCtx<Self>) -> M::Reply;
 }
 ```
 
-Every method of `Entity` but `apply` has a default that does nothing, decides nothing, and permits.
+Every method of `Entity` but `apply` has a default that does nothing, persists nothing, and permits. The handlers and the hooks have the shape of an actor's (actor §3.1), and differ in what their context offers:
+
+| Operation | Offered to | Takes | Yields |
+|---|---|---|---|
+| identity | hooks and handlers | nothing | the entity id, a self-reference, and the system |
+| state | hooks and handlers | nothing | the state as of the last commit |
+| blobs | hooks and handlers | nothing | the blob area (entity-storage §9) |
+| watch | hooks and handlers | an actor id | nothing (§4) |
+| facets | handlers | nothing | the accessor of each facet the type declares (entity-facets §3.2) |
+| persist | handlers | events in order, possibly none | nothing, once the decision's batch has committed (§6) |
+| compact | handlers | nothing | whether a snapshot at the head is durable |
 
 The author's side:
 
 - `apply`, the fold, MUST be pure and deterministic: no I/O, clock, or entropy (**E2**).
 - `ENTITY_TYPE`, the type name, is REQUIRED and stable across runs and renames of the implementation.
-- `handle`, a command's decision, MUST NOT mutate state and MUST NOT perform durable I/O.
-- `register` lists each command the type accepts from the network (§5.2).
-- `on_alarm` is the alarm decision and `on_peer_terminated` the peer-termination decision (§4).
+- A handler MUST change state only by persisting events. Events that are only correct together MUST go in one persist, since the activation can end between two (§6).
+- A behavior MUST NOT need its memory to outlive the activation: a move, hibernation, or a failure drops it (§8).
+- A behavior MUST NOT need what a handler does after a commit to have happened: the node can be lost between the two (§1.1).
+- `register` lists each command the type accepts from the network (§5.2). It MUST NOT list `Terminated`, which only the runtime delivers.
+- `on_alarm` handles a due alarm, and `EntityHandler<Terminated>` a watched actor's termination (§4).
 
 The runtime's side:
 
-- `on_activate`, the activation hook, runs once before the first command and aborts the activation on error.
-- `on_deactivate`, the deactivation hook, runs once on every deactivation path (§8).
+- `started`, the activation hook, runs once, on the rebuilt state and before the first input, and aborts the activation on error.
+- `stopped`, the deactivation hook, runs once on every deactivation path (§8). The state it reads can be behind the journal, and after a fault in the fold it can be incomplete.
 - `can_hibernate`, the hibernation veto, is consulted only on idle eviction (§8).
-- A hook's `HookCtx` offers the entity id, a self-reference, the system, and the blob area (entity-storage §9).
-- A decision's `EntityCtx` offers those and also death watch (§4), the facet accessors (entity-facets §3.2), and a **compaction request**: the host snapshots at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8), and tells the requester whether a snapshot at the head is durable. A request whose batch fails to commit is answered that none is. The host saves that snapshot even when one at the head exists, so a replica that missed the first receives it.
-- Neither context can persist or mutate state.
+- What a context does not offer is refused at build time, and so is a watch by a type that does not handle `Terminated`.
+- No context lets a behavior change state other than by a persist.
+- A **compaction request** has the host snapshot at the head once the decision's batch commits, or at once when the batch is empty, whatever the snapshot trigger says (entity-storage §8). The answer comes after the decision has ended, so a handler MUST NOT await it in the decision that asked. A request whose batch fails to commit is answered that no snapshot is durable. The host saves that snapshot even when one at the head exists, so a replica that missed the first receives it.
 
 ### 3.2 References
 
@@ -153,8 +165,8 @@ The set of entity error kinds MUST be closed (actor §7):
 | Kind | Meaning |
 |---|---|
 | Call error | A transport or system failure reaching the activation (actor §7), an unregistered manifest included. |
-| Not leader | Leadership moved; the command did not commit, or the read did not answer (§7). Its hint names the believed leader (§5.2). |
-| Unavailable | No quorum, or a timed-out commit: ambiguous, the write can become visible later at its own sequence number. On a read, no quorum confirmed the leader (§7) or a local read failed: safe to re-ask. |
+| Not leader | Leadership moved; nothing of the command committed, or the read did not answer (§7). Its hint names the believed leader (§5.2). |
+| Unavailable | No quorum, a timed-out commit, or any failure to commit after an earlier batch of the same command committed (§6): ambiguous, a write can be visible already, or become so later at its own sequence number. On a read, no quorum confirmed the leader (§7) or a local read failed: safe to re-ask. |
 
 ### 3.3 The entity system
 
@@ -183,11 +195,11 @@ The runtime reports each append's outcome and latency (§6), each rehydration's 
 ## 4. The entity model
 
 - The fold yields identical state live and on replay from any snapshot and journal prefix (entity-storage §8, **E2**).
-- A decision sees the state before its input and persists nothing.
-- Only the host changes state, one decision at a time (§6).
+- A handler reads the state as of the last commit. The events it persists show in the state it reads after that persist, and the writes a facet has staged show as the facet says (entity-facets §3.2).
+- Only the host changes state, one input at a time and one decision at a time (§6).
 - A command that can fail in the application carries the failure in its reply (actor §7).
-- A callerless decision runs through §6: the alarm decision when the entity's alarm is due (entity-facets §5.4), and the peer-termination decision when a watched actor terminates (actor §9).
-- A watch is installed before the requesting decision's reply and belongs to the activation.
+- Two inputs have no caller and run through §6 as a command does: a due alarm (entity-facets §5.4), and the termination of a watched actor (actor §9). The **alarm decision** is the first decision of the handler that a due alarm starts.
+- A watch is in place before the host's next commit, reply, or input, and belongs to the activation. The termination it yields is an input of its own, never an interruption of the handler that runs.
 
 ---
 
@@ -228,19 +240,24 @@ A hosting node can request, by shard index, a split of a shard or a merge of a s
 
 ## 6. The gates and the per-command protocol
 
-The **input gate** admits no command during an append; the **output gate** holds the reply until it is durable. For each decision the host runs:
+The **input gate** admits no input while a handler runs, its appends included; the **output gate** holds the reply until every batch of the command is durable. A handler makes one decision or several, and for each the host runs:
 
-1. **Decide** on the current state; the decision MAY also stage facet records (entity-facets §3.2).
-2. **Batch** the events, as facet 0, then every facet's staged records (entity-facets §4.1).
-3. **Read path:** an empty batch commits nothing; confirm leadership and release the reply (§7).
+1. **Decide:** the handler runs on the current state and MAY stage facet records (entity-facets §3.2), until it persists or returns.
+2. **Batch** the events, as facet 0, then every facet's staged records (entity-facets §4.1). A return has no events of its own, so its batch holds only what facets staged since the last persist.
+3. **Empty batch:** commit nothing, and go to step 6.
 4. **Append** the batch after the known head (entity-storage §3.1).
-5. **Committed:** fold into the state and facet forms, emit `Committed`, deliver to subscribers (§7.2), snapshot on the trigger or on the decision's compaction request (§3.1, entity-storage §8), and release the reply.
-6. **Not leader** or **unavailable:** end the activation (§8) and answer that error.
+5. **Committed:** fold into the state and facet forms, emit `Committed`, deliver to subscribers (§7.2), and snapshot on the trigger or on the decision's compaction request (§3.1, entity-storage §8).
+6. **Go on:** after a persist, resume the handler on the new state. After a return, release the reply, that of a read command once leadership is confirmed (§7).
+7. **Not leader** or **unavailable:** abandon the handler, end the activation (§8), and answer the error.
 
-- The host MUST NOT fold or release the reply before the batch commits, nor reply success if it does not (**E5**).
+- The host MUST NOT fold a batch or resume its handler before the batch commits, nor release the reply before every batch of the command does, nor reply success if one does not (**E5**).
+- The host MUST NOT resume a handler whose batch did not commit: nothing the handler does after that persist happens. A batch it committed before stands, and so does what it did outside the journal.
+- Once a batch of a command has committed, the host MUST answer a later failure to commit as unavailable, never as not-leader. The reference re-issues a command after not-leader (§3.2), and the command would commit that batch twice.
+- A handler MUST await each persist to its end. The host MUST treat one that drops a persist before then, as a timeout around it would, as a failure to commit, and answer unavailable: the batch can have committed.
+- Only a failure to commit, a fault (§8), or the loss of the node ends a handler early. A caller's lapsed deadline does not.
 - The host MUST fold a commit only if it advances the head by exactly the batch; otherwise it MUST end the activation, and answers unavailable (**E1**, **E3**).
-- A message that the entity's own host accepts while a decision runs is handled only after that decision commits, never if it does not. This covers a message the decision sends its own entity and awaits. A call the decision launches to run beside it is an ordinary call: it can reach the host after the decision failed, and the reference can re-issue it (§3.2).
-- An event that fails to encode ends the activation (§8) before any append, and its command answers a call error (actor §7).
+- A message that the entity's own host accepts while a handler runs is handled only after that handler has returned and its last batch has committed, never if a batch does not. This covers a tell the handler sends its own entity. An ask that a handler sends its own entity and awaits cannot be answered before its deadline. A call the handler launches to run beside it is an ordinary call: it can reach the host after a commit failed, and the reference can re-issue it (§3.2).
+- An event that fails to encode abandons the handler and ends the activation (§8) before its batch is appended, and its command answers a call error (actor §7).
 
 ---
 
@@ -248,7 +265,7 @@ The **input gate** admits no command during an append; the **output gate** holds
 
 Reads are linearizable by default: a read returns a state, or events, at least as new as every write acknowledged before the read began, under the clock-drift assumption of the shard's leader lease (actor-cluster §3.5.1). Only a deposed leader could answer older, so a read waits for its node to confirm that it still leads.
 
-- An asked command whose batch is empty is a **read command**: it commits nothing, and the host MUST release its reply only after it confirms, after the decision ran, that its node still leads the shard's leader-election group under the term the activation rebuilt its state in, and that no split or merge has moved the entity since (**E22**). A split leaves the old shard's leader and term as they were, so the term alone does not show it. A told command has no reply to release, so it waits for no confirmation.
+- An asked command whose handler returned with no batch committed is a **read command**: the host MUST release its reply only after it confirms, after the handler returned, that its node still leads the shard's leader-election group under the term the activation rebuilt its state in, and that no split or merge has moved the entity since (**E22**). A split leaves the old shard's leader and term as they were, so the term alone does not show it. A told command has no reply to release, so it waits for no confirmation.
 - Confirmation takes no round trip while the node holds the leader lease of that group; otherwise it takes one quorum round (actor-cluster §3.5.1). A system of one node confirms at once: its store is the only voter.
 - An activation rebuilt from its own store without a quorum's confirmation (entity-storage §5.2) MUST confirm its head against a quorum before it answers its first read command. If the quorum's head differs from the activation's, the host MUST end the activation by forced step-down (§8) and answer unavailable.
 - If the confirmation fails because the node no longer leads under that term, or because the entity has moved, the host MUST end the activation by forced step-down and answer not-leader, its hint naming the believed leader. The read did not answer, so the reference re-issues it (§3.2).
@@ -296,10 +313,10 @@ A follower read is an event read (§7.1) that asks for one of two weaker levels:
 ## 8. Lifecycle
 
 - **Activation:** the first message reaching the shard leader's activator starts rehydration (entity-storage §8), then the activation hook (**E8**).
-- **Hibernation:** once the activation's idle window has passed since its last decision, unless the hibernation veto refuses or a pending alarm holds the entity resident (entity-facets §5.4), the host runs the deactivation hook, snapshots, discards its physical facets' local forms (entity-facets §4.2), and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8).
+- **Hibernation:** once the activation's idle window has passed since its last input, unless the hibernation veto refuses or a pending alarm holds the entity resident (entity-facets §5.4), the host runs the deactivation hook, snapshots, discards its physical facets' local forms (entity-facets §4.2), and stops; the next message restores identical state (**E12**). The idle snapshot MUST be taken only when the snapshot trigger calls for one (entity-storage §8).
 - **The idle window:** a host MUST NOT evict and reload an entity on every touch when its touches arrive just slower than the window. A node gives an activation that begins within its name's previous window of that previous activation's end twice that window, up to the type's `idle_after_max`, and any other activation the type's `idle_after`. An activation that failed to begin has no end to count from. A node remembers ends for up to the type's `host_cache_capacity` names; a name it has forgotten, or one that moved from another node, starts again from `idle_after`. So an entity touched at a steady interval below twice `idle_after` reloads once, then stays resident, and one idle for longer than its window is dropped as the window says. To each activation's window the host MUST add a jitter drawn once from the entropy seam (actor §3.5), uniform below the type's `idle_jitter` of the window, so entities activated together, after a failover or a burst, do not all evict on one tick. The jitter only lengthens the window. The host checks for idleness at least once per `idle_after`, however long its window has grown.
-- **Forced step-down** (§6): the host discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
-- **Fault:** a host that a fault stops after its activation (actor §8), such as a panic in a decision, the fold, the hibernation veto, or a hook, MUST end as a forced step-down does. The deactivation hook runs unless the activation already entered it, and a panic in one step of that end MUST NOT keep the activation from ending. The command the host was running answers a call error (actor §7) and is not re-issued (§3.2), whether or not its batch committed.
+- **Forced step-down** (§6): the host abandons the handler that runs, if one does, discards its physical facets' local forms (entity-facets §4.2), runs the deactivation hook, and stops without a snapshot.
+- **Fault:** a host that a fault stops after its activation (actor §8), such as a panic in a handler, the fold, the hibernation veto, or a hook, MUST end as a forced step-down does. The deactivation hook runs unless the activation already entered it, and a panic in one step of that end MUST NOT keep the activation from ending. The command the host was running answers a call error (actor §7) and is not re-issued (§3.2), whether or not a batch of it committed.
 - An activation is deposed once its node no longer leads the shard under the term the activation rebuilt its state in, or once a split or merge has begun to move its entity (entity-storage §7). At its next idle check the host MUST end a deposed activation by a forced step-down, whatever the hibernation veto says: the activator routes by leadership (§5.2), so no message would reach it again, and whatever its entity holds outside the journal would be held for as long as the node runs.
 - **Pairing:** every `Activated` MUST be matched by exactly one `Deactivated` or by its node's loss.
 
@@ -311,9 +328,9 @@ A follower read is an event read (§7.1) that asks for one of two weaker levels:
 
 | Kind | Emitted | Also carries |
 |---|---|---|
-| `Activated` | when an activation is ready for its first command (§8) | |
+| `Activated` | when an activation is ready for its first input (§8) | |
 | `Rehydrated` | when an activation has rebuilt its state (entity-storage §8) and its activation hook has succeeded | whether a snapshot seeded it, the records replayed |
-| `Committed` | at each commit, before the reply (§6) | the shard served under, the new head |
+| `Committed` | at each commit, before the handler goes on or the reply is released (§6) | the shard served under, the new head |
 | `Snapshotted` | when a snapshot is persisted (entity-storage §8) | its sequence number |
 | `Deactivated` | when an activation ends (§8) | |
 | `LeaderChanged` | by a shard's newly elected leader, once per term (entity-storage §5) | the type name, the shard, the term |
@@ -332,7 +349,7 @@ A conforming implementation upholds every row; **E10** holds at compile time.
 | **E2** | **Deterministic fold.** The fold yields identical state live and on replay from any snapshot and journal prefix. | §4 |
 | **E3** | **The journal is the source of truth.** An activation's head and state derive only from the journal and snapshots. | §1, entity-storage §8 |
 | **E4** | **A snapshot never shortens the log.** A head is the best snapshot's sequence number plus the contiguous records above it; a snapshot the head does not cover is refused. | entity-storage §8 |
-| **E5** | **Reply iff durable.** A reply is released, and its events folded, only after its batch commits. | §6 |
+| **E5** | **Reply iff durable.** A reply is released only after every batch of its command commits. A batch is folded, and its handler goes on, only after that batch commits. | §6 |
 | **E6** | **Exactly-once activation per node.** A node activates an entity id at most once; concurrent requests find the same host. | §5.1 |
 | **E7** | **Bounded consensus groups.** O(shards) plus O(entity types), never O(entities) nor one, none on the data path. | entity-storage §4, §5.1, §6, §7 |
 | **E8** | **Activation without consensus.** Activating or hibernating takes no consensus round and at most one quorum head recovery. | §5.1, entity-storage §4, entity §8 |
@@ -346,7 +363,7 @@ A conforming implementation upholds every row; **E10** holds at compile time.
 | **E16** | **Subscriptions are observational and lossless by sequence number.** Delivery never gates a commit or changes state; reconciling by sequence number reconstructs exactly the committed sequence. | §7.2 |
 | **E17** | **Blob address integrity.** A blob read returns bytes whose BLAKE3 hash is the requested id, or an error. | entity-storage §9 |
 | **E18** | **Blob durability and entity-scoped reclamation.** A put is acknowledged only once on a write quorum including the leader, with no consensus; equal content stores once; reclamation is entity-scoped, idempotent, and never removes a referenced blob. | entity-storage §9 |
-| **E19** | **Facet atomicity and interpretation safety.** A command's records across facets commit as one batch or not at all; replay aborts on an unknown tag; the composite snapshot restores every facet to one sequence number. | entity-facets §4 |
+| **E19** | **Facet atomicity and interpretation safety.** A decision's records across facets commit as one batch or not at all; replay aborts on an unknown tag; the composite snapshot restores every facet to one sequence number. | entity-facets §4 |
 | **E20** | **Physical facets expose only durable state.** Uncommitted local mutations are invisible to entity-level observers and discarded on any outcome but a commit; rehydration reproduces the form exactly. | entity-facets §4, §5.3 |
 | **E21** | **An alarm fires at most once per arm.** One armed deadline commits at most one alarm decision; a failed commit leaves it pending. | entity-facets §5.4 |
 | **E22** | **Linearizable reads.** A read command or an event read on the leader returns a state or events at least as new as every write acknowledged before it began; a leader that cannot confirm its term, or whose shard no longer holds the entity, answers no read. | §7, §7.1, actor-cluster §3.5.1 |

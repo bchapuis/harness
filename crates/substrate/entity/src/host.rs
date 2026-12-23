@@ -1,9 +1,14 @@
 //! The host actor: an entity's activation (entity §6, §8).
 //!
 //! The input gate is the actor's serial executor: a handler runs to completion
-//! before the next message, and the fold happens after the commit with no
-//! `.await` before the reply. The output gate is the reply itself, returned only
-//! after the commit (**E5**).
+//! before the next message. The output gate is the reply itself, returned only
+//! after every commit (**E5**).
+//!
+//! A handler holds the behavior and the state while it runs, and hands the state
+//! back at each persist. The host then commits with the handler suspended, and
+//! polls it again only if the batch committed: a handler whose batch did not
+//! commit is dropped where it stands. So [`Host`] is the behavior, which a
+//! handler borrows, beside [`Core`], which a commit borrows.
 
 use actor::Actor;
 use actor::ActorId;
@@ -19,7 +24,9 @@ use actor::Message;
 use actor::StopReason;
 use actor::Terminated;
 use futures::FutureExt;
+use futures::channel::oneshot;
 use futures::future::BoxFuture;
+use futures::future::poll_fn;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -27,6 +34,7 @@ use crate::activator::Activator;
 use crate::blob::EntityBlobs;
 use crate::cluster::shard_map::ShardMapSource;
 use crate::config::EntityConfig;
+use crate::entity::DeliverTerminated;
 use crate::entity::Entity;
 use crate::entity::EntityCtx;
 use crate::entity::EntityHandler;
@@ -43,11 +51,13 @@ use crate::facet::seam::StatePayload;
 use crate::facet::seam::split_record;
 use crate::facet::seam::tag_record;
 use crate::metrics::CommitOutcome;
+use crate::persist::Persisting;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::task::Poll;
 
 use crate::facet::alarm_index::AlarmWiring;
 use crate::journal::AppendOutcome;
@@ -221,7 +231,7 @@ impl Message for ConfirmHead {
     const MANIFEST: Manifest = Manifest::new("entity.ConfirmHead");
 }
 
-/// What an activation is to its decisions, shared by the [`Host`] and every
+/// What an activation is to its handlers, shared by the [`Host`] and every
 /// [`EntityCtx`].
 pub(crate) struct Activation<G: Entity> {
     pub(crate) entity_type: &'static str,
@@ -229,11 +239,11 @@ pub(crate) struct Activation<G: Entity> {
     pub(crate) activator: ActorRef<Activator<G>>,
     pub(crate) journal: Arc<dyn DynEntityJournal>,
     pub(crate) facets: Arc<FacetCell<G::Facets>>,
-    /// Watches a decision requested, installed after it.
-    pub(crate) watches: std::sync::Mutex<Vec<ActorId>>,
+    /// Watches the entity requested, installed as the decision or hook ends.
+    pub(crate) watches: std::sync::Mutex<Vec<(ActorId, DeliverTerminated<G>)>>,
     /// The compactions a decision requested (entity-storage §8), each answered
     /// after it: dropping one answers that nothing was compacted.
-    pub(crate) compactions: std::sync::Mutex<Vec<futures::channel::oneshot::Sender<bool>>>,
+    pub(crate) compactions: std::sync::Mutex<Vec<oneshot::Sender<bool>>>,
     /// The committed head, which the host publishes: what a blob collection
     /// reads the activation's roots at (entity-storage §9).
     pub(crate) committed: CommittedCell,
@@ -246,7 +256,24 @@ pub(crate) struct Activation<G: Entity> {
 /// rebuilt from it on the next activation (**E3**).
 pub struct Host<G: Entity> {
     entity: G,
+    /// What handlers and hooks receive. It has the state only while one runs.
+    ctx: EntityCtx<G>,
+    core: Core<G>,
+    /// Set once the deactivation hook is entered: it runs once (§3.1).
+    hook_entered: bool,
+}
+
+/// An activation but for its behavior: what a commit needs while a handler
+/// holds the behavior.
+///
+/// An error from a method that commits or confirms means that the in-memory
+/// head can no longer be trusted (**E3**): the host then ends the activation
+/// with [`Host::forced_step_down`], once it has dropped the handler.
+struct Core<G: Entity> {
+    /// The default while a handler or hook runs, which has the state.
     state: G::State,
+    /// Set by the first watch, before which no termination arrives.
+    terminated: Option<DeliverTerminated<G>>,
     /// Set only from journal returns (**E3**).
     head: Seq,
     committed: CommittedCell,
@@ -287,14 +314,22 @@ pub struct Host<G: Entity> {
     /// The system, held from `Activated` to `Deactivated`. A host that stops
     /// while it holds one ended without stepping down (§8).
     live: Option<G::System>,
-    /// Set once the deactivation hook is entered: it runs once (§3.1).
-    hook_entered: bool,
+}
+
+/// What stopped a poll of a handler.
+enum Step<G: Entity, R> {
+    /// It waits on a persist, which the host now commits.
+    Persist(Persisting<G>),
+    Returned(R),
+    /// It dropped a persist before that ended.
+    Abandoned,
 }
 
 impl<G: Entity> Host<G> {
     #[allow(clippy::too_many_arguments)] // one call site, `Activator::get_or_activate`
     pub(crate) fn new(
         entity: G,
+        system: G::System,
         shard: u32,
         tenure: u64,
         shard_map: Arc<dyn ShardMapSource>,
@@ -307,33 +342,39 @@ impl<G: Entity> Host<G> {
     ) -> Host<G> {
         Host {
             entity,
-            state: G::State::default(),
-            head: Seq::ZERO,
-            committed,
-            last_snapshot: Seq::ZERO,
-            term: None,
-            tenure,
-            shard_map,
-            confirmed: false,
-            digest: [0; 32],
-            activation,
-            shard,
-            metrics: Arc::clone(capabilities.metrics()),
-            facets_dir: capabilities.facets_dir(),
-            config,
-            last_active: actor::Instant::ZERO,
-            idle_window,
-            sinks: Vec::new(),
-            alarm_epoch: 0,
-            alarm_timer: None,
-            alarm_index,
-            index_sync: IndexSync::Unsynced,
-            sync_epoch: 0,
-            live: None,
+            ctx: EntityCtx::new(Arc::clone(&activation), system),
+            core: Core {
+                state: G::State::default(),
+                terminated: None,
+                head: Seq::ZERO,
+                committed,
+                last_snapshot: Seq::ZERO,
+                term: None,
+                tenure,
+                shard_map,
+                confirmed: false,
+                digest: [0; 32],
+                activation,
+                shard,
+                metrics: Arc::clone(capabilities.metrics()),
+                facets_dir: capabilities.facets_dir(),
+                config,
+                last_active: actor::Instant::ZERO,
+                idle_window,
+                sinks: Vec::new(),
+                alarm_epoch: 0,
+                alarm_timer: None,
+                alarm_index,
+                index_sync: IndexSync::Unsynced,
+                sync_epoch: 0,
+                live: None,
+            },
             hook_entered: false,
         }
     }
+}
 
+impl<G: Entity> Core<G> {
     /// Whether the shard still serves the key, and has since the activation.
     fn holds_key(&self) -> bool {
         let hash = entity_hash(&self.activation.id);
@@ -348,14 +389,11 @@ impl<G: Entity> Host<G> {
         leading.is_some() && leading == self.term && self.holds_key()
     }
 
-    fn entity_ctx(&self, ctx: &Ctx<Host<G>>) -> EntityCtx<G> {
-        EntityCtx::new(Arc::clone(&self.activation), ctx.system().clone())
-    }
-
-    fn register_watches(&self, ctx: &Ctx<Host<G>>) {
+    fn register_watches(&mut self, ctx: &Ctx<Host<G>>) {
         let targets =
             std::mem::take(&mut *self.activation.watches.lock().expect("watch queue lock"));
-        for target in targets {
+        for (target, deliver) in targets {
+            self.terminated = Some(deliver);
             ctx.watch(&target);
         }
     }
@@ -376,198 +414,47 @@ impl<G: Entity> Host<G> {
         )
     }
 
-    /// Rebuild from the latest snapshot plus the records after it (entity-storage §8).
-    async fn rehydrate(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), BoxError> {
-        let rehydrate_started = ctx.system().now();
-        let codec = ctx.system().codec();
-        // Read before the head: a term that changes during the recovery then
-        // shows as a deposition, not as the term this state was built under.
-        self.term = self.activation.journal.term();
-        // The barrier: on the quorum level this recovers the head from a quorum, so
-        // a new leader never rebuilds from a stale one (entity-storage §5, **E14**).
-        let recovered = self.activation.journal.head(&self.activation.id).await?;
-        let head = recovered.head;
-        self.confirmed = recovered.confirmed;
-        self.digest = recovered.digest;
+    /// What every decision's end does first (§6): install the watches it asked
+    /// for, and take its compaction requests. A decision that does not commit
+    /// drops them, which answers each that nothing was compacted.
+    fn decided(&mut self, ctx: &Ctx<Host<G>>) -> Vec<oneshot::Sender<bool>> {
+        self.register_watches(ctx);
+        std::mem::take(&mut *self.activation.compactions.lock().expect("compaction lock"))
+    }
 
-        // The restored snapshot's chunks are this activation's only roots of the
-        // snapshots stored, so its collections wait until no quorum would
-        // restore another (entity-storage §9): at once if every replica holds
-        // that one, else once a snapshot of its own commits (`snapshot`).
-        let (mut seq, from_snapshot, rooted) = match self
-            .activation
-            .journal
-            .load_snapshot(&self.activation.id)
-            .await?
-        {
-            Some((s_seq, bytes)) if s_seq <= head => {
-                let composite = CompositeSnapshot::decode(&bytes, codec.name())?;
-                composite.claimed_by(<G::Facets as FacetSeams>::TAGS)?;
-                let env = self.facet_env(ctx);
-                // Adopt the chunks as roots before fetching them (**F3**).
-                self.activation
-                    .facets
-                    .adopt_state_chunks(composite.state.chunks());
-                let state = composite.state.load(env.blobs()).await?;
-                self.state = codec.decode(&state)?;
-                let forms = G::Facets::restore(&composite.facets, &env).await?;
-                self.activation.facets.install(forms);
-                self.last_snapshot = s_seq;
-                (s_seq, true, recovered.unanimous)
-            }
-            // A snapshot past the head is refused (**E4**). No level produces one;
-            // `entity.rs` pins the rule with a store double.
-            refused => {
-                self.state = G::State::default();
-                let forms = G::Facets::restore(&[], &self.facet_env(ctx)).await?;
-                self.activation.facets.install(forms);
-                self.last_snapshot = Seq::ZERO;
-                (Seq::ZERO, false, recovered.unanimous && refused.is_none())
-            }
-        };
-
-        let mut replayed = 0u64;
-        loop {
-            let batch = self
-                .activation
-                .journal
-                .load(&self.activation.id, seq, REPLAY_BATCH)
-                .await?;
-            // Compaction never passes the newest snapshot, so a base above the
-            // cursor is a gap the fold would silently skip.
-            if batch.base > seq {
-                return Err(EntityJournalError(format!(
-                    "records compacted past the loaded snapshot ({} > {seq})",
-                    batch.base
-                ))
-                .into());
-            }
-            if batch.records.is_empty() || seq >= head {
-                break;
-            }
-            // Past the head lies only what recovery left out of the log.
-            for (s, bytes) in batch.records.into_iter().take_while(|(s, _)| *s <= head) {
-                // An unknown tag aborts the activation (**E19**).
-                let (tag, payload) = split_record(&bytes)?;
-                if tag == EVENT_TAG {
-                    let event: G::Event = codec.decode(payload)?;
-                    G::apply(&mut self.state, &event);
-                } else {
-                    self.activation.facets.fold(tag, payload, false)?;
-                }
-                seq = s;
-                replayed += 1;
-            }
-        }
-
-        if seq != head {
-            return Err(EntityJournalError(format!(
-                "the records end at {seq}, short of the recovered {head}"
-            ))
-            .into());
-        }
-
-        // A key that moved meanwhile leaves nothing here, which reads as an
-        // entity with no history.
-        if !self.holds_key() {
-            return Err(EntityJournalError("the key moved to another shard".into()).into());
-        }
-
-        self.head = head;
-        self.committed.publish(head);
-        self.committed.rebuilt(self.term, self.confirmed);
-        if rooted {
-            self.committed.root();
-        }
-        self.last_active = ctx.system().now();
-
+    /// End a decision at its persist, and open the next one's stage. Answers
+    /// whether anything committed.
+    async fn persist(
+        &mut self,
+        events: Vec<G::Event>,
+        ctx: &Ctx<Host<G>>,
+    ) -> Result<bool, EntityError> {
+        let compactions = self.decided(ctx);
+        let wrote = self.commit(events, ctx).await?;
+        self.compact(compactions, ctx).await;
         self.activation
             .facets
-            .rehydrate(&self.facet_env(ctx))
-            .await?;
-
-        // Before `Activated`: a failed hook must leave no unpaired `Activated` (§8).
-        let ectx = self.entity_ctx(ctx);
-        self.entity.on_activate(&ectx).await?;
-
-        let node = ctx.system().node();
-        ctx.system().emit_entity_event(EntityEvent::Rehydrated {
-            node,
-            entity: self.activation.id.clone(),
-            from_snapshot,
-            replayed,
-        });
-        ctx.system().emit_entity_event(EntityEvent::Activated {
-            node,
-            entity: self.activation.id.clone(),
-        });
-        self.live = Some(ctx.system().clone());
-        self.metrics.rehydrated(
-            self.activation.entity_type,
-            ctx.system().now().duration_since(rehydrate_started),
-            replayed,
-        );
-        self.metrics
-            .activation_delta(self.activation.entity_type, 1);
-        self.schedule_idle_check(ctx, self.idle_window.min(self.config.idle_after));
-        self.arm_alarm(ctx);
-        Ok(())
+            .arm()
+            .map_err(|e| EntityError::Unavailable(format!("facet begin: {e}")))?;
+        Ok(wrote)
     }
 
-    /// Run one decision through the §6 protocol: open the facet stage, decide,
-    /// commit. An asked command's decision that commits nothing is a read, whose
-    /// reply is released only once leadership is confirmed (§7); without a
-    /// caller there is no reply to fence.
-    ///
-    /// `decide` builds its future from the borrows it is handed, so the future is
-    /// `Send` without `G::State: Sync`; `with` holds an input that must outlive it.
-    async fn run_decision<P: Send + Sync, R>(
-        &mut self,
-        ctx: &Ctx<Host<G>>,
-        asked: bool,
-        with: P,
-        decide: impl for<'a> FnOnce(
-            &'a G,
-            &'a G::State,
-            &'a EntityCtx<G>,
-            &'a P,
-        ) -> BoxFuture<'a, (Vec<G::Event>, R)>,
-    ) -> Result<R, EntityError> {
-        self.last_active = ctx.system().now();
-        if let Err(e) = self.activation.facets.begin() {
-            self.forced_step_down(ctx).await;
-            return Err(EntityError::Unavailable(format!("facet begin: {e}")));
+    /// Answer the compactions a decision requested. A snapshot is saved even
+    /// when one at the head exists: a replica out of reach for that one still
+    /// holds the records it subsumed, and this is how it receives it
+    /// (entity-storage §8).
+    async fn compact(&mut self, waiters: Vec<oneshot::Sender<bool>>, ctx: &Ctx<Host<G>>) {
+        if waiters.is_empty() {
+            return;
         }
-        let ectx = self.entity_ctx(ctx);
-        let (events, reply) = decide(&self.entity, &self.state, &ectx, &with).await;
-        // Taken before the commit: a decision that does not commit drops its
-        // requests, which answers each that nothing was compacted.
-        let compactions =
-            std::mem::take(&mut *self.activation.compactions.lock().expect("compaction lock"));
-        let wrote = self.commit(events, ctx).await?;
-        // Before the fence: a read that goes unanswered still watches what its
-        // decision asked to watch.
-        self.register_watches(ctx);
-        if asked && !wrote {
-            self.read_fence(ctx).await?;
+        let compacted = self.snapshot(ctx, true).await;
+        for waiter in waiters {
+            let _ = waiter.send(compacted);
         }
-        if !compactions.is_empty() {
-            // Saved even when a snapshot at the head exists: a replica out of
-            // reach for that one still holds the records it subsumed, and
-            // this is how it receives it (entity-storage §8).
-            let compacted = self.snapshot(ctx, true).await;
-            for waiter in compactions {
-                let _ = waiter.send(compacted);
-            }
-        }
-        Ok(reply)
     }
 
-    /// §6 steps 2 to 6, answering whether there was anything to commit: an
-    /// empty batch is a read, which the caller fences (§7). Every outcome but a
-    /// contiguous commit ends the activation without folding, since the
-    /// in-memory head can no longer be trusted (**E3**) and physical facets'
-    /// local forms must be discarded (**E20**).
+    /// §6 steps 2 to 5, answering whether there was anything to commit. Every
+    /// outcome but a contiguous commit is an error, and folds nothing.
     async fn commit(
         &mut self,
         events: Vec<G::Event>,
@@ -587,7 +474,6 @@ impl<G: Entity> Host<G> {
         let mut encoded = match encoded {
             Ok(encoded) => encoded,
             Err(reason) => {
-                self.forced_step_down(ctx).await;
                 return Err(EntityError::Call(CallError::Serialization(reason)));
             }
         };
@@ -595,7 +481,6 @@ impl<G: Entity> Host<G> {
         let facet_records = match self.activation.facets.records(&env).await {
             Ok(records) => records,
             Err(e) => {
-                self.forced_step_down(ctx).await;
                 return Err(EntityError::Unavailable(format!("facet records: {e}")));
             }
         };
@@ -637,7 +522,6 @@ impl<G: Entity> Host<G> {
                 // A jump past this batch means an earlier timed-out append landed
                 // late, and its events were never folded (§6).
                 if new_head != Seq::new(self.head.value() + batch_len) {
-                    self.forced_step_down(ctx).await;
                     return Err(EntityError::Unavailable("stale head; reactivating".into()));
                 }
                 for event in &events {
@@ -645,7 +529,6 @@ impl<G: Entity> Host<G> {
                 }
                 for (tag, payload) in &facet_records {
                     if let Err(e) = self.activation.facets.fold(*tag, payload, true) {
-                        self.forced_step_down(ctx).await;
                         return Err(EntityError::Unavailable(format!("facet fold: {e}")));
                     }
                 }
@@ -671,55 +554,18 @@ impl<G: Entity> Host<G> {
                 self.arm_alarm(ctx);
                 Ok(true)
             }
-            AppendOutcome::NotLeader(hint) => {
-                self.forced_step_down(ctx).await;
-                Err(EntityError::NotLeader(hint))
-            }
-            AppendOutcome::Unavailable(why) => {
-                self.forced_step_down(ctx).await;
-                Err(EntityError::Unavailable(why))
-            }
-        }
-    }
-
-    /// What makes a read linearizable (§7): the rebuild confirmed by a quorum,
-    /// so the state holds every record an earlier term committed, and this node
-    /// still leading under the activation's term, with the key still in the
-    /// shard, so no later term and no other shard has committed one. The lease
-    /// answers at once; else one quorum round does.
-    ///
-    /// A round that no quorum answers refuses the read and nothing more: this
-    /// node still leads under the activation's term as far as it knows, so the
-    /// state may well be current, and ending here would cost the entity the
-    /// work it holds, a sandbox or a live machine, for a read.
-    async fn read_fence(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
-        self.confirm_rebuild(ctx).await?;
-        let term = self.term.expect("a confirmed rebuild has a term");
-        match self.activation.journal.confirm_term(term).await {
-            Ok(()) if self.holds_key() => Ok(()),
-            Ok(()) => {
-                self.forced_step_down(ctx).await;
-                Err(EntityError::NotLeader(ctx.system().node()))
-            }
-            Err(_) if self.activation.journal.term() == Some(term) => Err(
-                EntityError::Unavailable("no quorum confirmed that this node leads".into()),
-            ),
-            // Deposed: another leader may have appended, so the state is stale.
-            Err(hint) => {
-                self.forced_step_down(ctx).await;
-                Err(EntityError::NotLeader(hint))
-            }
+            AppendOutcome::NotLeader(hint) => Err(EntityError::NotLeader(hint)),
+            AppendOutcome::Unavailable(why) => Err(EntityError::Unavailable(why)),
         }
     }
 
     /// Confirm an unconfirmed rebuild against a quorum (entity-storage §5.2),
     /// once per activation. A log the quorum does not confirm is behind, or ends
-    /// in records that never committed, so the activation ends and the caller
-    /// re-asks the next one. The head alone does not tell: another record may
+    /// in records that never committed, so that is an error, and the caller
+    /// re-asks the next activation. The head alone does not tell: another record may
     /// have committed at its slot.
     async fn confirm_rebuild(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
         if !self.stands() {
-            self.forced_step_down(ctx).await;
             return Err(EntityError::NotLeader(ctx.system().node()));
         }
         if self.confirmed {
@@ -739,12 +585,9 @@ impl<G: Entity> Host<G> {
                 self.committed.confirm();
                 Ok(())
             }
-            _ => {
-                self.forced_step_down(ctx).await;
-                Err(EntityError::Unavailable(
-                    "the activation's head is not the one a quorum confirms".into(),
-                ))
-            }
+            _ => Err(EntityError::Unavailable(
+                "the activation's head is not the one a quorum confirms".into(),
+            )),
         }
     }
 
@@ -763,29 +606,6 @@ impl<G: Entity> Host<G> {
             node: system.node(),
             entity: self.activation.id.clone(),
         });
-    }
-
-    fn step_down(&mut self, ctx: &Ctx<Host<G>>) {
-        self.end();
-        ctx.stop();
-    }
-
-    /// Run `on_deactivate`, unless this activation entered it already: the hook
-    /// runs once (§3.1), also when it is what panicked.
-    async fn deactivate_entity(&mut self, system: G::System) {
-        if std::mem::replace(&mut self.hook_entered, true) {
-            return;
-        }
-        let ectx = EntityCtx::new(Arc::clone(&self.activation), system);
-        self.entity.on_deactivate(&ectx).await;
-    }
-
-    /// Stop on an involuntary end (§8): discard physical facets' forms (**E20**),
-    /// run `on_deactivate`, and take no snapshot.
-    async fn forced_step_down(&mut self, ctx: &Ctx<Host<G>>) {
-        self.activation.facets.discard();
-        self.deactivate_entity(ctx.system().clone()).await;
-        self.step_down(ctx);
     }
 
     /// Snapshot once `snapshot_every` records have passed the last one (entity-storage
@@ -860,20 +680,6 @@ impl<G: Entity> Host<G> {
         self.last_snapshot == self.head
     }
 
-    /// Hibernate on idle (§8). The snapshot takes the write path's threshold:
-    /// on the quorum level a snapshot goes to every replica, and an unconditional
-    /// one would cost every idle entity a round of puts.
-    async fn hibernate(&mut self, ctx: &Ctx<Host<G>>) {
-        self.deactivate_entity(ctx.system().clone()).await;
-        self.maybe_snapshot(ctx).await;
-        // After the snapshot, which reads them. A physical facet's form is a
-        // cache the next activation rebuilds without trusting what it finds,
-        // and that activation may be another node's: left here, the form
-        // would outlive the entity's own deletion of what it holds.
-        self.activation.facets.discard();
-        self.step_down(ctx);
-    }
-
     /// Tell ourselves [`CheckIdle`] after `delay`, unless idle eviction is off.
     fn schedule_idle_check(&self, ctx: &Ctx<Host<G>>, delay: std::time::Duration) {
         if self.config.idle_after.is_zero() {
@@ -939,6 +745,369 @@ impl<G: Entity> Host<G> {
     }
 }
 
+impl<G: Entity> Host<G> {
+    /// Rebuild from the latest snapshot plus the records after it (entity-storage §8).
+    async fn rehydrate(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), BoxError> {
+        let rehydrate_started = ctx.system().now();
+        let codec = ctx.system().codec();
+        // Read before the head: a term that changes during the recovery then
+        // shows as a deposition, not as the term this state was built under.
+        self.core.term = self.core.activation.journal.term();
+        // The barrier: on the quorum level this recovers the head from a quorum, so
+        // a new leader never rebuilds from a stale one (entity-storage §5, **E14**).
+        let recovered = self
+            .core
+            .activation
+            .journal
+            .head(&self.core.activation.id)
+            .await?;
+        let head = recovered.head;
+        self.core.confirmed = recovered.confirmed;
+        self.core.digest = recovered.digest;
+
+        // The restored snapshot's chunks are this activation's only roots of the
+        // snapshots stored, so its collections wait until no quorum would
+        // restore another (entity-storage §9): at once if every replica holds
+        // that one, else once a snapshot of its own commits (`snapshot`).
+        let (mut seq, from_snapshot, rooted) = match self
+            .core
+            .activation
+            .journal
+            .load_snapshot(&self.core.activation.id)
+            .await?
+        {
+            Some((s_seq, bytes)) if s_seq <= head => {
+                let composite = CompositeSnapshot::decode(&bytes, codec.name())?;
+                composite.claimed_by(<G::Facets as FacetSeams>::TAGS)?;
+                let env = self.core.facet_env(ctx);
+                // Adopt the chunks as roots before fetching them (**F3**).
+                self.core
+                    .activation
+                    .facets
+                    .adopt_state_chunks(composite.state.chunks());
+                let state = composite.state.load(env.blobs()).await?;
+                self.core.state = codec.decode(&state)?;
+                let forms = G::Facets::restore(&composite.facets, &env).await?;
+                self.core.activation.facets.install(forms);
+                self.core.last_snapshot = s_seq;
+                (s_seq, true, recovered.unanimous)
+            }
+            // A snapshot past the head is refused (**E4**). No level produces one;
+            // `entity.rs` pins the rule with a store double.
+            refused => {
+                self.core.state = G::State::default();
+                let forms = G::Facets::restore(&[], &self.core.facet_env(ctx)).await?;
+                self.core.activation.facets.install(forms);
+                self.core.last_snapshot = Seq::ZERO;
+                (Seq::ZERO, false, recovered.unanimous && refused.is_none())
+            }
+        };
+
+        let mut replayed = 0u64;
+        loop {
+            let batch = self
+                .core
+                .activation
+                .journal
+                .load(&self.core.activation.id, seq, REPLAY_BATCH)
+                .await?;
+            // Compaction never passes the newest snapshot, so a base above the
+            // cursor is a gap the fold would silently skip.
+            if batch.base > seq {
+                return Err(EntityJournalError(format!(
+                    "records compacted past the loaded snapshot ({} > {seq})",
+                    batch.base
+                ))
+                .into());
+            }
+            if batch.records.is_empty() || seq >= head {
+                break;
+            }
+            // Past the head lies only what recovery left out of the log.
+            for (s, bytes) in batch.records.into_iter().take_while(|(s, _)| *s <= head) {
+                // An unknown tag aborts the activation (**E19**).
+                let (tag, payload) = split_record(&bytes)?;
+                if tag == EVENT_TAG {
+                    let event: G::Event = codec.decode(payload)?;
+                    G::apply(&mut self.core.state, &event);
+                } else {
+                    self.core.activation.facets.fold(tag, payload, false)?;
+                }
+                seq = s;
+                replayed += 1;
+            }
+        }
+
+        if seq != head {
+            return Err(EntityJournalError(format!(
+                "the records end at {seq}, short of the recovered {head}"
+            ))
+            .into());
+        }
+
+        // A key that moved meanwhile leaves nothing here, which reads as an
+        // entity with no history.
+        if !self.core.holds_key() {
+            return Err(EntityJournalError("the key moved to another shard".into()).into());
+        }
+
+        self.core.head = head;
+        self.core.committed.publish(head);
+        self.core
+            .committed
+            .rebuilt(self.core.term, self.core.confirmed);
+        if rooted {
+            self.core.committed.root();
+        }
+        self.core.last_active = ctx.system().now();
+
+        self.core
+            .activation
+            .facets
+            .rehydrate(&self.core.facet_env(ctx))
+            .await?;
+
+        // Before `Activated`: a failed hook must leave no unpaired `Activated` (§8).
+        self.lend();
+        let started = self.entity.started(&self.ctx).await;
+        self.reclaim();
+        started?;
+        self.core.register_watches(ctx);
+
+        let node = ctx.system().node();
+        ctx.system().emit_entity_event(EntityEvent::Rehydrated {
+            node,
+            entity: self.core.activation.id.clone(),
+            from_snapshot,
+            replayed,
+        });
+        ctx.system().emit_entity_event(EntityEvent::Activated {
+            node,
+            entity: self.core.activation.id.clone(),
+        });
+        self.core.live = Some(ctx.system().clone());
+        self.core.metrics.rehydrated(
+            self.core.activation.entity_type,
+            ctx.system().now().duration_since(rehydrate_started),
+            replayed,
+        );
+        self.core
+            .metrics
+            .activation_delta(self.core.activation.entity_type, 1);
+        self.core
+            .schedule_idle_check(ctx, self.core.idle_window.min(self.core.config.idle_after));
+        self.core.arm_alarm(ctx);
+        Ok(())
+    }
+
+    /// Give the context the state, for a handler or a hook to run on.
+    fn lend(&mut self) {
+        self.ctx.lend(std::mem::take(&mut self.core.state));
+    }
+
+    /// Take the state back, unless a persist handed it over already.
+    fn reclaim(&mut self) {
+        if let Some(state) = self.ctx.reclaim() {
+            self.core.state = state;
+        }
+    }
+
+    /// Run one handler through the §6 protocol. It makes a decision at each
+    /// persist and one more at its return, and each ends in one batch.
+    ///
+    /// The host commits with the handler suspended, and polls it again only
+    /// after the batch committed. On any other outcome it drops the handler, so
+    /// that nothing after the persist runs, then ends the activation.
+    ///
+    /// `start` boxes the handler's future from the borrows it is handed, so the
+    /// future is `Send` without `G: Sync` or `G::State: Sync`.
+    async fn run_handler<R>(
+        &mut self,
+        ctx: &Ctx<Host<G>>,
+        asked: bool,
+        start: impl for<'a> FnOnce(&'a mut G, &'a mut EntityCtx<G>) -> BoxFuture<'a, R>,
+    ) -> Result<R, EntityError> {
+        self.core.last_active = ctx.system().now();
+        if let Err(e) = self.core.activation.facets.begin() {
+            self.forced_step_down(ctx).await;
+            return Err(EntityError::Unavailable(format!("facet begin: {e}")));
+        }
+        self.lend();
+        let meeting = self.ctx.meeting();
+        let mut wrote = false;
+
+        let mut handler = start(&mut self.entity, &mut self.ctx);
+        let outcome = loop {
+            let step = poll_fn(|cx| {
+                let polled = handler.as_mut().poll(cx);
+                if meeting.abandoned() {
+                    return Poll::Ready(Step::Abandoned);
+                }
+                match (polled, meeting.asked()) {
+                    (Poll::Pending, None) => Poll::Pending,
+                    (Poll::Pending, Some(mut persisting)) => {
+                        // The loop polls the handler again without being woken.
+                        persisting
+                            .waker
+                            .take_if(|waker| waker.will_wake(cx.waker()));
+                        Poll::Ready(Step::Persist(persisting))
+                    }
+                    (Poll::Ready(reply), None) => Poll::Ready(Step::Returned(reply)),
+                    // It leaked the persist it was waiting on.
+                    (Poll::Ready(_), Some(_)) => Poll::Ready(Step::Abandoned),
+                }
+            })
+            .await;
+            match step {
+                Step::Returned(reply) => break Ok(reply),
+                Step::Abandoned => {
+                    break Err(EntityError::Unavailable(
+                        "the handler dropped a persist before it ended".into(),
+                    ));
+                }
+                Step::Persist(Persisting {
+                    events,
+                    state,
+                    waker,
+                }) => {
+                    self.core.state = state;
+                    match self.core.persist(events, ctx).await {
+                        Ok(committed) => wrote |= committed,
+                        Err(e) => break Err(e),
+                    }
+                    meeting.answer(std::mem::take(&mut self.core.state));
+                    if let Some(waker) = waker {
+                        waker.wake();
+                    }
+                }
+            }
+        };
+        // Before the activation ends, so no handler outlives it.
+        drop(handler);
+        self.reclaim();
+
+        let ended = match outcome {
+            Ok(reply) => self.returned(asked, &mut wrote, ctx).await.map(|()| reply),
+            Err(e) => {
+                self.forced_step_down(ctx).await;
+                Err(e)
+            }
+        };
+        ended.map_err(|e| match e {
+            // The reference sends a command again after not-leader (§3.2), which
+            // would commit the batches already durable twice (§6).
+            EntityError::NotLeader(_) if wrote => EntityError::Unavailable(
+                "leadership moved after the command had committed a batch".into(),
+            ),
+            e => e,
+        })
+    }
+
+    /// End a handler's last decision, whose batch is what facets staged since
+    /// its last persist. An asked command that committed nothing is a read,
+    /// whose reply is released only once leadership is confirmed (§7); without a
+    /// caller there is no reply to fence.
+    async fn returned(
+        &mut self,
+        asked: bool,
+        wrote: &mut bool,
+        ctx: &Ctx<Host<G>>,
+    ) -> Result<(), EntityError> {
+        let compactions = self.core.decided(ctx);
+        match self.core.commit(Vec::new(), ctx).await {
+            Ok(committed) => *wrote |= committed,
+            Err(e) => {
+                self.forced_step_down(ctx).await;
+                return Err(e);
+            }
+        }
+        if asked && !*wrote {
+            self.read_fence(ctx).await?;
+        }
+        self.core.compact(compactions, ctx).await;
+        Ok(())
+    }
+
+    /// What makes a read linearizable (§7): the rebuild confirmed by a quorum,
+    /// so the state holds every record an earlier term committed, and this node
+    /// still leading under the activation's term, with the key still in the
+    /// shard, so no later term and no other shard has committed one. The lease
+    /// answers at once; else one quorum round does.
+    ///
+    /// A round that no quorum answers refuses the read and nothing more: this
+    /// node still leads under the activation's term as far as it knows, so the
+    /// state may well be current, and ending here would cost the entity the
+    /// work it holds, a sandbox or a live machine, for a read.
+    async fn read_fence(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
+        self.confirm_rebuild(ctx).await?;
+        let term = self.core.term.expect("a confirmed rebuild has a term");
+        match self.core.activation.journal.confirm_term(term).await {
+            Ok(()) if self.core.holds_key() => Ok(()),
+            Ok(()) => {
+                self.forced_step_down(ctx).await;
+                Err(EntityError::NotLeader(ctx.system().node()))
+            }
+            Err(_) if self.core.activation.journal.term() == Some(term) => Err(
+                EntityError::Unavailable("no quorum confirmed that this node leads".into()),
+            ),
+            // Deposed: another leader may have appended, so the state is stale.
+            Err(hint) => {
+                self.forced_step_down(ctx).await;
+                Err(EntityError::NotLeader(hint))
+            }
+        }
+    }
+
+    /// [`Core::confirm_rebuild`], ending an activation it refuses.
+    async fn confirm_rebuild(&mut self, ctx: &Ctx<Host<G>>) -> Result<(), EntityError> {
+        let confirmed = self.core.confirm_rebuild(ctx).await;
+        if confirmed.is_err() {
+            self.forced_step_down(ctx).await;
+        }
+        confirmed
+    }
+
+    fn step_down(&mut self, ctx: &Ctx<Host<G>>) {
+        self.core.end();
+        ctx.stop();
+    }
+
+    /// Run the deactivation hook, unless this activation entered it already: it
+    /// runs once (§3.1), also when it is what panicked.
+    async fn deactivate_entity(&mut self) {
+        if std::mem::replace(&mut self.hook_entered, true) {
+            return;
+        }
+        // A handler that panicked still has the state.
+        self.reclaim();
+        self.lend();
+        self.entity.stopped(&self.ctx).await;
+        self.reclaim();
+    }
+
+    /// Stop on an involuntary end (§8): discard physical facets' forms (**E20**),
+    /// run the deactivation hook, and take no snapshot.
+    async fn forced_step_down(&mut self, ctx: &Ctx<Host<G>>) {
+        self.core.activation.facets.discard();
+        self.deactivate_entity().await;
+        self.step_down(ctx);
+    }
+
+    /// Hibernate on idle (§8). The snapshot takes the write path's threshold:
+    /// on the quorum level a snapshot goes to every replica, and an unconditional
+    /// one would cost every idle entity a round of puts.
+    async fn hibernate(&mut self, ctx: &Ctx<Host<G>>) {
+        self.deactivate_entity().await;
+        self.core.maybe_snapshot(ctx).await;
+        // After the snapshot, which reads them. A physical facet's form is a
+        // cache the next activation rebuilds without trusting what it finds,
+        // and that activation may be another node's: left here, the form
+        // would outlive the entity's own deletion of what it holds.
+        self.core.activation.facets.discard();
+        self.step_down(ctx);
+    }
+}
+
 impl<G: Entity> Actor for Host<G> {
     type System = G::System;
 
@@ -956,19 +1125,20 @@ impl<G: Entity> Actor for Host<G> {
     }
 
     /// A host that stepped down is no longer live. One that still is was
-    /// stopped by a fault after it activated, a panic in a decision, the fold,
+    /// stopped by a fault after it activated, a panic in a handler, the fold,
     /// the veto, or a hook (actor §8), and ends here as a forced step-down
     /// does (§8). Each step is caught, so a second panic costs only that step:
     /// the activation still ends and its `Deactivated` is emitted.
     async fn stopped(mut self, _reason: StopReason) {
-        let Some(system) = self.live.clone() else {
+        if self.core.live.is_none() {
             return;
-        };
-        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.activation.facets.discard()));
-        let _ = AssertUnwindSafe(self.deactivate_entity(system))
+        }
+        let _ =
+            std::panic::catch_unwind(AssertUnwindSafe(|| self.core.activation.facets.discard()));
+        let _ = AssertUnwindSafe(self.deactivate_entity())
             .catch_unwind()
             .await;
-        self.end();
+        self.core.end();
     }
 }
 
@@ -983,8 +1153,8 @@ where
         ctx: &Ctx<Host<G>>,
     ) -> Result<M::Reply, EntityError> {
         let RunTyped { msg, asked } = msg;
-        self.run_decision(ctx, asked, (), move |entity, state, ectx, ()| {
-            entity.handle(state, msg, ectx).boxed()
+        self.run_handler(ctx, asked, move |entity, ectx| {
+            entity.handle(msg, ectx).boxed()
         })
         .await
     }
@@ -1006,33 +1176,32 @@ impl<G: Entity> Handler<Subscribe<G>> for Host<G> {
             // would keep its stream open and silent, so close it explicitly.
             let _ = sink.tell(CloseSink).await;
         }));
-        self.sinks.push(tx);
-        Subscribed { head: self.head }
+        self.core.sinks.push(tx);
+        Subscribed {
+            head: self.core.head,
+        }
     }
 }
 
 impl<G: Entity> Handler<AlarmDue> for Host<G> {
     async fn handle(&mut self, msg: AlarmDue, ctx: &Ctx<Host<G>>) {
-        if msg.epoch != self.alarm_epoch {
+        if msg.epoch != self.core.alarm_epoch {
             return;
         }
-        self.alarm_timer = None;
+        self.core.alarm_timer = None;
         let now = ctx.system().now();
-        match self.activation.facets.alarm_due() {
+        match self.core.activation.facets.alarm_due() {
             // A failed commit steps down; the next activation re-arms.
             Some(nanos) if actor::Instant::from_nanos(nanos) <= now => {
                 let _ = self
-                    .run_decision(ctx, false, (), |entity, state, ectx, ()| {
+                    .run_handler(ctx, false, |entity, ectx| {
                         // Consume on fire, unless `on_alarm` re-arms.
                         ectx.facet_cell().clear_alarm_stage();
-                        entity
-                            .on_alarm(state, ectx)
-                            .map(|events| (events, ()))
-                            .boxed()
+                        entity.on_alarm(ectx).boxed()
                     })
                     .await;
             }
-            Some(_) => self.arm_alarm(ctx),
+            Some(_) => self.core.arm_alarm(ctx),
             None => {}
         }
     }
@@ -1040,11 +1209,11 @@ impl<G: Entity> Handler<AlarmDue> for Host<G> {
 
 impl<G: Entity> Handler<AlarmSynced> for Host<G> {
     async fn handle(&mut self, msg: AlarmSynced, _ctx: &Ctx<Host<G>>) {
-        if msg.epoch != self.sync_epoch {
+        if msg.epoch != self.core.sync_epoch {
             return;
         }
-        if let IndexSync::Pending { due } = self.index_sync {
-            self.index_sync = if msg.ok {
+        if let IndexSync::Pending { due } = self.core.index_sync {
+            self.core.index_sync = if msg.ok {
                 IndexSync::Acked { due }
             } else {
                 IndexSync::Unsynced
@@ -1055,14 +1224,11 @@ impl<G: Entity> Handler<AlarmSynced> for Host<G> {
 
 impl<G: Entity> Handler<Terminated> for Host<G> {
     async fn handle(&mut self, msg: Terminated, ctx: &Ctx<Host<G>>) {
-        let _ = self
-            .run_decision(ctx, false, msg, |entity, state, ectx, msg| {
-                entity
-                    .on_peer_terminated(state, ectx, &msg.id, msg.reason)
-                    .map(|events| (events, ()))
-                    .boxed()
-            })
-            .await;
+        if let Some(deliver) = self.core.terminated {
+            let _ = self
+                .run_handler(ctx, false, |entity, ectx| deliver(entity, msg, ectx))
+                .await;
+        }
     }
 }
 
@@ -1080,31 +1246,35 @@ impl<G: Entity> Handler<CheckIdle> for Host<G> {
         // message reaches it again, its own included, since the activator
         // routes by leadership: an effect it waits on would hold it, and what
         // its entity holds outside the journal, for as long as the node lives.
-        if !self.stands() {
+        if !self.core.stands() {
             self.forced_step_down(ctx).await;
             return;
         }
         let now = ctx.system().now();
         // A pending alarm keeps the entity resident, where its timer fires,
         // until the index has acked the current deadline (entity-facets §5.4).
-        let alarm_covered = match self.activation.facets.alarm_due() {
+        let alarm_covered = match self.core.activation.facets.alarm_due() {
             None => true,
-            due => matches!(self.index_sync, IndexSync::Acked { due: acked } if acked == due),
+            due => matches!(self.core.index_sync, IndexSync::Acked { due: acked } if acked == due),
         };
-        let idle_for = now.duration_since(self.last_active);
-        if idle_for >= self.idle_window && self.entity.can_hibernate(&self.state) && alarm_covered {
+        let idle_for = now.duration_since(self.core.last_active);
+        if idle_for >= self.core.idle_window
+            && self.entity.can_hibernate(&self.core.state)
+            && alarm_covered
+        {
             self.hibernate(ctx).await;
         } else {
-            self.sync_alarm_index(ctx);
+            self.core.sync_alarm_index(ctx);
             // At the moment the window runs out, or a window on when something
             // held the entity; never later than `idle_after`, so a deposed
             // activation ends within one base window however long its own
             // window has grown.
-            let until_idle = match self.idle_window.saturating_sub(idle_for) {
-                d if d.is_zero() => self.idle_window,
+            let until_idle = match self.core.idle_window.saturating_sub(idle_for) {
+                d if d.is_zero() => self.core.idle_window,
                 d => d,
             };
-            self.schedule_idle_check(ctx, until_idle.min(self.config.idle_after));
+            self.core
+                .schedule_idle_check(ctx, until_idle.min(self.core.config.idle_after));
         }
     }
 }

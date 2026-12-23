@@ -33,9 +33,7 @@ impl Message for Toggle {
     const MANIFEST: Manifest = Manifest::new("test.Toggle");
 }
 impl EntityHandler<Toggle> for Switch {
-    async fn handle(&self, _: &(), _: Toggle, _: &EntityCtx<Self>) -> (Vec<NoEvent>, ()) {
-        (vec![], ())
-    }
+    async fn handle(&mut self, _: Toggle, _: &mut EntityCtx<Self>) {}
 }
 
 // A second handler, so the command type is not unified with a lone impl and
@@ -47,9 +45,7 @@ impl Message for IsOn {
     const MANIFEST: Manifest = Manifest::new("test.IsOn");
 }
 impl EntityHandler<IsOn> for Switch {
-    async fn handle(&self, _: &(), _: IsOn, _: &EntityCtx<Self>) -> (Vec<NoEvent>, ()) {
-        (vec![], ())
-    }
+    async fn handle(&mut self, _: IsOn, _: &mut EntityCtx<Self>) {}
 }
 
 // `Clone`, so `EntityHandler` is the only bound of `ask` it fails.

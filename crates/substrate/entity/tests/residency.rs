@@ -233,7 +233,7 @@ impl Entity for Flaky {
         state.value += *d;
     }
 
-    async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), BoxError> {
+    async fn started(&mut self, _ctx: &HookCtx<Self>) -> Result<(), BoxError> {
         let left = REFUSALS.load(Ordering::Relaxed);
         if left > 0 {
             REFUSALS.store(left - 1, Ordering::Relaxed);
@@ -244,13 +244,9 @@ impl Entity for Flaky {
 }
 
 impl EntityHandler<Add> for Flaky {
-    async fn handle(
-        &self,
-        state: &CounterState,
-        msg: Add,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<CounterEvent>, i64) {
-        (vec![CounterEvent::Added(msg.0)], state.value + msg.0)
+    async fn handle(&mut self, msg: Add, ctx: &mut EntityCtx<Self>) -> i64 {
+        ctx.persist([CounterEvent::Added(msg.0)]).await;
+        ctx.state().value
     }
 }
 

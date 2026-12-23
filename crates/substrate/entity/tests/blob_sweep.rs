@@ -93,16 +93,10 @@ impl Message for Put {
     const MANIFEST: Manifest = Manifest::new("test.Blob.Put");
 }
 impl EntityHandler<Put> for BlobEntity {
-    async fn handle(
-        &self,
-        _state: &Stored,
-        msg: Put,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Recorded>, Result<BlobId, String>) {
-        match ctx.blobs().put(msg.0).await {
-            Ok(id) => (vec![Recorded::Put(id)], Ok(id)),
-            Err(e) => (vec![], Err(e.to_string())),
-        }
+    async fn handle(&mut self, msg: Put, ctx: &mut EntityCtx<Self>) -> Result<BlobId, String> {
+        let id = ctx.blobs().put(msg.0).await.map_err(|e| e.to_string())?;
+        ctx.persist([Recorded::Put(id)]).await;
+        Ok(id)
     }
 }
 
@@ -113,19 +107,11 @@ impl Message for Fetch {
     const MANIFEST: Manifest = Manifest::new("test.Blob.Fetch");
 }
 impl EntityHandler<Fetch> for BlobEntity {
-    async fn handle(
-        &self,
-        _state: &Stored,
-        msg: Fetch,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Recorded>, Result<Vec<u8>, String>) {
-        (
-            vec![],
-            ctx.blobs()
-                .get(msg.0, None)
-                .await
-                .map_err(|e| e.to_string()),
-        )
+    async fn handle(&mut self, msg: Fetch, ctx: &mut EntityCtx<Self>) -> Result<Vec<u8>, String> {
+        ctx.blobs()
+            .get(msg.0, None)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -136,13 +122,8 @@ impl Message for Exists {
     const MANIFEST: Manifest = Manifest::new("test.Blob.Exists");
 }
 impl EntityHandler<Exists> for BlobEntity {
-    async fn handle(
-        &self,
-        _state: &Stored,
-        msg: Exists,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Recorded>, bool) {
-        (vec![], ctx.blobs().has(msg.0).await.unwrap_or(false))
+    async fn handle(&mut self, msg: Exists, ctx: &mut EntityCtx<Self>) -> bool {
+        ctx.blobs().has(msg.0).await.unwrap_or(false)
     }
 }
 
@@ -154,15 +135,10 @@ impl Message for KeepOnly {
     const MANIFEST: Manifest = Manifest::new("test.Blob.KeepOnly");
 }
 impl EntityHandler<KeepOnly> for BlobEntity {
-    async fn handle(
-        &self,
-        _state: &Stored,
-        msg: KeepOnly,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Recorded>, bool) {
+    async fn handle(&mut self, msg: KeepOnly, ctx: &mut EntityCtx<Self>) -> bool {
         let live = msg.0.into_iter().collect();
         ctx.blobs().collect(&live).await;
-        (vec![], true)
+        true
     }
 }
 

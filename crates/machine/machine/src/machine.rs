@@ -17,14 +17,13 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use actor::ActorId;
 use actor::Instant;
 use actor::Manifest;
 use actor::Message;
-use actor::TerminationReason;
+use actor::Terminated;
 use cap_std::fs::Dir;
 use entity::Entity;
 use entity::EntityCtx;
@@ -225,7 +224,7 @@ struct Activation {
 /// The machine entity. `provider` is its node's provider.
 pub struct Machine<S: EntitySystem> {
     provider: Arc<dyn MachineProvider>,
-    act: Mutex<Activation>,
+    act: Activation,
     _system: PhantomData<fn() -> S>,
 }
 
@@ -233,24 +232,16 @@ impl<S: EntitySystem> Machine<S> {
     pub fn new(provider: Arc<dyn MachineProvider>) -> Machine<S> {
         Machine {
             provider,
-            act: Mutex::new(Activation::default()),
+            act: Activation::default(),
             _system: PhantomData,
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Activation> {
-        self.act.lock().expect("machine activation lock")
-    }
-
     /// Boot a machine over the workspace directory if none runs. One whose
     /// guest died, by a panic or a power-off, no longer runs.
-    async fn ensure_running(
-        &self,
-        state: &MachineState,
-        ctx: &EntityCtx<Self>,
-    ) -> Result<(), MachineError> {
-        let running = self.lock().running.clone();
-        if let Some(running) = running {
+    async fn ensure_running(&mut self, ctx: &EntityCtx<Self>) -> Result<(), MachineError> {
+        let state = ctx.state();
+        if let Some(running) = &self.act.running {
             if running.alive().await {
                 return Ok(());
             }
@@ -266,10 +257,10 @@ impl<S: EntitySystem> Machine<S> {
         };
         // Before the start: under a shared mount, a guest whose boot fails can
         // have written the directory.
-        self.lock().dirty = true;
+        self.act.dirty = true;
         match self.provider.start(spec).await {
             Ok(running) => {
-                self.lock().running = Some(running);
+                self.act.running = Some(running);
                 Ok(())
             }
             Err(e) => {
@@ -280,29 +271,18 @@ impl<S: EntitySystem> Machine<S> {
         }
     }
 
-    async fn stop_running(&self) {
-        let running = self.lock().running.take();
-        if let Some(running) = running {
+    async fn stop_running(&mut self) {
+        if let Some(running) = self.act.running.take() {
             running.stop().await;
-        }
-    }
-
-    /// Death-watch every live attachment's holder. Activation cannot see
-    /// state, so each state-bearing entry point repeats this; a watch on a
-    /// holder that died while the machine was down reports it at once.
-    fn watch_attachments(&self, state: &MachineState, ctx: &EntityCtx<Self>) {
-        for attachment in state.attachments.values() {
-            ctx.watch(attachment.gateway.clone());
         }
     }
 
     /// Stage the workspace directory's delta into this command's batch. With
     /// no machine running, a staged directory holds nothing uncaptured.
-    fn stage_delta(&self, ctx: &EntityCtx<Self>) -> Result<WorkspaceCapture, WorkspaceError> {
+    fn stage_delta(&mut self, ctx: &EntityCtx<Self>) -> Result<WorkspaceCapture, WorkspaceError> {
         let stats = ctx.workspace().capture()?;
-        let mut act = self.lock();
-        if act.running.is_none() {
-            act.dirty = false;
+        if self.act.running.is_none() {
+            self.act.dirty = false;
         }
         Ok(stats)
     }
@@ -313,14 +293,18 @@ impl<S: EntitySystem> Machine<S> {
     /// A failed pull or staging is journaled, once, and costs this capture
     /// its delta. The directory is staged even after a failed pull, since it
     /// can hold an earlier pull that no capture staged.
-    async fn capture(&self, ctx: &EntityCtx<Self>, now: Instant, stop: bool) -> Vec<MachineEvent> {
+    async fn capture(
+        &mut self,
+        ctx: &EntityCtx<Self>,
+        now: Instant,
+        stop: bool,
+    ) -> Vec<MachineEvent> {
         let at_nanos = now.as_nanos();
-        let running = self.lock().running.clone();
-        let pulled = match &running {
+        let pulled = match &self.act.running {
             None => Ok(()),
             Some(running) => running.pull_workspace().await.map_err(|e| e.to_string()),
         };
-        let died = match &running {
+        let died = match &self.act.running {
             None => false,
             Some(running) => !running.alive().await,
         };
@@ -328,7 +312,7 @@ impl<S: EntitySystem> Machine<S> {
             self.stop_running().await;
         }
         let staged = self.stage_delta(ctx);
-        self.lock().last_capture = Some(now);
+        self.act.last_capture = Some(now);
         let mut events = Vec::new();
         let failure = match staged {
             Ok(stats) => {
@@ -358,7 +342,7 @@ impl<S: EntitySystem> Machine<S> {
         if !state.provisioned {
             return Err(MachineError::NotProvisioned);
         }
-        if self.lock().running.is_some() {
+        if self.act.running.is_some() {
             return Err(MachineError::Running);
         }
         Ok(())
@@ -377,16 +361,15 @@ impl<S: EntitySystem> Machine<S> {
     /// directory, so a capture follows at once, and until one stages the
     /// directory the machine does not hibernate.
     fn change_workspace(
-        &self,
-        state: &MachineState,
+        &mut self,
         ctx: &EntityCtx<Self>,
         path: &str,
         change: impl FnOnce(&Dir, &Path) -> std::io::Result<()>,
     ) -> Result<(), MachineError> {
-        self.workspace_guard(state)?;
+        self.workspace_guard(ctx.state())?;
         let path = workspace_path(path)?;
         let dir = self.workspace_dir(ctx)?;
-        self.lock().dirty = true;
+        self.act.dirty = true;
         let changed = change(&dir, path).map_err(workspace_err);
         let staged = changed.and_then(|()| self.stage_delta(ctx).map_err(workspace_err));
         if staged.is_err() {
@@ -436,15 +419,16 @@ fn interval(name: &str, interval: Duration) -> Result<u64, MachineError> {
     }
 }
 
-/// A policy command's outcome: `event`, once the machine is provisioned.
-fn journal(
-    state: &MachineState,
+/// A policy command: persist `event`, once the machine is provisioned.
+async fn journal<S: EntitySystem>(
+    ctx: &mut EntityCtx<Machine<S>>,
     event: MachineEvent,
-) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-    if !state.provisioned {
-        return (vec![], Err(MachineError::NotProvisioned));
+) -> Result<(), MachineError> {
+    if !ctx.state().provisioned {
+        return Err(MachineError::NotProvisioned);
     }
-    (vec![event], Ok(()))
+    ctx.persist([event]).await;
+    Ok(())
 }
 
 impl<S: EntitySystem> Entity for Machine<S> {
@@ -516,69 +500,69 @@ impl<S: EntitySystem> Entity for Machine<S> {
         r.accept::<RemoveWorkspacePath>();
     }
 
-    async fn on_activate(&mut self, _ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
-        *self.lock() = Activation::default();
+    /// Death-watch every live attachment's holder. One that died while the
+    /// machine was down is reported at once.
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), actor::BoxError> {
+        for attachment in ctx.state().attachments.values() {
+            ctx.watch(&attachment.gateway);
+        }
         Ok(())
     }
 
     fn can_hibernate(&self, state: &MachineState) -> bool {
-        state.attachments.is_empty() && !self.lock().dirty
+        state.attachments.is_empty() && !self.act.dirty
     }
 
-    async fn on_deactivate(&mut self, _ctx: &HookCtx<Self>) {
+    async fn stopped(&mut self, _ctx: &HookCtx<Self>) {
         self.stop_running().await;
     }
 
-    async fn on_alarm(&self, state: &MachineState, ctx: &EntityCtx<Self>) -> Vec<MachineEvent> {
-        self.watch_attachments(state, ctx);
+    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
         let now = ctx.system().now();
+        let state = ctx.state();
         if state.attachments.is_empty() {
             // The final capture, which consumes the alarm. Staged, the
             // machine may hibernate. Failed, the directory keeps what was
             // pulled, and hibernation waits for a capture that stages it.
-            return self.capture(ctx, now, true).await;
+            let captured = self.capture(ctx, now, true).await;
+            return ctx.persist(captured).await;
         }
         // Every fire arms the next: the append that is the session lease.
         ctx.alarm().set_after(state.alarm_cadence());
-        let (due, idle) = {
-            let act = self.lock();
-            let checkpoint = Duration::from_nanos(state.checkpoint_nanos);
-            let due = act
-                .last_capture
-                .is_none_or(|last| now.duration_since(last) >= checkpoint);
-            (due, act.running.is_none() && !act.dirty)
-        };
+        let checkpoint = Duration::from_nanos(state.checkpoint_nanos);
+        let due = self
+            .act
+            .last_capture
+            .is_none_or(|last| now.duration_since(last) >= checkpoint);
+        let idle = self.act.running.is_none() && !self.act.dirty;
         // An attachment whose machine never booted here, as after a failover,
         // has nothing to capture.
-        if !due || idle {
-            return vec![];
+        if due && !idle {
+            let captured = self.capture(ctx, now, false).await;
+            ctx.persist(captured).await;
         }
-        self.capture(ctx, now, false).await
     }
+}
 
-    async fn on_peer_terminated(
-        &self,
-        state: &MachineState,
-        ctx: &EntityCtx<Self>,
-        peer: &ActorId,
-        _reason: TerminationReason,
-    ) -> Vec<MachineEvent> {
+impl<S: EntitySystem> EntityHandler<Terminated> for Machine<S> {
+    /// A gateway member is gone, and with it every attachment it held.
+    async fn handle(&mut self, msg: Terminated, ctx: &mut EntityCtx<Self>) {
         let at_nanos = ctx.system().now().as_nanos();
-        let lost: Vec<MachineEvent> = state
-            .attachments
+        let attachments = &ctx.state().attachments;
+        let lost: Vec<MachineEvent> = attachments
             .iter()
-            .filter(|(_, attachment)| &attachment.gateway == peer)
+            .filter(|(_, attachment)| attachment.gateway == msg.id)
             .map(|(id, _)| MachineEvent::Detached {
                 id: *id,
                 at_nanos,
                 reason: DetachReason::GatewayLost,
             })
             .collect();
-        if !lost.is_empty() && lost.len() == state.attachments.len() {
+        if !lost.is_empty() && lost.len() == attachments.len() {
             // The last attachments go: run the final capture now.
             ctx.alarm().set_after(Duration::ZERO);
         }
-        lost
+        ctx.persist(lost).await;
     }
 }
 
@@ -605,23 +589,23 @@ impl Message for Provision {
 
 impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         msg: Provision,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), MachineError> {
+        let state = ctx.state();
         if state.provisioned {
-            return (vec![], Err(MachineError::AlreadyProvisioned));
+            return Err(MachineError::AlreadyProvisioned);
         }
         let intervals = interval("checkpoint", msg.checkpoint)
             .and_then(|checkpoint| Ok((checkpoint, interval("lease", msg.lease)?)));
         let (checkpoint_nanos, lease_nanos) = match intervals {
             Ok(intervals) => intervals,
-            Err(e) => return (vec![], Err(e)),
+            Err(e) => return Err(e),
         };
         // Checked on this node only: a typo fails here, not at every boot.
         if let Err(e) = self.provider.check_image(&msg.base_image) {
-            return (vec![], Err(MachineError::Provider(e.to_string())));
+            return Err(MachineError::Provider(e.to_string()));
         }
         // Drawn from the system's randomness: secret in production, and
         // reproduced by a replayed simulation seed.
@@ -638,7 +622,8 @@ impl<S: EntitySystem> EntityHandler<Provision> for Machine<S> {
             host_key_seed,
             authorized_keys: msg.authorized_keys,
         };
-        (vec![provisioned], Ok(()))
+        ctx.persist([provisioned]).await;
+        Ok(())
     }
 }
 
@@ -661,14 +646,10 @@ impl Message for Attach {
 }
 
 impl<S: EntitySystem> EntityHandler<Attach> for Machine<S> {
-    async fn handle(
-        &self,
-        state: &MachineState,
-        msg: Attach,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
+    async fn handle(&mut self, msg: Attach, ctx: &mut EntityCtx<Self>) -> Result<(), MachineError> {
+        let state = ctx.state();
         if !state.provisioned {
-            return (vec![], Err(MachineError::NotProvisioned));
+            return Err(MachineError::NotProvisioned);
         }
         let id = msg.attachment;
         let live = state.attachments.get(&id);
@@ -676,24 +657,22 @@ impl<S: EntitySystem> EntityHandler<Attach> for Machine<S> {
             .is_some_and(|live| (&live.principal, &live.gateway) != (&msg.principal, &msg.gateway))
         {
             let taken = format!("attachment {id} is live for another holder");
-            return (vec![], Err(MachineError::Invalid(taken)));
+            return Err(MachineError::Invalid(taken));
         }
-        if let Err(e) = self.ensure_running(state, ctx).await {
-            return (vec![], Err(e));
-        }
-        self.watch_attachments(state, ctx);
+        self.ensure_running(ctx).await?;
         ctx.alarm().set_after(state.alarm_cadence());
         if live.is_some() {
-            return (vec![], Ok(()));
+            return Ok(());
         }
-        ctx.watch(msg.gateway.clone());
+        ctx.watch(&msg.gateway);
         let attached = MachineEvent::Attached {
             id,
             principal: msg.principal,
             gateway: msg.gateway,
             at_nanos: ctx.system().now().as_nanos(),
         };
-        (vec![attached], Ok(()))
+        ctx.persist([attached]).await;
+        Ok(())
     }
 }
 
@@ -709,14 +688,10 @@ impl Message for Detach {
 }
 
 impl<S: EntitySystem> EntityHandler<Detach> for Machine<S> {
-    async fn handle(
-        &self,
-        state: &MachineState,
-        msg: Detach,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, ()) {
+    async fn handle(&mut self, msg: Detach, ctx: &mut EntityCtx<Self>) {
+        let state = ctx.state();
         if !state.attachments.contains_key(&msg.attachment) {
-            return (vec![], ());
+            return;
         }
         if state.attachments.len() == 1 {
             // The last attachment goes: run the final capture now.
@@ -727,7 +702,7 @@ impl<S: EntitySystem> EntityHandler<Detach> for Machine<S> {
             at_nanos: ctx.system().now().as_nanos(),
             reason: DetachReason::Closed,
         };
-        (vec![detached], ())
+        ctx.persist([detached]).await;
     }
 }
 
@@ -743,14 +718,9 @@ impl Message for AddKey {
 }
 
 impl<S: EntitySystem> EntityHandler<AddKey> for Machine<S> {
-    async fn handle(
-        &self,
-        state: &MachineState,
-        msg: AddKey,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
+    async fn handle(&mut self, msg: AddKey, ctx: &mut EntityCtx<Self>) -> Result<(), MachineError> {
         let AddKey { fingerprint, key } = msg;
-        journal(state, MachineEvent::KeyAdded { fingerprint, key })
+        journal(ctx, MachineEvent::KeyAdded { fingerprint, key }).await
     }
 }
 
@@ -767,13 +737,12 @@ impl Message for RevokeKey {
 
 impl<S: EntitySystem> EntityHandler<RevokeKey> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         msg: RevokeKey,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), MachineError> {
         let fingerprint = msg.fingerprint;
-        journal(state, MachineEvent::KeyRevoked { fingerprint })
+        journal(ctx, MachineEvent::KeyRevoked { fingerprint }).await
     }
 }
 
@@ -790,12 +759,11 @@ impl Message for SetEgress {
 
 impl<S: EntitySystem> EntityHandler<SetEgress> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         msg: SetEgress,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        journal(state, MachineEvent::EgressChanged { policy: msg.policy })
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), MachineError> {
+        journal(ctx, MachineEvent::EgressChanged { policy: msg.policy }).await
     }
 }
 
@@ -818,19 +786,19 @@ impl Message for ReadGatewayPolicy {
 
 impl<S: EntitySystem> EntityHandler<ReadGatewayPolicy> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         _msg: ReadGatewayPolicy,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<GatewayPolicyReply, MachineError>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<GatewayPolicyReply, MachineError> {
+        let state = ctx.state();
         if !state.provisioned {
-            return (vec![], Err(MachineError::NotProvisioned));
+            return Err(MachineError::NotProvisioned);
         }
         let policy = GatewayPolicyReply {
             host_key_seed: state.host_key_seed.clone(),
             authorized_keys: state.authorized_keys.clone(),
         };
-        (vec![], Ok(policy))
+        Ok(policy)
     }
 }
 
@@ -863,15 +831,11 @@ impl Message for ReadStatus {
 }
 
 impl<S: EntitySystem> EntityHandler<ReadStatus> for Machine<S> {
-    async fn handle(
-        &self,
-        state: &MachineState,
-        _msg: ReadStatus,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, StatusReply) {
+    async fn handle(&mut self, _msg: ReadStatus, ctx: &mut EntityCtx<Self>) -> StatusReply {
+        let state = ctx.state();
         let committed = ctx.workspace().committed().ok();
         let attachments = state.attachments.iter();
-        let status = StatusReply {
+        StatusReply {
             provisioned: state.provisioned,
             owner: state.owner.clone(),
             base_image: state.base_image.clone(),
@@ -884,9 +848,8 @@ impl<S: EntitySystem> EntityHandler<ReadStatus> for Machine<S> {
             workspace_capture_skips: state.workspace_capture_skips,
             workspace_bytes: committed.map_or(0, |tree| tree.bytes),
             workspace_digest: committed.map(|tree| tree.digest),
-            running: self.lock().running.is_some(),
-        };
-        (vec![], status)
+            running: self.act.running.is_some(),
+        }
     }
 }
 
@@ -905,22 +868,18 @@ impl Message for WriteWorkspaceFile {
 
 impl<S: EntitySystem> EntityHandler<WriteWorkspaceFile> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         msg: WriteWorkspaceFile,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        if let Err(e) = check_file_size(msg.bytes.len() as u64) {
-            return (vec![], Err(e));
-        }
-        let written = self.change_workspace(state, ctx, &msg.path, |dir, path| {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), MachineError> {
+        check_file_size(msg.bytes.len() as u64)?;
+        self.change_workspace(ctx, &msg.path, |dir, path| {
             check_regular(dir, path)?;
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 dir.create_dir_all(parent)?;
             }
             dir.write(path, &msg.bytes)
-        });
-        (vec![], written)
+        })
     }
 }
 
@@ -936,20 +895,19 @@ impl Message for ReadWorkspaceFile {
 
 impl<S: EntitySystem> EntityHandler<ReadWorkspaceFile> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         msg: ReadWorkspaceFile,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<Vec<u8>, MachineError>) {
-        let outcome = (|| {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<Vec<u8>, MachineError> {
+        let state = ctx.state();
+        (|| {
             self.workspace_guard(state)?;
             let path = workspace_path(&msg.path)?;
             let dir = self.workspace_dir(ctx)?;
             check_regular(&dir, path).map_err(workspace_err)?;
             check_file_size(dir.metadata(path).map_err(workspace_err)?.len())?;
             dir.read(path).map_err(workspace_err)
-        })();
-        (vec![], outcome)
+        })()
     }
 }
 
@@ -974,15 +932,12 @@ impl Message for ListWorkspace {
 
 impl<S: EntitySystem> EntityHandler<ListWorkspace> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         msg: ListWorkspace,
-        ctx: &EntityCtx<Self>,
-    ) -> (
-        Vec<MachineEvent>,
-        Result<Vec<WorkspaceFileInfo>, MachineError>,
-    ) {
-        let outcome = (|| {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<Vec<WorkspaceFileInfo>, MachineError> {
+        let state = ctx.state();
+        (|| {
             self.workspace_guard(state)?;
             let mut dir = self.workspace_dir(ctx)?;
             if !msg.path.is_empty() {
@@ -1002,8 +957,7 @@ impl<S: EntitySystem> EntityHandler<ListWorkspace> for Machine<S> {
             }
             entries.sort_by(|a, b| a.name.cmp(&b.name));
             Ok(entries)
-        })();
-        (vec![], outcome)
+        })()
     }
 }
 
@@ -1020,17 +974,15 @@ impl Message for RemoveWorkspacePath {
 
 impl<S: EntitySystem> EntityHandler<RemoveWorkspacePath> for Machine<S> {
     async fn handle(
-        &self,
-        state: &MachineState,
+        &mut self,
         msg: RemoveWorkspacePath,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<MachineEvent>, Result<(), MachineError>) {
-        let removed = self.change_workspace(state, ctx, &msg.path, |dir, path| {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), MachineError> {
+        self.change_workspace(ctx, &msg.path, |dir, path| {
             match dir.symlink_metadata(path)?.is_dir() {
                 true => dir.remove_dir_all(path),
                 false => dir.remove_file(path),
             }
-        });
-        (vec![], removed)
+        })
     }
 }

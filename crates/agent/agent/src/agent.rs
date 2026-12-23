@@ -378,10 +378,9 @@ struct Activation<S: EntitySystem> {
     tiers: BTreeSet<Tier>,
     /// The environment was lost, and no `WorkspaceReset` says so yet (§5.3).
     reset_owed: bool,
-    /// The calls this activation began with and will interrupt (§5.3), read by
-    /// its first tick: later calls are its own. They need neither files nor
-    /// sandbox.
-    orphans: Option<BTreeSet<StepKey>>,
+    /// The calls this activation began with and will interrupt (§5.3): later
+    /// calls are its own. They need neither files nor sandbox.
+    orphans: BTreeSet<StepKey>,
     /// Events whose records have not committed yet. The next tick emits them,
     /// and it runs only if the commit succeeds.
     events: Vec<AgentEvent>,
@@ -429,7 +428,7 @@ impl<S: EntitySystem> Agent<S> {
                 sandbox: Binding::default(),
                 tiers: BTreeSet::new(),
                 reset_owed: false,
-                orphans: None,
+                orphans: BTreeSet::new(),
                 events: Vec::new(),
                 subscribers: Subscribers::default(),
             })),
@@ -633,8 +632,7 @@ impl<S: EntitySystem> Agent<S> {
         // An orphan that will only be interrupted executes nothing, so it waits
         // for no tier, no files and no sandbox, and an open that fails is not
         // its outcome.
-        let orphans = act.orphans.as_ref();
-        desired.retain(|p| !orphans.is_some_and(|o| o.contains(&p.key)));
+        desired.retain(|p| !act.orphans.contains(&p.key));
         let wants_model = desired
             .iter()
             .any(|p| matches!(p.effect, Effect::Model { .. }));
@@ -730,6 +728,46 @@ impl<S: EntitySystem> Agent<S> {
             return Some(Vec::new());
         }
         None
+    }
+
+    /// Give observers what the last commit owes them, and return the records
+    /// the cycle commits next, or `None` where the engine goes on (§4.2).
+    fn next_records(&self, ctx: &EntityCtx<Self>) -> Option<Vec<Record>> {
+        let state = ctx.state();
+        let mut act = self.lock();
+        for event in std::mem::take(&mut act.events) {
+            ctx.system().emit(Event::app(event));
+        }
+        let finished: Vec<(TurnId, RunOutcome)> = act
+            .subscribers
+            .keys()
+            .filter_map(|turn| Some((turn.clone(), state.outcome(turn)?)))
+            .collect();
+        for (turn, outcome) in finished {
+            for reply_to in act.subscribers.take(&turn) {
+                Self::notify(ctx, reply_to, &turn, outcome.clone());
+            }
+        }
+        // An agent that runs nothing holds no environment (§4.5). Also where
+        // a sandbox whose open outlived the archive or the delete is released.
+        if state.archived || state.deleted {
+            Self::release_sandbox(&mut act, ctx);
+        }
+
+        match &state.live {
+            Some(live) => self.gate(&mut act, state, live, ctx),
+            // The one place a run starts (§4.2).
+            None => state.queue.front().map(|next| {
+                let turn = next.turn.clone();
+                let parent = state.created.as_ref().and_then(|c| c.parent.as_ref());
+                act.events.push(AgentEvent::RunStarted {
+                    agent: Self::id(ctx),
+                    turn: turn.clone(),
+                    parent: parent.map(|l| l.agent.clone()),
+                });
+                vec![record(ctx, RecordBody::RunStarted { turn })]
+            }),
+        }
     }
 
     fn open_files(ctx: &EntityCtx<Self>) -> Result<Files, String> {
@@ -1079,8 +1117,11 @@ impl<S: EntitySystem> Entity for Agent<S> {
         registry.accept::<Delete>();
     }
 
-    async fn on_activate(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
-        self.engine.on_activate(ctx);
+    async fn started(&mut self, ctx: &HookCtx<Self>) -> Result<(), BoxError> {
+        self.engine.started(self, ctx);
+        let interrupted = self.pending(ctx.state()).into_iter();
+        let interrupted = interrupted.filter(|p| p.on_orphan == OnOrphan::Interrupt);
+        self.lock().orphans = interrupted.map(|p| p.key).collect();
         // Off the activation path: drop the workspace chunks an earlier
         // activation orphaned, and copy the live ones to the current replicas.
         let blobs = ctx.blobs();
@@ -1095,17 +1136,16 @@ impl<S: EntitySystem> Entity for Agent<S> {
     /// by its first tick, and one that kept running has nothing to resume, but
     /// a key at rest is tried again in either. With no work left, the alarm
     /// ends here: the host clears it unless it is set again.
-    async fn on_alarm(&self, state: &AgentState, ctx: &EntityCtx<Self>) -> Vec<Record> {
-        if state.unfinished() {
+    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+        if ctx.state().unfinished() {
             Self::keep_awake(ctx);
-            self.engine.tick(self, state, ctx);
+            self.engine.tick(ctx);
         }
-        Vec::new()
     }
 
     /// Release the sandbox, whatever ended the activation (A7). The workspace
     /// stays: the next activation materializes it again (§5.3).
-    async fn on_deactivate(&mut self, ctx: &HookCtx<Self>) {
+    async fn stopped(&mut self, ctx: &HookCtx<Self>) {
         let sandbox = self.lock().sandbox.take();
         if let Some(sandbox) = sandbox {
             sandbox.release().await;
@@ -1127,11 +1167,11 @@ impl<S: EntitySystem> Entity for Agent<S> {
 
 impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
     async fn handle(
-        &self,
-        state: &AgentState,
+        &mut self,
         msg: Submit<S>,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, Result<Accepted, SubmitError>) {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<Accepted, SubmitError> {
+        let state = ctx.state();
         let addressed = KindId::new(ctx.id().entity_type());
         if msg.kind != addressed {
             let submitted = msg.kind;
@@ -1139,13 +1179,13 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
                 addressed,
                 submitted,
             };
-            return (Vec::new(), Err(mismatch));
+            return Err(mismatch);
         }
         if state.deleted {
-            return (Vec::new(), Err(SubmitError::Deleted));
+            return Err(SubmitError::Deleted);
         }
         if is_blank(&msg.turn.content) {
-            return (Vec::new(), Err(SubmitError::EmptyContent));
+            return Err(SubmitError::EmptyContent);
         }
         let Turn {
             id: turn,
@@ -1164,28 +1204,28 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
             if facts.turn_digest != NEVER_SUBMITTED
                 && facts.turn_digest != turn_digest(&content, budget)
             {
-                return (Vec::new(), Err(SubmitError::ContentConflict { turn }));
+                return Err(SubmitError::ContentConflict { turn });
             }
             if let Some(outcome) = &facts.outcome {
                 if let Some(reply_to) = msg.reply_to {
                     Self::notify(ctx, reply_to, &turn, outcome.clone());
                 }
-                return (Vec::new(), accepted(SubmitStatus::Ended));
+                return accepted(SubmitStatus::Ended);
             }
         }
         // An archived agent has no turn that has not ended, so only a new
         // turn gets here (§4.5).
         if state.archived {
-            return (Vec::new(), Err(SubmitError::Archived));
+            return Err(SubmitError::Archived);
         }
         if let Some(reply_to) = msg.reply_to {
             self.lock().subscribers.register(turn.clone(), reply_to);
         }
         // A re-submission wakes an effect at rest (workflow §4.3), and a new
         // turn starts on the tick its commit brings.
-        self.engine.tick(self, state, ctx);
+        self.engine.tick(ctx);
         if known.is_some() {
-            return (Vec::new(), accepted(SubmitStatus::Attached));
+            return accepted(SubmitStatus::Attached);
         }
 
         Self::keep_awake(ctx);
@@ -1212,17 +1252,14 @@ impl<S: EntitySystem> EntityHandler<Submit<S>> for Agent<S> {
                 explicit: budget.is_some(),
             },
         ));
-        (records, status)
+        ctx.persist(records).await;
+        status
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
-    async fn handle(
-        &self,
-        state: &AgentState,
-        msg: Cancel,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, ()) {
+    async fn handle(&mut self, msg: Cancel, ctx: &mut EntityCtx<Self>) {
+        let state = ctx.state();
         let turn = msg.turn;
         let outcome = Err(RunError::Canceled);
         // The live run's children are not read here: the fold owes their
@@ -1242,58 +1279,53 @@ impl<S: EntitySystem> EntityHandler<Cancel> for Agent<S> {
         // owed (§4.4).
         let owed = !state.cancels_owed.is_empty() || state.deleted && !state.children.is_empty();
         if !records.is_empty() || owed {
-            self.engine.tick(self, state, ctx);
+            self.engine.tick(ctx);
         }
-        (records, ())
+        ctx.persist(records).await;
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Archive> for Agent<S> {
     async fn handle(
-        &self,
-        state: &AgentState,
+        &mut self,
         _msg: Archive,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, Result<(), ArchiveError>) {
-        if let Err(refused) = Self::archivable(state) {
-            return (Vec::new(), Err(refused));
-        }
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), ArchiveError> {
+        let state = ctx.state();
+        Self::archivable(state)?;
         if state.archived {
-            return (Vec::new(), Ok(()));
+            return Ok(());
         }
         // Each turn ends as a cancel ends it, so the fold owes the live
         // run's children their cancels (§8.2 item 2).
         let mut records = Self::end_turns(&mut self.lock(), state, ctx, RunError::Canceled);
         records.push(record(ctx, RecordBody::AgentArchived));
-        self.engine.tick(self, state, ctx);
-        (records, Ok(()))
+        self.engine.tick(ctx);
+        ctx.persist(records).await;
+        Ok(())
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Unarchive> for Agent<S> {
     async fn handle(
-        &self,
-        state: &AgentState,
+        &mut self,
         _msg: Unarchive,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, Result<(), ArchiveError>) {
-        if let Err(refused) = Self::archivable(state) {
-            return (Vec::new(), Err(refused));
-        }
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<(), ArchiveError> {
+        let state = ctx.state();
+        Self::archivable(state)?;
         if !state.archived {
-            return (Vec::new(), Ok(()));
+            return Ok(());
         }
-        (vec![record(ctx, RecordBody::AgentUnarchived)], Ok(()))
+        ctx.persist([record(ctx, RecordBody::AgentUnarchived)])
+            .await;
+        Ok(())
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Delete> for Agent<S> {
-    async fn handle(
-        &self,
-        state: &AgentState,
-        _msg: Delete,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, ()) {
+    async fn handle(&mut self, _msg: Delete, ctx: &mut EntityCtx<Self>) {
+        let state = ctx.state();
         // The tools stop before their directory is emptied. An open in
         // flight is released by the tick that finds it bound.
         let sandbox = {
@@ -1313,19 +1345,19 @@ impl<S: EntitySystem> EntityHandler<Delete> for Agent<S> {
             records.push(record(ctx, RecordBody::AgentDeleted));
         }
         self.reclaim(ctx, state.children.is_empty());
-        self.engine.tick(self, state, ctx);
-        (records, ())
+        self.engine.tick(ctx);
+        ctx.persist(records).await;
     }
 }
 
 impl<S: EntitySystem> EntityHandler<ReadRunOutcome> for Agent<S> {
     async fn handle(
-        &self,
-        state: &AgentState,
+        &mut self,
         msg: ReadRunOutcome,
-        _ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, Option<RunOutcome>) {
-        (Vec::new(), state.outcome(&msg.turn))
+        ctx: &mut EntityCtx<Self>,
+    ) -> Option<RunOutcome> {
+        let state = ctx.state();
+        state.outcome(&msg.turn)
     }
 }
 
@@ -1333,84 +1365,35 @@ impl<S: EntitySystem> EntityHandler<Tick> for Agent<S> {
     /// The cycle (§4.2), run after every committed batch: what the last
     /// commit owes its observers, then the next turn or the live run's gate,
     /// and only then the engine.
-    async fn handle(
-        &self,
-        state: &AgentState,
-        _msg: Tick,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, ()) {
-        let mut act = self.lock();
-        if act.orphans.is_none() {
-            let interrupted = self.pending(state).into_iter();
-            let interrupted = interrupted.filter(|p| p.on_orphan == OnOrphan::Interrupt);
-            act.orphans = Some(interrupted.map(|p| p.key).collect());
-        }
-        for event in std::mem::take(&mut act.events) {
-            ctx.system().emit(Event::app(event));
-        }
-        let finished: Vec<(TurnId, RunOutcome)> = act
-            .subscribers
-            .keys()
-            .filter_map(|turn| Some((turn.clone(), state.outcome(turn)?)))
-            .collect();
-        for (turn, outcome) in finished {
-            for reply_to in act.subscribers.take(&turn) {
-                Self::notify(ctx, reply_to, &turn, outcome.clone());
-            }
-        }
-        // An agent that runs nothing holds no environment (§4.5). Also where
-        // a sandbox whose open outlived the archive or the delete is released.
-        if state.archived || state.deleted {
-            Self::release_sandbox(&mut act, ctx);
-        }
-
-        let records = match &state.live {
-            Some(live) => self.gate(&mut act, state, live, ctx),
-            // The one place a run starts (§4.2).
-            None => state.queue.front().map(|next| {
-                let turn = next.turn.clone();
-                let parent = state.created.as_ref().and_then(|c| c.parent.as_ref());
-                act.events.push(AgentEvent::RunStarted {
-                    agent: Self::id(ctx),
-                    turn: turn.clone(),
-                    parent: parent.map(|l| l.agent.clone()),
-                });
-                vec![record(ctx, RecordBody::RunStarted { turn })]
-            }),
-        };
-        drop(act);
+    async fn handle(&mut self, _msg: Tick, ctx: &mut EntityCtx<Self>) {
+        let records = self.next_records(ctx);
         match records {
             // Also the round with no run and no queue: the set is empty, and
             // the engine must see it to conclude that the agent is at rest.
             None => {
                 // A sleeping agent is not woken to find that it has no work.
                 let alarm = ctx.alarm();
-                if !state.unfinished() && alarm.pending().is_some() {
+                if !ctx.state().unfinished() && alarm.pending().is_some() {
                     alarm.clear();
                 }
-                self.engine.advance(self, state, ctx);
-                (Vec::new(), ())
+                self.engine.advance(self, ctx);
             }
             // Records first: nothing launches against a fold about to change
             // (§4.2). With none, the open's own tick re-enters.
             Some(records) => {
                 if !records.is_empty() {
-                    self.engine.tick(self, state, ctx);
+                    self.engine.tick(ctx);
                 }
-                (records, ())
+                ctx.persist(records).await;
             }
         }
     }
 }
 
 impl<S: EntitySystem> EntityHandler<Settled<Self>> for Agent<S> {
-    async fn handle(
-        &self,
-        state: &AgentState,
-        msg: Settled<Self>,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<Record>, ()) {
-        (self.engine.settled(self, state, msg, ctx).await, ())
+    async fn handle(&mut self, msg: Settled<Self>, ctx: &mut EntityCtx<Self>) {
+        let records = self.engine.settled(self, msg, ctx);
+        ctx.persist(records).await;
     }
 }
 
@@ -1582,13 +1565,13 @@ impl<S: EntitySystem> Workflow for Agent<S> {
 
     /// A straggler never gets here: its key has left the desired set, and the
     /// engine drops it (workflow §5).
-    async fn settle(
+    fn settle(
         &self,
-        state: &AgentState,
         key: &StepKey,
         outcome: Result<StepOutcome, EffectError>,
         ctx: &EntityCtx<Self>,
     ) -> Vec<Record> {
+        let state = ctx.state();
         match key {
             StepKey::Model(turn, step) => self.settle_model(state, turn, *step, outcome, ctx),
             StepKey::Tool(turn, call) => self.settle_call(state, turn, call, outcome, ctx),

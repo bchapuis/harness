@@ -49,8 +49,8 @@ impl Entity for AlarmEntity {
     }
 
     // No re-arm, so the consume-on-fire cancel stands.
-    async fn on_alarm(&self, _fired: &u64, _ctx: &EntityCtx<Self>) -> Vec<AlarmEvent> {
-        vec![AlarmEvent::Fired]
+    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+        ctx.persist([AlarmEvent::Fired]).await;
     }
 }
 
@@ -62,12 +62,11 @@ impl Message for Set {
     const MANIFEST: Manifest = Manifest::new("test.AlarmSet");
 }
 impl EntityHandler<Set> for AlarmEntity {
-    async fn handle(&self, _fired: &u64, msg: Set, ctx: &EntityCtx<Self>) -> (Vec<AlarmEvent>, ()) {
+    async fn handle(&mut self, msg: Set, ctx: &mut EntityCtx<Self>) {
         match msg.0 {
             Some(ms) => ctx.alarm().set_after(Duration::from_millis(ms)),
             None => ctx.alarm().clear(),
         }
-        (vec![], ())
     }
 }
 
@@ -79,13 +78,9 @@ impl Message for Status {
     const MANIFEST: Manifest = Manifest::new("test.AlarmStatus");
 }
 impl EntityHandler<Status> for AlarmEntity {
-    async fn handle(
-        &self,
-        fired: &u64,
-        _msg: Status,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<AlarmEvent>, (u64, bool)) {
-        (vec![], (*fired, ctx.alarm().pending().is_some()))
+    async fn handle(&mut self, _msg: Status, ctx: &mut EntityCtx<Self>) -> (u64, bool) {
+        let fired = ctx.state();
+        (*fired, ctx.alarm().pending().is_some())
     }
 }
 
@@ -162,8 +157,8 @@ impl Entity for Reminder {
         *fired += 1;
     }
 
-    async fn on_alarm(&self, _fired: &u64, _ctx: &EntityCtx<Self>) -> Vec<AlarmEvent> {
-        vec![AlarmEvent::Fired]
+    async fn on_alarm(&mut self, ctx: &mut EntityCtx<Self>) {
+        ctx.persist([AlarmEvent::Fired]).await;
     }
 }
 
@@ -175,16 +170,12 @@ impl Message for Fires {
     const MANIFEST: Manifest = Manifest::new("test.AlarmFires");
 }
 impl EntityHandler<Fires> for Reminder {
-    async fn handle(
-        &self,
-        fired: &u64,
-        msg: Fires,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<AlarmEvent>, u64) {
+    async fn handle(&mut self, msg: Fires, ctx: &mut EntityCtx<Self>) -> u64 {
+        let fired = ctx.state();
         if let Some(after) = msg.0 {
             ctx.alarm().set_after(after);
         }
-        (vec![], *fired)
+        *fired
     }
 }
 

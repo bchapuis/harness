@@ -87,12 +87,7 @@ macro_rules! command {
             const MANIFEST: Manifest = Manifest::new($manifest);
         }
         impl<S: EntitySystem> EntityHandler<$msg> for BlobEntity<S> {
-            async fn handle(
-                &self,
-                _ids: &Vec<BlobId>,
-                $m: $msg,
-                $ctx: &EntityCtx<Self>,
-            ) -> (Vec<Stored>, $reply) {
+            async fn handle(&mut self, $m: $msg, $ctx: &mut EntityCtx<Self>) -> $reply {
                 $body
             }
         }
@@ -105,10 +100,9 @@ command!(
     Put(Vec<u8>) -> Result<BlobId, String>,
     "test.Blob.Put",
     |m, ctx| {
-        match ctx.blobs().put(m.0).await {
-            Ok(id) => (vec![Stored(id)], Ok(id)),
-            Err(e) => (vec![], Err(e.to_string())),
-        }
+        let id = ctx.blobs().put(m.0).await.map_err(|e| e.to_string())?;
+        ctx.persist([Stored(id)]).await;
+        Ok(id)
     }
 );
 command!(
@@ -116,11 +110,11 @@ command!(
     "test.Blob.Fetch",
     |m, ctx| {
         let got = ctx.blobs().get(m.0, m.1.map(|(s, e)| s..e)).await;
-        (vec![], got.map_err(|e| e.to_string()))
+        got.map_err(|e| e.to_string())
     }
 );
 command!(Exists(BlobId) -> bool, "test.Blob.Exists", |m, ctx| {
-    (vec![], ctx.blobs().has(m.0).await.unwrap_or(false))
+    ctx.blobs().has(m.0).await.unwrap_or(false)
 });
 command!(
     KeepOnly(Vec<BlobId>) -> (),
@@ -129,12 +123,10 @@ command!(
         ctx.blobs()
             .collect(&m.0.into_iter().collect::<BTreeSet<_>>())
             .await;
-        (vec![], ())
     }
 );
 command!(Destroy() -> (), "test.Blob.Destroy", |_m, ctx| {
     ctx.blobs().destroy().await;
-    (vec![], ())
 });
 
 /// The contract either level keeps: a content-hash id, a verified whole and

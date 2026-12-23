@@ -87,7 +87,7 @@ impl<S: EntitySystem> Entity for Studio<S> {
         r.accept::<Get>();
     }
 
-    fn on_activate(
+    fn started(
         &mut self,
         ctx: &HookCtx<Self>,
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
@@ -198,19 +198,13 @@ impl Message for Put {
     const MANIFEST: Manifest = Manifest::new("test.WorkspacePut");
 }
 impl<S: EntitySystem> EntityHandler<Put> for Studio<S> {
-    async fn handle(
-        &self,
-        _state: &(),
-        msg: Put,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<(), WorkspaceError>) {
-        let put = ctx.workspace().dir_path().and_then(|dir| {
+    async fn handle(&mut self, msg: Put, ctx: &mut EntityCtx<Self>) -> Result<(), WorkspaceError> {
+        ctx.workspace().dir_path().and_then(|dir| {
             msg.shape
                 .place(&dir.join(&msg.path))
                 .map_err(|e| WorkspaceError::Io(e.to_string()))?;
             ctx.workspace().capture().map(drop)
-        });
-        (vec![], put)
+        })
     }
 }
 
@@ -224,15 +218,13 @@ impl Message for Get {
 }
 impl<S: EntitySystem> EntityHandler<Get> for Studio<S> {
     async fn handle(
-        &self,
-        _state: &(),
+        &mut self,
         msg: Get,
-        ctx: &EntityCtx<Self>,
-    ) -> (Vec<NoEvent>, Result<Option<Shape>, WorkspaceError>) {
-        let read = ctx.workspace().dir_path().and_then(|dir| {
+        ctx: &mut EntityCtx<Self>,
+    ) -> Result<Option<Shape>, WorkspaceError> {
+        ctx.workspace().dir_path().and_then(|dir| {
             Shape::observe(&dir.join(&msg.path)).map_err(|e| WorkspaceError::Io(e.to_string()))
-        });
-        (vec![], read)
+        })
     }
 }
 

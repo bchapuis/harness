@@ -319,31 +319,48 @@ impl EntityStore for StaticEntityStore {
     }
 }
 
-/// A store that reports each snapshot `ahead` slots past where it was saved, and
-/// nothing else changed: the snapshot-beyond-head state the host must refuse
-/// (**E4**), which a single store cannot otherwise reach.
-pub struct SnapshotAheadOfHeadStore {
-    inner: Arc<dyn EntityStore>,
-    ahead: u64,
+/// A [`MemoryEntityStore`] with one fault, and nothing else changed.
+pub struct FaultyEntityStore {
+    inner: MemoryEntityStore,
+    fault: Fault,
 }
 
-impl SnapshotAheadOfHeadStore {
-    pub fn new(inner: Arc<dyn EntityStore>, ahead: u64) -> SnapshotAheadOfHeadStore {
-        SnapshotAheadOfHeadStore { inner, ahead }
+enum Fault {
+    SnapshotsAhead(u64),
+    RefusesOnce {
+        after: Seq,
+        refusal: Mutex<Option<StoreAck>>,
+    },
+}
+
+impl FaultyEntityStore {
+    /// One per node, each reporting a snapshot `ahead` slots past where it was
+    /// saved: the snapshot-beyond-head state the host must refuse (**E4**),
+    /// which a single store cannot otherwise reach.
+    pub fn snapshots_ahead(ahead: u64) -> EntityStoreFactory {
+        FaultyEntityStore::factory(move || Fault::SnapshotsAhead(ahead))
     }
 
-    /// Wraps a fresh [`MemoryEntityStore`] per node.
-    pub fn factory(ahead: u64) -> EntityStoreFactory {
+    /// One per node, each answering `refusal` to the first append that follows
+    /// `after` and storing nothing of it. It takes the same append again.
+    pub fn refusing_once(after: Seq, refusal: StoreAck) -> EntityStoreFactory {
+        FaultyEntityStore::factory(move || Fault::RefusesOnce {
+            after,
+            refusal: Mutex::new(Some(refusal.clone())),
+        })
+    }
+
+    fn factory(fault: impl Fn() -> Fault + Send + Sync + 'static) -> EntityStoreFactory {
         Arc::new(move |_, _| {
-            Arc::new(SnapshotAheadOfHeadStore::new(
-                Arc::new(MemoryEntityStore::new()),
-                ahead,
-            )) as Arc<dyn EntityStore>
+            Arc::new(FaultyEntityStore {
+                inner: MemoryEntityStore::new(),
+                fault: fault(),
+            })
         })
     }
 }
 
-impl EntityStore for SnapshotAheadOfHeadStore {
+impl EntityStore for FaultyEntityStore {
     fn put_blob(&self, shard: ShardId, entity: &EntityId, id: BlobId, bytes: Vec<u8>) -> BlobAck {
         self.inner.put_blob(shard, entity, id, bytes)
     }
@@ -381,6 +398,12 @@ impl EntityStore for SnapshotAheadOfHeadStore {
         records: Vec<Vec<u8>>,
         kind: WriteKind,
     ) -> StoreAck {
+        if let Fault::RefusesOnce { after: at, refusal } = &self.fault
+            && *at == after
+            && let Some(refusal) = refusal.lock().expect("refusal lock").take()
+        {
+            return refusal;
+        }
         self.inner
             .append_records(shard, entity, after, stamp, records, kind)
     }
@@ -394,13 +417,15 @@ impl EntityStore for SnapshotAheadOfHeadStore {
         self.inner.head(shard, entity)
     }
 
-    /// The one method that lies.
     fn load_snapshot(
         &self,
         shard: ShardId,
         entity: &EntityId,
     ) -> Result<Option<(Seq, Vec<u8>)>, StoreError> {
-        let ahead = self.ahead;
+        let ahead = match self.fault {
+            Fault::SnapshotsAhead(ahead) => ahead,
+            Fault::RefusesOnce { .. } => 0,
+        };
         let snapshot = self.inner.load_snapshot(shard, entity)?;
         Ok(snapshot.map(|(seq, bytes)| (Seq::new(seq.value() + ahead), bytes)))
     }

@@ -44,7 +44,8 @@ pub const M_CATALOG: &[CatalogEntry] = &[
             "an_authorized_key_attaches_and_bridges_an_exec_channel, \
              an_unauthorized_key_is_rejected, \
              each_machine_draws_its_own_host_key_and_keeps_it_across_hibernation, \
-             gateway_death_folds_detached_and_releases_the_pin",
+             gateway_death_folds_detached_and_releases_the_pin, \
+             a_gateway_lost_between_activations_is_detached_by_the_next",
         )],
     },
     CatalogEntry {
