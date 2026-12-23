@@ -2,12 +2,14 @@
 //! first run. The tests that need a daemon skip without one, or when the image
 //! cannot be pulled, unless `E2E_REQUIRE` is set, which makes that a failure.
 
+use std::net::Ipv4Addr;
+
 use machine_host::HostError;
 use machine_host::LiveMachine;
 use machine_host::MachineHost;
 use machine_host::MachineName;
 use machine_host::MachineSpec;
-use machine_host::Tap;
+use machine_host::Network;
 use machine_host::container::ContainerHost;
 use machine_host::container::ContainerSpec;
 
@@ -103,21 +105,23 @@ async fn a_container_left_by_another_process_is_stopped_by_its_name() {
 }
 
 #[tokio::test]
-async fn a_tap_is_refused_not_ignored() {
+async fn a_network_is_refused_not_ignored() {
     let host = ContainerHost::new("docker", "machine-host-test").runner_image("unused:1");
     let started = host
         .start(MachineSpec {
-            name: MachineName::on_node("n1", "tap"),
+            name: MachineName::on_node("n1", "network"),
             image: "/nonexistent.img".into(),
             workspace: "/nonexistent".into(),
             vcpus: 1,
             memory_mib: 64,
-            tap: Some(Tap {
-                device: "tap0".to_string(),
+            network: Some(Network {
+                host_device: "tap0".to_string(),
                 guest_mac: "02:00:00:00:00:01".to_string(),
-                boot_arg: "ip=off".to_string(),
+                guest: Ipv4Addr::new(172, 31, 0, 2),
+                gateway: Ipv4Addr::new(172, 31, 0, 1),
+                prefix: 30,
             }),
         })
         .await;
-    assert!(matches!(started, Err(HostError::Mechanism(e)) if e.contains("tap")));
+    assert!(matches!(started, Err(HostError::Mechanism(e)) if e.contains("network")));
 }

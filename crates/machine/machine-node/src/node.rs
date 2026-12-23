@@ -238,10 +238,7 @@ pub async fn run(opts: NodeConfig) -> Result<(), String> {
         opts.data.display(),
     );
     if let Some(egress) = &opts.egress {
-        let unused = match &host {
-            Some(host) if host.accepts_tap() => "",
-            _ => ", unused: these machines take no network device",
-        };
+        let unused = unused_egress(host.as_deref());
         eprintln!("[{node}] egress {egress}{unused}");
     }
     actor_runtime::wait_for_cluster(&system, CLUSTER_READY_TIMEOUT).await;
@@ -296,6 +293,14 @@ fn relay_port(relay_base: u16, id: u64) -> Result<u16, String> {
         .ok_or_else(|| format!("--id {id} has no relay port above --relay-base {relay_base}"))
 }
 
+/// What the node's egress line says when `host` gives its machines no network.
+fn unused_egress(host: Option<&dyn MachineHost>) -> &'static str {
+    match host {
+        Some(host) if host.supports_network() => "",
+        _ => ", unused: these machines take no network device",
+    }
+}
+
 /// The observability stream on stderr: membership and reachability
 /// transitions. Dispatch-level actor events are swallowed as noise.
 struct StderrEvents {
@@ -319,6 +324,16 @@ mod tests {
         assert_eq!(relay_port(7651, 3), Ok(7653));
         assert!(relay_port(u16::MAX, 2).is_err());
         assert!(relay_port(7651, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn an_operator_is_told_of_egress_its_mechanism_cannot_use() {
+        let microvm = hosted::microvm_host("firecracker", "vmlinux");
+        let container = hosted::container_host("docker", "runner:1");
+        let unused = ", unused: these machines take no network device";
+        assert_eq!(unused_egress(Some(&*microvm)), "");
+        assert_eq!(unused_egress(Some(&*container)), unused);
+        assert_eq!(unused_egress(None), unused);
     }
 
     /// Nothing else has started when it fails, so the error comes at once.

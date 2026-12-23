@@ -43,7 +43,7 @@ A plug point between a machine's consumer (a provider, or the microVM grade of t
 ```rust
 pub trait MachineHost: Send + Sync + 'static {
     fn grade(&self) -> Grade;
-    fn accepts_tap(&self) -> bool;
+    fn supports_network(&self) -> bool;
     async fn start(&self, spec: MachineSpec) -> Result<Arc<dyn LiveMachine>, HostError>;
     async fn stop_by_name(&self, name: &MachineName) -> Result<(), HostError>;
 }
@@ -57,7 +57,9 @@ pub trait LiveMachine: Send + Sync + 'static {
 }
 ```
 
-`MachineSpec` carries the machine's name on the node (`MachineName`), the path of its image, the host directory mounted as its workspace (§3.3), its sizing, and a host network device if it has one. A `Duplex` is a byte stream to a listener inside the guest.
+`MachineSpec` carries the machine's name on the node (`MachineName`), the path of its image, the host directory mounted as its workspace (§3.3), its sizing, and its network if it has one. A `Duplex` is a byte stream to a listener inside the guest.
+
+A machine's network (`Network`) is one interface in the guest: its MAC address, its IPv4 address and prefix length, its gateway, and the device on the host that carries its traffic. The consumer makes that device and removes it, since the consumer's own rules name it. It is a tap, the one kind the microVM mechanism can attach.
 
 The mechanism's side:
 
@@ -67,7 +69,8 @@ The mechanism's side:
 - `connect` MUST reach the numbered listener inside the guest the same way under every mechanism: one `machine-guest` serves them all.
 - `stop_by_name` stops a machine whose `LiveMachine` is lost, as a killed node leaves them. It MUST resolve only once the machine is gone, or was never there, and MUST fail when the machine might still run.
 - `HostError::Gone` means the machine is absent, `HostError::Mechanism` that the mechanism failed and the machine might be live.
-- `accepts_tap` MUST be true only where a machine can take a host network device.
+- `supports_network` MUST be true only where a machine can have a network. The microVM mechanism supports one, and the container mechanism does not.
+- `start` MUST give the machine the network its specification states, addressed before the image's `init` runs, so that an image needs no DHCP client. It MUST give a machine whose specification states none no network device, and MUST fail rather than ignore a network it cannot give. The microVM mechanism names the interface `eth0` and addresses it by the kernel's `ip=` argument.
 - `console_tail` yields the guest's diagnostic output.
 
 The consumer's side:
