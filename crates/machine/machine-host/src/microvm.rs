@@ -1,12 +1,13 @@
 //! The Firecracker mechanism (machine-host §3.1, agent-sandbox §5).
 //!
-//! [`MicroVm`] is one VMM process and its control directory, which holds the
-//! boot document, the API and vsock sockets, and a PID file. What the process
-//! prints goes to a console log there, which is cut back as it grows.
-//! The process is spawned `kill_on_drop`; the PID file lets the next launch
-//! kill the one leak that leaves, a VM whose host process was killed.
-//! [`MicroVmHost`] wraps it as a [`MachineHost`]. The module builds everywhere;
-//! a launch without Linux and `/dev/kvm` fails as an ordinary error.
+//! [`MicroVmHost`] is the [`MachineHost`]. A machine of its is one VMM process
+//! and a control directory, which holds the boot document, the API and vsock
+//! sockets, and a PID file. What the process prints goes to a console log
+//! there, which is cut back as it grows. The process is spawned
+//! `kill_on_drop`; the PID file lets the next start of the same name, or
+//! [`stop_by_name`](MachineHost::stop_by_name), kill the one leak that leaves,
+//! a VM whose host process was killed. The module builds everywhere; a start
+//! without Linux and `/dev/kvm` fails as an ordinary error.
 
 use std::io::ErrorKind;
 use std::io::Write;
@@ -31,44 +32,12 @@ use crate::MachineHost;
 use crate::MachineName;
 use crate::MachineSpec;
 use crate::Mount;
-use crate::PROBE_TIMEOUT;
-use crate::Tap;
 
-/// What one boot needs: one writable root drive, a vsock device, and at most
-/// one network device.
-#[derive(Clone, Debug)]
-pub struct BootConfig {
-    /// The `firecracker` executable.
-    pub binary: PathBuf,
-    /// An uncompressed kernel image.
-    pub kernel: PathBuf,
-    pub boot_args: String,
-    /// The image the VM runs on in place, its first drive.
-    pub image: PathBuf,
-    pub vcpus: u32,
-    pub memory_mib: u32,
-    pub tap: Option<Tap>,
-}
-
-impl BootConfig {
-    /// One vCPU, 128 MiB, no network device.
-    pub fn new(
-        binary: impl Into<PathBuf>,
-        kernel: impl Into<PathBuf>,
-        boot_args: impl Into<String>,
-        image: impl Into<PathBuf>,
-    ) -> BootConfig {
-        BootConfig {
-            binary: binary.into(),
-            kernel: kernel.into(),
-            boot_args: boot_args.into(),
-            image: image.into(),
-            vcpus: 1,
-            memory_mib: 128,
-            tap: None,
-        }
-    }
-}
+/// The kernel's arguments, a part of what a machine image can count on
+/// (machine-host §3.1): the image is the root drive, writable, and its own
+/// init runs. `quiet`, because the serial console is emulated and kernel
+/// messages slow the boot; a panic still prints.
+const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off quiet root=/dev/vda rw";
 
 fn host(e: impl std::fmt::Display) -> HostError {
     HostError::Mechanism(format!("microvm: {e}"))
@@ -77,13 +46,13 @@ fn host(e: impl std::fmt::Display) -> HostError {
 /// A VM's control directory: `<temp>/<prefix>-<key>`. Under the OS temp
 /// directory because a Unix socket path is limited to about 100 bytes, and
 /// stable per VM so a launch finds the previous one's debris.
-pub fn control_path(prefix: &str, key: &str) -> PathBuf {
+fn control_path(prefix: &str, key: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{key}"))
 }
 
 /// Empty the [`control_path`] directory for a launch. The previous VM is
 /// killed first: its PID file is inside.
-pub async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, HostError> {
+async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, HostError> {
     let dir = control_path(prefix, key);
     kill_stale_vm(&dir);
     let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -93,19 +62,20 @@ pub async fn control_dir(prefix: &str, key: &str) -> Result<PathBuf, HostError> 
     Ok(dir)
 }
 
-/// The `--config-file` document Firecracker boots from.
-pub fn config_json(config: &BootConfig, control: &Path) -> Value {
-    let mut boot_args = config.boot_args.clone();
+/// The `--config-file` document Firecracker boots `spec` from: one writable
+/// root drive, a vsock device, and at most one network device.
+fn config_json(kernel: &Path, spec: &MachineSpec, control: &Path) -> Value {
+    let mut boot_args = BOOT_ARGS.to_string();
     let mut document = json!({
         "drives": [{
             "drive_id": "root",
-            "path_on_host": config.image.display().to_string(),
+            "path_on_host": spec.image.display().to_string(),
             "is_root_device": true,
             "is_read_only": false,
         }],
         "machine-config": {
-            "vcpu_count": config.vcpus,
-            "mem_size_mib": config.memory_mib,
+            "vcpu_count": spec.vcpus.max(1),
+            "mem_size_mib": spec.memory_mib,
             "smt": false,
         },
         "vsock": {
@@ -113,7 +83,7 @@ pub fn config_json(config: &BootConfig, control: &Path) -> Value {
             "uds_path": control.join("v.sock").display().to_string(),
         },
     });
-    if let Some(tap) = &config.tap {
+    if let Some(tap) = &spec.tap {
         boot_args = format!("{boot_args} {}", tap.boot_arg);
         document["network-interfaces"] = json!([{
             "iface_id": "eth0",
@@ -122,7 +92,7 @@ pub fn config_json(config: &BootConfig, control: &Path) -> Value {
         }]);
     }
     document["boot-source"] = json!({
-        "kernel_image_path": config.kernel.display().to_string(),
+        "kernel_image_path": kernel.display().to_string(),
         "boot_args": boot_args,
     });
     document
@@ -214,25 +184,28 @@ impl Console {
     }
 }
 
-/// One VMM process and its control directory.
-pub struct MicroVm {
+/// One VMM process.
+struct MicroVm {
     child: tokio::process::Child,
     console: Console,
-    control: PathBuf,
 }
 
 impl MicroVm {
-    /// Spawn Firecracker against `control`, an existing directory. The VM is
-    /// still booting when this returns.
-    pub async fn start(config: &BootConfig, control: &Path) -> Result<MicroVm, HostError> {
-        kill_stale_vm(control);
+    /// Spawn Firecracker on `spec` against `control`, an empty directory. The
+    /// VM is still booting when this returns.
+    async fn start(
+        assets: &MicroVmHost,
+        spec: &MachineSpec,
+        control: &Path,
+    ) -> Result<MicroVm, HostError> {
+        let MicroVmHost { binary, kernel, .. } = assets;
         let config_path = control.join("config.json");
-        tokio::fs::write(&config_path, config_json(config, control).to_string())
+        tokio::fs::write(&config_path, config_json(kernel, spec, control).to_string())
             .await
             .map_err(|e| host(format!("launch: config: {e}")))?;
         let console =
             Console::new(control).map_err(|e| host(format!("launch: console log: {e}")))?;
-        let mut child = tokio::process::Command::new(&config.binary)
+        let mut child = tokio::process::Command::new(binary)
             .arg("--api-sock")
             .arg(control.join("api.sock"))
             .arg("--config-file")
@@ -242,68 +215,22 @@ impl MicroVm {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| host(format!("launch: spawn {}: {e}", config.binary.display())))?;
+            .map_err(|e| host(format!("launch: spawn {}: {e}", binary.display())))?;
         if let Some(pid) = child.id() {
             let _ = std::fs::write(control.join("fc.pid"), pid.to_string());
         }
         console.collect(child.stdout.take().expect("piped"));
         console.collect(child.stderr.take().expect("piped"));
-        Ok(MicroVm {
-            child,
-            console,
-            control: control.to_path_buf(),
-        })
+        Ok(MicroVm { child, console })
     }
 
-    /// The host-side socket [`connect`] dials.
-    pub fn vsock_path(&self) -> PathBuf {
-        self.control.join("v.sock")
-    }
-
-    /// Poll `probe` until it reports the machine ready. A VMM that exits, or a
-    /// `timeout` that passes (which kills the VMM), fails with the console
-    /// tail. A probe that does not end is given up and sent again.
-    pub async fn wait_ready<F, Fut>(
-        &mut self,
-        timeout: Duration,
-        poll: Duration,
-        mut probe: F,
-    ) -> Result<(), HostError>
-    where
-        F: FnMut() -> Fut,
-        Fut: Future<Output = bool>,
-    {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if let Some(status) = self.try_exited() {
-                return Err(HostError::Gone(format!(
-                    "firecracker exited during boot ({status}): {}",
-                    self.console.tail().await
-                )));
-            }
-            let now = tokio::time::Instant::now();
-            let bound = deadline.min(now + PROBE_TIMEOUT);
-            if tokio::time::timeout_at(bound, probe()).await == Ok(true) {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                let _ = self.child.start_kill();
-                return Err(host(format!(
-                    "guest not ready within {timeout:?}: {}",
-                    self.console.tail().await
-                )));
-            }
-            tokio::time::sleep(poll).await;
-        }
-    }
-
-    /// The VMM's exit status, if it exited.
-    pub fn try_exited(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.try_wait().ok().flatten()
+    /// Whether the VMM exited.
+    fn exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
     }
 
     /// Kill the VMM and reap it.
-    pub async fn stop(&mut self) {
+    async fn stop(&mut self) {
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
@@ -356,23 +283,21 @@ async fn stop_stale_vm(control: &Path) -> Result<(), HostError> {
 pub struct MicroVmHost {
     binary: PathBuf,
     kernel: PathBuf,
-    boot_args: String,
     prefix: String,
 }
 
 impl MicroVmHost {
-    /// `prefix` keeps this consumer's control directories apart from
-    /// another's ([`control_path`]).
+    /// `binary` is the `firecracker` executable, `kernel` an uncompressed
+    /// kernel image, and `prefix` keeps this consumer's machines apart from
+    /// another's of the same names.
     pub fn new(
         binary: impl Into<PathBuf>,
         kernel: impl Into<PathBuf>,
-        boot_args: impl Into<String>,
         prefix: impl Into<String>,
     ) -> MicroVmHost {
         MicroVmHost {
             binary: binary.into(),
             kernel: kernel.into(),
-            boot_args: boot_args.into(),
             prefix: prefix.into(),
         }
     }
@@ -391,16 +316,12 @@ impl MachineHost for MicroVmHost {
         &self,
         spec: MachineSpec,
     ) -> BoxFuture<'static, Result<Arc<dyn LiveMachine>, HostError>> {
-        let mut config = BootConfig::new(&self.binary, &self.kernel, &self.boot_args, &spec.image);
-        config.vcpus = spec.vcpus.max(1) as u32;
-        config.memory_mib = spec.memory_mib;
-        config.tap = spec.tap;
         // `spec.workspace` reaches the guest as a copy ([`Mount::Copied`]),
         // which the caller moves once the guest serves.
-        let (prefix, key) = (self.prefix.clone(), spec.name);
+        let host = self.clone();
         Box::pin(async move {
-            let control = control_dir(&prefix, key.as_str()).await?;
-            let vm = MicroVm::start(&config, &control).await?;
+            let control = control_dir(&host.prefix, spec.name.as_str()).await?;
+            let vm = MicroVm::start(&host, &spec, &control).await?;
             Ok(Arc::new(LiveMicroVm {
                 console: vm.console.clone(),
                 vm: tokio::sync::Mutex::new(vm),
@@ -426,7 +347,7 @@ struct LiveMicroVm {
 
 impl LiveMachine for LiveMicroVm {
     fn alive(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async move { self.vm.lock().await.try_exited().is_none() })
+        Box::pin(async move { !self.vm.lock().await.exited() })
     }
 
     fn connect(&self, port: u32) -> BoxFuture<'_, Result<Box<dyn Duplex>, HostError>> {
@@ -451,7 +372,7 @@ impl LiveMachine for LiveMicroVm {
 /// socket `uds`, with the handshake its muxer answers
 /// ([`machine_proto::aio::dial`]). What the stream then carries is the
 /// protocol of whichever guest listens (`machine_proto`).
-pub async fn connect(uds: &Path, port: u32) -> std::io::Result<tokio::net::UnixStream> {
+async fn connect(uds: &Path, port: u32) -> std::io::Result<tokio::net::UnixStream> {
     let mut stream = tokio::net::UnixStream::connect(uds).await?;
     machine_proto::aio::dial(&mut stream, port).await?;
     Ok(stream)
@@ -476,52 +397,88 @@ async fn connect_port(control: PathBuf, port: u32) -> Result<Box<dyn Duplex>, Ho
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Tap;
+
+    fn spec() -> MachineSpec {
+        MachineSpec {
+            name: MachineName::unscoped("vm"),
+            image: "/roots/r.ext4".into(),
+            workspace: "/ws".into(),
+            vcpus: 2,
+            memory_mib: 256,
+            tap: None,
+        }
+    }
 
     #[test]
     fn the_config_document_is_the_shape_firecracker_boots_from() {
-        let mut config = BootConfig::new("/bin/fc", "/k/vmlinux", "root=/dev/vda", "/ctl/r.ext4");
-        config.vcpus = 2;
-        let document = config_json(&config, Path::new("/ctl"));
+        let mut spec = spec();
+        let document = config_json(Path::new("/k/vmlinux"), &spec, Path::new("/ctl"));
         assert_eq!(document["boot-source"]["kernel_image_path"], "/k/vmlinux");
-        assert_eq!(document["boot-source"]["boot_args"], "root=/dev/vda");
-        assert_eq!(document["drives"][0]["path_on_host"], "/ctl/r.ext4");
+        assert_eq!(document["boot-source"]["boot_args"], BOOT_ARGS);
+        assert!(
+            !BOOT_ARGS.contains("init="),
+            "the image's own init starts `machine-guest`"
+        );
+        assert_eq!(document["drives"][0]["path_on_host"], "/roots/r.ext4");
         assert_eq!(document["drives"][0]["is_root_device"], true);
         assert_eq!(document["machine-config"]["vcpu_count"], 2);
+        assert_eq!(document["machine-config"]["mem_size_mib"], 256);
         assert_eq!(document["vsock"]["uds_path"], "/ctl/v.sock");
         assert!(document.get("network-interfaces").is_none());
 
-        config.tap = Some(Tap {
+        spec.tap = Some(Tap {
             device: "hm-1234".into(),
             guest_mac: "02:00:ac:10:00:02".into(),
             boot_arg: "ip=10.0.0.2".into(),
         });
-        let document = config_json(&config, Path::new("/ctl"));
+        let document = config_json(Path::new("/k/vmlinux"), &spec, Path::new("/ctl"));
         let nic = &document["network-interfaces"][0];
         assert_eq!(nic["host_dev_name"], "hm-1234");
         assert_eq!(nic["guest_mac"], "02:00:ac:10:00:02");
         assert_eq!(
             document["boot-source"]["boot_args"],
-            "root=/dev/vda ip=10.0.0.2"
+            format!("{BOOT_ARGS} ip=10.0.0.2")
         );
-    }
-
-    /// A VMM that boots nothing and stays up, over `control`.
-    #[cfg(unix)]
-    async fn idle_vm(control: &Path) -> MicroVm {
-        // A builtin waits, so the shell and its command line stay.
-        scripted_vm(control, "sleep 20 & wait").await
     }
 
     /// A VMM that runs the shell's `script`.
     #[cfg(unix)]
     async fn scripted_vm(control: &Path, script: &str) -> MicroVm {
+        let host = scripted_host(control, script);
+        let started = MicroVm::start(&host, &spec(), control).await;
+        started.expect("spawn")
+    }
+
+    /// A host whose VMM, kept in `dir`, runs the shell's `script`.
+    #[cfg(unix)]
+    fn scripted_host(dir: &Path, script: &str) -> MicroVmHost {
         use std::os::unix::fs::PermissionsExt;
 
-        let vmm = control.join("vmm");
+        let vmm = dir.join("vmm");
         std::fs::write(&vmm, format!("#!/bin/sh\n{script}\n")).expect("write");
         std::fs::set_permissions(&vmm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let config = BootConfig::new(&vmm, "/k", "", "/i");
-        MicroVm::start(&config, control).await.expect("spawn")
+        MicroVmHost::new(&vmm, "/k", "machine-host-test")
+    }
+
+    /// The error of a failed boot is all its caller learns of the guest.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_vmm_that_exits_fails_the_boot_with_its_console() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host = scripted_host(dir.path(), "echo no root to mount");
+        let mut spec = spec();
+        spec.name = MachineName::unscoped(&format!("exits-{}", std::process::id()));
+        let name = spec.name.clone();
+        let Err(failed) = crate::boot(&host, spec).await else {
+            panic!("a VMM that exits must fail the boot");
+        };
+        assert!(
+            matches!(&failed, HostError::Gone(e) if e.contains("no root to mount")),
+            "{failed}"
+        );
+        crate::stop_until_gone(&host, &name).await;
+        assert!(!control_path(&host.prefix, name.as_str()).exists());
     }
 
     /// Needs `/proc`, as Firecracker does.
@@ -531,7 +488,8 @@ mod tests {
         let scratch = tempfile::tempdir().expect("tempdir");
         let control = scratch.path().join("control");
         std::fs::create_dir(&control).expect("mkdir");
-        let mut vm = idle_vm(&control).await;
+        // A builtin waits, so the shell and its command line stay.
+        let mut vm = scripted_vm(&control, "sleep 20 & wait").await;
         assert!(stale_vm(&control).is_some());
         // Reaped as `init` reaps an orphan, or the kill leaves a zombie.
         let (stopped, _) = tokio::join!(stop_stale_vm(&control), vm.child.wait());
@@ -554,19 +512,5 @@ mod tests {
         let log = std::fs::read(control.path().join("console.log")).expect("log");
         assert!(log.len() <= CONSOLE_LOG_BYTES, "{} bytes", log.len());
         assert!(log.ends_with(b"xpanic\n"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_probe_that_never_answers_ends_the_boot_at_its_timeout() {
-        let control = tempfile::tempdir().expect("tempdir");
-        let mut vm = idle_vm(control.path()).await;
-
-        let (timeout, poll) = (Duration::from_millis(100), Duration::from_millis(10));
-        let waiting = vm.wait_ready(timeout, poll, std::future::pending::<bool>);
-        let waited = tokio::time::timeout(Duration::from_secs(5), waiting).await;
-        let failed = waited.expect("the wait has a bound").expect_err("silent");
-        assert!(failed.to_string().contains("not ready"), "{failed}");
-        vm.stop().await;
     }
 }

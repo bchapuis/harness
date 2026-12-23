@@ -133,7 +133,7 @@ The reference provider weighs an environment by its memory bound in MiB: the `Co
 ### 5.4 `Native`: confinement
 
 - A native environment MUST start each command in the workspace, as the command's home directory. One that runs in a machine MUST hold the workspace as the machine's mount (machine-host §3.3).
-- A native environment that boots a machine image (machine-host §2) MUST reach it over the guest wire (machine-host §3.2), so that one image serves an agent's commands and a persistent machine alike.
+- A native environment that boots a machine image (machine-host §2) MUST start, reach, and stop its machine through the machine host's mechanism (machine-host §3.1), and MUST speak the guest wire to it (machine-host §3.2), so that one image serves an agent's commands and a persistent machine alike. The copies around a command (machine-host §3.3) are the provider's own.
 - Where the mount is copied, the provider MUST hold the files from a command's push to its pull (machine-host §3.3): every other call that needs them waits for the command.
 - A command can print without end. A provider MUST read each output stream to its end, MUST keep no more of it than a cap, and MUST say in the result that it cut one.
 - Only a failure of the environment is its loss (§6). When the host cannot copy the workspace in or out, or the guest refuses a copy, the provider MUST fail the call and keep the environment, and the error MUST say whether the command ran.

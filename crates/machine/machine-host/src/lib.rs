@@ -6,14 +6,15 @@
 //! live machine, a [`MachineName`] its name on the host, a [`MachineSpec`] what
 //! it starts from, and a [`HostError`] the mechanism's failure.
 //!
-//! Two consumers hold machines: persistent machines (`machine`), through
-//! [`MachineHost`], and the agent sandbox's `Native` tier (`agent-sandbox`),
-//! which drives [`container`] and [`microvm`] itself. Both reach
-//! `machine-guest` over `machine_proto`.
-//!
 //! [`MachineHost`] is a node's mechanism, chosen by the operator and never
 //! probed: [`microvm`] boots Firecracker, [`container`] drives the `docker`
-//! CLI. [`microvm::connect`] dials a microVM's listener.
+//! CLI. [`boot`] starts a machine on one and waits for its `machine-guest`,
+//! which its consumer then reaches over `machine_proto`.
+//!
+//! Two consumers boot machines: persistent machines (`machine`), and the
+//! microVM grade of the agent sandbox's `Native` tier (`agent-sandbox`). The
+//! tier's container grade boots none: it runs an image reference, with
+//! [`ContainerHost::start_container`](container::ContainerHost::start_container).
 //!
 //! A machine runs over one host directory, its workspace, which its guest
 //! sees at [`WORKSPACE`] (the mount, machine-host §3.3). A container shares
@@ -24,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use machine_proto::GUEST_PORT;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 
@@ -152,8 +154,7 @@ pub trait MachineHost: Send + Sync + 'static {
     }
 
     /// Start a machine on `spec.image`, over `spec.workspace`. It resolves once
-    /// the machine is up, not once its guest serves: [`wait_ready`] waits for
-    /// that.
+    /// the machine is up, not once its guest serves: [`boot`] waits for that.
     fn start(
         &self,
         spec: MachineSpec,
@@ -186,15 +187,67 @@ pub trait LiveMachine: Send + Sync + 'static {
     fn console_tail(&self) -> BoxFuture<'_, String>;
 }
 
+/// How long a boot may take to answer: a full distribution's init is slow.
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// How long one probe of a booting guest may take. A guest can accept a dial
 /// and never answer it, so a probe is given up and sent again.
-pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a booted guest may take to answer a dial, or to take or give one
+/// copy of the workspace, before its consumer gives up on it (machine-host
+/// §3.2). Several times what a full copy needs over a slow channel.
+pub const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Start a machine on `spec` and wait until its `machine-guest` answers. A
+/// failed boot leaves no machine, and its error ends with the console.
+pub async fn boot(
+    host: &dyn MachineHost,
+    spec: MachineSpec,
+) -> Result<Arc<dyn LiveMachine>, HostError> {
+    let live = host.start(spec).await?;
+    let Err(e) = wait_ready(&*live, GUEST_PORT, READY_TIMEOUT).await else {
+        return Ok(live);
+    };
+    // The console is the guest's own account of why: a kernel panic, a root
+    // that would not mount, an image with no `machine-guest`.
+    let console = live.console_tail().await;
+    live.stop().await;
+    let told = |e| format!("{e}; guest said: {console}");
+    Err(match e {
+        HostError::Gone(e) => HostError::Gone(told(e)),
+        HostError::Mechanism(e) => HostError::Mechanism(told(e)),
+    })
+}
+
+/// Stop the machine named `name` as [`MachineHost::stop_by_name`] does, and
+/// ask again until the host confirms that it is gone, or never was there. For
+/// a consumer that must not go on beside it.
+pub async fn stop_until_gone(host: &dyn MachineHost, name: &MachineName) {
+    until_gone(|| host.stop_by_name(name)).await;
+}
+
+/// The first wait before a stop is tried again, doubled up to the second.
+const STOP_RETRY: Duration = Duration::from_millis(100);
+const STOP_RETRY_MAX: Duration = Duration::from_secs(5);
+
+/// Repeat `stop` until it succeeds.
+async fn until_gone<F>(stop: impl Fn() -> F)
+where
+    F: Future<Output = Result<(), HostError>>,
+{
+    let mut wait = STOP_RETRY;
+    while stop().await.is_err() {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(STOP_RETRY_MAX);
+    }
+}
 
 /// Wait until `machine`'s guest answers on `port`, for `timeout` at most,
 /// whatever the guest does. A machine that died fails at once as
 /// [`HostError::Gone`]; the poll backs off from 50 ms to 1 s because a
 /// container's probe spawns a process.
-pub async fn wait_ready(
+async fn wait_ready(
     machine: &dyn LiveMachine,
     port: u32,
     timeout: Duration,

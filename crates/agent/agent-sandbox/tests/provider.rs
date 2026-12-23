@@ -98,7 +98,7 @@ fn a_provider_declares_the_tools_it_can_execute() {
     }
     #[cfg(feature = "native")]
     {
-        let config = agent_sandbox::MicroVmConfig::new("firecracker", "vmlinux");
+        let config = agent_sandbox::MicroVmConfig::new("firecracker", "vmlinux", "roots");
         let container = TieredSandboxes::new().container("docker");
         let vm = TieredSandboxes::new().microvm(config);
         assert_eq!(names(&container), ["shell"]);

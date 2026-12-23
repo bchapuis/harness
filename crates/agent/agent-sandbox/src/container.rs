@@ -203,7 +203,7 @@ impl NativeContainer {
             container.stop().await;
             *slot = None;
         } else if self.attempted.load(Ordering::SeqCst) {
-            self.host.stop_container(&self.name).await;
+            machine_host::stop_until_gone(&self.host, &self.name).await;
         }
     }
 

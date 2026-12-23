@@ -79,7 +79,7 @@ async fn an_absent_agent_or_container_is_gone() {
     // A bare image ships no `machine-guest`, so nothing binds the port's socket.
     assert!(gone(container.connect(62).await.map(drop)));
     // Removed from under the guest, as an operator's `docker rm -f` would.
-    host.stop_container(&MachineName::unscoped("gone")).await;
+    machine_host::stop_until_gone(&host, &MachineName::unscoped("gone")).await;
     assert!(gone(container.exec(&["true"]).await.map(drop)));
 }
 
